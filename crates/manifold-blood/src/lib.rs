@@ -28,8 +28,8 @@ pub use adapter::{BloodNodeAdapter, BloodNodeFactory};
 pub use dynamic::{BloodDynamicPack, BloodLibraryHandle};
 #[cfg(feature = "lowerer")]
 pub use lowerer::{
-    CtorArgBinding, LowerConfig, LowerError, LowerTailSpec, LoweredBloodPackage,
-    lower_rust_dsp_to_blood,
+    CtorArgBinding, LowerConfig, LowerError, LowerMeterSpec, LowerTailSpec, LoweredBloodPackage,
+    lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
@@ -52,6 +52,7 @@ pub fn register_dynamic_blood_pack(
         let factory = BloodNodeFactory::from_dynamic(
             entry.spec.clone(),
             entry.capabilities,
+            entry.always_active,
             pack.vtable(),
             pack.library(),
         );
@@ -242,29 +243,31 @@ mod tests {
     impl CustomNode for DualPortNode {
         fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
             let frames = ctx.frames();
-            let [in0_l, in0_r] = ctx.input_audio(0).expect("in0");
-            let [in1_l, in1_r] = ctx.input_audio(1).expect("in1");
-            let (a_l, a_r, b_l, b_r) = if self.swap_inputs {
-                (in1_l, in1_r, in0_l, in0_r)
+            let in0 = ctx.input_audio(0);
+            let in1 = ctx.input_audio(1);
+            let (a, b) = if self.swap_inputs {
+                (in1, in0)
             } else {
-                (in0_l, in0_r, in1_l, in1_r)
+                (in0, in1)
             };
-            {
-                let [out0_l, out0_r] = ctx.output_audio(0).expect("out0");
+            if let Some([out0_l, out0_r]) = ctx.output_audio(0) {
                 for i in 0..frames {
-                    out0_l[i] = a_l[i] * 0.7 + b_l[i] * 0.3;
-                    out0_r[i] = a_r[i] * 0.7 + b_r[i] * 0.3;
+                    let (al, ar) = a.map_or((0.0, 0.0), |[l, r]| (l[i], r[i]));
+                    let (bl, br) = b.map_or((0.0, 0.0), |[l, r]| (l[i], r[i]));
+                    out0_l[i] = al * 0.7 + bl * 0.3;
+                    out0_r[i] = ar * 0.7 + br * 0.3;
                 }
             }
-            {
-                let [out1_l, out1_r] = ctx.output_audio(1).expect("out1");
+            if let Some([out1_l, out1_r]) = ctx.output_audio(1) {
                 for i in 0..frames {
+                    let (al, ar) = a.map_or((0.0, 0.0), |[l, r]| (l[i], r[i]));
+                    let (bl, br) = b.map_or((0.0, 0.0), |[l, r]| (l[i], r[i]));
                     if self.corrupt_second_output {
                         out1_l[i] = 0.0;
                         out1_r[i] = 0.0;
                     } else {
-                        out1_l[i] = b_l[i] - a_l[i] * 0.25;
-                        out1_r[i] = b_r[i] - a_r[i] * 0.25;
+                        out1_l[i] = bl - al * 0.25;
+                        out1_r[i] = br - ar * 0.25;
                     }
                 }
             }
@@ -1045,6 +1048,7 @@ mod tests {
             latency: None,
             tail: None,
             set_transport: None,
+            set_port_masks: None,
             state_schema: None,
             state_size: None,
             export_state: None,
@@ -2174,9 +2178,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let ms_pkg = lower_rust_dsp_to_blood(
             &mid_side_src,
             &LowerConfig {
-                package_name: "lowered_mid_side",
                 struct_name: Some("MidSide"),
-                spec: ms_factory.spec(),
                 ctor_args: vec![
                     CtorArgBinding {
                         config_key: Some("mode".into()),
@@ -2191,8 +2193,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                         clamp_range: None,
                     },
                 ],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_mid_side", &ms_factory)
             },
         )
         .expect("lower mid_side.rs");
@@ -2215,12 +2216,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let ng_pkg = lower_rust_dsp_to_blood(
             &noise_gate_src,
             &LowerConfig {
-                package_name: "lowered_noise_gate",
                 struct_name: Some("NoiseGate"),
-                spec: ng_factory.spec(),
-                ctor_args: vec![],
                 meter_method: Some("gain_reduction_db"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_noise_gate", &ng_factory)
             },
         )
         .expect("lower noise_gate.rs");
@@ -2233,9 +2231,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let ap_pkg = lower_rust_dsp_to_blood(
             &allpass_src,
             &LowerConfig {
-                package_name: "lowered_allpass",
                 struct_name: Some("Allpass"),
-                spec: ap_factory.spec(),
                 ctor_args: vec![
                     CtorArgBinding {
                         config_key: Some("maxDelayMs".into()),
@@ -2250,8 +2246,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                         clamp_range: None,
                     },
                 ],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(4.0),
+                ..LowerConfig::for_factory("lowered_allpass", &ap_factory)
             },
         )
         .expect("lower allpass.rs with Ring delay lines");
@@ -2267,9 +2263,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let comb_pkg = lower_rust_dsp_to_blood(
             &comb_src,
             &LowerConfig {
-                package_name: "lowered_comb",
                 struct_name: Some("Comb"),
-                spec: comb_factory.spec(),
                 ctor_args: vec![
                     CtorArgBinding {
                         config_key: Some("maxDelayMs".into()),
@@ -2284,8 +2278,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                         clamp_range: None,
                     },
                 ],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(4.0),
+                ..LowerConfig::for_factory("lowered_comb", &comb_factory)
             },
         )
         .expect("lower comb.rs with 4 Ring delay lines");
@@ -2298,17 +2292,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let sd_pkg = lower_rust_dsp_to_blood(
             &sd_src,
             &LowerConfig {
-                package_name: "lowered_stereo_delay",
                 struct_name: Some("StereoDelay"),
-                spec: sd_factory.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "fn_defaults()".into(),
                     blood_type: "[f32; 16]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(4.0),
+                ..LowerConfig::for_factory("lowered_stereo_delay", &sd_factory)
             },
         )
         .expect("lower stereo_delay.rs with Ring + DcBlocker + soft_ceiling");
@@ -2322,17 +2314,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let bc_pkg = lower_rust_dsp_to_blood(
             &bc_src,
             &LowerConfig {
-                package_name: "lowered_bit_crusher",
                 struct_name: Some("BitCrusher"),
-                spec: bc_factory.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 5]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_bit_crusher", &bc_factory)
             },
         )
         .expect("lower bitcrusher.rs with sidechain bus_b logic modes");
@@ -2345,12 +2334,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let err = lower_rust_dsp_to_blood(
             &conv_src,
             &LowerConfig {
-                package_name: "lowered_convolver",
                 struct_name: Some("Convolver"),
-                spec: conv_factory.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_convolver", &conv_factory)
             },
         )
         .expect_err("convolver FFT node should cleanly decline lowering");
@@ -2369,12 +2354,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             parameters: vec![CustomParamSpec::float(0, "gain", "Gain", 0.0, 1.0, 0.5, "")],
         };
         let cfg = LowerConfig {
-            package_name: "lowered_synth",
             struct_name: Some("Synth"),
-            spec: &dummy_spec,
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_spec("lowered_synth", &dummy_spec)
         };
 
         // 0. P0: Unsupported port specs (Partials, Ambisonics, extra outputs) MUST be declined!
@@ -2490,8 +2471,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         );
         assert!(pkg.lib_blood.contains("(__self.gain > 0.25f32)"));
 
-        // 1b. `.zip()` assigning to something other than `*cur` MUST be rejected!
-        let bad_zip_src = r#"
+        // 1b. `.zip()` assigning to `self.sum` MUST lower faithfully to `__self.sum += t`
+        // without corrupting `__self.cur[...]`!
+        let sum_zip_src = r#"
             pub struct Synth { cur: [f32; 2], tgt: [f32; 2], sum: f32 }
             impl Synth {
                 pub fn new(_sr: f32) -> Self { Self { cur: [0.0; 2], tgt: [1.0; 2], sum: 0.0 } }
@@ -2505,10 +2487,18 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 }
             }
         "#;
-        assert!(matches!(
-            lower_rust_dsp_to_blood(bad_zip_src, &cfg),
-            Err(LowerError::UnsupportedConstruct(_))
-        ));
+        let sum_zip_pkg = lower_rust_dsp_to_blood(sum_zip_src, &cfg)
+            .expect("general `.iter_mut().zip()` body must lower faithfully");
+        assert!(
+            sum_zip_pkg.lib_blood.contains("__self.sum += t"),
+            "must emit real assignment to `__self.sum`\n{}",
+            sum_zip_pkg.lib_blood
+        );
+        assert!(
+            !sum_zip_pkg.lib_blood.contains("__self.cur[__zc_0] ="),
+            "must NOT redirect `self.sum += t` into `__self.cur`\n{}",
+            sum_zip_pkg.lib_blood
+        );
 
         // 2. Partial `.fill()` MUST be rejected with LowerError instead of filling all `frames`!
         let partial_fill_src = r#"
@@ -2971,9 +2961,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let sw_pkg = lower_rust_dsp_to_blood(
             &sw_src,
             &LowerConfig {
-                package_name: "lowered_stereo_widener",
                 struct_name: Some("StereoWidener"),
-                spec: sw_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
@@ -2981,7 +2969,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                     clamp_range: None,
                 }],
                 meter_method: Some("correlation"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_stereo_widener", &sw_rust)
             },
         )
         .expect("lower stereo_widener.rs");
@@ -3000,17 +2988,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let rd_pkg = lower_rust_dsp_to_blood(
             &rd_src,
             &LowerConfig {
-                package_name: "lowered_reverse_delay",
                 struct_name: Some("ReverseDelay"),
-                spec: rd_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 4]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(4.0),
+                ..LowerConfig::for_factory("lowered_reverse_delay", &rd_rust)
             },
         )
         .expect("lower reverse_delay.rs");
@@ -3028,12 +3014,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let co_pkg = lower_rust_dsp_to_blood(
             &co_src,
             &LowerConfig {
-                package_name: "lowered_chaos_osc",
                 struct_name: Some("ChaosOsc"),
-                spec: co_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
                 tail: LowerTailSpec::Infinite,
+                ..LowerConfig::for_factory("lowered_chaos_osc", &co_rust)
             },
         )
         .expect("lower chaos_osc.rs");
@@ -3055,12 +3038,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             lower_rust_dsp_to_blood(
                 &co_src,
                 &LowerConfig {
-                    package_name: "bad_out",
                     struct_name: Some("ChaosOsc"),
-                    spec: &bad_out_spec,
-                    ctor_args: vec![],
-                    meter_method: None,
                     tail: LowerTailSpec::Infinite,
+                    ..LowerConfig::for_spec("bad_out", &bad_out_spec)
                 }
             ),
             Err(LowerError::UnsupportedConstruct(_))
@@ -3085,17 +3065,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let af_pkg = lower_rust_dsp_to_blood(
             &af_src,
             &LowerConfig {
-                package_name: "lowered_analog_filter",
                 struct_name: Some("AnalogFilter"),
-                spec: af_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 8]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(0.5),
+                ..LowerConfig::for_factory("lowered_analog_filter", &af_rust)
             },
         )
         .expect("lower analog_filter.rs");
@@ -3110,17 +3088,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let res_pkg = lower_rust_dsp_to_blood(
             &res_src,
             &LowerConfig {
-                package_name: "lowered_resonator",
                 struct_name: Some("Resonator"),
-                spec: res_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 3]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(8.0),
+                ..LowerConfig::for_factory("lowered_resonator", &res_rust)
             },
         )
         .expect("lower resonator.rs");
@@ -3135,12 +3111,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let lm_pkg = lower_rust_dsp_to_blood(
             &lm_src,
             &LowerConfig {
-                package_name: "lowered_loudness_meter",
                 struct_name: Some("LoudnessMeter"),
-                spec: lm_rust.spec(),
-                ctor_args: vec![],
                 meter_method: Some("meter"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_loudness_meter", &lm_rust)
             },
         )
         .expect("lower loudness_meter.rs");
@@ -3148,7 +3121,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         assert!(
             lm_pkg
                 .lib_blood
-                .contains("dsp_meter(inst_ptr.read().dsp, band.to_u64())")
+                .contains("dsp_meter(dsp_ptr.read(), band.to_u64())")
         );
         assert!(lm_pkg.lib_blood.contains("let m_sum: f64 = 0.0"));
 
@@ -3160,12 +3133,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let cs_pkg = lower_rust_dsp_to_blood(
             &cs_src,
             &LowerConfig {
-                package_name: "lowered_channel_strip",
                 struct_name: Some("ChannelStrip"),
-                spec: cs_rust.spec(),
-                ctor_args: vec![],
                 meter_method: Some("meter"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_channel_strip", &cs_rust)
             },
         )
         .expect("lower channel_strip.rs");
@@ -3182,12 +3152,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let fr_pkg = lower_rust_dsp_to_blood(
             &fr_src,
             &LowerConfig {
-                package_name: "lowered_foa_rotator",
                 struct_name: Some("FoaRotator"),
-                spec: fr_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_foa_rotator", &fr_rust)
             },
         )
         .expect("lower foa_rotator.rs");
@@ -3202,12 +3168,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let fd_pkg = lower_rust_dsp_to_blood(
             &fd_src,
             &LowerConfig {
-                package_name: "lowered_foa_decoder",
                 struct_name: Some("FoaDecoder"),
-                spec: fd_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_foa_decoder", &fd_rust)
             },
         )
         .expect("lower foa_decoder.rs");
@@ -3233,12 +3195,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let bm_pkg = lower_rust_dsp_to_blood(
             &bm_src,
             &LowerConfig {
-                package_name: "lowered_bus_mixer",
                 struct_name: Some("BusMixer"),
-                spec: bm_rust.spec(),
-                ctor_args: vec![],
                 meter_method: Some("meter"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_bus_mixer", &bm_rust)
             },
         )
         .expect("lower bus_mixer.rs");
@@ -3253,12 +3212,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let cr_pkg = lower_rust_dsp_to_blood(
             &cr_src,
             &LowerConfig {
-                package_name: "lowered_crossfade_router",
                 struct_name: Some("CrossfadeRouter"),
-                spec: cr_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_crossfade_router", &cr_rust)
             },
         )
         .expect("lower crossfade_router.rs");
@@ -3273,12 +3228,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let fm_pkg = lower_rust_dsp_to_blood(
             &fm_src,
             &LowerConfig {
-                package_name: "lowered_foa_mixer",
                 struct_name: Some("FoaMixer"),
-                spec: fm_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_foa_mixer", &fm_rust)
             },
         )
         .expect("lower foa_mixer.rs");
@@ -3293,17 +3244,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let mb_pkg = lower_rust_dsp_to_blood(
             &mb_src,
             &LowerConfig {
-                package_name: "lowered_modal_bank",
                 struct_name: Some("ModalBank"),
-                spec: mb_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 8]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(6.0),
+                ..LowerConfig::for_factory("lowered_modal_bank", &mb_rust)
             },
         )
         .expect("lower modal_bank.rs");
@@ -3334,19 +3283,17 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let mbd_pkg = lower_rust_dsp_to_blood(
             &mbd_src,
             &LowerConfig {
-                package_name: "lowered_multiband_dynamics",
                 struct_name: Some("MultibandDynamics"),
-                spec: mbd_rust.spec(),
-                ctor_args: vec![],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                meter: LowerMeterSpec::Indexed("meter"),
+                ..LowerConfig::for_factory("lowered_multiband_dynamics", &mbd_rust)
             },
         )
         .expect("lower multiband_dynamics.rs");
         assert!(mbd_pkg.lib_blood.contains("fn h_Biquad2_process("));
         assert!(mbd_pkg.lib_blood.contains("fn dsp_process_planar("));
+        assert!(mbd_pkg.lib_blood.contains("supportsAtomicParameterCommit"));
 
-        // 2. Vocoder: 20-band 4th-order stereo vocoder with optional carrier input
+        // 2. Vocoder: 20-band 4th-order stereo vocoder with optional modulator input (0 extra ctor args!)
         let voc_src =
             std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/vocoder.rs"))
                 .expect("read vocoder.rs");
@@ -3354,17 +3301,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let voc_pkg = lower_rust_dsp_to_blood(
             &voc_src,
             &LowerConfig {
-                package_name: "lowered_vocoder",
                 struct_name: Some("Vocoder"),
-                spec: voc_rust.spec(),
-                ctor_args: vec![CtorArgBinding {
-                    config_key: None,
-                    default_blood: "DEFAULTS".into(),
-                    blood_type: "[f32; 8]".into(),
-                    clamp_range: None,
-                }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_vocoder", &voc_rust)
             },
         )
         .expect("lower vocoder.rs");
@@ -3379,9 +3317,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let sa_pkg = lower_rust_dsp_to_blood(
             &sa_src,
             &LowerConfig {
-                package_name: "lowered_spectrum_analyzer",
                 struct_name: Some("SpectrumAnalyzer"),
-                spec: sa_rust.spec(),
                 ctor_args: vec![
                     CtorArgBinding {
                         config_key: Some("sensitivity".into()),
@@ -3403,7 +3339,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                     },
                 ],
                 meter_method: Some("band"),
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_spectrum_analyzer", &sa_rust)
             },
         )
         .expect("lower spectrum_analyzer.rs");
@@ -3418,17 +3354,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let eq3_pkg = lower_rust_dsp_to_blood(
             &eq3_src,
             &LowerConfig {
-                package_name: "lowered_three_band_eq",
                 struct_name: Some("LegacyEq"),
-                spec: eq3_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 9]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_three_band_eq", &eq3_rust)
             },
         )
         .expect("lower three_band_eq.rs");
@@ -3442,17 +3375,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let ph_pkg = lower_rust_dsp_to_blood(
             &ph_src,
             &LowerConfig {
-                package_name: "lowered_phaser",
                 struct_name: Some("Phaser"),
-                spec: ph_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "fn_defaults()".into(),
                     blood_type: "[f32; 5]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
                 tail: LowerTailSpec::Seconds(0.5),
+                ..LowerConfig::for_factory("lowered_phaser", &ph_rust)
             },
         )
         .expect("lower phaser.rs");
@@ -3467,17 +3398,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let fs_pkg = lower_rust_dsp_to_blood(
             &fs_src,
             &LowerConfig {
-                package_name: "lowered_frequency_shift",
                 struct_name: Some("FrequencyShift"),
-                spec: fs_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 2]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_frequency_shift", &fs_rust)
             },
         )
         .expect("lower frequency_shift.rs");
@@ -3503,17 +3431,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let mbs_pkg = lower_rust_dsp_to_blood(
             &mbs_src,
             &LowerConfig {
-                package_name: "lowered_multiband_split",
                 struct_name: Some("MultibandSplit"),
-                spec: mbs_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 2]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_multiband_split", &mbs_rust)
             },
         )
         .expect("lower multiband_split.rs");
@@ -3528,17 +3453,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let hfm_pkg = lower_rust_dsp_to_blood(
             &hfm_src,
             &LowerConfig {
-                package_name: "lowered_harmonic_fm_shifter",
                 struct_name: Some("HarmonicFmShifter"),
-                spec: hfm_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 4]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_harmonic_fm_shifter", &hfm_rust)
             },
         )
         .expect("lower harmonic_fm_shifter.rs");
@@ -3552,17 +3474,14 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let fmo_pkg = lower_rust_dsp_to_blood(
             &fmo_src,
             &LowerConfig {
-                package_name: "lowered_fm_operator",
                 struct_name: Some("FmOperator"),
-                spec: fmo_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "DEFAULTS".into(),
                     blood_type: "[f32; 9]".into(),
                     clamp_range: None,
                 }],
-                meter_method: None,
-                tail: LowerTailSpec::Zero,
+                ..LowerConfig::for_factory("lowered_fm_operator", &fmo_rust)
             },
         )
         .expect("lower fm_operator.rs");
@@ -3576,17 +3495,20 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         let eq8_pkg = lower_rust_dsp_to_blood(
             &eq8_src,
             &LowerConfig {
-                package_name: "lowered_eq8",
                 struct_name: Some("Eq8"),
-                spec: eq8_rust.spec(),
                 ctor_args: vec![CtorArgBinding {
                     config_key: None,
                     default_blood: "fn_defaults()".into(),
                     blood_type: "[f32; 42]".into(),
                     clamp_range: None,
                 }],
-                meter_method: Some("response_db_at"),
-                tail: LowerTailSpec::Zero,
+                meter: LowerMeterSpec::LogFreqResponse {
+                    method: "response_db_at",
+                    bins: 64,
+                    min_hz: 20.0,
+                    max_hz: 20_000.0,
+                },
+                ..LowerConfig::for_factory("lowered_eq8", &eq8_rust)
             },
         )
         .expect("lower eq8.rs");
@@ -3803,5 +3725,475 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 SkipReason::TargetUnsupported(host)
             );
         }
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn grug_round1_regressions_capabilities_optional_ports_and_ast_safety() {
+        let root = workspace_root();
+
+        // 1. P0 #1: Optional ports emit `manifold_node_set_port_masks` and pass `null` when
+        //    disconnected (`Vocoder` optional modulator, `FmOperator` optional sync/pm).
+        let voc_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/vocoder.rs"))
+                .expect("read vocoder.rs");
+        let voc_rust = manifold_pack_spectral::pack::vocoder_factory();
+        let voc_pkg = lower_rust_dsp_to_blood(
+            &voc_src,
+            &LowerConfig {
+                struct_name: Some("Vocoder"),
+                ..LowerConfig::for_factory("lowered_vocoder", &voc_rust)
+            },
+        )
+        .expect("lower vocoder");
+        assert!(voc_pkg.lib_blood.contains("manifold_node_set_port_masks"));
+        assert!(voc_pkg.lib_blood.contains("std.ffi.Ptr.null<f32>()"));
+
+        // P0 #7: Wrong constructor arity must fail cleanly with `LowerError`.
+        let bad_ctor = lower_rust_dsp_to_blood(
+            &voc_src,
+            &LowerConfig {
+                struct_name: Some("Vocoder"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "0.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_vocoder_bad", &voc_rust)
+            },
+        );
+        assert!(
+            matches!(bad_ctor, Err(LowerError::UnsupportedConstruct(_))),
+            "wrong ctor arity must fail lowering"
+        );
+
+        // 2. P0 #2: Nested `capabilities` + `alwaysActive` round-trip through manifest parser
+        //    and oracle fails closed on mismatch!
+        let sa_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/spectrum_analyzer.rs"),
+        )
+        .expect("read spectrum_analyzer.rs");
+        let sa_rust = manifold_pack_spectral::pack::spectrum_analyzer_factory();
+        let sa_pkg = lower_rust_dsp_to_blood(
+            &sa_src,
+            &LowerConfig {
+                struct_name: Some("SpectrumAnalyzer"),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("sensitivity".into()),
+                        default_blood: "1.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("smoothing".into()),
+                        default_blood: "0.85f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("floorDb".into()),
+                        default_blood: "-72.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                ],
+                meter_method: Some("band"),
+                ..LowerConfig::for_factory("lowered_sa", &sa_rust)
+            },
+        )
+        .expect("lower spectrum_analyzer");
+        assert!(sa_pkg.lib_blood.contains("\\\"alwaysActive\\\":true"));
+
+        // Verify `parse_manifest_specs` parses canonical nested `capabilities` + `alwaysActive`.
+        let manifest_json = r#"{
+            "schemaVersion": 1,
+            "nodes": [{
+                "typeId": "test/cap-node",
+                "displayName": "Cap Node",
+                "version": "0.1.0",
+                "inputs": [{"name": "in", "signal": "audio"}],
+                "outputs": [{"name": "out", "signal": "audio"}],
+                "parameters": [],
+                "alwaysActive": true,
+                "capabilities": {
+                    "transfersLiveState": true,
+                    "supportsAtomicParameterCommit": true
+                }
+            }]
+        }"#;
+        let parsed = parse_manifest_specs(manifest_json).expect("parse nested capabilities");
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].always_active);
+        assert!(parsed[0].capabilities.transfers_live_state);
+        assert!(parsed[0].capabilities.supports_atomic_parameter_commit);
+
+        // Verify `oracle::evaluate_equivalence` fails closed when `always_active` or `capabilities` differ!
+        struct CapOverrideFactory {
+            inner: RefGainFactory,
+            caps: NodeCapabilities,
+            always_active: bool,
+        }
+        impl CustomNodeFactory for CapOverrideFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                self.inner.spec()
+            }
+            fn capabilities(&self) -> NodeCapabilities {
+                self.caps
+            }
+            fn always_active(&self) -> bool {
+                self.always_active
+            }
+            fn prepare(
+                &self,
+                config: &CustomNodeConfig,
+                sample_rate: f32,
+                max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, manifold_node::GraphError> {
+                self.inner.prepare(config, sample_rate, max_frames)
+            }
+        }
+        let ref_active = CapOverrideFactory {
+            inner: RefGainFactory::clean(),
+            caps: NodeCapabilities::NONE,
+            always_active: true,
+        };
+        let cand_inactive = CapOverrideFactory {
+            inner: RefGainFactory::clean(),
+            caps: NodeCapabilities::NONE,
+            always_active: false,
+        };
+        let rep = evaluate_equivalence(
+            &ref_active,
+            &cand_inactive,
+            48_000.0,
+            OracleThresholds::default(),
+        );
+        assert!(
+            !rep.passed,
+            "oracle must fail closed on always_active mismatch"
+        );
+
+        let ref_atomic = CapOverrideFactory {
+            inner: RefGainFactory::clean(),
+            caps: NodeCapabilities {
+                supports_atomic_parameter_commit: true,
+                ..NodeCapabilities::NONE
+            },
+            always_active: false,
+        };
+        let rep_caps = evaluate_equivalence(
+            &ref_atomic,
+            &cand_inactive,
+            48_000.0,
+            OracleThresholds::default(),
+        );
+        assert!(
+            !rep_caps.passed,
+            "oracle must fail closed on capabilities mismatch"
+        );
+
+        // 3. P0 #3: `lower_local` AST safety — never silently drop conditions or bodies!
+        let dummy_spec = CustomNodeSpec {
+            type_id: "test/ast-safety".into(),
+            display_name: "AstSafety".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "p", "P", 0.0, 1.0, 0.5, "")],
+        };
+        let base_cfg = LowerConfig {
+            struct_name: Some("AstNode"),
+            ..LowerConfig::for_spec("lowered_ast", &dummy_spec)
+        };
+
+        // 3a. Conditional input alias `let src = if self.swap { in_r } else { in_l };` MUST
+        //     preserve the runtime `if __self.swap` branch!
+        let cond_alias_src = r#"
+            pub struct AstNode { swap: bool }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { swap: false } }
+                pub fn set_parameter(&mut self, id: u32, v: f32) -> bool { if id == 0 { self.swap = v >= 0.5; true } else { false } }
+                pub fn target_parameter(&self, id: u32) -> Option<f32> { if id == 0 { Some(if self.swap { 1.0 } else { 0.0 }) } else { None } }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [in_l, in_r] = input;
+                    let [out_l, out_r] = output;
+                    let frames = in_l.len().min(out_l.len());
+                    let src = if self.swap { in_r } else { in_l };
+                    for i in 0..frames {
+                        out_l[i] = src[i];
+                        out_r[i] = src[i];
+                    }
+                }
+            }
+        "#;
+        let cond_pkg = lower_rust_dsp_to_blood(cond_alias_src, &base_cfg)
+            .expect("conditional input alias lowers");
+        assert!(
+            cond_pkg
+                .lib_blood
+                .contains("if __self.swap { in_r } else { in_l }"),
+            "conditional input alias must preserve runtime branch"
+        );
+
+        // 3b. Non-zeroing closure on `&mut Option<&mut [&mut [f32]]>` MUST NOT be hijacked into fill(0.0)!
+        let bad_zero_band_src = r#"
+            pub struct AstNode { gain: f32 }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { gain: 0.5 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: &[&[f32]], mut out_band: Option<&mut [&mut [f32]]>) {
+                    let scale_band = |band: &mut Option<&mut [&mut [f32]]>| {
+                        if let Some(out) = band.as_deref_mut() {
+                            for ch in out.iter_mut() {
+                                ch.fill(0.5);
+                            }
+                        }
+                    };
+                    scale_band(&mut out_band);
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(bad_zero_band_src, &base_cfg).is_err(),
+            "non-zeroing closure on `&mut Option<&mut [&mut [f32]]>` must be rejected"
+        );
+
+        // 4. P0 #5: `continue` inside writeback loop and `break` inside `.chain()` must be rejected!
+        let bad_continue_writeback_src = r#"
+            pub struct AstNode { arr: [f32; 4] }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { arr: [0.0; 4] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [in_l, _] = input;
+                    let [out_l, out_r] = output;
+                    for s in self.arr.iter_mut() {
+                        *s += 1.0;
+                        if *s > 0.5 { continue; }
+                        *s *= 0.5;
+                    }
+                    let frames = in_l.len().min(out_l.len());
+                    for i in 0..frames {
+                        out_l[i] = self.arr[0];
+                        out_r[i] = self.arr[1];
+                    }
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(bad_continue_writeback_src, &base_cfg).is_err(),
+            "`continue` inside writeback iter_mut loop must be rejected"
+        );
+
+        let bad_chain_break_src = r#"
+            pub struct AstNode { a: [f32; 2], b: [f32; 2] }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { a: [1.0; 2], b: [2.0; 2] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [in_l, _] = input;
+                    let [out_l, out_r] = output;
+                    let mut sum = 0.0f32;
+                    for &x in self.a.iter().chain(self.b.iter()) {
+                        sum += x;
+                        if sum > 0.5 { break; }
+                    }
+                    let frames = in_l.len().min(out_l.len());
+                    for i in 0..frames { out_l[i] = sum; out_r[i] = sum; }
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(bad_chain_break_src, &base_cfg).is_err(),
+            "`break` inside multi-loop `.chain()` must be rejected"
+        );
+
+        // 5. P0 #6: Guarded `Pat::Ident` catch-all match arm binds `v` BEFORE evaluating guard!
+        let guarded_match_src = r#"
+            pub struct AstNode { mode: u32 }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { mode: 0 } }
+                pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+                    self.mode = match id {
+                        0 => 1,
+                        v if v > 2 => v + 1,
+                        _ => 0,
+                    };
+                    v.is_finite()
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.mode as f32) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [in_l, in_r] = input;
+                    let [out_l, out_r] = output;
+                    let frames = in_l.len().min(out_l.len());
+                    for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+                }
+            }
+        "#;
+        let gm_pkg = lower_rust_dsp_to_blood(guarded_match_src, &base_cfg)
+            .expect("guarded Pat::Ident catch-all match lowers");
+        let bind_pos = gm_pkg.lib_blood.find("let v: u32 = id").expect("binds v");
+        let guard_pos = gm_pkg
+            .lib_blood
+            .find("if (v > 2u32)")
+            .expect("evaluates guard");
+        assert!(
+            bind_pos < guard_pos,
+            "guarded Pat::Ident arm must bind `v` BEFORE evaluating `if (v > 2u32)`"
+        );
+
+        // 6. P1 #10: `transfers_live_state: true` on a `Ring`-owning node MUST be rejected!
+        let ap_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/allpass.rs"))
+            .expect("read allpass.rs");
+        let ap_rust = manifold_pack_fx::pack::allpass_factory();
+        let bad_ring_live = lower_rust_dsp_to_blood(
+            &ap_src,
+            &LowerConfig {
+                struct_name: Some("Allpass"),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("maxDelayMs".into()),
+                        default_blood: "2000.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "DEFAULTS".into(),
+                        blood_type: "[f32; 2]".into(),
+                        clamp_range: None,
+                    },
+                ],
+                capabilities: NodeCapabilities {
+                    transfers_live_state: true,
+                    ..NodeCapabilities::NONE
+                },
+                ..LowerConfig::for_factory("lowered_allpass_bad_live", &ap_rust)
+            },
+        );
+        assert!(
+            matches!(bad_ring_live, Err(LowerError::UnsupportedConstruct(_))),
+            "Ring-owning node must reject raw POD transfers_live_state"
+        );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_wave_c2_formant_and_oversampled_nonlinear_nodes() {
+        let root = workspace_root();
+
+        // 1. FormantFilter: 3-band vowel filter with ADAA saturation + loudness tracking
+        let ff_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/formant_filter.rs"))
+                .expect("read formant_filter.rs");
+        let ff_rust = manifold_pack_fx::pack::formant_filter_factory();
+        let ff_pkg = lower_rust_dsp_to_blood(
+            &ff_src,
+            &LowerConfig {
+                struct_name: Some("FormantFilter"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_formant_filter", &ff_rust)
+            },
+        )
+        .expect("lower formant_filter.rs");
+        assert!(ff_pkg.lib_blood.contains("adaa_"));
+
+        // 2. Distortion: ADAA tube saturator wrapped in OversampleStage (2x) + live state handoff
+        let dist_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/distortion.rs"))
+                .expect("read distortion.rs");
+        let dist_rust = manifold_pack_fx::pack::distortion_factory();
+        let dist_pkg = lower_rust_dsp_to_blood_oversampled(
+            &dist_src,
+            &LowerConfig {
+                struct_name: Some("Distortion"),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "4.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "0.7f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "0.8f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                ],
+                ..LowerConfig::for_factory("lowered_distortion", &dist_rust)
+            },
+            2,
+        )
+        .expect("lower distortion.rs oversampled");
+        assert!(dist_pkg.lib_blood.contains("Oversampler2x"));
+        assert!(dist_pkg.lib_blood.contains("manifold_node_export_state"));
+
+        // 3. WaveShaper: 7-curve ADAA wave shaper wrapped in OversampleStage (2x)
+        let ws_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/waveshaper.rs"))
+                .expect("read waveshaper.rs");
+        let ws_rust = manifold_pack_fx::pack::wave_shaper_factory();
+        let ws_pkg = lower_rust_dsp_to_blood_oversampled(
+            &ws_src,
+            &LowerConfig {
+                struct_name: Some("WaveShaper"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 7]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_wave_shaper", &ws_rust)
+            },
+            2,
+        )
+        .expect("lower waveshaper.rs oversampled");
+        assert!(ws_pkg.lib_blood.contains("Oversampler2x"));
+        assert!(ws_pkg.lib_blood.contains("manifold_node_export_state"));
+
+        // 4. Wavefolder: 4-topology ADAA2 wavefolder wrapped in OversampleStage (2x)
+        let wf_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/wavefolder.rs"))
+                .expect("read wavefolder.rs");
+        let wf_rust = manifold_pack_fx::pack::wavefolder_factory();
+        let wf_pkg = lower_rust_dsp_to_blood_oversampled(
+            &wf_src,
+            &LowerConfig {
+                struct_name: Some("Wavefolder"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_wavefolder", &wf_rust)
+            },
+            2,
+        )
+        .expect("lower wavefolder.rs oversampled");
+        assert!(wf_pkg.lib_blood.contains("Oversampler2x"));
+        assert!(wf_pkg.lib_blood.contains("manifold_node_export_state"));
     }
 }

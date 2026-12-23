@@ -15,15 +15,34 @@ const FRAC_PI_4_F32: f32 = 0.7853981633974483f32
 const SQRT_2_F32: f32 = 1.4142135623730951f32
 const PI_F64: f64 = 3.14159265358979323846
 const TAU_F64: f64 = 6.28318530717958647692
+const FRAC_PI_2_F64: f64 = 1.57079632679489661923
+const FRAC_2_PI_F64: f64 = 0.63661977236758134308
 const SQRT_2_F64: f64 = 1.41421356237309504880
 const FRAC_1_PI_F32: f32 = 0.3183098861837907f32
 const FRAC_2_PI_F32: f32 = 0.6366197723675814f32
 
-@inline fn cosh_f64(x: f64) -> f64 { 0.5 * (std.f64.exp(x) + std.f64.exp(0.0 - x)) }
+@inline
+fn cosh_f64(x: f64) -> f64 {
+    let ax: f64 = if x < 0.0 { 0.0 - x } else { x }
+    if ax > 20.0 {
+        std.f64.exp(ax - 0.6931471805599453)
+    } else {
+        0.5 * (std.f64.exp(ax) + std.f64.exp(0.0 - ax))
+    }
+}
+@inline fn cosh_f32(x: f32) -> f32 { cosh_f64(x.to_f64()).to_f32() }
 @inline fn log10_f64(x: f64) -> f64 { std.f64.ln(x) * 0.43429448190325182765 }
 @inline fn ln_1p_f32(x: f32) -> f32 { std.f64.ln(1.0 + x.to_f64()).to_f32() }
+@inline fn ln_1p_f64(x: f64) -> f64 { std.f64.ln(1.0 + x) }
 
 @inline fn is_finite_f32(x: f32) -> bool { (x - x) == 0.0f32 }
+@inline fn is_finite_f64(x: f64) -> bool { (x - x) == 0.0 }
+@inline
+fn rem_euclid_f32(a: f32, b: f32) -> f32 {
+    let bm: f32 = if b < 0.0f32 { 0.0f32 - b } else { b }
+    let r: f32 = a - std.f32.floor(a / bm) * bm
+    if r < 0.0f32 { r + bm } else if r >= bm { r - bm } else { r }
+}
 @inline fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 - x } else { x } }
 @inline fn abs_f64(x: f64) -> f64 { if x < 0.0 { 0.0 - x } else { x } }
 @inline fn min_f32(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
@@ -732,6 +751,7 @@ const OS_MAX_SIDE: u64 = 16u64
 const OS_MAX_HISTORY: u64 = 32u64
 const OS_STAGE1_SIDE: u64 = 15u64
 const OS_STAGE2_SIDE: u64 = 7u64
+const OS_STAGE3_SIDE: u64 = 5u64
 
 @inline
 fn os_bessel_i0(x: f64) -> f64 {
@@ -1005,6 +1025,324 @@ fn oversampler4x_reset(mut o: Oversampler4x) {
 fn oversampler4x_latency(o: Oversampler4x) -> u64 {
     (2u64 * half_band_taps_centre(o.up1.taps) + half_band_taps_centre(o.up2.taps) + 1u64) / 2u64
 }
+
+@repr(C) @derive(Copy)
+pub struct Oversampler8x {
+    up1: OsInterpolator,
+    up2: OsInterpolator,
+    up3: OsInterpolator,
+    down3: OsDecimator,
+    down2: OsDecimator,
+    down1: OsDecimator,
+    align4: [f32; 2],
+}
+
+fn oversampler8x_new() -> Oversampler8x {
+    let stage1: HalfBandTaps = half_band_taps_design(OS_STAGE1_SIDE, 110.0)
+    let stage2: HalfBandTaps = half_band_taps_design(OS_STAGE2_SIDE, 110.0)
+    let stage3: HalfBandTaps = half_band_taps_design(OS_STAGE3_SIDE, 110.0)
+    Oversampler8x {
+        up1: os_interp_new(stage1),
+        up2: os_interp_new(stage2),
+        up3: os_interp_new(stage3),
+        down3: os_decim_new(stage3),
+        down2: os_decim_new(stage2),
+        down1: os_decim_new(stage1),
+        align4: [0.0f32; 2],
+    }
+}
+
+fn oversampler8x_reset(mut o: Oversampler8x) {
+    os_interp_reset(mut o.up1)
+    os_interp_reset(mut o.up2)
+    os_interp_reset(mut o.up3)
+    os_decim_reset(mut o.down3)
+    os_decim_reset(mut o.down2)
+    os_decim_reset(mut o.down1)
+    o.align4 = [0.0f32; 2]
+}
+
+@inline @overflow(wrap)
+fn oversampler8x_latency(o: Oversampler8x) -> u64 {
+    let stage3_at_2x: u64 = (half_band_taps_centre(o.up3.taps) + 1u64) / 2u64
+    let stage2_and_3_at_1x: u64 = (half_band_taps_centre(o.up2.taps) + stage3_at_2x) / 2u64
+    half_band_taps_centre(o.up1.taps) + stage2_and_3_at_1x
+}
+"#;
+
+pub const BLOOD_ADAA_HELPERS: &str = r#"
+const CURVE_TANH: u8 = 0u8
+const CURVE_TUBE: u8 = 1u8
+const CURVE_ARCTANGENT: u8 = 2u8
+const CURVE_HARD_CLIP: u8 = 3u8
+const CURVE_FOLD: u8 = 4u8
+const CURVE_ALGEBRAIC: u8 = 5u8
+const CURVE_SOFT_KNEE: u8 = 6u8
+
+const ADAA_SMALL_STEP: f32 = 0.5f32
+const ADAA_TANH_INTEGRAL_LIMIT: f32 = 2.3483865f32
+const ADAA_TUBE_FLOOR: f32 = 0.8f32
+const ADAA_DIODE_POS: f32 = 0.95f32
+const ADAA_DIODE_NEG: f32 = 0.42f32
+
+@inline
+fn adaa_tanh_integral(x: f32) -> f32 {
+    let m: f32 = abs_f32(x)
+    if m >= 3.0f32 {
+        m - 3.0f32 + ADAA_TANH_INTEGRAL_LIMIT
+    } else {
+        let x2: f32 = x * x
+        x2 * (1.0f32 / 18.0f32) + (4.0f32 / 3.0f32) * ln_1p_f32(x2 * (1.0f32 / 3.0f32))
+    }
+}
+
+@inline
+fn adaa_curve_from_index(idx: u64) -> u8 {
+    if idx == 1u64 { CURVE_TUBE }
+    else if idx == 2u64 { CURVE_ARCTANGENT }
+    else if idx == 3u64 { CURVE_HARD_CLIP }
+    else if idx == 4u64 { CURVE_FOLD }
+    else if idx == 5u64 { CURVE_ALGEBRAIC }
+    else if idx == 6u64 { CURVE_SOFT_KNEE }
+    else { CURVE_TANH }
+}
+
+@inline
+fn adaa_curve_value(curve: u8, x: f32) -> f32 {
+    if curve == CURVE_TANH {
+        fast_tanh(x)
+    } else if curve == CURVE_TUBE {
+        if x >= 0.0f32 { fast_tanh(x) } else { ADAA_TUBE_FLOOR * fast_tanh(x * (1.0f32 / ADAA_TUBE_FLOOR)) }
+    } else if curve == CURVE_ARCTANGENT {
+        FRAC_2_PI_F32 * std.f32.atan(x * 1.5f32)
+    } else if curve == CURVE_HARD_CLIP {
+        clamp_f32(x, -1.0f32, 1.0f32)
+    } else if curve == CURVE_FOLD {
+        let m: f32 = abs_f32(x)
+        let folded: f32 = if m <= 1.0f32 { m } else { max_f32(2.0f32 - m, -1.0f32) }
+        std.f32.copysign(folded, x) * (if folded < 0.0f32 { -1.0f32 } else { 1.0f32 })
+    } else if curve == CURVE_ALGEBRAIC {
+        x / std.f32.sqrt(1.0f32 + x * x)
+    } else {
+        if x >= 0.0f32 { ADAA_DIODE_POS * fast_tanh(x * (1.0f32 / ADAA_DIODE_POS)) }
+        else { ADAA_DIODE_NEG * fast_tanh(x * (1.0f32 / ADAA_DIODE_NEG)) }
+    }
+}
+
+@inline
+fn adaa_curve_integral(curve: u8, x: f32) -> f32 {
+    if curve == CURVE_TANH {
+        adaa_tanh_integral(x)
+    } else if curve == CURVE_TUBE {
+        if x >= 0.0f32 { adaa_tanh_integral(x) }
+        else { ADAA_TUBE_FLOOR * ADAA_TUBE_FLOOR * adaa_tanh_integral(x * (1.0f32 / ADAA_TUBE_FLOOR)) }
+    } else if curve == CURVE_ARCTANGENT {
+        let scaled: f32 = 1.5f32 * x
+        FRAC_2_PI_F32 * (x * std.f32.atan(scaled) - ln_1p_f32(scaled * scaled) * (1.0f32 / 3.0f32))
+    } else if curve == CURVE_HARD_CLIP {
+        let m: f32 = abs_f32(x)
+        if m <= 1.0f32 { 0.5f32 * x * x } else { m - 0.5f32 }
+    } else if curve == CURVE_FOLD {
+        let m: f32 = abs_f32(x)
+        if m <= 1.0f32 { 0.5f32 * x * x }
+        else if m <= 3.0f32 { 2.0f32 * m - 0.5f32 * x * x - 1.0f32 }
+        else { 3.5f32 - m }
+    } else if curve == CURVE_ALGEBRAIC {
+        std.f32.sqrt(1.0f32 + x * x)
+    } else {
+        if x >= 0.0f32 { ADAA_DIODE_POS * ADAA_DIODE_POS * adaa_tanh_integral(x * (1.0f32 / ADAA_DIODE_POS)) }
+        else { ADAA_DIODE_NEG * ADAA_DIODE_NEG * adaa_tanh_integral(x * (1.0f32 / ADAA_DIODE_NEG)) }
+    }
+}
+
+@inline
+fn adaa_curve_average(curve: u8, a: f32, b: f32, mut at_a: f32) -> f32 {
+    if curve == CURVE_ALGEBRAIC {
+        return (a + b) / (std.f32.sqrt(1.0f32 + a * a) + std.f32.sqrt(1.0f32 + b * b))
+    }
+    let step: f32 = b - a
+    let q_lim: f32 = if curve == CURVE_HARD_CLIP || curve == CURVE_FOLD { 0.01f32 } else { ADAA_SMALL_STEP }
+    if abs_f32(step) < q_lim {
+        at_a = 0.0f32 / 0.0f32
+        let centre: f32 = 0.5f32 * (a + b)
+        let reach: f32 = step * 0.28867513f32
+        return 0.5f32 * (adaa_curve_value(curve, centre - reach) + adaa_curve_value(curve, centre + reach))
+    }
+    let from: f32 = if at_a != at_a { adaa_curve_integral(curve, a) } else { at_a }
+    let to: f32 = adaa_curve_integral(curve, b)
+    at_a = to
+    (to - from) / step
+}
+
+@repr(C) @derive(Copy)
+pub struct Emphasis {
+    y: f32,
+}
+
+@inline fn emphasis_default() -> Emphasis { Emphasis { y: 0.0f32 } }
+
+@inline
+fn emphasis_process(mut e: Emphasis, x: f32) -> f32 {
+    e.y = 1.3f32 * x - 0.3f32 * e.y
+    e.y
+}
+
+@inline fn emphasis_level(e: Emphasis) -> f32 { abs_f32(e.y) }
+
+@repr(C) @derive(Copy)
+pub struct FoldAdaa2 {
+    x1: f64,
+    f1_1: f64,
+    f2_1: f64,
+    d1_prev: f64,
+    dx_prev: f64,
+    primed: bool,
+}
+
+@inline
+fn fold_adaa2_value(x: f64) -> f64 {
+    let m: f64 = abs_f64(x)
+    let folded: f64 = if m <= 1.0 { m } else { max_f64(2.0 - m, -1.0) }
+    if x >= 0.0 { folded } else { 0.0 - folded }
+}
+
+@inline
+fn fold_adaa2_f1(x: f64) -> f64 {
+    let m: f64 = abs_f64(x)
+    if m <= 1.0 { 0.5 * m * m }
+    else if m <= 3.0 { 2.0 * m - 0.5 * m * m - 1.0 }
+    else { 3.5 - m }
+}
+
+@inline
+fn fold_adaa2_f2(x: f64) -> f64 {
+    let m: f64 = abs_f64(x)
+    let v: f64 = if m <= 1.0 { m * m * m * (1.0 / 6.0) }
+        else if m <= 3.0 { m * m - m * m * m * (1.0 / 6.0) - m + (1.0 / 3.0) }
+        else { 3.5 * m - 0.5 * m * m - (25.0 / 6.0) }
+    if x >= 0.0 { v } else { 0.0 - v }
+}
+
+@inline
+fn fold_adaa2_new() -> FoldAdaa2 {
+    FoldAdaa2 { x1: 0.0, f1_1: 0.0, f2_1: 0.0, d1_prev: 0.0, dx_prev: 0.0, primed: false }
+}
+
+@inline
+fn fold_adaa2_settle_at(mut f: FoldAdaa2, driven: f32) {
+    let x: f64 = driven.to_f64()
+    let f1: f64 = fold_adaa2_f1(x)
+    f.x1 = x
+    f.f1_1 = f1
+    f.f2_1 = fold_adaa2_f2(x)
+    f.d1_prev = f1
+    f.dx_prev = 0.0
+    f.primed = true
+}
+
+@inline
+fn fold_adaa2_left_ramp_small(x0: f64, dx: f64) -> f64 {
+    let u1: f64 = 0.5 - 0.2886751345948129
+    let u2: f64 = 0.5 + 0.2886751345948129
+    0.5 * (u1 * fold_adaa2_value(x0 + u1 * dx) + u2 * fold_adaa2_value(x0 + u2 * dx))
+}
+
+@inline
+fn fold_adaa2_right_ramp_small(x1: f64, dx: f64) -> f64 {
+    let u1: f64 = 0.5 - 0.2886751345948129
+    let u2: f64 = 0.5 + 0.2886751345948129
+    0.5 * ((1.0 - u1) * fold_adaa2_value(x1 + u1 * dx) + (1.0 - u2) * fold_adaa2_value(x1 + u2 * dx))
+}
+
+@inline
+fn fold_adaa2_process(mut f: FoldAdaa2, driven: f32) -> f32 {
+    let x2: f64 = driven.to_f64()
+    let f1_2: f64 = fold_adaa2_f1(x2)
+    let f2_2: f64 = fold_adaa2_f2(x2)
+    if !f.primed {
+        f.x1 = x2
+        f.f1_1 = f1_2
+        f.f2_1 = f2_2
+        f.d1_prev = f1_2
+        f.dx_prev = 0.0
+        f.primed = true
+        return fold_adaa2_value(x2).to_f32()
+    }
+    let dx_curr: f64 = x2 - f.x1
+    let d1_curr: f64 = 0.0
+    let right_ramp: f64 = 0.0
+    if abs_f64(dx_curr) >= 1.0e-4 {
+        d1_curr = (f2_2 - f.f2_1) / dx_curr
+        right_ramp = (d1_curr - f.f1_1) / dx_curr
+    } else {
+        let mid: f64 = 0.5 * (f.x1 + x2)
+        d1_curr = fold_adaa2_f1(mid)
+        right_ramp = fold_adaa2_right_ramp_small(f.x1, dx_curr)
+    }
+    let left_ramp: f64 = if abs_f64(f.dx_prev) >= 1.0e-4 {
+        (f.f1_1 - f.d1_prev) / f.dx_prev
+    } else {
+        fold_adaa2_left_ramp_small(f.x1 - f.dx_prev, f.dx_prev)
+    }
+    let out: f64 = left_ramp + right_ramp
+    f.x1 = x2
+    f.f1_1 = f1_2
+    f.f2_1 = f2_2
+    f.d1_prev = d1_curr
+    f.dx_prev = dx_curr
+    out.to_f32()
+}
+
+@repr(C) @derive(Copy)
+pub struct Shaper {
+    emphasis: Emphasis,
+    previous: f32,
+    integral: f32,
+    fold_adaa2: FoldAdaa2,
+    curve: u8,
+}
+
+@inline
+fn shaper_new() -> Shaper {
+    Shaper {
+        emphasis: emphasis_default(),
+        previous: 0.0f32,
+        integral: 0.0f32 / 0.0f32,
+        fold_adaa2: fold_adaa2_new(),
+        curve: CURVE_TANH,
+    }
+}
+
+@inline fn shaper_reset(mut s: Shaper) { s = shaper_new() }
+
+@inline
+fn shaper_settle_at(mut s: Shaper, driven: f32) {
+    s.emphasis = emphasis_default()
+    s.previous = driven
+    s.integral = 0.0f32 / 0.0f32
+    fold_adaa2_settle_at(mut s.fold_adaa2, driven)
+}
+
+@inline
+fn shaper_process(mut s: Shaper, curve: u8, signal: f32, gain: f32, offset: f32) -> f32 {
+    if curve != s.curve {
+        s.curve = curve
+        s.integral = 0.0f32 / 0.0f32
+        if curve == CURVE_FOLD {
+            fold_adaa2_settle_at(mut s.fold_adaa2, s.previous)
+        }
+    }
+    let driven: f32 = emphasis_process(mut s.emphasis, signal) * gain + offset
+    let shaped: f32 = if curve == CURVE_FOLD {
+        fold_adaa2_process(mut s.fold_adaa2, driven)
+    } else {
+        adaa_curve_average(curve, s.previous, driven, mut s.integral)
+    }
+    s.previous = driven
+    shaped
+}
+
+@inline fn shaper_level(s: Shaper) -> f32 { emphasis_level(s.emphasis) }
 "#;
 
 pub const RT_MEM_C: &str = include_str!("rt_mem.c");

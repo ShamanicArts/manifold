@@ -43,9 +43,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerTailSpec,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerMeterSpec, LowerTailSpec,
     OracleThresholds, PromotionEntry, PromotionManifest, evaluate_equivalence,
-    lower_rust_dsp_to_blood,
+    lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
 use manifold_node::custom_node::CustomNodeFactory;
 
@@ -76,6 +76,18 @@ fn compile_and_verify(
     out_root: &Path,
     manifest: &mut PromotionManifest,
 ) {
+    compile_and_verify_with_os(label, rust_src, cfg, None, rust_factory, out_root, manifest);
+}
+
+fn compile_and_verify_with_os(
+    label: &str,
+    rust_src: &str,
+    cfg: &LowerConfig<'_>,
+    oversample_default: Option<u32>,
+    rust_factory: &dyn CustomNodeFactory,
+    out_root: &Path,
+    manifest: &mut PromotionManifest,
+) {
     let filter = std::env::var("MANIFOLD_BLOOD_ONLY").ok();
     if let Some(ref f) = filter
         && !f
@@ -86,7 +98,12 @@ fn compile_and_verify(
     }
     println!("\n============================================================");
     println!("Lowering `{}` ({})", cfg.spec.type_id, label);
-    let lowered = match lower_rust_dsp_to_blood(rust_src, cfg) {
+    let lowered_res = if let Some(def_factor) = oversample_default {
+        lower_rust_dsp_to_blood_oversampled(rust_src, cfg, def_factor)
+    } else {
+        lower_rust_dsp_to_blood(rust_src, cfg)
+    };
+    let lowered = match lowered_res {
         Ok(pkg) => pkg,
         Err(err) => {
             println!("  [DECLINED -> KEEP RUST] {err}");
@@ -198,11 +215,12 @@ fn compile_and_verify(
     println!("  [ORACLE SCENARIOS vs real manifold-pack-fx Rust factory]");
     for sc in &report.scenarios {
         println!(
-            "    [{status}] {name:<25} samples={samples:<6} max_diff={max:.3e} rms_diff={rms:.3e}{err}",
+            "    [{status}] {name:<28} samples={samples:<6} max={max:.3e} rel={rel:.3e} rms={rms:.3e}{err}",
             status = if sc.passed { "PASS" } else { "FAIL" },
             name = sc.name,
             samples = sc.samples_compared,
             max = sc.max_abs_diff,
+            rel = sc.max_rel_diff,
             rms = sc.rms_diff,
             err = sc
                 .failure_reason
@@ -252,9 +270,7 @@ fn main() {
         "crates/manifold-pack-fx/src/mid_side.rs",
         &mid_side_src,
         &LowerConfig {
-            package_name: "lowered_mid_side",
             struct_name: Some("MidSide"),
-            spec: mid_side_rust.spec(),
             ctor_args: vec![
                 CtorArgBinding {
                     config_key: Some("mode".into()),
@@ -269,8 +285,7 @@ fn main() {
                     clamp_range: None,
                 },
             ],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_mid_side", &mid_side_rust)
         },
         &mid_side_rust,
         &out_root,
@@ -285,12 +300,9 @@ fn main() {
         "crates/manifold-pack-fx/src/noise_gate.rs",
         &noise_gate_src,
         &LowerConfig {
-            package_name: "lowered_noise_gate",
             struct_name: Some("NoiseGate"),
-            spec: noise_gate_rust.spec(),
-            ctor_args: vec![],
             meter_method: Some("gain_reduction_db"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_noise_gate", &noise_gate_rust)
         },
         &noise_gate_rust,
         &out_root,
@@ -306,9 +318,7 @@ fn main() {
         "crates/manifold-pack-fx/src/transient_shaper.rs",
         &ts_src,
         &LowerConfig {
-            package_name: "lowered_transient_shaper",
             struct_name: Some("TransientShaper"),
-            spec: ts_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
@@ -316,7 +326,7 @@ fn main() {
                 clamp_range: None,
             }],
             meter_method: Some("meter"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_transient_shaper", &ts_rust)
         },
         &ts_rust,
         &out_root,
@@ -331,9 +341,7 @@ fn main() {
         "crates/manifold-pack-fx/src/compressor.rs",
         &comp_src,
         &LowerConfig {
-            package_name: "lowered_compressor",
             struct_name: Some("Compressor"),
-            spec: comp_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "fn_defaults()".into(),
@@ -341,7 +349,7 @@ fn main() {
                 clamp_range: None,
             }],
             meter_method: Some("gain_reduction_db"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_compressor", &comp_rust)
         },
         &comp_rust,
         &out_root,
@@ -356,9 +364,7 @@ fn main() {
         "crates/manifold-pack-fx/src/allpass.rs",
         &ap_src,
         &LowerConfig {
-            package_name: "lowered_allpass",
             struct_name: Some("Allpass"),
-            spec: ap_rust.spec(),
             ctor_args: vec![
                 CtorArgBinding {
                     config_key: Some("maxDelayMs".into()),
@@ -373,8 +379,8 @@ fn main() {
                     clamp_range: None,
                 },
             ],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_allpass", &ap_rust)
         },
         &ap_rust,
         &out_root,
@@ -389,9 +395,7 @@ fn main() {
         "crates/manifold-pack-fx/src/comb.rs",
         &comb_src,
         &LowerConfig {
-            package_name: "lowered_comb",
             struct_name: Some("Comb"),
-            spec: comb_rust.spec(),
             ctor_args: vec![
                 CtorArgBinding {
                     config_key: Some("maxDelayMs".into()),
@@ -406,8 +410,8 @@ fn main() {
                     clamp_range: None,
                 },
             ],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_comb", &comb_rust)
         },
         &comb_rust,
         &out_root,
@@ -422,17 +426,15 @@ fn main() {
         "crates/manifold-pack-fx/src/stereo_delay.rs",
         &sd_src,
         &LowerConfig {
-            package_name: "lowered_stereo_delay",
             struct_name: Some("StereoDelay"),
-            spec: sd_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "fn_defaults()".into(),
                 blood_type: "[f32; 16]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_stereo_delay", &sd_rust)
         },
         &sd_rust,
         &out_root,
@@ -447,17 +449,14 @@ fn main() {
         "crates/manifold-pack-fx/src/bitcrusher.rs",
         &bc_src,
         &LowerConfig {
-            package_name: "lowered_bit_crusher",
             struct_name: Some("BitCrusher"),
-            spec: bc_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 5]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_bit_crusher", &bc_rust)
         },
         &bc_rust,
         &out_root,
@@ -473,9 +472,7 @@ fn main() {
         "crates/manifold-pack-fx/src/stereo_widener.rs",
         &sw_src,
         &LowerConfig {
-            package_name: "lowered_stereo_widener",
             struct_name: Some("StereoWidener"),
-            spec: sw_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
@@ -483,7 +480,7 @@ fn main() {
                 clamp_range: None,
             }],
             meter_method: Some("correlation"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_stereo_widener", &sw_rust)
         },
         &sw_rust,
         &out_root,
@@ -498,17 +495,15 @@ fn main() {
         "crates/manifold-pack-fx/src/reverse_delay.rs",
         &rd_src,
         &LowerConfig {
-            package_name: "lowered_reverse_delay",
             struct_name: Some("ReverseDelay"),
-            spec: rd_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 4]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_reverse_delay", &rd_rust)
         },
         &rd_rust,
         &out_root,
@@ -523,12 +518,9 @@ fn main() {
         "crates/manifold-pack-synth/src/chaos_osc.rs",
         &co_src,
         &LowerConfig {
-            package_name: "lowered_chaos_osc",
             struct_name: Some("ChaosOsc"),
-            spec: co_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
             tail: LowerTailSpec::Infinite,
+            ..LowerConfig::for_factory("lowered_chaos_osc", &co_rust)
         },
         &co_rust,
         &out_root,
@@ -543,17 +535,15 @@ fn main() {
         "crates/manifold-pack-fx/src/analog_filter.rs",
         &af_src,
         &LowerConfig {
-            package_name: "lowered_analog_filter",
             struct_name: Some("AnalogFilter"),
-            spec: af_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 8]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(0.5),
+            ..LowerConfig::for_factory("lowered_analog_filter", &af_rust)
         },
         &af_rust,
         &out_root,
@@ -568,17 +558,15 @@ fn main() {
         "crates/manifold-pack-fx/src/resonator.rs",
         &res_src,
         &LowerConfig {
-            package_name: "lowered_resonator",
             struct_name: Some("Resonator"),
-            spec: res_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 3]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(8.0),
+            ..LowerConfig::for_factory("lowered_resonator", &res_rust)
         },
         &res_rust,
         &out_root,
@@ -594,12 +582,9 @@ fn main() {
         "crates/manifold-pack-daw/src/loudness_meter.rs",
         &lm_src,
         &LowerConfig {
-            package_name: "lowered_loudness_meter",
             struct_name: Some("LoudnessMeter"),
-            spec: lm_rust.spec(),
-            ctor_args: vec![],
             meter_method: Some("meter"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_loudness_meter", &lm_rust)
         },
         &lm_rust,
         &out_root,
@@ -615,12 +600,9 @@ fn main() {
         "crates/manifold-pack-daw/src/channel_strip.rs",
         &cs_src,
         &LowerConfig {
-            package_name: "lowered_channel_strip",
             struct_name: Some("ChannelStrip"),
-            spec: cs_rust.spec(),
-            ctor_args: vec![],
             meter_method: Some("meter"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_channel_strip", &cs_rust)
         },
         &cs_rust,
         &out_root,
@@ -636,12 +618,8 @@ fn main() {
         "crates/manifold-pack-spatial/src/foa_rotator.rs",
         &fr_src,
         &LowerConfig {
-            package_name: "lowered_foa_rotator",
             struct_name: Some("FoaRotator"),
-            spec: fr_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_foa_rotator", &fr_rust)
         },
         &fr_rust,
         &out_root,
@@ -657,12 +635,8 @@ fn main() {
         "crates/manifold-pack-spatial/src/foa_decoder.rs",
         &fd_src,
         &LowerConfig {
-            package_name: "lowered_foa_decoder",
             struct_name: Some("FoaDecoder"),
-            spec: fd_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_foa_decoder", &fd_rust)
         },
         &fd_rust,
         &out_root,
@@ -677,12 +651,9 @@ fn main() {
         "crates/manifold-pack-daw/src/bus_mixer.rs",
         &bm_src,
         &LowerConfig {
-            package_name: "lowered_bus_mixer",
             struct_name: Some("BusMixer"),
-            spec: bm_rust.spec(),
-            ctor_args: vec![],
             meter_method: Some("meter"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_bus_mixer", &bm_rust)
         },
         &bm_rust,
         &out_root,
@@ -698,12 +669,8 @@ fn main() {
         "crates/manifold-pack-daw/src/crossfade_router.rs",
         &cr_src,
         &LowerConfig {
-            package_name: "lowered_crossfade_router",
             struct_name: Some("CrossfadeRouter"),
-            spec: cr_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_crossfade_router", &cr_rust)
         },
         &cr_rust,
         &out_root,
@@ -719,12 +686,8 @@ fn main() {
         "crates/manifold-pack-spatial/src/foa_mixer.rs",
         &fm_src,
         &LowerConfig {
-            package_name: "lowered_foa_mixer",
             struct_name: Some("FoaMixer"),
-            spec: fm_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_foa_mixer", &fm_rust)
         },
         &fm_rust,
         &out_root,
@@ -739,17 +702,15 @@ fn main() {
         "crates/manifold-pack-fx/src/modal_bank.rs",
         &mb_src,
         &LowerConfig {
-            package_name: "lowered_modal_bank",
             struct_name: Some("ModalBank"),
-            spec: mb_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 8]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(6.0),
+            ..LowerConfig::for_factory("lowered_modal_bank", &mb_rust)
         },
         &mb_rust,
         &out_root,
@@ -765,12 +726,9 @@ fn main() {
         "crates/manifold-pack-fx/src/multiband_dynamics.rs",
         &mbd_src,
         &LowerConfig {
-            package_name: "lowered_multiband_dynamics",
             struct_name: Some("MultibandDynamics"),
-            spec: mbd_rust.spec(),
-            ctor_args: vec![],
             meter_method: Some("meter"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_multiband_dynamics", &mbd_rust)
         },
         &mbd_rust,
         &out_root,
@@ -785,12 +743,8 @@ fn main() {
         "crates/manifold-pack-spectral/src/vocoder.rs",
         &voc_src,
         &LowerConfig {
-            package_name: "lowered_vocoder",
             struct_name: Some("Vocoder"),
-            spec: voc_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_vocoder", &voc_rust)
         },
         &voc_rust,
         &out_root,
@@ -807,9 +761,7 @@ fn main() {
         "crates/manifold-pack-spectral/src/spectrum_analyzer.rs",
         &sa_src,
         &LowerConfig {
-            package_name: "lowered_spectrum_analyzer",
             struct_name: Some("SpectrumAnalyzer"),
-            spec: sa_rust.spec(),
             ctor_args: vec![
                 CtorArgBinding {
                     config_key: Some("sensitivity".into()),
@@ -831,7 +783,7 @@ fn main() {
                 },
             ],
             meter_method: Some("band"),
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_spectrum_analyzer", &sa_rust)
         },
         &sa_rust,
         &out_root,
@@ -847,17 +799,14 @@ fn main() {
         "crates/manifold-pack-spectral/src/three_band_eq.rs",
         &eq3_src,
         &LowerConfig {
-            package_name: "lowered_three_band_eq",
             struct_name: Some("LegacyEq"),
-            spec: eq3_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 9]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_three_band_eq", &eq3_rust)
         },
         &eq3_rust,
         &out_root,
@@ -872,17 +821,15 @@ fn main() {
         "crates/manifold-pack-fx/src/phaser.rs",
         &ph_src,
         &LowerConfig {
-            package_name: "lowered_phaser",
             struct_name: Some("Phaser"),
-            spec: ph_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "fn_defaults()".into(),
                 blood_type: "[f32; 5]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
             tail: LowerTailSpec::Seconds(0.5),
+            ..LowerConfig::for_factory("lowered_phaser", &ph_rust)
         },
         &ph_rust,
         &out_root,
@@ -898,17 +845,14 @@ fn main() {
         "crates/manifold-pack-fx/src/frequency_shift.rs",
         &fs_src,
         &LowerConfig {
-            package_name: "lowered_frequency_shift",
             struct_name: Some("FrequencyShift"),
-            spec: fs_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 2]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_frequency_shift", &fs_rust)
         },
         &fs_rust,
         &out_root,
@@ -924,17 +868,14 @@ fn main() {
         "crates/manifold-pack-fx/src/multiband_split.rs",
         &mbs_src,
         &LowerConfig {
-            package_name: "lowered_multiband_split",
             struct_name: Some("MultibandSplit"),
-            spec: mbs_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 2]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_multiband_split", &mbs_rust)
         },
         &mbs_rust,
         &out_root,
@@ -951,17 +892,14 @@ fn main() {
         "crates/manifold-pack-spectral/src/harmonic_fm_shifter.rs",
         &hfm_src,
         &LowerConfig {
-            package_name: "lowered_harmonic_fm_shifter",
             struct_name: Some("HarmonicFmShifter"),
-            spec: hfm_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 4]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_harmonic_fm_shifter", &hfm_rust)
         },
         &hfm_rust,
         &out_root,
@@ -977,17 +915,14 @@ fn main() {
         "crates/manifold-pack-synth/src/fm_operator.rs",
         &fmo_src,
         &LowerConfig {
-            package_name: "lowered_fm_operator",
             struct_name: Some("FmOperator"),
-            spec: fmo_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "DEFAULTS".into(),
                 blood_type: "[f32; 9]".into(),
                 clamp_range: None,
             }],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_fm_operator", &fmo_rust)
         },
         &fmo_rust,
         &out_root,
@@ -1002,24 +937,133 @@ fn main() {
         "crates/manifold-pack-spectral/src/eq8.rs",
         &eq8_src,
         &LowerConfig {
-            package_name: "lowered_eq8",
             struct_name: Some("Eq8"),
-            spec: eq8_rust.spec(),
             ctor_args: vec![CtorArgBinding {
                 config_key: None,
                 default_blood: "fn_defaults()".into(),
                 blood_type: "[f32; 42]".into(),
                 clamp_range: None,
             }],
-            meter_method: Some("response_db_at"),
-            tail: LowerTailSpec::Zero,
+            meter: LowerMeterSpec::LogFreqResponse {
+                method: "response_db_at",
+                bins: 64,
+                min_hz: 20.0,
+                max_hz: 20_000.0,
+            },
+            ..LowerConfig::for_factory("lowered_eq8", &eq8_rust)
         },
         &eq8_rust,
         &out_root,
         &mut manifest,
     );
 
-    // 32. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 32. manifold/formant-filter (3-band resonant vowel filter with ADAA saturation & loudness tracking)
+    let ff_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/formant_filter.rs"))
+            .unwrap();
+    let ff_rust = manifold_pack_fx::pack::formant_filter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/formant_filter.rs",
+        &ff_src,
+        &LowerConfig {
+            struct_name: Some("FormantFilter"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 5]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_formant_filter", &ff_rust)
+        },
+        &ff_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 33. manifold/distortion (ADAA asymmetric tube saturator wrapped in OversampleStage default 2x)
+    let dist_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/distortion.rs")).unwrap();
+    let dist_rust = manifold_pack_fx::pack::distortion_factory();
+    compile_and_verify_with_os(
+        "crates/manifold-pack-fx/src/distortion.rs",
+        &dist_src,
+        &LowerConfig {
+            struct_name: Some("Distortion"),
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "4.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "0.7f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "0.8f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+            ],
+            ..LowerConfig::for_factory("lowered_distortion", &dist_rust)
+        },
+        Some(2),
+        &dist_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 34. manifold/wave-shaper (7-curve ADAA wave shaper wrapped in OversampleStage default 2x)
+    let ws_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/waveshaper.rs")).unwrap();
+    let ws_rust = manifold_pack_fx::pack::wave_shaper_factory();
+    compile_and_verify_with_os(
+        "crates/manifold-pack-fx/src/waveshaper.rs",
+        &ws_src,
+        &LowerConfig {
+            struct_name: Some("WaveShaper"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 7]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_wave_shaper", &ws_rust)
+        },
+        Some(2),
+        &ws_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 35. manifold/wavefolder (West-Coast 4-topology ADAA2 wavefolder wrapped in OversampleStage default 2x)
+    let wf_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/wavefolder.rs")).unwrap();
+    let wf_rust = manifold_pack_fx::pack::wavefolder_factory();
+    compile_and_verify_with_os(
+        "crates/manifold-pack-fx/src/wavefolder.rs",
+        &wf_src,
+        &LowerConfig {
+            struct_name: Some("Wavefolder"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 5]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_wavefolder", &wf_rust)
+        },
+        Some(2),
+        &wf_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 36. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
@@ -1027,12 +1071,8 @@ fn main() {
         "crates/manifold-pack-fx/src/convolver.rs",
         &conv_src,
         &LowerConfig {
-            package_name: "lowered_convolver",
             struct_name: Some("Convolver"),
-            spec: conv_rust.spec(),
-            ctor_args: vec![],
-            meter_method: None,
-            tail: LowerTailSpec::Zero,
+            ..LowerConfig::for_factory("lowered_convolver", &conv_rust)
         },
         &conv_rust,
         &out_root,

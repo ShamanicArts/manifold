@@ -16,6 +16,7 @@ use serde_json::Value;
 pub struct BloodNodeManifestEntry {
     pub spec: CustomNodeSpec,
     pub capabilities: NodeCapabilities,
+    pub always_active: bool,
 }
 
 /// Opaque native node instance handle returned by `manifold_node_create`.
@@ -44,6 +45,7 @@ pub struct BloodNodeVtable {
     pub latency: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub tail: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub set_transport: Option<unsafe extern "C" fn(u32, f64, f64, f64, u32, u32, u32)>,
+    pub set_port_masks: Option<unsafe extern "C" fn(BloodNodeHandle, u32, u32)>,
     pub state_schema: Option<unsafe extern "C" fn(BloodNodeHandle) -> u64>,
     pub state_size: Option<unsafe extern "C" fn(BloodNodeHandle) -> usize>,
     pub export_state: Option<unsafe extern "C" fn(BloodNodeHandle, *mut u8, usize) -> usize>,
@@ -191,9 +193,24 @@ pub fn parse_manifest_specs(
     let mut entries = Vec::with_capacity(nodes.len());
     for entry in nodes {
         let spec = CustomNodeSpec::from_json(entry).map_err(BloodLoadError::InvalidManifest)?;
-        let capabilities =
-            NodeCapabilities::from_json(entry).map_err(BloodLoadError::InvalidManifest)?;
-        entries.push(BloodNodeManifestEntry { spec, capabilities });
+        let capabilities = match entry.get("capabilities") {
+            Some(v) => NodeCapabilities::from_json(v).map_err(BloodLoadError::InvalidManifest)?,
+            None => NodeCapabilities::from_json(entry).map_err(BloodLoadError::InvalidManifest)?,
+        };
+        let always_active = match entry.get("alwaysActive") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(BloodLoadError::InvalidManifest(
+                    "node `alwaysActive` must be a boolean".into(),
+                ));
+            }
+        };
+        entries.push(BloodNodeManifestEntry {
+            spec,
+            capabilities,
+            always_active,
+        });
     }
     Ok(entries)
 }

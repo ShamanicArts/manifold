@@ -1,0 +1,1575 @@
+use std::collections::HashSet;
+
+use syn::{
+    BinOp, Expr, ExprBinary, ExprBlock, ExprCall, ExprCast, ExprClosure, ExprField, ExprIndex,
+    ExprLit, ExprMacro, ExprParen, ExprPath, ExprReference, ExprRepeat, ExprReturn, ExprStruct,
+    ExprTuple, ExprUnary, Lit, Member, Pat, Stmt, UnOp,
+};
+
+use super::*;
+
+pub(super) fn lower_expr(
+    expr: &Expr,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<String, LowerError> {
+    let exp_scalar = expected.and_then(ValueType::scalar);
+    match expr {
+        Expr::Lit(ExprLit { lit, .. }) => lower_lit(lit, exp_scalar),
+        Expr::Path(ExprPath { path, .. }) => {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let joined = segs.join("::");
+            match joined.as_str() {
+                "self" => Ok("__self".to_string()),
+                "None" => {
+                    if let Some(ValueType::OptHelper(hidx)) = expected {
+                        let zero = helper_zero_literal(hidx, &ctx.helpers).ok_or_else(|| {
+                            LowerError::UnsupportedConstruct(format!(
+                                "Option<{}> cannot synthesize zero placeholder",
+                                ctx.helpers[hidx].name
+                            ))
+                        })?;
+                        Ok(format!("(false, {zero})"))
+                    } else {
+                        Ok("(0.0f32 / 0.0f32)".to_string())
+                    }
+                }
+                "std::f32::consts::FRAC_1_SQRT_2" | "FRAC_1_SQRT_2" => Ok("FRAC_1_SQRT_2".into()),
+                "std::f32::consts::FRAC_1_PI" | "FRAC_1_PI" => Ok("FRAC_1_PI_F32".into()),
+                "std::f32::consts::FRAC_2_PI" | "FRAC_2_PI" => Ok("FRAC_2_PI_F32".into()),
+                "std::f32::consts::FRAC_PI_2" | "FRAC_PI_2" => Ok("FRAC_PI_2_F32".into()),
+                "std::f32::consts::FRAC_PI_4" | "FRAC_PI_4" => Ok("FRAC_PI_4_F32".into()),
+                "f32::NAN" => Ok("(0.0f32 / 0.0f32)".into()),
+                "f64::NAN" => Ok("(0.0 / 0.0)".into()),
+                "f32::INFINITY" => Ok("(1.0f32 / 0.0f32)".into()),
+                "f64::INFINITY" => Ok("(1.0 / 0.0)".into()),
+                "std::f32::consts::TAU" => Ok("TAU_F32".into()),
+                "TAU" => {
+                    if ctx.tau_is_f64 || exp_scalar == Some(ElemType::F64) {
+                        Ok("TAU_F64".into())
+                    } else {
+                        Ok("TAU_F32".into())
+                    }
+                }
+                "std::f32::consts::PI" => Ok("PI_F32".into()),
+                "std::f64::consts::PI" => Ok("PI_F64".into()),
+                "std::f64::consts::TAU" => Ok("TAU_F64".into()),
+                "std::f64::consts::FRAC_PI_2" => Ok("FRAC_PI_2_F64".into()),
+                "std::f64::consts::FRAC_2_PI" => Ok("FRAC_2_PI_F64".into()),
+                "Curve::Tanh" => Ok("CURVE_TANH".into()),
+                "Curve::Tube" => Ok("CURVE_TUBE".into()),
+                "Curve::Arctangent" => Ok("CURVE_ARCTANGENT".into()),
+                "Curve::HardClip" => Ok("CURVE_HARD_CLIP".into()),
+                "Curve::Fold" => Ok("CURVE_FOLD".into()),
+                "Curve::Algebraic" => Ok("CURVE_ALGEBRAIC".into()),
+                "Curve::SoftKnee" => Ok("CURVE_SOFT_KNEE".into()),
+                "std::f32::consts::SQRT_2" => Ok("SQRT_2_F32".into()),
+                "std::f64::consts::SQRT_2" => Ok("SQRT_2_F64".into()),
+                "SQRT_2" => {
+                    if ctx.sqrt_2_is_f32 || exp_scalar == Some(ElemType::F32) {
+                        Ok("SQRT_2_F32".into())
+                    } else {
+                        Ok("SQRT_2_F64".into())
+                    }
+                }
+                "PI" => {
+                    if ctx.pi_is_f64 || exp_scalar == Some(ElemType::F64) {
+                        Ok("PI_F64".into())
+                    } else {
+                        Ok("PI_F32".into())
+                    }
+                }
+                "SILENCE" => {
+                    if ctx.const_types.contains_key("SILENCE") {
+                        Ok("SILENCE".into())
+                    } else {
+                        Ok("TAIL_SILENCE".into())
+                    }
+                }
+                _ => {
+                    if segs.len() == 2 {
+                        let hidx_opt = if segs[0] == "Self" {
+                            ctx.active_helper_struct
+                        } else {
+                            ctx.helper_map.get(&segs[0]).copied()
+                        };
+                        if let Some(hidx) = hidx_opt
+                            && ctx.helpers[hidx].consts.contains_key(&segs[1])
+                        {
+                            return Ok(format!("h_{}_{}", ctx.helpers[hidx].name, segs[1]));
+                        }
+                    }
+                    if segs.len() == 1
+                        && let Some((_, place_expr)) = ctx.mut_ref_aliases.get(&segs[0])
+                    {
+                        return Ok(place_expr.clone());
+                    }
+                    Ok(segs.last().cloned().unwrap_or(joined))
+                }
+            }
+        }
+        Expr::Field(ExprField { base, member, .. }) => {
+            let b = lower_expr(base, ctx, None)?;
+            match member {
+                Member::Named(id) => Ok(format!("{b}.{id}")),
+                Member::Unnamed(idx) => Ok(format!("{b}.{}", idx.index)),
+            }
+        }
+        Expr::Paren(ExprParen { expr: inner, .. }) => {
+            Ok(format!("({})", lower_expr(inner, ctx, expected)?))
+        }
+        Expr::Reference(ExprReference { expr: inner, .. }) => lower_expr(inner, ctx, expected),
+        Expr::Unary(ExprUnary {
+            op, expr: inner, ..
+        }) => match op {
+            UnOp::Deref(_) => lower_expr(inner, ctx, expected),
+            UnOp::Neg(_) => {
+                if let Expr::Lit(ExprLit { lit, .. }) = &**inner {
+                    let l = lower_lit(lit, exp_scalar)?;
+                    return Ok(format!("-{l}"));
+                }
+                let e = lower_expr(inner, ctx, expected)?;
+                match exp_scalar.or_else(|| infer_expr_type(inner, ctx).and_then(ValueType::scalar))
+                {
+                    Some(ElemType::F32) => Ok(format!("(0.0f32 - ({e}))")),
+                    Some(ElemType::F64) => Ok(format!("(0.0 - ({e}))")),
+                    _ => Ok(format!("(-({e}))")),
+                }
+            }
+            UnOp::Not(_) => {
+                let not_ty =
+                    exp_scalar.or_else(|| infer_expr_type(inner, ctx).and_then(ValueType::scalar));
+                match not_ty {
+                    Some(ElemType::U64) => Ok(format!(
+                        "(({}) ^ 0xffff_ffff_ffff_ffffu64)",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U64)))?
+                    )),
+                    Some(ElemType::U32) => Ok(format!(
+                        "(({}) ^ 0xffff_ffffu32)",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U32)))?
+                    )),
+                    Some(ElemType::U8) => Ok(format!(
+                        "(({}) ^ 255u8)",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U8)))?
+                    )),
+                    Some(ElemType::I32) => Ok(format!(
+                        "(({}) ^ (-1i32))",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::I32)))?
+                    )),
+                    _ => Ok(format!(
+                        "!({})",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::Bool)))?
+                    )),
+                }
+            }
+            _ => Err(LowerError::UnsupportedConstruct(
+                "unsupported unary operator".into(),
+            )),
+        },
+        Expr::Binary(ExprBinary {
+            left, op, right, ..
+        }) => {
+            // Array literal equality / inequality: `[a, b, c] != [d, e, f]`
+            if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
+                && let Expr::Array(la) = &**left
+                && let Expr::Array(ra) = &**right
+                && la.elems.len() == ra.elems.len()
+                && !la.elems.is_empty()
+            {
+                let cmp = if matches!(op, BinOp::Ne(_)) {
+                    "!="
+                } else {
+                    "=="
+                };
+                let join = if matches!(op, BinOp::Ne(_)) {
+                    " || "
+                } else {
+                    " && "
+                };
+                let mut parts = Vec::with_capacity(la.elems.len());
+                for (le, re) in la.elems.iter().zip(&ra.elems) {
+                    let ty = infer_expr_type(le, ctx).or_else(|| infer_expr_type(re, ctx));
+                    let ls = lower_expr(le, ctx, ty)?;
+                    let rs = lower_expr(re, ctx, ty)?;
+                    parts.push(format!("(({ls}) {cmp} ({rs}))"));
+                }
+                return Ok(format!("({})", parts.join(join)));
+            }
+            // Fixed-size array equality / inequality: `self.current[..] != self.target[..12]` or `a != b`
+            if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
+                && let Some((lhs_base, lhs_elem, lhs_len)) =
+                    extract_fixed_array_slice_any(left, ctx)
+                && let Some((rhs_base, rhs_elem, rhs_len)) =
+                    extract_fixed_array_slice_any(right, ctx)
+                && lhs_elem == rhs_elem
+                && lhs_len == rhs_len
+            {
+                let l_s = lower_expr(lhs_base, ctx, None)?;
+                let r_s = lower_expr(rhs_base, ctx, None)?;
+                let lid = ctx.alloc_loop_id();
+                let res = if matches!(op, BinOp::Ne(_)) {
+                    format!("!__aeq_{lid}")
+                } else {
+                    format!("__aeq_{lid}")
+                };
+                return Ok(format!(
+                    "{{ let __aeq_{lid}: bool = true\n\
+                     let __ai_{lid}: u64 = 0u64\n\
+                     while __ai_{lid} < {lhs_len}u64 {{ if {l_s}[__ai_{lid}] != {r_s}[__ai_{lid}] {{ __aeq_{lid} = false; break }}; __ai_{lid} += 1u64 }}\n\
+                     {res} }}"
+                ));
+            }
+            let is_cmp_or_logic = matches!(
+                op,
+                BinOp::Eq(_)
+                    | BinOp::Ne(_)
+                    | BinOp::Lt(_)
+                    | BinOp::Le(_)
+                    | BinOp::Gt(_)
+                    | BinOp::Ge(_)
+                    | BinOp::And(_)
+                    | BinOp::Or(_)
+            );
+            let operand_ty = if matches!(op, BinOp::And(_) | BinOp::Or(_)) {
+                Some(ValueType::Elem(ElemType::Bool))
+            } else if is_cmp_or_logic {
+                infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
+            } else {
+                expected
+                    .or_else(|| infer_expr_type(left, ctx))
+                    .or_else(|| infer_expr_type(right, ctx))
+            };
+            let l = lower_expr(left, ctx, operand_ty)?;
+            let r = lower_expr(right, ctx, operand_ty)?;
+            if operand_ty == Some(ValueType::Elem(ElemType::Simd4)) {
+                return match op {
+                    BinOp::Add(_) => Ok(format!("simd4_add({l}, {r})")),
+                    BinOp::Sub(_) => Ok(format!("simd4_sub({l}, {r})")),
+                    BinOp::Mul(_) => Ok(format!("simd4_mul({l}, {r})")),
+                    _ => Err(LowerError::UnsupportedConstruct(
+                        "unsupported Simd4 binary operator".into(),
+                    )),
+                };
+            }
+            let op_s = match op {
+                BinOp::Add(_) => "+",
+                BinOp::Sub(_) => "-",
+                BinOp::Mul(_) => "*",
+                BinOp::Div(_) => "/",
+                BinOp::Rem(_) => "%",
+                BinOp::BitXor(_) => "^",
+                BinOp::BitAnd(_) => "&",
+                BinOp::BitOr(_) => "|",
+                BinOp::Shl(_) => "<<",
+                BinOp::Shr(_) => ">>",
+                BinOp::Eq(_) => "==",
+                BinOp::Ne(_) => "!=",
+                BinOp::Lt(_) => "<",
+                BinOp::Le(_) => "<=",
+                BinOp::Gt(_) => ">",
+                BinOp::Ge(_) => ">=",
+                BinOp::And(_) => "&&",
+                BinOp::Or(_) => "||",
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "unsupported binary operator".into(),
+                    ));
+                }
+            };
+            Ok(format!("({l} {op_s} {r})"))
+        }
+        Expr::Cast(ExprCast {
+            expr: inner, ty, ..
+        }) => {
+            let Some(dst) = ElemType::from_syn(ty, &ctx.helper_map) else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "cast to unsupported type `{}`",
+                    type_summary(ty)
+                )));
+            };
+            let src_ty = infer_expr_type(inner, ctx);
+            let e = lower_expr(inner, ctx, src_ty)?;
+            if src_ty == Some(ValueType::Elem(dst)) {
+                return Ok(e);
+            }
+            let conv = match dst {
+                ElemType::F32 => "to_f32",
+                ElemType::F64 => "to_f64",
+                ElemType::U8 => "to_u8",
+                ElemType::U32 => "to_u32",
+                ElemType::I32 => "to_i32",
+                ElemType::U64 => "to_u64",
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "cast to `{}`",
+                        dst.blood_name(&ctx.helpers)
+                    )));
+                }
+            };
+            Ok(format!("({e}).{conv}()"))
+        }
+        Expr::If(if_expr) => lower_if(if_expr, ctx, 1, expected),
+        Expr::Match(m) => Ok(format!(
+            "{{\n{}    }}",
+            lower_match_stmt(m, ctx, 2, expected)?
+        )),
+        Expr::Struct(ExprStruct { path, fields, .. }) => {
+            let target_seg = path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default();
+            let (target_name, target_fields) = if target_seg == "Self" {
+                (
+                    ctx.current_self_struct_name().to_string(),
+                    ctx.current_self_field_types().clone(),
+                )
+            } else if target_seg == ctx.struct_name {
+                (ctx.struct_name.clone(), ctx.field_types.clone())
+            } else if let Some(&hidx) = ctx.helper_map.get(&target_seg) {
+                (
+                    ctx.helpers[hidx].name.clone(),
+                    ctx.helpers[hidx].field_types.clone(),
+                )
+            } else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct literal `{target_seg}`"
+                )));
+            };
+            let mut parts = Vec::new();
+            for fv in fields {
+                let Member::Named(id) = &fv.member else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "unnamed struct field init".into(),
+                    ));
+                };
+                let fname = id.to_string();
+                let fty = target_fields.get(&fname).copied();
+                let val = lower_expr(&fv.expr, ctx, fty)?;
+                parts.push(format!("{fname}: {val}"));
+            }
+            Ok(format!("{target_name} {{ {} }}", parts.join(", ")))
+        }
+        Expr::Array(arr) => {
+            let elem_ty = match expected {
+                Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+                Some(ValueType::Array2D(e, inner_n, _)) => Some(ValueType::Array(e, inner_n)),
+                Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+                _ => arr
+                    .elems
+                    .first()
+                    .and_then(|e| infer_expr_type(e, ctx))
+                    .or(Some(ValueType::Elem(ElemType::F32))),
+            };
+            let mut elems = Vec::with_capacity(arr.elems.len());
+            for el in &arr.elems {
+                elems.push(lower_expr(el, ctx, elem_ty)?);
+            }
+            Ok(format!("[{}]", elems.join(", ")))
+        }
+        Expr::Repeat(ExprRepeat { expr: val, len, .. }) => {
+            let elem_ty = match expected {
+                Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+                Some(ValueType::Array2D(e, inner_n, _)) => Some(ValueType::Array(e, inner_n)),
+                Some(ValueType::Array3D(e, k, m, _)) => Some(ValueType::Array2D(e, k, m)),
+                Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+                _ => infer_expr_type(val, ctx),
+            };
+            let n = eval_const_usize(len, &ctx.int_consts).ok_or_else(|| {
+                LowerError::UnsupportedConstruct("non-constant array repeat length".into())
+            })?;
+            let v = lower_expr(val, ctx, elem_ty)?;
+            Ok(format!("[{v}; {n}]"))
+        }
+        Expr::Tuple(ExprTuple { elems, .. }) => {
+            let mut items = Vec::with_capacity(elems.len());
+            for (idx, el) in elems.iter().enumerate() {
+                let exp_i = match (expected, idx) {
+                    (Some(ValueType::Tuple2(a, _)), 0) => Some(ValueType::Elem(a)),
+                    (Some(ValueType::Tuple2(_, b)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::Tuple3(a, _, _)), 0) => Some(ValueType::Elem(a)),
+                    (Some(ValueType::Tuple3(_, b, _)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::Tuple3(_, _, c)), 2) => Some(ValueType::Elem(c)),
+                    (Some(ValueType::Tuple4(a, _, _, _)), 0) => Some(ValueType::Elem(a)),
+                    (Some(ValueType::Tuple4(_, b, _, _)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::Tuple4(_, _, c, _)), 2) => Some(ValueType::Elem(c)),
+                    (Some(ValueType::Tuple4(_, _, _, d)), 3) => Some(ValueType::Elem(d)),
+                    (Some(ValueType::Tuple2Pairs(a, b, _, _)), 0) => Some(ValueType::Tuple2(a, b)),
+                    (Some(ValueType::Tuple2Pairs(_, _, c, d)), 1) => Some(ValueType::Tuple2(c, d)),
+                    (Some(ValueType::Tuple2Arr(a, na, _, _)), 0) => Some(ValueType::Array(a, na)),
+                    (Some(ValueType::Tuple2Arr(_, _, b, nb)), 1) => Some(ValueType::Array(b, nb)),
+                    _ => None,
+                };
+                items.push(lower_expr(el, ctx, exp_i)?);
+            }
+            Ok(format!("({})", items.join(", ")))
+        }
+        Expr::Index(ExprIndex {
+            expr: base, index, ..
+        }) => {
+            if ctx.current_fn_is_process_planar {
+                if let Some(buf) = map_input_buf(base, ctx) {
+                    let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(format!("{buf}.read_at({idx})"));
+                }
+                if let Some(buf) = map_output_buf(base, ctx) {
+                    let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(format!("{buf}.read_at({idx})"));
+                }
+                // Dynamic 2-channel input indexing: `input[channel][frame]`
+                if let Expr::Index(ExprIndex {
+                    expr: port_base,
+                    index: ch_idx,
+                    ..
+                }) = &**base
+                    && let Some(pname) = expr_ident_name(port_base)
+                    && !ctx.shadowed_planar_args.contains(&pname)
+                    && let Some(slot) = ctx.port_plan.find_input_by_param(&pname)
+                    && slot.chan_count == 2
+                {
+                    let p0 = slot.blood_ptrs[0].clone();
+                    let p1 = slot.blood_ptrs[1].clone();
+                    let ch_s = lower_expr(ch_idx, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let fr_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(format!(
+                        "(if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
+                    ));
+                }
+            }
+            let b = lower_expr(base, ctx, None)?;
+            let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            Ok(format!("{b}[{idx}]"))
+        }
+        Expr::Call(ExprCall { func, args, .. }) => lower_call(func, args, ctx, expected),
+        Expr::MethodCall(mc) => lower_method_call(mc, ctx, expected),
+        Expr::Macro(ExprMacro { mac, .. }) => {
+            let mname = mac
+                .path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default();
+            if mname == "unreachable" {
+                Ok("0.0f32".to_string())
+            } else if mname == "matches" {
+                let parsed = syn::parse2::<MatchesMacroArgs>(mac.tokens.clone())
+                    .map_err(|e| LowerError::ParseFailed(e.to_string()))?;
+                let scr_ty = infer_expr_type(&parsed.expr, ctx);
+                let scr = lower_expr(&parsed.expr, ctx, scr_ty)?;
+                let lid = ctx.alloc_loop_id();
+                let tmp = format!("__mat_{lid}");
+                let cond = match_pat_condition(&parsed.pat, &tmp, scr_ty, ctx)?
+                    .unwrap_or_else(|| "true".to_string());
+                Ok(format!("{{ let {tmp} = {scr}\n ({cond}) }}"))
+            } else {
+                Err(LowerError::UnsupportedConstruct(format!(
+                    "expression macro `{mname}!`"
+                )))
+            }
+        }
+        Expr::Return(ExprReturn { expr: val, .. }) => {
+            if let Some(v) = val {
+                let e = lower_expr(v, ctx, None)?;
+                Ok(format!("return {e}"))
+            } else {
+                Ok("return".to_string())
+            }
+        }
+        Expr::Block(ExprBlock { block, .. }) => {
+            let body = lower_block(block, ctx, 2, expected)?;
+            Ok(format!("{{\n{body}    }}"))
+        }
+        other => Err(LowerError::UnsupportedConstruct(format!(
+            "expression variant `{}` not in lowered DSP subset",
+            match other {
+                Expr::Closure(_) => "Closure",
+                Expr::While(_) => "While",
+                Expr::ForLoop(_) => "ForLoop",
+                Expr::Loop(_) => "Loop",
+                Expr::Try(_) => "Try",
+                Expr::Range(_) => "Range",
+                Expr::Match(_) => "Match",
+                Expr::Let(_) => "Let",
+                Expr::Unsafe(_) => "Unsafe",
+                Expr::Async(_) => "Async",
+                Expr::Await(_) => "Await",
+                _ => "other",
+            }
+        ))),
+    }
+}
+
+pub(super) fn lower_call(
+    func: &Expr,
+    args: &syn::punctuated::Punctuated<Expr, syn::token::Comma>,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<String, LowerError> {
+    let Expr::Path(ExprPath { path, .. }) = func else {
+        return Err(LowerError::UnsupportedConstruct(
+            "indirect function call".into(),
+        ));
+    };
+    let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+
+    // Check local inline closure expansion (1+ scalar or planar audio buffer args)
+    if segs.len() == 1
+        && let Some(cl) = ctx.local_closures.get(&segs[0]).cloned()
+    {
+        if ctx.in_closure_expansion {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "nested local closure expansion `{}` is not supported",
+                segs[0]
+            )));
+        }
+        if args.len() != cl.params.len() {
+            return Err(LowerError::UnsupportedConstruct(
+                "local closure call with wrong arity".into(),
+            ));
+        }
+        let mut bound = HashSet::new();
+        for (pname, _) in &cl.params {
+            bound.insert(pname.clone());
+        }
+        let mut free_idents = HashSet::new();
+        collect_free_idents_expr(&cl.body, &bound, &mut free_idents);
+        for ident in &free_idents {
+            if ctx.binding_epochs.get(ident) != cl.captured_epochs.get(ident) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "closure `{}` captures `{ident}` which was shadowed before the call site",
+                    segs[0]
+                )));
+            }
+        }
+
+        let mut scalar_lets = String::new();
+        let mut buf_binds: Vec<(String, String)> = Vec::new();
+        for ((pname, pty_opt), arg) in cl.params.iter().zip(args.iter()) {
+            if let Some(pty) = pty_opt {
+                let arg_val = lower_expr(arg, ctx, Some(*pty))?;
+                writeln!(
+                    scalar_lets,
+                    "let {pname}: {} = {arg_val}",
+                    pty.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            } else {
+                let ptr = map_input_buf(arg, ctx)
+                    .or_else(|| map_output_buf(arg, ctx))
+                    .ok_or_else(|| {
+                        LowerError::UnsupportedConstruct(format!(
+                            "closure `{}` slice arg must be a planar audio buffer",
+                            segs[0]
+                        ))
+                    })?;
+                buf_binds.push((pname.clone(), ptr));
+            }
+        }
+
+        let saved_vars = std::mem::replace(&mut ctx.var_types, cl.captured_vars);
+        let saved_in_bufs = std::mem::replace(&mut ctx.input_buf_bindings, cl.captured_in_bufs);
+        let saved_out_bufs = std::mem::replace(&mut ctx.output_buf_bindings, cl.captured_out_bufs);
+        let saved_shadowed = std::mem::replace(
+            &mut ctx.shadowed_planar_args,
+            cl.captured_shadowed_planar_args,
+        );
+        let saved_key_active =
+            std::mem::replace(&mut ctx.key_planar_active, cl.captured_key_planar_active);
+        let saved_epochs = ctx.binding_epochs.clone();
+        let saved_in_closure = std::mem::replace(&mut ctx.in_closure_expansion, true);
+        for (pname, pty_opt) in &cl.params {
+            ctx.input_buf_bindings.remove(pname);
+            ctx.output_buf_bindings.remove(pname);
+            if let Some(pty) = pty_opt {
+                ctx.var_types.insert(pname.clone(), *pty);
+            } else {
+                ctx.var_types.remove(pname);
+            }
+        }
+        for (pname, ptr) in buf_binds {
+            ctx.input_buf_bindings.insert(pname, ptr);
+        }
+        let body_res = lower_expr(&cl.body, ctx, expected);
+        ctx.var_types = saved_vars;
+        ctx.input_buf_bindings = saved_in_bufs;
+        ctx.output_buf_bindings = saved_out_bufs;
+        ctx.shadowed_planar_args = saved_shadowed;
+        ctx.key_planar_active = saved_key_active;
+        ctx.binding_epochs = saved_epochs;
+        ctx.in_closure_expansion = saved_in_closure;
+        let body_s = body_res?;
+        if scalar_lets.is_empty() {
+            return Ok(format!("{{ {body_s} }}"));
+        }
+        return Ok(format!("{{ {scalar_lets} {body_s} }}"));
+    }
+
+    // Check top-level free functions in the same file (`defaults()`, `set_value(...)`, `quantize_code(...)`)
+    if segs.len() == 1 && ctx.free_fn_names.contains(&segs[0]) {
+        let fname = &segs[0];
+        let mut_flags = ctx
+            .free_fn_mut_params
+            .get(fname)
+            .cloned()
+            .unwrap_or_default();
+        let param_tys = ctx
+            .free_fn_param_types
+            .get(fname)
+            .cloned()
+            .unwrap_or_default();
+        let mut lowered = Vec::new();
+        for (idx, a) in args.iter().enumerate() {
+            let ty = param_tys
+                .get(idx)
+                .copied()
+                .flatten()
+                .or_else(|| infer_expr_type(a, ctx));
+            let e = lower_expr(a, ctx, ty)?;
+            if mut_flags.get(idx).copied().unwrap_or(false) {
+                lowered.push(format!("mut {e}"));
+            } else {
+                lowered.push(e);
+            }
+        }
+        return Ok(format!("fn_{fname}({})", lowered.join(", ")));
+    }
+
+    // `std::array::from_fn(Helper::ctor)` -> unrolled `[h_Helper_ctor(0u64), ..., h_Helper_ctor(N-1)]`
+    if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
+        && args.len() == 1
+        && let Expr::Path(ExprPath { path: fn_path, .. }) = &args[0]
+        && fn_path.segments.len() == 2
+        && let Some(&hidx) = ctx.helper_map.get(&fn_path.segments[0].ident.to_string())
+    {
+        let hname = ctx.helpers[hidx].name.clone();
+        let mname = fn_path.segments[1].ident.to_string();
+        let n = extract_from_fn_len(path, &ctx.int_consts)
+            .or(match expected {
+                Some(ValueType::Array(_, n)) => Some(n),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                LowerError::UnsupportedConstruct(
+                    "`std::array::from_fn(Helper::fn)` requires constant array length".into(),
+                )
+            })?;
+        if n > 32 {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`std::array::from_fn` length {n} exceeds unroll limit 32"
+            )));
+        }
+        let elems: Vec<String> = (0..n)
+            .map(|i| format!("h_{hname}_{mname}({i}u64)"))
+            .collect();
+        return Ok(format!("[{}]", elems.join(", ")));
+    }
+
+    // `std::array::from_fn::<_, N, _>(|id| body)` -> unrolled array literal `[...]`
+    if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
+        && args.len() == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &args[0]
+        && inputs.len() == 1
+    {
+        let pname = match &inputs[0] {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `from_fn`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `from_fn`".into(),
+                ));
+            }
+        };
+        reject_reserved_ident(&pname, ctx, "from_fn closure param")?;
+        let n = extract_from_fn_len(path, &ctx.int_consts)
+            .or(match expected {
+                Some(ValueType::Array(_, n)) => Some(n),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                LowerError::UnsupportedConstruct(
+                    "`std::array::from_fn` requires constant array length".into(),
+                )
+            })?;
+        if n > 32 {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`std::array::from_fn` length {n} exceeds unroll limit 32"
+            )));
+        }
+        let elem_exp = match expected {
+            Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+            _ => None,
+        };
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&pname);
+        ctx.var_types
+            .insert(pname.clone(), ValueType::Elem(ElemType::U64));
+        let body_res = lower_expr(body, ctx, elem_exp);
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        let items: Vec<String> = (0..n)
+            .map(|i| format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"))
+            .collect();
+        return Ok(format!("[{}]", items.join(", ")));
+    }
+
+    match segs.as_slice() {
+        [single] if single == "Some" && args.len() == 1 => {
+            if let Some(ValueType::OptHelper(hidx)) = expected {
+                let inner =
+                    lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(&args[0], ctx) {
+                let inner =
+                    lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            lower_expr(
+                &args[0],
+                ctx,
+                expected.or(Some(ValueType::Elem(ElemType::F32))),
+            )
+        }
+        [single] if single == "block_peak" => {
+            // Detect whether argument references output (`left`/`out_l`) vs input (`input`/`in_l`)!
+            let is_out = args.first().is_some_and(|a| expr_mentions_output(a, ctx));
+            if is_out {
+                Ok("block_peak_mut_buf(out_l, out_r, frames)".to_string())
+            } else {
+                Ok("block_peak_buf(in_l, in_r, frames)".to_string())
+            }
+        }
+        [single]
+            if matches!(
+                single.as_str(),
+                "fast_exp2"
+                    | "fast_log2"
+                    | "fast_db_to_lin"
+                    | "fast_lin_to_db"
+                    | "fast_tanh"
+                    | "fast_tan"
+                    | "fast_sin_unit"
+                    | "flush_denormal"
+            ) =>
+        {
+            let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("{single}({a})"))
+        }
+        [.., last]
+            if matches!(
+                last.as_str(),
+                "fast_exp2"
+                    | "fast_log2"
+                    | "fast_db_to_lin"
+                    | "fast_lin_to_db"
+                    | "fast_tanh"
+                    | "fast_tan"
+                    | "fast_sin_unit"
+                    | "flush_denormal"
+                    | "wrap_unit_f32"
+            ) =>
+        {
+            let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("{last}({a})"))
+        }
+        [.., last] if matches!(last.as_str(), "wrap_unit_f64" | "wrap_tau_f64") => {
+            let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
+            Ok(format!("{last}({a})"))
+        }
+        [.., a, b] if a == "mem" && b == "replace" && args.len() == 2 => {
+            let place_expr = match &args[0] {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let place_ty = infer_expr_type(place_expr, ctx).or(expected);
+            let place_s = lower_expr(place_expr, ctx, place_ty)?;
+            let val_s = lower_expr(&args[1], ctx, place_ty)?;
+            let lid = ctx.alloc_loop_id();
+            Ok(format!(
+                "{{ let __mr_{lid} = {place_s}\n {place_s} = {val_s}\n __mr_{lid} }}"
+            ))
+        }
+        [ty, method] if ty == "QuadraturePhasor" && method == "new" && args.len() == 2 => {
+            let p = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
+            let inc = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F64)))?;
+            Ok(format!("quad_phasor_new({p}, {inc})"))
+        }
+        [ty, method] if ty == "Curve" && method == "from_index" && args.len() == 1 => {
+            let idx = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            Ok(format!("adaa_curve_from_index({idx})"))
+        }
+        [ty, method] if ty == "Emphasis" && method == "default" && args.is_empty() => {
+            Ok("emphasis_default()".to_string())
+        }
+        [ty, method]
+            if ty == "Shaper"
+                && matches!(method.as_str(), "new" | "default")
+                && args.is_empty() =>
+        {
+            Ok("shaper_new()".to_string())
+        }
+        [ty, method] if ty == "Decimator2x" && method == "new" && args.is_empty() => {
+            Ok("decimator2x_new()".to_string())
+        }
+        [ty, method] if ty == "Decimator4x" && method == "new" && args.is_empty() => {
+            Ok("decimator4x_new()".to_string())
+        }
+        [ty, method] if ty == "Oversampler2x" && method == "new" && args.is_empty() => {
+            Ok("oversampler2x_new()".to_string())
+        }
+        [ty, method] if ty == "Oversampler4x" && method == "new" && args.is_empty() => {
+            Ok("oversampler4x_new()".to_string())
+        }
+        [ty, method] if ty == "Simd4" => match (method.as_str(), args.len()) {
+            ("zero", 0) => Ok("simd4_zero()".to_string()),
+            ("splat", 1) => {
+                let x = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                Ok(format!("simd4_splat({x})"))
+            }
+            ("new", 4) => {
+                let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let b = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let c = lower_expr(&args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let d = lower_expr(&args[3], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                Ok(format!("simd4_new({a}, {b}, {c}, {d})"))
+            }
+            ("load", 1) => {
+                let inner = match &args[0] {
+                    Expr::Reference(r) => &*r.expr,
+                    other => other,
+                };
+                if let Some(cname) = expr_ident_name(inner)
+                    && let Some((_, ptr, off)) = ctx.chunk4_cursor.get(&cname).cloned()
+                {
+                    return Ok(format!(
+                        "simd4_new({ptr}.read_at({off}), {ptr}.read_at({off} + 1u64), {ptr}.read_at({off} + 2u64), {ptr}.read_at({off} + 3u64))"
+                    ));
+                }
+                let src = lower_expr(inner, ctx, Some(ValueType::Array(ElemType::F32, 4)))?;
+                Ok(format!("simd4_load({src})"))
+            }
+            _ => Err(LowerError::UnsupportedConstruct(format!(
+                "unsupported Simd4::{method}"
+            ))),
+        },
+        [single] if single == "glide_coefficient" && args.len() == 2 => {
+            let sr = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let sec = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("glide_coefficient({sr}, {sec})"))
+        }
+        [single] if single == "soft_ceiling" && args.len() == 3 => {
+            let x = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let k = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let c = lower_expr(&args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("soft_ceiling({x}, {k}, {c})"))
+        }
+        [ty, method] if ty == "u8" && method == "from" && args.len() == 1 => {
+            let cond = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Bool)))?;
+            Ok(format!("(if {cond} {{ 1u8 }} else {{ 0u8 }})"))
+        }
+        [ty, method] if ty == "f32" && method == "from" && args.len() == 1 => {
+            let a_ty = infer_expr_type(&args[0], ctx);
+            let a = lower_expr(&args[0], ctx, a_ty)?;
+            if a_ty == Some(ValueType::Elem(ElemType::Bool)) {
+                Ok(format!("(if {a} {{ 1.0f32 }} else {{ 0.0f32 }})"))
+            } else if a_ty == Some(ValueType::Elem(ElemType::F32)) {
+                Ok(a)
+            } else {
+                Ok(format!("({a}).to_f32()"))
+            }
+        }
+        [ty, method] if ty == "f64" && method == "from" && args.len() == 1 => {
+            let a_ty = infer_expr_type(&args[0], ctx);
+            let a = lower_expr(&args[0], ctx, a_ty)?;
+            if a_ty == Some(ValueType::Elem(ElemType::Bool)) {
+                Ok(format!("(if {a} {{ 1.0 }} else {{ 0.0 }})"))
+            } else if a_ty == Some(ValueType::Elem(ElemType::F64)) {
+                Ok(a)
+            } else {
+                Ok(format!("({a}).to_f64()"))
+            }
+        }
+        [ty, method] if ty == "Ring" && method == "new" && args.len() == 1 => {
+            let n = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            Ok(format!("ring_new({n})"))
+        }
+        [ty, method] if ty == "Clock" && method == "default" => Ok("clock_default()".to_string()),
+        [ty, method] if ty == "SleepGate" && method == "new" => Ok("sleep_gate_new()".to_string()),
+        [ty, method] if ty == "DcBlocker" && method == "new" && args.len() == 2 => {
+            let sr = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let hz = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("dc_blocker_new({sr}, {hz})"))
+        }
+        [ty, method] if ctx.helper_map.contains_key(ty) => {
+            let hidx = ctx.helper_map[ty];
+            let hname = ctx.helpers[hidx].name.clone();
+            if method == "default" && args.is_empty() && ctx.helpers[hidx].has_default {
+                return Ok(format!("h_{hname}_default()"));
+            }
+            if ctx.helpers[hidx].method_mut_self.contains_key(method) {
+                let ptypes = ctx.helpers[hidx]
+                    .method_param_types
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut lowered = Vec::with_capacity(args.len());
+                for (idx, a) in args.iter().enumerate() {
+                    let ty_hint = ptypes
+                        .get(idx)
+                        .copied()
+                        .or_else(|| infer_expr_type(a, ctx))
+                        .or(Some(ValueType::Elem(ElemType::F32)));
+                    lowered.push(lower_expr(a, ctx, ty_hint)?);
+                }
+                return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+            }
+            Err(LowerError::UnsupportedConstruct(format!(
+                "call to `{ty}::{method}`"
+            )))
+        }
+        [prefix, method] if prefix == "Self" || prefix == &ctx.struct_name => {
+            if let Some(hidx) = ctx.active_helper_struct {
+                let hname = ctx.helpers[hidx].name.clone();
+                if method == "default" && args.is_empty() && ctx.helpers[hidx].has_default {
+                    return Ok(format!("h_{hname}_default()"));
+                }
+                let mut lowered = Vec::new();
+                for a in args {
+                    let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
+                    lowered.push(lower_expr(a, ctx, ty)?);
+                }
+                return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+            }
+            let mut_flags = ctx
+                .method_mut_params
+                .get(method)
+                .cloned()
+                .unwrap_or_default();
+            let has_mut = mut_flags.iter().any(|&m| m);
+            let lid = if has_mut { ctx.alloc_loop_id() } else { 0 };
+            let mut lets = String::new();
+            let mut lowered = Vec::with_capacity(args.len());
+            for (idx, a) in args.iter().enumerate() {
+                let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
+                let e = lower_expr(a, ctx, ty)?;
+                if mut_flags.get(idx).copied().unwrap_or(false) {
+                    lowered.push(format!("mut {e}"));
+                } else if has_mut {
+                    let tmp = format!("__ma_{lid}_{idx}");
+                    writeln!(lets, "let {tmp} = {e}").unwrap();
+                    lowered.push(tmp);
+                } else {
+                    lowered.push(e);
+                }
+            }
+            if lets.is_empty() {
+                Ok(format!("dsp_{method}({})", lowered.join(", ")))
+            } else {
+                Ok(format!("{{ {lets} dsp_{method}({}) }}", lowered.join(", ")))
+            }
+        }
+        _ => Err(LowerError::UnsupportedConstruct(format!(
+            "call to `{}`",
+            segs.join("::")
+        ))),
+    }
+}
+
+pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String, LowerError> {
+    match lit {
+        Lit::Float(lf) => {
+            let digits = lf.base10_digits();
+            let suf = lf.suffix();
+            if suf == "f64" || (suf.is_empty() && expected == Some(ElemType::F64)) {
+                Ok(digits.to_string())
+            } else {
+                Ok(format!("{digits}f32"))
+            }
+        }
+        Lit::Int(li) => {
+            let digits = li.base10_digits();
+            let suf = li.suffix();
+            let ty = match suf {
+                "u8" => ElemType::U8,
+                "u32" => ElemType::U32,
+                "i32" => ElemType::I32,
+                "usize" | "u64" => ElemType::U64,
+                "f32" => ElemType::F32,
+                "f64" => ElemType::F64,
+                "" => expected.unwrap_or(ElemType::U32),
+                other => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "integer suffix `{other}`"
+                    )));
+                }
+            };
+            match ty {
+                ElemType::F32 => Ok(format!("{digits}.0f32")),
+                ElemType::F64 => Ok(format!("{digits}.0")),
+                ElemType::U8 => Ok(format!("{digits}u8")),
+                ElemType::U32 => Ok(format!("{digits}u32")),
+                ElemType::I32 => Ok(format!("{digits}i32")),
+                ElemType::U64 => Ok(format!("{digits}u64")),
+                _ => Err(LowerError::UnsupportedConstruct(
+                    "int literal as non-numeric".into(),
+                )),
+            }
+        }
+        Lit::Bool(lb) => Ok(if lb.value { "true" } else { "false" }.to_string()),
+        _ => Err(LowerError::UnsupportedConstruct(
+            "unsupported literal".into(),
+        )),
+    }
+}
+
+pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
+    match expr {
+        Expr::Lit(ExprLit { lit, .. }) => match lit {
+            Lit::Float(lf) => match lf.suffix() {
+                "f64" => Some(ValueType::Elem(ElemType::F64)),
+                "f32" => Some(ValueType::Elem(ElemType::F32)),
+                _ => None,
+            },
+            Lit::Int(li) => match li.suffix() {
+                "u8" => Some(ValueType::Elem(ElemType::U8)),
+                "u32" => Some(ValueType::Elem(ElemType::U32)),
+                "i32" => Some(ValueType::Elem(ElemType::I32)),
+                "usize" | "u64" => Some(ValueType::Elem(ElemType::U64)),
+                _ => None,
+            },
+            Lit::Bool(_) => Some(ValueType::Elem(ElemType::Bool)),
+            _ => None,
+        },
+        Expr::Path(ExprPath { path, .. }) => {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let joined = segs.join("::");
+            match joined.as_str() {
+                "std::f64::consts::PI"
+                | "std::f64::consts::TAU"
+                | "std::f64::consts::SQRT_2"
+                | "std::f64::consts::FRAC_PI_2"
+                | "std::f64::consts::FRAC_2_PI"
+                | "f64::NAN" => {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
+                "Curve::Tanh" | "Curve::Tube" | "Curve::Arctangent" | "Curve::HardClip"
+                | "Curve::Fold" | "Curve::Algebraic" | "Curve::SoftKnee" => {
+                    return Some(ValueType::Elem(ElemType::Curve));
+                }
+                "std::f32::consts::PI"
+                | "std::f32::consts::TAU"
+                | "std::f32::consts::FRAC_1_SQRT_2"
+                | "std::f32::consts::FRAC_1_PI"
+                | "std::f32::consts::FRAC_2_PI"
+                | "std::f32::consts::FRAC_PI_2"
+                | "std::f32::consts::FRAC_PI_4"
+                | "std::f32::consts::SQRT_2"
+                | "FRAC_1_SQRT_2"
+                | "FRAC_1_PI"
+                | "FRAC_2_PI"
+                | "FRAC_PI_2"
+                | "FRAC_PI_4"
+                | "f32::NAN"
+                | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
+                "TAU" => {
+                    return Some(ValueType::Elem(if ctx.tau_is_f64 {
+                        ElemType::F64
+                    } else {
+                        ElemType::F32
+                    }));
+                }
+                "self" => {
+                    return ctx
+                        .active_helper_struct
+                        .map(|hidx| ValueType::Elem(ElemType::Helper(hidx)));
+                }
+                "SQRT_2" => {
+                    return Some(ValueType::Elem(if ctx.sqrt_2_is_f32 {
+                        ElemType::F32
+                    } else {
+                        ElemType::F64
+                    }));
+                }
+                "PI" => {
+                    return Some(ValueType::Elem(if ctx.pi_is_f64 {
+                        ElemType::F64
+                    } else {
+                        ElemType::F32
+                    }));
+                }
+                _ => {}
+            }
+            let id = segs.last()?;
+            ctx.mut_ref_aliases
+                .get(id)
+                .map(|(vt, _)| *vt)
+                .or_else(|| ctx.var_types.get(id).copied())
+                .or_else(|| ctx.const_types.get(id).copied())
+        }
+        Expr::Field(ExprField { base, member, .. }) => {
+            if let Some(bname) = expr_ident_name(base)
+                && (bname == "self" || ctx.local_self_vars.contains(&bname))
+                && let Member::Named(id) = member
+            {
+                return ctx.current_self_field_types().get(&id.to_string()).copied();
+            }
+            if let Member::Named(id) = member
+                && let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(base, ctx)
+            {
+                return ctx.helpers[hidx].field_types.get(&id.to_string()).copied();
+            }
+            if let Member::Unnamed(idx) = member {
+                match infer_expr_type(base, ctx) {
+                    Some(ValueType::Tuple2(a, b)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Elem(a)),
+                            1 => Some(ValueType::Elem(b)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Tuple3(a, b, c)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Elem(a)),
+                            1 => Some(ValueType::Elem(b)),
+                            2 => Some(ValueType::Elem(c)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Tuple4(a, b, c, d)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Elem(a)),
+                            1 => Some(ValueType::Elem(b)),
+                            2 => Some(ValueType::Elem(c)),
+                            3 => Some(ValueType::Elem(d)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Tuple2Pairs(a, b, c, d)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Tuple2(a, b)),
+                            1 => Some(ValueType::Tuple2(c, d)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Tuple2Arr(a, na, b, nb)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Array(a, na)),
+                            1 => Some(ValueType::Array(b, nb)),
+                            _ => None,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 2 => {
+            if let (Some(ValueType::Tuple2(a, b)), Some(ValueType::Tuple2(c, d))) = (
+                infer_expr_type(&elems[0], ctx),
+                infer_expr_type(&elems[1], ctx),
+            ) {
+                return Some(ValueType::Tuple2Pairs(a, b, c, d));
+            }
+            if let (Some(ValueType::Array(a, na)), Some(ValueType::Array(b, nb))) = (
+                infer_expr_type(&elems[0], ctx),
+                infer_expr_type(&elems[1], ctx),
+            ) {
+                return Some(ValueType::Tuple2Arr(a, na, b, nb));
+            }
+            let a = infer_expr_type(&elems[0], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let b = infer_expr_type(&elems[1], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            Some(ValueType::Tuple2(a, b))
+        }
+        Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 3 => {
+            let a = infer_expr_type(&elems[0], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let b = infer_expr_type(&elems[1], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let c = infer_expr_type(&elems[2], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            Some(ValueType::Tuple3(a, b, c))
+        }
+        Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 4 => {
+            let a = infer_expr_type(&elems[0], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let b = infer_expr_type(&elems[1], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let c = infer_expr_type(&elems[2], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let d = infer_expr_type(&elems[3], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            Some(ValueType::Tuple4(a, b, c, d))
+        }
+        Expr::Struct(ExprStruct { path, .. }) => {
+            let target_seg = path.segments.last()?.ident.to_string();
+            if target_seg == "Self" {
+                ctx.active_helper_struct
+                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx)))
+            } else {
+                ctx.helper_map
+                    .get(&target_seg)
+                    .copied()
+                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx)))
+            }
+        }
+        Expr::Array(arr) if !arr.elems.is_empty() => {
+            if let Some(ValueType::Tuple2(a, b)) = infer_expr_type(&arr.elems[0], ctx) {
+                return Some(ValueType::ArrayTuple2(a, b, arr.elems.len()));
+            }
+            if let Some(ValueType::Array(inner_e, inner_n)) = infer_expr_type(&arr.elems[0], ctx) {
+                return Some(ValueType::Array2D(inner_e, inner_n, arr.elems.len()));
+            }
+            let elem = infer_expr_type(&arr.elems[0], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or_else(|| {
+                    if matches!(
+                        &arr.elems[0],
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Int(_),
+                            ..
+                        })
+                    ) {
+                        ElemType::U64
+                    } else {
+                        ElemType::F32
+                    }
+                });
+            Some(ValueType::Array(elem, arr.elems.len()))
+        }
+        Expr::Repeat(ExprRepeat { expr: val, len, .. }) => {
+            let n = eval_const_usize(len, &ctx.int_consts)?;
+            if let Some(ValueType::Array2D(inner_elem, k, m)) = infer_expr_type(val, ctx) {
+                return Some(ValueType::Array3D(inner_elem, k, m, n));
+            }
+            if let Some(ValueType::Array(inner_elem, inner_n)) = infer_expr_type(val, ctx) {
+                return Some(ValueType::Array2D(inner_elem, inner_n, n));
+            }
+            let elem = infer_expr_type(val, ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            Some(ValueType::Array(elem, n))
+        }
+        Expr::Match(m) => m.arms.first().and_then(|arm| match &*arm.body {
+            Expr::Block(ExprBlock { block, .. }) => block.stmts.last().and_then(|st| match st {
+                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                _ => None,
+            }),
+            other => infer_expr_type(other, ctx),
+        }),
+        Expr::Macro(ExprMacro { mac, .. }) => {
+            let mname = mac
+                .path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default();
+            if mname == "matches" {
+                Some(ValueType::Elem(ElemType::Bool))
+            } else {
+                None
+            }
+        }
+        Expr::Cast(ExprCast { ty, .. }) => {
+            ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map)
+        }
+        Expr::Paren(ExprParen { expr: inner, .. })
+        | Expr::Unary(ExprUnary { expr: inner, .. })
+        | Expr::Reference(ExprReference { expr: inner, .. }) => infer_expr_type(inner, ctx),
+        Expr::Binary(ExprBinary {
+            left, op, right, ..
+        }) => match op {
+            BinOp::Eq(_)
+            | BinOp::Ne(_)
+            | BinOp::Lt(_)
+            | BinOp::Le(_)
+            | BinOp::Gt(_)
+            | BinOp::Ge(_)
+            | BinOp::And(_)
+            | BinOp::Or(_) => Some(ValueType::Elem(ElemType::Bool)),
+            _ => infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx)),
+        },
+        Expr::MethodCall(mc) => {
+            let m = mc.method.to_string();
+            if expr_ident_name(&mc.receiver).as_deref() == Some("self") {
+                if let Some(hidx) = ctx.active_helper_struct {
+                    if let Some(&vt) = ctx.helpers[hidx].method_return_types.get(&m) {
+                        return Some(vt);
+                    }
+                } else if let Some(&vt) = ctx.method_return_types.get(&m) {
+                    return Some(vt);
+                }
+            }
+            if let Some(ValueType::Elem(ElemType::Helper(hidx))) =
+                infer_expr_type(&mc.receiver, ctx)
+                && let Some(&vt) = ctx.helpers[hidx].method_return_types.get(&m)
+            {
+                return Some(vt);
+            }
+            match m.as_str() {
+                "is_finite" | "is_nan" | "contains" | "skip" | "settle" | "is_some"
+                | "is_none_or" | "all" | "any" | "is_empty" => {
+                    Some(ValueType::Elem(ElemType::Bool))
+                }
+                "len" | "saturating_add" => Some(ValueType::Elem(ElemType::U64)),
+                "map" => {
+                    if let Some(ValueType::Array(in_e, n)) = infer_expr_type(&mc.receiver, ctx) {
+                        Some(ValueType::Array(in_e, n))
+                    } else if let Some(ValueType::Array2D(in_e, _, n)) =
+                        infer_expr_type(&mc.receiver, ctx)
+                    {
+                        if let Some(Expr::Closure(ExprClosure { body, .. })) = mc.args.first()
+                            && let Expr::Array(arr) = &**body
+                        {
+                            return Some(ValueType::Array2D(in_e, arr.elems.len(), n));
+                        }
+                        Some(ValueType::Array(in_e, n))
+                    } else {
+                        None
+                    }
+                }
+                "read" | "read_int" | "copied" | "max_delay" | "level" | "hsum" => {
+                    Some(ValueType::Elem(ElemType::F32))
+                }
+                "process" => match infer_expr_type(&mc.receiver, ctx) {
+                    Some(ValueType::Elem(ElemType::Decimator2x | ElemType::Decimator4x)) => {
+                        Some(ValueType::Array(ElemType::F32, 2))
+                    }
+                    _ => Some(ValueType::Elem(ElemType::F32)),
+                },
+                "to_array" => {
+                    if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::Simd4))
+                    {
+                        return Some(ValueType::Array(ElemType::F32, 4));
+                    }
+                    None
+                }
+                "latency_samples" => Some(ValueType::Elem(ElemType::U64)),
+                "is_none" => Some(ValueType::Elem(ElemType::Bool)),
+                "step" => {
+                    if infer_expr_type(&mc.receiver, ctx)
+                        == Some(ValueType::Elem(ElemType::QuadraturePhasor))
+                    {
+                        return Some(ValueType::Tuple2(ElemType::F64, ElemType::F64));
+                    }
+                    None
+                }
+                "rem_euclid" => Some(ValueType::Elem(ElemType::F64)),
+                "map_or" => mc
+                    .args
+                    .first()
+                    .and_then(|a| infer_expr_type(a, ctx))
+                    .or(Some(ValueType::Elem(ElemType::F32))),
+                "unwrap_or" => mc
+                    .args
+                    .first()
+                    .and_then(|a| infer_expr_type(a, ctx))
+                    .or(Some(ValueType::Elem(ElemType::F32))),
+                "unwrap_or_else" => {
+                    if let Some(ValueType::OptHelper(hidx)) = infer_expr_type(&mc.receiver, ctx) {
+                        return Some(ValueType::Elem(ElemType::Helper(hidx)));
+                    }
+                    None
+                }
+                "sin_cos" => {
+                    let s = infer_expr_type(&mc.receiver, ctx)
+                        .and_then(ValueType::scalar)
+                        .unwrap_or(ElemType::F32);
+                    Some(ValueType::Tuple2(s, s))
+                }
+                "fold" => mc.args.first().and_then(|init| infer_expr_type(init, ctx)),
+                "unwrap" => {
+                    if let Expr::MethodCall(ti) = &*mc.receiver
+                        && ti.method == "try_into"
+                        && let Some((_, elem, len)) =
+                            extract_fixed_array_slice_any(&ti.receiver, ctx)
+                    {
+                        return Some(ValueType::Array(elem, len));
+                    }
+                    None
+                }
+                _ => infer_expr_type(&mc.receiver, ctx),
+            }
+        }
+        Expr::Index(ExprIndex { expr: base, .. }) => match infer_expr_type(base, ctx) {
+            Some(ValueType::Array(elem, _)) => Some(ValueType::Elem(elem)),
+            Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
+            Some(ValueType::Array3D(elem, k, m, _)) => Some(ValueType::Array2D(elem, k, m)),
+            Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+            _ => Some(ValueType::Elem(ElemType::F32)),
+        },
+        Expr::Call(ExprCall { func, args, .. }) => {
+            if let Expr::Path(ExprPath { path, .. }) = &**func {
+                let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if segs.as_slice() == ["Some"]
+                    && args.len() == 1
+                    && let Some(ValueType::Elem(ElemType::Helper(hidx))) =
+                        infer_expr_type(&args[0], ctx)
+                {
+                    return Some(ValueType::OptHelper(hidx));
+                }
+                if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
+                    && let Some(n) = extract_from_fn_len(path, &ctx.int_consts)
+                {
+                    return Some(ValueType::Array(ElemType::F32, n));
+                }
+                if segs.as_slice() == ["f64", "from"] {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
+                if segs.as_slice() == ["f32", "from"] {
+                    return Some(ValueType::Elem(ElemType::F32));
+                }
+                if segs.as_slice() == ["u8", "from"] {
+                    return Some(ValueType::Elem(ElemType::U8));
+                }
+                if segs.as_slice() == ["QuadraturePhasor", "new"] {
+                    return Some(ValueType::Elem(ElemType::QuadraturePhasor));
+                }
+                if segs.as_slice() == ["Decimator2x", "new"] {
+                    return Some(ValueType::Elem(ElemType::Decimator2x));
+                }
+                if segs.as_slice() == ["Decimator4x", "new"] {
+                    return Some(ValueType::Elem(ElemType::Decimator4x));
+                }
+                if segs.as_slice() == ["Oversampler2x", "new"] {
+                    return Some(ValueType::Elem(ElemType::Oversampler2x));
+                }
+                if segs.as_slice() == ["Oversampler4x", "new"] {
+                    return Some(ValueType::Elem(ElemType::Oversampler4x));
+                }
+                if segs.as_slice() == ["Curve", "from_index"] {
+                    return Some(ValueType::Elem(ElemType::Curve));
+                }
+                if segs.as_slice() == ["Emphasis", "default"] {
+                    return Some(ValueType::Elem(ElemType::Emphasis));
+                }
+                if segs.first().map(String::as_str) == Some("Shaper") {
+                    return Some(ValueType::Elem(ElemType::Shaper));
+                }
+                if segs.first().map(String::as_str) == Some("Simd4") {
+                    return Some(ValueType::Elem(ElemType::Simd4));
+                }
+                if segs.ends_with(&["mem".to_string(), "replace".to_string()])
+                    && let Some(a1) = args.get(1)
+                {
+                    return infer_expr_type(a1, ctx);
+                }
+                if let Some(last) = segs.last()
+                    && matches!(last.as_str(), "wrap_unit_f64" | "wrap_tau_f64")
+                {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
+                if segs.len() == 2 && segs[0] == "f64" && segs[1] == "from" {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
+                if segs.len() == 2 && segs[0] == "f32" && segs[1] == "from" {
+                    return Some(ValueType::Elem(ElemType::F32));
+                }
+                if segs.len() == 2 && (segs[0] == "Self" || segs[0] == ctx.struct_name) {
+                    if let Some(hidx) = ctx.active_helper_struct {
+                        if let Some(&vt) = ctx.helpers[hidx].method_return_types.get(&segs[1]) {
+                            return Some(vt);
+                        }
+                    } else if let Some(&vt) = ctx.method_return_types.get(&segs[1]) {
+                        return Some(vt);
+                    }
+                }
+                if segs.len() == 2
+                    && let Some(&hidx) = ctx.helper_map.get(&segs[0])
+                {
+                    if segs[1] == "default" {
+                        return Some(ValueType::Elem(ElemType::Helper(hidx)));
+                    }
+                    if let Some(&vt) = ctx.helpers[hidx].method_return_types.get(&segs[1]) {
+                        return Some(vt);
+                    }
+                }
+                if let Some(last) = segs.last()
+                    && matches!(
+                        last.as_str(),
+                        "fast_exp2"
+                            | "fast_log2"
+                            | "fast_db_to_lin"
+                            | "fast_lin_to_db"
+                            | "fast_tanh"
+                            | "fast_tan"
+                            | "fast_sin_unit"
+                            | "flush_denormal"
+                            | "wrap_unit_f32"
+                    )
+                {
+                    return Some(ValueType::Elem(ElemType::F32));
+                }
+            }
+            if let Some(name) = expr_ident_name(func) {
+                if let Some(&vt) = ctx.free_fn_return_types.get(&name) {
+                    return Some(vt);
+                }
+                if name == "defaults" {
+                    return ctx.const_types.get("DEFAULTS").copied().or_else(|| {
+                        ctx.int_consts
+                            .get("PARAM_COUNT")
+                            .map(|&n| ValueType::Array(ElemType::F32, n))
+                    });
+                }
+                if matches!(
+                    name.as_str(),
+                    "fast_exp2"
+                        | "fast_log2"
+                        | "fast_db_to_lin"
+                        | "fast_lin_to_db"
+                        | "fast_tanh"
+                        | "fast_tan"
+                        | "fast_sin_unit"
+                        | "flush_denormal"
+                        | "glide_coefficient"
+                        | "soft_ceiling"
+                        | "block_peak"
+                ) {
+                    return Some(ValueType::Elem(ElemType::F32));
+                }
+            }
+            None
+        }
+        Expr::If(if_expr) => if_expr
+            .then_branch
+            .stmts
+            .last()
+            .and_then(|st| match st {
+                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                _ => None,
+            })
+            .or_else(|| {
+                if_expr
+                    .else_branch
+                    .as_ref()
+                    .and_then(|(_, eb)| match &**eb {
+                        Expr::Block(ExprBlock { block, .. }) => {
+                            block.stmts.last().and_then(|st| match st {
+                                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                                _ => None,
+                            })
+                        }
+                        other => infer_expr_type(other, ctx),
+                    })
+            }),
+        _ => None,
+    }
+}

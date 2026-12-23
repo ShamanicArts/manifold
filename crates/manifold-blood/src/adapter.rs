@@ -119,6 +119,7 @@ pub struct BloodNodeFactory {
     instance_id: u64,
     spec: CustomNodeSpec,
     capabilities: NodeCapabilities,
+    always_active: bool,
     vtable: BloodNodeVtable,
     library: Option<Arc<BloodLibraryHandle>>,
 }
@@ -140,31 +141,38 @@ impl BloodNodeFactory {
         mut capabilities: NodeCapabilities,
         vtable: BloodNodeVtable,
     ) -> Self {
-        if vtable.supports_state_handoff() {
-            capabilities.transfers_live_state = true;
-        }
+        capabilities.transfers_live_state = vtable.supports_state_handoff();
         Self {
             instance_id: NEXT_FACTORY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             spec,
             capabilities,
+            always_active: false,
             vtable,
             library: None,
         }
     }
 
+    /// Opt this static factory into [`CustomNodeFactory::always_active`].
+    pub fn with_always_active(mut self, always_active: bool) -> Self {
+        self.always_active = always_active;
+        self
+    }
+
     pub(crate) fn from_dynamic(
         spec: CustomNodeSpec,
         mut capabilities: NodeCapabilities,
+        always_active: bool,
         vtable: BloodNodeVtable,
         library: Arc<BloodLibraryHandle>,
     ) -> Self {
-        if vtable.supports_state_handoff() {
-            capabilities.transfers_live_state = true;
-        }
+        // Never advertise `transfers_live_state` unless all 4 schema-checked handoff
+        // symbols are actually exported by the loaded library.
+        capabilities.transfers_live_state = vtable.supports_state_handoff();
         Self {
             instance_id: NEXT_FACTORY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             spec,
             capabilities,
+            always_active,
             vtable,
             library: Some(library),
         }
@@ -221,6 +229,7 @@ impl BloodNodeFactory {
         mix(&mut h, spec_json.as_bytes());
         let cap_json = self.capabilities.to_json().to_string();
         mix(&mut h, cap_json.as_bytes());
+        mix(&mut h, &[u8::from(self.always_active)]);
         mix(&mut h, &(self.vtable.abi_version as usize).to_le_bytes());
         mix(&mut h, &(self.vtable.create as usize).to_le_bytes());
         mix(&mut h, &(self.vtable.destroy as usize).to_le_bytes());
@@ -240,6 +249,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.latency.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.tail.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.set_transport.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.set_port_masks.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.state_schema.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.state_size.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.export_state.map(|f| f as usize));
@@ -251,6 +261,10 @@ impl BloodNodeFactory {
 impl CustomNodeFactory for BloodNodeFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.spec
+    }
+
+    fn always_active(&self) -> bool {
+        self.always_active
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -406,53 +420,102 @@ impl CustomNode for BloodNodeAdapter {
             }
         }
 
+        let mut in_mask: u32 = 0;
         for port in 0..self.input_count {
             let Some(expected_sig) = self.input_signals[port] else {
                 continue;
             };
-            if ctx.input_signal(port) != Some(expected_sig) {
-                // Prepared port kind disagrees with caller context: never overrun cached FFI buffers.
-                continue;
-            }
+            let matched = ctx.input_signal(port) == Some(expected_sig);
             match expected_sig {
                 SignalKind::Audio => {
-                    if let Some([in_l, in_r]) = ctx.input_audio(port) {
+                    if matched && let Some([in_l, in_r]) = ctx.input_audio(port) {
                         let n_l = frames.min(in_l.len()).min(self.max_frames);
                         let n_r = frames.min(in_r.len()).min(self.max_frames);
                         copy_into_raw(self.in_ptrs[port][0], &in_l[..n_l]);
+                        zero_raw_tail(self.in_ptrs[port][0], n_l, frames);
                         copy_into_raw(self.in_ptrs[port][1], &in_r[..n_r]);
+                        zero_raw_tail(self.in_ptrs[port][1], n_r, frames);
+                        in_mask |= 1u32 << port;
+                    } else {
+                        zero_raw(self.in_ptrs[port][0], frames);
+                        zero_raw(self.in_ptrs[port][1], frames);
                     }
                 }
                 SignalKind::Control => {
-                    if let Some(src) = ctx.input_control(port) {
+                    if matched && let Some(src) = ctx.input_control(port) {
                         let n = frames.min(src.len()).min(self.max_frames);
                         copy_into_raw(self.in_ptrs[port][0], &src[..n]);
+                        zero_raw_tail(self.in_ptrs[port][0], n, frames);
+                        in_mask |= 1u32 << port;
+                    } else {
+                        zero_raw(self.in_ptrs[port][0], frames);
                     }
                 }
                 SignalKind::Ambisonics => {
                     // Canonical `manifold-node-v1` FOA layout: 4 contiguous planes `[W, Y, Z, X]`
                     // of stride `frames` through channel 0 (allocated capacity `FOA_CHANNELS * max_frames`).
                     let base = self.in_ptrs[port][0];
-                    if !base.is_null()
-                        && let Some(planes) = ctx.input_ambisonics(port)
-                    {
-                        for (ch, src) in planes.iter().enumerate() {
-                            let n = frames.min(src.len()).min(self.max_frames);
-                            // SAFETY: `frames <= self.max_frames` and `ch < FOA_CHANNELS`, so
-                            // `ch * frames + n <= FOA_CHANNELS * self.max_frames`.
-                            let dst = unsafe { base.add(ch * frames) };
-                            copy_into_raw(dst, &src[..n]);
+                    if !base.is_null() {
+                        if matched && let Some(planes) = ctx.input_ambisonics(port) {
+                            for (ch, src) in planes.iter().enumerate() {
+                                let n = frames.min(src.len()).min(self.max_frames);
+                                // SAFETY: `frames <= self.max_frames` and `ch < FOA_CHANNELS`, so
+                                // `ch * frames + n <= FOA_CHANNELS * self.max_frames`.
+                                let dst = unsafe { base.add(ch * frames) };
+                                copy_into_raw(dst, &src[..n]);
+                                zero_raw_tail(dst, n, frames);
+                            }
+                            in_mask |= 1u32 << port;
+                        } else {
+                            zero_raw(base, frames * FOA_CHANNELS);
                         }
                     }
                 }
                 SignalKind::Partials => {
-                    if let Some(src) = ctx.input_partials(port) {
+                    if matched && let Some(src) = ctx.input_partials(port) {
                         let n = src.len().min(PARTIALS_BLOCK_FLOATS);
                         copy_into_raw(self.in_ptrs[port][0], &src[..n]);
+                        zero_raw_tail(self.in_ptrs[port][0], n, PARTIALS_BLOCK_FLOATS);
+                        in_mask |= 1u32 << port;
+                    } else {
+                        zero_raw(self.in_ptrs[port][0], PARTIALS_BLOCK_FLOATS);
                     }
                 }
-                SignalKind::Midi => {}
+                SignalKind::Midi => {
+                    if matched {
+                        in_mask |= 1u32 << port;
+                    }
+                }
             }
+        }
+
+        let mut out_mask: u32 = 0;
+        for (port, expected_sig) in self
+            .output_signals
+            .iter()
+            .enumerate()
+            .take(self.output_count)
+        {
+            let Some(expected_sig) = *expected_sig else {
+                continue;
+            };
+            if ctx.output_signal(port) != Some(expected_sig) {
+                continue;
+            }
+            let present = match expected_sig {
+                SignalKind::Audio => ctx.output_audio(port).is_some(),
+                SignalKind::Control => ctx.output_control(port).is_some(),
+                SignalKind::Ambisonics => ctx.output_ambisonics(port).is_some(),
+                SignalKind::Partials => ctx.output_partials(port).is_some(),
+                SignalKind::Midi => true,
+            };
+            if present {
+                out_mask |= 1u32 << port;
+            }
+        }
+
+        if let Some(set_masks) = self.vtable.set_port_masks {
+            unsafe { set_masks(self.handle, in_mask, out_mask) };
         }
 
         let ok = unsafe { (self.vtable.process)(self.handle, frames) };
@@ -461,8 +524,13 @@ impl CustomNode for BloodNodeAdapter {
             return;
         }
 
-        for port in 0..self.output_count {
-            let Some(expected_sig) = self.output_signals[port] else {
+        for (port, expected_sig) in self
+            .output_signals
+            .iter()
+            .enumerate()
+            .take(self.output_count)
+        {
+            let Some(expected_sig) = *expected_sig else {
                 continue;
             };
             if ctx.output_signal(port) != Some(expected_sig) {
@@ -518,6 +586,10 @@ impl CustomNode for BloodNodeAdapter {
             return false;
         }
         unsafe { (self.vtable.set_parameter)(self.handle, id, value) != 0 }
+    }
+
+    fn validate_parameter(&self, id: u32, value: f32) -> bool {
+        value.is_finite() && self.parameter_target(id).is_some()
     }
 
     fn parameter_target(&self, id: u32) -> Option<f32> {
@@ -706,6 +778,24 @@ fn copy_into_raw(dst: *mut f32, src: &[f32]) {
     if !dst.is_null() && !src.is_empty() {
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len());
+        }
+    }
+}
+
+#[inline]
+fn zero_raw(dst: *mut f32, len: usize) {
+    if !dst.is_null() && len > 0 {
+        unsafe {
+            std::ptr::write_bytes(dst, 0, len);
+        }
+    }
+}
+
+#[inline]
+fn zero_raw_tail(dst: *mut f32, filled: usize, total: usize) {
+    if !dst.is_null() && filled < total {
+        unsafe {
+            std::ptr::write_bytes(dst.add(filled), 0, total - filled);
         }
     }
 }
