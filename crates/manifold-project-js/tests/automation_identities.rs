@@ -657,3 +657,275 @@ fn reject_incompatible_reuse_collisions_live_rename_sources_and_invalid_lanes() 
         "[#47] PASS incompatible reuse: UnitChanged, DiscretenessChanged, TombstonedIdReused, SlotHijacked, TargetCollision, RenamedSourceStillPresent, InvalidLanePath, cycles, and cross-device mismatches all refused cleanly"
     );
 }
+
+#[test]
+fn replay_automation_across_revision_rollback_preserves_exact_points_and_pcm() {
+    let registry = full_registry();
+    let v1_pkg = ProjectPackage::parse_with_registry(V1_BYTES, &registry).expect("parse v1");
+    let v2_pkg = ProjectPackage::parse_with_registry(V2_BYTES, &registry).expect("parse v2");
+
+    let v1 = ControlIdentitySnapshot::from_package(&v1_pkg).expect("snapshot v1");
+    let v2 = ControlIdentitySnapshot::from_package(&v2_pkg).expect("snapshot v2");
+
+    // 1. Original v1 automation lanes (including `/resonance` on slot 3, which v2 deletes,
+    //    and `/decaySec` on slot 1, which v2 renames to `/reverbDecaySec` on slot 6).
+    let cutoff_pts = vec![(0, 600.0), (192, 9800.0), (768, 1400.0), (1536, 4200.0)];
+    let decay_pts = vec![(0, 0.4), (512, 3.2), (1024, 1.1)];
+    let wet_pts = vec![(0, 0.15), (384, 0.85), (1280, 0.50)];
+    let resonance_pts = vec![(0, 0.12), (640, 0.62), (1408, 0.24)];
+
+    let v1_lanes = vec![
+        AutomationLane {
+            lane_id: "lane-cutoff".into(),
+            saved_slot: v1.controls["/cutoffHz"].slot,
+            saved_path: "/cutoffHz".into(),
+            saved_unit: v1.controls["/cutoffHz"].unit.clone(),
+            saved_discrete: v1.controls["/cutoffHz"].discrete,
+            points: cutoff_pts.clone(),
+        },
+        AutomationLane {
+            lane_id: "lane-decay".into(),
+            saved_slot: v1.controls["/decaySec"].slot,
+            saved_path: "/decaySec".into(),
+            saved_unit: v1.controls["/decaySec"].unit.clone(),
+            saved_discrete: v1.controls["/decaySec"].discrete,
+            points: decay_pts.clone(),
+        },
+        AutomationLane {
+            lane_id: "lane-wet".into(),
+            saved_slot: v1.controls["/wetMix"].slot,
+            saved_path: "/wetMix".into(),
+            saved_unit: v1.controls["/wetMix"].unit.clone(),
+            saved_discrete: v1.controls["/wetMix"].discrete,
+            points: wet_pts.clone(),
+        },
+        AutomationLane {
+            lane_id: "lane-resonance".into(),
+            saved_slot: v1.controls["/resonance"].slot,
+            saved_path: "/resonance".into(),
+            saved_unit: v1.controls["/resonance"].unit.clone(),
+            saved_discrete: v1.controls["/resonance"].discrete,
+            points: resonance_pts.clone(),
+        },
+    ];
+
+    // Baseline v1 render with all 4 automation lanes active + unautomated control reference.
+    let v1_baseline = render_with_host_slot_automation(
+        &v1_pkg,
+        &[
+            (v1.controls["/cutoffHz"].slot, &cutoff_pts),
+            (v1.controls["/decaySec"].slot, &decay_pts),
+            (v1.controls["/wetMix"].slot, &wet_pts),
+            (v1.controls["/resonance"].slot, &resonance_pts),
+        ],
+        24,
+    );
+    let v1_unautomated = render_with_host_slot_automation(&v1_pkg, &[], 24);
+    assert!(
+        rms(&v1_baseline) > 1e-2,
+        "automated v1 baseline must be audible"
+    );
+    let h_v1_baseline = pcm_sha256(&v1_baseline);
+    assert_ne!(
+        h_v1_baseline,
+        pcm_sha256(&v1_unautomated),
+        "automation lanes must audibly change v1 PCM output"
+    );
+
+    // 2. Forward upgrade v1 -> v2: carry migrated & bound lanes forward and retain the
+    //    orphaned `/resonance` lane intact (simulating a DAW project saved on v2).
+    let mut forward_mig = IdentityMigrationSpec::default();
+    forward_mig
+        .renames
+        .insert("/decaySec".into(), "/reverbDecaySec".into());
+    let forward_report =
+        reconcile_automation_lanes(&v1, &v2, &forward_mig, &v1_lanes).expect("reconcile v1 -> v2");
+    assert!(forward_report.revision_conflicts.is_empty());
+
+    let mut stored_on_v2: Vec<AutomationLane> = Vec::with_capacity(v1_lanes.len());
+    for res in &forward_report.resolutions {
+        match res {
+            LaneResolution::Bound {
+                lane_id,
+                target_slot,
+                target_path,
+                points,
+                ..
+            } => {
+                let ctrl = &v2.controls[target_path];
+                stored_on_v2.push(AutomationLane {
+                    lane_id: lane_id.clone(),
+                    saved_slot: *target_slot,
+                    saved_path: target_path.clone(),
+                    saved_unit: ctrl.unit.clone(),
+                    saved_discrete: ctrl.discrete,
+                    points: points.clone(),
+                });
+            }
+            LaneResolution::Migrated {
+                lane_id,
+                to_slot,
+                to_path,
+                points,
+                ..
+            } => {
+                let ctrl = &v2.controls[to_path];
+                stored_on_v2.push(AutomationLane {
+                    lane_id: lane_id.clone(),
+                    saved_slot: *to_slot,
+                    saved_path: to_path.clone(),
+                    saved_unit: ctrl.unit.clone(),
+                    saved_discrete: ctrl.discrete,
+                    points: points.clone(),
+                });
+            }
+            LaneResolution::Orphaned { lane, reason } => {
+                assert_eq!(lane.lane_id, "lane-resonance");
+                assert_eq!(*reason, OrphanReason::SlotReservedUnbound);
+                assert_eq!(
+                    lane.points, resonance_pts,
+                    "orphaned resonance lane must preserve exact (frame, value) points on v2"
+                );
+                stored_on_v2.push(lane.clone());
+            }
+            other @ LaneResolution::RejectedIncompatibleReuse { .. } => {
+                panic!("unexpected incompatible reuse on clean v1 -> v2 upgrade: {other:?}");
+            }
+        }
+    }
+
+    // Verify v2 itself plays cleanly with its 3 active lanes.
+    let v2_pcm = render_with_host_slot_automation(
+        &v2_pkg,
+        &[
+            (stored_on_v2[0].saved_slot, &stored_on_v2[0].points),
+            (stored_on_v2[1].saved_slot, &stored_on_v2[1].points),
+            (stored_on_v2[2].saved_slot, &stored_on_v2[2].points),
+        ],
+        24,
+    );
+    assert!(rms(&v2_pcm) > 1e-2, "v2 forward playback must be audible");
+
+    // 3. Rollback v2 -> v1 with inverse semantic rename `/reverbDecaySec -> /decaySec`.
+    //    Every single lane — including the previously orphaned `/resonance` lane — must
+    //    re-bind to its exact v1 host slot with bit-identical (frame, value) points.
+    let mut rollback_mig = IdentityMigrationSpec::default();
+    rollback_mig
+        .renames
+        .insert("/reverbDecaySec".into(), "/decaySec".into());
+    let rollback_report = reconcile_automation_lanes(&v2, &v1, &rollback_mig, &stored_on_v2)
+        .expect("reconcile rollback v2 -> v1");
+    assert!(
+        rollback_report.revision_conflicts.is_empty(),
+        "rollback v2 -> v1 must report zero conflicts: {:?}",
+        rollback_report.revision_conflicts
+    );
+
+    let mut replayed_lanes: Vec<(u32, Vec<(u64, f64)>)> = Vec::new();
+    for (idx, res) in rollback_report.resolutions.iter().enumerate() {
+        match (idx, res) {
+            (
+                0,
+                LaneResolution::Bound {
+                    lane_id,
+                    target_slot: 0,
+                    target_path,
+                    points,
+                    ..
+                },
+            ) => {
+                assert_eq!(lane_id, "lane-cutoff");
+                assert_eq!(target_path, "/cutoffHz");
+                assert_eq!(points, &cutoff_pts);
+                replayed_lanes.push((0, points.clone()));
+            }
+            (
+                1,
+                LaneResolution::Migrated {
+                    lane_id,
+                    from_path,
+                    to_path,
+                    from_slot: 6,
+                    to_slot: 1,
+                    points,
+                    ..
+                },
+            ) => {
+                assert_eq!(lane_id, "lane-decay");
+                assert_eq!(from_path, "/reverbDecaySec");
+                assert_eq!(to_path, "/decaySec");
+                assert_eq!(points, &decay_pts);
+                replayed_lanes.push((1, points.clone()));
+            }
+            (
+                2,
+                LaneResolution::Bound {
+                    lane_id,
+                    target_slot: 4,
+                    target_path,
+                    points,
+                    ..
+                },
+            ) => {
+                assert_eq!(lane_id, "lane-wet");
+                assert_eq!(target_path, "/wetMix");
+                assert_eq!(points, &wet_pts);
+                replayed_lanes.push((4, points.clone()));
+            }
+            (
+                3,
+                LaneResolution::Bound {
+                    lane_id,
+                    target_slot: 3,
+                    target_path,
+                    points,
+                    ..
+                },
+            ) => {
+                assert_eq!(lane_id, "lane-resonance");
+                assert_eq!(target_path, "/resonance");
+                assert_eq!(points, &resonance_pts);
+                replayed_lanes.push((3, points.clone()));
+            }
+            other => panic!("unexpected rollback resolution at index {idx}: {other:?}"),
+        }
+    }
+
+    let slot_slices: Vec<(u32, &[(u64, f64)])> = replayed_lanes
+        .iter()
+        .map(|(slot, pts)| (*slot, pts.as_slice()))
+        .collect();
+    let v1_rollback = render_with_host_slot_automation(&v1_pkg, &slot_slices, 24);
+    let h_v1_rollback = pcm_sha256(&v1_rollback);
+    let max_diff = v1_baseline
+        .iter()
+        .zip(&v1_rollback)
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    assert_eq!(
+        max_diff, 0.0,
+        "rolled-back v1 automation replay must match original v1 sample-for-sample"
+    );
+    assert_eq!(
+        h_v1_baseline, h_v1_rollback,
+        "rolled-back v1 automation replay must match original v1 SHA-256 bit-for-bit"
+    );
+
+    // 4. Negative control: rollback WITHOUT the inverse rename migration must NOT silently
+    //    misbind `/reverbDecaySec`; it must preserve `lane-decay` losslessly as Orphaned.
+    let no_mig_rollback =
+        reconcile_automation_lanes(&v2, &v1, &IdentityMigrationSpec::default(), &stored_on_v2)
+            .expect("rollback without inverse rename");
+    match &no_mig_rollback.resolutions[1] {
+        LaneResolution::Orphaned { lane, reason } => {
+            assert_eq!(lane.lane_id, "lane-decay");
+            assert_eq!(*reason, OrphanReason::ControlRemoved);
+            assert_eq!(lane.points, decay_pts);
+        }
+        other => panic!("expected Orphaned(ControlDeleted) without inverse rename, got {other:?}"),
+    }
+
+    let total_points: usize = replayed_lanes.iter().map(|(_, p)| p.len()).sum();
+    println!(
+        "[#47-ROLLBACK] PASS v1->v2->v1: lanes=4/4 points={total_points}/{total_points} max_diff={max_diff:.6} pcm_sha256={h_v1_rollback} (unautomated_differs=true, unmigrated_orphan_preserved=true)"
+    );
+}
