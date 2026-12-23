@@ -67,6 +67,7 @@ pub struct ScenarioResult {
     pub passed: bool,
     pub samples_compared: usize,
     pub max_abs_diff: f32,
+    pub max_rel_diff: f32,
     pub rms_diff: f64,
     pub failure_reason: Option<String>,
 }
@@ -78,6 +79,7 @@ impl ScenarioResult {
             "passed": self.passed,
             "samplesCompared": self.samples_compared,
             "maxAbsDiff": self.max_abs_diff,
+            "maxRelDiff": self.max_rel_diff,
             "rmsDiff": self.rms_diff,
             "failureReason": self.failure_reason,
         })
@@ -178,13 +180,12 @@ where
 {
     let target = DeploymentTarget::current_host();
     let ref_spec = reference.spec();
-    let cand_spec = candidate.spec();
     let type_id = ref_spec.type_id.clone();
     let candidate_artifact = (candidate as &dyn Any)
         .downcast_ref::<BloodNodeFactory>()
         .map(BloodNodeFactory::artifact_identity);
 
-    if let Err(mismatch) = check_spec_compatibility(ref_spec, cand_spec) {
+    if let Err(mismatch) = check_spec_compatibility(reference, candidate) {
         let sealed = SealedOracleEvidence {
             type_id: type_id.clone(),
             target,
@@ -243,6 +244,7 @@ where
         run_odd_block_sizes_scenario(reference, candidate, sample_rate, thresholds),
         run_invalid_param_and_fuzz_scenario(reference, candidate, sample_rate, thresholds),
         run_reset_determinism_scenario(reference, candidate, sample_rate, thresholds),
+        run_disconnected_optional_ports_scenario(reference, candidate, sample_rate, thresholds),
     ];
     if spec_uses_midi(ref_spec) {
         scenarios.push(run_midi_events_scenario(
@@ -363,9 +365,28 @@ fn check_oracle_port_coverage(spec: &CustomNodeSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn check_spec_compatibility(a: &CustomNodeSpec, b: &CustomNodeSpec) -> Result<(), String> {
+fn check_spec_compatibility(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+) -> Result<(), String> {
+    let a = reference.spec();
+    let b = candidate.spec();
     if a.type_id != b.type_id {
         return Err(format!("type_id `{}` != `{}`", a.type_id, b.type_id));
+    }
+    if reference.always_active() != candidate.always_active() {
+        return Err(format!(
+            "always_active differs: rust={} != candidate={}",
+            reference.always_active(),
+            candidate.always_active()
+        ));
+    }
+    if reference.capabilities() != candidate.capabilities() {
+        return Err(format!(
+            "capabilities differ: rust={:?} != candidate={:?}",
+            reference.capabilities(),
+            candidate.capabilities()
+        ));
     }
     if a.inputs != b.inputs {
         return Err(format!("inputs differ: {:?} != {:?}", a.inputs, b.inputs));
@@ -474,6 +495,7 @@ fn run_config_init_scenario(
         passed: true,
         samples_compared: 0,
         max_abs_diff: 0.0,
+        max_rel_diff: 0.0,
         rms_diff: 0.0,
         failure_reason: None,
     }
@@ -556,23 +578,9 @@ fn run_multitone_scenario(
         }
     }
 
-    // Check meter parity on exposed bands 0..4.
-    for band in 0..4 {
-        match (rn.meter(band), cn.meter(band)) {
-            (Some(a), Some(b)) if (a - b).abs() > thresholds.max_meter_diff => {
-                return failed(
-                    "multitone_steady",
-                    format!("meter band {band} mismatch: rust={a}, blood={b}"),
-                );
-            }
-            (Some(_), None) | (None, Some(_)) => {
-                return failed(
-                    "multitone_steady",
-                    format!("meter band {band} presence mismatch"),
-                );
-            }
-            _ => {}
-        }
+    // Dynamically probe all exposed meter bands (up to 256) plus out-of-bounds sentinel.
+    if let Err(msg) = check_all_meter_bands(&*rn, &*cn, thresholds.max_meter_diff) {
+        return failed("multitone_steady", msg);
     }
     acc.finish("multitone_steady", thresholds)
 }
@@ -633,6 +641,9 @@ fn run_parameter_ramp_scenario(
             ) {
                 return failed("parameter_ramp_and_step", msg);
             }
+        }
+        if let Err(msg) = check_all_meter_bands(&*rn, &*cn, thresholds.max_meter_diff) {
+            return failed("parameter_ramp_and_step", format!("step {step_idx} {msg}"));
         }
     }
     acc.finish("parameter_ramp_and_step", thresholds)
@@ -827,17 +838,9 @@ fn run_reset_determinism_scenario(
     rn.reset();
     cn.reset();
 
-    // Verify meters match immediately after reset.
-    for band in 0..4 {
-        match (rn.meter(band), cn.meter(band)) {
-            (Some(a), Some(b)) if (a - b).abs() > thresholds.max_meter_diff => {
-                return failed(
-                    "reset_determinism",
-                    format!("post-reset meter band {band} mismatch: rust={a}, blood={b}"),
-                );
-            }
-            _ => {}
-        }
+    // Verify all meter bands match immediately after reset.
+    if let Err(msg) = check_all_meter_bands(&*rn, &*cn, thresholds.max_meter_diff) {
+        return failed("reset_determinism", format!("post-reset {msg}"));
     }
 
     // Re-drive with fresh deterministic signal and verify post-reset parity.
@@ -864,6 +867,188 @@ fn run_reset_determinism_scenario(
         }
     }
     acc.finish("reset_determinism", thresholds)
+}
+
+/// Probe every exposed meter band dynamically (up to 256 bands) until both nodes return `None`,
+/// then verify one out-of-range sentinel band also returns `None` on both.
+fn check_all_meter_bands(
+    rn: &dyn CustomNode,
+    cn: &dyn CustomNode,
+    max_meter_diff: f32,
+) -> Result<(), String> {
+    const MAX_METER_BANDS: usize = 256;
+    let mut first_none = None;
+    for band in 0..MAX_METER_BANDS {
+        match (rn.meter(band), cn.meter(band)) {
+            (Some(a), Some(b)) => {
+                if !a.is_finite() || !b.is_finite() {
+                    return Err(format!("meter band {band} non-finite: rust={a}, blood={b}"));
+                }
+                let tol = max_meter_diff.max(max_meter_diff * a.abs().max(b.abs()));
+                if (a - b).abs() > tol {
+                    return Err(format!(
+                        "meter band {band} mismatch: rust={a}, blood={b} (diff={:.3e})",
+                        (a - b).abs()
+                    ));
+                }
+            }
+            (Some(a), None) => {
+                return Err(format!(
+                    "meter band {band} presence mismatch: rust=Some({a}), blood=None"
+                ));
+            }
+            (None, Some(b)) => {
+                return Err(format!(
+                    "meter band {band} presence mismatch: rust=None, blood=Some({b})"
+                ));
+            }
+            (None, None) => {
+                first_none = Some(band);
+                break;
+            }
+        }
+    }
+    let sentinel = first_none.map_or(MAX_METER_BANDS, |b| b + 1);
+    if rn.meter(sentinel).is_some() || cn.meter(sentinel).is_some() {
+        return Err(format!(
+            "out-of-range sentinel meter band {sentinel} mismatch: rust={:?}, blood={:?}",
+            rn.meter(sentinel),
+            cn.meter(sentinel)
+        ));
+    }
+    Ok(())
+}
+
+/// Prime all ports with active audio/CV, then disconnect optional secondary inputs,
+/// all inputs, and secondary outputs to catch stale FFI buffers or constant-`Some` lowering.
+fn run_disconnected_optional_ports_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = CustomNodeConfig::new();
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("disconnected_optional_ports", "prepare() failed");
+    };
+
+    let mut acc = DiffAccum::default();
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+
+    // Phase 1: Prime all connected ports with strong non-zero signals so any stale
+    // buffer retention on disconnect is exposed immediately.
+    for blk in 0..4 {
+        for i in 0..128 {
+            let t = (blk * 128 + i) as f32 / sample_rate;
+            in_l[i] = 0.7 * (std::f32::consts::TAU * 261.63 * t).sin();
+            in_r[i] = 0.6 * (std::f32::consts::TAU * 392.0 * t).cos();
+        }
+        if let Err(msg) = step_and_compare_port_counts(
+            spec,
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            spec.inputs.len().min(MAX_CUSTOM_PORTS),
+            spec.outputs.len().min(MAX_CUSTOM_PORTS),
+            &mut acc,
+            thresholds,
+        ) {
+            return failed("disconnected_optional_ports", format!("prime: {msg}"));
+        }
+    }
+
+    // Phase 2: Disconnect secondary inputs (`in_count = 1`) when node has multiple inputs.
+    if spec.inputs.len() > 1 {
+        for blk in 0..4 {
+            for i in 0..128 {
+                let t = ((blk + 4) * 128 + i) as f32 / sample_rate;
+                in_l[i] = 0.55 * (std::f32::consts::TAU * 311.13 * t).sin();
+                in_r[i] = 0.45 * (std::f32::consts::TAU * 466.16 * t).cos();
+            }
+            if let Err(msg) = step_and_compare_port_counts(
+                spec,
+                &mut *rn,
+                &mut *cn,
+                sample_rate,
+                &in_l,
+                &in_r,
+                1,
+                spec.outputs.len().min(MAX_CUSTOM_PORTS),
+                &mut acc,
+                thresholds,
+            ) {
+                return failed(
+                    "disconnected_optional_ports",
+                    format!("secondary inputs disconnected: {msg}"),
+                );
+            }
+        }
+    }
+
+    // Phase 3: Disconnect all inputs (`in_count = 0`) when node has inputs.
+    if !spec.inputs.is_empty() {
+        for blk in 0..4 {
+            for i in 0..128 {
+                let t = ((blk + 8) * 128 + i) as f32 / sample_rate;
+                in_l[i] = 0.4 * (std::f32::consts::TAU * 220.0 * t).sin();
+                in_r[i] = 0.4 * (std::f32::consts::TAU * 330.0 * t).cos();
+            }
+            if let Err(msg) = step_and_compare_port_counts(
+                spec,
+                &mut *rn,
+                &mut *cn,
+                sample_rate,
+                &in_l,
+                &in_r,
+                0,
+                spec.outputs.len().min(MAX_CUSTOM_PORTS),
+                &mut acc,
+                thresholds,
+            ) {
+                return failed(
+                    "disconnected_optional_ports",
+                    format!("all inputs disconnected: {msg}"),
+                );
+            }
+        }
+    }
+
+    // Phase 4: Disconnect secondary outputs (`out_count = 1`) when node has multiple outputs.
+    if spec.outputs.len() > 1 {
+        for blk in 0..4 {
+            for i in 0..128 {
+                let t = ((blk + 12) * 128 + i) as f32 / sample_rate;
+                in_l[i] = 0.6 * (std::f32::consts::TAU * 185.0 * t).sin();
+                in_r[i] = 0.5 * (std::f32::consts::TAU * 277.18 * t).cos();
+            }
+            if let Err(msg) = step_and_compare_port_counts(
+                spec,
+                &mut *rn,
+                &mut *cn,
+                sample_rate,
+                &in_l,
+                &in_r,
+                spec.inputs.len().min(MAX_CUSTOM_PORTS),
+                1,
+                &mut acc,
+                thresholds,
+            ) {
+                return failed(
+                    "disconnected_optional_ports",
+                    format!("secondary outputs disconnected: {msg}"),
+                );
+            }
+        }
+    }
+
+    acc.finish("disconnected_optional_ports", thresholds)
 }
 
 fn run_midi_events_scenario(
@@ -1154,18 +1339,20 @@ fn derive_secondary_input(base_l: &[f32], base_r: &[f32], port: usize) -> (Vec<f
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_one_precomputed(
+fn process_one_precomputed_counts(
     spec: &CustomNodeSpec,
     node: &mut dyn CustomNode,
     sample_rate: f32,
     frames: usize,
     prepared_inputs: &[PortInputBuf],
+    in_count: usize,
+    out_count: usize,
     out_l: &mut [f32],
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
 ) {
-    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
-    let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
+    let in_count = in_count.min(spec.inputs.len()).min(MAX_CUSTOM_PORTS);
+    let out_count = out_count.min(spec.outputs.len()).min(MAX_CUSTOM_PORTS);
 
     let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
     let mut input_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
@@ -1204,6 +1391,12 @@ fn process_one_precomputed(
     for buf in extra_outputs.iter_mut() {
         buf.fill(0.0);
     }
+    let extra_len = if out_count > 1 {
+        (out_count - 1).min(extra_outputs.len())
+    } else {
+        0
+    };
+    let extra_slice = &mut extra_outputs[..extra_len];
     let mut ctx = CustomProcessCtx::new(
         frames,
         sample_rate,
@@ -1216,29 +1409,30 @@ fn process_one_precomputed(
         output_signals,
         out_l,
         out_r,
-        extra_outputs,
+        extra_slice,
     );
     node.process(&mut ctx);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_one(
+fn process_one_precomputed(
     spec: &CustomNodeSpec,
     node: &mut dyn CustomNode,
     sample_rate: f32,
-    in_l: &[f32],
-    in_r: &[f32],
+    frames: usize,
+    prepared_inputs: &[PortInputBuf],
     out_l: &mut [f32],
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
 ) {
-    let prepared = prepare_inputs(spec, in_l, in_r);
-    process_one_precomputed(
+    process_one_precomputed_counts(
         spec,
         node,
         sample_rate,
-        in_l.len(),
-        &prepared,
+        frames,
+        prepared_inputs,
+        spec.inputs.len().min(MAX_CUSTOM_PORTS),
+        spec.outputs.len().min(MAX_CUSTOM_PORTS),
         out_l,
         out_r,
         extra_outputs,
@@ -1300,28 +1494,60 @@ fn step_and_compare(
     acc: &mut DiffAccum,
     thresholds: OracleThresholds,
 ) -> Result<(), String> {
+    step_and_compare_port_counts(
+        spec,
+        rn,
+        cn,
+        sample_rate,
+        in_l,
+        in_r,
+        spec.inputs.len().min(MAX_CUSTOM_PORTS),
+        spec.outputs.len().min(MAX_CUSTOM_PORTS),
+        acc,
+        thresholds,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_and_compare_port_counts(
+    spec: &CustomNodeSpec,
+    rn: &mut dyn CustomNode,
+    cn: &mut dyn CustomNode,
+    sample_rate: f32,
+    in_l: &[f32],
+    in_r: &[f32],
+    in_count: usize,
+    out_count: usize,
+    acc: &mut DiffAccum,
+    thresholds: OracleThresholds,
+) -> Result<(), String> {
     let frames = in_l.len();
+    let prepared = prepare_inputs(spec, in_l, in_r);
     let (mut rl, mut rr) = alloc_out0(spec, frames);
     let (mut cl, mut cr) = alloc_out0(spec, frames);
     let mut r_extra = alloc_extra_outputs(spec, frames);
     let mut c_extra = alloc_extra_outputs(spec, frames);
 
-    process_one(
+    process_one_precomputed_counts(
         spec,
         rn,
         sample_rate,
-        in_l,
-        in_r,
+        frames,
+        &prepared,
+        in_count,
+        out_count,
         &mut rl,
         &mut rr,
         &mut r_extra,
     );
-    process_one(
+    process_one_precomputed_counts(
         spec,
         cn,
         sample_rate,
-        in_l,
-        in_r,
+        frames,
+        &prepared,
+        in_count,
+        out_count,
         &mut cl,
         &mut cr,
         &mut c_extra,
@@ -1384,7 +1610,12 @@ fn step_and_compare(
         }
     }
 
-    for (extra_idx, (rbuf, cbuf)) in r_extra.iter().zip(c_extra.iter()).enumerate() {
+    for (extra_idx, (rbuf, cbuf)) in r_extra
+        .iter()
+        .zip(c_extra.iter())
+        .enumerate()
+        .take(out_count.saturating_sub(1))
+    {
         let port = extra_idx + 1;
         for (s_idx, (&rv, &cv)) in rbuf.iter().zip(cbuf.iter()).enumerate() {
             if !cv.is_finite() || !rv.is_finite() {
@@ -1424,13 +1655,16 @@ fn step_and_compare(
 struct DiffAccum {
     samples: usize,
     max_abs: f32,
+    max_rel: f32,
     sum_sq: f64,
 }
 
 impl DiffAccum {
     fn push(&mut self, a: f32, b: f32) {
         let d = (a - b).abs();
+        let denom = a.abs().max(b.abs()).max(1.0);
         self.max_abs = self.max_abs.max(d);
+        self.max_rel = self.max_rel.max(d / denom);
         self.sum_sq += f64::from(d) * f64::from(d);
         self.samples += 1;
     }
@@ -1443,13 +1677,13 @@ impl DiffAccum {
         };
         let failure_reason = if self.max_abs > thresholds.max_abs_diff {
             Some(format!(
-                "max_abs_diff {:.3e} > {:.3e}",
-                self.max_abs, thresholds.max_abs_diff
+                "max_abs_diff {:.3e} > {:.3e} (max_rel_diff {:.3e})",
+                self.max_abs, thresholds.max_abs_diff, self.max_rel
             ))
         } else if rms > thresholds.max_rms_diff {
             Some(format!(
-                "rms_diff {:.3e} > {:.3e}",
-                rms, thresholds.max_rms_diff
+                "rms_diff {:.3e} > {:.3e} (max_rel_diff {:.3e})",
+                rms, thresholds.max_rms_diff, self.max_rel
             ))
         } else {
             None
@@ -1459,6 +1693,7 @@ impl DiffAccum {
             passed: failure_reason.is_none(),
             samples_compared: self.samples,
             max_abs_diff: self.max_abs,
+            max_rel_diff: self.max_rel,
             rms_diff: rms,
             failure_reason,
         }
@@ -1471,6 +1706,7 @@ fn failed(name: &'static str, reason: impl Into<String>) -> ScenarioResult {
         passed: false,
         samples_compared: 0,
         max_abs_diff: f32::INFINITY,
+        max_rel_diff: f32::INFINITY,
         rms_diff: f64::INFINITY,
         failure_reason: Some(reason.into()),
     }
