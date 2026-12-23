@@ -24,8 +24,9 @@ pub(super) struct HelperStructInfo {
     pub(super) method_slice_f32_params: HashMap<String, Vec<bool>>,
     /// For helper methods taking planar slice arrays `[&[f32]; K]` / `[&mut [f32]; M]`
     /// (e.g. `FoaEncoder::process_planar`, `FoaBinaural::process_planar`):
-    /// maps method name -> ordered `(is_mut_output, chan_count)` descriptors for each planar array arg.
-    pub(super) method_planar_arrays: HashMap<String, Vec<(bool, usize)>>,
+    /// maps method name -> positional `(is_mut_output, chan_count)` descriptors aligned 1:1
+    /// with the method's non-receiver argument indices (`None` for non-planar parameters).
+    pub(super) method_planar_arrays: HashMap<String, Vec<Option<(bool, usize)>>>,
     pub(super) fixed_vec_fields: HashMap<String, (usize, usize)>,
     pub(super) method_return_types: HashMap<String, ValueType>,
 }
@@ -97,7 +98,7 @@ impl ElemType {
             "u16" => Some(Self::U16),
             "u32" => Some(Self::U32),
             "i32" => Some(Self::I32),
-            "i64" => Some(Self::I64),
+            "isize" | "i64" => Some(Self::I64),
             "usize" | "u64" => Some(Self::U64),
             "bool" => Some(Self::Bool),
             "Clock" => Some(Self::Clock),
@@ -969,6 +970,7 @@ pub(super) enum ValueType {
     OptHelper(usize),
     OptF32,
     OptU8,
+    OptU64,
     OptArray(ElemType, usize),
     /// Fixed-capacity static slice value `([T; N], u64)` (e.g. `&'static [u8]` scale tables).
     StaticSlice(ElemType, usize),
@@ -1004,6 +1006,9 @@ impl ValueType {
                 }
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U8) {
                     return Some(Self::OptU8);
+                }
+                if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U64) {
+                    return Some(Self::OptU64);
                 }
                 if let Type::Array(arr) = inner_ty
                     && let Some(n) = eval_const_usize(&arr.len, int_consts)
@@ -1200,6 +1205,7 @@ impl ValueType {
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
             Self::OptF32 => "(bool, f32)".to_string(),
             Self::OptU8 => "(bool, u8)".to_string(),
+            Self::OptU64 => "(bool, u64)".to_string(),
             Self::OptArray(e, n) => format!("(bool, [{}; {n}])", e.blood_name(helpers)),
             Self::StaticSlice(e, n) => format!("([{}; {n}], u64)", e.blood_name(helpers)),
         }
@@ -1275,6 +1281,7 @@ impl ValueType {
             }
             Self::OptF32 => Some("(false, 0.0f32)".to_string()),
             Self::OptU8 => Some("(false, 0u8)".to_string()),
+            Self::OptU64 => Some("(false, 0u64)".to_string()),
             Self::OptArray(e, n) => Some(format!(
                 "(false, [{}; {n}])",
                 e.default_zero_blood(helpers)?
@@ -1304,6 +1311,7 @@ impl ValueType {
             | Self::OptHelper(_)
             | Self::OptF32
             | Self::OptU8
+            | Self::OptU64
             | Self::OptArray(_, _)
             | Self::StaticSlice(_, _) => None,
         }
@@ -1362,7 +1370,7 @@ impl ValueType {
             }
             Self::OptHelper(hidx) => helpers[hidx].owns_heap,
             Self::OptArray(e, _) | Self::StaticSlice(e, _) => elem_is_heap(e),
-            Self::OptF32 | Self::OptU8 => false,
+            Self::OptF32 | Self::OptU8 | Self::OptU64 => false,
         }
     }
 }

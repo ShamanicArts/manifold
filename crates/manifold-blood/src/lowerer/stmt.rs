@@ -252,6 +252,127 @@ pub(super) fn infer_unsuffixed_local_from_stmts(
     None
 }
 
+/// Infer the `Option<T>` type of an untyped `let mut x = None;` local by scanning subsequent
+/// statements for `x = Some(inner)` assignments (including inside `for` loops whose `.enumerate()`
+/// or range index binds a `u64` variable), stopping if `x` is shadowed.
+fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Option<ValueType> {
+    fn scan_expr(
+        vname: &str,
+        expr: &Expr,
+        u64_loop_vars: &HashSet<String>,
+        ctx: &EmitCtx,
+    ) -> Option<ValueType> {
+        match expr {
+            Expr::Assign(ea) if expr_ident_name(&ea.left).as_deref() == Some(vname) => {
+                if let Expr::Call(ExprCall { func, args, .. }) = &*ea.right
+                    && expr_ident_name(func).as_deref() == Some("Some")
+                    && args.len() == 1
+                {
+                    if let Some(arg_name) = expr_ident_name(&args[0])
+                        && u64_loop_vars.contains(&arg_name)
+                    {
+                        return Some(ValueType::OptU64);
+                    }
+                    match infer_expr_type(&args[0], ctx) {
+                        Some(ValueType::Elem(ElemType::U64)) => return Some(ValueType::OptU64),
+                        Some(ValueType::Elem(ElemType::U8)) => return Some(ValueType::OptU8),
+                        Some(ValueType::Elem(ElemType::F32)) => return Some(ValueType::OptF32),
+                        Some(ValueType::Elem(ElemType::Helper(hidx))) => {
+                            return Some(ValueType::OptHelper(hidx));
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+            Expr::Block(b) => scan_stmts(vname, &b.block.stmts, u64_loop_vars, ctx),
+            Expr::If(ei) => {
+                scan_stmts(vname, &ei.then_branch.stmts, u64_loop_vars, ctx).or_else(|| {
+                    ei.else_branch
+                        .as_ref()
+                        .and_then(|(_, e)| scan_expr(vname, e, u64_loop_vars, ctx))
+                })
+            }
+            Expr::While(ew) => scan_stmts(vname, &ew.body.stmts, u64_loop_vars, ctx),
+            Expr::ForLoop(fl) => {
+                let mut pat_bound = HashSet::new();
+                collect_pat_idents(&fl.pat, &mut pat_bound);
+                if pat_bound.contains(vname) {
+                    return None;
+                }
+                let mut next_u64 = u64_loop_vars.clone();
+                for b in &pat_bound {
+                    next_u64.remove(b);
+                }
+                if let Expr::Range(er) = &*fl.expr
+                    && let Pat::Ident(pi) = &*fl.pat
+                {
+                    let is_signed = er
+                        .start
+                        .as_deref()
+                        .and_then(|e| infer_expr_type(e, ctx))
+                        .is_some_and(|t| {
+                            matches!(t, ValueType::Elem(ElemType::I32 | ElemType::I64))
+                        })
+                        || er
+                            .end
+                            .as_deref()
+                            .and_then(|e| infer_expr_type(e, ctx))
+                            .is_some_and(|t| {
+                                matches!(t, ValueType::Elem(ElemType::I32 | ElemType::I64))
+                            });
+                    if !is_signed {
+                        next_u64.insert(pi.ident.to_string());
+                    }
+                } else if let Expr::MethodCall(mc) = &*fl.expr
+                    && mc.method == "enumerate"
+                    && let Pat::Tuple(pt) = &*fl.pat
+                    && let Some(Pat::Ident(pi)) = pt.elems.first()
+                {
+                    next_u64.insert(pi.ident.to_string());
+                }
+                scan_stmts(vname, &fl.body.stmts, &next_u64, ctx)
+            }
+            Expr::Match(em) => em
+                .arms
+                .iter()
+                .find_map(|a| scan_expr(vname, &a.body, u64_loop_vars, ctx)),
+            _ => None,
+        }
+    }
+    fn scan_stmts(
+        vname: &str,
+        stmts: &[Stmt],
+        u64_loop_vars: &HashSet<String>,
+        ctx: &EmitCtx,
+    ) -> Option<ValueType> {
+        for st in stmts {
+            match st {
+                Stmt::Expr(e, _) => {
+                    if let Some(vt) = scan_expr(vname, e, u64_loop_vars, ctx) {
+                        return Some(vt);
+                    }
+                }
+                Stmt::Local(loc) => {
+                    if let Some(init) = &loc.init
+                        && let Some(vt) = scan_expr(vname, &init.expr, u64_loop_vars, ctx)
+                    {
+                        return Some(vt);
+                    }
+                    let mut bound = HashSet::new();
+                    collect_pat_idents(&loc.pat, &mut bound);
+                    if bound.contains(vname) {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    scan_stmts(vname, stmts, &HashSet::new(), ctx)
+}
+
 pub(super) fn expr_contains_return(e: &Expr) -> bool {
     match e {
         Expr::Return(_) => true,
@@ -1190,6 +1311,46 @@ pub(super) fn lower_local(
         ctx.record_local_rebind(&vname);
         ctx.zero_band_closures.insert(vname);
         return Ok(None);
+    }
+
+    // `let (recent, delayed) = arr.split_at(mid);` on fixed `[f32; N]` -> two `slice_f32_views`
+    if let Pat::Tuple(PatTuple { elems, .. }) = &local.pat
+        && elems.len() == 2
+        && let (Pat::Ident(pa), Pat::Ident(pb)) = (&elems[0], &elems[1])
+        && let Expr::MethodCall(mc) = &*init.expr
+        && mc.method == "split_at"
+        && mc.args.len() == 1
+        && let Some(ValueType::Array(ElemType::F32, arr_n)) = infer_expr_type(&mc.receiver, ctx)
+    {
+        let aname = pa.ident.to_string();
+        let bname = pb.ident.to_string();
+        reject_reserved_ident(&aname, ctx, "split_at left binding")?;
+        reject_reserved_ident(&bname, ctx, "split_at right binding")?;
+        let arr_s = lower_expr(
+            &mc.receiver,
+            ctx,
+            Some(ValueType::Array(ElemType::F32, arr_n)),
+        )?;
+        let mid_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let lid = ctx.alloc_loop_id();
+        let arr_tmp = format!("__spa_{lid}");
+        let m_tmp = format!("__spm_{lid}");
+        let r_tmp = format!("__spr_{lid}");
+        ctx.record_local_rebind(&aname);
+        ctx.record_local_rebind(&bname);
+        ctx.slice_f32_views.insert(
+            aname,
+            (arr_tmp.clone(), "0u64".to_string(), m_tmp.clone(), arr_n),
+        );
+        ctx.slice_f32_views.insert(
+            bname,
+            (arr_tmp.clone(), m_tmp.clone(), r_tmp.clone(), arr_n),
+        );
+        return Ok(Some(format!(
+            "{pad}let {arr_tmp}: [f32; {arr_n}] = {arr_s}\n\
+             {pad}let {m_tmp}: u64 = min_u64({mid_s}, {arr_n}u64)\n\
+             {pad}let {r_tmp}: u64 = sat_sub_u64({arr_n}u64, {m_tmp})\n"
+        )));
     }
 
     // `let (o_chunks, o_rem) = out.as_chunks_mut::<4>();` / `let (i_chunks, i_rem) = inp.as_chunks::<4 | 8>();`
@@ -2405,6 +2566,8 @@ pub(super) fn lower_local(
                             }
                         }
                         found_ty
+                    } else if expr_ident_name(&init.expr).as_deref() == Some("None") {
+                        infer_none_local_opt_type(&vname, remaining_stmts, ctx)
                     } else {
                         None
                     }
@@ -3623,87 +3786,99 @@ pub(super) fn lower_stmt_expr(
                          {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = {src_buf}.read_at(__ci_{lid}); __ci_{lid} += 1u64 }}\n"
                     )));
                 }
-                // Fixed-size array copy (full, runtime prefix, or subrange):
-                // `dst_arr[..n].copy_from_slice(&src_arr[..n])` or `dst_arr.copy_from_slice(&src_arr[st..en])`
-                if let Some((dst_base, dst_elem, dst_n, dst_end_opt)) =
-                    extract_array_or_prefix_slice(&mc.receiver, ctx)
+                // Generalized fixed-size array copy (full, prefix, suffix, or subrange on either side):
+                // `dst[d_st..d_en].copy_from_slice(&src[s_st..s_en])`
                 {
-                    if ValueType::Elem(dst_elem).contains_heap(&ctx.helpers) {
-                        return Err(LowerError::UnsupportedConstruct(
-                            "`.copy_from_slice()` on an array of heap-owning buffers/helpers would leak and double-free"
-                                .into(),
-                        ));
+                    struct ArrRange<'a> {
+                        base: &'a Expr,
+                        elem: ElemType,
+                        len: usize,
+                        start: Option<&'a Expr>,
+                        end: Option<&'a Expr>,
                     }
-                    let src_inner = match &mc.args[0] {
-                        Expr::Reference(r) => &*r.expr,
-                        other => other,
-                    };
-                    if let Some((src_base, src_elem, src_n, src_end_opt)) =
-                        extract_array_or_prefix_slice(src_inner, ctx)
-                        && src_elem == dst_elem
-                    {
-                        let dst_s = lower_expr(dst_base, ctx, None)?;
-                        let src_s = lower_expr(src_base, ctx, None)?;
-                        let dst_len = match dst_end_opt {
-                            Some(ee) => {
-                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                                format!("min_u64({es}, {dst_n}u64)")
-                            }
-                            None => format!("{dst_n}u64"),
-                        };
-                        let src_len = match src_end_opt {
-                            Some(ee) => {
-                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                                format!("min_u64({es}, {src_n}u64)")
-                            }
-                            None => format!("{src_n}u64"),
-                        };
-                        let lid = ctx.alloc_loop_id();
-                        return Ok(Some(format!(
-                            "{pad}let __cs_{lid} = {src_s}\n\
-                             {pad}let __cn_{lid}: u64 = min_u64({dst_len}, {src_len})\n\
-                             {pad}let __ci_{lid}: u64 = 0u64\n\
-                             {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__ci_{lid}]; __ci_{lid} += 1u64 }}\n"
-                        )));
+                    fn extract_arr_range<'a>(e: &'a Expr, ctx: &EmitCtx) -> Option<ArrRange<'a>> {
+                        if let Expr::Index(ExprIndex { expr: b, index, .. }) = e
+                            && let Expr::Range(ExprRange {
+                                start,
+                                limits: RangeLimits::HalfOpen(_),
+                                end,
+                                ..
+                            }) = &**index
+                            && let Some(ValueType::Array(elem, len)) = infer_expr_type(b, ctx)
+                        {
+                            Some(ArrRange {
+                                base: b,
+                                elem,
+                                len,
+                                start: start.as_deref(),
+                                end: end.as_deref(),
+                            })
+                        } else if let Some(ValueType::Array(elem, len)) = infer_expr_type(e, ctx) {
+                            Some(ArrRange {
+                                base: e,
+                                elem,
+                                len,
+                                start: None,
+                                end: None,
+                            })
+                        } else {
+                            None
+                        }
                     }
-                    if let Expr::Index(ExprIndex {
-                        expr: src_base,
-                        index: src_idx,
-                        ..
-                    }) = src_inner
-                        && let Expr::Range(ExprRange {
-                            start: Some(st_e),
-                            limits: RangeLimits::HalfOpen(_),
-                            end: en_opt,
-                            ..
-                        }) = &**src_idx
-                        && let Some(ValueType::Array(src_elem, src_n)) =
-                            infer_expr_type(src_base, ctx)
-                        && src_elem == dst_elem
-                    {
-                        let dst_s = lower_expr(dst_base, ctx, None)?;
-                        let src_s = lower_expr(src_base, ctx, None)?;
-                        let dst_len = match dst_end_opt {
-                            Some(ee) => {
-                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                                format!("min_u64({es}, {dst_n}u64)")
-                            }
-                            None => format!("{dst_n}u64"),
+                    if let Some(dst) = extract_arr_range(&mc.receiver, ctx) {
+                        if ValueType::Elem(dst.elem).contains_heap(&ctx.helpers) {
+                            return Err(LowerError::UnsupportedConstruct(
+                                "`.copy_from_slice()` on an array of heap-owning buffers/helpers would leak and double-free"
+                                    .into(),
+                            ));
+                        }
+                        let src_inner = match &mc.args[0] {
+                            Expr::Reference(r) => &*r.expr,
+                            other => other,
                         };
-                        let st_s = lower_expr(st_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                        let en_s = match en_opt {
-                            Some(ee) => lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?,
-                            None => format!("{src_n}u64"),
-                        };
-                        let lid = ctx.alloc_loop_id();
-                        return Ok(Some(format!(
-                            "{pad}let __cs_{lid} = {src_s}\n\
-                             {pad}let __cst_{lid}: u64 = min_u64({st_s}, {src_n}u64)\n\
-                             {pad}let __cen_{lid}: u64 = min_u64({en_s}, {src_n}u64)\n\
-                             {pad}let __cn_{lid}: u64 = min_u64({dst_len}, sat_sub_u64(__cen_{lid}, __cst_{lid}))\n\
-                             {pad}let __ci_{lid}: u64 = 0u64\n\
-                             {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__cst_{lid} + __ci_{lid}]; __ci_{lid} += 1u64 }}\n"
-                        )));
+                        if let Some(src) = extract_arr_range(src_inner, ctx)
+                            && src.elem == dst.elem
+                        {
+                            let dst_s = lower_expr(dst.base, ctx, None)?;
+                            let src_s = lower_expr(src.base, ctx, None)?;
+                            let dst_st_s = match dst.start {
+                                Some(se) => {
+                                    lower_expr(se, ctx, Some(ValueType::Elem(ElemType::U64)))?
+                                }
+                                None => "0u64".to_string(),
+                            };
+                            let dst_en_s = match dst.end {
+                                Some(ee) => {
+                                    lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?
+                                }
+                                None => format!("{}u64", dst.len),
+                            };
+                            let src_st_s = match src.start {
+                                Some(se) => {
+                                    lower_expr(se, ctx, Some(ValueType::Elem(ElemType::U64)))?
+                                }
+                                None => "0u64".to_string(),
+                            };
+                            let src_en_s = match src.end {
+                                Some(ee) => {
+                                    lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?
+                                }
+                                None => format!("{}u64", src.len),
+                            };
+                            let lid = ctx.alloc_loop_id();
+                            let dst_n = dst.len;
+                            let src_n = src.len;
+                            return Ok(Some(format!(
+                                "{pad}let __cs_{lid} = {src_s}\n\
+                                 {pad}let __cds_{lid}: u64 = min_u64({dst_st_s}, {dst_n}u64)\n\
+                                 {pad}let __cde_{lid}: u64 = min_u64({dst_en_s}, {dst_n}u64)\n\
+                                 {pad}let __css_{lid}: u64 = min_u64({src_st_s}, {src_n}u64)\n\
+                                 {pad}let __cse_{lid}: u64 = min_u64({src_en_s}, {src_n}u64)\n\
+                                 {pad}let __cn_{lid}: u64 = min_u64(sat_sub_u64(__cde_{lid}, __cds_{lid}), sat_sub_u64(__cse_{lid}, __css_{lid}))\n\
+                                 {pad}let __ci_{lid}: u64 = 0u64\n\
+                                 {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__cds_{lid} + __ci_{lid}] = __cs_{lid}[__css_{lid} + __ci_{lid}]; __ci_{lid} += 1u64 }}\n"
+                            )));
+                        }
                     }
                 }
                 // `F32Buf` prefix slice <- planar input buffer:
@@ -4038,20 +4213,25 @@ pub(super) fn lower_if(
             .collect();
         ctx.in_ctor_return_expr = saved_cr;
         let pre_strs = pre_res?;
-        // `if [pre &&] let Some(x) = opt { ... }` on `OptF32`, `OptU8`, or `OptArray`
+        // `if [pre &&] let Some(x) = opt { ... }` on `OptF32`, `OptU8`, `OptU64`, or `OptArray`
         if post_guards.is_empty()
             && (pre_strs.is_empty() || if_expr.else_branch.is_none())
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
             && let Pat::Ident(bpat) = &elems[0]
-            && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8 | ValueType::OptArray(_, _))) =
-                infer_expr_type(expr, ctx)
+            && let Some(
+                opt_ty @ (ValueType::OptF32
+                | ValueType::OptU8
+                | ValueType::OptU64
+                | ValueType::OptArray(_, _)),
+            ) = infer_expr_type(expr, ctx)
         {
             let bname = bpat.ident.to_string();
             reject_reserved_ident(&bname, ctx, "option value binding")?;
             let inner_vt = match opt_ty {
                 ValueType::OptU8 => ValueType::Elem(ElemType::U8),
+                ValueType::OptU64 => ValueType::Elem(ElemType::U64),
                 ValueType::OptF32 => ValueType::Elem(ElemType::F32),
                 ValueType::OptArray(el, n) => ValueType::Array(el, n),
                 _ => unreachable!(),

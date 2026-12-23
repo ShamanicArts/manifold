@@ -8281,4 +8281,187 @@ impl SubHelper {
                 .contains(".ptr.is_null() || in_l.is_null()")
         );
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round17_and_wave_p1_regressions() {
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r17-p1".into(),
+            display_name: "R17 P1".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![],
+        };
+
+        // 1. Round 17 P1 #1: multi-`impl` helper fixed-Vec<Helper> scans ALL inherent impl blocks:
+        //    dynamic `.push()` in a second impl block MUST fail closed.
+        let split_impl_bad = r#"
+#[derive(Clone, Copy)]
+struct Item { x: f32 }
+impl Item { fn new() -> Self { Self { x: 0.0 } } }
+struct Bank { items: Vec<Item> }
+impl Bank {
+    fn new() -> Self {
+        let mut items: Vec<Item> = Vec::new();
+        for _ in 0..4 { items.push(Item::new()); }
+        Self { items }
+    }
+}
+impl Bank {
+    fn grow(&mut self) { self.items.push(Item::new()); }
+}
+pub struct Host { b: Bank }
+impl Host {
+    pub fn new(_sr: f32) -> Self { Self { b: Bank::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { self.b.grow(); true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                split_impl_bad,
+                &LowerConfig::for_spec("r17_split_bad", &stereo_spec)
+            )
+            .is_err(),
+            "dynamic Vec::push in a secondary impl block must reject fixed-Vec<Helper> lowering"
+        );
+
+        // 2. Round 17 P1 #2: positional `method_planar_arrays` does NOT steal preceding `[f32; 2]` args.
+        let planar_arg_pos = r#"
+struct Mixer { gain: f32 }
+impl Mixer {
+    fn new() -> Self { Self { gain: 1.0 } }
+    fn process_mix(&mut self, gains: [f32; 2], input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let n = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..n {
+            ol[i] = il[i] * gains[0] * self.gain;
+            or[i] = ir[i] * gains[1] * self.gain;
+        }
+    }
+}
+pub struct MixHost { m: Mixer }
+impl MixHost {
+    pub fn new(_sr: f32) -> Self { Self { m: Mixer::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        self.m.process_mix([0.5, 0.25], [&il[..frames], &ir[..frames]], [&mut ol[..frames], &mut or[..frames]]);
+    }
+}
+"#;
+        let pos_pkg = lower_rust_dsp_to_blood(
+            planar_arg_pos,
+            &LowerConfig::for_spec("r17_planar_pos", &stereo_spec),
+        )
+        .expect("preceding [f32; 2] arg before helper planar array must lower cleanly");
+        assert!(pos_pkg.lib_blood.contains("[0.5f32, 0.25f32]"));
+
+        // 3. Round 17 P1 #3: single-slice `has_slice_io` helper call null-guards its length expr.
+        let single_slice_helper = r#"
+struct CopyHelper { k: f32 }
+impl CopyHelper {
+    fn new() -> Self { Self { k: 1.0 } }
+    fn run(&mut self, inp: &[f32], out: &mut [f32]) {
+        for (o, &i) in out.iter_mut().zip(inp) { *o = i * self.k; }
+    }
+}
+pub struct SingleSliceHost { h: CopyHelper }
+impl SingleSliceHost {
+    pub fn new(_sr: f32) -> Self { Self { h: CopyHelper::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        self.h.run(il, ol);
+        self.h.run(ir, or);
+    }
+}
+"#;
+        let ss_pkg = lower_rust_dsp_to_blood(
+            single_slice_helper,
+            &LowerConfig::for_spec("r17_single_slice", &stereo_spec),
+        )
+        .expect("single-slice helper call must lower");
+        assert!(
+            ss_pkg
+                .lib_blood
+                .contains("(if in_l.is_null() { 0u64 } else { frames })")
+        );
+        assert!(
+            ss_pkg
+                .lib_blood
+                .contains("(if out_l.is_null() { 0u64 } else { frames })")
+        );
+
+        // 4. Wave P1: real `pitch_sync_mangler.rs` and `pitch_detector.rs` lower cleanly.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let psm_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/pitch_sync_mangler.rs"),
+        )
+        .unwrap();
+        let psm_rust = manifold_pack_spectral::pack::pitch_sync_mangler_factory();
+        let psm_pkg = lower_rust_dsp_to_blood(
+            &psm_src,
+            &LowerConfig {
+                struct_name: Some("PitchSyncMangler"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 9]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_p1_psm", &psm_rust)
+            },
+        )
+        .expect("lower PitchSyncMangler");
+        assert!(psm_pkg.lib_blood.contains("rem_euclid_i64("));
+        assert!(
+            psm_pkg
+                .lib_blood
+                .contains("fn fn_read_ring_hermite_buf_buf(")
+        );
+        assert!(
+            psm_pkg
+                .lib_blood
+                .contains("let free_slot: (bool, u64) = (false, 0u64)")
+        );
+
+        let pd_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/pitch_detector.rs"),
+        )
+        .unwrap();
+        let pd_rust = manifold_pack_spectral::pack::pitch_detector_factory();
+        let pd_pkg = lower_rust_dsp_to_blood(
+            &pd_src,
+            &LowerConfig {
+                struct_name: Some("PitchDetector"),
+                meter_method: Some("meter_band"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 4]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_p1_pd", &pd_rust)
+            },
+        )
+        .expect("lower PitchDetector");
+        assert!(
+            pd_pkg
+                .lib_blood
+                .contains("fn fn_squared_difference_1152_1152(")
+        );
+        assert!(pd_pkg.lib_blood.contains("std.f64.pow(2.0,"));
+    }
 }

@@ -593,35 +593,41 @@ fn match_range_map_collect_len(expr: &Expr, int_consts: &HashMap<String, usize>)
     (1..=32).contains(&n).then_some(n)
 }
 
-/// Prove that a primary struct field `field: Vec<Helper>` is initialized in the constructor
-/// to a fixed compile-time length `1 <= N <= 32` and never dynamically resized anywhere in `impl`.
+/// Prove that a struct field `field: Vec<Helper>` is initialized in the constructor
+/// to a fixed compile-time length `1 <= N <= 32` and never dynamically resized anywhere in any `impl`.
 fn infer_fixed_vec_helper_len(
     field_name: &str,
-    imp: &ItemImpl,
+    impls: &[&ItemImpl],
     ctor_method_name: &str,
     int_consts: &HashMap<String, usize>,
     consts: &[&ItemConst],
     helper_map: &HashMap<String, usize>,
     type_aliases: &HashMap<String, ValueType>,
 ) -> Option<usize> {
-    // 1. Fail closed if ANY method on `impl Struct` dynamically resizes/mutates `self.<field>`.
-    let mut ctor_fn: Option<&ImplItemFn> = None;
-    for item in &imp.items {
-        if let ImplItem::Fn(func) = item {
-            if func.sig.ident == ctor_method_name {
-                ctor_fn = Some(func);
-            }
-            if func
-                .block
-                .stmts
-                .iter()
-                .any(|s| stmt_mutates_self_field_vec(s, field_name))
-            {
-                return None;
+    // 1. Fail closed if ANY method across ALL inherent `impl Struct` blocks dynamically
+    //    resizes/mutates `self.<field>`, and locate the sole constructor across all impl blocks.
+    let mut ctor_fn: Option<(&ItemImpl, &ImplItemFn)> = None;
+    for imp in impls {
+        for item in &imp.items {
+            if let ImplItem::Fn(func) = item {
+                if func.sig.ident == ctor_method_name {
+                    if ctor_fn.is_some() {
+                        return None;
+                    }
+                    ctor_fn = Some((imp, func));
+                }
+                if func
+                    .block
+                    .stmts
+                    .iter()
+                    .any(|s| stmt_mutates_self_field_vec(s, field_name))
+                {
+                    return None;
+                }
             }
         }
     }
-    let ctor = ctor_fn?;
+    let (imp, ctor) = ctor_fn?;
     let stmts = &ctor.block.stmts;
     if stmts.iter().any(stmt_contains_return) {
         return None;
@@ -1290,10 +1296,10 @@ fn lower_rust_dsp_to_blood_inner(
             let mut h_field_types = HashMap::new();
             let mut h_fixed_vec_fields: HashMap<String, (usize, usize)> = HashMap::new();
             let hname_str = hs.ident.to_string();
-            let h_impl_opt: Option<&ItemImpl> = std::iter::once(&file)
+            let h_impls: Vec<&ItemImpl> = std::iter::once(&file)
                 .chain(extra_files.iter())
                 .flat_map(|sf| sf.items.iter())
-                .find_map(|it| match it {
+                .filter_map(|it| match it {
                     Item::Impl(imp)
                         if imp.trait_.is_none()
                             && matches!(
@@ -1304,7 +1310,8 @@ fn lower_rust_dsp_to_blood_inner(
                         Some(imp)
                     }
                     _ => None,
-                });
+                })
+                .collect();
             let mut ok = true;
             for Field { ident, ty, .. } in &h_named.named {
                 let Some(id) = ident else {
@@ -1318,10 +1325,10 @@ fn lower_rust_dsp_to_blood_inner(
                     vt
                 } else if let Some(inner_hidx) =
                     extract_vec_helper_elem_name(ty).and_then(|en| helper_map.get(&en).copied())
-                    && let Some(h_imp) = h_impl_opt
+                    && !h_impls.is_empty()
                     && let Some(fixed_len) = infer_fixed_vec_helper_len(
                         &fname,
-                        h_imp,
+                        &h_impls,
                         "new",
                         &int_consts,
                         &consts,
@@ -1433,24 +1440,30 @@ fn lower_rust_dsp_to_blood_inner(
                         let mut pmut = Vec::new();
                         let mut slice_f32_flags = Vec::new();
                         let mut has_out_slice = false;
-                        let mut planar_arrays: Vec<(bool, usize)> = Vec::new();
+                        let mut planar_arrays: Vec<Option<(bool, usize)>> = Vec::new();
+                        let mut has_any_planar_array = false;
                         for arg in &func.sig.inputs {
                             if let FnArg::Typed(pt) = arg {
                                 if is_f32_slice_ref(&pt.ty, true) {
                                     has_out_slice = true;
+                                    planar_arrays.push(None);
                                 } else if let Some(k) =
                                     is_planar_slice_array_ref(&pt.ty, false, &int_consts)
                                 {
-                                    planar_arrays.push((false, k));
+                                    has_any_planar_array = true;
+                                    planar_arrays.push(Some((false, k)));
                                 } else if let Some(k) =
                                     is_planar_slice_array_ref(&pt.ty, true, &int_consts)
                                 {
                                     has_out_slice = true;
-                                    planar_arrays.push((true, k));
+                                    has_any_planar_array = true;
+                                    planar_arrays.push(Some((true, k)));
+                                } else {
+                                    planar_arrays.push(None);
                                 }
                             }
                         }
-                        let is_block_slice_io = has_out_slice || !planar_arrays.is_empty();
+                        let is_block_slice_io = has_out_slice || has_any_planar_array;
                         for arg in &func.sig.inputs {
                             if let FnArg::Typed(pt) = arg {
                                 if is_f32_slice_ref(&pt.ty, false) {
@@ -1494,7 +1507,7 @@ fn lower_rust_dsp_to_blood_inner(
                                 .method_slice_f32_params
                                 .insert(mname.clone(), slice_f32_flags);
                         }
-                        if !planar_arrays.is_empty() {
+                        if has_any_planar_array {
                             helpers[hidx]
                                 .method_planar_arrays
                                 .insert(mname.clone(), planar_arrays);
@@ -1564,7 +1577,7 @@ fn lower_rust_dsp_to_blood_inner(
             && let Some(&hidx) = helper_map.get(&elem_hname)
             && let Some(fixed_len) = infer_fixed_vec_helper_len(
                 &name,
-                imp,
+                &[imp],
                 ctor_name_pre,
                 &int_consts,
                 &consts,
