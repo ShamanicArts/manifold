@@ -189,7 +189,8 @@ pub fn manifold_node_create(
             manifold_node.config_clamped(cfg, "warmth", 0.0f32, 1.0f32, 0.35f32),
             manifold_node.config_clamped(cfg, "mix", 0.0f32, 1.0f32, 1.0f32)
         )
-        manifold_node.host_create_stereo<TapeSaturator>(STATE_SCHEMA, max_frames, init)
+        let pod_token = manifold_node.assert_pod_state(STATE_SCHEMA)
+        manifold_node.host_create_stereo_pod<TapeSaturator>(pod_token, max_frames, init)
     }
 }
 

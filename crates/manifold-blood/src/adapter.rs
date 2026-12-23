@@ -86,6 +86,53 @@ impl BloodNodeFactory {
             None => true,
         }
     }
+
+    /// Stable process-local identity binding this factory's specification, capabilities,
+    /// and loaded native artifact code addresses for promotion verification.
+    pub fn artifact_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |acc: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *acc ^= u64::from(b);
+                *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let mix_opt = |acc: &mut u64, addr: Option<usize>| match addr {
+            Some(a) => {
+                mix(acc, &[1]);
+                mix(acc, &a.to_le_bytes());
+            }
+            None => mix(acc, &[0]),
+        };
+        let spec_json = self.spec.to_json().to_string();
+        mix(&mut h, spec_json.as_bytes());
+        let cap_json = self.capabilities.to_json().to_string();
+        mix(&mut h, cap_json.as_bytes());
+        mix(&mut h, &(self.vtable.abi_version as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.create as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.destroy as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.input_ptr as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.output_ptr as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.process as usize).to_le_bytes());
+        mix(&mut h, &(self.vtable.set_parameter as usize).to_le_bytes());
+        mix(
+            &mut h,
+            &(self.vtable.parameter_target as usize).to_le_bytes(),
+        );
+        mix(&mut h, &(self.vtable.reset as usize).to_le_bytes());
+        mix_opt(&mut h, self.vtable.send_event.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.drain_midi.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.midi_out_ptr.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.meter.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.latency.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.tail.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.set_transport.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.state_schema.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.state_size.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.export_state.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.import_state.map(|f| f as usize));
+        h
+    }
 }
 
 impl CustomNodeFactory for BloodNodeFactory {
@@ -107,6 +154,16 @@ impl CustomNodeFactory for BloodNodeFactory {
             return Err(GraphError::InvalidPreparation);
         }
         if self.vtable.validate_spec(&self.spec).is_err() {
+            return Err(GraphError::InvalidPreparation);
+        }
+        // `prepare()` runs off the audio thread (graph compiler / control thread).
+        // Prime the compilation thread automatically so subsequent off-RT metadata
+        // queries (`latency_samples`, `tail_samples`, `parameter_target`) on this
+        // thread work immediately, while any unprimed pre-existing audio thread
+        // remains guarded against lazy TLS allocation.
+        if let Some(lib) = &self.library
+            && !lib.prime_current_thread_with(self.vtable.abi_version)
+        {
             return Err(GraphError::InvalidPreparation);
         }
         let cfg_json = config.to_json().to_string();
@@ -471,7 +528,14 @@ impl CustomNode for BloodNodeAdapter {
         {
             return None;
         }
-        self.vtable.tail.map(|f| unsafe { f(self.handle) })
+        match self.vtable.tail {
+            Some(f) => {
+                // Canonical `manifold-node-v1` ABI sentinel: `u32::MAX` denotes infinite tail (`None`).
+                let raw = unsafe { f(self.handle) };
+                (raw != u32::MAX).then_some(raw)
+            }
+            None => Some(self.latency_samples().min(u32::MAX as usize - 1) as u32),
+        }
     }
 
     /// Zero-allocation, schema-checked live state transfer across sibling instances

@@ -5,6 +5,7 @@
 //! reset, and ABBA performance checks, producing a structured [`OracleReport`]
 //! that decides whether promoting the Blood backend is provably safe.
 
+use std::any::{Any, TypeId};
 use std::time::Instant;
 
 use manifold_node::SignalKind;
@@ -14,7 +15,8 @@ use manifold_node::custom_node::{
 };
 use serde_json::{Value, json};
 
-use crate::promotion::DeploymentTarget;
+use crate::adapter::BloodNodeFactory;
+use crate::promotion::{DeploymentTarget, spec_capabilities_fingerprint};
 
 /// Pass/fail thresholds used by [`evaluate_equivalence`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +115,9 @@ impl AbbaTiming {
 pub struct OracleReport {
     pub type_id: String,
     pub target: DeploymentTarget,
+    pub candidate_spec_fingerprint: u64,
+    pub candidate_type_id: TypeId,
+    pub candidate_artifact_fingerprint: Option<u64>,
     pub sample_rate: f32,
     pub spec_matched: bool,
     pub spec_mismatch: Option<String>,
@@ -147,39 +152,38 @@ impl OracleReport {
 }
 
 /// Run the full deterministic equivalence oracle comparing `reference` (Rust)
-/// against `candidate` (Blood) at `sample_rate` for the current host target.
-pub fn evaluate_equivalence(
+/// against `candidate` (Blood) at `sample_rate` on the current host target.
+///
+/// The returned [`OracleReport`] is strictly bound to [`DeploymentTarget::current_host()`],
+/// the candidate's Rust type, its `(spec, capabilities)` fingerprint, and — for
+/// [`BloodNodeFactory`] — the loaded native artifact's code-address fingerprint.
+pub fn evaluate_equivalence<C>(
     reference: &dyn CustomNodeFactory,
-    candidate: &dyn CustomNodeFactory,
+    candidate: &C,
     sample_rate: f32,
     thresholds: OracleThresholds,
-) -> OracleReport {
-    evaluate_equivalence_for_target(
-        DeploymentTarget::current_host(),
-        reference,
-        candidate,
-        sample_rate,
-        thresholds,
-    )
-}
-
-/// Run the full deterministic equivalence oracle bound to an explicit `target`
-/// (for example when evaluating a `wasm32` runtime harness on a host machine).
-pub fn evaluate_equivalence_for_target(
-    target: DeploymentTarget,
-    reference: &dyn CustomNodeFactory,
-    candidate: &dyn CustomNodeFactory,
-    sample_rate: f32,
-    thresholds: OracleThresholds,
-) -> OracleReport {
+) -> OracleReport
+where
+    C: CustomNodeFactory + 'static,
+{
+    let target = DeploymentTarget::current_host();
     let ref_spec = reference.spec();
     let cand_spec = candidate.spec();
     let type_id = ref_spec.type_id.clone();
+    let candidate_spec_fingerprint =
+        spec_capabilities_fingerprint(cand_spec, candidate.capabilities());
+    let candidate_type_id = TypeId::of::<C>();
+    let candidate_artifact_fingerprint = (candidate as &dyn Any)
+        .downcast_ref::<BloodNodeFactory>()
+        .map(BloodNodeFactory::artifact_fingerprint);
 
     if let Err(mismatch) = check_spec_compatibility(ref_spec, cand_spec) {
         return OracleReport {
             type_id,
             target,
+            candidate_spec_fingerprint,
+            candidate_type_id,
+            candidate_artifact_fingerprint,
             sample_rate,
             spec_matched: false,
             spec_mismatch: Some(mismatch.clone()),
@@ -199,6 +203,9 @@ pub fn evaluate_equivalence_for_target(
         return OracleReport {
             type_id,
             target,
+            candidate_spec_fingerprint,
+            candidate_type_id,
+            candidate_artifact_fingerprint,
             sample_rate,
             spec_matched: true,
             spec_mismatch: None,
@@ -283,6 +290,9 @@ pub fn evaluate_equivalence_for_target(
     OracleReport {
         type_id,
         target,
+        candidate_spec_fingerprint,
+        candidate_type_id,
+        candidate_artifact_fingerprint,
         sample_rate,
         spec_matched: true,
         spec_mismatch: None,
@@ -416,6 +426,17 @@ fn run_config_init_scenario(
                 "latency mismatch: rust={}, blood={}",
                 ref_node.latency_samples(),
                 cand_node.latency_samples()
+            ),
+        );
+    }
+
+    if ref_node.tail_samples() != cand_node.tail_samples() {
+        return failed(
+            "config_init",
+            format!(
+                "tail_samples mismatch: rust={:?}, blood={:?}",
+                ref_node.tail_samples(),
+                cand_node.tail_samples()
             ),
         );
     }
@@ -828,6 +849,12 @@ fn measure_abba(
         in_l[i] = 0.65 * (std::f32::consts::TAU * 220.0 * t).sin();
         in_r[i] = 0.55 * (std::f32::consts::TAU * 330.0 * t).cos();
     }
+    // Precompute all secondary input stimuli once OUTSIDE the timed ABBA loop so timing
+    // measures pure DSP execution with zero per-block heap allocation or trig overhead.
+    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
+    let precomputed_secondary: Vec<(Vec<f32>, Vec<f32>)> = (1..in_count)
+        .map(|port| derive_secondary_input(&in_l, &in_r, port))
+        .collect();
 
     let run_node = |node: &mut dyn CustomNode| -> f64 {
         let mut out_l = [0.0_f32; 128];
@@ -836,12 +863,13 @@ fn measure_abba(
         let mut sink = 0.0_f32;
         let t0 = Instant::now();
         for _ in 0..blocks {
-            process_one(
+            process_one_precomputed(
                 spec,
                 node,
                 sample_rate,
                 &in_l,
                 &in_r,
+                &precomputed_secondary,
                 &mut out_l,
                 &mut out_r,
                 &mut extra_outputs,
@@ -911,12 +939,13 @@ fn derive_secondary_input(base_l: &[f32], base_r: &[f32], port: usize) -> (Vec<f
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_one(
+fn process_one_precomputed(
     spec: &CustomNodeSpec,
     node: &mut dyn CustomNode,
     sample_rate: f32,
     in_l: &[f32],
     in_r: &[f32],
+    extra_in_storage: &[(Vec<f32>, Vec<f32>)],
     out_l: &mut [f32],
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
@@ -924,12 +953,6 @@ fn process_one(
     let frames = in_l.len();
     let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
     let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
-
-    // Pre-build independent stimuli for secondary input ports (port >= 1).
-    let mut extra_in_storage: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
-    for port in 1..in_count {
-        extra_in_storage.push(derive_secondary_input(in_l, in_r, port));
-    }
 
     let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
     let mut input_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
@@ -978,6 +1001,34 @@ fn process_one(
         extra_outputs,
     );
     node.process(&mut ctx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_one(
+    spec: &CustomNodeSpec,
+    node: &mut dyn CustomNode,
+    sample_rate: f32,
+    in_l: &[f32],
+    in_r: &[f32],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    extra_outputs: &mut [Vec<f32>],
+) {
+    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
+    let extra_in_storage: Vec<(Vec<f32>, Vec<f32>)> = (1..in_count)
+        .map(|port| derive_secondary_input(in_l, in_r, port))
+        .collect();
+    process_one_precomputed(
+        spec,
+        node,
+        sample_rate,
+        in_l,
+        in_r,
+        &extra_in_storage,
+        out_l,
+        out_r,
+        extra_outputs,
+    );
 }
 
 fn step_and_compare(

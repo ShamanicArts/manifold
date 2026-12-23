@@ -27,15 +27,15 @@ pub use adapter::{BloodNodeAdapter, BloodNodeFactory};
 pub use dynamic::{BloodDynamicPack, BloodLibraryHandle};
 #[cfg(feature = "lowerer")]
 pub use lowerer::{
-    CtorArgBinding, LowerConfig, LowerError, LoweredBloodPackage, lower_rust_dsp_to_blood,
+    CtorArgBinding, LowerConfig, LowerError, LowerTailSpec, LoweredBloodPackage,
+    lower_rust_dsp_to_blood,
 };
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
-    evaluate_equivalence_for_target,
 };
 pub use promotion::{
-    BackendDecision, DeploymentTarget, PromotionEntry, PromotionManifest, decide_promotion,
-    register_promoted_factory,
+    BackendDecision, CandidateBinding, DeploymentTarget, PromotionEntry, PromotionManifest,
+    decide_promotion, register_promoted_factory, spec_capabilities_fingerprint,
 };
 
 /// Register every node exported by a dynamically loaded [`BloodDynamicPack`] into `registry`.
@@ -341,28 +341,59 @@ mod tests {
             ..OracleThresholds::parity_only()
         };
 
-        // 1. Clean twin passes and promotes ONLY for the matching target (fails closed on
+        // 1. Clean twin passes and promotes ONLY for the current host target (fails closed on
         //    Windows, Unknown, and mismatched targets).
         let clean = RefGainFactory::clean();
-        let wasm_report = evaluate_equivalence_for_target(
-            DeploymentTarget::Wasm32,
-            &reference,
-            &clean,
-            48_000.0,
-            thresholds,
-        );
+        let host_target = DeploymentTarget::current_host();
+        let host_report = evaluate_equivalence(&reference, &clean, 48_000.0, thresholds);
         assert!(
-            wasm_report.passed,
+            host_report.passed,
             "clean twin failed: {}",
-            wasm_report.summary_reason
+            host_report.summary_reason
         );
-        assert!(decide_promotion(DeploymentTarget::Wasm32, &wasm_report).is_blood());
-        // Cross-target report binding: a Wasm32 report CANNOT promote LinuxX86_64 or MacosAarch64!
-        assert!(!decide_promotion(DeploymentTarget::LinuxX86_64, &wasm_report).is_blood());
-        assert!(!decide_promotion(DeploymentTarget::MacosAarch64, &wasm_report).is_blood());
-        assert!(!decide_promotion(DeploymentTarget::WindowsX86_64, &wasm_report).is_blood());
-        assert!(!decide_promotion(DeploymentTarget::Unknown, &wasm_report).is_blood());
+        if host_target.blood_supported() {
+            assert!(decide_promotion(host_target, &host_report).is_blood());
+        }
+        // Cross-target report binding: a host report CANNOT promote another target!
+        let other_target = if host_target == DeploymentTarget::LinuxX86_64 {
+            DeploymentTarget::MacosAarch64
+        } else {
+            DeploymentTarget::LinuxX86_64
+        };
+        assert!(!decide_promotion(other_target, &host_report).is_blood());
+        assert!(!decide_promotion(DeploymentTarget::WindowsX86_64, &host_report).is_blood());
+        assert!(!decide_promotion(DeploymentTarget::Unknown, &host_report).is_blood());
         assert!(!DeploymentTarget::Unknown.blood_supported());
+
+        // Non-transferable decision binding (P1 #5): a passing `test/gain` decision MUST NOT
+        // register an unrelated node type or a different candidate factory type!
+        if host_target.blood_supported() {
+            let ok_decision = decide_promotion(host_target, &host_report);
+            let mut reg = NodeRegistry::new();
+            let wrong_type = DualPortFactory::new(false, false);
+            assert!(
+                register_promoted_factory(
+                    &mut reg,
+                    RefGainFactory::clean(),
+                    wrong_type,
+                    &ok_decision
+                )
+                .is_err(),
+                "decision for test/gain must fail closed when paired with a different candidate"
+            );
+            // A foreign-target decision must also be rejected even if the type_ids match.
+            let foreign_decision = decide_promotion(other_target, &host_report);
+            assert!(
+                register_promoted_factory(
+                    &mut reg,
+                    RefGainFactory::clean(),
+                    RefGainFactory::clean(),
+                    &foreign_decision,
+                )
+                .is_err(),
+                "foreign-target decision must fail closed on host registry"
+            );
+        }
 
         // 2. Missing timing evidence MUST fail closed when min_speedup > 0.0!
         let missing_timing_report = evaluate_equivalence(
@@ -382,16 +413,10 @@ mod tests {
         // 3. 2% gain error fails audio parity and falls back to Rust.
         let mut drifted = RefGainFactory::clean();
         drifted.buggy_gain_scale = 1.02;
-        let drift_report = evaluate_equivalence_for_target(
-            DeploymentTarget::Wasm32,
-            &reference,
-            &drifted,
-            48_000.0,
-            thresholds,
-        );
+        let drift_report = evaluate_equivalence(&reference, &drifted, 48_000.0, thresholds);
         assert!(!drift_report.passed);
         assert!(!drift_report.parity_passed);
-        let decision = decide_promotion(DeploymentTarget::Wasm32, &drift_report);
+        let decision = decide_promotion(host_target, &drift_report);
         assert!(!decision.is_blood());
 
         let mut reg = NodeRegistry::new();
@@ -482,6 +507,80 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "port_signal_coverage" && !s.passed)
         );
+
+        // P1 #4: Tail mismatch (e.g. 192,000 samples vs 0) MUST fail `config_init`!
+        struct TailedGainNode {
+            tail: Option<u32>,
+        }
+        impl CustomNode for TailedGainNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let Some([il, ir]) = ctx.input_audio(0) else {
+                    return;
+                };
+                let Some([ol, or]) = ctx.output_audio(0) else {
+                    return;
+                };
+                ol[..frames].copy_from_slice(&il[..frames]);
+                or[..frames].copy_from_slice(&ir[..frames]);
+            }
+            fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn tail_samples(&self) -> Option<u32> {
+                self.tail
+            }
+        }
+        struct TailedGainFactory {
+            spec: CustomNodeSpec,
+            tail: Option<u32>,
+        }
+        impl CustomNodeFactory for TailedGainFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _c: &CustomNodeConfig,
+                _sr: f32,
+                _mf: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(TailedGainNode { tail: self.tail }))
+            }
+        }
+        let tail_spec = CustomNodeSpec {
+            type_id: "test/tailed".into(),
+            display_name: "Tailed".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+        let ref_tail = TailedGainFactory {
+            spec: tail_spec.clone(),
+            tail: Some(192_000),
+        };
+        let bad_tail = TailedGainFactory {
+            spec: tail_spec.clone(),
+            tail: Some(0),
+        };
+        let tail_report = evaluate_equivalence(&ref_tail, &bad_tail, 48_000.0, thresholds);
+        assert!(!tail_report.passed, "tail mismatch must fail oracle");
+        assert!(
+            tail_report
+                .scenarios
+                .iter()
+                .any(|s| s.name == "config_init" && !s.passed)
+        );
+        let good_tail = TailedGainFactory {
+            spec: tail_spec,
+            tail: Some(192_000),
+        };
+        let ok_tail = evaluate_equivalence(&ref_tail, &good_tail, 48_000.0, thresholds);
+        assert!(ok_tail.passed);
     }
 
     // -----------------------------------------------------------------------
@@ -866,6 +965,46 @@ mod tests {
             )
         );
         assert_eq!(drained[1], (0, EventKind::Panic));
+
+        // 4. P1 #4: Canonical `u32::MAX` infinite-tail sentinel decodes to `None`, finite decodes to `Some(t)`.
+        unsafe extern "C" fn mock_tail_inf(_h: BloodNodeHandle) -> u32 {
+            u32::MAX
+        }
+        unsafe extern "C" fn mock_tail_finite(_h: BloodNodeHandle) -> u32 {
+            192_000
+        }
+        let mut inf_vtable = base_vtable;
+        inf_vtable.tail = Some(mock_tail_inf);
+        let inf_spec = CustomNodeSpec {
+            type_id: "mock/stereo".into(),
+            display_name: "Inf Tail".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+        let inf_factory = unsafe {
+            BloodNodeFactory::from_static(inf_spec.clone(), NodeCapabilities::default(), inf_vtable)
+        };
+        let inf_node = inf_factory
+            .prepare(&CustomNodeConfig::new(), 48_000.0, 16)
+            .expect("prepare inf tail");
+        assert_eq!(inf_node.tail_samples(), None);
+
+        let mut fin_vtable = base_vtable;
+        fin_vtable.tail = Some(mock_tail_finite);
+        let fin_factory = unsafe {
+            BloodNodeFactory::from_static(inf_spec, NodeCapabilities::default(), fin_vtable)
+        };
+        let fin_node = fin_factory
+            .prepare(&CustomNodeConfig::new(), 48_000.0, 16)
+            .expect("prepare fin tail");
+        assert_eq!(fin_node.tail_samples(), Some(192_000));
+        // Artifact fingerprint distinguishes two BloodNodeFactory vtables even for the same spec!
+        assert_ne!(
+            inf_factory.artifact_fingerprint(),
+            fin_factory.artifact_fingerprint()
+        );
     }
 
     #[cfg(not(unix))]
@@ -898,9 +1037,82 @@ mod tests {
     fn dynamic_blood_pack_runs_inside_native_manifold_core_graph() {
         let so_path = default_saturator_lib_path();
         if !so_path.exists() {
+            assert!(
+                std::env::var("MANIFOLD_BLOOD_REQUIRE_NATIVE_SO").is_err(),
+                "MANIFOLD_BLOOD_REQUIRE_NATIVE_SO is set, but {} does not exist",
+                so_path.display()
+            );
             return;
         }
         run_native_graph_check(&so_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_pack_on_thread_a_compile_on_thread_b_preserves_metadata() {
+        let so_path = default_saturator_lib_path();
+        if !so_path.exists() {
+            assert!(
+                std::env::var("MANIFOLD_BLOOD_REQUIRE_NATIVE_SO").is_err(),
+                "MANIFOLD_BLOOD_REQUIRE_NATIVE_SO is set, but {} does not exist",
+                so_path.display()
+            );
+            return;
+        }
+
+        // Open dynamic pack and register on thread A (main test thread).
+        let pack = unsafe { BloodDynamicPack::open(&so_path) }.expect("open on thread A");
+        let spec = Arc::new(pack.entries()[0].spec.clone());
+        let mut registry = NodeRegistry::new();
+        register_dynamic_blood_pack(&mut registry, &pack).expect("register on thread A");
+
+        // Compile graph & query prepared metadata on a brand-new worker thread B!
+        let handle = std::thread::spawn(move || {
+            let desc = GraphDescription {
+                nodes: vec![
+                    NodeSpec {
+                        id: 1,
+                        kind: NodeKind::InputRaw,
+                    },
+                    NodeSpec {
+                        id: 2,
+                        kind: NodeKind::Custom {
+                            spec,
+                            config: CustomNodeConfig::new()
+                                .with("drive", 6.25)
+                                .with("mix", 0.75),
+                        },
+                    },
+                    NodeSpec {
+                        id: 3,
+                        kind: NodeKind::Output,
+                    },
+                ],
+                connections: vec![
+                    Connection {
+                        from: 1,
+                        output_port: 0,
+                        to: 2,
+                        input_port: 0,
+                    },
+                    Connection {
+                        from: 2,
+                        output_port: 0,
+                        to: 3,
+                        input_port: 0,
+                    },
+                ],
+            };
+            let plan = desc
+                .compile_with_registry(48_000.0, 128, false, None, &registry)
+                .expect("compile on worker thread B");
+            // Off-thread compilation must preserve parameter targets, latency, and tail!
+            assert!((plan.parameter_target(2, 0).expect("drive target") - 6.25).abs() < 1e-6);
+            assert!((plan.parameter_target(2, 3).expect("mix target") - 0.75).abs() < 1e-6);
+            assert_eq!(plan.latency_samples(), 0);
+            assert_eq!(plan.tail_samples(), Some(0));
+        });
+        handle.join().expect("worker thread B assertions passed");
     }
 
     #[cfg(unix)]
@@ -1059,6 +1271,11 @@ mod tests {
 
         let so_path = default_saturator_lib_path();
         if !so_path.exists() {
+            assert!(
+                std::env::var("MANIFOLD_BLOOD_REQUIRE_NATIVE_SO").is_err(),
+                "MANIFOLD_BLOOD_REQUIRE_NATIVE_SO is set, but {} does not exist",
+                so_path.display()
+            );
             return;
         }
 
@@ -1185,6 +1402,7 @@ mod tests {
                     },
                 ],
                 meter_method: None,
+                tail: LowerTailSpec::Zero,
             },
         )
         .expect("lower mid_side.rs");
@@ -1212,6 +1430,7 @@ mod tests {
                 spec: ng_factory.spec(),
                 ctor_args: vec![],
                 meter_method: Some("gain_reduction_db"),
+                tail: LowerTailSpec::Zero,
             },
         )
         .expect("lower noise_gate.rs");
@@ -1242,11 +1461,13 @@ mod tests {
                     },
                 ],
                 meter_method: None,
+                tail: LowerTailSpec::Seconds(4.0),
             },
         )
         .expect("lower allpass.rs with Ring delay lines");
         assert!(ap_pkg.lib_blood.contains("ring_new("));
         assert!(ap_pkg.lib_blood.contains("ring_free("));
+        assert!(ap_pkg.lib_blood.contains("tail_samples"));
         // P0 #6 regression: create must check `dsp_is_valid(dsp)` and unwind on Ring OOM!
         assert!(ap_pkg.lib_blood.contains("if !dsp_is_valid(dsp)"));
 
@@ -1274,6 +1495,7 @@ mod tests {
                     },
                 ],
                 meter_method: None,
+                tail: LowerTailSpec::Seconds(4.0),
             },
         )
         .expect("lower comb.rs with 4 Ring delay lines");
@@ -1291,6 +1513,7 @@ mod tests {
                 spec: conv_factory.spec(),
                 ctor_args: vec![],
                 meter_method: None,
+                tail: LowerTailSpec::Zero,
             },
         )
         .expect_err("convolver FFT node should cleanly decline lowering");
@@ -1314,14 +1537,64 @@ mod tests {
             spec: &dummy_spec,
             ctor_args: vec![],
             meter_method: None,
+            tail: LowerTailSpec::Zero,
         };
 
-        // 1. Inclusive loop (`..=`) and exclusive `.contains()` (`0.0..1.0`) preserve exact bounds,
-        //    and a local named `use_sidechain` lowers its real AST instead of hardcoding `params[11]`.
-        let valid_ranges_src = r#"
+        // 0. P0: Unsupported port specs (Partials, Ambisonics, extra outputs) MUST be declined!
+        let minimal_src = r#"
             pub struct Synth { gain: f32 }
             impl Synth {
-                pub fn new(_sample_rate: f32) -> Self { Self { gain: 0.5 } }
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], _output: [&mut [f32]; 2]) {}
+            }
+        "#;
+        let partials_spec = CustomNodeSpec {
+            type_id: "test/partials".into(),
+            display_name: "Partials".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::partials("p_in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+        assert!(matches!(
+            lower_rust_dsp_to_blood(
+                minimal_src,
+                &LowerConfig {
+                    spec: &partials_spec,
+                    ..cfg.clone()
+                }
+            ),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
+        let foa_out_spec = CustomNodeSpec {
+            type_id: "test/foa".into(),
+            display_name: "FOA".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::ambisonics("foa_out")],
+            parameters: vec![],
+        };
+        assert!(matches!(
+            lower_rust_dsp_to_blood(
+                minimal_src,
+                &LowerConfig {
+                    spec: &foa_out_spec,
+                    ..cfg.clone()
+                }
+            ),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
+
+        // 1. Inclusive loop (`..=`), exclusive `.contains()` (`0.0..1.0`), reversed slice bindings
+        //    (`let [right, left] = output`), once-captured range bounds (`0..self.n`), and unequal
+        //    zip lengths preserve exact Rust semantics!
+        let valid_ranges_src = r#"
+            pub struct Synth { gain: f32, n: usize, a: [f32; 4], b: [f32; 2] }
+            impl Synth {
+                pub fn new(_sample_rate: f32) -> Self { Self { gain: 0.5, n: 3, a: [0.0; 4], b: [1.0; 2] } }
                 pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
                     if id == 0 && (0.0..1.0).contains(&value) { self.gain = value; true } else { false }
                 }
@@ -1331,14 +1604,16 @@ mod tests {
                 pub fn reset(&mut self) {}
                 pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
                     let [in_l, in_r] = input;
-                    let [out_l, out_r] = output;
-                    let frames = in_l.len().min(out_l.len());
+                    let [right, left] = output;
+                    let frames = in_l.len().min(right.len());
                     let use_sidechain = self.gain > 0.25;
                     let mut scale = if use_sidechain { 1.0 } else { 0.5 };
                     for k in 0..=2 { scale += (k as f32) * 0.01; }
+                    for m in 0..self.n { self.n += 1; scale += (m as f32) * 0.0; }
+                    for (cur, tgt) in self.a.iter_mut().zip(self.b) { *cur += tgt; }
                     for i in 0..frames {
-                        out_l[i] = in_l[i] * scale;
-                        out_r[i] = in_r[i] * scale;
+                        right[i] = in_l[i] * scale;
+                        left[i] = in_r[i] * scale;
                     }
                 }
             }
@@ -1353,10 +1628,47 @@ mod tests {
             "inclusive `0..=2` loop must emit `<=`"
         );
         assert!(
+            pkg.lib_blood.contains("let __end_m: u64 = s.n")
+                && pkg.lib_blood.contains("while m < __end_m"),
+            "half-open loop must capture `end` once before the loop"
+        );
+        assert!(
+            pkg.lib_blood.contains("while __zi < 2u64"),
+            "unequal `.zip()` must iterate min(4, 2) = 2 times"
+        );
+        assert!(
+            pkg.lib_blood
+                .contains("out_l.write_at(i, (in_l.read_at(i) * scale))")
+                && pkg
+                    .lib_blood
+                    .contains("out_r.write_at(i, (in_r.read_at(i) * scale))"),
+            "`let [right, left] = output` must map positional slot 0 (`right`) to `out_l` and slot 1 (`left`) to `out_r`"
+        );
+        assert!(
             !pkg.lib_blood.contains("s.params[11u64]"),
             "`let use_sidechain` must lower its real AST, not hardcoded `params[11]`"
         );
         assert!(pkg.lib_blood.contains("(s.gain > 0.25f32)"));
+
+        // 1b. `.zip()` assigning to something other than `*cur` MUST be rejected!
+        let bad_zip_src = r#"
+            pub struct Synth { cur: [f32; 2], tgt: [f32; 2], sum: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { cur: [0.0; 2], tgt: [1.0; 2], sum: 0.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], _output: [&mut [f32]; 2]) {
+                    for (_c, t) in self.cur.iter_mut().zip(self.tgt) {
+                        self.sum += t;
+                    }
+                }
+            }
+        "#;
+        assert!(matches!(
+            lower_rust_dsp_to_blood(bad_zip_src, &cfg),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
 
         // 2. Partial `.fill()` MUST be rejected with LowerError instead of filling all `frames`!
         let partial_fill_src = r#"

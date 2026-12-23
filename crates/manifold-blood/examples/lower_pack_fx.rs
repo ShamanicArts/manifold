@@ -27,8 +27,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, OracleThresholds,
-    PromotionEntry, PromotionManifest, evaluate_equivalence, lower_rust_dsp_to_blood,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerTailSpec,
+    OracleThresholds, PromotionEntry, PromotionManifest, evaluate_equivalence,
+    lower_rust_dsp_to_blood,
 };
 use manifold_node::custom_node::CustomNodeFactory;
 
@@ -239,6 +240,7 @@ fn main() {
                 },
             ],
             meter_method: None,
+            tail: LowerTailSpec::Zero,
         },
         &mid_side_rust,
         &out_root,
@@ -258,6 +260,7 @@ fn main() {
             spec: noise_gate_rust.spec(),
             ctor_args: vec![],
             meter_method: Some("gain_reduction_db"),
+            tail: LowerTailSpec::Zero,
         },
         &noise_gate_rust,
         &out_root,
@@ -283,6 +286,7 @@ fn main() {
                 clamp_range: None,
             }],
             meter_method: Some("meter"),
+            tail: LowerTailSpec::Zero,
         },
         &ts_rust,
         &out_root,
@@ -307,6 +311,7 @@ fn main() {
                 clamp_range: None,
             }],
             meter_method: Some("gain_reduction_db"),
+            tail: LowerTailSpec::Zero,
         },
         &comp_rust,
         &out_root,
@@ -339,6 +344,7 @@ fn main() {
                 },
             ],
             meter_method: None,
+            tail: LowerTailSpec::Seconds(4.0),
         },
         &ap_rust,
         &out_root,
@@ -371,6 +377,7 @@ fn main() {
                 },
             ],
             meter_method: None,
+            tail: LowerTailSpec::Seconds(4.0),
         },
         &comb_rust,
         &out_root,
@@ -390,6 +397,7 @@ fn main() {
             spec: conv_rust.spec(),
             ctor_args: vec![],
             meter_method: None,
+            tail: LowerTailSpec::Zero,
         },
         &conv_rust,
         &out_root,

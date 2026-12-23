@@ -37,11 +37,7 @@ void *manifold_blood_scratch(size_t len) {
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <malloc.h>
-
-static __declspec(thread) void *g_scratch = NULL;
-static __declspec(thread) size_t g_scratch_cap = 0;
+#define MANIFOLD_INLINE_SCRATCH_BYTES 4096
 
 static size_t normalize_align(size_t align) {
     size_t a = sizeof(void *);
@@ -52,6 +48,28 @@ static size_t normalize_align(size_t align) {
         a <<= 1;
     }
     return a;
+}
+
+#if defined(_WIN32)
+#include <malloc.h>
+#include <windows.h>
+
+static __declspec(thread) uint8_t g_inline_scratch[MANIFOLD_INLINE_SCRATCH_BYTES];
+static SRWLOCK g_large_scratch_lock = SRWLOCK_INIT;
+static void *g_large_scratch = NULL;
+static size_t g_large_scratch_cap = 0;
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
+    (void)hinst;
+    (void)reserved;
+    if (reason == DLL_PROCESS_DETACH) {
+        AcquireSRWLockExclusive(&g_large_scratch_lock);
+        free(g_large_scratch);
+        g_large_scratch = NULL;
+        g_large_scratch_cap = 0;
+        ReleaseSRWLockExclusive(&g_large_scratch_lock);
+    }
+    return TRUE;
 }
 
 void *manifold_blood_alloc(size_t len, size_t align) {
@@ -71,52 +89,40 @@ void manifold_blood_free(void *ptr, size_t len) {
 
 void *manifold_blood_scratch(size_t len) {
     size_t want = len ? len : 16;
-    if (want > g_scratch_cap) {
-        void *next = realloc(g_scratch, want);
+    if (want <= MANIFOLD_INLINE_SCRATCH_BYTES) {
+        return g_inline_scratch;
+    }
+    AcquireSRWLockExclusive(&g_large_scratch_lock);
+    if (want > g_large_scratch_cap) {
+        void *next = realloc(g_large_scratch, want);
         if (!next) {
+            ReleaseSRWLockExclusive(&g_large_scratch_lock);
             return NULL;
         }
-        g_scratch = next;
-        g_scratch_cap = want;
+        g_large_scratch = next;
+        g_large_scratch_cap = want;
     }
-    return g_scratch;
+    void *out = g_large_scratch;
+    ReleaseSRWLockExclusive(&g_large_scratch_lock);
+    return out;
 }
 #else
 #include <pthread.h>
 
-typedef struct ScratchNode {
-    void *buf;
-    size_t cap;
-    struct ScratchNode *next;
-} ScratchNode;
-
-static pthread_mutex_t g_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
-static ScratchNode *g_scratch_head = NULL;
-static _Thread_local ScratchNode *g_thread_scratch = NULL;
-
-static size_t normalize_align(size_t align) {
-    size_t a = sizeof(void *);
-    if (a < 16) {
-        a = 16;
-    }
-    while (a < align && a < (1u << 20)) {
-        a <<= 1;
-    }
-    return a;
-}
+/* Fixed per-thread inline scratch covers normal manifests/configs with zero heap
+ * allocation and zero retained memory when short-lived worker threads exit. */
+static _Thread_local uint8_t g_inline_scratch[MANIFOLD_INLINE_SCRATCH_BYTES];
+static pthread_mutex_t g_large_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_large_scratch = NULL;
+static size_t g_large_scratch_cap = 0;
 
 __attribute__((destructor))
 static void manifold_blood_scratch_cleanup(void) {
-    pthread_mutex_lock(&g_scratch_mu);
-    ScratchNode *cur = g_scratch_head;
-    g_scratch_head = NULL;
-    pthread_mutex_unlock(&g_scratch_mu);
-    while (cur) {
-        ScratchNode *next = cur->next;
-        free(cur->buf);
-        free(cur);
-        cur = next;
-    }
+    pthread_mutex_lock(&g_large_scratch_mu);
+    free(g_large_scratch);
+    g_large_scratch = NULL;
+    g_large_scratch_cap = 0;
+    pthread_mutex_unlock(&g_large_scratch_mu);
 }
 
 void *manifold_blood_alloc(size_t len, size_t align) {
@@ -137,27 +143,22 @@ void manifold_blood_free(void *ptr, size_t len) {
 
 void *manifold_blood_scratch(size_t len) {
     size_t want = len ? len : 16;
-    ScratchNode *node = g_thread_scratch;
-    if (!node) {
-        node = (ScratchNode *)calloc(1, sizeof(ScratchNode));
-        if (!node) {
-            return NULL;
-        }
-        pthread_mutex_lock(&g_scratch_mu);
-        node->next = g_scratch_head;
-        g_scratch_head = node;
-        pthread_mutex_unlock(&g_scratch_mu);
-        g_thread_scratch = node;
+    if (want <= MANIFOLD_INLINE_SCRATCH_BYTES) {
+        return g_inline_scratch;
     }
-    if (want > node->cap) {
-        void *next = realloc(node->buf, want);
+    pthread_mutex_lock(&g_large_scratch_mu);
+    if (want > g_large_scratch_cap) {
+        void *next = realloc(g_large_scratch, want);
         if (!next) {
+            pthread_mutex_unlock(&g_large_scratch_mu);
             return NULL;
         }
-        node->buf = next;
-        node->cap = want;
+        g_large_scratch = next;
+        g_large_scratch_cap = want;
     }
-    return node->buf;
+    void *out = g_large_scratch;
+    pthread_mutex_unlock(&g_large_scratch_mu);
+    return out;
 }
 #endif
 #endif

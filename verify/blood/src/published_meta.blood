@@ -263,6 +263,16 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
     let r_bs: u64 = 0u64
     let r_bl: u64 = 0u64
 
+    // Track exact latest completed (stamp, latency) across both writers so Proof A
+    // enforces true linearizability: the reader MUST return either the winning
+    // completed latency at read-start OR a latency published after read-start
+    // (never a superseded earlier latency!).
+    let ctrl_committed_stamp: u64 = 0u64
+    let ctrl_committed_lat: u64 = 0u64
+    let audio_committed_stamp: u64 = 0u64
+    let audio_committed_lat: u64 = 0u64
+    let allowed_results: Vec<u64> = []
+
     let r_c_ok: bool = false
     let r_c_stamp: u64 = 0u64
     let r_c_lat: u64 = 0u64
@@ -333,6 +343,11 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
                 } else if c_step == 4u32 {
                     ctrl_lat_seq = c_seq_snap + 2u64
                     ctrl_done_pubs += 1u32
+                    ctrl_committed_stamp = c_stamp
+                    ctrl_committed_lat = c_lat
+                    if r_started && r_stage < 2u32 {
+                        allowed_results.push(c_lat)
+                    }
                     events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 106u32, value: ctrl_lat_seq, progress: ctrl_lat_seq })
                     c_step = 5u32
                 } else {
@@ -375,6 +390,11 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
             } else if a_step == 4u32 {
                 audio_lat_seq = a_seq_snap + 2u64
                 audio_done_pubs += 1u32
+                audio_committed_stamp = a_stamp
+                audio_committed_lat = 256u64
+                if r_started && r_stage < 2u32 {
+                    allowed_results.push(256u64)
+                }
                 events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Write, site: 206u32, value: audio_lat_seq, progress: audio_lat_seq })
                 a_step = 5u32
             } else {
@@ -386,6 +406,19 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
             if !r_started {
                 r_started = true
                 pub_done_before_read = (ctrl_done_pubs > 0u32) || (audio_done_pubs > 0u32)
+                // Record the exact winning latency at read-start (or 0 if no pub finished yet).
+                let start_winner: u64 = if ctrl_committed_stamp == 0u64 && audio_committed_stamp == 0u64 {
+                    0u64
+                } else if ctrl_committed_stamp >= audio_committed_stamp {
+                    ctrl_committed_lat
+                } else {
+                    audio_committed_lat
+                }
+                allowed_results.push(start_winner)
+                // Any in-flight publication whose stamp was already reserved may also commit
+                // before the reader observes its bank.
+                if c_step > 0u32 && c_op != 1u32 { allowed_results.push(c_lat) }
+                if a_step > 0u32 && a_step < 5u32 { allowed_results.push(256u64) }
             }
             if r_stage == 0u32 {
                 // Reading control slot with exact 4-attempt `try_read_latency_wait_free`
@@ -517,12 +550,14 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
             end: .Failed { tag: "invalid_latency", message: "reader returned impossible or incomplete latency" },
         }
     }
-    // Invariant 3 (Strict freshness): Once ANY publication completed before the read began,
-    // the reader MUST NOT observe stale initial `0`!
-    if pub_done_before_read && r_result == 0u64 {
+    // Invariant 3 (Strict winning-stamp freshness / linearizability):
+    // Reader MUST NOT observe stale `0` after publication AND MUST NOT observe a
+    // superseded earlier latency whose winning stamp had already been beaten BEFORE
+    // the read started (e.g. returning 64 after both control=64 and audio=256 finished)!
+    if (pub_done_before_read && r_result == 0u64) || !allowed_results.contains(r_result) {
         return verify.ConcRunResult {
             events: events, choices: choices, enabled_at: enabled_at,
-            end: .Failed { tag: "stale_zero_after_publish", message: "reader observed stale 0 after a completed publication" },
+            end: .Failed { tag: "stale_winner_after_publish", message: "reader observed superseded or stale latency outside its linearization interval" },
         }
     }
     // Invariant 4: Post-quiescence full-64-bit stamp winner matches global publication order.
@@ -561,11 +596,11 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
     let last_committed: u64 = 0u64
 
     let w_pub: u64 = 0u64 // 0..4 -> latencies 64, 128, 192, 256
-    let w_sub: u32 = 0u32 // 0=odd seq, 1=write bank, 2=even seq, 3=store last_committed
+    let w_sub: u32 = 0u32 // 0=odd seq, 1=write bank.stamp, 2=write bank.lat, 3=even seq, 4=store last_committed
     let w_seq_snap: u64 = 0u64
 
     let r_attempt: u32 = 0u32
-    let r_sub: u32 = 0u32 // 0=s1, 1=read bank, 2=s2
+    let r_sub: u32 = 0u32 // 0=s1, 1=read bank.stamp, 2=read bank.lat, 3=s2, 4=fallback
     let r_s1: u64 = 0u64
     let r_bs: u64 = 0u64
     let r_bl: u64 = 0u64
@@ -581,7 +616,7 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
     let last: u16 = 65535u16
     let step: u64 = 0u64
 
-    while step < 96u64 {
+    while step < 128u64 {
         let enabled: Vec<u16> = []
         if w_pub < 4u64 { enabled.push(0u16) }
         if !r_done { enabled.push(1u16) }
@@ -603,20 +638,29 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
                 w_sub = 1u32
             } else if w_sub == 1u32 {
                 if next_bank == 0u64 {
-                    s0 = stamp; l0 = lat
-                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_LAT, access: .Write, site: 401u32, value: lat, progress: w_pub })
+                    s0 = stamp
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_STAMP, access: .Write, site: 401u32, value: stamp, progress: w_pub })
                 } else {
-                    s1 = stamp; l1 = lat
-                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_LAT, access: .Write, site: 402u32, value: lat, progress: w_pub })
+                    s1 = stamp
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_STAMP, access: .Write, site: 402u32, value: stamp, progress: w_pub })
                 }
                 w_sub = 2u32
             } else if w_sub == 2u32 {
-                ctrl_lat_seq = w_seq_snap + 2u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 403u32, value: ctrl_lat_seq, progress: w_pub })
+                if next_bank == 0u64 {
+                    l0 = lat
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_LAT, access: .Write, site: 403u32, value: lat, progress: w_pub })
+                } else {
+                    l1 = lat
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_LAT, access: .Write, site: 404u32, value: lat, progress: w_pub })
+                }
                 w_sub = 3u32
+            } else if w_sub == 3u32 {
+                ctrl_lat_seq = w_seq_snap + 2u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 405u32, value: ctrl_lat_seq, progress: w_pub })
+                w_sub = 4u32
             } else {
                 last_committed = lat
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_FALLBACK, access: .Write, site: 404u32, value: lat, progress: w_pub })
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_FALLBACK, access: .Write, site: 406u32, value: lat, progress: w_pub })
                 w_pub += 1u64
                 w_sub = 0u32
             }
@@ -632,16 +676,25 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
                 r_sub = 1u32
             } else if r_sub == 1u32 {
                 if bank == 0u64 {
-                    r_bs = s0; r_bl = l0
-                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B0_LAT, access: .Read, site: 411u32, value: r_bl, progress: r_attempt.to_u64() })
+                    r_bs = s0
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B0_STAMP, access: .Read, site: 411u32, value: r_bs, progress: r_attempt.to_u64() })
                 } else {
-                    r_bs = s1; r_bl = l1
-                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B1_LAT, access: .Read, site: 412u32, value: r_bl, progress: r_attempt.to_u64() })
+                    r_bs = s1
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B1_STAMP, access: .Read, site: 412u32, value: r_bs, progress: r_attempt.to_u64() })
                 }
                 r_sub = 2u32
             } else if r_sub == 2u32 {
+                if bank == 0u64 {
+                    r_bl = l0
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B0_LAT, access: .Read, site: 413u32, value: r_bl, progress: r_attempt.to_u64() })
+                } else {
+                    r_bl = l1
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B1_LAT, access: .Read, site: 414u32, value: r_bl, progress: r_attempt.to_u64() })
+                }
+                r_sub = 3u32
+            } else if r_sub == 3u32 {
                 let s2: u64 = ctrl_lat_seq
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 413u32, value: s2, progress: r_attempt.to_u64() })
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 415u32, value: s2, progress: r_attempt.to_u64() })
                 if (s2 - r_s1) <= 1u64 {
                     if r_bl != r_bs * 64u64 {
                         return verify.ConcRunResult {
@@ -654,7 +707,7 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
                 } else {
                     r_attempt += 1u32
                     if r_attempt >= 4u32 {
-                        r_sub = 3u32
+                        r_sub = 4u32
                     } else {
                         r_sub = 0u32
                     }
@@ -663,7 +716,7 @@ fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult 
                 r_result = last_committed
                 r_used_fallback = true
                 r_done = true
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_FALLBACK, access: .Read, site: 414u32, value: r_result, progress: 4u64 })
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_FALLBACK, access: .Read, site: 416u32, value: r_result, progress: 4u64 })
             }
         }
         step += 1u64
@@ -731,7 +784,7 @@ test "DPOR exhaustively PROVES PublishedRuntimeMeta bank reuse, clear() immunity
 }
 
 test "DPOR exhaustively PROVES 4-attempt fallback exhaustion linearizability under rapid reuse" {
-    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 16u32, max_schedules: 200_000u64, max_steps: 96u64 }
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 16u32, max_schedules: 200_000u64, max_steps: 128u64 }
     let verdict = verify.explore_dpor(cfg) { p => run_fixed_meta_fallback_exhaustion(p) }
     match verdict {
         .Proved { schedules, steps } => {

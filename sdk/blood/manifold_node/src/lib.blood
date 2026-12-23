@@ -495,11 +495,47 @@ pub fn host_manifest_copy(manifest: str, ptr: std.ffi.MutPtr<u8>, cap: std.ffi.C
     std.ffi.CSize.from_u64(n)
 }
 
-/// Allocate a stereo `NodeEnvelope<T>` plus 4 planar float buffers (`in_l`, `in_r`, `out_l`, `out_r`).
+/// Explicit capability-gated attestation that a `@repr(C) @derive(Copy)` DSP state
+/// struct contains ZERO raw pointers, owning handles, or non-portable fields, making
+/// raw byte state handoff across hot-reloaded builds sound.
 ///
-/// `T` MUST be a pointer-free `@repr(C) @derive(Copy)` POD state struct. Pass `schema_hash = 0u64`
-/// to opt out of raw byte state transfer.
+/// Can only be minted via `assert_pod_state`, which requires `std.Unsafe`.
+@derive(Copy)
+pub struct RawPodStateToken {
+    priv schema_hash: u64,
+}
+
+/// Attest that your `@repr(C) @derive(Copy)` state type `T` is strictly pointer-free
+/// and safe for raw byte hot-reload state transfer under `schema_hash`.
+///
+/// Pass `schema_hash == 0u64` (or use `host_create_stereo`) to disable raw transfer.
+pub fn assert_pod_state(schema_hash: u64) -> RawPodStateToken needs { std.Unsafe } {
+    RawPodStateToken { schema_hash: schema_hash }
+}
+
+/// Allocate a stereo `NodeEnvelope<T>` plus 4 planar float buffers with raw byte state
+/// transfer DISABLED by default (`schema_hash = 0u64`).
+///
+/// Use `host_create_stereo_pod` with an explicit `assert_pod_state` token to opt a
+/// pointer-free `@repr(C)` state struct into live hot-reload byte transfer.
 pub fn host_create_stereo<T: std.Copy>(
+    max_frames: std.ffi.CSize,
+    initial_state: T
+) -> std.ffi.MutPtr<u8> needs { RtMem, std.Unsafe } {
+    host_create_stereo_inner<T>(0u64, max_frames, initial_state)
+}
+
+/// Allocate a stereo `NodeEnvelope<T>` opted into schema-checked raw byte state handoff.
+/// Requires a `RawPodStateToken` minted via `assert_pod_state` (`needs { std.Unsafe }`).
+pub fn host_create_stereo_pod<T: std.Copy>(
+    pod_token: RawPodStateToken,
+    max_frames: std.ffi.CSize,
+    initial_state: T
+) -> std.ffi.MutPtr<u8> needs { RtMem, std.Unsafe } {
+    host_create_stereo_inner<T>(pod_token.schema_hash, max_frames, initial_state)
+}
+
+fn host_create_stereo_inner<T: std.Copy>(
     schema_hash: u64,
     max_frames: std.ffi.CSize,
     initial_state: T
