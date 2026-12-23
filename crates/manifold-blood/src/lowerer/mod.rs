@@ -1076,9 +1076,43 @@ fn lower_rust_dsp_to_blood_inner(
                 Item::Const(c) => {
                     let cname = c.ident.to_string();
                     if !seen_const_names.insert(cname.clone()) {
-                        return Err(LowerError::UnsupportedConstruct(format!(
-                            "duplicate top-level const `{cname}` across primary and extra_sources"
-                        )));
+                        // Allow exact identical scalar literal constants shared across companion files
+                        // (e.g. `const SPEED_OF_SOUND_MPS: f32 = 343.0;` in `foa_encoder.rs` & `foa_binaural.rs`).
+                        let identical_lit = consts.iter().find(|p| p.ident == c.ident).is_some_and(
+                            |prev| {
+                                type_summary(&prev.ty) == type_summary(&c.ty)
+                                    && match (&*prev.expr, &*c.expr) {
+                                        (
+                                            syn::Expr::Lit(syn::ExprLit { lit: a, .. }),
+                                            syn::Expr::Lit(syn::ExprLit { lit: b, .. }),
+                                        ) => match (a, b) {
+                                            (syn::Lit::Float(fa), syn::Lit::Float(fb)) => {
+                                                matches!(
+                                                    (fa.base10_parse::<f64>(), fb.base10_parse::<f64>()),
+                                                    (Ok(x), Ok(y)) if x.to_bits() == y.to_bits()
+                                                ) && fa.suffix() == fb.suffix()
+                                            }
+                                            (syn::Lit::Int(ia), syn::Lit::Int(ib)) => {
+                                                matches!(
+                                                    (ia.base10_parse::<i128>(), ib.base10_parse::<i128>()),
+                                                    (Ok(x), Ok(y)) if x == y
+                                                ) && ia.suffix() == ib.suffix()
+                                            }
+                                            (syn::Lit::Bool(ba), syn::Lit::Bool(bb)) => {
+                                                ba.value == bb.value
+                                            }
+                                            _ => false,
+                                        },
+                                        _ => false,
+                                    }
+                            },
+                        );
+                        if !identical_lit {
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "duplicate top-level const `{cname}` across primary and extra_sources"
+                            )));
+                        }
+                        continue;
                     }
                     consts.push(c);
                 }
@@ -1101,6 +1135,25 @@ fn lower_rust_dsp_to_blood_inner(
                     );
                     if !has_mut_slice_param {
                         if !seen_fn_names.insert(fname.clone()) {
+                            // Allow exact identical canonical `flush_denormal(x: f32) -> f32`
+                            // (`if x.abs() < <thresh> { 0.0 } else { x }`) across companion files
+                            // only when both definitions have the exact same AST shape and threshold.
+                            let identical_flush = fname == "flush_denormal"
+                                && free_fns
+                                    .iter()
+                                    .find(|p| p.sig.ident == f.sig.ident)
+                                    .is_some_and(|prev| {
+                                        matches!(
+                                            (
+                                                extract_canonical_flush_denormal_threshold(prev),
+                                                extract_canonical_flush_denormal_threshold(f),
+                                            ),
+                                            (Some(a), Some(b)) if a.to_bits() == b.to_bits()
+                                        )
+                                    });
+                            if identical_flush {
+                                continue;
+                            }
                             return Err(LowerError::UnsupportedConstruct(format!(
                                 "duplicate top-level function `{fname}` across primary and extra_sources"
                             )));
@@ -1235,19 +1288,54 @@ fn lower_rust_dsp_to_blood_inner(
             };
             let mut h_fields = Vec::new();
             let mut h_field_types = HashMap::new();
+            let mut h_fixed_vec_fields: HashMap<String, (usize, usize)> = HashMap::new();
+            let hname_str = hs.ident.to_string();
+            let h_impl_opt: Option<&ItemImpl> = std::iter::once(&file)
+                .chain(extra_files.iter())
+                .flat_map(|sf| sf.items.iter())
+                .find_map(|it| match it {
+                    Item::Impl(imp)
+                        if imp.trait_.is_none()
+                            && matches!(
+                                &*imp.self_ty,
+                                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == hname_str)
+                            ) =>
+                    {
+                        Some(imp)
+                    }
+                    _ => None,
+                });
             let mut ok = true;
             for Field { ident, ty, .. } in &h_named.named {
                 let Some(id) = ident else {
                     ok = false;
                     break;
                 };
-                let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
-                else {
+                let fname = id.to_string();
+                let vt = if let Some(vt) =
+                    ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                {
+                    vt
+                } else if let Some(inner_hidx) =
+                    extract_vec_helper_elem_name(ty).and_then(|en| helper_map.get(&en).copied())
+                    && let Some(h_imp) = h_impl_opt
+                    && let Some(fixed_len) = infer_fixed_vec_helper_len(
+                        &fname,
+                        h_imp,
+                        "new",
+                        &int_consts,
+                        &consts,
+                        &helper_map,
+                        &type_aliases,
+                    )
+                {
+                    h_fixed_vec_fields.insert(fname.clone(), (inner_hidx, fixed_len));
+                    ValueType::Array(ElemType::Helper(inner_hidx), fixed_len)
+                } else {
                     ok = false;
                     break;
                 };
-                let fname = id.to_string();
-                if classify_heap_field(&hs.ident.to_string(), &fname, vt, &helpers).is_err() {
+                if classify_heap_field(&hname_str, &fname, vt, &helpers).is_err() {
                     ok = false;
                     break;
                 }
@@ -1258,7 +1346,7 @@ fn lower_rust_dsp_to_blood_inner(
                 accepted_mask[si] = true;
                 progress = true;
                 let idx = helpers.len();
-                let hname = hs.ident.to_string();
+                let hname = hname_str;
                 let owns_heap = h_fields.iter().any(|(_, vt)| vt.contains_heap(&helpers));
                 let has_default = !owns_heap
                     && struct_derives_default(hs)
@@ -1277,6 +1365,9 @@ fn lower_rust_dsp_to_blood_inner(
                     method_param_types: HashMap::new(),
                     method_param_mut: HashMap::new(),
                     method_has_slice_io: HashSet::new(),
+                    method_slice_f32_params: HashMap::new(),
+                    method_planar_arrays: HashMap::new(),
+                    fixed_vec_fields: h_fixed_vec_fields,
                     method_return_types: HashMap::new(),
                 });
             }
@@ -1340,18 +1431,43 @@ fn lower_rust_dsp_to_blood_inner(
                         );
                         let mut ptypes = Vec::new();
                         let mut pmut = Vec::new();
-                        let mut has_in_slice = false;
+                        let mut slice_f32_flags = Vec::new();
                         let mut has_out_slice = false;
+                        let mut planar_arrays: Vec<(bool, usize)> = Vec::new();
+                        for arg in &func.sig.inputs {
+                            if let FnArg::Typed(pt) = arg {
+                                if is_f32_slice_ref(&pt.ty, true) {
+                                    has_out_slice = true;
+                                } else if let Some(k) =
+                                    is_planar_slice_array_ref(&pt.ty, false, &int_consts)
+                                {
+                                    planar_arrays.push((false, k));
+                                } else if let Some(k) =
+                                    is_planar_slice_array_ref(&pt.ty, true, &int_consts)
+                                {
+                                    has_out_slice = true;
+                                    planar_arrays.push((true, k));
+                                }
+                            }
+                        }
+                        let is_block_slice_io = has_out_slice || !planar_arrays.is_empty();
                         for arg in &func.sig.inputs {
                             if let FnArg::Typed(pt) = arg {
                                 if is_f32_slice_ref(&pt.ty, false) {
-                                    has_in_slice = true;
+                                    if !is_block_slice_io {
+                                        slice_f32_flags.push(true);
+                                    }
                                     continue;
                                 }
-                                if is_f32_slice_ref(&pt.ty, true) {
-                                    has_out_slice = true;
+                                if is_f32_slice_ref(&pt.ty, true)
+                                    || is_planar_slice_array_ref(&pt.ty, false, &int_consts)
+                                        .is_some()
+                                    || is_planar_slice_array_ref(&pt.ty, true, &int_consts)
+                                        .is_some()
+                                {
                                     continue;
                                 }
+                                slice_f32_flags.push(false);
                                 pmut.push(
                                     matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some()),
                                 );
@@ -1371,8 +1487,17 @@ fn lower_rust_dsp_to_blood_inner(
                                 }
                             }
                         }
-                        if has_in_slice || has_out_slice {
+                        if is_block_slice_io {
                             helpers[hidx].method_has_slice_io.insert(mname.clone());
+                        } else if slice_f32_flags.iter().any(|&b| b) {
+                            helpers[hidx]
+                                .method_slice_f32_params
+                                .insert(mname.clone(), slice_f32_flags);
+                        }
+                        if !planar_arrays.is_empty() {
+                            helpers[hidx]
+                                .method_planar_arrays
+                                .insert(mname.clone(), planar_arrays);
                         }
                         helpers[hidx].method_mut_self.insert(mname.clone(), is_mut);
                         helpers[hidx]
@@ -2586,4 +2711,96 @@ fn detect_emitted_prelude_usage(
         || emitted.contains("SILENT_ROWS")
         || emitted.contains("MIN_DELAY");
     (uses_simd4, uses_oversample, uses_adaa, uses_tank)
+}
+
+/// Extract the exact float threshold from a canonical `fn flush_denormal(x: f32) -> f32`
+/// body of the form `{ if x.abs() < <lit> { 0.0 } else { x } }`.
+/// Returns `None` for any differing signature or body shape so duplicate helper functions
+/// with different semantics always fail closed.
+fn extract_canonical_flush_denormal_threshold(f: &syn::ItemFn) -> Option<f64> {
+    if !f.sig.generics.params.is_empty()
+        || f.sig.asyncness.is_some()
+        || f.sig.unsafety.is_some()
+        || f.sig.inputs.len() != 1
+    {
+        return None;
+    }
+    let FnArg::Typed(pt) = f.sig.inputs.first()? else {
+        return None;
+    };
+    if type_summary(&pt.ty) != "f32" {
+        return None;
+    }
+    let Pat::Ident(pi) = &*pt.pat else {
+        return None;
+    };
+    let pname = pi.ident.to_string();
+    let ReturnType::Type(_, ret_ty) = &f.sig.output else {
+        return None;
+    };
+    if type_summary(ret_ty) != "f32" {
+        return None;
+    }
+    if f.block.stmts.len() != 1 {
+        return None;
+    }
+    let syn::Stmt::Expr(Expr::If(ei), None) = &f.block.stmts[0] else {
+        return None;
+    };
+    let Expr::Binary(syn::ExprBinary {
+        left,
+        op: syn::BinOp::Lt(_),
+        right,
+        ..
+    }) = &*ei.cond
+    else {
+        return None;
+    };
+    let Expr::MethodCall(abs_call) = &**left else {
+        return None;
+    };
+    if abs_call.method != "abs"
+        || !abs_call.args.is_empty()
+        || expr_ident_name(&abs_call.receiver).as_deref() != Some(pname.as_str())
+    {
+        return None;
+    }
+    let Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Float(thresh_lit),
+        ..
+    }) = &**right
+    else {
+        return None;
+    };
+    let thresh = thresh_lit.base10_parse::<f64>().ok()?;
+    if ei.then_branch.stmts.len() != 1 {
+        return None;
+    }
+    let syn::Stmt::Expr(
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Float(zero_lit),
+            ..
+        }),
+        None,
+    ) = &ei.then_branch.stmts[0]
+    else {
+        return None;
+    };
+    if zero_lit.base10_parse::<f64>().ok()?.to_bits() != 0.0f64.to_bits() {
+        return None;
+    }
+    let (_, else_expr) = ei.else_branch.as_ref()?;
+    let Expr::Block(eb) = &**else_expr else {
+        return None;
+    };
+    if eb.block.stmts.len() != 1 {
+        return None;
+    }
+    let syn::Stmt::Expr(else_val, None) = &eb.block.stmts[0] else {
+        return None;
+    };
+    if expr_ident_name(else_val).as_deref() != Some(pname.as_str()) {
+        return None;
+    }
+    Some(thresh)
 }

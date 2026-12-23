@@ -1882,7 +1882,34 @@ fn main() {
         &mut manifest,
     );
 
-    // 64. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 64. manifold/spatial-panner (all-in-one 3D stereo/binaural object panner composing FoaEncoder + FoaBinaural via extra_sources)
+    let sp_enc_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_encoder.rs"))
+            .unwrap();
+    let sp_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/spatial_panner.rs"))
+            .unwrap();
+    let sp_rust = manifold_pack_spatial::pack::spatial_panner_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/spatial_panner.rs",
+        &sp_src,
+        &LowerConfig {
+            struct_name: Some("SpatialPanner"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "__max_frames__".into(),
+                blood_type: "u64".into(),
+                clamp_range: None,
+            }],
+            extra_sources: vec![&sp_enc_src, &foa_bin_src],
+            ..LowerConfig::for_factory("lowered_spatial_panner", &sp_rust)
+        },
+        &sp_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 65. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

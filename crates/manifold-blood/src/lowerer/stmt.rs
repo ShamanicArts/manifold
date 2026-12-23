@@ -487,7 +487,7 @@ fn try_lower_ctor_vec_with_capacity_pair(
     ) else {
         return Ok(None);
     };
-    let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&target_field) else {
+    let Some((hidx, fixed_len)) = ctx.active_fixed_vec_field(&target_field) else {
         return Ok(None);
     };
     let Expr::Call(ec) = &*init.expr else {
@@ -2454,7 +2454,7 @@ pub(super) fn lower_local(
                 vt
             } else if ctx.in_ctor
                 && let Some(target_field) = moved_heap_field
-                && let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(target_field)
+                && let Some((hidx, fixed_len)) = ctx.active_fixed_vec_field(target_field)
                 && let Some(elem_hname) = extract_vec_helper_elem_name(&pt.ty)
                 && ctx.helpers[hidx].name == elem_hname
             {
@@ -3703,6 +3703,82 @@ pub(super) fn lower_stmt_expr(
                              {pad}let __cn_{lid}: u64 = min_u64({dst_len}, sat_sub_u64(__cen_{lid}, __cst_{lid}))\n\
                              {pad}let __ci_{lid}: u64 = 0u64\n\
                              {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__cst_{lid} + __ci_{lid}]; __ci_{lid} += 1u64 }}\n"
+                        )));
+                    }
+                }
+                // `F32Buf` prefix slice <- planar input buffer:
+                // `self.occ_l[..frames].copy_from_slice(&in_l[..frames]);`
+                if ctx.current_fn_is_process_planar
+                    && let Expr::Index(ExprIndex {
+                        expr: dst_base,
+                        index: dst_idx,
+                        ..
+                    }) = &*mc.receiver
+                    && infer_expr_type(dst_base, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+                    && let Expr::Range(ExprRange {
+                        start: None,
+                        limits: RangeLimits::HalfOpen(_),
+                        end: dst_end_opt,
+                        ..
+                    }) = &**dst_idx
+                {
+                    let src_inner = match &mc.args[0] {
+                        Expr::Reference(r) => &*r.expr,
+                        other => other,
+                    };
+                    let resolve_in_src = |e: &Expr| -> Option<(String, String)> {
+                        if let Some(aname) = expr_ident_name(e)
+                            && let Some((sp, _, slen)) =
+                                ctx.subslice_input_bindings.get(&aname).cloned()
+                        {
+                            return Some((sp, slen));
+                        }
+                        map_input_buf(e, ctx).map(|sp| (sp, "frames".to_string()))
+                    };
+                    let src_buf_and_end: Option<(String, String, Option<&Expr>)> = match src_inner {
+                        Expr::Index(ExprIndex {
+                            expr: sb,
+                            index: si,
+                            ..
+                        }) => {
+                            if let Some((sp, base_len)) = resolve_in_src(sb)
+                                && let Expr::Range(ExprRange {
+                                    start: None,
+                                    limits: RangeLimits::HalfOpen(_),
+                                    end: se_opt,
+                                    ..
+                                }) = &**si
+                            {
+                                Some((sp, base_len, se_opt.as_deref()))
+                            } else {
+                                None
+                            }
+                        }
+                        other => resolve_in_src(other).map(|(sp, base_len)| (sp, base_len, None)),
+                    };
+                    if let Some((src_ptr, src_base_len, src_end_opt)) = src_buf_and_end {
+                        let dst_s =
+                            lower_expr(dst_base, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
+                        let lid = ctx.alloc_loop_id();
+                        let dst_len = match dst_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, __fcb_{lid}.len)")
+                            }
+                            None => format!("__fcb_{lid}.len"),
+                        };
+                        let src_len = match src_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, {src_base_len})")
+                            }
+                            None => src_base_len,
+                        };
+                        return Ok(Some(format!(
+                            "{pad}let __fcb_{lid}: F32Buf = {dst_s}\n\
+                             {pad}let __cn_{lid}: u64 = if __fcb_{lid}.ptr.is_null() || {src_ptr}.is_null() {{ 0u64 }} else {{ min_u64({dst_len}, {src_len}) }}\n\
+                             {pad}let __ci_{lid}: u64 = 0u64\n\
+                             {pad}while __ci_{lid} < __cn_{lid} {{ f32_buf_set(__fcb_{lid}, __ci_{lid}, {src_ptr}.read_at(__ci_{lid})); __ci_{lid} += 1u64 }}\n"
                         )));
                     }
                 }
