@@ -8137,4 +8137,148 @@ impl UsizePort {
         );
         assert!(mc_pkg.lib_blood.contains("if !(s.active) { break }"));
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn wave_o2_spatial_panner_regressions() {
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/wave-o2".into(),
+            display_name: "Wave O2".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![],
+        };
+
+        // 1. Identical scalar literal const + canonical `flush_denormal` deduplicate cleanly;
+        //    differing const values, differing thresholds, or altered bodies MUST fail closed.
+        let primary_src = r#"
+const SPEED: f32 = 343.0;
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-24 { 0.0 } else { x }
+}
+pub struct MainDsp { sub: SubHelper }
+impl MainDsp {
+    pub fn new(_sr: f32) -> Self { Self { sub: SubHelper::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let n = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..n {
+            ol[i] = flush_denormal(il[i]) + self.sub.scale() * 0.0;
+            or[i] = flush_denormal(ir[i]);
+        }
+    }
+}
+"#;
+        let matching_extra = r#"
+const SPEED: f32 = 343.0;
+fn flush_denormal(v: f32) -> f32 {
+    if v.abs() < 1e-24 { 0.0 } else { v }
+}
+pub struct SubHelper { gain: f32 }
+impl SubHelper {
+    pub fn new() -> Self { Self { gain: SPEED } }
+    pub fn scale(&self) -> f32 { flush_denormal(self.gain) }
+}
+"#;
+        lower_rust_dsp_to_blood(
+            primary_src,
+            &LowerConfig {
+                extra_sources: vec![matching_extra],
+                ..LowerConfig::for_spec("o2_dedup_ok", &stereo_spec)
+            },
+        )
+        .expect("identical scalar literal const and canonical flush_denormal must deduplicate");
+
+        let diff_const_extra = matching_extra.replace("343.0", "340.0");
+        assert!(
+            lower_rust_dsp_to_blood(
+                primary_src,
+                &LowerConfig {
+                    extra_sources: vec![&diff_const_extra],
+                    ..LowerConfig::for_spec("o2_diff_const", &stereo_spec)
+                },
+            )
+            .is_err(),
+            "differing duplicate const across extra_sources must fail closed"
+        );
+
+        let diff_thresh_extra = matching_extra.replace("1e-24", "1e-18");
+        assert!(
+            lower_rust_dsp_to_blood(
+                primary_src,
+                &LowerConfig {
+                    extra_sources: vec![&diff_thresh_extra],
+                    ..LowerConfig::for_spec("o2_diff_thresh", &stereo_spec)
+                },
+            )
+            .is_err(),
+            "flush_denormal with differing threshold across extra_sources must fail closed"
+        );
+
+        let diff_body_extra =
+            matching_extra.replace("if v.abs() < 1e-24 { 0.0 } else { v }", "v * 2.0");
+        assert!(
+            lower_rust_dsp_to_blood(
+                primary_src,
+                &LowerConfig {
+                    extra_sources: vec![&diff_body_extra],
+                    ..LowerConfig::for_spec("o2_diff_body", &stereo_spec)
+                },
+            )
+            .is_err(),
+            "flush_denormal with non-canonical body across extra_sources must fail closed"
+        );
+
+        // 2. Real `manifold/spatial-panner` lowers cleanly with companion `foa_encoder.rs` +
+        //    `foa_binaural.rs` (helper planar arrays, helper fixed-Vec<VirtualSpeaker>,
+        //    paired `&[f32]` helper fn `FoaEncoder::read_cubic`, and null-guarded F32Buf copy).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sp_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spatial/src/spatial_panner.rs"),
+        )
+        .unwrap();
+        let enc_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_encoder.rs"))
+                .unwrap();
+        let bin_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_binaural.rs"))
+                .unwrap();
+        let sp_rust = manifold_pack_spatial::pack::spatial_panner_factory();
+        let sp_pkg = lower_rust_dsp_to_blood(
+            &sp_src,
+            &LowerConfig {
+                struct_name: Some("SpatialPanner"),
+                extra_sources: vec![&enc_src, &bin_src],
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "__max_frames__".into(),
+                    blood_type: "u64".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_o2_sp", &sp_rust)
+            },
+        )
+        .expect("lower SpatialPanner");
+        assert!(
+            sp_pkg
+                .lib_blood
+                .contains("fn h_FoaEncoder_read_cubic(buf: std.ffi.Ptr<f32>, __len_buf: u64")
+        );
+        assert!(sp_pkg.lib_blood.contains("fn h_FoaEncoder_process_planar("));
+        assert!(
+            sp_pkg
+                .lib_blood
+                .contains("fn h_FoaBinaural_process_planar(")
+        );
+        assert!(sp_pkg.lib_blood.contains("speakers: [VirtualSpeaker; 8]"));
+        assert!(
+            sp_pkg
+                .lib_blood
+                .contains(".ptr.is_null() || in_l.is_null()")
+        );
+    }
 }

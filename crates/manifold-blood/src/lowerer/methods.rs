@@ -3181,6 +3181,12 @@ fn lower_method_call_tail(
                 let hname = ctx.helpers[hidx].name.clone();
                 let is_mut = ctx.helpers[hidx].method_mut_self[mname];
                 let has_slice_io = ctx.helpers[hidx].method_has_slice_io.contains(mname);
+                let slice_f32_flags = ctx.helpers[hidx]
+                    .method_slice_f32_params
+                    .get(mname)
+                    .cloned()
+                    .unwrap_or_default();
+                let planar_arrays = ctx.helpers[hidx].method_planar_arrays.get(mname).cloned();
                 let target_mname =
                     if let Some(cval) = extract_method_turbofish_usize(mc, &ctx.int_consts) {
                         format!("{mname}_{cval}")
@@ -3198,7 +3204,7 @@ fn lower_method_call_tail(
                     .cloned()
                     .unwrap_or_default();
                 let mut lets = String::new();
-                let mut arg_list = Vec::with_capacity(mc.args.len() + 2);
+                let mut arg_list = Vec::with_capacity(mc.args.len() + 8);
                 if is_mut {
                     arg_list.push(format!("mut {recv}"));
                 } else {
@@ -3206,27 +3212,211 @@ fn lower_method_call_tail(
                 }
                 let lid = ctx.alloc_loop_id();
                 let mut scalar_idx = 0usize;
-                let mut slice_len_arg: Option<String> = None;
+                let mut planar_arr_idx = 0usize;
+                let mut slice_len_exprs: Vec<String> = Vec::new();
                 for (idx, a) in mc.args.iter().enumerate() {
+                    if let Some(ref pa_specs) = planar_arrays
+                        && planar_arr_idx < pa_specs.len()
+                        && let Expr::Array(arr) = a
+                        && arr.elems.len() == pa_specs[planar_arr_idx].1
+                    {
+                        let (is_mut_out, _) = pa_specs[planar_arr_idx];
+                        planar_arr_idx += 1;
+                        for (cidx, el) in arr.elems.iter().enumerate() {
+                            let inner = match el {
+                                Expr::Reference(r) => {
+                                    if is_mut_out && r.mutability.is_none() {
+                                        return Err(LowerError::UnsupportedConstruct(
+                                            "helper planar output array element must be `&mut`"
+                                                .into(),
+                                        ));
+                                    }
+                                    &*r.expr
+                                }
+                                other if !is_mut_out => other,
+                                _ => {
+                                    return Err(LowerError::UnsupportedConstruct(
+                                        "helper planar output array element must be `&mut`".into(),
+                                    ));
+                                }
+                            };
+                            let (base_e, end_opt): (&Expr, Option<&Expr>) = match inner {
+                                Expr::Index(ExprIndex {
+                                    expr: b, index: ix, ..
+                                }) => {
+                                    let Expr::Range(ExprRange {
+                                        start: None,
+                                        limits: RangeLimits::HalfOpen(_),
+                                        end: ee,
+                                        ..
+                                    }) = &**ix
+                                    else {
+                                        return Err(LowerError::UnsupportedConstruct(
+                                            "helper planar slice array only supports `..end` prefix slices"
+                                                .into(),
+                                        ));
+                                    };
+                                    (b, ee.as_deref())
+                                }
+                                other => (other, None),
+                            };
+                            if infer_expr_type(base_e, ctx)
+                                == Some(ValueType::Elem(ElemType::F32Buf))
+                            {
+                                let buf_s = lower_expr(
+                                    base_e,
+                                    ctx,
+                                    Some(ValueType::Elem(ElemType::F32Buf)),
+                                )?;
+                                let btmp = format!("__hpb_{lid}_{idx}_{cidx}");
+                                let ptmp = format!("__hpp_{lid}_{idx}_{cidx}");
+                                writeln!(lets, "let {btmp}: F32Buf = {buf_s}").unwrap();
+                                if is_mut_out {
+                                    writeln!(lets, "let {ptmp}: std.ffi.MutPtr<f32> = {btmp}.ptr")
+                                        .unwrap();
+                                } else {
+                                    writeln!(
+                                        lets,
+                                        "let {ptmp}: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>({btmp}.ptr)"
+                                    )
+                                    .unwrap();
+                                }
+                                let blen = match end_opt {
+                                    Some(ee) => {
+                                        let es = lower_expr(
+                                            ee,
+                                            ctx,
+                                            Some(ValueType::Elem(ElemType::U64)),
+                                        )?;
+                                        format!("min_u64({es}, {btmp}.len)")
+                                    }
+                                    None => format!("{btmp}.len"),
+                                };
+                                slice_len_exprs.push(format!(
+                                    "(if {btmp}.ptr.is_null() {{ 0u64 }} else {{ {blen} }})"
+                                ));
+                                arg_list.push(ptmp);
+                            } else if !is_mut_out
+                                && let Some(bname) = expr_ident_name(base_e)
+                                && let Some((in_ptr, _, sub_len)) =
+                                    ctx.subslice_input_bindings.get(&bname).cloned()
+                            {
+                                let plen = match end_opt {
+                                    Some(ee) => {
+                                        let es = lower_expr(
+                                            ee,
+                                            ctx,
+                                            Some(ValueType::Elem(ElemType::U64)),
+                                        )?;
+                                        format!("min_u64({es}, {sub_len})")
+                                    }
+                                    None => sub_len,
+                                };
+                                slice_len_exprs.push(format!(
+                                    "(if {in_ptr}.is_null() {{ 0u64 }} else {{ {plen} }})"
+                                ));
+                                arg_list.push(in_ptr);
+                            } else if is_mut_out
+                                && let Some(bname) = expr_ident_name(base_e)
+                                && let Some((out_ptr, _, sub_len)) =
+                                    ctx.subslice_output_bindings.get(&bname).cloned()
+                            {
+                                let plen = match end_opt {
+                                    Some(ee) => {
+                                        let es = lower_expr(
+                                            ee,
+                                            ctx,
+                                            Some(ValueType::Elem(ElemType::U64)),
+                                        )?;
+                                        format!("min_u64({es}, {sub_len})")
+                                    }
+                                    None => sub_len,
+                                };
+                                slice_len_exprs.push(format!(
+                                    "(if {out_ptr}.is_null() {{ 0u64 }} else {{ {plen} }})"
+                                ));
+                                arg_list.push(out_ptr);
+                            } else if !is_mut_out && let Some(in_ptr) = map_input_buf(base_e, ctx) {
+                                let plen = match end_opt {
+                                    Some(ee) => {
+                                        let es = lower_expr(
+                                            ee,
+                                            ctx,
+                                            Some(ValueType::Elem(ElemType::U64)),
+                                        )?;
+                                        format!("min_u64({es}, frames)")
+                                    }
+                                    None => "frames".to_string(),
+                                };
+                                slice_len_exprs.push(format!(
+                                    "(if {in_ptr}.is_null() {{ 0u64 }} else {{ {plen} }})"
+                                ));
+                                arg_list.push(in_ptr);
+                            } else if is_mut_out && let Some(out_ptr) = map_output_buf(base_e, ctx)
+                            {
+                                let plen = match end_opt {
+                                    Some(ee) => {
+                                        let es = lower_expr(
+                                            ee,
+                                            ctx,
+                                            Some(ValueType::Elem(ElemType::U64)),
+                                        )?;
+                                        format!("min_u64({es}, frames)")
+                                    }
+                                    None => "frames".to_string(),
+                                };
+                                slice_len_exprs.push(format!(
+                                    "(if {out_ptr}.is_null() {{ 0u64 }} else {{ {plen} }})"
+                                ));
+                                arg_list.push(out_ptr);
+                            } else {
+                                return Err(LowerError::UnsupportedConstruct(
+                                    "helper planar slice array element must be an `F32Buf` or planar audio buffer"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                    if slice_f32_flags.get(idx).copied().unwrap_or(false) {
+                        if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                            let e = lower_expr(a, ctx, None)?;
+                            let btmp = format!("__hsb_{lid}_{idx}");
+                            writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
+                            arg_list.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
+                            arg_list.push(format!("{btmp}.len"));
+                            continue;
+                        }
+                        if let Some(aname) = expr_ident_name(a)
+                            && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
+                        {
+                            arg_list.push(aname);
+                            arg_list.push(len_var);
+                            continue;
+                        }
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "unsupported `&[f32]` argument to `{hname}::{mname}`"
+                        )));
+                    }
                     if has_slice_io && let Some(aname) = expr_ident_name(a) {
                         if let Some((ptr, _, len)) = ctx.subslice_input_bindings.get(&aname) {
                             arg_list.push(ptr.clone());
-                            slice_len_arg.get_or_insert_with(|| len.clone());
+                            slice_len_exprs.push(len.clone());
                             continue;
                         }
                         if let Some((ptr, _, len)) = ctx.subslice_output_bindings.get(&aname) {
                             arg_list.push(ptr.clone());
-                            slice_len_arg.get_or_insert_with(|| len.clone());
+                            slice_len_exprs.push(len.clone());
                             continue;
                         }
                         if let Some(ptr) = ctx.input_buf_bindings.get(&aname) {
                             arg_list.push(ptr.clone());
-                            slice_len_arg.get_or_insert_with(|| "frames".to_string());
+                            slice_len_exprs.push("frames".to_string());
                             continue;
                         }
                         if let Some(ptr) = ctx.output_buf_bindings.get(&aname) {
                             arg_list.push(ptr.clone());
-                            slice_len_arg.get_or_insert_with(|| "frames".to_string());
+                            slice_len_exprs.push("frames".to_string());
                             continue;
                         }
                     }
@@ -3246,8 +3436,24 @@ fn lower_method_call_tail(
                     }
                     scalar_idx += 1;
                 }
+                if let Some(ref pa_specs) = planar_arrays
+                    && planar_arr_idx != pa_specs.len()
+                {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "call to `{hname}::{mname}` did not provide all {} planar slice array arguments",
+                        pa_specs.len()
+                    )));
+                }
                 if has_slice_io {
-                    arg_list.push(slice_len_arg.unwrap_or_else(|| "frames".to_string()));
+                    let frames_expr = if let Some((first, rest)) = slice_len_exprs.split_first() {
+                        rest.iter()
+                            .fold(first.clone(), |acc, x| format!("min_u64({acc}, {x})"))
+                    } else {
+                        "frames".to_string()
+                    };
+                    let ltmp = format!("__hfl_{lid}");
+                    writeln!(lets, "let {ltmp}: u64 = {frames_expr}").unwrap();
+                    arg_list.push(ltmp);
                 }
                 if lets.is_empty() {
                     return Ok(format!("h_{hname}_{target_mname}({})", arg_list.join(", ")));

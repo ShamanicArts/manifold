@@ -21,6 +21,12 @@ pub(super) struct HelperStructInfo {
     pub(super) method_param_types: HashMap<String, Vec<ValueType>>,
     pub(super) method_param_mut: HashMap<String, Vec<bool>>,
     pub(super) method_has_slice_io: HashSet<String>,
+    pub(super) method_slice_f32_params: HashMap<String, Vec<bool>>,
+    /// For helper methods taking planar slice arrays `[&[f32]; K]` / `[&mut [f32]; M]`
+    /// (e.g. `FoaEncoder::process_planar`, `FoaBinaural::process_planar`):
+    /// maps method name -> ordered `(is_mut_output, chan_count)` descriptors for each planar array arg.
+    pub(super) method_planar_arrays: HashMap<String, Vec<(bool, usize)>>,
+    pub(super) fixed_vec_fields: HashMap<String, (usize, usize)>,
     pub(super) method_return_types: HashMap<String, ValueType>,
 }
 
@@ -270,6 +276,21 @@ pub(super) fn is_f32_slice_ref(ty: &Type, want_mut: bool) -> bool {
         ty,
         Type::Reference(r) if r.mutability.is_some() == want_mut && matches!(&*r.elem, Type::Slice(_))
     )
+}
+
+pub(super) fn is_planar_slice_array_ref(
+    ty: &Type,
+    want_mut: bool,
+    int_consts: &HashMap<String, usize>,
+) -> Option<usize> {
+    let Type::Array(arr) = ty else {
+        return None;
+    };
+    if !is_f32_slice_ref(&arr.elem, want_mut) {
+        return None;
+    }
+    let n = eval_const_usize(&arr.len, int_consts)?;
+    (1..=4).contains(&n).then_some(n)
 }
 
 pub(super) fn single_const_usize_generic(func: &ImplItemFn) -> Option<String> {

@@ -2030,24 +2030,77 @@ pub(super) fn lower_call(
                     .get(method)
                     .cloned()
                     .unwrap_or_default();
+                let pmut = ctx.helpers[hidx]
+                    .method_param_mut
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
+                let slice_flags = ctx.helpers[hidx]
+                    .method_slice_f32_params
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
                 let saved_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
-                let mut lowered = Vec::with_capacity(args.len());
+                let lid = ctx.alloc_loop_id();
+                let mut lets = String::new();
+                let mut lowered = Vec::with_capacity(args.len() + 2);
+                let mut scalar_idx = 0usize;
                 for (idx, a) in args.iter().enumerate() {
+                    if slice_flags.get(idx).copied().unwrap_or(false) {
+                        if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                            match lower_expr(a, ctx, None) {
+                                Ok(e) => {
+                                    let btmp = format!("__hsb_{lid}_{idx}");
+                                    writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
+                                    lowered.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
+                                    lowered.push(format!("{btmp}.len"));
+                                }
+                                Err(e) => {
+                                    ctx.in_primary_struct_field_init = saved_init;
+                                    return Err(e);
+                                }
+                            }
+                        } else if let Some(aname) = expr_ident_name(a)
+                            && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
+                        {
+                            lowered.push(aname);
+                            lowered.push(len_var);
+                        } else {
+                            ctx.in_primary_struct_field_init = saved_init;
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "unsupported `&[f32]` argument to `{ty}::{method}`"
+                            )));
+                        }
+                        continue;
+                    }
                     let ty_hint = ptypes
-                        .get(idx)
+                        .get(scalar_idx)
                         .copied()
                         .or_else(|| infer_expr_type(a, ctx))
                         .or(Some(ValueType::Elem(ElemType::F32)));
                     match lower_expr(a, ctx, ty_hint) {
-                        Ok(s) => lowered.push(s),
+                        Ok(s) => {
+                            if pmut.get(scalar_idx).copied().unwrap_or(false) {
+                                lowered.push(format!("mut {s}"));
+                            } else {
+                                lowered.push(s);
+                            }
+                        }
                         Err(e) => {
                             ctx.in_primary_struct_field_init = saved_init;
                             return Err(e);
                         }
                     }
+                    scalar_idx += 1;
                 }
                 ctx.in_primary_struct_field_init = saved_init;
-                return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+                if lets.is_empty() {
+                    return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+                }
+                return Ok(format!(
+                    "{{ {lets} h_{hname}_{method}({}) }}",
+                    lowered.join(", ")
+                ));
             }
             Err(LowerError::UnsupportedConstruct(format!(
                 "call to `{ty}::{method}`"
@@ -2068,20 +2121,82 @@ pub(super) fn lower_call(
                         "discarded or non-returned heap-owning `{hname}::{method}` call would leak `RtMem`"
                     )));
                 }
+                let ptypes = ctx.helpers[hidx]
+                    .method_param_types
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
+                let pmut = ctx.helpers[hidx]
+                    .method_param_mut
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
+                let slice_flags = ctx.helpers[hidx]
+                    .method_slice_f32_params
+                    .get(method)
+                    .cloned()
+                    .unwrap_or_default();
                 let saved_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                let mut lowered = Vec::new();
-                for a in args {
-                    let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
+                let lid = ctx.alloc_loop_id();
+                let mut lets = String::new();
+                let mut lowered = Vec::with_capacity(args.len() + 2);
+                let mut scalar_idx = 0usize;
+                for (idx, a) in args.iter().enumerate() {
+                    if slice_flags.get(idx).copied().unwrap_or(false) {
+                        if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                            match lower_expr(a, ctx, None) {
+                                Ok(e) => {
+                                    let btmp = format!("__hsb_{lid}_{idx}");
+                                    writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
+                                    lowered.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
+                                    lowered.push(format!("{btmp}.len"));
+                                }
+                                Err(e) => {
+                                    ctx.in_ctor_return_expr = saved_cr;
+                                    return Err(e);
+                                }
+                            }
+                        } else if let Some(aname) = expr_ident_name(a)
+                            && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
+                        {
+                            lowered.push(aname);
+                            lowered.push(len_var);
+                        } else {
+                            ctx.in_ctor_return_expr = saved_cr;
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "unsupported `&[f32]` argument to `{hname}::{method}`"
+                            )));
+                        }
+                        continue;
+                    }
+                    let ty = ptypes
+                        .get(scalar_idx)
+                        .copied()
+                        .or_else(|| infer_expr_type(a, ctx))
+                        .or(Some(ValueType::Elem(ElemType::F32)));
                     match lower_expr(a, ctx, ty) {
-                        Ok(s) => lowered.push(s),
+                        Ok(s) => {
+                            if pmut.get(scalar_idx).copied().unwrap_or(false) {
+                                lowered.push(format!("mut {s}"));
+                            } else {
+                                lowered.push(s);
+                            }
+                        }
                         Err(e) => {
                             ctx.in_ctor_return_expr = saved_cr;
                             return Err(e);
                         }
                     }
+                    scalar_idx += 1;
                 }
                 ctx.in_ctor_return_expr = saved_cr;
-                return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+                if lets.is_empty() {
+                    return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
+                }
+                return Ok(format!(
+                    "{{ {lets} h_{hname}_{method}({}) }}",
+                    lowered.join(", ")
+                ));
             }
             if ctx.uses_ring
                 && ctx.ctor_methods.contains(method)

@@ -93,8 +93,33 @@ pub(super) fn emit_helper_method(
     ctx.reset_fn_scope(Some(hidx));
 
     let hname = ctx.helpers[hidx].name.clone();
+    let saved_port_plan = ctx.port_plan.clone();
+    let has_planar_arrays = func.sig.inputs.iter().any(|arg| {
+        matches!(
+            arg,
+            FnArg::Typed(pt)
+                if is_planar_slice_array_ref(&pt.ty, false, &ctx.int_consts).is_some()
+                    || is_planar_slice_array_ref(&pt.ty, true, &ctx.int_consts).is_some()
+        )
+    });
+    if has_planar_arrays {
+        ctx.port_plan.inputs.clear();
+        ctx.port_plan.outputs.clear();
+        ctx.port_plan.input_array_param = None;
+        ctx.port_plan.transport_param = None;
+        ctx.port_plan.frames_param = None;
+    }
+    let is_block_slice_io = has_planar_arrays
+        || func
+            .sig
+            .inputs
+            .iter()
+            .any(|arg| matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, true)));
     let mut params: Vec<String> = Vec::new();
     let mut has_slice_io = false;
+    let mut has_slice_f32_param = false;
+    let mut planar_in_idx = 0usize;
+    let mut planar_out_idx = 0usize;
     for arg in &func.sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
@@ -106,6 +131,7 @@ pub(super) fn emit_helper_method(
             }
             FnArg::Typed(pt) => {
                 let Pat::Ident(pi) = &*pt.pat else {
+                    ctx.port_plan = saved_port_plan;
                     return Err(LowerError::UnsupportedConstruct(format!(
                         "complex param pattern in `{hname}::{name}`"
                     )));
@@ -113,15 +139,71 @@ pub(super) fn emit_helper_method(
                 let pname = pi.ident.to_string();
                 reject_reserved_ident(&pname, ctx, "parameter")?;
                 if is_f32_slice_ref(&pt.ty, false) {
-                    has_slice_io = true;
-                    ctx.input_buf_bindings.insert(pname.clone(), pname.clone());
-                    params.push(format!("{pname}: std.ffi.Ptr<f32>"));
+                    if is_block_slice_io {
+                        has_slice_io = true;
+                        ctx.input_buf_bindings.insert(pname.clone(), pname.clone());
+                        params.push(format!("{pname}: std.ffi.Ptr<f32>"));
+                    } else {
+                        let len_name = format!("__len_{pname}");
+                        ctx.slice_f32_params.insert(pname.clone(), len_name.clone());
+                        params.push(format!("{pname}: std.ffi.Ptr<f32>"));
+                        params.push(format!("{len_name}: u64"));
+                        has_slice_f32_param = true;
+                    }
                     continue;
                 }
                 if is_f32_slice_ref(&pt.ty, true) {
                     has_slice_io = true;
                     ctx.output_buf_bindings.insert(pname.clone(), pname.clone());
                     params.push(format!("{pname}: std.ffi.MutPtr<f32>"));
+                    continue;
+                }
+                if let Some(k) = is_planar_slice_array_ref(&pt.ty, false, &ctx.int_consts) {
+                    has_slice_io = true;
+                    let mut ptrs = Vec::with_capacity(k);
+                    for c in 0..k {
+                        let ptr = format!("__hpi_{planar_in_idx}_{c}");
+                        ctx.input_buf_bindings.insert(ptr.clone(), ptr.clone());
+                        params.push(format!("{ptr}: std.ffi.Ptr<f32>"));
+                        ptrs.push(ptr);
+                    }
+                    ctx.port_plan.inputs.push(PortSlot {
+                        signal: if k == 4 {
+                            SignalKind::Ambisonics
+                        } else {
+                            SignalKind::Audio
+                        },
+                        rust_param: pname,
+                        is_optional: false,
+                        chan_count: k,
+                        slot_offset: 0,
+                        blood_ptrs: ptrs,
+                    });
+                    planar_in_idx += 1;
+                    continue;
+                }
+                if let Some(k) = is_planar_slice_array_ref(&pt.ty, true, &ctx.int_consts) {
+                    has_slice_io = true;
+                    let mut ptrs = Vec::with_capacity(k);
+                    for c in 0..k {
+                        let ptr = format!("__hpo_{planar_out_idx}_{c}");
+                        ctx.output_buf_bindings.insert(ptr.clone(), ptr.clone());
+                        params.push(format!("{ptr}: std.ffi.MutPtr<f32>"));
+                        ptrs.push(ptr);
+                    }
+                    ctx.port_plan.outputs.push(PortSlot {
+                        signal: if k == 4 {
+                            SignalKind::Ambisonics
+                        } else {
+                            SignalKind::Audio
+                        },
+                        rust_param: pname,
+                        is_optional: false,
+                        chan_count: k,
+                        slot_offset: 0,
+                        blood_ptrs: ptrs,
+                    });
+                    planar_out_idx += 1;
                     continue;
                 }
                 let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
@@ -138,6 +220,7 @@ pub(super) fn emit_helper_method(
                         &ctx.helper_map,
                         &ctx.type_aliases,
                     ) else {
+                        ctx.port_plan = saved_port_plan;
                         return Err(LowerError::UnsupportedConstruct(format!(
                             "unsupported param type `{}` in `{hname}::{name}`",
                             type_summary(&pt.ty)
@@ -174,6 +257,7 @@ pub(super) fn emit_helper_method(
             {
                 (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else {
+                ctx.port_plan = saved_port_plan;
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "unsupported return type `{}` in `{hname}::{name}`",
                     type_summary(ty)
@@ -194,7 +278,7 @@ pub(super) fn emit_helper_method(
     ctx.in_ctor_return_expr = is_helper_ctor;
     let needs_clause = if helper_owns_heap && is_helper_ctor {
         " needs { RtMem, std.Unsafe }"
-    } else if has_slice_io || helper_owns_heap {
+    } else if has_slice_io || has_slice_f32_param || helper_owns_heap {
         " needs { std.Unsafe }"
     } else {
         ""
@@ -207,6 +291,7 @@ pub(super) fn emit_helper_method(
     )
     .unwrap();
     let body_res = lower_block(&func.block, ctx, 1, ret_ty);
+    ctx.port_plan = saved_port_plan;
     ctx.active_helper_struct = None;
     ctx.current_fn_is_process_planar = false;
     ctx.input_buf_bindings.clear();

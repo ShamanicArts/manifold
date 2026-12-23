@@ -234,6 +234,14 @@ impl EmitCtx {
         self.scope.binding_epochs.insert(name.to_string(), ep);
     }
 
+    pub(super) fn active_fixed_vec_field(&self, field: &str) -> Option<(usize, usize)> {
+        if let Some(hidx) = self.active_helper_struct {
+            self.helpers[hidx].fixed_vec_fields.get(field).copied()
+        } else {
+            self.fixed_vec_fields.get(field).copied()
+        }
+    }
+
     pub(super) fn alloc_loop_id(&mut self) -> usize {
         let id = self.next_loop_id;
         self.next_loop_id += 1;
