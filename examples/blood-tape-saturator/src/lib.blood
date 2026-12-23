@@ -287,8 +287,8 @@ pub fn manifold_node_import_state(h: std.ffi.MutPtr<u8>, schema: u64, src: std.f
 pub fn root(flag: u32) -> u32 {
     if flag == 0x4d4e_5631 {
         let _ = manifold_node_abi_version()
-        let p = manifold_node_buffer(std.ffi.CSize.from_u64(16u64))
         let n = manifold_node_manifest_len()
+        let p = manifold_node_buffer(n)
         let _ = manifold_node_manifest_copy(p, n)
         let h = manifold_node_create(std.ffi.Ptr.as_const<u8>(p), std.ffi.CSize.from_u64(1u64), std.ffi.Ptr.null<u8>(), std.ffi.CSize.from_u64(0u64), 48000.0f32, std.ffi.CSize.from_u64(128u64))
         let _ = manifold_node_input_ptr(h, std.ffi.CSize.from_u64(0u64), std.ffi.CSize.from_u64(0u64))
@@ -302,9 +302,10 @@ pub fn root(flag: u32) -> u32 {
         let _ = manifold_node_latency(h)
         let _ = manifold_node_tail(h)
         let _ = manifold_node_state_schema(h)
-        let _ = manifold_node_state_size(h)
-        let _ = manifold_node_export_state(h, p, std.ffi.CSize.from_u64(16u64))
-        let _ = manifold_node_import_state(h, STATE_SCHEMA, std.ffi.Ptr.as_const<u8>(p), std.ffi.CSize.from_u64(16u64))
+        let sz = manifold_node_state_size(h)
+        let sp = manifold_node_buffer(sz)
+        let _ = manifold_node_export_state(h, sp, sz)
+        let _ = manifold_node_import_state(h, STATE_SCHEMA, std.ffi.Ptr.as_const<u8>(sp), sz)
         manifold_node_destroy(h)
     }
     1u32

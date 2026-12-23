@@ -27,9 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, BloodNodeFactory, CtorArgBinding, DeploymentTarget, LowerConfig,
-    OracleThresholds, PromotionEntry, PromotionManifest, evaluate_equivalence,
-    lower_rust_dsp_to_blood,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, OracleThresholds,
+    PromotionEntry, PromotionManifest, evaluate_equivalence, lower_rust_dsp_to_blood,
 };
 use manifold_node::custom_node::CustomNodeFactory;
 
@@ -158,9 +157,11 @@ fn compile_and_verify(
     );
 
     let pack = unsafe { BloodDynamicPack::open(&so_path) }.expect("dlopen auto-lowered Blood .so");
-    let entry = &pack.entries()[0];
-    let blood_factory =
-        BloodNodeFactory::from_static(entry.spec.clone(), entry.capabilities, pack.vtable());
+    let blood_factory = pack
+        .factories()
+        .into_iter()
+        .next()
+        .expect("lowered Blood factory");
 
     let report = evaluate_equivalence(
         rust_factory,
@@ -206,7 +207,7 @@ fn main() {
     let out_root = std::env::var("MANIFOLD_BLOOD_LOWER_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            PathBuf::from("/home/shamanic/.bb/thread-storage/thr_47w3xri4gh/tmp/blood-lab/lowered")
+            std::env::temp_dir().join(format!("manifold-blood-lowered-{}", std::process::id()))
         });
     std::fs::create_dir_all(&out_root).expect("create output dir");
 

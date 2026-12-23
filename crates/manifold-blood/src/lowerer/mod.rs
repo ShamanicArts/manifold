@@ -30,7 +30,7 @@ use syn::{
     ExprParen, ExprPath, ExprRange, ExprReference, ExprRepeat, ExprReturn, ExprStruct, ExprTuple,
     ExprUnary, Field, Fields, FnArg, ImplItem, ImplItemFn, Item, ItemConst, ItemFn, ItemImpl,
     ItemStruct, Lit, Local, Member, Pat, PatIdent, PatLit, PatOr, PatSlice, PatTuple, PatWild,
-    ReturnType, Stmt, Type, UnOp,
+    RangeLimits, ReturnType, Stmt, Type, UnOp,
 };
 
 use runtime_prelude::{BLOOD_RUNTIME_HELPERS, RT_MEM_C};
@@ -452,6 +452,28 @@ pub fn lower_rust_dsp_to_blood(
     writeln!(out, "    max_frames: u64,").unwrap();
     writeln!(out, "}}\n").unwrap();
 
+    // Emit `dsp_is_valid` so `manifold_node_create` catches any failed Ring allocation
+    // and unwinds partially allocated rings before publishing a handle.
+    writeln!(out, "fn dsp_is_valid(s: {struct_name}) -> bool {{").unwrap();
+    if ring_fields.is_empty() {
+        writeln!(out, "    let _ = s").unwrap();
+    } else {
+        for (fname, arr_len) in &ring_fields {
+            if let Some(n) = arr_len {
+                for i in 0..*n {
+                    writeln!(
+                        out,
+                        "    if !ring_is_valid(s.{fname}[{i}u64]) {{ return false }}"
+                    )
+                    .unwrap();
+                }
+            } else {
+                writeln!(out, "    if !ring_is_valid(s.{fname}) {{ return false }}").unwrap();
+            }
+        }
+    }
+    writeln!(out, "    true\n}}\n").unwrap();
+
     // Emit `dsp_drop` to free any owned `Ring` buffers on destroy (zero leaks).
     writeln!(
         out,
@@ -823,36 +845,35 @@ fn lower_local(
             if matches!(rhs_text.as_deref(), Some("input" | "output")) {
                 return Ok(None);
             }
-            // `let [key_left, key_right] = if use_sidechain { sidechain.unwrap_or(input) } else { input };`
+            // Validate exact `let [key_left, key_right] = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if elems.len() == 2
-                && let Pat::Ident(p0) = &elems[0]
+                && let (Pat::Ident(p0), Pat::Ident(p1)) = (&elems[0], &elems[1])
                 && p0.ident == "key_left"
+                && p1.ident == "key_right"
+                && let Some(cond_expr) = match_sidechain_select_if(&init.expr)
             {
+                let cond_s = lower_expr(cond_expr, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
                 return Ok(Some(format!(
-                    "{pad}let key_l: std.ffi.Ptr<f32> = if use_sidechain && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
-                     {pad}let key_r: std.ffi.Ptr<f32> = if use_sidechain && !sc_r.is_null() {{ sc_r }} else {{ in_r }}\n"
+                    "{pad}let key_l: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
+                     {pad}let key_r: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_r.is_null() {{ sc_r }} else {{ in_r }}\n"
                 )));
             }
         }
         if let Pat::Ident(PatIdent { ident, .. }) = &local.pat {
             let vname = ident.to_string();
-            if vname == "frames" {
+            // Only elide `let frames = <buffer_len_min_chain>;` when the RHS genuinely computes
+            // the input/output slice frame count — never silently drop arbitrary `let frames = ...`.
+            if vname == "frames" && is_frames_len_init(&init.expr) {
                 return Ok(None);
             }
-            if vname == "key" {
+            // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
+            if vname == "key"
+                && let Some(cond_expr) = match_sidechain_select_if(&init.expr)
+            {
+                let cond_s = lower_expr(cond_expr, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
                 return Ok(Some(format!(
-                    "{pad}let key_l: std.ffi.Ptr<f32> = if s.sidechain && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
-                     {pad}let key_r: std.ffi.Ptr<f32> = if s.sidechain && !sc_r.is_null() {{ sc_r }} else {{ in_r }}\n"
-                )));
-            }
-            if vname == "use_sidechain" {
-                return Ok(Some(format!(
-                    "{pad}let use_sidechain: bool = (s.params[11u64] >= 0.5f32) && !sc_l.is_null()\n"
-                )));
-            }
-            if vname == "has_bus_b" {
-                return Ok(Some(format!(
-                    "{pad}let has_bus_b: bool = !sc_l.is_null()\n"
+                    "{pad}let key_l: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
+                     {pad}let key_r: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_r.is_null() {{ sc_r }} else {{ in_r }}\n"
                 )));
             }
         }
@@ -982,22 +1003,31 @@ fn lower_stmt_expr(
         ))),
         Expr::Match(m) if tail_ty.is_none() => Ok(Some(lower_match_stmt(m, ctx, indent, None)?)),
         Expr::MethodCall(mc) => {
-            if ctx.current_fn_is_process_planar
-                && mc.method == "fill"
-                && let Some(buf) = map_output_buf_or_slice(&mc.receiver)
-            {
-                let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-                return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
+            if ctx.current_fn_is_process_planar && mc.method == "fill" && mc.args.len() == 1 {
+                if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver) {
+                    let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
+                }
+                return Err(LowerError::UnsupportedConstruct(
+                    "partial or non-output `.fill()` is not supported".into(),
+                ));
             }
             if ctx.current_fn_is_process_planar
                 && mc.method == "copy_from_slice"
-                && let Some(dst_buf) = map_output_buf_or_slice(&mc.receiver)
-                && let Some(src_buf) = map_input_buf_or_slice(&mc.args[0])
+                && mc.args.len() == 1
             {
-                return Ok(Some(format!(
-                    "{pad}let __ci: u64 = 0u64\n\
-                     {pad}while __ci < frames {{ {dst_buf}.write_at(__ci, {src_buf}.read_at(__ci)); __ci += 1u64 }}\n"
-                )));
+                if let (Some(dst_buf), Some(src_buf)) = (
+                    map_full_output_buf_or_slice(&mc.receiver),
+                    map_full_input_buf_or_slice(&mc.args[0]),
+                ) {
+                    return Ok(Some(format!(
+                        "{pad}let __ci: u64 = 0u64\n\
+                         {pad}while __ci < frames {{ {dst_buf}.write_at(__ci, {src_buf}.read_at(__ci)); __ci += 1u64 }}\n"
+                    )));
+                }
+                return Err(LowerError::UnsupportedConstruct(
+                    "partial or unsupported `.copy_from_slice()` is not supported".into(),
+                ));
             }
             Ok(None)
         }
@@ -1100,42 +1130,58 @@ fn lower_for_loop(
         }
     }
 
-    // Pattern 3: `for line in &mut self.lines { line.seal(self.clock); }`
-    //         or `for line in self.input_lines.iter_mut().chain(self.output_lines.iter_mut()) { ... }`
-    if let Pat::Ident(PatIdent { ident, .. }) = &*fl.pat
-        && ident == "line"
-    {
+    // Pattern 3: `for <var> in &mut self.lines { <var>.seal(<clock>); }`
+    //         or `for <var> in self.a.iter_mut().chain(self.b.iter_mut()) { <var>.seal(<clock>); }`
+    // Validate the exact loop body (`<var>.seal(<clock>)`) instead of assuming `ring_seal`!
+    if let Pat::Ident(PatIdent { ident, .. }) = &*fl.pat {
+        let loop_var = ident.to_string();
         if let Expr::Reference(ExprReference { expr: inner, .. }) = &*fl.expr
             && let Some(ValueType::Array(ElemType::Ring, n)) = infer_expr_type(inner, ctx)
         {
+            let Some(clock_expr) = match_ring_seal_body(&fl.body, &loop_var) else {
+                return Err(LowerError::UnsupportedConstruct(
+                    "unsupported Ring `for` loop body (only `<line>.seal(<clock>)` is lowered)"
+                        .into(),
+                ));
+            };
             let arr = lower_expr(inner, ctx, None)?;
+            let clock_s = lower_expr(clock_expr, ctx, None)?;
             let mut s = String::new();
             for i in 0..n {
-                writeln!(s, "{pad}ring_seal({arr}[{i}u64], s.clock)").unwrap();
+                writeln!(s, "{pad}ring_seal({arr}[{i}u64], {clock_s})").unwrap();
             }
             return Ok(s);
         }
         if let Expr::MethodCall(mc_chain) = &*fl.expr
             && mc_chain.method == "chain"
+            && mc_chain.args.len() == 1
             && let Expr::MethodCall(a_im) = &*mc_chain.receiver
+            && a_im.method == "iter_mut"
             && let Expr::MethodCall(b_im) = &mc_chain.args[0]
+            && b_im.method == "iter_mut"
             && let Some(ValueType::Array(ElemType::Ring, na)) = infer_expr_type(&a_im.receiver, ctx)
             && let Some(ValueType::Array(ElemType::Ring, nb)) = infer_expr_type(&b_im.receiver, ctx)
         {
+            let Some(clock_expr) = match_ring_seal_body(&fl.body, &loop_var) else {
+                return Err(LowerError::UnsupportedConstruct(
+                    "unsupported chained Ring `for` loop body (only `<line>.seal(<clock>)` is lowered)".into(),
+                ));
+            };
             let arr_a = lower_expr(&a_im.receiver, ctx, None)?;
             let arr_b = lower_expr(&b_im.receiver, ctx, None)?;
+            let clock_s = lower_expr(clock_expr, ctx, None)?;
             let mut s = String::new();
             for i in 0..na {
-                writeln!(s, "{pad}ring_seal({arr_a}[{i}u64], s.clock)").unwrap();
+                writeln!(s, "{pad}ring_seal({arr_a}[{i}u64], {clock_s})").unwrap();
             }
             for i in 0..nb {
-                writeln!(s, "{pad}ring_seal({arr_b}[{i}u64], s.clock)").unwrap();
+                writeln!(s, "{pad}ring_seal({arr_b}[{i}u64], {clock_s})").unwrap();
             }
             return Ok(s);
         }
     }
 
-    // Standard `for var in start..end { ... }`
+    // Standard `for var in start..end { ... }` and `for var in start..=end { ... }`
     let Pat::Ident(PatIdent { ident, .. }) = &*fl.pat else {
         return Err(LowerError::UnsupportedConstruct(
             "complex `for` loop pattern".into(),
@@ -1144,6 +1190,7 @@ fn lower_for_loop(
     let var = ident.to_string();
     let Expr::Range(ExprRange {
         start: Some(start),
+        limits,
         end: Some(end),
         ..
     }) = &*fl.expr
@@ -1153,7 +1200,7 @@ fn lower_for_loop(
         ));
     };
     let start_s = lower_expr(start, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-    let end_s = if ctx.current_fn_is_process_planar && expr_mentions_len(end) {
+    let end_s = if ctx.current_fn_is_process_planar && is_frames_len_init(end) {
         "frames".to_string()
     } else {
         lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
@@ -1161,13 +1208,24 @@ fn lower_for_loop(
     ctx.var_types
         .insert(var.clone(), ValueType::Elem(ElemType::U64));
     let inner = lower_block(&fl.body, ctx, indent + 1, None)?;
-    Ok(format!(
-        "{pad}let {var}: u64 = {start_s}\n\
-         {pad}while {var} < {end_s} {{\n\
-         {inner}\
-         {pad}    {var} += 1u64\n\
-         {pad}}}\n"
-    ))
+    match limits {
+        RangeLimits::HalfOpen(_) => Ok(format!(
+            "{pad}let {var}: u64 = {start_s}\n\
+             {pad}while {var} < {end_s} {{\n\
+             {inner}\
+             {pad}    {var} += 1u64\n\
+             {pad}}}\n"
+        )),
+        RangeLimits::Closed(_) => Ok(format!(
+            "{pad}let __end_{var}: u64 = {end_s}\n\
+             {pad}let {var}: u64 = {start_s}\n\
+             {pad}while {var} <= __end_{var} {{\n\
+             {inner}\
+             {pad}    if {var} == __end_{var} {{ break }}\n\
+             {pad}    {var} += 1u64\n\
+             {pad}}}\n"
+        )),
+    }
 }
 
 fn lower_if(
@@ -1651,18 +1709,32 @@ fn lower_method_call(
         ));
     }
 
+    // `sidechain.is_some()` / `bus_b.is_some()` inside `process_planar` -> `(!sc_l.is_null())`
+    if ctx.current_fn_is_process_planar
+        && ctx.has_sidechain_arg
+        && method == "is_some"
+        && mc.args.is_empty()
+        && matches!(
+            expr_ident_name(&mc.receiver).as_deref(),
+            Some("sidechain" | "bus_b")
+        )
+    {
+        return Ok("(!sc_l.is_null())".to_string());
+    }
+
     // `in_l.len().max(1)` inside `process_planar` -> `max_u64(frames, 1u64)`
     if ctx.current_fn_is_process_planar && method == "len" && map_input_buf(&mc.receiver).is_some()
     {
         return Ok("frames".to_string());
     }
 
-    // `(lo..=hi).contains(&value)`
+    // `(lo..=hi).contains(&value)` and `(lo..hi).contains(&value)`
     if method == "contains"
         && mc.args.len() == 1
         && let Expr::Paren(ExprParen { expr: inner, .. }) = &*mc.receiver
         && let Expr::Range(ExprRange {
             start: Some(lo),
+            limits,
             end: Some(hi),
             ..
         }) = &**inner
@@ -1675,7 +1747,11 @@ fn lower_method_call(
         let v = lower_expr(val_expr, ctx, ty)?;
         let lo_s = lower_expr(lo, ctx, ty)?;
         let hi_s = lower_expr(hi, ctx, ty)?;
-        return Ok(format!("(({v}) >= ({lo_s}) && ({v}) <= ({hi_s}))"));
+        let upper_cmp = match limits {
+            RangeLimits::Closed(_) => "<=",
+            RangeLimits::HalfOpen(_) => "<",
+        };
+        return Ok(format!("(({v}) >= ({lo_s}) && ({v}) {upper_cmp} ({hi_s}))"));
     }
 
     // Builtin DSP struct methods: `SleepGate`, `Clock`, `Ring`, `DcBlocker`
@@ -1941,7 +2017,9 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             _ => infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx)),
         },
         Expr::MethodCall(mc) => match mc.method.to_string().as_str() {
-            "is_finite" | "contains" | "skip" | "settle" => Some(ValueType::Elem(ElemType::Bool)),
+            "is_finite" | "contains" | "skip" | "settle" | "is_some" => {
+                Some(ValueType::Elem(ElemType::Bool))
+            }
             "len" => Some(ValueType::Elem(ElemType::U64)),
             "read" => Some(ValueType::Elem(ElemType::F32)),
             "copied" => Some(ValueType::Elem(ElemType::F32)),
@@ -2071,11 +2149,8 @@ pub fn manifold_node_manifest_copy(ptr: std.ffi.MutPtr<u8>, cap: std.ffi.CSize) 
         ctor_call_args.push(vname);
     }
 
-    let create_provide = if uses_ring {
-        "provide { RtMem, std.Unsafe }"
-    } else {
-        "provide { std.Unsafe }"
-    };
+    let _ = uses_ring;
+    let create_provide = "provide { RtMem, std.Unsafe }";
 
     let process_call = if has_sidechain_arg {
         "let sc_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n\
@@ -2138,7 +2213,13 @@ pub fn manifold_node_create(
         let clen: u64 = cfg_len.to_u64()
         let _ = clen
         let _ = cfg_ptr
-{ctor_setup}        let inst: Instance = Instance {{ dsp: dsp_new({ctor_args}), max_frames: mf }}
+{ctor_setup}        let dsp: {struct_name} = dsp_new({ctor_args})
+        if !dsp_is_valid(dsp) {{
+            dsp_drop(mut dsp)
+            RtMem.free(raw_ptr, std.ffi.CSize.from_u64(total_bytes))
+            return std.ffi.MutPtr.null<u8>()
+        }}
+        let inst: Instance = Instance {{ dsp: dsp, max_frames: mf }}
         let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(raw_ptr.raw())
         inst_ptr.write(inst)
         let buf_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw_ptr.raw() + header_bytes())
@@ -2283,8 +2364,8 @@ pub fn manifold_node_tail(_handle: std.ffi.MutPtr<u8>) -> u32 {{ 0u32 }}
 pub fn root(flag: u32) -> u32 {{
     if flag == 0x4d4e_5631 {{
         let _ = manifold_node_abi_version()
-        let p = manifold_node_buffer(std.ffi.CSize.from_u64(16u64))
         let n = manifold_node_manifest_len()
+        let p = manifold_node_buffer(n)
         let _ = manifold_node_manifest_copy(p, n)
         let h = manifold_node_create(
             std.ffi.Ptr.as_const<u8>(p),
@@ -2374,11 +2455,38 @@ fn map_output_buf(expr: &Expr) -> Option<&'static str> {
     }
 }
 
-fn map_output_buf_or_slice(expr: &Expr) -> Option<&'static str> {
+fn is_full_frames_slice(index: &Expr) -> bool {
+    let Expr::Range(ExprRange {
+        start,
+        limits: RangeLimits::HalfOpen(_),
+        end: Some(end),
+        ..
+    }) = index
+    else {
+        return false;
+    };
+    let start_is_zero = match start {
+        None => true,
+        Some(s) => matches!(
+            &**s,
+            Expr::Lit(ExprLit {
+                lit: Lit::Int(li),
+                ..
+            }) if li.base10_digits() == "0"
+        ),
+    };
+    start_is_zero && expr_ident_name(end).as_deref() == Some("frames")
+}
+
+fn map_full_output_buf_or_slice(expr: &Expr) -> Option<&'static str> {
     if let Some(b) = map_output_buf(expr) {
         return Some(b);
     }
-    if let Expr::Index(ExprIndex { expr: inner, .. }) = expr {
+    if let Expr::Index(ExprIndex {
+        expr: inner, index, ..
+    }) = expr
+        && is_full_frames_slice(index)
+    {
         return map_output_buf(inner);
     }
     None
@@ -2413,17 +2521,88 @@ fn map_input_buf(expr: &Expr) -> Option<&'static str> {
     None
 }
 
-fn map_input_buf_or_slice(expr: &Expr) -> Option<&'static str> {
+fn map_full_input_buf_or_slice(expr: &Expr) -> Option<&'static str> {
     if let Expr::Reference(r) = expr {
-        return map_input_buf_or_slice(&r.expr);
+        return map_full_input_buf_or_slice(&r.expr);
     }
     if let Some(b) = map_input_buf(expr) {
         return Some(b);
     }
-    if let Expr::Index(ExprIndex { expr: inner, .. }) = expr {
+    if let Expr::Index(ExprIndex {
+        expr: inner, index, ..
+    }) = expr
+        && is_full_frames_slice(index)
+    {
         return map_input_buf(inner);
     }
     None
+}
+
+/// Match `if <cond> { sidechain.unwrap_or(input) } else { input }` and return `<cond>`.
+fn match_sidechain_select_if(expr: &Expr) -> Option<&Expr> {
+    let Expr::If(ExprIf {
+        cond,
+        then_branch,
+        else_branch: Some((_, else_expr)),
+        ..
+    }) = expr
+    else {
+        return None;
+    };
+    if then_branch.stmts.len() != 1 {
+        return None;
+    }
+    let Stmt::Expr(Expr::MethodCall(then_mc), None) = &then_branch.stmts[0] else {
+        return None;
+    };
+    if then_mc.method != "unwrap_or"
+        || then_mc.args.len() != 1
+        || expr_ident_name(&then_mc.receiver).as_deref() != Some("sidechain")
+        || expr_ident_name(&then_mc.args[0]).as_deref() != Some("input")
+    {
+        return None;
+    }
+    let else_ok = match &**else_expr {
+        Expr::Block(ExprBlock { block, .. }) if block.stmts.len() == 1 => matches!(
+            &block.stmts[0],
+            Stmt::Expr(e, None) if expr_ident_name(e).as_deref() == Some("input")
+        ),
+        other => expr_ident_name(other).as_deref() == Some("input"),
+    };
+    else_ok.then_some(&**cond)
+}
+
+/// Match a single-statement Ring loop body `<loop_var>.seal(<clock_expr>);` and return `<clock_expr>`.
+fn match_ring_seal_body<'a>(body: &'a Block, loop_var: &str) -> Option<&'a Expr> {
+    if body.stmts.len() != 1 {
+        return None;
+    }
+    let Stmt::Expr(Expr::MethodCall(mc), _) = &body.stmts[0] else {
+        return None;
+    };
+    if mc.method == "seal"
+        && mc.args.len() == 1
+        && expr_ident_name(&mc.receiver).as_deref() == Some(loop_var)
+    {
+        Some(&mc.args[0])
+    } else {
+        None
+    }
+}
+
+/// True ONLY when `expr` computes the stereo block frame count from `.len()` / `.min()`
+/// over planar audio slices (or refers directly to `frames`).
+fn is_frames_len_init(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(p) => p.path.is_ident("frames"),
+        Expr::MethodCall(mc) if mc.method == "len" && mc.args.is_empty() => {
+            map_input_buf(&mc.receiver).is_some() || map_output_buf(&mc.receiver).is_some()
+        }
+        Expr::MethodCall(mc) if mc.method == "min" && mc.args.len() == 1 => {
+            is_frames_len_init(&mc.receiver) && is_frames_len_init(&mc.args[0])
+        }
+        _ => false,
+    }
 }
 
 fn expr_mentions_output(expr: &Expr) -> bool {
@@ -2448,18 +2627,6 @@ fn expr_ident_name(expr: &Expr) -> Option<String> {
         return Some(path.segments[0].ident.to_string());
     }
     None
-}
-
-fn expr_mentions_len(expr: &Expr) -> bool {
-    match expr {
-        Expr::MethodCall(mc) => {
-            mc.method == "len"
-                || expr_mentions_len(&mc.receiver)
-                || mc.args.iter().any(expr_mentions_len)
-        }
-        Expr::Path(p) => p.path.is_ident("frames"),
-        _ => false,
-    }
 }
 
 fn is_self_type(ty: &Type, struct_name: &str) -> bool {

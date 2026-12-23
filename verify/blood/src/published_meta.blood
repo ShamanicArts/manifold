@@ -1,27 +1,48 @@
 /// Exhaustive DPOR verification of Manifold's `PublishedRuntimeMeta`
 /// (`crates/manifold-plugin-host/src/lib.rs`).
 ///
+/// Mirrors the shipped v0.2.42 `MetaSlot` implementation faithfully:
+/// - Separate single-writer `MetaSlot`s (control + audio), each with its own
+///   `seq`, dedicated `lat_seq`, double-buffered `lat_banks[2]` (separate atomic
+///   `stamp` and `latency` stores), and per-slot `last_committed_latency` fallback.
+/// - `clear()` updates `seq` while leaving `lat_seq` / `lat_banks` untouched.
+/// - Wait-free scalar reader (`try_read_latency_wait_free`) performs up to 4
+///   bounded bank attempts per slot (`s2 - s1 <= 1`) before falling back to that
+///   slot's single-atomic `last_committed_latency`.
+///
 /// Proves BOTH sides:
 ///   1. Negative mutant 1 (Gimlet R1 P0): shared-seqlock concurrent writers
-///      -> `explore_dpor` automatically catches stuck-odd / torn sequence state.
+///      -> `explore_dpor` catches stuck-odd sequence counter.
 ///   2. Negative mutant 2 (Gimlet R4 P1): two independent fallback atomics
 ///      `(last_committed_stamp, last_committed_latency)`
-///      -> `explore_dpor` automatically catches torn `(stamp=3, lat=64)` beating `(2, 256)`.
-///   3. Positive proof (shipped v0.2.42): separate single-writer double-buffered
-///      `LatencyBank`s + dedicated `lat_seq` + single-atomic `last_completed_latency`
-///      fallback -> `explore_dpor` returns `ConcVerdict.Proved` across every schedule!
+///      -> `explore_dpor` catches torn `(stamp=3, lat=64)` beating `(2, 256)`.
+///   3. Positive proof A (bank reuse + `clear()` churn + separate bank fields +
+///      strict freshness invariant forbidding stale `0` after publication):
+///      -> `explore_dpor` returns `ConcVerdict.Proved`.
+///   4. Positive proof B (4-attempt fallback exhaustion under rapid bank reuse):
+///      -> `explore_dpor` proves per-slot `last_committed_latency` fallback is
+///      always untorn and linearizable (never stale pre-read latency).
 namespace manifold_verify;
 
 // Shared object IDs for DPOR conflict tracking
 const OBJ_SHARED_SEQ: u64 = 1u64
 const OBJ_SHARED_VAL: u64 = 2u64
 const OBJ_STAMP_GEN: u64 = 3u64
-const OBJ_CTRL_SEQ: u64 = 4u64
-const OBJ_CTRL_BANK: u64 = 5u64
-const OBJ_AUDIO_SEQ: u64 = 6u64
-const OBJ_AUDIO_BANK: u64 = 7u64
-const OBJ_FALLBACK_STAMP: u64 = 8u64
-const OBJ_FALLBACK_LAT: u64 = 9u64
+const OBJ_CTRL_META_SEQ: u64 = 4u64
+const OBJ_CTRL_LAT_SEQ: u64 = 5u64
+const OBJ_CTRL_B0_STAMP: u64 = 6u64
+const OBJ_CTRL_B0_LAT: u64 = 7u64
+const OBJ_CTRL_B1_STAMP: u64 = 8u64
+const OBJ_CTRL_B1_LAT: u64 = 9u64
+const OBJ_CTRL_FALLBACK: u64 = 10u64
+const OBJ_AUDIO_LAT_SEQ: u64 = 11u64
+const OBJ_AUDIO_B0_STAMP: u64 = 12u64
+const OBJ_AUDIO_B0_LAT: u64 = 13u64
+const OBJ_AUDIO_B1_STAMP: u64 = 14u64
+const OBJ_AUDIO_B1_LAT: u64 = 15u64
+const OBJ_AUDIO_FALLBACK: u64 = 16u64
+const OBJ_BUG_FB_STAMP: u64 = 17u64
+const OBJ_BUG_FB_LAT: u64 = 18u64
 
 fn pick_actor(choices: Vec<u16>, step: u64, enabled: Vec<u16>, last: u16) -> u16 {
     if step < choices.len() {
@@ -39,7 +60,6 @@ fn pick_actor(choices: Vec<u16>, step: u64, enabled: Vec<u16>, last: u16) -> u16
 // ---------------------------------------------------------------------------
 
 fn run_buggy_shared_seqlock(prefix: Vec<u16>) -> verify.ConcRunResult {
-    // Actors: 0 = Control writer (publishes 64), 1 = Audio writer (publishes 256)
     let seq: u64 = 0u64
     let lat: u64 = 0u64
     let pc0: u32 = 0u32
@@ -104,7 +124,6 @@ fn run_buggy_shared_seqlock(prefix: Vec<u16>) -> verify.ConcRunResult {
         step += 1u64
     }
 
-    // Invariant: after both writers finish, seqlock counter MUST be even (not stuck odd!).
     if (seq & 1u64) != 0u64 {
         return verify.ConcRunResult {
             events: events,
@@ -121,9 +140,6 @@ fn run_buggy_shared_seqlock(prefix: Vec<u16>) -> verify.ConcRunResult {
 // ---------------------------------------------------------------------------
 
 fn run_buggy_two_atomic_fallback(prefix: Vec<u16>) -> verify.ConcRunResult {
-    // Initial state: control published (stamp=1, lat=64), audio published (stamp=2, lat=256).
-    // Actor 0 = Control publishing (stamp=3, lat=128) across two separate fallback atomics.
-    // Actor 1 = Reader hitting the fallback path and comparing against audio's (stamp=2, lat=256).
     let ctrl_fb_stamp: u64 = 1u64
     let ctrl_fb_lat: u64 = 64u64
     let audio_stamp: u64 = 2u64
@@ -154,21 +170,21 @@ fn run_buggy_two_atomic_fallback(prefix: Vec<u16>) -> verify.ConcRunResult {
         if actor == 0u16 {
             if pc0 == 0u32 {
                 ctrl_fb_stamp = 3u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_STAMP, access: .Write, site: 21u32, value: 3u64, progress: 1u64 })
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_BUG_FB_STAMP, access: .Write, site: 21u32, value: 3u64, progress: 1u64 })
                 pc0 = 1u32
             } else {
                 ctrl_fb_lat = 128u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 22u32, value: 128u64, progress: 2u64 })
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_BUG_FB_LAT, access: .Write, site: 22u32, value: 128u64, progress: 2u64 })
                 pc0 = 2u32
             }
         } else {
             if pc1 == 0u32 {
                 r_stamp = ctrl_fb_stamp
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_STAMP, access: .Read, site: 31u32, value: r_stamp, progress: 1u64 })
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_BUG_FB_STAMP, access: .Read, site: 31u32, value: r_stamp, progress: 1u64 })
                 pc1 = 1u32
             } else {
                 r_lat = ctrl_fb_lat
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_LAT, access: .Read, site: 32u32, value: r_lat, progress: 2u64 })
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_BUG_FB_LAT, access: .Read, site: 32u32, value: r_lat, progress: 2u64 })
                 pc1 = 2u32
             }
         }
@@ -176,8 +192,6 @@ fn run_buggy_two_atomic_fallback(prefix: Vec<u16>) -> verify.ConcRunResult {
     }
 
     let winner: u64 = if r_stamp >= audio_stamp { r_lat } else { audio_lat }
-    // Throughout the entire read, the true latest latency was either 256 (audio) or 128 (control's new write).
-    // Returning stale 64 proves the torn 2-atomic fallback bug!
     if winner != 256u64 && winner != 128u64 {
         return verify.ConcRunResult {
             events: events,
@@ -190,48 +204,376 @@ fn run_buggy_two_atomic_fallback(prefix: Vec<u16>) -> verify.ConcRunResult {
 }
 
 // ---------------------------------------------------------------------------
-// 3. POSITIVE EXHAUSTIVE PROOF: Shipped v0.2.42 `PublishedRuntimeMeta`
+// 3. POSITIVE EXHAUSTIVE PROOF A: Bank reuse + clear() churn + separate bank
+//    atomics + 4-attempt wait-free reader + strict post-publication freshness
 // ---------------------------------------------------------------------------
 
-fn run_fixed_published_runtime_meta(prefix: Vec<u16>) -> verify.ConcRunResult {
-    // Exact v0.2.42 double-buffered per-writer LatencyBank + dedicated lat_seq + single-atomic fallback:
-    // - Actor 0: Control writer publishing latency=64
-    // - Actor 1: Audio writer publishing latency=256
-    // - Actor 2: Bounded reader (attempts bank read; if writer mid-write, falls back to single atomic `last_completed`)
+fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Models shipped `PublishedRuntimeMeta`:
+    // - Actor 0 (Control):
+    //     pub #1: latency=64  (writes bank 1: stamp then latency separately, completes lat_seq=2, updates ctrl_last_committed)
+    //     clear(): bumps ctrl_meta_seq ONLY (lat_seq and lat_banks untouched)
+    //     pub #2: latency=128 (reuses bank 0: stamp then latency separately, completes lat_seq=4, updates ctrl_last_committed)
+    // - Actor 1 (Audio):
+    //     pub #1: latency=256 (writes bank 1, completes lat_seq=2, updates audio_last_committed)
+    // - Actor 2 (Wait-free reader):
+    //     exact `try_read_latency_wait_free` loop (up to 4 attempts per slot, `s2 - s1 <= 1`),
+    //     reading bank.stamp and bank.latency in separate steps, falling back to that slot's
+    //     per-slot `last_committed_latency` only if all 4 attempts fail!
     let global_stamp: u64 = 0u64
-    let last_completed: u64 = 0u64
 
-    let ctrl_seq: u64 = 0u64
+    // Control slot
+    let ctrl_meta_seq: u64 = 0u64
+    let ctrl_lat_seq: u64 = 0u64
     let ctrl_s0: u64 = 0u64
     let ctrl_l0: u64 = 0u64
     let ctrl_s1: u64 = 0u64
     let ctrl_l1: u64 = 0u64
+    let ctrl_last_committed: u64 = 0u64
+    let ctrl_done_pubs: u32 = 0u32
 
-    let audio_seq: u64 = 0u64
+    // Audio slot
+    let audio_lat_seq: u64 = 0u64
     let audio_s0: u64 = 0u64
     let audio_l0: u64 = 0u64
     let audio_s1: u64 = 0u64
     let audio_l1: u64 = 0u64
+    let audio_last_committed: u64 = 0u64
+    let audio_done_pubs: u32 = 0u32
 
-    let pc0: u32 = 0u32
-    let pc1: u32 = 0u32
-    let pc2: u32 = 0u32
+    // Actor 0 (Control): op 0 = pub(64), op 1 = clear(), op 2 = pub(128)
+    let c_op: u32 = 0u32
+    let c_step: u32 = 0u32
     let c_stamp: u64 = 0u64
-    let a_stamp: u64 = 0u64
+    let c_lat: u64 = 64u64
     let c_seq_snap: u64 = 0u64
+    let c_final_stamp: u64 = 0u64
+
+    // Actor 1 (Audio): op 0 = pub(256)
+    let a_step: u32 = 0u32
+    let a_stamp: u64 = 0u64
     let a_seq_snap: u64 = 0u64
 
-    // Reader state (bounded single-shot read + single-atomic fallback)
-    let r_c_seq1: u64 = 0u64
-    let r_c_s: u64 = 0u64
-    let r_c_l: u64 = 0u64
+    // Actor 2 (Wait-free reader):
+    //   slot 0 = control (attempts 0..4), slot 1 = audio (attempts 0..4), slot 2 = resolve
+    let r_stage: u32 = 0u32 // 0=ctrl, 1=audio, 2=done
+    let r_sub: u32 = 0u32   // 0=load s1, 1=load bank.stamp, 2=load bank.lat, 3=load s2
+    let r_attempt: u32 = 0u32
+    let r_s1: u64 = 0u64
+    let r_bs: u64 = 0u64
+    let r_bl: u64 = 0u64
+
     let r_c_ok: bool = false
-    let r_a_seq1: u64 = 0u64
-    let r_a_s: u64 = 0u64
-    let r_a_l: u64 = 0u64
+    let r_c_stamp: u64 = 0u64
+    let r_c_lat: u64 = 0u64
     let r_a_ok: bool = false
+    let r_a_stamp: u64 = 0u64
+    let r_a_lat: u64 = 0u64
     let r_result: u64 = 0u64
+    let r_started: bool = false
+    let pub_done_before_read: bool = false
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 128u64 {
+        let enabled: Vec<u16> = []
+        if c_op < 3u32 { enabled.push(0u16) }
+        if a_step < 6u32 { enabled.push(1u16) }
+        if r_stage < 2u32 { enabled.push(2u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if c_op == 1u32 {
+                // `clear()`: touches `ctrl_meta_seq` only (never disturbs `lat_seq` / `lat_banks`)
+                ctrl_meta_seq += 2u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_META_SEQ, access: .Write, site: 150u32, value: ctrl_meta_seq, progress: 10u64 })
+                c_op = 2u32
+                c_step = 0u32
+                c_lat = 128u64
+            } else {
+                let next_bank: u64 = ((c_seq_snap / 2u64) + 1u64) & 1u64
+                if c_step == 0u32 {
+                    global_stamp += 1u64
+                    c_stamp = global_stamp
+                    c_final_stamp = c_stamp
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 100u32, value: c_stamp, progress: c_stamp })
+                    c_step = 1u32
+                } else if c_step == 1u32 {
+                    c_seq_snap = ctrl_lat_seq
+                    ctrl_lat_seq = c_seq_snap + 1u64
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 101u32, value: ctrl_lat_seq, progress: ctrl_lat_seq })
+                    c_step = 2u32
+                } else if c_step == 2u32 {
+                    if next_bank == 0u64 {
+                        ctrl_s0 = c_stamp
+                        events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_STAMP, access: .Write, site: 102u32, value: c_stamp, progress: c_stamp })
+                    } else {
+                        ctrl_s1 = c_stamp
+                        events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_STAMP, access: .Write, site: 103u32, value: c_stamp, progress: c_stamp })
+                    }
+                    c_step = 3u32
+                } else if c_step == 3u32 {
+                    if next_bank == 0u64 {
+                        ctrl_l0 = c_lat
+                        events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_LAT, access: .Write, site: 104u32, value: c_lat, progress: c_lat })
+                    } else {
+                        ctrl_l1 = c_lat
+                        events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_LAT, access: .Write, site: 105u32, value: c_lat, progress: c_lat })
+                    }
+                    c_step = 4u32
+                } else if c_step == 4u32 {
+                    ctrl_lat_seq = c_seq_snap + 2u64
+                    ctrl_done_pubs += 1u32
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 106u32, value: ctrl_lat_seq, progress: ctrl_lat_seq })
+                    c_step = 5u32
+                } else {
+                    ctrl_last_committed = c_lat
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_FALLBACK, access: .Write, site: 107u32, value: c_lat, progress: c_lat })
+                    c_op += 1u32
+                    c_step = 0u32
+                }
+            }
+        } else if actor == 1u16 {
+            let next_bank: u64 = ((a_seq_snap / 2u64) + 1u64) & 1u64
+            if a_step == 0u32 {
+                global_stamp += 1u64
+                a_stamp = global_stamp
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 200u32, value: a_stamp, progress: a_stamp })
+                a_step = 1u32
+            } else if a_step == 1u32 {
+                a_seq_snap = audio_lat_seq
+                audio_lat_seq = a_seq_snap + 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Write, site: 201u32, value: audio_lat_seq, progress: audio_lat_seq })
+                a_step = 2u32
+            } else if a_step == 2u32 {
+                if next_bank == 0u64 {
+                    audio_s0 = a_stamp
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_B0_STAMP, access: .Write, site: 202u32, value: a_stamp, progress: a_stamp })
+                } else {
+                    audio_s1 = a_stamp
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_B1_STAMP, access: .Write, site: 203u32, value: a_stamp, progress: a_stamp })
+                }
+                a_step = 3u32
+            } else if a_step == 3u32 {
+                if next_bank == 0u64 {
+                    audio_l0 = 256u64
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_B0_LAT, access: .Write, site: 204u32, value: 256u64, progress: 256u64 })
+                } else {
+                    audio_l1 = 256u64
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_B1_LAT, access: .Write, site: 205u32, value: 256u64, progress: 256u64 })
+                }
+                a_step = 4u32
+            } else if a_step == 4u32 {
+                audio_lat_seq = a_seq_snap + 2u64
+                audio_done_pubs += 1u32
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Write, site: 206u32, value: audio_lat_seq, progress: audio_lat_seq })
+                a_step = 5u32
+            } else {
+                audio_last_committed = 256u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_FALLBACK, access: .Write, site: 207u32, value: 256u64, progress: 256u64 })
+                a_step = 6u32
+            }
+        } else {
+            if !r_started {
+                r_started = true
+                pub_done_before_read = (ctrl_done_pubs > 0u32) || (audio_done_pubs > 0u32)
+            }
+            if r_stage == 0u32 {
+                // Reading control slot with exact 4-attempt `try_read_latency_wait_free`
+                let bank: u64 = (r_s1 / 2u64) & 1u64
+                if r_sub == 0u32 {
+                    r_s1 = ctrl_lat_seq
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 300u32, value: r_s1, progress: r_attempt.to_u64() })
+                    r_sub = 1u32
+                } else if r_sub == 1u32 {
+                    if bank == 0u64 {
+                        r_bs = ctrl_s0
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_B0_STAMP, access: .Read, site: 301u32, value: r_bs, progress: r_attempt.to_u64() })
+                    } else {
+                        r_bs = ctrl_s1
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_B1_STAMP, access: .Read, site: 302u32, value: r_bs, progress: r_attempt.to_u64() })
+                    }
+                    r_sub = 2u32
+                } else if r_sub == 2u32 {
+                    if bank == 0u64 {
+                        r_bl = ctrl_l0
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_B0_LAT, access: .Read, site: 303u32, value: r_bl, progress: r_attempt.to_u64() })
+                    } else {
+                        r_bl = ctrl_l1
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_B1_LAT, access: .Read, site: 304u32, value: r_bl, progress: r_attempt.to_u64() })
+                    }
+                    r_sub = 3u32
+                } else if r_sub == 3u32 {
+                    let s2: u64 = ctrl_lat_seq
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 305u32, value: s2, progress: r_attempt.to_u64() })
+                    if (s2 - r_s1) <= 1u64 {
+                        // Validated coherent pair: verify it is NEVER torn!
+                        if (r_bs == 0u64 && r_bl != 0u64) || (r_bs > 0u64 && r_bl != 64u64 && r_bl != 128u64) {
+                            return verify.ConcRunResult {
+                                events: events, choices: choices, enabled_at: enabled_at,
+                                end: .Failed { tag: "torn_ctrl_bank", message: "control bank returned torn (stamp, latency)" },
+                            }
+                        }
+                        r_c_ok = true
+                        r_c_stamp = r_bs
+                        r_c_lat = r_bl
+                        r_stage = 1u32
+                        r_sub = 0u32
+                        r_attempt = 0u32
+                    } else {
+                        r_attempt += 1u32
+                        if r_attempt >= 4u32 {
+                            // Exhausted 4 attempts -> next step reads per-slot single-atomic fallback
+                            r_c_ok = false
+                            r_sub = 4u32
+                        } else {
+                            r_sub = 0u32
+                        }
+                    }
+                } else {
+                    r_result = ctrl_last_committed
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_FALLBACK, access: .Read, site: 306u32, value: r_result, progress: 4u64 })
+                    r_stage = 2u32
+                }
+            } else {
+                // Reading audio slot with exact 4-attempt `try_read_latency_wait_free`
+                let bank: u64 = (r_s1 / 2u64) & 1u64
+                if r_sub == 0u32 {
+                    r_s1 = audio_lat_seq
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Read, site: 310u32, value: r_s1, progress: r_attempt.to_u64() })
+                    r_sub = 1u32
+                } else if r_sub == 1u32 {
+                    if bank == 0u64 {
+                        r_bs = audio_s0
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_B0_STAMP, access: .Read, site: 311u32, value: r_bs, progress: r_attempt.to_u64() })
+                    } else {
+                        r_bs = audio_s1
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_B1_STAMP, access: .Read, site: 312u32, value: r_bs, progress: r_attempt.to_u64() })
+                    }
+                    r_sub = 2u32
+                } else if r_sub == 2u32 {
+                    if bank == 0u64 {
+                        r_bl = audio_l0
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_B0_LAT, access: .Read, site: 313u32, value: r_bl, progress: r_attempt.to_u64() })
+                    } else {
+                        r_bl = audio_l1
+                        events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_B1_LAT, access: .Read, site: 314u32, value: r_bl, progress: r_attempt.to_u64() })
+                    }
+                    r_sub = 3u32
+                } else if r_sub == 3u32 {
+                    let s2: u64 = audio_lat_seq
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Read, site: 315u32, value: s2, progress: r_attempt.to_u64() })
+                    if (s2 - r_s1) <= 1u64 {
+                        if (r_bs == 0u64 && r_bl != 0u64) || (r_bs > 0u64 && r_bl != 256u64) {
+                            return verify.ConcRunResult {
+                                events: events, choices: choices, enabled_at: enabled_at,
+                                end: .Failed { tag: "torn_audio_bank", message: "audio bank returned torn (stamp, latency)" },
+                            }
+                        }
+                        r_a_ok = true
+                        r_a_stamp = r_bs
+                        r_a_lat = r_bl
+                        r_result = if r_c_stamp >= r_a_stamp { r_c_lat } else { r_a_lat }
+                        r_stage = 2u32
+                    } else {
+                        r_attempt += 1u32
+                        if r_attempt >= 4u32 {
+                            r_a_ok = false
+                            r_sub = 4u32
+                        } else {
+                            r_sub = 0u32
+                        }
+                    }
+                } else {
+                    r_result = audio_last_committed
+                    events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_FALLBACK, access: .Read, site: 316u32, value: r_result, progress: 4u64 })
+                    r_stage = 2u32
+                }
+            }
+        }
+        step += 1u64
+    }
+
+    // Invariant 1: Single-writer seqlocks always finish even.
+    if (ctrl_lat_seq & 1u64) != 0u64 || (audio_lat_seq & 1u64) != 0u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "odd_seq", message: "single-writer lat_seq ended odd" },
+        }
+    }
+    // Invariant 2: Reader ALWAYS completed within bounded attempts and observed a real published value.
+    if r_stage != 2u32 || (r_result != 0u64 && r_result != 64u64 && r_result != 128u64 && r_result != 256u64) {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "invalid_latency", message: "reader returned impossible or incomplete latency" },
+        }
+    }
+    // Invariant 3 (Strict freshness): Once ANY publication completed before the read began,
+    // the reader MUST NOT observe stale initial `0`!
+    if pub_done_before_read && r_result == 0u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "stale_zero_after_publish", message: "reader observed stale 0 after a completed publication" },
+        }
+    }
+    // Invariant 4: Post-quiescence full-64-bit stamp winner matches global publication order.
+    let c_bank: u64 = (ctrl_lat_seq / 2u64) & 1u64
+    let a_bank: u64 = (audio_lat_seq / 2u64) & 1u64
+    let final_cs: u64 = if c_bank == 0u64 { ctrl_s0 } else { ctrl_s1 }
+    let final_cl: u64 = if c_bank == 0u64 { ctrl_l0 } else { ctrl_l1 }
+    let final_as: u64 = if a_bank == 0u64 { audio_s0 } else { audio_s1 }
+    let final_al: u64 = if a_bank == 0u64 { audio_l0 } else { audio_l1 }
+    let expected_winner: u64 = if c_final_stamp > a_stamp { 128u64 } else { 256u64 }
+    let actual_winner: u64 = if final_cs > final_as { final_cl } else { final_al }
+    if actual_winner != expected_winner {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "winner_mismatch", message: "post-quiescence winner disagreed with global stamp order" },
+        }
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 4. POSITIVE EXHAUSTIVE PROOF B: Forced 4-attempt retry exhaustion -> per-slot
+//    single-atomic `last_committed_latency` fallback linearizability
+// ---------------------------------------------------------------------------
+
+fn run_fixed_meta_fallback_exhaustion(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Control publishes 4 rapid latency updates [64, 128, 192, 256] (cycling both
+    // banks twice!) concurrently with a 4-attempt wait-free reader, guaranteeing DPOR
+    // reaches full 4-attempt exhaustion and validates `ctrl_last_committed`.
+    let ctrl_lat_seq: u64 = 0u64
+    let s0: u64 = 0u64
+    let l0: u64 = 0u64
+    let s1: u64 = 0u64
+    let l1: u64 = 0u64
+    let last_committed: u64 = 0u64
+
+    let w_pub: u64 = 0u64 // 0..4 -> latencies 64, 128, 192, 256
+    let w_sub: u32 = 0u32 // 0=odd seq, 1=write bank, 2=even seq, 3=store last_committed
+    let w_seq_snap: u64 = 0u64
+
+    let r_attempt: u32 = 0u32
+    let r_sub: u32 = 0u32 // 0=s1, 1=read bank, 2=s2
+    let r_s1: u64 = 0u64
+    let r_bs: u64 = 0u64
+    let r_bl: u64 = 0u64
     let r_done: bool = false
+    let r_result: u64 = 0u64
+    let r_used_fallback: bool = false
+    let r_started: bool = false
+    let pubs_completed_before_read: u64 = 0u64
 
     let events: Vec<verify.ConcEvent> = []
     let choices: Vec<u16> = []
@@ -241,9 +583,8 @@ fn run_fixed_published_runtime_meta(prefix: Vec<u16>) -> verify.ConcRunResult {
 
     while step < 96u64 {
         let enabled: Vec<u16> = []
-        if pc0 < 5u32 { enabled.push(0u16) }
-        if pc1 < 5u32 { enabled.push(1u16) }
-        if pc2 < 5u32 { enabled.push(2u16) }
+        if w_pub < 4u64 { enabled.push(0u16) }
+        if !r_done { enabled.push(1u16) }
         if enabled.is_empty() { break }
 
         let actor: u16 = pick_actor(prefix, step, enabled, last)
@@ -252,123 +593,96 @@ fn run_fixed_published_runtime_meta(prefix: Vec<u16>) -> verify.ConcRunResult {
         last = actor
 
         if actor == 0u16 {
-            if pc0 == 0u32 {
-                global_stamp += 1u64
-                c_stamp = global_stamp
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 100u32, value: c_stamp, progress: 1u64 })
-                pc0 = 1u32
-            } else if pc0 == 1u32 {
-                c_seq_snap = ctrl_seq
-                ctrl_seq = c_seq_snap + 1u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_SEQ, access: .Write, site: 101u32, value: ctrl_seq, progress: 2u64 })
-                pc0 = 2u32
-            } else if pc0 == 2u32 {
-                let bank: u64 = ((c_seq_snap / 2u64) + 1u64) & 1u64
-                if bank == 0u64 { ctrl_s0 = c_stamp; ctrl_l0 = 64u64 } else { ctrl_s1 = c_stamp; ctrl_l1 = 64u64 }
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_BANK, access: .Write, site: 102u32, value: 64u64, progress: 3u64 })
-                pc0 = 3u32
-            } else if pc0 == 3u32 {
-                ctrl_seq = c_seq_snap + 2u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_SEQ, access: .Write, site: 103u32, value: ctrl_seq, progress: 4u64 })
-                pc0 = 4u32
+            let lat: u64 = (w_pub + 1u64) * 64u64
+            let stamp: u64 = w_pub + 1u64
+            let next_bank: u64 = ((w_seq_snap / 2u64) + 1u64) & 1u64
+            if w_sub == 0u32 {
+                w_seq_snap = ctrl_lat_seq
+                ctrl_lat_seq = w_seq_snap + 1u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 400u32, value: ctrl_lat_seq, progress: w_pub })
+                w_sub = 1u32
+            } else if w_sub == 1u32 {
+                if next_bank == 0u64 {
+                    s0 = stamp; l0 = lat
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B0_LAT, access: .Write, site: 401u32, value: lat, progress: w_pub })
+                } else {
+                    s1 = stamp; l1 = lat
+                    events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_B1_LAT, access: .Write, site: 402u32, value: lat, progress: w_pub })
+                }
+                w_sub = 2u32
+            } else if w_sub == 2u32 {
+                ctrl_lat_seq = w_seq_snap + 2u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 403u32, value: ctrl_lat_seq, progress: w_pub })
+                w_sub = 3u32
             } else {
-                last_completed = 64u64
-                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 104u32, value: 64u64, progress: 5u64 })
-                pc0 = 5u32
-            }
-        } else if actor == 1u16 {
-            if pc1 == 0u32 {
-                global_stamp += 1u64
-                a_stamp = global_stamp
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 200u32, value: a_stamp, progress: 1u64 })
-                pc1 = 1u32
-            } else if pc1 == 1u32 {
-                a_seq_snap = audio_seq
-                audio_seq = a_seq_snap + 1u64
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_SEQ, access: .Write, site: 201u32, value: audio_seq, progress: 2u64 })
-                pc1 = 2u32
-            } else if pc1 == 2u32 {
-                let bank: u64 = ((a_seq_snap / 2u64) + 1u64) & 1u64
-                if bank == 0u64 { audio_s0 = a_stamp; audio_l0 = 256u64 } else { audio_s1 = a_stamp; audio_l1 = 256u64 }
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_BANK, access: .Write, site: 202u32, value: 256u64, progress: 3u64 })
-                pc1 = 3u32
-            } else if pc1 == 3u32 {
-                audio_seq = a_seq_snap + 2u64
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_SEQ, access: .Write, site: 203u32, value: audio_seq, progress: 4u64 })
-                pc1 = 4u32
-            } else {
-                last_completed = 256u64
-                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 204u32, value: 256u64, progress: 5u64 })
-                pc1 = 5u32
+                last_committed = lat
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_FALLBACK, access: .Write, site: 404u32, value: lat, progress: w_pub })
+                w_pub += 1u64
+                w_sub = 0u32
             }
         } else {
-            // Bounded reader: read control bank, read audio bank, validate seqs, fallback to single atomic if contended.
-            if pc2 == 0u32 {
-                r_c_seq1 = ctrl_seq
-                let bank: u64 = (r_c_seq1 / 2u64) & 1u64
-                if bank == 0u64 { r_c_s = ctrl_s0; r_c_l = ctrl_l0 } else { r_c_s = ctrl_s1; r_c_l = ctrl_l1 }
-                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_BANK, access: .Read, site: 300u32, value: r_c_l, progress: 1u64 })
-                pc2 = 1u32
-            } else if pc2 == 1u32 {
-                let seq2: u64 = ctrl_seq
-                r_c_ok = ((r_c_seq1 & 1u64) == 0u64) && (r_c_seq1 == seq2)
-                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_SEQ, access: .Read, site: 301u32, value: seq2, progress: 2u64 })
-                pc2 = 2u32
-            } else if pc2 == 2u32 {
-                r_a_seq1 = audio_seq
-                let bank: u64 = (r_a_seq1 / 2u64) & 1u64
-                if bank == 0u64 { r_a_s = audio_s0; r_a_l = audio_l0 } else { r_a_s = audio_s1; r_a_l = audio_l1 }
-                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_BANK, access: .Read, site: 302u32, value: r_a_l, progress: 3u64 })
-                pc2 = 3u32
-            } else if pc2 == 3u32 {
-                let seq2: u64 = audio_seq
-                r_a_ok = ((r_a_seq1 & 1u64) == 0u64) && (r_a_seq1 == seq2)
-                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_SEQ, access: .Read, site: 303u32, value: seq2, progress: 4u64 })
-                pc2 = 4u32
-            } else {
-                if r_c_ok && r_a_ok {
-                    r_result = if r_c_s >= r_a_s { r_c_l } else { r_a_l }
+            if !r_started {
+                r_started = true
+                pubs_completed_before_read = w_pub
+            }
+            let bank: u64 = (r_s1 / 2u64) & 1u64
+            if r_sub == 0u32 {
+                r_s1 = ctrl_lat_seq
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 410u32, value: r_s1, progress: r_attempt.to_u64() })
+                r_sub = 1u32
+            } else if r_sub == 1u32 {
+                if bank == 0u64 {
+                    r_bs = s0; r_bl = l0
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B0_LAT, access: .Read, site: 411u32, value: r_bl, progress: r_attempt.to_u64() })
                 } else {
-                    r_result = last_completed
+                    r_bs = s1; r_bl = l1
+                    events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_B1_LAT, access: .Read, site: 412u32, value: r_bl, progress: r_attempt.to_u64() })
                 }
+                r_sub = 2u32
+            } else if r_sub == 2u32 {
+                let s2: u64 = ctrl_lat_seq
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_LAT_SEQ, access: .Read, site: 413u32, value: s2, progress: r_attempt.to_u64() })
+                if (s2 - r_s1) <= 1u64 {
+                    if r_bl != r_bs * 64u64 {
+                        return verify.ConcRunResult {
+                            events: events, choices: choices, enabled_at: enabled_at,
+                            end: .Failed { tag: "torn_bank_under_reuse", message: "bank stamp/latency tore during rapid reuse" },
+                        }
+                    }
+                    r_result = r_bl
+                    r_done = true
+                } else {
+                    r_attempt += 1u32
+                    if r_attempt >= 4u32 {
+                        r_sub = 3u32
+                    } else {
+                        r_sub = 0u32
+                    }
+                }
+            } else {
+                r_result = last_committed
+                r_used_fallback = true
                 r_done = true
-                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_FALLBACK_LAT, access: .Read, site: 304u32, value: r_result, progress: 5u64 })
-                pc2 = 5u32
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_CTRL_FALLBACK, access: .Read, site: 414u32, value: r_result, progress: 4u64 })
             }
         }
         step += 1u64
     }
 
-    // Invariant 1: Both single-writer seqlocks MUST finish even (never stuck odd).
-    if (ctrl_seq & 1u64) != 0u64 || (audio_seq & 1u64) != 0u64 {
+    if !r_done {
         return verify.ConcRunResult {
             events: events, choices: choices, enabled_at: enabled_at,
-            end: .Failed { tag: "odd_seq", message: "single-writer seqlock ended odd" },
+            end: .Failed { tag: "reader_unbounded", message: "reader did not complete within 4 bounded attempts" },
         }
     }
-    // Invariant 2: Reader ALWAYS completed in bounded steps and observed ONLY a real published latency (0 | 64 | 256).
-    if !r_done || (r_result != 0u64 && r_result != 64u64 && r_result != 256u64) {
+    // Linearizability: result MUST be >= the last fully committed latency before read started!
+    let min_allowed: u64 = pubs_completed_before_read * 64u64
+    if r_result < min_allowed || (r_used_fallback && r_result == 0u64) {
         return verify.ConcRunResult {
             events: events, choices: choices, enabled_at: enabled_at,
-            end: .Failed { tag: "invalid_latency", message: "reader observed impossible or incomplete latency" },
+            end: .Failed { tag: "stale_fallback_read", message: "reader returned latency older than read start or 0 on fallback" },
         }
     }
-    // Invariant 3: After writers quiesce, both scalar & snapshot resolve the exact same full-64-bit stamp winner.
-    let c_bank: u64 = (ctrl_seq / 2u64) & 1u64
-    let a_bank: u64 = (audio_seq / 2u64) & 1u64
-    let final_cs: u64 = if c_bank == 0u64 { ctrl_s0 } else { ctrl_s1 }
-    let final_cl: u64 = if c_bank == 0u64 { ctrl_l0 } else { ctrl_l1 }
-    let final_as: u64 = if a_bank == 0u64 { audio_s0 } else { audio_s1 }
-    let final_al: u64 = if a_bank == 0u64 { audio_l0 } else { audio_l1 }
-    let expected_winner: u64 = if c_stamp > a_stamp { 64u64 } else { 256u64 }
-    let actual_winner: u64 = if final_cs > final_as { final_cl } else { final_al }
-    if actual_winner != expected_winner {
-        return verify.ConcRunResult {
-            events: events, choices: choices, enabled_at: enabled_at,
-            end: .Failed { tag: "winner_mismatch", message: "post-quiescence winner disagreed with global stamp order" },
-        }
-    }
-
     verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
 }
 
@@ -398,14 +712,38 @@ test "DPOR catches torn two-atomic fallback pair (Gimlet R4 P1)" {
     }
 }
 
-test "DPOR exhaustively PROVES shipped v0.2.42 PublishedRuntimeMeta lock-free invariants" {
-    let cfg = verify.ConcConfig { max_actors: 3u16, max_preemptions: 6u32, max_schedules: 50_000u64, max_steps: 96u64 }
-    let verdict = verify.explore_dpor(cfg) { p => run_fixed_published_runtime_meta(p) }
+test "DPOR exhaustively PROVES PublishedRuntimeMeta bank reuse, clear() immunity, and freshness" {
+    let cfg = verify.ConcConfig { max_actors: 3u16, max_preemptions: 16u32, max_schedules: 200_000u64, max_steps: 128u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_fixed_meta_bank_reuse_and_clear(p) }
     match verdict {
         .Proved { schedules, steps } => {
             assert schedules > 0u64
             assert steps > 0u64
         },
-        _ => assert false,
+        .Bounded { schedules, steps } => {
+            let _ = schedules; let _ = steps
+            assert false
+        },
+        .Failed { failure } => {
+            assert failure.tag == "__none__"
+        },
+    }
+}
+
+test "DPOR exhaustively PROVES 4-attempt fallback exhaustion linearizability under rapid reuse" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 16u32, max_schedules: 200_000u64, max_steps: 96u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_fixed_meta_fallback_exhaustion(p) }
+    match verdict {
+        .Proved { schedules, steps } => {
+            assert schedules > 0u64
+            assert steps > 0u64
+        },
+        .Bounded { schedules, steps } => {
+            let _ = schedules; let _ = steps
+            assert false
+        },
+        .Failed { failure } => {
+            assert failure.tag == "__none__"
+        },
     }
 }

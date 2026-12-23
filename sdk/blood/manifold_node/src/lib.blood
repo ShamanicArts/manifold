@@ -1,12 +1,14 @@
 /// Manifold `manifold-node-v1` Blood DSP Authoring SDK.
 ///
-/// Write pure, zero-allocation Blood DSP (`@repr(C) @derive(Copy)` state struct +
+/// Write pure, zero-allocation Blood DSP (`@repr(C) @derive(Copy)` POD state struct +
 /// `process`/`set_parameter`/`reset`/`meter`) and get:
 /// - Compile-time real-time safety (`process` never receives `RtMem`/I/O capabilities)
+/// - Compile-time POD hot-reload safety (`Ring` is non-`Copy`, so pointer-owning
+///   state structs cannot satisfy `T: std.Copy` in raw byte state handoff)
 /// - Single-source compilation to `wasm32` `.wasm`, native `cdylib`, and prefixed `staticlib`
 /// - Schema-checked live state handoff across native hot-reloads (`export_state`/`import_state`)
-/// - Zero-alloc JSON config lookup (`ConfigView`) and typed stereo buffer views (`StereoIo`)
-/// - Reusable DSP math (`fast_exp2`, `fast_log2`, `fast_tanh`, `DcBlocker`, `SleepGate`, `Clock`, `Ring`)
+/// - Zero-alloc RFC 8259 JSON config lookup (`ConfigView`) and typed stereo buffer views (`StereoIo`)
+/// - Reusable DSP math (`fast_exp2`, `fast_log2`, `fast_tanh`, `DcBlocker`, `Clock`, `Ring`)
 namespace manifold_node;
 
 pub const ABI_VERSION: u32 = 1u32
@@ -18,6 +20,7 @@ pub const LOG2_E: f32 = 1.4426950408889634f32
 pub const SILENCE: f32 = 5.0e-7f32
 const RING_MAX_CHUNK: u64 = 32u64
 const RING_GUARD: u64 = 3u64
+const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
 
 pub extern service RtMem {
     fn alloc(len: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "manifold_blood_alloc"
@@ -85,7 +88,7 @@ pub fn one_pole_coeff(sample_rate: f32, seconds: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Reusable DSP Building Blocks (DcBlocker, SleepGate, Clock, Ring)
+// Reusable DSP Building Blocks (DcBlocker, Clock, Ring)
 // ---------------------------------------------------------------------------
 
 @repr(C) @derive(Copy)
@@ -133,7 +136,11 @@ pub fn clock_advance(mut c: Clock, samples: u64) {
 
 @inline pub fn clock_clear(mut c: Clock) { c.live = 0u64 }
 
-@repr(C) @derive(Copy)
+/// Heap-backed delay ring. Deliberately NOT `@derive(Copy)` because it owns an
+/// allocated `buf` pointer: any DSP state struct containing a `Ring` is rejected
+/// at compile time by `host_create_stereo<T: std.Copy>` / raw byte state handoff,
+/// preventing pointer aliasing and double-free across hot-reloads.
+@repr(C)
 pub struct Ring {
     pub buf: std.ffi.MutPtr<f32>,
     pub mask: u64,
@@ -146,7 +153,13 @@ fn next_pow2_min64(v: u64) -> u64 {
     p
 }
 
+/// Allocate a zero-initialized power-of-two ring buffer.
+/// Callers MUST check `ring_is_valid(mut r)` during preparation and unwind any
+/// previously allocated rings via `ring_free` on failure before publishing the node.
 pub fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
+    if max_delay > RING_MAX_DELAY_CAP {
+        return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
+    }
     let cap: u64 = next_pow2_min64(max_delay + 4u64 + RING_MAX_CHUNK)
     let len: u64 = cap + RING_GUARD
     let raw: std.ffi.MutPtr<u8> = RtMem.alloc(
@@ -154,8 +167,16 @@ pub fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
         std.ffi.CSize.from_u64(16u64)
     )
     let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
-    if !ptr.is_null() { fill_buf(ptr, len, 0.0f32) }
+    if ptr.is_null() {
+        return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
+    }
+    fill_buf(ptr, len, 0.0f32)
     Ring { buf: ptr, mask: cap - 1u64 }
+}
+
+@inline
+pub fn ring_is_valid(mut r: Ring) -> bool {
+    !r.buf.is_null() && r.mask >= 63u64
 }
 
 pub fn ring_free(mut r: Ring) needs { RtMem, std.Unsafe } {
@@ -164,11 +185,13 @@ pub fn ring_free(mut r: Ring) needs { RtMem, std.Unsafe } {
         let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(r.buf.raw())
         RtMem.free(raw, std.ffi.CSize.from_u64(len * 4u64))
         r.buf = std.ffi.MutPtr.null<f32>()
+        r.mask = 0u64
     }
 }
 
 @inline @overflow(wrap)
-pub fn ring_put(r: Ring, clock: Clock, value: f32) needs { std.Unsafe } {
+pub fn ring_put(mut r: Ring, clock: Clock, value: f32) needs { std.Unsafe } {
+    if r.buf.is_null() { return }
     let clean: f32 = if abs(value) < 1.0e6f32 { value } else { 0.0f32 }
     let idx: u64 = clock.write & r.mask
     r.buf.write_at(idx, clean)
@@ -176,7 +199,8 @@ pub fn ring_put(r: Ring, clock: Clock, value: f32) needs { std.Unsafe } {
 }
 
 @inline @overflow(wrap)
-pub fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
+pub fn ring_read(mut r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return 0.0f32 }
     let max_d: f32 = (r.mask + 1u64 - 4u64 - RING_MAX_CHUNK).to_f32()
     let delay: f32 = clamp(delay_in, 1.0f32, max_d)
     let whole: u64 = delay.to_u64()
@@ -202,7 +226,7 @@ pub fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe
 }
 
 // ---------------------------------------------------------------------------
-// Zero-Alloc ConfigView & Typed Stereo I/O Views
+// Zero-Alloc RFC 8259 ConfigView & Typed Stereo I/O Views
 // ---------------------------------------------------------------------------
 
 @derive(Copy)
@@ -215,76 +239,177 @@ pub fn config_view(ptr: std.ffi.Ptr<u8>, len: std.ffi.CSize) -> ConfigView {
     ConfigView { ptr: ptr, len: len.to_u64() }
 }
 
+@inline
+fn is_json_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+@inline
+fn is_json_num_end(b: u8) -> bool {
+    is_json_ws(b) || b == 44u8 || b == 125u8 || b == 93u8
+}
+
+/// Skip a JSON string starting at the opening `"` byte `pos`; returns index one past
+/// the closing `"` (or `len` if unterminated).
+fn skip_json_string(ptr: std.ffi.Ptr<u8>, len: u64, pos: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = pos + 1u64
+    while i < len {
+        let b: u8 = ptr.read_at(i)
+        if b == 92u8 {
+            i += 2u64
+        } else if b == 34u8 {
+            return i + 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    len
+}
+
+/// Look up a numeric key in a flat JSON object (`{"mix":1e-7}`), supporting full
+/// RFC 8259 numbers (sign, fraction, `e`/`E` exponent, and token termination).
 pub fn config_f32(cfg: ConfigView, key: str, fallback: f32) -> f32 needs { std.Unsafe } {
     if cfg.ptr.is_null() || cfg.len == 0u64 { return fallback }
     let ptr = cfg.ptr
     let len = cfg.len
     let klen: u64 = key.len()
     let i: u64 = 0u64
-    while i + klen + 2u64 < len {
-        if ptr.read_at(i) == 34u8 {
-            let matched: bool = true
-            let j: u64 = 0u64
-            while j < klen {
-                if ptr.read_at(i + 1u64 + j) != key.byte(j) {
-                    matched = false
-                    break
-                }
-                j += 1u64
-            }
-            if matched && ptr.read_at(i + 1u64 + klen) == 34u8 {
-                let p: u64 = i + 2u64 + klen
-                while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
-                    p += 1u64
-                }
-                if p < len && ptr.read_at(p) == 58u8 {
-                    p += 1u64
-                    while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
-                        p += 1u64
+    let depth: u64 = 0u64
+    let bracket_depth: u64 = 0u64
+    let expect_key: bool = false
+
+    while i < len {
+        let b: u8 = ptr.read_at(i)
+        if is_json_ws(b) {
+            i += 1u64
+        } else if b == 123u8 {
+            depth += 1u64
+            expect_key = depth == 1u64 && bracket_depth == 0u64
+            i += 1u64
+        } else if b == 125u8 {
+            if depth > 0u64 { depth -= 1u64 }
+            expect_key = false
+            i += 1u64
+        } else if b == 91u8 {
+            bracket_depth += 1u64
+            expect_key = false
+            i += 1u64
+        } else if b == 93u8 {
+            if bracket_depth > 0u64 { bracket_depth -= 1u64 }
+            expect_key = false
+            i += 1u64
+        } else if b == 44u8 {
+            expect_key = depth == 1u64 && bracket_depth == 0u64
+            i += 1u64
+        } else if b == 34u8 {
+            let end_str: u64 = skip_json_string(ptr, len, i)
+            if expect_key && depth == 1u64 && end_str > i + 1u64 && (end_str - i - 2u64) == klen {
+                let matched: bool = true
+                let j: u64 = 0u64
+                while j < klen {
+                    if ptr.read_at(i + 1u64 + j) != key.byte(j) {
+                        matched = false
+                        break
                     }
-                    let neg: bool = false
-                    if p < len && ptr.read_at(p) == 45u8 {
-                        neg = true
+                    j += 1u64
+                }
+                if matched {
+                    let p: u64 = end_str
+                    while p < len && is_json_ws(ptr.read_at(p)) { p += 1u64 }
+                    if p < len && ptr.read_at(p) == 58u8 {
                         p += 1u64
-                    } else if p < len && ptr.read_at(p) == 43u8 {
-                        p += 1u64
-                    }
-                    let val: f64 = 0.0
-                    let digits: u64 = 0u64
-                    while p < len {
-                        let b: u8 = ptr.read_at(p)
-                        if b >= 48u8 && b <= 57u8 {
-                            val = val * 10.0 + (b - 48u8).to_f64()
-                            digits += 1u64
+                        while p < len && is_json_ws(ptr.read_at(p)) { p += 1u64 }
+                        let neg: bool = false
+                        if p < len && ptr.read_at(p) == 45u8 {
+                            neg = true
                             p += 1u64
-                        } else {
-                            break
                         }
-                    }
-                    if p < len && ptr.read_at(p) == 46u8 {
-                        p += 1u64
-                        let scale: f64 = 0.1
+                        let val: f64 = 0.0
+                        let int_digits: u64 = 0u64
                         while p < len {
-                            let b: u8 = ptr.read_at(p)
-                            if b >= 48u8 && b <= 57u8 {
-                                val = val + (b - 48u8).to_f64() * scale
-                                scale = scale * 0.1
-                                digits += 1u64
+                            let db: u8 = ptr.read_at(p)
+                            if db >= 48u8 && db <= 57u8 {
+                                val = val * 10.0 + (db - 48u8).to_f64()
+                                int_digits += 1u64
                                 p += 1u64
                             } else {
                                 break
                             }
                         }
-                    }
-                    if digits > 0u64 {
-                        let signed: f64 = if neg { 0.0 - val } else { val }
-                        let out: f32 = signed.to_f32()
-                        if is_finite(out) { return out }
+                        let valid_num: bool = int_digits > 0u64
+                        if valid_num && p < len && ptr.read_at(p) == 46u8 {
+                            p += 1u64
+                            let scale: f64 = 0.1
+                            let frac_digits: u64 = 0u64
+                            while p < len {
+                                let db: u8 = ptr.read_at(p)
+                                if db >= 48u8 && db <= 57u8 {
+                                    val = val + (db - 48u8).to_f64() * scale
+                                    scale = scale * 0.1
+                                    frac_digits += 1u64
+                                    p += 1u64
+                                } else {
+                                    break
+                                }
+                            }
+                            if frac_digits == 0u64 { valid_num = false }
+                        }
+                        let exp_val: i64 = 0i64
+                        let has_exp: bool = false
+                        if valid_num && p < len && (ptr.read_at(p) == 101u8 || ptr.read_at(p) == 69u8) {
+                            has_exp = true
+                            p += 1u64
+                            let exp_neg: bool = false
+                            if p < len && ptr.read_at(p) == 45u8 {
+                                exp_neg = true
+                                p += 1u64
+                            } else if p < len && ptr.read_at(p) == 43u8 {
+                                p += 1u64
+                            }
+                            let exp_digits: u64 = 0u64
+                            let exp_mag: i64 = 0i64
+                            while p < len {
+                                let db: u8 = ptr.read_at(p)
+                                if db >= 48u8 && db <= 57u8 {
+                                    if exp_mag < 10000i64 {
+                                        exp_mag = exp_mag * 10i64 + (db - 48u8).to_i64()
+                                    }
+                                    exp_digits += 1u64
+                                    p += 1u64
+                                } else {
+                                    break
+                                }
+                            }
+                            if exp_digits == 0u64 {
+                                valid_num = false
+                            } else {
+                                exp_val = if exp_neg { 0i64 - exp_mag } else { exp_mag }
+                            }
+                        }
+                        if valid_num && (p == len || is_json_num_end(ptr.read_at(p))) {
+                            if has_exp {
+                                if exp_val > 308i64 {
+                                    return fallback
+                                } else if exp_val < -324i64 {
+                                    val = 0.0
+                                } else {
+                                    val = val * std.f64.pow(10.0, exp_val.to_f64())
+                                }
+                            }
+                            let signed: f64 = if neg { 0.0 - val } else { val }
+                            let out: f32 = signed.to_f32()
+                            if is_finite(out) { return out }
+                        }
+                        return fallback
                     }
                 }
             }
+            expect_key = false
+            i = end_str
+        } else {
+            expect_key = false
+            i += 1u64
         }
-        i += 1u64
     }
     fallback
 }
@@ -317,9 +442,14 @@ pub fn fill_buf(dst: std.ffi.MutPtr<f32>, n: u64, v: f32) needs { std.Unsafe } {
 }
 
 // ---------------------------------------------------------------------------
-// Generic `manifold-node-v1` Host Envelope & Hot-Reload State Handoff
+// Generic `manifold-node-v1` Host Envelope & POD Hot-Reload State Handoff
 // ---------------------------------------------------------------------------
 
+/// Host envelope for strictly pointer-free (`@repr(C) @derive(Copy)`) DSP state.
+///
+/// Types that own heap buffers (such as `Ring`) deliberately do NOT implement
+/// `std.Copy`, so Blood's type checker refuses raw byte state transfer for them.
+/// Setting `schema_hash = 0u64` also explicitly disables raw state export/import.
 @repr(C) @derive(Copy)
 pub struct NodeEnvelope<T: std.Copy> {
     pub state: T,
@@ -366,6 +496,9 @@ pub fn host_manifest_copy(manifest: str, ptr: std.ffi.MutPtr<u8>, cap: std.ffi.C
 }
 
 /// Allocate a stereo `NodeEnvelope<T>` plus 4 planar float buffers (`in_l`, `in_r`, `out_l`, `out_r`).
+///
+/// `T` MUST be a pointer-free `@repr(C) @derive(Copy)` POD state struct. Pass `schema_hash = 0u64`
+/// to opt out of raw byte state transfer.
 pub fn host_create_stereo<T: std.Copy>(
     schema_hash: u64,
     max_frames: std.ffi.CSize,
@@ -469,16 +602,20 @@ pub fn host_state_schema<T: std.Copy>(handle: std.ffi.MutPtr<u8>) -> u64 needs {
 pub fn host_state_size<T: std.Copy>(handle: std.ffi.MutPtr<u8>) -> std.ffi.CSize needs { std.Unsafe } {
     if handle.is_null() { return std.ffi.CSize.from_u64(0u64) }
     let env_ptr: std.ffi.MutPtr<NodeEnvelope<T>> = std.ffi.MutPtr.from_raw<NodeEnvelope<T>>(handle.raw())
-    std.ffi.CSize.from_u64(env_ptr.read().state_bytes)
+    let env: NodeEnvelope<T> = env_ptr.read()
+    if env.schema_hash == 0u64 { return std.ffi.CSize.from_u64(0u64) }
+    std.ffi.CSize.from_u64(env.state_bytes)
 }
 
-/// Copies the `@repr(C)` DSP state bytes into `dst[..cap]`, returning bytes copied (0 on mismatch).
+/// Copies the `@repr(C)` POD DSP state bytes into `dst[..cap]`, returning bytes copied (0 on mismatch).
 pub fn host_export_state<T: std.Copy>(
     handle: std.ffi.MutPtr<u8>,
     dst: std.ffi.MutPtr<u8>,
     cap: std.ffi.CSize
 ) -> std.ffi.CSize needs { std.Unsafe } {
     if handle.is_null() || dst.is_null() { return std.ffi.CSize.from_u64(0u64) }
+    let env_ptr: std.ffi.MutPtr<NodeEnvelope<T>> = std.ffi.MutPtr.from_raw<NodeEnvelope<T>>(handle.raw())
+    if env_ptr.read().schema_hash == 0u64 { return std.ffi.CSize.from_u64(0u64) }
     let sz: u64 = std.mem.size_of<T>()
     if cap.to_u64() < sz { return std.ffi.CSize.from_u64(0u64) }
     let src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(handle.raw())
@@ -490,18 +627,18 @@ pub fn host_export_state<T: std.Copy>(
     std.ffi.CSize.from_u64(sz)
 }
 
-/// Imports `@repr(C)` DSP state bytes ONLY when `schema_hash` and `len == size_of<T>()` match.
+/// Imports `@repr(C)` POD DSP state bytes ONLY when `schema_hash != 0`, matches, and `len == size_of<T>()`.
 pub fn host_import_state<T: std.Copy>(
     handle: std.ffi.MutPtr<u8>,
     schema_hash: u64,
     src: std.ffi.Ptr<u8>,
     len: std.ffi.CSize
 ) -> u32 needs { std.Unsafe } {
-    if handle.is_null() || src.is_null() { return 0u32 }
+    if handle.is_null() || src.is_null() || schema_hash == 0u64 { return 0u32 }
     let env_ptr: std.ffi.MutPtr<NodeEnvelope<T>> = std.ffi.MutPtr.from_raw<NodeEnvelope<T>>(handle.raw())
     let env: NodeEnvelope<T> = env_ptr.read()
     let sz: u64 = std.mem.size_of<T>()
-    if env.schema_hash != schema_hash || len.to_u64() != sz {
+    if env.schema_hash == 0u64 || env.schema_hash != schema_hash || len.to_u64() != sz {
         return 0u32
     }
     let dst: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(handle.raw())
@@ -520,4 +657,53 @@ test "sdk fast math and DcBlocker sanity" {
     let dc = dc_blocker_new(48000.0f32, 10.0f32)
     let y = dc_blocker_process(mut dc, 1.0f32)
     assert is_finite(y)
+}
+
+test "sdk config_f32 parses scientific notation and rejects malformed tokens" {
+    let arena = std.arena.SlabArena.new()
+    let base: u64 = arena.alloc_bytes(256u64, 16u64)
+    assert base != 0u64
+    provide { std.Unsafe } {
+        let buf: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(base)
+        // Test 1: {"mix":1e-7,"a":-2.5e-3,"b":1.25E+2}
+        let s1: str = "{\"mix\":1e-7,\"a\":-2.5e-3,\"b\":1.25E+2}"
+        let i: u64 = 0u64
+        while i < s1.len() { buf.write_at(i, s1.byte(i)); i += 1u64 }
+        let c1 = ConfigView { ptr: std.ffi.Ptr.as_const<u8>(buf), len: s1.len() }
+        let mix = config_f32(c1, "mix", 0.5f32)
+        assert abs(mix - 1.0e-7f32) < 1.0e-9f32
+        let a = config_f32(c1, "a", 0.0f32)
+        assert abs(a - (-2.5e-3f32)) < 1.0e-6f32
+        let b = config_f32(c1, "b", 0.0f32)
+        assert abs(b - 125.0f32) < 1.0e-4f32
+
+        // Test 2: string value containing fake key must be ignored
+        let s2: str = "{\"note\":\"\\\"mix\\\":99\",\"mix\":0.25}"
+        i = 0u64
+        while i < s2.len() { buf.write_at(i, s2.byte(i)); i += 1u64 }
+        let c2 = ConfigView { ptr: std.ffi.Ptr.as_const<u8>(buf), len: s2.len() }
+        assert abs(config_f32(c2, "mix", 0.5f32) - 0.25f32) < 1.0e-6f32
+
+        // Test 3: malformed tokens must fall back cleanly
+        let s3: str = "{\"bad1\":1e-7foo,\"bad2\":1e,\"bad3\":1.2.3,\"bad4\":+1.0}"
+        i = 0u64
+        while i < s3.len() { buf.write_at(i, s3.byte(i)); i += 1u64 }
+        let c3 = ConfigView { ptr: std.ffi.Ptr.as_const<u8>(buf), len: s3.len() }
+        assert abs(config_f32(c3, "bad1", 0.42f32) - 0.42f32) < 1.0e-6f32
+        assert abs(config_f32(c3, "bad2", 0.42f32) - 0.42f32) < 1.0e-6f32
+        assert abs(config_f32(c3, "bad3", 0.42f32) - 0.42f32) < 1.0e-6f32
+        assert abs(config_f32(c3, "bad4", 0.42f32) - 0.42f32) < 1.0e-6f32
+    }
+    std.arena.SlabArena.free(move arena)
+}
+
+test "sdk null Ring safely returns silence instead of dereferencing null" {
+    provide { std.Unsafe } {
+        let r = Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
+        let c = clock_new()
+        assert !ring_is_valid(mut r)
+        ring_put(mut r, c, 0.5f32)
+        clock_advance(mut c, 1u64)
+        assert ring_read(mut r, c, 1.0f32) == 0.0f32
+    }
 }

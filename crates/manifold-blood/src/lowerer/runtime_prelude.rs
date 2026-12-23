@@ -7,6 +7,7 @@ pub const BLOOD_RUNTIME_HELPERS: &str = r#"
 const SILENCE: f32 = 5.0e-7f32
 const RING_MAX_CHUNK: u64 = 32u64
 const RING_GUARD: u64 = 3u64
+const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
 const LN_2_F32: f32 = 0.6931471805599453f32
 const LOG2_E_F32: f32 = 1.4426950408889634f32
 const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
@@ -200,6 +201,9 @@ fn next_pow2_min64(v: u64) -> u64 {
 }
 
 fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
+    if max_delay > RING_MAX_DELAY_CAP {
+        return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
+    }
     let cap: u64 = next_pow2_min64(max_delay + 4u64 + RING_MAX_CHUNK)
     let len: u64 = cap + RING_GUARD
     let raw: std.ffi.MutPtr<u8> = RtMem.alloc(
@@ -207,10 +211,16 @@ fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
         std.ffi.CSize.from_u64(16u64)
     )
     let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
-    if !ptr.is_null() {
-        fill_buf(ptr, len, 0.0f32)
+    if ptr.is_null() {
+        return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
     }
+    fill_buf(ptr, len, 0.0f32)
     Ring { buf: ptr, mask: cap - 1u64 }
+}
+
+@inline
+fn ring_is_valid(r: Ring) -> bool {
+    !r.buf.is_null() && r.mask >= 63u64
 }
 
 fn ring_free(mut r: Ring) needs { RtMem, std.Unsafe } {
@@ -219,16 +229,19 @@ fn ring_free(mut r: Ring) needs { RtMem, std.Unsafe } {
         let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(r.buf.raw())
         RtMem.free(raw, std.ffi.CSize.from_u64(len * 4u64))
         r.buf = std.ffi.MutPtr.null<f32>()
+        r.mask = 0u64
     }
 }
 
 @inline @overflow(wrap)
 fn ring_max_delay(r: Ring) -> f32 {
+    if r.mask < 63u64 { return 1.0f32 }
     (r.mask + 1u64 - 4u64 - RING_MAX_CHUNK).to_f32()
 }
 
 @inline @overflow(wrap)
 fn ring_store(r: Ring, at: u64, val: f32) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
     let idx: u64 = at & r.mask
     r.buf.write_at(idx, val)
     if idx < RING_GUARD {
@@ -238,6 +251,7 @@ fn ring_store(r: Ring, at: u64, val: f32) needs { std.Unsafe } {
 
 @inline @overflow(wrap)
 fn ring_seal(r: Ring, clock: Clock) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
     ring_store(r, clock.write - 1u64, 0.0f32)
     ring_store(r, clock.write - 2u64, 0.0f32)
     ring_store(r, clock.write - 3u64, 0.0f32)
@@ -245,18 +259,20 @@ fn ring_seal(r: Ring, clock: Clock) needs { std.Unsafe } {
 
 @inline @overflow(wrap)
 fn ring_put(r: Ring, clock: Clock, value: f32) needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return }
     let clean: f32 = if abs_f32(value) < 1.0e6f32 { value } else { 0.0f32 }
     ring_store(r, clock.write, clean)
 }
 
 @inline @overflow(wrap)
 fn ring_read_int(r: Ring, clock: Clock, whole: u64) -> f32 needs { std.Unsafe } {
-    if whole > clock.live { return 0.0f32 }
+    if r.buf.is_null() || r.mask < 63u64 || whole > clock.live { return 0.0f32 }
     r.buf.read_at((clock.write - whole) & r.mask)
 }
 
 @inline @overflow(wrap)
 fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
+    if r.buf.is_null() || r.mask < 63u64 { return 0.0f32 }
     let delay: f32 = clamp_f32(delay_in, 1.0f32, ring_max_delay(r))
     let whole: u64 = delay.to_u64()
     if whole > clock.live { return 0.0f32 }
@@ -320,74 +336,171 @@ fn bytes_match_str(ptr: std.ffi.Ptr<u8>, len: u64, expected: str) -> bool needs 
     true
 }
 
+@inline
+fn is_json_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+@inline
+fn is_json_num_end(b: u8) -> bool {
+    is_json_ws(b) || b == 44u8 || b == 125u8 || b == 93u8
+}
+
+fn skip_json_string(ptr: std.ffi.Ptr<u8>, len: u64, pos: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = pos + 1u64
+    while i < len {
+        let b: u8 = ptr.read_at(i)
+        if b == 92u8 {
+            i += 2u64
+        } else if b == 34u8 {
+            return i + 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    len
+}
+
 fn parse_json_f32(ptr: std.ffi.Ptr<u8>, len: u64, key: str, fallback: f32) -> f32 needs { std.Unsafe } {
     if ptr.is_null() || len == 0u64 { return fallback }
     let klen: u64 = key.len()
     let i: u64 = 0u64
-    while i + klen + 2u64 < len {
-        if ptr.read_at(i) == 34u8 {
-            let matched: bool = true
-            let j: u64 = 0u64
-            while j < klen {
-                if ptr.read_at(i + 1u64 + j) != key.byte(j) {
-                    matched = false
-                    break
-                }
-                j += 1u64
-            }
-            if matched && ptr.read_at(i + 1u64 + klen) == 34u8 {
-                let p: u64 = i + 2u64 + klen
-                while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
-                    p += 1u64
-                }
-                if p < len && ptr.read_at(p) == 58u8 {
-                    p += 1u64
-                    while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
-                        p += 1u64
+    let depth: u64 = 0u64
+    let bracket_depth: u64 = 0u64
+    let expect_key: bool = false
+
+    while i < len {
+        let b: u8 = ptr.read_at(i)
+        if is_json_ws(b) {
+            i += 1u64
+        } else if b == 123u8 {
+            depth += 1u64
+            expect_key = depth == 1u64 && bracket_depth == 0u64
+            i += 1u64
+        } else if b == 125u8 {
+            if depth > 0u64 { depth -= 1u64 }
+            expect_key = false
+            i += 1u64
+        } else if b == 91u8 {
+            bracket_depth += 1u64
+            expect_key = false
+            i += 1u64
+        } else if b == 93u8 {
+            if bracket_depth > 0u64 { bracket_depth -= 1u64 }
+            expect_key = false
+            i += 1u64
+        } else if b == 44u8 {
+            expect_key = depth == 1u64 && bracket_depth == 0u64
+            i += 1u64
+        } else if b == 34u8 {
+            let end_str: u64 = skip_json_string(ptr, len, i)
+            if expect_key && depth == 1u64 && end_str > i + 1u64 && (end_str - i - 2u64) == klen {
+                let matched: bool = true
+                let j: u64 = 0u64
+                while j < klen {
+                    if ptr.read_at(i + 1u64 + j) != key.byte(j) {
+                        matched = false
+                        break
                     }
-                    let neg: bool = false
-                    if p < len && ptr.read_at(p) == 45u8 {
-                        neg = true
+                    j += 1u64
+                }
+                if matched {
+                    let p: u64 = end_str
+                    while p < len && is_json_ws(ptr.read_at(p)) { p += 1u64 }
+                    if p < len && ptr.read_at(p) == 58u8 {
                         p += 1u64
-                    } else if p < len && ptr.read_at(p) == 43u8 {
-                        p += 1u64
-                    }
-                    let val: f64 = 0.0
-                    let digits: u64 = 0u64
-                    while p < len {
-                        let b: u8 = ptr.read_at(p)
-                        if b >= 48u8 && b <= 57u8 {
-                            val = val * 10.0 + (b - 48u8).to_f64()
-                            digits += 1u64
+                        while p < len && is_json_ws(ptr.read_at(p)) { p += 1u64 }
+                        let neg: bool = false
+                        if p < len && ptr.read_at(p) == 45u8 {
+                            neg = true
                             p += 1u64
-                        } else {
-                            break
                         }
-                    }
-                    if p < len && ptr.read_at(p) == 46u8 {
-                        p += 1u64
-                        let scale: f64 = 0.1
+                        let val: f64 = 0.0
+                        let int_digits: u64 = 0u64
                         while p < len {
-                            let b: u8 = ptr.read_at(p)
-                            if b >= 48u8 && b <= 57u8 {
-                                val = val + (b - 48u8).to_f64() * scale
-                                scale = scale * 0.1
-                                digits += 1u64
+                            let db: u8 = ptr.read_at(p)
+                            if db >= 48u8 && db <= 57u8 {
+                                val = val * 10.0 + (db - 48u8).to_f64()
+                                int_digits += 1u64
                                 p += 1u64
                             } else {
                                 break
                             }
                         }
-                    }
-                    if digits > 0u64 {
-                        let signed: f64 = if neg { 0.0 - val } else { val }
-                        let out: f32 = signed.to_f32()
-                        if is_finite_f32(out) { return out }
+                        let valid_num: bool = int_digits > 0u64
+                        if valid_num && p < len && ptr.read_at(p) == 46u8 {
+                            p += 1u64
+                            let scale: f64 = 0.1
+                            let frac_digits: u64 = 0u64
+                            while p < len {
+                                let db: u8 = ptr.read_at(p)
+                                if db >= 48u8 && db <= 57u8 {
+                                    val = val + (db - 48u8).to_f64() * scale
+                                    scale = scale * 0.1
+                                    frac_digits += 1u64
+                                    p += 1u64
+                                } else {
+                                    break
+                                }
+                            }
+                            if frac_digits == 0u64 { valid_num = false }
+                        }
+                        let exp_val: i64 = 0i64
+                        let has_exp: bool = false
+                        if valid_num && p < len && (ptr.read_at(p) == 101u8 || ptr.read_at(p) == 69u8) {
+                            has_exp = true
+                            p += 1u64
+                            let exp_neg: bool = false
+                            if p < len && ptr.read_at(p) == 45u8 {
+                                exp_neg = true
+                                p += 1u64
+                            } else if p < len && ptr.read_at(p) == 43u8 {
+                                p += 1u64
+                            }
+                            let exp_digits: u64 = 0u64
+                            let exp_mag: i64 = 0i64
+                            while p < len {
+                                let db: u8 = ptr.read_at(p)
+                                if db >= 48u8 && db <= 57u8 {
+                                    if exp_mag < 10000i64 {
+                                        exp_mag = exp_mag * 10i64 + (db - 48u8).to_i64()
+                                    }
+                                    exp_digits += 1u64
+                                    p += 1u64
+                                } else {
+                                    break
+                                }
+                            }
+                            if exp_digits == 0u64 {
+                                valid_num = false
+                            } else {
+                                exp_val = if exp_neg { 0i64 - exp_mag } else { exp_mag }
+                            }
+                        }
+                        if valid_num && (p == len || is_json_num_end(ptr.read_at(p))) {
+                            if has_exp {
+                                if exp_val > 308i64 {
+                                    return fallback
+                                } else if exp_val < -324i64 {
+                                    val = 0.0
+                                } else {
+                                    val = val * std.f64.pow(10.0, exp_val.to_f64())
+                                }
+                            }
+                            let signed: f64 = if neg { 0.0 - val } else { val }
+                            let out: f32 = signed.to_f32()
+                            if is_finite_f32(out) { return out }
+                        }
+                        return fallback
                     }
                 }
             }
+            expect_key = false
+            i = end_str
+        } else {
+            expect_key = false
+            i += 1u64
         }
-        i += 1u64
     }
     fallback
 }
@@ -431,18 +544,38 @@ void *manifold_blood_scratch(size_t len) {
 }
 #else
 #include <stdlib.h>
+#include <string.h>
 
-static _Thread_local void *g_scratch = NULL;
-static _Thread_local size_t g_scratch_cap = 0;
+#if defined(_WIN32)
+#include <malloc.h>
+
+static __declspec(thread) void *g_scratch = NULL;
+static __declspec(thread) size_t g_scratch_cap = 0;
+
+static size_t normalize_align(size_t align) {
+    size_t a = sizeof(void *);
+    if (a < 16) {
+        a = 16;
+    }
+    while (a < align && a < (1u << 20)) {
+        a <<= 1;
+    }
+    return a;
+}
 
 void *manifold_blood_alloc(size_t len, size_t align) {
-    (void)align;
-    return calloc(1, len ? len : 16);
+    size_t n = len ? len : 16;
+    size_t a = normalize_align(align);
+    void *ptr = _aligned_malloc(n, a);
+    if (ptr) {
+        memset(ptr, 0, n);
+    }
+    return ptr;
 }
 
 void manifold_blood_free(void *ptr, size_t len) {
     (void)len;
-    free(ptr);
+    _aligned_free(ptr);
 }
 
 void *manifold_blood_scratch(size_t len) {
@@ -457,5 +590,84 @@ void *manifold_blood_scratch(size_t len) {
     }
     return g_scratch;
 }
+#else
+#include <pthread.h>
+
+typedef struct ScratchNode {
+    void *buf;
+    size_t cap;
+    struct ScratchNode *next;
+} ScratchNode;
+
+static pthread_mutex_t g_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
+static ScratchNode *g_scratch_head = NULL;
+static _Thread_local ScratchNode *g_thread_scratch = NULL;
+
+static size_t normalize_align(size_t align) {
+    size_t a = sizeof(void *);
+    if (a < 16) {
+        a = 16;
+    }
+    while (a < align && a < (1u << 20)) {
+        a <<= 1;
+    }
+    return a;
+}
+
+__attribute__((destructor))
+static void manifold_blood_scratch_cleanup(void) {
+    pthread_mutex_lock(&g_scratch_mu);
+    ScratchNode *cur = g_scratch_head;
+    g_scratch_head = NULL;
+    pthread_mutex_unlock(&g_scratch_mu);
+    while (cur) {
+        ScratchNode *next = cur->next;
+        free(cur->buf);
+        free(cur);
+        cur = next;
+    }
+}
+
+void *manifold_blood_alloc(size_t len, size_t align) {
+    size_t n = len ? len : 16;
+    size_t a = normalize_align(align);
+    void *ptr = NULL;
+    if (posix_memalign(&ptr, a, n) != 0 || !ptr) {
+        return NULL;
+    }
+    memset(ptr, 0, n);
+    return ptr;
+}
+
+void manifold_blood_free(void *ptr, size_t len) {
+    (void)len;
+    free(ptr);
+}
+
+void *manifold_blood_scratch(size_t len) {
+    size_t want = len ? len : 16;
+    ScratchNode *node = g_thread_scratch;
+    if (!node) {
+        node = (ScratchNode *)calloc(1, sizeof(ScratchNode));
+        if (!node) {
+            return NULL;
+        }
+        pthread_mutex_lock(&g_scratch_mu);
+        node->next = g_scratch_head;
+        g_scratch_head = node;
+        pthread_mutex_unlock(&g_scratch_mu);
+        g_thread_scratch = node;
+    }
+    if (want > node->cap) {
+        void *next = realloc(node->buf, want);
+        if (!next) {
+            return NULL;
+        }
+        node->buf = next;
+        node->cap = want;
+    }
+    return node->buf;
+}
+#endif
 #endif
 "#;
