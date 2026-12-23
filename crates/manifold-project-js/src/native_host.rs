@@ -788,6 +788,27 @@ impl NativeScriptAudio {
         self.active.processor.io_layout()
     }
 
+    /// Audio-thread reset of prepared signal state; host controls and assets stay loaded.
+    pub fn reset_processing(&mut self) {
+        self.active.processor.reset_processing();
+        self.event_scratch.clear();
+    }
+
+    /// Prepared end-to-end latency in samples.
+    pub fn latency_samples(&self) -> usize {
+        self.active.processor.latency_samples()
+    }
+
+    /// Declared maximum signal tail length in samples, if finite.
+    pub fn tail_samples(&self) -> Option<u32> {
+        self.active.processor.tail_samples()
+    }
+
+    /// Prepared host parameter descriptors in stable order.
+    pub fn host_parameters(&self) -> &[HostParameter] {
+        self.active.processor.host_parameters()
+    }
+
     pub fn process(&mut self, block: AudioBlock<'_>) -> Result<(), NativeError> {
         self.process_inner(block, None)
     }

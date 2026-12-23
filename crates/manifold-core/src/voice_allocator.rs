@@ -10,6 +10,8 @@ use crate::events::EventKind;
 pub struct VoiceLane {
     pub active: bool,
     pub gate: bool,
+    /// True when the key was released while CC 64 sustain pedal was held.
+    pub sustained: bool,
     pub channel: u8,
     pub note: u8,
     pub velocity: f32,
@@ -35,6 +37,7 @@ pub struct VoiceAllocator {
     bend_ratio: [f64; 16],
     channel_slide: [f32; 16],
     channel_pressure: [f32; 16],
+    sustain_pedal: [bool; 16],
     bend_range: f32,
     /// 0 = Off (standard MIDI), 1 = MPE Lower Zone (master ch 0, members 1..=15),
     /// 2 = MPE Upper Zone (master ch 15, members 0..=14).
@@ -51,6 +54,7 @@ impl VoiceAllocator {
             bend_ratio: [1.0; 16],
             channel_slide: [0.0; 16],
             channel_pressure: [0.0; 16],
+            sustain_pedal: [false; 16],
             bend_range: 2.0,
             mpe_mode: 0,
             mpe_bend_range: 48.0,
@@ -65,6 +69,14 @@ impl VoiceAllocator {
             2 => Some(15),
             _ => None,
         }
+    }
+
+    #[inline]
+    fn is_sustained(&self, ch: u8) -> bool {
+        self.sustain_pedal[usize::from(ch & 15)]
+            || self
+                .master_channel()
+                .is_some_and(|m| self.sustain_pedal[usize::from(m)])
     }
 
     pub fn voices(&self) -> usize {
@@ -136,6 +148,7 @@ impl VoiceAllocator {
         self.bend_ratio = [1.0; 16];
         self.channel_slide = [0.0; 16];
         self.channel_pressure = [0.0; 16];
+        self.sustain_pedal = [false; 16];
         self.stamp = 0;
     }
 
@@ -179,17 +192,34 @@ impl VoiceAllocator {
     }
 
     pub fn event(&mut self, event: EventKind) {
+        if matches!(event, EventKind::Panic) {
+            self.sustain_pedal = [false; 16];
+            self.bend_ratio = [1.0; 16];
+            self.channel_slide = [0.0; 16];
+            self.channel_pressure = [0.0; 16];
+            for lane in &mut self.lanes {
+                lane.gate = false;
+                lane.sustained = false;
+                lane.note_pressure = 0.0;
+                lane.note_slide = 0.0;
+                lane.note_tuning_semitones = 0.0;
+                if lane.level.is_none() {
+                    lane.active = false;
+                }
+            }
+            return;
+        }
         match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,
                 note,
                 velocity,
             } if velocity > 0 => {
+                let ch = channel & 15;
+                let ch_idx = usize::from(ch);
                 let index = self.choose();
                 self.stamp = self.stamp.wrapping_add(1);
                 let level = self.lanes[index].level;
-                let ch = channel & 15;
-                let ch_idx = usize::from(ch);
                 let init_pressure = if self.mpe_mode != 0 {
                     self.channel_pressure[ch_idx]
                 } else {
@@ -198,6 +228,7 @@ impl VoiceAllocator {
                 self.lanes[index] = VoiceLane {
                     active: true,
                     gate: true,
+                    sustained: false,
                     channel: ch,
                     note,
                     velocity: f32::from(velocity) / 127.0,
@@ -209,12 +240,18 @@ impl VoiceAllocator {
                 };
             }
             EventKind::NoteOn { channel, note, .. } | EventKind::NoteOff { channel, note } => {
+                let ch = channel & 15;
+                let pedal_down = self.is_sustained(ch);
                 for lane in &mut self.lanes {
-                    if lane.active && lane.gate && lane.note == note && lane.channel == channel & 15
-                    {
-                        lane.gate = false;
-                        if lane.level.is_none() {
-                            lane.active = false;
+                    if lane.active && lane.gate && lane.note == note && lane.channel == ch {
+                        if pedal_down {
+                            lane.sustained = true;
+                        } else {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                            }
                         }
                     }
                 }
@@ -232,10 +269,109 @@ impl VoiceAllocator {
                 self.bend_ratio[usize::from(ch)] = 2f64.powf(semitones / 12.0);
             }
             EventKind::AllNotesOff => {
+                let master_sustained = self
+                    .master_channel()
+                    .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
                 for lane in &mut self.lanes {
-                    lane.gate = false;
-                    if lane.level.is_none() {
-                        lane.active = false;
+                    if lane.active && lane.gate {
+                        if master_sustained || self.sustain_pedal[usize::from(lane.channel)] {
+                            lane.sustained = true;
+                        } else {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                            }
+                        }
+                    }
+                }
+            }
+            EventKind::ControlChange {
+                channel,
+                controller: 64,
+                value,
+            } => {
+                let ch = channel & 15;
+                let down = value >= 64;
+                let is_master = self.master_channel() == Some(ch);
+                self.sustain_pedal[usize::from(ch)] = down;
+                if !down {
+                    let master_sustained = self
+                        .master_channel()
+                        .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
+                    for lane in &mut self.lanes {
+                        let lane_sustained =
+                            master_sustained || self.sustain_pedal[usize::from(lane.channel)];
+                        if lane.active
+                            && lane.sustained
+                            && (is_master || lane.channel == ch)
+                            && !lane_sustained
+                        {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                            }
+                        }
+                    }
+                }
+            }
+            EventKind::ControlChange {
+                channel,
+                controller: 120,
+                ..
+            } => {
+                // MIDI All Sound Off: release held and sustained lanes on this
+                // channel (or the whole MPE zone on Master Channel) immediately
+                // and clear sustain/expression state.
+                let ch = channel & 15;
+                let is_master = self.master_channel() == Some(ch);
+                if is_master {
+                    self.sustain_pedal = [false; 16];
+                    self.channel_slide = [0.0; 16];
+                    self.channel_pressure = [0.0; 16];
+                } else {
+                    let ch_idx = usize::from(ch);
+                    self.sustain_pedal[ch_idx] = false;
+                    self.channel_slide[ch_idx] = 0.0;
+                    self.channel_pressure[ch_idx] = 0.0;
+                }
+                for lane in &mut self.lanes {
+                    if is_master || lane.channel == ch {
+                        lane.gate = false;
+                        lane.sustained = false;
+                        lane.note_pressure = 0.0;
+                        lane.note_slide = 0.0;
+                        lane.note_tuning_semitones = 0.0;
+                        if lane.level.is_none() {
+                            lane.active = false;
+                        }
+                    }
+                }
+            }
+            EventKind::ControlChange {
+                channel,
+                controller: 123,
+                ..
+            } => {
+                // MIDI CC 123 (All Notes Off): sustain-preserving release on
+                // this channel (or all zone channels when sent on MPE Master).
+                let ch = channel & 15;
+                let is_master = self.master_channel() == Some(ch);
+                let master_sustained = self
+                    .master_channel()
+                    .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
+                for lane in &mut self.lanes {
+                    if lane.active && lane.gate && (is_master || lane.channel == ch) {
+                        if master_sustained || self.sustain_pedal[usize::from(lane.channel)] {
+                            lane.sustained = true;
+                        } else {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                            }
+                        }
                     }
                 }
             }
@@ -411,5 +547,152 @@ mod tests {
         assert!(allocator.lane(0).unwrap().active, "still releasing");
         allocator.report_level(0, Some(0.0));
         assert!(!allocator.lane(0).unwrap().active);
+    }
+
+    #[test]
+    fn cc64_sustain_holds_gates_until_pedal_up_and_panic_releases_immediately() {
+        let mut allocator = VoiceAllocator::new(2);
+        allocator.report_level(0, Some(0.0));
+        allocator.report_level(1, Some(0.0));
+
+        // Sustain down, strike C4 & E4, then release keys: gates stay high.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 127,
+        });
+        allocator.event(on(60, 100));
+        allocator.event(on(64, 90));
+        allocator.report_level(0, Some(0.8));
+        allocator.report_level(1, Some(0.7));
+        allocator.event(off(60));
+        assert_eq!(
+            allocator.outputs(0)[0],
+            1.0,
+            "sustained note keeps gate high"
+        );
+        assert!(allocator.lane(0).unwrap().sustained);
+
+        // Pedal up drops sustained gates cleanly, including notes held by AllNotesOff.
+        allocator.event(EventKind::AllNotesOff);
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        assert_eq!(allocator.outputs(1)[0], 1.0);
+
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 0,
+        });
+        assert_eq!(allocator.outputs(0)[0], 0.0);
+        assert_eq!(allocator.outputs(1)[0], 0.0);
+        allocator.report_level(0, Some(0.0));
+        allocator.report_level(1, Some(0.0));
+
+        // Hold sustain again + expression + pitch bend, then Panic must clear all.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 127,
+        });
+        allocator.event(on(67, 100));
+        allocator.event(EventKind::PitchBend {
+            channel: 0,
+            value: 16383,
+        });
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 74,
+            value: 100,
+        });
+        allocator.event(off(67));
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        allocator.event(EventKind::Panic);
+        assert_eq!(
+            allocator.outputs(0)[0],
+            0.0,
+            "Panic overrides sustain pedal"
+        );
+        assert_eq!(allocator.expression_outputs(0), [0.0, 0.0]);
+        // Subsequent NoteOff must NOT be held by stale sustain pedal state.
+        allocator.event(on(69, 100));
+        allocator.event(off(69));
+        assert_eq!(allocator.outputs(0)[0], 0.0);
+    }
+
+    #[test]
+    fn mpe_master_channel_sustain_cc123_and_cc120_apply_to_member_channels() {
+        let mut allocator = VoiceAllocator::new(2);
+        // Enable MPE Lower Zone: master = ch 0, members = ch 1..=15.
+        assert!(allocator.set_parameter(1, 1.0));
+
+        // Master channel CC 64 down sustains notes arriving on member channels 1 & 2.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 127,
+        });
+        allocator.event(EventKind::NoteOn {
+            channel: 1,
+            note: 60,
+            velocity: 100,
+        });
+        allocator.event(EventKind::NoteOn {
+            channel: 2,
+            note: 64,
+            velocity: 95,
+        });
+        allocator.event(EventKind::NoteOff {
+            channel: 1,
+            note: 60,
+        });
+        assert_eq!(
+            allocator.outputs(0)[0],
+            1.0,
+            "MPE Master CC 64 must sustain member channel 1"
+        );
+        // Master CC 123 preserves sustained member notes while Master CC 64 is held.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 123,
+            value: 0,
+        });
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        assert_eq!(allocator.outputs(1)[0], 1.0);
+
+        // Releasing Master CC 64 drops sustained member notes cleanly.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 0,
+        });
+        assert_eq!(allocator.outputs(0)[0], 0.0);
+        assert_eq!(allocator.outputs(1)[0], 0.0);
+
+        // Master CC 120 overrides held Master CC 64 and releases all member lanes immediately.
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 127,
+        });
+        allocator.event(EventKind::NoteOn {
+            channel: 3,
+            note: 67,
+            velocity: 110,
+        });
+        allocator.event(EventKind::NoteOff {
+            channel: 3,
+            note: 67,
+        });
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        allocator.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 120,
+            value: 0,
+        });
+        assert_eq!(
+            allocator.outputs(0)[0],
+            0.0,
+            "MPE Master CC 120 must immediately release sustained member lanes"
+        );
     }
 }
