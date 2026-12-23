@@ -1,0 +1,58 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.resource-limit-hung-on-load",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = {\n  restoreProject(host, doc) {\n    for (;;) {}\n  }\n};\n",
+    "sha256": "9d94b97747fd054621fd49cfc684dfb17bc07d50382943148e0e6b0434b587e0"
+  },
+  "state": {
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 2,
+      "outputs": 2,
+      "inputSource": "none",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "gain",
+          "a": 0.7
+        }
+      ],
+      "connections": [
+        {
+          "from": 1,
+          "outputPort": 0,
+          "to": 4,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 3,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 4,
+          "id": 0,
+          "value": 0.5
+        }
+      ]
+    }
+  }
+}
