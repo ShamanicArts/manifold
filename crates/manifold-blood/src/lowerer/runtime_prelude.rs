@@ -659,6 +659,15 @@ fn rem_euclid_i32(x: i32, rhs: i32) -> i32 {
     if r < 0i32 { r + abs_rhs } else { r }
 }
 
+@inline @overflow(wrap)
+fn rem_euclid_i64(x: i64, rhs: i64) -> i64 {
+    if rhs == 0i64 { return 0i64 }
+    if rhs == -1i64 { return 0i64 }
+    let r: i64 = x % rhs
+    let abs_rhs: i64 = if rhs < 0i64 { 0i64 - rhs } else { rhs }
+    if r < 0i64 { r + abs_rhs } else { r }
+}
+
 const F32_BUF_MAX_LEN: u64 = 16_777_216u64
 
 @repr(C) @derive(Copy)

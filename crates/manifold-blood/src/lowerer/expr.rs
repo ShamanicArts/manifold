@@ -39,6 +39,8 @@ pub(super) fn lower_expr(
                         Ok(format!("(false, [{z}; {n}])"))
                     } else if expected == Some(ValueType::OptU8) {
                         Ok("(false, 0u8)".to_string())
+                    } else if expected == Some(ValueType::OptU64) {
+                        Ok("(false, 0u64)".to_string())
                     } else {
                         Ok("(false, 0.0f32)".to_string())
                     }
@@ -57,7 +59,9 @@ pub(super) fn lower_expr(
                 "f32::NAN" => Ok("(0.0f32 / 0.0f32)".into()),
                 "f64::NAN" => Ok("(0.0 / 0.0)".into()),
                 "f32::INFINITY" => Ok("(1.0f32 / 0.0f32)".into()),
+                "f32::NEG_INFINITY" => Ok("(-1.0f32 / 0.0f32)".into()),
                 "f64::INFINITY" => Ok("(1.0 / 0.0)".into()),
+                "f64::NEG_INFINITY" => Ok("(-1.0 / 0.0)".into()),
                 "f32::EPSILON" => Ok("1.1920929e-7f32".into()),
                 "f64::EPSILON" => Ok("2.220446049250313e-16".into()),
                 "f32::MAX" => Ok("3.4028235e38f32".into()),
@@ -66,8 +70,8 @@ pub(super) fn lower_expr(
                 "f64::MIN" => Ok("(-1.7976931348623157e308)".into()),
                 "i32::MIN" => Ok("(-2147483647i32 - 1i32)".into()),
                 "i32::MAX" => Ok("2147483647i32".into()),
-                "i64::MIN" => Ok("(-9223372036854775807i64 - 1i64)".into()),
-                "i64::MAX" => Ok("9223372036854775807i64".into()),
+                "i64::MIN" | "isize::MIN" => Ok("(-9223372036854775807i64 - 1i64)".into()),
+                "i64::MAX" | "isize::MAX" => Ok("9223372036854775807i64".into()),
                 "u32::MIN" => Ok("0u32".into()),
                 "u32::MAX" => Ok("0xffff_ffffu32".into()),
                 "usize::MIN" => Ok("0u64".into()),
@@ -378,9 +382,9 @@ pub(super) fn lower_expr(
                      {final_cmp} }}"
                 ));
             }
-            // Option<u8> / Option<f32> equality / inequality: `self.active_note == Some(note)`
+            // Option<u8> / Option<u64> / Option<f32> equality / inequality: `self.active_note == Some(note)`
             if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
-                && let Some(opt_ty @ (ValueType::OptU8 | ValueType::OptF32)) =
+                && let Some(opt_ty @ (ValueType::OptU8 | ValueType::OptU64 | ValueType::OptF32)) =
                     infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
             {
                 let l_s = lower_expr(left, ctx, Some(opt_ty))?;
@@ -1190,10 +1194,16 @@ pub(super) fn lower_call(
                 "generic slice free function `{fname}` is unsupported"
             )));
         }
+        enum SliceParamKind {
+            FixedArray(usize),
+            F32Buf,
+            Value(ValueType),
+        }
         let mut preamble = String::new();
         let mut call_args: Vec<String> = Vec::new();
-        let mut spec_caps: Vec<usize> = Vec::new();
-        let mut spec_params: Vec<(String, Option<usize>, Option<ValueType>)> = Vec::new();
+        let mut spec_tags: Vec<String> = Vec::new();
+        let mut spec_params: Vec<(String, SliceParamKind)> = Vec::new();
+        let mut uses_unsafe_ptr = false;
 
         for (p_arg, a_expr) in slice_fn.sig.inputs.iter().zip(args.iter()) {
             let FnArg::Typed(pt) = p_arg else {
@@ -1217,6 +1227,28 @@ pub(super) fn lower_call(
                     Expr::Reference(r) => &*r.expr,
                     other => other,
                 };
+                if infer_expr_type(inner, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                    let lid = ctx.alloc_loop_id();
+                    let buf_s = lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
+                    let btmp = format!("__sfb_{lid}");
+                    writeln!(preamble, "let {btmp}: F32Buf = {buf_s}").unwrap();
+                    spec_tags.push("buf".to_string());
+                    spec_params.push((pname, SliceParamKind::F32Buf));
+                    call_args.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
+                    call_args.push(format!("{btmp}.len"));
+                    uses_unsafe_ptr = true;
+                    continue;
+                }
+                if let Some(aname) = expr_ident_name(inner)
+                    && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
+                {
+                    spec_tags.push("buf".to_string());
+                    spec_params.push((pname, SliceParamKind::F32Buf));
+                    call_args.push(aname);
+                    call_args.push(len_var);
+                    uses_unsafe_ptr = true;
+                    continue;
+                }
                 let (arr_s, off_s, len_s, cap) = if let Some(vname) = expr_ident_name(inner)
                     && let Some(view) = ctx
                         .slice_f32_views
@@ -1245,7 +1277,7 @@ pub(super) fn lower_call(
                     let Some(ValueType::Array(ElemType::F32, cap)) = infer_expr_type(base_e, ctx)
                     else {
                         return Err(LowerError::UnsupportedConstruct(format!(
-                            "slice arg to `{fname}` must be a fixed `[f32; N]` array or subslice"
+                            "slice arg to `{fname}` must be a fixed `[f32; N]` array, `F32Buf`, or subslice"
                         )));
                     };
                     let arr_s =
@@ -1275,8 +1307,8 @@ pub(super) fn lower_call(
                     };
                     (arr_s, off_s, len_s, cap)
                 };
-                spec_caps.push(cap);
-                spec_params.push((pname, Some(cap), None));
+                spec_tags.push(cap.to_string());
+                spec_params.push((pname, SliceParamKind::FixedArray(cap)));
                 call_args.push(arr_s);
                 call_args.push(off_s);
                 call_args.push(len_s);
@@ -1303,13 +1335,12 @@ pub(super) fn lower_call(
                     )));
                 }
                 let a_s = lower_expr(a_expr, ctx, Some(vt))?;
-                spec_params.push((pname, None, Some(vt)));
+                spec_params.push((pname, SliceParamKind::Value(vt)));
                 call_args.push(a_s);
             }
         }
 
-        let cap_suffix: Vec<String> = spec_caps.iter().map(ToString::to_string).collect();
-        let spec_name = format!("fn_{fname}_{}", cap_suffix.join("_"));
+        let spec_name = format!("fn_{fname}_{}", spec_tags.join("_"));
         if !ctx.emitted_slice_fn_names.contains(&spec_name) {
             if !ctx.active_slice_fn_specs.insert(spec_name.clone()) {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -1352,19 +1383,28 @@ pub(super) fn lower_call(
             ctx.reset_fn_scope(None);
             ctx.current_fn_ret_ty = ret_ty;
             let mut blood_params: Vec<String> = Vec::new();
-            for (pname, cap_opt, vt_opt) in &spec_params {
-                if let Some(cap) = cap_opt {
-                    let p_arr = format!("__sarr_{pname}");
-                    let p_off = format!("__soff_{pname}");
-                    let p_len = format!("__slen_{pname}");
-                    blood_params.push(format!("{p_arr}: [f32; {cap}]"));
-                    blood_params.push(format!("{p_off}: u64"));
-                    blood_params.push(format!("{p_len}: u64"));
-                    ctx.slice_f32_views
-                        .insert(pname.clone(), (p_arr, p_off, p_len, *cap));
-                } else if let Some(vt) = vt_opt {
-                    blood_params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
-                    ctx.var_types.insert(pname.clone(), *vt);
+            for (pname, kind) in &spec_params {
+                match kind {
+                    SliceParamKind::FixedArray(cap) => {
+                        let p_arr = format!("__sarr_{pname}");
+                        let p_off = format!("__soff_{pname}");
+                        let p_len = format!("__slen_{pname}");
+                        blood_params.push(format!("{p_arr}: [f32; {cap}]"));
+                        blood_params.push(format!("{p_off}: u64"));
+                        blood_params.push(format!("{p_len}: u64"));
+                        ctx.slice_f32_views
+                            .insert(pname.clone(), (p_arr, p_off, p_len, *cap));
+                    }
+                    SliceParamKind::F32Buf => {
+                        let p_len = format!("__len_{pname}");
+                        blood_params.push(format!("{pname}: std.ffi.Ptr<f32>"));
+                        blood_params.push(format!("{p_len}: u64"));
+                        ctx.slice_f32_params.insert(pname.clone(), p_len);
+                    }
+                    SliceParamKind::Value(vt) => {
+                        blood_params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
+                        ctx.var_types.insert(pname.clone(), *vt);
+                    }
                 }
             }
             let body_res = lower_block(&slice_fn.block, ctx, 1, ret_ty);
@@ -1385,8 +1425,13 @@ pub(super) fn lower_call(
                 Some(vt) => format!(" -> {}", vt.blood_name(&ctx.helpers)),
                 None => String::new(),
             };
+            let needs_sig = if uses_unsafe_ptr {
+                " needs { std.Unsafe }"
+            } else {
+                ""
+            };
             let fn_code = format!(
-                "@inline @overflow(wrap)\nfn {spec_name}({}){ret_sig} {{\n{body_s}}}\n\n",
+                "@inline @overflow(wrap)\nfn {spec_name}({}){ret_sig}{needs_sig} {{\n{body_s}}}\n\n",
                 blood_params.join(", ")
             );
             ctx.emitted_slice_fn_names.insert(spec_name.clone());
@@ -1585,6 +1630,13 @@ pub(super) fn lower_call(
                     && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::U8)))
             {
                 let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U8)))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if expected == Some(ValueType::OptU64)
+                || (expected.is_none()
+                    && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::U64)))
+            {
+                let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 return Ok(format!("(true, {inner})"));
             }
             if expected == Some(ValueType::OptF32)
@@ -2025,82 +2077,10 @@ pub(super) fn lower_call(
                         "heap-owning helper constructor `{ty}::{method}` is only allowed directly in a struct field initializer inside a constructor"
                     )));
                 }
-                let ptypes = ctx.helpers[hidx]
-                    .method_param_types
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
-                let pmut = ctx.helpers[hidx]
-                    .method_param_mut
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
-                let slice_flags = ctx.helpers[hidx]
-                    .method_slice_f32_params
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
                 let saved_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
-                let lid = ctx.alloc_loop_id();
-                let mut lets = String::new();
-                let mut lowered = Vec::with_capacity(args.len() + 2);
-                let mut scalar_idx = 0usize;
-                for (idx, a) in args.iter().enumerate() {
-                    if slice_flags.get(idx).copied().unwrap_or(false) {
-                        if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
-                            match lower_expr(a, ctx, None) {
-                                Ok(e) => {
-                                    let btmp = format!("__hsb_{lid}_{idx}");
-                                    writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
-                                    lowered.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
-                                    lowered.push(format!("{btmp}.len"));
-                                }
-                                Err(e) => {
-                                    ctx.in_primary_struct_field_init = saved_init;
-                                    return Err(e);
-                                }
-                            }
-                        } else if let Some(aname) = expr_ident_name(a)
-                            && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
-                        {
-                            lowered.push(aname);
-                            lowered.push(len_var);
-                        } else {
-                            ctx.in_primary_struct_field_init = saved_init;
-                            return Err(LowerError::UnsupportedConstruct(format!(
-                                "unsupported `&[f32]` argument to `{ty}::{method}`"
-                            )));
-                        }
-                        continue;
-                    }
-                    let ty_hint = ptypes
-                        .get(scalar_idx)
-                        .copied()
-                        .or_else(|| infer_expr_type(a, ctx))
-                        .or(Some(ValueType::Elem(ElemType::F32)));
-                    match lower_expr(a, ctx, ty_hint) {
-                        Ok(s) => {
-                            if pmut.get(scalar_idx).copied().unwrap_or(false) {
-                                lowered.push(format!("mut {s}"));
-                            } else {
-                                lowered.push(s);
-                            }
-                        }
-                        Err(e) => {
-                            ctx.in_primary_struct_field_init = saved_init;
-                            return Err(e);
-                        }
-                    }
-                    scalar_idx += 1;
-                }
+                let res = lower_helper_assoc_call(hidx, method, args, ctx);
                 ctx.in_primary_struct_field_init = saved_init;
-                if lets.is_empty() {
-                    return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
-                }
-                return Ok(format!(
-                    "{{ {lets} h_{hname}_{method}({}) }}",
-                    lowered.join(", ")
-                ));
+                return res;
             }
             Err(LowerError::UnsupportedConstruct(format!(
                 "call to `{ty}::{method}`"
@@ -2121,82 +2101,10 @@ pub(super) fn lower_call(
                         "discarded or non-returned heap-owning `{hname}::{method}` call would leak `RtMem`"
                     )));
                 }
-                let ptypes = ctx.helpers[hidx]
-                    .method_param_types
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
-                let pmut = ctx.helpers[hidx]
-                    .method_param_mut
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
-                let slice_flags = ctx.helpers[hidx]
-                    .method_slice_f32_params
-                    .get(method)
-                    .cloned()
-                    .unwrap_or_default();
                 let saved_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                let lid = ctx.alloc_loop_id();
-                let mut lets = String::new();
-                let mut lowered = Vec::with_capacity(args.len() + 2);
-                let mut scalar_idx = 0usize;
-                for (idx, a) in args.iter().enumerate() {
-                    if slice_flags.get(idx).copied().unwrap_or(false) {
-                        if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
-                            match lower_expr(a, ctx, None) {
-                                Ok(e) => {
-                                    let btmp = format!("__hsb_{lid}_{idx}");
-                                    writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
-                                    lowered.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
-                                    lowered.push(format!("{btmp}.len"));
-                                }
-                                Err(e) => {
-                                    ctx.in_ctor_return_expr = saved_cr;
-                                    return Err(e);
-                                }
-                            }
-                        } else if let Some(aname) = expr_ident_name(a)
-                            && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
-                        {
-                            lowered.push(aname);
-                            lowered.push(len_var);
-                        } else {
-                            ctx.in_ctor_return_expr = saved_cr;
-                            return Err(LowerError::UnsupportedConstruct(format!(
-                                "unsupported `&[f32]` argument to `{hname}::{method}`"
-                            )));
-                        }
-                        continue;
-                    }
-                    let ty = ptypes
-                        .get(scalar_idx)
-                        .copied()
-                        .or_else(|| infer_expr_type(a, ctx))
-                        .or(Some(ValueType::Elem(ElemType::F32)));
-                    match lower_expr(a, ctx, ty) {
-                        Ok(s) => {
-                            if pmut.get(scalar_idx).copied().unwrap_or(false) {
-                                lowered.push(format!("mut {s}"));
-                            } else {
-                                lowered.push(s);
-                            }
-                        }
-                        Err(e) => {
-                            ctx.in_ctor_return_expr = saved_cr;
-                            return Err(e);
-                        }
-                    }
-                    scalar_idx += 1;
-                }
+                let res = lower_helper_assoc_call(hidx, method, args, ctx);
                 ctx.in_ctor_return_expr = saved_cr;
-                if lets.is_empty() {
-                    return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
-                }
-                return Ok(format!(
-                    "{{ {lets} h_{hname}_{method}({}) }}",
-                    lowered.join(", ")
-                ));
+                return res;
             }
             if ctx.uses_ring
                 && ctx.ctor_methods.contains(method)
@@ -2288,7 +2196,7 @@ pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String,
                 "u16" => ElemType::U16,
                 "u32" => ElemType::U32,
                 "i32" => ElemType::I32,
-                "i64" => ElemType::I64,
+                "isize" | "i64" => ElemType::I64,
                 "usize" | "u64" => ElemType::U64,
                 "f32" => ElemType::F32,
                 "f64" => ElemType::F64,
@@ -2333,7 +2241,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 "u16" => Some(ValueType::Elem(ElemType::U16)),
                 "u32" => Some(ValueType::Elem(ElemType::U32)),
                 "i32" => Some(ValueType::Elem(ElemType::I32)),
-                "i64" => Some(ValueType::Elem(ElemType::I64)),
+                "isize" | "i64" => Some(ValueType::Elem(ElemType::I64)),
                 "usize" | "u64" => Some(ValueType::Elem(ElemType::U64)),
                 "f32" => Some(ValueType::Elem(ElemType::F32)),
                 "f64" => Some(ValueType::Elem(ElemType::F64)),
@@ -2373,14 +2281,17 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 | "FRAC_PI_4"
                 | "f32::NAN"
                 | "f32::INFINITY"
+                | "f32::NEG_INFINITY"
                 | "f32::MAX"
                 | "f32::MIN"
                 | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
-                "f64::INFINITY" | "f64::MAX" | "f64::MIN" => {
+                "f64::INFINITY" | "f64::NEG_INFINITY" | "f64::MAX" | "f64::MIN" => {
                     return Some(ValueType::Elem(ElemType::F64));
                 }
                 "i32::MIN" | "i32::MAX" => return Some(ValueType::Elem(ElemType::I32)),
-                "i64::MIN" | "i64::MAX" => return Some(ValueType::Elem(ElemType::I64)),
+                "i64::MIN" | "i64::MAX" | "isize::MIN" | "isize::MAX" => {
+                    return Some(ValueType::Elem(ElemType::I64));
+                }
                 "EventKind::AllNotesOff" | "EventKind::Panic" => {
                     return Some(ValueType::Elem(ElemType::EventKind));
                 }
@@ -2940,6 +2851,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         Some(ValueType::Elem(ElemType::U8)) => {
                             return Some(ValueType::OptU8);
                         }
+                        Some(ValueType::Elem(ElemType::U64)) => {
+                            return Some(ValueType::OptU64);
+                        }
                         _ => {}
                     }
                 }
@@ -3151,6 +3065,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                                 | "atan"
                                 | "atan2"
                                 | "exp"
+                                | "exp2"
                                 | "ln"
                                 | "ln_1p"
                                 | "log10"
@@ -3401,5 +3316,78 @@ fn collect_bound_idents_block(block: &syn::Block, out: &mut HashSet<String>) {
             Stmt::Expr(e, _) => collect_bound_idents_expr(e, out),
             _ => {}
         }
+    }
+}
+
+/// Shared argument lowering for associated calls on helper structs (`Helper::method(...)`
+/// and `Self::method(...)` inside a helper impl), supporting paired `(&[f32]) -> (Ptr, len)`
+/// slice parameters with single-evaluated `F32Buf` hoisting and `&mut` scalar parameters.
+#[inline(never)]
+fn lower_helper_assoc_call(
+    hidx: usize,
+    method: &str,
+    args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>,
+    ctx: &mut EmitCtx,
+) -> Result<String, LowerError> {
+    let hname = ctx.helpers[hidx].name.clone();
+    let ptypes = ctx.helpers[hidx]
+        .method_param_types
+        .get(method)
+        .cloned()
+        .unwrap_or_default();
+    let pmut = ctx.helpers[hidx]
+        .method_param_mut
+        .get(method)
+        .cloned()
+        .unwrap_or_default();
+    let slice_flags = ctx.helpers[hidx]
+        .method_slice_f32_params
+        .get(method)
+        .cloned()
+        .unwrap_or_default();
+    let lid = ctx.alloc_loop_id();
+    let mut lets = String::new();
+    let mut lowered = Vec::with_capacity(args.len() + 2);
+    let mut scalar_idx = 0usize;
+    for (idx, a) in args.iter().enumerate() {
+        if slice_flags.get(idx).copied().unwrap_or(false) {
+            if infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                let e = lower_expr(a, ctx, None)?;
+                let btmp = format!("__hsb_{lid}_{idx}");
+                writeln!(lets, "let {btmp}: F32Buf = {e}").unwrap();
+                lowered.push(format!("std.ffi.Ptr.as_const<f32>({btmp}.ptr)"));
+                lowered.push(format!("{btmp}.len"));
+            } else if let Some(aname) = expr_ident_name(a)
+                && let Some(len_var) = ctx.slice_f32_params.get(&aname).cloned()
+            {
+                lowered.push(aname);
+                lowered.push(len_var);
+            } else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "unsupported `&[f32]` argument to `{hname}::{method}`"
+                )));
+            }
+            continue;
+        }
+        let ty_hint = ptypes
+            .get(scalar_idx)
+            .copied()
+            .or_else(|| infer_expr_type(a, ctx))
+            .or(Some(ValueType::Elem(ElemType::F32)));
+        let s = lower_expr(a, ctx, ty_hint)?;
+        if pmut.get(scalar_idx).copied().unwrap_or(false) {
+            lowered.push(format!("mut {s}"));
+        } else {
+            lowered.push(s);
+        }
+        scalar_idx += 1;
+    }
+    if lets.is_empty() {
+        Ok(format!("h_{hname}_{method}({})", lowered.join(", ")))
+    } else {
+        Ok(format!(
+            "{{ {lets} h_{hname}_{method}({}) }}",
+            lowered.join(", ")
+        ))
     }
 }

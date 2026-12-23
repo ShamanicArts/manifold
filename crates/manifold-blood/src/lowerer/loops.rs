@@ -10,6 +10,9 @@ pub(super) fn lower_for_loop(
     ctx: &mut EmitCtx,
     indent: usize,
 ) -> Result<String, LowerError> {
+    if let Some(out) = try_lower_for_loop_p0(fl, ctx, indent)? {
+        return Ok(out);
+    }
     if let Some(out) = try_lower_prefix_for_loop(fl, ctx, indent)? {
         return Ok(out);
     }
@@ -20,6 +23,255 @@ pub(super) fn lower_for_loop(
         return Ok(out);
     }
     lower_for_loop_tail(fl, ctx, indent)
+}
+
+#[inline(never)]
+fn try_lower_for_loop_p0(
+    fl: &ExprForLoop,
+    ctx: &mut EmitCtx,
+    indent: usize,
+) -> Result<Option<String>, LowerError> {
+    let pad = "    ".repeat(indent);
+
+    // Pattern 0-opt-in-flatten:
+    // `for cv in [opt_in_0, opt_in_1, ...].into_iter().flatten() { ... }`
+    // Uses a real `while` loop so `break` and `continue` match exact Rust semantics.
+    if ctx.current_fn_is_process_planar
+        && let Pat::Ident(bpat) = &*fl.pat
+        && let Expr::MethodCall(mc_flat) = &*fl.expr
+        && mc_flat.method == "flatten"
+        && mc_flat.args.is_empty()
+        && let Expr::MethodCall(mc_ii) = &*mc_flat.receiver
+        && mc_ii.method == "into_iter"
+        && mc_ii.args.is_empty()
+        && let Expr::Array(arr) = &*mc_ii.receiver
+        && !arr.elems.is_empty()
+    {
+        let mut ptrs: Vec<String> = Vec::with_capacity(arr.elems.len());
+        let mut all_opt_inputs = true;
+        for el in &arr.elems {
+            if let Some(pname) = expr_ident_name(el)
+                && !ctx.shadowed_planar_args.contains(&pname)
+                && let Some(slot) = ctx.port_plan.find_input_by_param(&pname)
+                && slot.chan_count == 1
+            {
+                ptrs.push(slot.blood_ptrs[0].clone());
+            } else {
+                all_opt_inputs = false;
+                break;
+            }
+        }
+        if all_opt_inputs {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "flatten loop binding")?;
+            let lid = ctx.alloc_loop_id();
+            let k_var = format!("__flk_{lid}");
+            let ptr_var = format!("__flp_{lid}");
+            let mut sel = String::new();
+            for (i, p) in ptrs.iter().enumerate() {
+                if i == 0 {
+                    write!(sel, "if {k_var} == 0u64 {{ {p} }}").unwrap();
+                } else {
+                    write!(sel, " else if {k_var} == {i}u64 {{ {p} }}").unwrap();
+                }
+            }
+            write!(sel, " else {{ std.ffi.Ptr.null<f32>() }}").unwrap();
+            let snap = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&bname);
+            ctx.var_types.remove(&bname);
+            ctx.input_buf_bindings.insert(bname, ptr_var.clone());
+            let inner_res = lower_block(&fl.body, ctx, indent + 2, None);
+            ctx.loop_writeback = saved_wb;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            let count = ptrs.len();
+            return Ok(Some(format!(
+                "{pad}let {k_var}: u64 = 0u64\n\
+                 {pad}while {k_var} < {count}u64 {{\n\
+                 {pad}    let {ptr_var}: std.ffi.Ptr<f32> = {sel}\n\
+                 {pad}    {k_var} += 1u64\n\
+                 {pad}    if !{ptr_var}.is_null() {{\n\
+                 {inner}\
+                 {pad}    }}\n\
+                 {pad}}}\n"
+            )));
+        }
+    }
+
+    // Pattern 0-zip-as-chunks-views:
+    // `for (a, b) in lhs.as_chunks::<K>().0.iter().zip(rhs.as_chunks::<K>().0) { ... }`
+    // where `lhs` and `rhs` are `slice_f32_views` (e.g. `PitchDetector::squared_difference`).
+    if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+        && elems.len() == 2
+        && let Some(aname) = match &elems[0] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+        && let Some(bname) = match &elems[1] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+        && let Expr::MethodCall(mc_zip) = &*fl.expr
+        && mc_zip.method == "zip"
+        && mc_zip.args.len() == 1
+        && let Expr::MethodCall(mc_it) = &*mc_zip.receiver
+        && mc_it.method == "iter"
+        && mc_it.args.is_empty()
+    {
+        let extract_chunks_0 = |e: &Expr| -> Option<(String, usize)> {
+            let Expr::Field(ef) = e else {
+                return None;
+            };
+            let syn::Member::Unnamed(idx) = &ef.member else {
+                return None;
+            };
+            if idx.index != 0 {
+                return None;
+            }
+            let Expr::MethodCall(mc_ac) = &*ef.base else {
+                return None;
+            };
+            if mc_ac.method != "as_chunks" || !mc_ac.args.is_empty() {
+                return None;
+            }
+            let k = extract_method_turbofish_usize(mc_ac, &ctx.int_consts)?;
+            if !(1..=16).contains(&k) {
+                return None;
+            }
+            let vname = expr_ident_name(&mc_ac.receiver)?;
+            Some((vname, k))
+        };
+        if let Some((lhs_v, k1)) = extract_chunks_0(&mc_it.receiver)
+            && let Some((rhs_v, k2)) = extract_chunks_0(&mc_zip.args[0])
+            && k1 == k2
+            && let Some((la, lo, ll, _)) = ctx.slice_f32_views.get(&lhs_v).cloned()
+            && let Some((ra, ro, rl, _)) = ctx.slice_f32_views.get(&rhs_v).cloned()
+        {
+            reject_reserved_ident(&aname, ctx, "chunks zip lhs")?;
+            reject_reserved_ident(&bname, ctx, "chunks zip rhs")?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&aname);
+            ctx.record_local_rebind(&bname);
+            ctx.var_types
+                .insert(aname.clone(), ValueType::Array(ElemType::F32, k1));
+            ctx.var_types
+                .insert(bname.clone(), ValueType::Array(ElemType::F32, k1));
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_wb;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            let a_elems: Vec<String> = (0..k1)
+                .map(|j| format!("{la}[{lo} + __zc_{lid} * {k1}u64 + {j}u64]"))
+                .collect();
+            let b_elems: Vec<String> = (0..k1)
+                .map(|j| format!("{ra}[{ro} + __zc_{lid} * {k1}u64 + {j}u64]"))
+                .collect();
+            return Ok(Some(format!(
+                "{pad}let __zn_{lid}: u64 = min_u64({ll} / {k1}u64, {rl} / {k1}u64)\n\
+                 {pad}let __zi_{lid}: u64 = 0u64\n\
+                 {pad}while __zi_{lid} < __zn_{lid} {{\n\
+                 {pad}    let __zc_{lid}: u64 = __zi_{lid}\n\
+                 {pad}    __zi_{lid} += 1u64\n\
+                 {pad}    let {aname}: [f32; {k1}] = [{}]\n\
+                 {pad}    let {bname}: [f32; {k1}] = [{}]\n\
+                 {inner}\
+                 {pad}}}\n",
+                a_elems.join(", "),
+                b_elems.join(", "),
+            )));
+        }
+    }
+
+    // Pattern 0-arr-enum-take-skip:
+    // `for (t, &val) in arr.iter().enumerate().take(hi).skip(lo)`
+    // or `for (t, &val) in arr.iter().enumerate().skip(lo).take(cnt)`
+    if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+        && elems.len() == 2
+        && let Pat::Ident(idx_pat) = &elems[0]
+        && let Some(val_name) = match &elems[1] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+        && let Expr::MethodCall(mc_outer) = &*fl.expr
+        && matches!(mc_outer.method.to_string().as_str(), "skip" | "take")
+        && mc_outer.args.len() == 1
+        && let Expr::MethodCall(mc_mid) = &*mc_outer.receiver
+        && matches!(mc_mid.method.to_string().as_str(), "skip" | "take")
+        && mc_mid.method != mc_outer.method
+        && mc_mid.args.len() == 1
+        && let Expr::MethodCall(mc_enum) = &*mc_mid.receiver
+        && mc_enum.method == "enumerate"
+        && mc_enum.args.is_empty()
+        && let Expr::MethodCall(mc_iter) = &*mc_enum.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some(ValueType::Array(elem_ty, arr_n)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && !ValueType::Elem(elem_ty).contains_heap(&ctx.helpers)
+    {
+        let idx_name = idx_pat.ident.to_string();
+        reject_reserved_ident(&idx_name, ctx, "enumerate take/skip index")?;
+        reject_reserved_ident(&val_name, ctx, "enumerate take/skip val")?;
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let lid = ctx.alloc_loop_id();
+        let (st_s, en_s) = if mc_mid.method == "take" && mc_outer.method == "skip" {
+            // `.take(hi).skip(lo)` -> indices `min(lo, hi, N) .. min(hi, N)`
+            let hi_s = lower_expr(&mc_mid.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let lo_s = lower_expr(&mc_outer.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            (
+                format!("min_u64({lo_s}, {arr_n}u64)"),
+                format!("min_u64({hi_s}, {arr_n}u64)"),
+            )
+        } else {
+            // `.skip(lo).take(cnt)` -> indices `min(lo, N) .. min(min(lo, N) + cnt, N)`
+            let lo_s = lower_expr(&mc_mid.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let cnt_s = lower_expr(&mc_outer.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            (
+                format!("min_u64({lo_s}, {arr_n}u64)"),
+                format!("min_u64(__ts_{lid} + min_u64({cnt_s}, {arr_n}u64), {arr_n}u64)"),
+            )
+        };
+        let bt = elem_ty.blood_name(&ctx.helpers);
+        let snap = ctx.snapshot_scope();
+        let saved_wb = ctx.loop_writeback.take();
+        ctx.record_local_rebind(&idx_name);
+        ctx.record_local_rebind(&val_name);
+        ctx.var_types
+            .insert(idx_name.clone(), ValueType::Elem(ElemType::U64));
+        ctx.var_types
+            .insert(val_name.clone(), ValueType::Elem(elem_ty));
+        let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+        ctx.loop_writeback = saved_wb;
+        ctx.restore_scope(snap);
+        let inner = inner_res?;
+        return Ok(Some(format!(
+            "{pad}let __ts_{lid}: u64 = {st_s}\n\
+             {pad}let __te_{lid}: u64 = {en_s}\n\
+             {pad}let __ti_{lid}: u64 = __ts_{lid}\n\
+             {pad}while __ti_{lid} < __te_{lid} {{\n\
+             {pad}    let {idx_name}: u64 = __ti_{lid}\n\
+             {pad}    __ti_{lid} += 1u64\n\
+             {pad}    let {val_name}: {bt} = {arr_s}[{idx_name}]\n\
+             {inner}\
+             {pad}}}\n"
+        )));
+    }
+
+    Ok(None)
 }
 
 #[inline(never)]

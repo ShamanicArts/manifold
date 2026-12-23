@@ -1909,7 +1909,55 @@ fn main() {
         &mut manifest,
     );
 
-    // 65. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 65. manifold/pitch-sync-mangler (TD-PSOLA pitch/formant/alternator/smear/MIDI-lock vocal mangler)
+    let psm_src = std::fs::read_to_string(
+        root.join("crates/manifold-pack-spectral/src/pitch_sync_mangler.rs"),
+    )
+    .unwrap();
+    let psm_rust = manifold_pack_spectral::pack::pitch_sync_mangler_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/pitch_sync_mangler.rs",
+        &psm_src,
+        &LowerConfig {
+            struct_name: Some("PitchSyncMangler"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 9]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_pitch_sync_mangler", &psm_rust)
+        },
+        &psm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 66. manifold/pitch-detector (normalized YIN F0 pitch tracker with 4 control outputs + 4-band meter)
+    let pd_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/pitch_detector.rs"))
+            .unwrap();
+    let pd_rust = manifold_pack_spectral::pack::pitch_detector_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/pitch_detector.rs",
+        &pd_src,
+        &LowerConfig {
+            struct_name: Some("PitchDetector"),
+            meter_method: Some("meter_band"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 4]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_pitch_detector", &pd_rust)
+        },
+        &pd_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 67. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
