@@ -5,7 +5,7 @@
 //! reset, and ABBA performance checks, producing a structured [`OracleReport`]
 //! that decides whether promoting the Blood backend is provably safe.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::time::Instant;
 
 use manifold_node::SignalKind;
@@ -15,8 +15,8 @@ use manifold_node::custom_node::{
 };
 use serde_json::{Value, json};
 
-use crate::adapter::BloodNodeFactory;
-use crate::promotion::{DeploymentTarget, spec_capabilities_fingerprint};
+use crate::adapter::{BloodArtifactIdentity, BloodNodeFactory};
+use crate::promotion::DeploymentTarget;
 
 /// Pass/fail thresholds used by [`evaluate_equivalence`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,14 +110,23 @@ impl AbbaTiming {
     }
 }
 
+/// Unforgeable, crate-private oracle evidence sealed inside [`OracleReport`].
+/// Even if a caller mutates public diagnostic fields on [`OracleReport`],
+/// [`crate::decide_promotion`] checks this sealed copy and fails closed on tampering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SealedOracleEvidence {
+    pub(crate) type_id: String,
+    pub(crate) target: DeploymentTarget,
+    pub(crate) passed: bool,
+    pub(crate) candidate_artifact: Option<BloodArtifactIdentity>,
+}
+
 /// Complete deterministic equivalence scorecard for one `(reference, candidate)` node pair.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OracleReport {
     pub type_id: String,
     pub target: DeploymentTarget,
-    pub candidate_spec_fingerprint: u64,
-    pub candidate_type_id: TypeId,
-    pub candidate_artifact_fingerprint: Option<u64>,
+    pub(crate) sealed: SealedOracleEvidence,
     pub sample_rate: f32,
     pub spec_matched: bool,
     pub spec_mismatch: Option<String>,
@@ -155,8 +164,8 @@ impl OracleReport {
 /// against `candidate` (Blood) at `sample_rate` on the current host target.
 ///
 /// The returned [`OracleReport`] is strictly bound to [`DeploymentTarget::current_host()`],
-/// the candidate's Rust type, its `(spec, capabilities)` fingerprint, and — for
-/// [`BloodNodeFactory`] — the loaded native artifact's code-address fingerprint.
+/// and — when `candidate` is a [`BloodNodeFactory`] — pins its non-reusable
+/// `Arc<BloodLibraryHandle>` monotonic library/instance identity through registration.
 pub fn evaluate_equivalence<C>(
     reference: &dyn CustomNodeFactory,
     candidate: &C,
@@ -170,20 +179,21 @@ where
     let ref_spec = reference.spec();
     let cand_spec = candidate.spec();
     let type_id = ref_spec.type_id.clone();
-    let candidate_spec_fingerprint =
-        spec_capabilities_fingerprint(cand_spec, candidate.capabilities());
-    let candidate_type_id = TypeId::of::<C>();
-    let candidate_artifact_fingerprint = (candidate as &dyn Any)
+    let candidate_artifact = (candidate as &dyn Any)
         .downcast_ref::<BloodNodeFactory>()
-        .map(BloodNodeFactory::artifact_fingerprint);
+        .map(BloodNodeFactory::artifact_identity);
 
     if let Err(mismatch) = check_spec_compatibility(ref_spec, cand_spec) {
+        let sealed = SealedOracleEvidence {
+            type_id: type_id.clone(),
+            target,
+            passed: false,
+            candidate_artifact,
+        };
         return OracleReport {
             type_id,
             target,
-            candidate_spec_fingerprint,
-            candidate_type_id,
-            candidate_artifact_fingerprint,
+            sealed,
             sample_rate,
             spec_matched: false,
             spec_mismatch: Some(mismatch.clone()),
@@ -200,12 +210,16 @@ where
 
     if let Err(unsupported) = check_oracle_port_coverage(ref_spec) {
         let sc = failed("port_signal_coverage", unsupported.clone());
+        let sealed = SealedOracleEvidence {
+            type_id: type_id.clone(),
+            target,
+            passed: false,
+            candidate_artifact,
+        };
         return OracleReport {
             type_id,
             target,
-            candidate_spec_fingerprint,
-            candidate_type_id,
-            candidate_artifact_fingerprint,
+            sealed,
             sample_rate,
             spec_matched: true,
             spec_mismatch: None,
@@ -287,12 +301,16 @@ where
         )
     };
 
+    let sealed = SealedOracleEvidence {
+        type_id: type_id.clone(),
+        target,
+        passed,
+        candidate_artifact,
+    };
     OracleReport {
         type_id,
         target,
-        candidate_spec_fingerprint,
-        candidate_type_id,
-        candidate_artifact_fingerprint,
+        sealed,
         sample_rate,
         spec_matched: true,
         spec_mismatch: None,

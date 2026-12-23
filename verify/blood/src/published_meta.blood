@@ -263,14 +263,16 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
     let r_bs: u64 = 0u64
     let r_bl: u64 = 0u64
 
-    // Track exact latest completed (stamp, latency) across both writers so Proof A
-    // enforces true linearizability: the reader MUST return either the winning
-    // completed latency at read-start OR a latency published after read-start
-    // (never a superseded earlier latency!).
-    let ctrl_committed_stamp: u64 = 0u64
-    let ctrl_committed_lat: u64 = 0u64
-    let audio_committed_stamp: u64 = 0u64
-    let audio_committed_lat: u64 = 0u64
+    // Track exact Herlihy-Wing linearizability across both writers:
+    // - `winning_stamp` / `winning_lat` track the highest-stamp committed publication.
+    // - At `r_started`, we capture `min_valid_stamp = winning_stamp` and seed `allowed_results`
+    //   with `[winning_lat]` ONLY (never an already-superseded earlier write waiting at step 5).
+    // - While the read is in flight, a newly committing publication `(stamp, lat)` is
+    //   linearizable with this read iff `stamp >= min_valid_stamp` (so no read can ever
+    //   return a latency whose stamp was already superseded BEFORE the read began).
+    let winning_stamp: u64 = 0u64
+    let winning_lat: u64 = 0u64
+    let min_valid_stamp: u64 = 0u64
     let allowed_results: Vec<u64> = []
 
     let r_c_ok: bool = false
@@ -343,9 +345,11 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
                 } else if c_step == 4u32 {
                     ctrl_lat_seq = c_seq_snap + 2u64
                     ctrl_done_pubs += 1u32
-                    ctrl_committed_stamp = c_stamp
-                    ctrl_committed_lat = c_lat
-                    if r_started && r_stage < 2u32 {
+                    if c_stamp > winning_stamp {
+                        winning_stamp = c_stamp
+                        winning_lat = c_lat
+                    }
+                    if r_started && r_stage < 2u32 && c_stamp >= min_valid_stamp {
                         allowed_results.push(c_lat)
                     }
                     events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_LAT_SEQ, access: .Write, site: 106u32, value: ctrl_lat_seq, progress: ctrl_lat_seq })
@@ -390,9 +394,11 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
             } else if a_step == 4u32 {
                 audio_lat_seq = a_seq_snap + 2u64
                 audio_done_pubs += 1u32
-                audio_committed_stamp = a_stamp
-                audio_committed_lat = 256u64
-                if r_started && r_stage < 2u32 {
+                if a_stamp > winning_stamp {
+                    winning_stamp = a_stamp
+                    winning_lat = 256u64
+                }
+                if r_started && r_stage < 2u32 && a_stamp >= min_valid_stamp {
                     allowed_results.push(256u64)
                 }
                 events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_LAT_SEQ, access: .Write, site: 206u32, value: audio_lat_seq, progress: audio_lat_seq })
@@ -406,19 +412,11 @@ fn run_fixed_meta_bank_reuse_and_clear(prefix: Vec<u16>) -> verify.ConcRunResult
             if !r_started {
                 r_started = true
                 pub_done_before_read = (ctrl_done_pubs > 0u32) || (audio_done_pubs > 0u32)
-                // Record the exact winning latency at read-start (or 0 if no pub finished yet).
-                let start_winner: u64 = if ctrl_committed_stamp == 0u64 && audio_committed_stamp == 0u64 {
-                    0u64
-                } else if ctrl_committed_stamp >= audio_committed_stamp {
-                    ctrl_committed_lat
-                } else {
-                    audio_committed_lat
-                }
-                allowed_results.push(start_winner)
-                // Any in-flight publication whose stamp was already reserved may also commit
-                // before the reader observes its bank.
-                if c_step > 0u32 && c_op != 1u32 { allowed_results.push(c_lat) }
-                if a_step > 0u32 && a_step < 5u32 { allowed_results.push(256u64) }
+                // Capture the highest already-committed stamp at read-start. Any latency
+                // with `stamp < min_valid_stamp` (e.g. control=64 waiting at c_step == 5
+                // after audio=256 already committed) is strictly forbidden!
+                min_valid_stamp = winning_stamp
+                allowed_results.push(winning_lat)
             }
             if r_stage == 0u32 {
                 // Reading control slot with exact 4-attempt `try_read_latency_wait_free`

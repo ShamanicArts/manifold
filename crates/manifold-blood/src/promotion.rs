@@ -1,15 +1,14 @@
 //! Per-target Blood vs Rust backend promotion policy and hybrid registry routing.
 //!
-//! Ensures Manifold never regresses a user's experience on any target:
-//! - Targets where Blood's native backend is unsupported/experimental (such as
-//!   Windows native during Blood `0.x`, or unknown architectures) fail closed to Rust.
-//! - Reports evaluated on a different target than the requested deployment target
-//!   fail closed to Rust (preventing a Linux report from approving macOS or Wasm).
-//! - Decisions are cryptographically/structurally bound to the evaluated `(type_id,
-//!   target, spec_fingerprint, candidate_type_id, artifact_fingerprint)` so a passing
-//!   report for one candidate can never register an unrelated or untested candidate.
-
-use std::any::{Any, TypeId};
+//! Ensures Manifold never regresses a user's experience on any target and that
+//! promotion evidence is **opaque and non-transferable**:
+//! - [`BackendDecision`] has private fields and cannot be forged or retagged.
+//! - [`EvaluatedCandidate<B>`] owns the exact evaluated factory instance directly
+//!   and registers that exact instance (or falls back to Rust), making candidate
+//!   substitution impossible at compile time.
+//! - [`register_promoted_blood_factory`] accepts only [`BloodNodeFactory`] and
+//!   verifies non-reusable monotonic library/instance identity while retaining
+//!   the evaluated `Arc<BloodLibraryHandle>` through registration.
 
 use manifold_node::GraphError;
 use manifold_node::custom_node::{
@@ -17,8 +16,8 @@ use manifold_node::custom_node::{
 };
 use serde_json::{Value, json};
 
-use crate::adapter::BloodNodeFactory;
-use crate::oracle::OracleReport;
+use crate::adapter::{BloodArtifactIdentity, BloodNodeFactory};
+use crate::oracle::{OracleReport, OracleThresholds, evaluate_equivalence};
 
 /// Compute a deterministic fingerprint of a node's specification and capabilities.
 pub fn spec_capabilities_fingerprint(spec: &CustomNodeSpec, capabilities: NodeCapabilities) -> u64 {
@@ -104,67 +103,79 @@ impl DeploymentTarget {
     }
 }
 
-/// Binding tying a promotion decision strictly to the evaluated node, target, and artifact.
+/// Private, unforgeable binding tying a [`BackendDecision`] to the exact evaluated
+/// target, node type, and non-reusable Blood artifact handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CandidateBinding {
-    pub type_id: String,
-    pub target: DeploymentTarget,
-    pub spec_fingerprint: u64,
-    pub candidate_type_id: TypeId,
-    pub artifact_fingerprint: Option<u64>,
+pub(crate) struct CandidateBinding {
+    pub(crate) type_id: String,
+    pub(crate) target: DeploymentTarget,
+    pub(crate) artifact: Option<BloodArtifactIdentity>,
 }
 
-/// Explicit promotion outcome bound to one evaluated `(node_type, artifact, target)` triple.
+/// Opaque, unforgeable promotion decision bound to one evaluated `(node_type, target, artifact)`.
+///
+/// External callers cannot construct or mutate a `BackendDecision` or retag its target/artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BackendDecision {
-    PromoteBlood {
-        binding: CandidateBinding,
-        reason: String,
-    },
-    KeepRust {
-        binding: CandidateBinding,
-        reason: String,
-    },
+pub struct BackendDecision {
+    promoted: bool,
+    binding: CandidateBinding,
+    reason: String,
 }
 
 impl BackendDecision {
     pub fn is_blood(&self) -> bool {
-        matches!(self, Self::PromoteBlood { .. })
+        self.promoted
     }
 
     pub fn backend_name(&self) -> &'static str {
-        if self.is_blood() { "blood" } else { "rust" }
+        if self.promoted { "blood" } else { "rust" }
     }
 
     pub fn reason(&self) -> &str {
-        match self {
-            Self::PromoteBlood { reason, .. } | Self::KeepRust { reason, .. } => reason,
-        }
+        &self.reason
     }
 
-    pub fn binding(&self) -> &CandidateBinding {
-        match self {
-            Self::PromoteBlood { binding, .. } | Self::KeepRust { binding, .. } => binding,
-        }
+    pub fn target(&self) -> DeploymentTarget {
+        self.binding.target
+    }
+
+    pub fn type_id(&self) -> &str {
+        &self.binding.type_id
+    }
+
+    pub(crate) fn binding(&self) -> &CandidateBinding {
+        &self.binding
     }
 }
 
 /// Decides whether to promote Blood or keep Rust for `(report.type_id, target)`.
 ///
-/// Fails closed to [`BackendDecision::KeepRust`] if:
+/// Fails closed to Rust if:
 /// - `target` does not have supported Blood production artifacts (`WindowsX86_64`, `Unknown`),
 /// - `report.target != target` (cross-target evidence cannot approve another target), or
 /// - `!report.passed`.
 pub fn decide_promotion(target: DeploymentTarget, report: &OracleReport) -> BackendDecision {
+    let sealed = &report.sealed;
     let binding = CandidateBinding {
-        type_id: report.type_id.clone(),
+        type_id: sealed.type_id.clone(),
         target,
-        spec_fingerprint: report.candidate_spec_fingerprint,
-        candidate_type_id: report.candidate_type_id,
-        artifact_fingerprint: report.candidate_artifact_fingerprint,
+        artifact: sealed.candidate_artifact.clone(),
     };
+    if report.type_id != sealed.type_id
+        || report.target != sealed.target
+        || report.passed != sealed.passed
+    {
+        return BackendDecision {
+            promoted: false,
+            binding,
+            reason:
+                "oracle report public fields were modified after evaluation; failing closed to Rust"
+                    .into(),
+        };
+    }
     if !target.blood_supported() {
-        return BackendDecision::KeepRust {
+        return BackendDecision {
+            promoted: false,
             binding,
             reason: format!(
                 "target `{}` keeps Rust backend (Blood 0.x native support is experimental/unsupported)",
@@ -172,27 +183,104 @@ pub fn decide_promotion(target: DeploymentTarget, report: &OracleReport) -> Back
             ),
         };
     }
-    if report.target != target {
-        return BackendDecision::KeepRust {
+    if sealed.target != target {
+        return BackendDecision {
+            promoted: false,
             binding,
             reason: format!(
                 "oracle report was evaluated on `{}` and cannot promote target `{}`",
-                report.target.as_str(),
+                sealed.target.as_str(),
                 target.as_str()
             ),
         };
     }
-    if report.passed {
-        BackendDecision::PromoteBlood {
+    if sealed.passed {
+        BackendDecision {
+            promoted: true,
             binding,
             reason: report.summary_reason.clone(),
         }
     } else {
-        BackendDecision::KeepRust {
+        BackendDecision {
+            promoted: false,
             binding,
             reason: report.summary_reason.clone(),
         }
     }
+}
+
+/// Opaque, instance-bound promotion bundle owning the EXACT evaluated candidate `B`.
+///
+/// Because `EvaluatedCandidate<B>` retains ownership of the candidate factory that
+/// was actually tested by the equivalence oracle, a caller can never substitute a
+/// different factory instance (even of the exact same Rust type and `CustomNodeSpec`)
+/// between evaluation and registration.
+pub struct EvaluatedCandidate<B: CustomNodeFactory> {
+    report: OracleReport,
+    decision: BackendDecision,
+    candidate: B,
+}
+
+impl<B: CustomNodeFactory + 'static> EvaluatedCandidate<B> {
+    /// Evaluate `candidate` against `reference` on [`DeploymentTarget::current_host()`]
+    /// and bind the resulting opaque [`BackendDecision`] to this exact candidate instance.
+    pub fn evaluate(
+        reference: &dyn CustomNodeFactory,
+        candidate: B,
+        sample_rate: f32,
+        thresholds: OracleThresholds,
+    ) -> Self {
+        let report = evaluate_equivalence(reference, &candidate, sample_rate, thresholds);
+        let decision = decide_promotion(DeploymentTarget::current_host(), &report);
+        Self {
+            report,
+            decision,
+            candidate,
+        }
+    }
+
+    pub fn report(&self) -> &OracleReport {
+        &self.report
+    }
+
+    pub fn decision(&self) -> &BackendDecision {
+        &self.decision
+    }
+
+    /// Register either the exact owned evaluated candidate `B` (if promoted) or
+    /// `rust_factory` (if kept on Rust) into `registry`.
+    pub fn register_into<R: CustomNodeFactory>(
+        self,
+        registry: &mut NodeRegistry,
+        rust_factory: R,
+    ) -> Result<&'static str, GraphError> {
+        if self.decision.target() != DeploymentTarget::current_host() {
+            return Err(GraphError::InvalidPreparation);
+        }
+        if rust_factory.spec().type_id != self.report.type_id
+            || self.candidate.spec().type_id != self.report.type_id
+        {
+            return Err(GraphError::InvalidPreparation);
+        }
+        if self.decision.is_blood() {
+            registry.register(self.candidate)?;
+            Ok("blood")
+        } else {
+            registry.register(rust_factory)?;
+            Ok("rust")
+        }
+    }
+}
+
+/// Evaluate `candidate` against `reference` and return an opaque, instance-bound
+/// [`EvaluatedCandidate<B>`] ready for safe registration.
+pub fn evaluate_candidate<B: CustomNodeFactory + 'static>(
+    reference: &dyn CustomNodeFactory,
+    candidate: B,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> EvaluatedCandidate<B> {
+    EvaluatedCandidate::evaluate(reference, candidate, sample_rate, thresholds)
 }
 
 /// Serializable entry in a per-target backend promotion manifest.
@@ -254,24 +342,25 @@ impl PromotionManifest {
     }
 }
 
-/// Register either `blood_factory` or `rust_factory` into `registry` according to `decision`.
+/// Register either a verified [`BloodNodeFactory`] or `rust_factory` into `registry`
+/// according to an opaque [`BackendDecision`].
 ///
-/// Fails closed with [`GraphError::InvalidPreparation`] if `decision` was not produced for:
-/// - the current host target (`DeploymentTarget::current_host()`),
-/// - matching `type_id` on both factories,
-/// - the exact evaluated candidate factory type and `(spec, capabilities)` fingerprint, and
-/// - the exact loaded Blood native artifact (`BloodNodeFactory::artifact_fingerprint`) when
-///   promoting a Blood factory.
-pub fn register_promoted_factory<R, B>(
+/// Fails closed with [`GraphError::InvalidPreparation`] if:
+/// - `decision` was not decided for [`DeploymentTarget::current_host()`],
+/// - `type_id` does not match `rust_factory` and `blood_factory`, or
+/// - `decision` promotes Blood without a matching non-reusable [`BloodArtifactIdentity`]
+///   (same pinned `Arc<BloodLibraryHandle>` monotonic `library_id` for dynamic packs, or
+///   same static `factory_instance_id` + vtable fingerprint for static packs).
+///
+/// For arbitrary non-Blood [`CustomNodeFactory`] types (which have no verifiable native
+/// artifact handle), use [`evaluate_candidate`] + [`EvaluatedCandidate::register_into`] so
+/// the exact evaluated instance is owned through registration.
+pub fn register_promoted_blood_factory<R: CustomNodeFactory>(
     registry: &mut NodeRegistry,
     rust_factory: R,
-    blood_factory: B,
+    blood_factory: BloodNodeFactory,
     decision: &BackendDecision,
-) -> Result<&'static str, GraphError>
-where
-    R: CustomNodeFactory,
-    B: CustomNodeFactory + 'static,
-{
+) -> Result<&'static str, GraphError> {
     let binding = decision.binding();
     if binding.target != DeploymentTarget::current_host() {
         return Err(GraphError::InvalidPreparation);
@@ -282,18 +371,10 @@ where
         return Err(GraphError::InvalidPreparation);
     }
     if decision.is_blood() {
-        if TypeId::of::<B>() != binding.candidate_type_id {
+        let Some(expected_artifact) = &binding.artifact else {
             return Err(GraphError::InvalidPreparation);
-        }
-        let cand_fp =
-            spec_capabilities_fingerprint(blood_factory.spec(), blood_factory.capabilities());
-        if cand_fp != binding.spec_fingerprint {
-            return Err(GraphError::InvalidPreparation);
-        }
-        let actual_artifact = (&blood_factory as &dyn Any)
-            .downcast_ref::<BloodNodeFactory>()
-            .map(BloodNodeFactory::artifact_fingerprint);
-        if actual_artifact != binding.artifact_fingerprint {
+        };
+        if &blood_factory.artifact_identity() != expected_artifact {
             return Err(GraphError::InvalidPreparation);
         }
         registry.register(blood_factory)?;

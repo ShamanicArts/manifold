@@ -507,4 +507,4 @@ fn parse_json_f32(ptr: std.ffi.Ptr<u8>, len: u64, key: str, fallback: f32) -> f3
 
 "#;
 
-pub const RT_MEM_C: &str = include_str!("../../../../sdk/blood/manifold_node/c/rt_mem.c");
+pub const RT_MEM_C: &str = include_str!("rt_mem.c");

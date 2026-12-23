@@ -597,6 +597,7 @@ pub fn lower_rust_dsp_to_blood(
     })
 }
 
+#[derive(Clone)]
 struct LocalClosure {
     param_name: String,
     body: Expr,
@@ -804,6 +805,28 @@ fn lower_block(
     indent: usize,
     expected_tail: Option<ValueType>,
 ) -> Result<String, LowerError> {
+    // Snapshot lexical scopes so inner declarations and shadowing never leak out
+    // of blocks (`if`, `else`, `match`, `for`, nested `{ ... }`).
+    let saved_vars = ctx.var_types.clone();
+    let saved_closures = ctx.local_closures.clone();
+    let saved_in_bufs = ctx.input_buf_bindings.clone();
+    let saved_out_bufs = ctx.output_buf_bindings.clone();
+
+    let res = lower_block_inner(block, ctx, indent, expected_tail);
+
+    ctx.var_types = saved_vars;
+    ctx.local_closures = saved_closures;
+    ctx.input_buf_bindings = saved_in_bufs;
+    ctx.output_buf_bindings = saved_out_bufs;
+    res
+}
+
+fn lower_block_inner(
+    block: &Block,
+    ctx: &mut EmitCtx,
+    indent: usize,
+    expected_tail: Option<ValueType>,
+) -> Result<String, LowerError> {
     let mut s = String::new();
     let pad = "    ".repeat(indent);
     let len = block.stmts.len();
@@ -891,8 +914,11 @@ fn lower_local(
                 ));
             }
         };
+        let cname = ident.to_string();
+        ctx.input_buf_bindings.remove(&cname);
+        ctx.output_buf_bindings.remove(&cname);
         ctx.local_closures.insert(
-            ident.to_string(),
+            cname,
             LocalClosure {
                 param_name: pname,
                 body: (**body).clone(),
@@ -990,8 +1016,17 @@ fn lower_local(
     match &local.pat {
         Pat::Ident(PatIdent { ident, .. }) => {
             let vname = ident.to_string();
+            if ctx.current_fn_is_process_planar && is_reserved_planar_param(&vname) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "local `{vname}` shadows reserved audio ABI parameter"
+                )));
+            }
             let inferred = infer_expr_type(&init.expr, ctx);
             let rhs = lower_expr(&init.expr, ctx, inferred)?;
+            // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
+            ctx.input_buf_bindings.remove(&vname);
+            ctx.output_buf_bindings.remove(&vname);
+            ctx.local_closures.remove(&vname);
             if let Some(vt) = inferred {
                 ctx.var_types.insert(vname.clone(), vt);
                 Ok(Some(format!(
@@ -999,6 +1034,7 @@ fn lower_local(
                     vt.blood_name()
                 )))
             } else {
+                ctx.var_types.remove(&vname);
                 Ok(Some(format!("{pad}let {vname} = {rhs}\n")))
             }
         }
@@ -1009,6 +1045,11 @@ fn lower_local(
                 ));
             };
             let vname = ident.to_string();
+            if ctx.current_fn_is_process_planar && is_reserved_planar_param(&vname) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "local `{vname}` shadows reserved audio ABI parameter"
+                )));
+            }
             let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts) else {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "local `{vname}` has unsupported type `{}`",
@@ -1016,6 +1057,10 @@ fn lower_local(
                 )));
             };
             let rhs = lower_expr(&init.expr, ctx, Some(vt))?;
+            // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
+            ctx.input_buf_bindings.remove(&vname);
+            ctx.output_buf_bindings.remove(&vname);
+            ctx.local_closures.remove(&vname);
             ctx.var_types.insert(vname.clone(), vt);
             Ok(Some(format!(
                 "{pad}let {vname}: {} = {rhs}\n",
@@ -1038,6 +1083,14 @@ fn lower_local(
             let tmp = format!("__arr_{}", names[0]);
             writeln!(lines, "{pad}let {tmp} = {rhs}").unwrap();
             for (idx, n) in names.iter().enumerate() {
+                if ctx.current_fn_is_process_planar && is_reserved_planar_param(n) {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "slice binding `{n}` shadows reserved audio ABI parameter"
+                    )));
+                }
+                ctx.input_buf_bindings.remove(n);
+                ctx.output_buf_bindings.remove(n);
+                ctx.local_closures.remove(n);
                 ctx.var_types
                     .insert(n.clone(), ValueType::Elem(ElemType::F32));
                 writeln!(lines, "{pad}let {n}: f32 = {tmp}[{idx}u64]").unwrap();
@@ -1323,23 +1376,37 @@ fn lower_for_loop(
     } else {
         lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
     };
+    if ctx.current_fn_is_process_planar && is_reserved_planar_param(&var) {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "loop variable `{var}` shadows reserved audio ABI parameter"
+        )));
+    }
+    let saved_vars = ctx.var_types.clone();
+    let saved_in_bufs = ctx.input_buf_bindings.clone();
+    let saved_out_bufs = ctx.output_buf_bindings.clone();
+    ctx.input_buf_bindings.remove(&var);
+    ctx.output_buf_bindings.remove(&var);
     ctx.var_types
         .insert(var.clone(), ValueType::Elem(ElemType::U64));
-    let inner = lower_block(&fl.body, ctx, indent + 1, None)?;
-    // Capture `end` once before the loop so mutating variables referenced in `end`
-    // inside the loop body preserves exact Rust `Range` iterator semantics!
+    let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+    ctx.var_types = saved_vars;
+    ctx.input_buf_bindings = saved_in_bufs;
+    ctx.output_buf_bindings = saved_out_bufs;
+    let inner = inner_res?;
+    // Evaluate `start` BEFORE `end` (exact Rust left-to-right range evaluation order)
+    // and capture `end` once so mutations inside the loop body cannot extend the bound!
     match limits {
         RangeLimits::HalfOpen(_) => Ok(format!(
-            "{pad}let __end_{var}: u64 = {end_s}\n\
-             {pad}let {var}: u64 = {start_s}\n\
+            "{pad}let {var}: u64 = {start_s}\n\
+             {pad}let __end_{var}: u64 = {end_s}\n\
              {pad}while {var} < __end_{var} {{\n\
              {inner}\
              {pad}    {var} += 1u64\n\
              {pad}}}\n"
         )),
         RangeLimits::Closed(_) => Ok(format!(
-            "{pad}let __end_{var}: u64 = {end_s}\n\
-             {pad}let {var}: u64 = {start_s}\n\
+            "{pad}let {var}: u64 = {start_s}\n\
+             {pad}let __end_{var}: u64 = {end_s}\n\
              {pad}while {var} <= __end_{var} {{\n\
              {inner}\
              {pad}    if {var} == __end_{var} {{ break }}\n\
@@ -2583,6 +2650,13 @@ fn eval_const_usize(expr: &Expr, int_consts: &HashMap<String, usize>) -> Option<
         }
         _ => None,
     }
+}
+
+fn is_reserved_planar_param(name: &str) -> bool {
+    matches!(
+        name,
+        "in_l" | "in_r" | "sc_l" | "sc_r" | "out_l" | "out_r" | "key_l" | "key_r" | "frames"
+    )
 }
 
 fn map_output_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {

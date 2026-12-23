@@ -9,6 +9,7 @@
 //!   bounds and dynamic-library TLS thread-priming before entering FFI.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use manifold_node::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
@@ -19,7 +20,95 @@ use manifold_node::node_abi::{MIDI_OUT_WORDS_PER_EVENT, decode_event};
 use manifold_node::{FOA_CHANNELS, GraphError, PARTIALS_BLOCK_FLOATS, SignalKind};
 
 use crate::abi::{BloodNodeHandle, BloodNodeVtable};
-use crate::dynamic::{BloodLibraryHandle, peek_thread_token};
+use crate::dynamic::BloodLibraryHandle;
+
+static NEXT_FACTORY_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Non-reusable identity for a verified [`BloodNodeFactory`] artifact.
+///
+/// - For dynamically loaded packs, retains `Arc<BloodLibraryHandle>` so the
+///   evaluated `.so`/`.dylib` cannot be unloaded and remapped at the same address
+///   before registration, and matches by strictly monotonic `library_id`.
+/// - For statically linked packs, binds to the exact `factory_instance_id` and
+///   full vtable + spec fingerprint.
+#[derive(Clone)]
+pub(crate) enum BloodArtifactIdentity {
+    Dynamic {
+        library_id: u64,
+        _library: Arc<BloodLibraryHandle>,
+        spec_fingerprint: u64,
+        vtable_fingerprint: u64,
+    },
+    Static {
+        factory_instance_id: u64,
+        spec_fingerprint: u64,
+        vtable_fingerprint: u64,
+    },
+}
+
+impl PartialEq for BloodArtifactIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Dynamic {
+                    library_id: a,
+                    spec_fingerprint: sa,
+                    vtable_fingerprint: va,
+                    ..
+                },
+                Self::Dynamic {
+                    library_id: b,
+                    spec_fingerprint: sb,
+                    vtable_fingerprint: vb,
+                    ..
+                },
+            ) => a == b && sa == sb && va == vb,
+            (
+                Self::Static {
+                    factory_instance_id: a,
+                    spec_fingerprint: sa,
+                    vtable_fingerprint: va,
+                },
+                Self::Static {
+                    factory_instance_id: b,
+                    spec_fingerprint: sb,
+                    vtable_fingerprint: vb,
+                },
+            ) => a == b && sa == sb && va == vb,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for BloodArtifactIdentity {}
+
+impl std::fmt::Debug for BloodArtifactIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dynamic {
+                library_id,
+                spec_fingerprint,
+                vtable_fingerprint,
+                ..
+            } => f
+                .debug_struct("Dynamic")
+                .field("library_id", library_id)
+                .field("spec_fingerprint", spec_fingerprint)
+                .field("vtable_fingerprint", vtable_fingerprint)
+                .finish(),
+            Self::Static {
+                factory_instance_id,
+                spec_fingerprint,
+                vtable_fingerprint,
+            } => f
+                .debug_struct("Static")
+                .field("factory_instance_id", factory_instance_id)
+                .field("spec_fingerprint", spec_fingerprint)
+                .field("vtable_fingerprint", vtable_fingerprint)
+                .finish(),
+        }
+    }
+}
 
 /// Maximum inline stack buffer for zero-alloc live hot-reload state transfer.
 pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 4096;
@@ -27,6 +116,7 @@ pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 4096;
 /// Factory bridging a single node type inside a Blood `manifold-node-v1` pack into
 /// Manifold's [`manifold_node::custom_node::NodeRegistry`].
 pub struct BloodNodeFactory {
+    instance_id: u64,
     spec: CustomNodeSpec,
     capabilities: NodeCapabilities,
     vtable: BloodNodeVtable,
@@ -54,6 +144,7 @@ impl BloodNodeFactory {
             capabilities.transfers_live_state = true;
         }
         Self {
+            instance_id: NEXT_FACTORY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             spec,
             capabilities,
             vtable,
@@ -71,6 +162,7 @@ impl BloodNodeFactory {
             capabilities.transfers_live_state = true;
         }
         Self {
+            instance_id: NEXT_FACTORY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             spec,
             capabilities,
             vtable,
@@ -84,6 +176,27 @@ impl BloodNodeFactory {
         match &self.library {
             Some(lib) => lib.prime_current_thread_with(self.vtable.abi_version),
             None => true,
+        }
+    }
+
+    /// Non-reusable internal identity binding this factory to its loaded library handle
+    /// (for dynamic packs) or exact factory instance (for static packs).
+    pub(crate) fn artifact_identity(&self) -> BloodArtifactIdentity {
+        let spec_fingerprint =
+            crate::promotion::spec_capabilities_fingerprint(&self.spec, self.capabilities);
+        let vtable_fingerprint = self.artifact_fingerprint();
+        match &self.library {
+            Some(lib) => BloodArtifactIdentity::Dynamic {
+                library_id: lib.handle_id(),
+                _library: Arc::clone(lib),
+                spec_fingerprint,
+                vtable_fingerprint,
+            },
+            None => BloodArtifactIdentity::Static {
+                factory_instance_id: self.instance_id,
+                spec_fingerprint,
+                vtable_fingerprint,
+            },
         }
     }
 
@@ -209,7 +322,6 @@ impl CustomNodeFactory for BloodNodeFactory {
             handle,
             vtable: self.vtable,
             library: self.library.clone(),
-            cached_primed_tid: 0,
             max_frames,
             input_signals,
             output_signals,
@@ -226,7 +338,6 @@ pub struct BloodNodeAdapter {
     handle: BloodNodeHandle,
     vtable: BloodNodeVtable,
     library: Option<Arc<BloodLibraryHandle>>,
-    cached_primed_tid: u64,
     max_frames: usize,
     input_signals: [Option<SignalKind>; MAX_CUSTOM_PORTS],
     output_signals: [Option<SignalKind>; MAX_CUSTOM_PORTS],
@@ -245,36 +356,18 @@ impl BloodNodeAdapter {
     /// thread so subsequent real-time `process()` callbacks perform zero TLS allocations.
     pub fn prime_current_thread(&mut self) -> bool {
         match &self.library {
-            Some(lib) => {
-                let ok = lib.prime_current_thread_with(self.vtable.abi_version);
-                if ok {
-                    self.cached_primed_tid = peek_thread_token();
-                }
-                ok
-            }
+            Some(lib) => lib.prime_current_thread_with(self.vtable.abi_version),
             None => true,
         }
     }
 
-    /// Wait-free check whether the calling thread is admitted to enter this node's FFI.
+    /// Wait-free, zero-allocation check whether the calling thread is admitted to enter
+    /// this node's FFI.
     #[inline]
-    fn ensure_rt_thread_primed(&mut self) -> bool {
-        let Some(lib) = &self.library else {
-            return true;
-        };
-        let tid = peek_thread_token();
-        if tid == 0 {
-            return false;
-        }
-        if self.cached_primed_tid == tid {
-            return true;
-        }
-        if lib.is_token_primed(tid) {
-            self.cached_primed_tid = tid;
-            true
-        } else {
-            false
-        }
+    fn ensure_rt_thread_primed(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_none_or(|lib| lib.is_current_thread_primed())
     }
 }
 
