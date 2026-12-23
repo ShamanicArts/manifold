@@ -1,0 +1,28 @@
+{
+  "format": "manifold.pack-requirements",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.velvet-chamber",
+  "packageVersion": "1.0.0",
+  "packageSha256": "12402ebf0df245c4b4d20f6a189a00a54932a61600dcbbac80a573e1da0e60c6",
+  "engineRange": "^0.2.46",
+  "packs": [
+    {
+      "packId": "manifold-fx",
+      "versionRange": "^0.2.46",
+      "nodes": [
+        {
+          "typeId": "manifold/analog-filter",
+          "versionRange": "^0.1.0"
+        },
+        {
+          "typeId": "manifold/diffuser",
+          "versionRange": "=0.1.0"
+        },
+        {
+          "typeId": "manifold/fdn-tank",
+          "versionRange": ">=0.1.0, <0.2.0"
+        }
+      ]
+    }
+  ]
+}

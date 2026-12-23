@@ -1,0 +1,30 @@
+{
+  "format": "manifold.pack-requirements",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.koto-harp",
+  "packageVersion": "1.0.0",
+  "packageSha256": "9bd8951ffb164a83aafd423cdfa36bfb8953baf222d163462cb8745dfae5703f",
+  "engineRange": "^0.2.46",
+  "packs": [
+    {
+      "packId": "manifold-synth",
+      "versionRange": "^0.2.46",
+      "nodes": [
+        {
+          "typeId": "manifold/plucked-string",
+          "versionRange": "=0.1.0"
+        }
+      ]
+    },
+    {
+      "packId": "manifold-fx",
+      "versionRange": ">=0.2.46, <0.3.0",
+      "nodes": [
+        {
+          "typeId": "manifold/modal-bank",
+          "versionRange": "~0.1.0"
+        }
+      ]
+    }
+  ]
+}
