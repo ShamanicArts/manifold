@@ -66,6 +66,14 @@ fn compile_and_verify(
     out_root: &Path,
     manifest: &mut PromotionManifest,
 ) {
+    let filter = std::env::var("MANIFOLD_BLOOD_ONLY").ok();
+    if let Some(ref f) = filter
+        && !f
+            .split(',')
+            .any(|tok| cfg.spec.type_id.contains(tok.trim()))
+    {
+        return;
+    }
     println!("\n============================================================");
     println!("Lowering `{}` ({})", cfg.spec.type_id, label);
     let lowered = match lower_rust_dsp_to_blood(rust_src, cfg) {
@@ -517,7 +525,141 @@ fn main() {
         &mut manifest,
     );
 
-    // 12. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 12. manifold/analog-filter (4-topology ZDF Moog/303/MS-20/SEM + audio-rate FM)
+    let af_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/analog_filter.rs")).unwrap();
+    let af_rust = manifold_pack_fx::pack::analog_filter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/analog_filter.rs",
+        &af_src,
+        &LowerConfig {
+            package_name: "lowered_analog_filter",
+            struct_name: Some("AnalogFilter"),
+            spec: af_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 8]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(0.5),
+        },
+        &af_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 13. manifold/resonator (Cytomic TPT SVF f64 resonator + from_fn + OptHelper + dynamic ch indexing)
+    let res_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/resonator.rs")).unwrap();
+    let res_rust = manifold_pack_fx::pack::resonator_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/resonator.rs",
+        &res_src,
+        &LowerConfig {
+            package_name: "lowered_resonator",
+            struct_name: Some("Resonator"),
+            spec: res_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(8.0),
+        },
+        &res_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 14. manifold/loudness-meter (ITU-R BS.1770-4 / EBU R128 + 4x cubic true peak + 2D array + 8-band meter)
+    let lm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/loudness_meter.rs"))
+            .unwrap();
+    let lm_rust = manifold_pack_daw::pack::loudness_meter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/loudness_meter.rs",
+        &lm_src,
+        &LowerConfig {
+            package_name: "lowered_loudness_meter",
+            struct_name: Some("LoudnessMeter"),
+            spec: lm_rust.spec(),
+            ctor_args: vec![],
+            meter_method: Some("meter"),
+            tail: LowerTailSpec::Zero,
+        },
+        &lm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 15. manifold/channel-strip (DAW console strip: HPF + 3-band EQ + pan + 3 stereo outputs + 5-band meter)
+    let cs_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/channel_strip.rs"))
+            .unwrap();
+    let cs_rust = manifold_pack_daw::pack::channel_strip_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/channel_strip.rs",
+        &cs_src,
+        &LowerConfig {
+            package_name: "lowered_channel_strip",
+            struct_name: Some("ChannelStrip"),
+            spec: cs_rust.spec(),
+            ctor_args: vec![],
+            meter_method: Some("meter"),
+            tail: LowerTailSpec::Zero,
+        },
+        &cs_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 16. manifold/foa-rotator (First-Order Ambisonics 4-ch contiguous ACN/SN3D 3D rotator)
+    let fr_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_rotator.rs"))
+            .unwrap();
+    let fr_rust = manifold_pack_spatial::pack::foa_rotator_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_rotator.rs",
+        &fr_src,
+        &LowerConfig {
+            package_name: "lowered_foa_rotator",
+            struct_name: Some("FoaRotator"),
+            spec: fr_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &fr_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 17. manifold/foa-decoder (First-Order Ambisonics -> Front/Rear Stereo dual-band max-rE decoder)
+    let fd_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_decoder.rs"))
+            .unwrap();
+    let fd_rust = manifold_pack_spatial::pack::foa_decoder_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_decoder.rs",
+        &fd_src,
+        &LowerConfig {
+            package_name: "lowered_foa_decoder",
+            struct_name: Some("FoaDecoder"),
+            spec: fd_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &fd_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 18. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

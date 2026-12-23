@@ -228,13 +228,232 @@ impl ElemType {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PortSlot {
+    signal: SignalKind,
+    slot_offset: usize,
+    chan_count: usize,
+    rust_param: String,
+    blood_ptrs: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct PortPlan {
+    inputs: Vec<PortSlot>,
+    outputs: Vec<PortSlot>,
+    total_chans: usize,
+}
+
+fn rust_port_param_chan_count(ty: &Type, int_consts: &HashMap<String, usize>) -> Option<usize> {
+    // Unwrap `Option<T>`
+    let inner = if let Type::Path(tp) = ty
+        && let Some(seg) = tp.path.segments.last()
+        && seg.ident == "Option"
+        && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+        && ab.args.len() == 1
+        && let syn::GenericArgument::Type(inner_ty) = &ab.args[0]
+    {
+        inner_ty
+    } else {
+        ty
+    };
+    match inner {
+        Type::Array(arr) => eval_const_usize(&arr.len, int_consts),
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) => Some(1),
+        _ => None,
+    }
+}
+
+impl PortPlan {
+    fn build(
+        spec: &CustomNodeSpec,
+        process_planar_fn: &ImplItemFn,
+        int_consts: &HashMap<String, usize>,
+        struct_name: &str,
+        planar_method_name: &str,
+    ) -> Result<Self, LowerError> {
+        let mut rust_params: Vec<(String, Option<usize>)> = Vec::new();
+        for arg in &process_planar_fn.sig.inputs {
+            if let FnArg::Typed(pt) = arg {
+                let pname = match &*pt.pat {
+                    Pat::Ident(pi) => pi.ident.to_string(),
+                    _ => "_".to_string(),
+                };
+                let ch_count = rust_port_param_chan_count(&pt.ty, int_consts);
+                rust_params.push((pname, ch_count));
+            }
+        }
+        let expected_params = spec.inputs.len() + spec.outputs.len();
+        if rust_params.len() != expected_params {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::{planar_method_name}` has {} non-self parameters, expected {expected_params} for spec ({} in, {} out)",
+                rust_params.len(),
+                spec.inputs.len(),
+                spec.outputs.len(),
+            )));
+        }
+
+        let mut next_slot = 0usize;
+        let mut inputs = Vec::with_capacity(spec.inputs.len());
+        for (pidx, port) in spec.inputs.iter().enumerate() {
+            let (chan_count, blood_ptrs) = match port.signal {
+                SignalKind::Audio => {
+                    let ptrs = if pidx == 0 {
+                        vec!["in_l".to_string(), "in_r".to_string()]
+                    } else if pidx == 1 {
+                        vec!["sc_l".to_string(), "sc_r".to_string()]
+                    } else {
+                        vec![format!("in{pidx}_l"), format!("in{pidx}_r")]
+                    };
+                    (2, ptrs)
+                }
+                SignalKind::Ambisonics => {
+                    let ptrs = if pidx == 0 {
+                        vec![
+                            "foa_in_0".to_string(),
+                            "foa_in_1".to_string(),
+                            "foa_in_2".to_string(),
+                            "foa_in_3".to_string(),
+                        ]
+                    } else {
+                        vec![
+                            format!("foa_in{pidx}_0"),
+                            format!("foa_in{pidx}_1"),
+                            format!("foa_in{pidx}_2"),
+                            format!("foa_in{pidx}_3"),
+                        ]
+                    };
+                    (4, ptrs)
+                }
+                SignalKind::Control => {
+                    let ptrs = if pidx == 0 {
+                        vec!["cv_in".to_string()]
+                    } else {
+                        vec![format!("cv_in_{pidx}")]
+                    };
+                    (1, ptrs)
+                }
+                other => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported input port signal `{other:?}` on `{struct_name}`"
+                    )));
+                }
+            };
+            if rust_params[pidx].1 != Some(chan_count) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`{struct_name}::{planar_method_name}` input param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
+                    rust_params[pidx].0, rust_params[pidx].1, port.signal
+                )));
+            }
+            inputs.push(PortSlot {
+                signal: port.signal,
+                slot_offset: next_slot,
+                chan_count,
+                rust_param: rust_params[pidx].0.clone(),
+                blood_ptrs,
+            });
+            next_slot += chan_count;
+        }
+        let _in_chans = next_slot;
+
+        if spec.outputs.is_empty() {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "lowerer requires at least 1 output port for `{struct_name}`"
+            )));
+        }
+        let mut outputs = Vec::with_capacity(spec.outputs.len());
+        for (pidx, port) in spec.outputs.iter().enumerate() {
+            let (chan_count, blood_ptrs) = match port.signal {
+                SignalKind::Audio => {
+                    let ptrs = if pidx == 0 {
+                        vec!["out_l".to_string(), "out_r".to_string()]
+                    } else {
+                        vec![format!("out{pidx}_l"), format!("out{pidx}_r")]
+                    };
+                    (2, ptrs)
+                }
+                SignalKind::Ambisonics => {
+                    let ptrs = if pidx == 0 {
+                        vec![
+                            "foa_out_0".to_string(),
+                            "foa_out_1".to_string(),
+                            "foa_out_2".to_string(),
+                            "foa_out_3".to_string(),
+                        ]
+                    } else {
+                        vec![
+                            format!("foa_out{pidx}_0"),
+                            format!("foa_out{pidx}_1"),
+                            format!("foa_out{pidx}_2"),
+                            format!("foa_out{pidx}_3"),
+                        ]
+                    };
+                    (4, ptrs)
+                }
+                SignalKind::Control => {
+                    let ptrs = if pidx == 1 && spec.outputs[0].signal == SignalKind::Audio {
+                        vec!["cv_out".to_string()]
+                    } else {
+                        vec![format!("cv_out_{pidx}")]
+                    };
+                    (1, ptrs)
+                }
+                other => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported output port signal `{other:?}` on `{struct_name}`"
+                    )));
+                }
+            };
+            let param_idx = spec.inputs.len() + pidx;
+            if rust_params[param_idx].1 != Some(chan_count) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`{struct_name}::{planar_method_name}` output param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
+                    rust_params[param_idx].0, rust_params[param_idx].1, port.signal
+                )));
+            }
+            outputs.push(PortSlot {
+                signal: port.signal,
+                slot_offset: next_slot,
+                chan_count,
+                rust_param: rust_params[param_idx].0.clone(),
+                blood_ptrs,
+            });
+            next_slot += chan_count;
+        }
+
+        Ok(Self {
+            inputs,
+            outputs,
+            total_chans: next_slot,
+        })
+    }
+
+    fn find_input_by_param(&self, name: &str) -> Option<&PortSlot> {
+        self.inputs.iter().find(|p| p.rust_param == name)
+    }
+
+    fn find_output_by_param(&self, name: &str) -> Option<&PortSlot> {
+        self.outputs.iter().find(|p| p.rust_param == name)
+    }
+
+    fn is_reserved_blood_ptr(&self, name: &str) -> bool {
+        self.inputs
+            .iter()
+            .chain(self.outputs.iter())
+            .any(|p| p.blood_ptrs.iter().any(|b| b == name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValueType {
     Elem(ElemType),
     Array(ElemType, usize),
+    Array2D(ElemType, usize, usize),
     ArrayTuple2(ElemType, ElemType, usize),
     Tuple2(ElemType, ElemType),
     Tuple3(ElemType, ElemType, ElemType),
+    Tuple4(ElemType, ElemType, ElemType, ElemType),
+    OptHelper(usize),
 }
 
 impl ValueType {
@@ -251,6 +470,12 @@ impl ValueType {
         {
             if let Some(e) = ElemType::from_syn(&arr.elem, helper_map) {
                 return Some(Self::Array(e, n));
+            }
+            if let Type::Array(inner) = &*arr.elem
+                && let Some(m) = eval_const_usize(&inner.len, int_consts)
+                && let Some(e) = ElemType::from_syn(&inner.elem, helper_map)
+            {
+                return Some(Self::Array2D(e, m, n));
             }
             if let Type::Tuple(tup) = &*arr.elem
                 && tup.elems.len() == 2
@@ -280,6 +505,16 @@ impl ValueType {
             {
                 return Some(Self::Tuple3(a, b, c));
             }
+            if tup.elems.len() == 4
+                && let (Some(a), Some(b), Some(c), Some(d)) = (
+                    ElemType::from_syn(&tup.elems[0], helper_map),
+                    ElemType::from_syn(&tup.elems[1], helper_map),
+                    ElemType::from_syn(&tup.elems[2], helper_map),
+                    ElemType::from_syn(&tup.elems[3], helper_map),
+                )
+            {
+                return Some(Self::Tuple4(a, b, c, d));
+            }
         }
         if let Type::Reference(r) = ty {
             return Self::from_syn(&r.elem, int_consts, helper_map);
@@ -291,6 +526,7 @@ impl ValueType {
         match self {
             Self::Elem(e) => e.blood_name(helpers),
             Self::Array(e, n) => format!("[{}; {n}]", e.blood_name(helpers)),
+            Self::Array2D(e, m, n) => format!("[[{}; {m}]; {n}]", e.blood_name(helpers)),
             Self::ArrayTuple2(a, b, n) => {
                 format!(
                     "[({}, {}); {n}]",
@@ -305,6 +541,14 @@ impl ValueType {
                 b.blood_name(helpers),
                 c.blood_name(helpers)
             ),
+            Self::Tuple4(a, b, c, d) => format!(
+                "({}, {}, {}, {})",
+                a.blood_name(helpers),
+                b.blood_name(helpers),
+                c.blood_name(helpers),
+                d.blood_name(helpers)
+            ),
+            Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
         }
     }
 
@@ -312,6 +556,9 @@ impl ValueType {
         match self {
             Self::Elem(e) => e.default_zero_blood(helpers),
             Self::Array(e, n) => Some(format!("[{}; {n}]", e.default_zero_blood(helpers)?)),
+            Self::Array2D(e, m, n) => {
+                Some(format!("[[{}; {m}]; {n}]", e.default_zero_blood(helpers)?))
+            }
             Self::ArrayTuple2(a, b, n) => Some(format!(
                 "[({}, {}); {n}]",
                 a.default_zero_blood(helpers)?,
@@ -328,6 +575,16 @@ impl ValueType {
                 b.default_zero_blood(helpers)?,
                 c.default_zero_blood(helpers)?
             )),
+            Self::Tuple4(a, b, c, d) => Some(format!(
+                "({}, {}, {}, {})",
+                a.default_zero_blood(helpers)?,
+                b.default_zero_blood(helpers)?,
+                c.default_zero_blood(helpers)?,
+                d.default_zero_blood(helpers)?
+            )),
+            Self::OptHelper(hidx) => {
+                Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
+            }
         }
     }
 
@@ -335,35 +592,58 @@ impl ValueType {
         match self {
             Self::Elem(e) => Some(e),
             Self::Array(_, _)
+            | Self::Array2D(_, _, _)
             | Self::ArrayTuple2(_, _, _)
             | Self::Tuple2(_, _)
-            | Self::Tuple3(_, _, _) => None,
+            | Self::Tuple3(_, _, _)
+            | Self::Tuple4(_, _, _, _)
+            | Self::OptHelper(_) => None,
         }
     }
 
     fn contains_ring(self) -> bool {
         matches!(
             self,
-            Self::Elem(ElemType::Ring) | Self::Array(ElemType::Ring, _)
+            Self::Elem(ElemType::Ring)
+                | Self::Array(ElemType::Ring, _)
+                | Self::Array2D(ElemType::Ring, _, _)
         )
     }
 }
 
-fn use_tree_imports_f64_pi(tree: &UseTree, prefix: &mut Vec<String>) -> bool {
+fn helper_zero_literal(hidx: usize, helpers: &[HelperStructInfo]) -> Option<String> {
+    let h = &helpers[hidx];
+    let mut parts = Vec::with_capacity(h.fields.len());
+    for (fname, fty) in &h.fields {
+        let z = fty.default_zero_blood(helpers)?;
+        parts.push(format!("{fname}: {z}"));
+    }
+    Some(format!("{} {{ {} }}", h.name, parts.join(", ")))
+}
+
+fn use_tree_imports_const(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+    ty_mod: &str,
+    const_name: &str,
+) -> bool {
     match tree {
         UseTree::Path(up) => {
             prefix.push(up.ident.to_string());
-            let found = use_tree_imports_f64_pi(&up.tree, prefix);
+            let found = use_tree_imports_const(&up.tree, prefix, ty_mod, const_name);
             prefix.pop();
             found
         }
         UseTree::Name(un) => {
-            un.ident == "PI"
+            un.ident == const_name
                 && prefix.len() >= 2
-                && prefix[prefix.len() - 2] == "f64"
+                && prefix[prefix.len() - 2] == ty_mod
                 && prefix[prefix.len() - 1] == "consts"
         }
-        UseTree::Group(ug) => ug.items.iter().any(|t| use_tree_imports_f64_pi(t, prefix)),
+        UseTree::Group(ug) => ug
+            .items
+            .iter()
+            .any(|t| use_tree_imports_const(t, prefix, ty_mod, const_name)),
         _ => false,
     }
 }
@@ -400,13 +680,18 @@ pub fn lower_rust_dsp_to_blood(
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
     let mut pi_is_f64 = false;
+    let mut sqrt_2_is_f32 = false;
 
     for item in &file.items {
         match item {
             Item::Use(ItemUse { tree, .. }) => {
                 let mut prefix = Vec::new();
-                if use_tree_imports_f64_pi(tree, &mut prefix) {
+                if use_tree_imports_const(tree, &mut prefix, "f64", "PI") {
                     pi_is_f64 = true;
+                }
+                prefix.clear();
+                if use_tree_imports_const(tree, &mut prefix, "f32", "SQRT_2") {
+                    sqrt_2_is_f32 = true;
                 }
             }
             Item::Const(c) => {
@@ -611,60 +896,16 @@ pub fn lower_rust_dsp_to_blood(
     }
 
     let process_planar_fn = methods[planar_method_name];
-
-    // P0: Validate that `config.spec` matches one of the exact buffer layouts emitted by
-    // this lowerer:
-    // - Inputs: 0 (generator), 1 (`[Audio]`), or 2 (`[Audio, Audio]` sidechain)
-    // - Outputs: `[Audio]` or `[Audio, Control]` (stereo audio + optional mono CV port)
-    // Never emit a manifest declaring `Partials`, `Ambisonics`, `Midi`, or extra ports that
-    // the generated slab does not allocate!
-    if config.spec.inputs.len() > 2
-        || !config
-            .spec
-            .inputs
-            .iter()
-            .all(|p| p.signal == SignalKind::Audio)
-    {
-        return Err(LowerError::UnsupportedConstruct(format!(
-            "lowerer supports 0, 1, or 2 stereo audio input ports for `{struct_name}`, found {:?}",
-            config
-                .spec
-                .inputs
-                .iter()
-                .map(|p| (&p.name, p.signal))
-                .collect::<Vec<_>>()
-        )));
-    }
-    let has_audio_input = !config.spec.inputs.is_empty();
-    let has_sidechain_arg = config.spec.inputs.len() == 2;
-
-    let has_cv_output = match config.spec.outputs.as_slice() {
-        [o0] if o0.signal == SignalKind::Audio => false,
-        [o0, o1] if o0.signal == SignalKind::Audio && o1.signal == SignalKind::Control => true,
-        _ => {
-            return Err(LowerError::UnsupportedConstruct(format!(
-                "lowerer requires `[Audio]` or `[Audio, Control]` outputs for `{struct_name}`, found {:?}",
-                config
-                    .spec
-                    .outputs
-                    .iter()
-                    .map(|p| (&p.name, p.signal))
-                    .collect::<Vec<_>>()
-            )));
-        }
-    };
-    let expected_planar_params = 1
-        + usize::from(has_audio_input)
-        + usize::from(has_sidechain_arg)
-        + 1
-        + usize::from(has_cv_output);
-    if process_planar_fn.sig.inputs.len() != expected_planar_params {
-        return Err(LowerError::UnsupportedConstruct(format!(
-            "`{struct_name}::{planar_method_name}` has {} parameters, expected {expected_planar_params} for spec ({} audio in, cv_out={has_cv_output})",
-            process_planar_fn.sig.inputs.len(),
-            config.spec.inputs.len(),
-        )));
-    }
+    let port_plan = PortPlan::build(
+        config.spec,
+        process_planar_fn,
+        &int_consts,
+        &struct_name,
+        planar_method_name,
+    )?;
+    let meter_takes_band = config
+        .meter_method
+        .is_some_and(|mm| methods.get(mm).is_some_and(|f| f.sig.inputs.len() >= 2));
 
     let mut free_fn_names: HashSet<String> = HashSet::new();
     let mut free_fn_mut_params: HashMap<String, Vec<bool>> = HashMap::new();
@@ -696,6 +937,7 @@ pub fn lower_rust_dsp_to_blood(
         const_types,
         int_consts,
         method_mut_self: HashMap::new(),
+        method_mut_params: HashMap::new(),
         method_return_types: HashMap::new(),
         known_methods: methods.keys().cloned().collect(),
         free_fn_names,
@@ -706,6 +948,7 @@ pub fn lower_rust_dsp_to_blood(
         input_buf_bindings: HashMap::new(),
         output_buf_bindings: HashMap::new(),
         deref_out_bindings: HashMap::new(),
+        mut_ref_aliases: HashMap::new(),
         shadowed_planar_args: HashSet::new(),
         key_planar_active: false,
         binding_epochs: HashMap::new(),
@@ -713,11 +956,10 @@ pub fn lower_rust_dsp_to_blood(
         next_loop_id: 0,
         in_closure_expansion: false,
         current_fn_is_process_planar: false,
-        has_audio_input,
-        has_sidechain_arg,
-        has_cv_output,
+        port_plan: port_plan.clone(),
         uses_ring,
         pi_is_f64,
+        sqrt_2_is_f32,
         loop_writeback: None,
     };
     for (name, f) in &methods {
@@ -726,7 +968,20 @@ pub fn lower_rust_dsp_to_blood(
             .inputs
             .first()
             .is_some_and(|arg| matches!(arg, FnArg::Receiver(r) if r.mutability.is_some()));
+        let mut_params: Vec<bool> = f
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|arg| match arg {
+                FnArg::Typed(pt) => Some(matches!(
+                    &*pt.ty,
+                    Type::Reference(r) if r.mutability.is_some()
+                )),
+                FnArg::Receiver(_) => None,
+            })
+            .collect();
         ctx.method_mut_self.insert(name.clone(), is_mut);
+        ctx.method_mut_params.insert(name.clone(), mut_params);
         if let ReturnType::Type(_, ty) = &f.sig.output
             && let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map)
         {
@@ -892,7 +1147,10 @@ pub fn lower_rust_dsp_to_blood(
         }
         if matches!(
             name.as_str(),
-            "transfer_processing_state_from" | "processing_state" | "restore_processing_state"
+            "transfer_processing_state_from"
+                | "transfer_state_from"
+                | "processing_state"
+                | "restore_processing_state"
         ) {
             continue;
         }
@@ -907,9 +1165,8 @@ pub fn lower_rust_dsp_to_blood(
     emit_abi_exports(
         config,
         &struct_name,
-        has_audio_input,
-        has_sidechain_arg,
-        has_cv_output,
+        &port_plan,
+        meter_takes_band,
         uses_ring,
         &mut out,
     );
@@ -948,8 +1205,8 @@ struct LocalClosure {
     param_name: String,
     body: Expr,
     captured_vars: HashMap<String, ValueType>,
-    captured_in_bufs: HashMap<String, &'static str>,
-    captured_out_bufs: HashMap<String, &'static str>,
+    captured_in_bufs: HashMap<String, String>,
+    captured_out_bufs: HashMap<String, String>,
     captured_shadowed_planar_args: HashSet<String>,
     captured_key_planar_active: bool,
     captured_epochs: HashMap<String, u64>,
@@ -964,6 +1221,7 @@ struct EmitCtx {
     const_types: HashMap<String, ValueType>,
     int_consts: HashMap<String, usize>,
     method_mut_self: HashMap<String, bool>,
+    method_mut_params: HashMap<String, Vec<bool>>,
     method_return_types: HashMap<String, ValueType>,
     known_methods: HashSet<String>,
     free_fn_names: HashSet<String>,
@@ -971,9 +1229,10 @@ struct EmitCtx {
     free_fn_return_types: HashMap<String, ValueType>,
     var_types: HashMap<String, ValueType>,
     local_closures: HashMap<String, LocalClosure>,
-    input_buf_bindings: HashMap<String, &'static str>,
-    output_buf_bindings: HashMap<String, &'static str>,
-    deref_out_bindings: HashMap<String, (&'static str, String)>,
+    input_buf_bindings: HashMap<String, String>,
+    output_buf_bindings: HashMap<String, String>,
+    deref_out_bindings: HashMap<String, (String, String)>,
+    mut_ref_aliases: HashMap<String, (ValueType, String)>,
     shadowed_planar_args: HashSet<String>,
     key_planar_active: bool,
     binding_epochs: HashMap<String, u64>,
@@ -981,11 +1240,10 @@ struct EmitCtx {
     next_loop_id: usize,
     in_closure_expansion: bool,
     current_fn_is_process_planar: bool,
-    has_audio_input: bool,
-    has_sidechain_arg: bool,
-    has_cv_output: bool,
+    port_plan: PortPlan,
     uses_ring: bool,
     pi_is_f64: bool,
+    sqrt_2_is_f32: bool,
     loop_writeback: Option<(String, String)>,
 }
 
@@ -995,7 +1253,9 @@ fn reject_reserved_ident(name: &str, ctx: &EmitCtx, kind: &str) -> Result<(), Lo
             "{kind} `{name}` uses reserved `__` compiler temporary prefix"
         )));
     }
-    if ctx.current_fn_is_process_planar && is_reserved_planar_param(name) {
+    if ctx.current_fn_is_process_planar
+        && (is_reserved_planar_param(name) || ctx.port_plan.is_reserved_blood_ptr(name))
+    {
         return Err(LowerError::UnsupportedConstruct(format!(
             "{kind} `{name}` shadows reserved audio ABI parameter"
         )));
@@ -1020,17 +1280,48 @@ impl EmitCtx {
         self.input_buf_bindings.remove(name);
         self.output_buf_bindings.remove(name);
         self.deref_out_bindings.remove(name);
+        self.mut_ref_aliases.remove(name);
         self.local_closures.remove(name);
-        if matches!(
-            name,
-            "input" | "output" | "sidechain" | "bus_b" | "key" | "cv_out"
-        ) {
+        let is_port_arg = self.port_plan.find_input_by_param(name).is_some()
+            || self.port_plan.find_output_by_param(name).is_some();
+        if is_port_arg
+            || matches!(
+                name,
+                "input" | "output" | "sidechain" | "bus_b" | "key" | "cv_out" | "fm"
+            )
+        {
             self.shadowed_planar_args.insert(name.to_string());
         }
         if name == "key" {
             self.key_planar_active = false;
         }
         self.bump_binding_epoch(name);
+    }
+
+    fn snapshot_scope(&self) -> LexicalScopeSnapshot {
+        LexicalScopeSnapshot {
+            var_types: self.var_types.clone(),
+            local_closures: self.local_closures.clone(),
+            input_buf_bindings: self.input_buf_bindings.clone(),
+            output_buf_bindings: self.output_buf_bindings.clone(),
+            deref_out_bindings: self.deref_out_bindings.clone(),
+            mut_ref_aliases: self.mut_ref_aliases.clone(),
+            shadowed_planar_args: self.shadowed_planar_args.clone(),
+            key_planar_active: self.key_planar_active,
+            binding_epochs: self.binding_epochs.clone(),
+        }
+    }
+
+    fn restore_scope(&mut self, snap: LexicalScopeSnapshot) {
+        self.var_types = snap.var_types;
+        self.local_closures = snap.local_closures;
+        self.input_buf_bindings = snap.input_buf_bindings;
+        self.output_buf_bindings = snap.output_buf_bindings;
+        self.deref_out_bindings = snap.deref_out_bindings;
+        self.mut_ref_aliases = snap.mut_ref_aliases;
+        self.shadowed_planar_args = snap.shadowed_planar_args;
+        self.key_planar_active = snap.key_planar_active;
+        self.binding_epochs = snap.binding_epochs;
     }
 
     fn current_self_field_types(&self) -> &HashMap<String, ValueType> {
@@ -1048,6 +1339,18 @@ impl EmitCtx {
             &self.struct_name
         }
     }
+}
+
+struct LexicalScopeSnapshot {
+    var_types: HashMap<String, ValueType>,
+    local_closures: HashMap<String, LocalClosure>,
+    input_buf_bindings: HashMap<String, String>,
+    output_buf_bindings: HashMap<String, String>,
+    deref_out_bindings: HashMap<String, (String, String)>,
+    mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    shadowed_planar_args: HashSet<String>,
+    key_planar_active: bool,
+    binding_epochs: HashMap<String, u64>,
 }
 
 fn collect_free_idents_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSet<String>) {
@@ -1195,6 +1498,7 @@ fn emit_free_fn(func: &ItemFn, ctx: &mut EmitCtx, out: &mut String) -> Result<()
     ctx.var_types.clear();
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
+    ctx.mut_ref_aliases.clear();
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1264,6 +1568,7 @@ fn emit_helper_method(
     ctx.var_types.clear();
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
+    ctx.mut_ref_aliases.clear();
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1277,9 +1582,9 @@ fn emit_helper_method(
         match arg {
             FnArg::Receiver(r) => {
                 if r.mutability.is_some() {
-                    params.push(format!("mut s: {hname}"));
+                    params.push(format!("mut __self: {hname}"));
                 } else {
-                    params.push(format!("s: {hname}"));
+                    params.push(format!("__self: {hname}"));
                 }
             }
             FnArg::Typed(pt) => {
@@ -1351,6 +1656,7 @@ fn emit_method(
     ctx.var_types.clear();
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
+    ctx.mut_ref_aliases.clear();
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1363,9 +1669,9 @@ fn emit_method(
         match arg {
             FnArg::Receiver(r) => {
                 if r.mutability.is_some() {
-                    params.push(format!("mut s: {}", ctx.struct_name));
+                    params.push(format!("mut __self: {}", ctx.struct_name));
                 } else {
-                    params.push(format!("s: {}", ctx.struct_name));
+                    params.push(format!("__self: {}", ctx.struct_name));
                 }
             }
             FnArg::Typed(pt) => {
@@ -1378,9 +1684,14 @@ fn emit_method(
                     }
                 };
                 reject_reserved_ident(&pname, ctx, "parameter")?;
+                let is_mut_param = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
                 if let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map) {
                     ctx.var_types.insert(pname.clone(), vt);
-                    params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
+                    if is_mut_param {
+                        params.push(format!("mut {pname}: {}", vt.blood_name(&ctx.helpers)));
+                    } else {
+                        params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
+                    }
                 } else {
                     return Err(LowerError::UnsupportedConstruct(format!(
                         "unsupported param type `{}` in `{name}`",
@@ -1445,34 +1756,38 @@ fn emit_process_planar(
     ctx.input_buf_bindings.clear();
     ctx.output_buf_bindings.clear();
     ctx.deref_out_bindings.clear();
+    ctx.mut_ref_aliases.clear();
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
     ctx.in_closure_expansion = false;
     ctx.loop_writeback = None;
-    if ctx.has_audio_input {
-        ctx.input_buf_bindings.insert("in_l".into(), "in_l");
-        ctx.input_buf_bindings.insert("in_r".into(), "in_r");
+    for inp in &ctx.port_plan.inputs {
+        for ptr_name in &inp.blood_ptrs {
+            ctx.input_buf_bindings
+                .insert(ptr_name.clone(), ptr_name.clone());
+        }
     }
-    ctx.output_buf_bindings.insert("out_l".into(), "out_l");
-    ctx.output_buf_bindings.insert("out_r".into(), "out_r");
+    for outp in &ctx.port_plan.outputs {
+        for ptr_name in &outp.blood_ptrs {
+            ctx.output_buf_bindings
+                .insert(ptr_name.clone(), ptr_name.clone());
+        }
+    }
     ctx.current_fn_is_process_planar = true;
     ctx.var_types
         .insert("frames".into(), ValueType::Elem(ElemType::U64));
 
-    let mut params = vec![format!("mut s: {}", ctx.struct_name)];
-    if ctx.has_audio_input {
-        params.push("in_l: std.ffi.Ptr<f32>".to_string());
-        params.push("in_r: std.ffi.Ptr<f32>".to_string());
+    let mut params = vec![format!("mut __self: {}", ctx.struct_name)];
+    for inp in &ctx.port_plan.inputs {
+        for ptr_name in &inp.blood_ptrs {
+            params.push(format!("{ptr_name}: std.ffi.Ptr<f32>"));
+        }
     }
-    if ctx.has_sidechain_arg {
-        params.push("sc_l: std.ffi.Ptr<f32>".to_string());
-        params.push("sc_r: std.ffi.Ptr<f32>".to_string());
-    }
-    params.push("out_l: std.ffi.MutPtr<f32>".to_string());
-    params.push("out_r: std.ffi.MutPtr<f32>".to_string());
-    if ctx.has_cv_output {
-        params.push("cv_out: std.ffi.MutPtr<f32>".to_string());
+    for outp in &ctx.port_plan.outputs {
+        for ptr_name in &outp.blood_ptrs {
+            params.push(format!("{ptr_name}: std.ffi.MutPtr<f32>"));
+        }
     }
     params.push("frames: u64".to_string());
 
@@ -1498,26 +1813,71 @@ fn lower_block(
 ) -> Result<String, LowerError> {
     // Snapshot lexical scopes so inner declarations and shadowing never leak out
     // of blocks (`if`, `else`, `match`, `for`, nested `{ ... }`).
-    let saved_vars = ctx.var_types.clone();
-    let saved_closures = ctx.local_closures.clone();
-    let saved_in_bufs = ctx.input_buf_bindings.clone();
-    let saved_out_bufs = ctx.output_buf_bindings.clone();
-    let saved_deref_outs = ctx.deref_out_bindings.clone();
-    let saved_shadowed_args = ctx.shadowed_planar_args.clone();
-    let saved_key_active = ctx.key_planar_active;
-    let saved_epochs = ctx.binding_epochs.clone();
-
+    let snap = ctx.snapshot_scope();
     let res = lower_block_inner(block, ctx, indent, expected_tail);
-
-    ctx.var_types = saved_vars;
-    ctx.local_closures = saved_closures;
-    ctx.input_buf_bindings = saved_in_bufs;
-    ctx.output_buf_bindings = saved_out_bufs;
-    ctx.deref_out_bindings = saved_deref_outs;
-    ctx.shadowed_planar_args = saved_shadowed_args;
-    ctx.key_planar_active = saved_key_active;
-    ctx.binding_epochs = saved_epochs;
+    ctx.restore_scope(snap);
     res
+}
+
+fn infer_unsuffixed_local_from_stmts(
+    vname: &str,
+    stmts: &[Stmt],
+    ctx: &EmitCtx,
+) -> Option<ValueType> {
+    fn scan_expr(vname: &str, expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
+        match expr {
+            Expr::Binary(ExprBinary {
+                left,
+                op:
+                    BinOp::AddAssign(_)
+                    | BinOp::SubAssign(_)
+                    | BinOp::MulAssign(_)
+                    | BinOp::DivAssign(_),
+                right,
+                ..
+            }) if expr_ident_name(left).as_deref() == Some(vname) => {
+                if let Some(vt) = infer_expr_type(right, ctx) {
+                    return Some(vt);
+                }
+            }
+            Expr::Assign(ExprAssign { left, right, .. })
+                if expr_ident_name(left).as_deref() == Some(vname) =>
+            {
+                if let Some(vt) = infer_expr_type(right, ctx) {
+                    return Some(vt);
+                }
+            }
+            Expr::ForLoop(fl) => {
+                return infer_unsuffixed_local_from_stmts(vname, &fl.body.stmts, ctx);
+            }
+            Expr::While(ew) => {
+                return infer_unsuffixed_local_from_stmts(vname, &ew.body.stmts, ctx);
+            }
+            Expr::If(ei) => {
+                if let Some(vt) =
+                    infer_unsuffixed_local_from_stmts(vname, &ei.then_branch.stmts, ctx)
+                {
+                    return Some(vt);
+                }
+                if let Some((_, else_e)) = &ei.else_branch {
+                    return scan_expr(vname, else_e, ctx);
+                }
+            }
+            Expr::Block(eb) => {
+                return infer_unsuffixed_local_from_stmts(vname, &eb.block.stmts, ctx);
+            }
+            _ => {}
+        }
+        None
+    }
+    for st in stmts {
+        if let Stmt::Expr(e, _) = st
+            && let Some(vt) = scan_expr(vname, e, ctx)
+        {
+            return Some(vt);
+        }
+    }
+    None
 }
 
 fn lower_block_inner(
@@ -1533,7 +1893,7 @@ fn lower_block_inner(
         let is_last = idx + 1 == len;
         match stmt {
             Stmt::Local(local) => {
-                if let Some(line) = lower_local(local, ctx, indent)? {
+                if let Some(line) = lower_local(local, &block.stmts[idx + 1..], ctx, indent)? {
                     s.push_str(&line);
                 }
             }
@@ -1563,6 +1923,14 @@ fn lower_block_inner(
                         .map_err(|e| LowerError::ParseFailed(e.to_string()))?;
                     let e = lower_expr(&arg, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
                     writeln!(s, "{pad}let _ = {e}").unwrap();
+                } else if mname == "assert_eq" {
+                    let args: AssertEqArgs = syn::parse2(sm.mac.tokens.clone())
+                        .map_err(|e| LowerError::ParseFailed(e.to_string()))?;
+                    let ty = infer_expr_type(&args.left, ctx)
+                        .or_else(|| infer_expr_type(&args.right, ctx));
+                    let l = lower_expr(&args.left, ctx, ty)?;
+                    let r = lower_expr(&args.right, ctx, ty)?;
+                    writeln!(s, "{pad}let _ = ({l} == {r})").unwrap();
                 } else {
                     return Err(LowerError::UnsupportedConstruct(format!(
                         "statement macro `{mname}!`"
@@ -1600,6 +1968,7 @@ fn lower_block_inner(
 
 fn lower_local(
     local: &Local,
+    remaining_stmts: &[Stmt],
     ctx: &mut EmitCtx,
     indent: usize,
 ) -> Result<Option<String>, LowerError> {
@@ -1661,52 +2030,57 @@ fn lower_local(
 
     if ctx.current_fn_is_process_planar {
         if let Pat::Slice(PatSlice { elems, .. }) = &local.pat {
-            let rhs_text = expr_ident_name(&init.expr);
-            if matches!(rhs_text.as_deref(), Some("input" | "output"))
-                && !rhs_text
-                    .as_deref()
-                    .is_some_and(|name| ctx.shadowed_planar_args.contains(name))
+            if let Some(rhs_name) = expr_ident_name(&init.expr)
+                && !ctx.shadowed_planar_args.contains(&rhs_name)
             {
-                if elems.len() != 2 {
-                    return Err(LowerError::UnsupportedConstruct(
-                        "stereo slice destructuring must bind exactly 2 channels".into(),
-                    ));
-                }
-                let is_input = rhs_text.as_deref() == Some("input");
-                let targets = if is_input {
-                    ["in_l", "in_r"]
-                } else {
-                    ["out_l", "out_r"]
-                };
-                for (pat, target) in elems.iter().zip(targets) {
-                    match pat {
-                        Pat::Ident(pi) => {
-                            let name = pi.ident.to_string();
-                            if name.starts_with("__") {
-                                return Err(LowerError::UnsupportedConstruct(format!(
-                                    "destructuring binding `{name}` uses reserved `__` compiler temporary prefix"
-                                )));
+                let port_match = ctx
+                    .port_plan
+                    .find_input_by_param(&rhs_name)
+                    .map(|p| (true, p.blood_ptrs.clone()))
+                    .or_else(|| {
+                        ctx.port_plan
+                            .find_output_by_param(&rhs_name)
+                            .map(|p| (false, p.blood_ptrs.clone()))
+                    });
+                if let Some((is_input, ptrs)) = port_match {
+                    if elems.len() != ptrs.len() {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "planar slice destructuring of `{rhs_name}` must bind exactly {} channels",
+                            ptrs.len()
+                        )));
+                    }
+                    for (pat, target) in elems.iter().zip(ptrs) {
+                        match pat {
+                            Pat::Ident(pi) => {
+                                let name = pi.ident.to_string();
+                                if name.starts_with("__") {
+                                    return Err(LowerError::UnsupportedConstruct(format!(
+                                        "destructuring binding `{name}` uses reserved `__` compiler temporary prefix"
+                                    )));
+                                }
+                                ctx.local_closures.remove(&name);
+                                ctx.var_types.remove(&name);
+                                ctx.deref_out_bindings.remove(&name);
+                                ctx.mut_ref_aliases.remove(&name);
+                                ctx.bump_binding_epoch(&name);
+                                if is_input {
+                                    ctx.output_buf_bindings.remove(&name);
+                                    ctx.input_buf_bindings.insert(name, target);
+                                } else {
+                                    ctx.input_buf_bindings.remove(&name);
+                                    ctx.output_buf_bindings.insert(name, target);
+                                }
                             }
-                            ctx.local_closures.remove(&name);
-                            ctx.var_types.remove(&name);
-                            ctx.bump_binding_epoch(&name);
-                            if is_input {
-                                ctx.output_buf_bindings.remove(&name);
-                                ctx.input_buf_bindings.insert(name, target);
-                            } else {
-                                ctx.input_buf_bindings.remove(&name);
-                                ctx.output_buf_bindings.insert(name, target);
+                            Pat::Wild(_) => {}
+                            _ => {
+                                return Err(LowerError::UnsupportedConstruct(
+                                    "complex pattern in planar slice destructuring".into(),
+                                ));
                             }
-                        }
-                        Pat::Wild(_) => {}
-                        _ => {
-                            return Err(LowerError::UnsupportedConstruct(
-                                "complex pattern in stereo slice destructuring".into(),
-                            ));
                         }
                     }
+                    return Ok(None);
                 }
-                return Ok(None);
             }
             // Validate exact `let [a, b] = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if !ctx.shadowed_planar_args.contains("sidechain")
@@ -1729,9 +2103,11 @@ fn lower_local(
                             }
                             ctx.local_closures.remove(&name);
                             ctx.var_types.remove(&name);
+                            ctx.deref_out_bindings.remove(&name);
+                            ctx.mut_ref_aliases.remove(&name);
                             ctx.bump_binding_epoch(&name);
                             ctx.output_buf_bindings.remove(&name);
-                            ctx.input_buf_bindings.insert(name, target);
+                            ctx.input_buf_bindings.insert(name, target.to_string());
                         }
                         Pat::Wild(_) => {}
                         _ => {
@@ -1843,7 +2219,49 @@ fn lower_local(
         Pat::Ident(PatIdent { ident, .. }) => {
             let vname = ident.to_string();
             reject_reserved_ident(&vname, ctx, "local")?;
-            let inferred = infer_expr_type(&init.expr, ctx);
+            // Mutable place alias: `let st = &mut self.states[channel];` or `let h = &mut self.tp_hist[ch];`
+            if let Expr::Reference(ExprReference {
+                mutability: Some(_),
+                expr: target,
+                ..
+            }) = &*init.expr
+            {
+                if let Expr::Index(ExprIndex {
+                    expr: base, index, ..
+                }) = &**target
+                    && let Some(place_ty) = infer_expr_type(target, ctx)
+                {
+                    let base_s = lower_expr(base, ctx, None)?;
+                    let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let lid = ctx.alloc_loop_id();
+                    let idx_tmp = format!("__mr_{lid}");
+                    ctx.record_local_rebind(&vname);
+                    ctx.var_types.insert(vname.clone(), place_ty);
+                    ctx.mut_ref_aliases
+                        .insert(vname, (place_ty, format!("{base_s}[{idx_tmp}]")));
+                    return Ok(Some(format!("{pad}let {idx_tmp}: u64 = {idx_s}\n")));
+                }
+                if let Some(place_ty) = infer_expr_type(target, ctx) {
+                    let place_s = lower_expr(target, ctx, Some(place_ty))?;
+                    ctx.record_local_rebind(&vname);
+                    ctx.var_types.insert(vname.clone(), place_ty);
+                    ctx.mut_ref_aliases.insert(vname, (place_ty, place_s));
+                    return Ok(None);
+                }
+            }
+            let inferred = infer_expr_type(&init.expr, ctx).or_else(|| {
+                if matches!(
+                    &*init.expr,
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Float(_),
+                        ..
+                    })
+                ) {
+                    infer_unsuffixed_local_from_stmts(&vname, remaining_stmts, ctx)
+                } else {
+                    None
+                }
+            });
             let rhs = lower_expr(&init.expr, ctx, inferred)?;
             // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
             ctx.record_local_rebind(&vname);
@@ -1916,7 +2334,7 @@ fn lower_local(
             }
             Ok(Some(lines))
         }
-        Pat::Tuple(PatTuple { elems, .. }) if elems.len() == 2 || elems.len() == 3 => {
+        Pat::Tuple(PatTuple { elems, .. }) if (2..=4).contains(&elems.len()) => {
             let names: Vec<Option<String>> = elems
                 .iter()
                 .map(|p| match p {
@@ -1936,6 +2354,12 @@ fn lower_local(
                 (3, Some(ValueType::Tuple3(a, b, c))) => {
                     vec![ValueType::Elem(a), ValueType::Elem(b), ValueType::Elem(c)]
                 }
+                (4, Some(ValueType::Tuple4(a, b, c, d))) => vec![
+                    ValueType::Elem(a),
+                    ValueType::Elem(b),
+                    ValueType::Elem(c),
+                    ValueType::Elem(d),
+                ],
                 (n, _) => vec![ValueType::Elem(ElemType::F32); n],
             };
             let lid = ctx.alloc_loop_id();
@@ -1977,6 +2401,42 @@ fn lower_stmt_expr(
     let pad = "    ".repeat(indent);
     match expr {
         Expr::Assign(ExprAssign { left, right, .. }) => {
+            // Tuple destructuring assignment: `(l, r) = self.hpf.process(l, r);`
+            if let Expr::Tuple(ExprTuple { elems, .. }) = &**left
+                && (2..=4).contains(&elems.len())
+            {
+                let lhs_tys: Vec<Option<ValueType>> =
+                    elems.iter().map(|e| infer_expr_type(e, ctx)).collect();
+                let exp_rhs = match lhs_tys.as_slice() {
+                    [Some(ValueType::Elem(a)), Some(ValueType::Elem(b))] => {
+                        Some(ValueType::Tuple2(*a, *b))
+                    }
+                    [
+                        Some(ValueType::Elem(a)),
+                        Some(ValueType::Elem(b)),
+                        Some(ValueType::Elem(c)),
+                    ] => Some(ValueType::Tuple3(*a, *b, *c)),
+                    [
+                        Some(ValueType::Elem(a)),
+                        Some(ValueType::Elem(b)),
+                        Some(ValueType::Elem(c)),
+                        Some(ValueType::Elem(d)),
+                    ] => Some(ValueType::Tuple4(*a, *b, *c, *d)),
+                    _ => infer_expr_type(right, ctx),
+                };
+                let rhs_s = lower_expr(right, ctx, exp_rhs)?;
+                let lid = ctx.alloc_loop_id();
+                let tmp = format!("__ta_{lid}");
+                let mut out = format!("{pad}let {tmp} = {rhs_s}\n");
+                for (i, (lhs_e, lhs_t)) in elems.iter().zip(lhs_tys).enumerate() {
+                    if matches!(lhs_e, Expr::Infer(_)) {
+                        continue;
+                    }
+                    let lhs_s = lower_expr(lhs_e, ctx, lhs_t)?;
+                    writeln!(out, "{pad}{lhs_s} = {tmp}.{i}").unwrap();
+                }
+                return Ok(Some(out));
+            }
             if ctx.current_fn_is_process_planar
                 && let Expr::Unary(ExprUnary {
                     op: UnOp::Deref(_),
@@ -1993,11 +2453,34 @@ fn lower_stmt_expr(
                 && let Expr::Index(ExprIndex {
                     expr: arr, index, ..
                 }) = &**left
-                && let Some(buf) = map_output_buf(arr, ctx)
             {
-                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
-                return Ok(Some(format!("{pad}{buf}.write_at({idx}, {val})\n")));
+                if let Some(buf) = map_output_buf(arr, ctx) {
+                    let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    return Ok(Some(format!("{pad}{buf}.write_at({idx}, {val})\n")));
+                }
+                // Dynamic 2-channel output indexing: `output[channel][frame] = y;`
+                if let Expr::Index(ExprIndex {
+                    expr: port_base,
+                    index: ch_idx,
+                    ..
+                }) = &**arr
+                    && let Some(pname) = expr_ident_name(port_base)
+                    && !ctx.shadowed_planar_args.contains(&pname)
+                    && let Some(slot) = ctx.port_plan.find_output_by_param(&pname)
+                    && slot.chan_count == 2
+                {
+                    let p0 = slot.blood_ptrs[0].clone();
+                    let p1 = slot.blood_ptrs[1].clone();
+                    let ch_s = lower_expr(ch_idx, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let fr_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    let lid = ctx.alloc_loop_id();
+                    return Ok(Some(format!(
+                        "{pad}let __oc_{lid}: u64 = {ch_s}\n\
+                         {pad}if __oc_{lid} == 0u64 {{ {p0}.write_at({fr_s}, {val_s}) }} else {{ {p1}.write_at({fr_s}, {val_s}) }}\n"
+                    )));
+                }
             }
             let target_ty = infer_expr_type(left, ctx);
             let lhs = lower_expr(left, ctx, target_ty)?;
@@ -2050,6 +2533,14 @@ fn lower_stmt_expr(
             }
         }
         Expr::ForLoop(fl) => Ok(Some(lower_for_loop(fl, ctx, indent)?)),
+        Expr::While(ew) if ew.label.is_none() => {
+            let cond_s = lower_expr(&ew.cond, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
+            let saved_writeback = ctx.loop_writeback.take();
+            let body_res = lower_block(&ew.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            let body_s = body_res?;
+            Ok(Some(format!("{pad}while {cond_s} {{\n{body_s}{pad}}}\n")))
+        }
         Expr::Return(ExprReturn { expr: val, .. }) => {
             if let Some(v) = val {
                 let e = lower_expr(v, ctx, tail_ty)?;
@@ -2213,14 +2704,22 @@ fn lower_for_loop(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
-    // Pattern 1: `for (id, value) in arr.into_iter().enumerate() { ... }`
+    // Pattern 1: `for (id, value) in arr.into_iter().enumerate()` or `arr.iter().enumerate()` (also `&value`)
     if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
         && elems.len() == 2
-        && let (Pat::Ident(id_pat), Pat::Ident(val_pat)) = (&elems[0], &elems[1])
+        && let Pat::Ident(id_pat) = &elems[0]
+        && let Some(val_pat) = match &elems[1] {
+            Pat::Ident(pi) => Some(pi),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi),
+                _ => None,
+            },
+            _ => None,
+        }
         && let Expr::MethodCall(mc_enum) = &*fl.expr
         && mc_enum.method == "enumerate"
         && let Expr::MethodCall(mc_into) = &*mc_enum.receiver
-        && mc_into.method == "into_iter"
+        && (mc_into.method == "into_iter" || mc_into.method == "iter")
         && let Some(ValueType::Array(elem_ty, arr_len)) = infer_expr_type(&mc_into.receiver, ctx)
     {
         let arr_expr = lower_expr(&mc_into.receiver, ctx, None)?;
@@ -2229,13 +2728,7 @@ fn lower_for_loop(
         reject_reserved_ident(&id_name, ctx, "enumerate index")?;
         reject_reserved_ident(&val_name, ctx, "enumerate value")?;
         let lid = ctx.alloc_loop_id();
-        let saved_vars = ctx.var_types.clone();
-        let saved_closures = ctx.local_closures.clone();
-        let saved_in_bufs = ctx.input_buf_bindings.clone();
-        let saved_out_bufs = ctx.output_buf_bindings.clone();
-        let saved_shadowed_args = ctx.shadowed_planar_args.clone();
-        let saved_key_active = ctx.key_planar_active;
-        let saved_epochs = ctx.binding_epochs.clone();
+        let snap = ctx.snapshot_scope();
         ctx.record_local_rebind(&id_name);
         ctx.record_local_rebind(&val_name);
         ctx.var_types
@@ -2245,13 +2738,7 @@ fn lower_for_loop(
         let saved_writeback = ctx.loop_writeback.take();
         let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
         ctx.loop_writeback = saved_writeback;
-        ctx.var_types = saved_vars;
-        ctx.local_closures = saved_closures;
-        ctx.input_buf_bindings = saved_in_bufs;
-        ctx.output_buf_bindings = saved_out_bufs;
-        ctx.shadowed_planar_args = saved_shadowed_args;
-        ctx.key_planar_active = saved_key_active;
-        ctx.binding_epochs = saved_epochs;
+        ctx.restore_scope(snap);
         let inner = inner_res?;
         return Ok(format!(
             "{pad}let __enum_arr_{lid} = {arr_expr}\n\
@@ -2376,45 +2863,32 @@ fn lower_for_loop(
             expr: inner,
             ..
         }) = &*fl.expr
-            && let Some(ValueType::Array(ElemType::Helper(hidx), n)) = infer_expr_type(inner, ctx)
+            && let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(inner, ctx)
+            && !matches!(elem_ty, ElemType::Ring)
         {
-            reject_reserved_ident(&loop_var, ctx, "helper loop variable")?;
+            reject_reserved_ident(&loop_var, ctx, "mut-iter loop variable")?;
             let arr = lower_expr(inner, ctx, None)?;
-            let hname = ctx.helpers[hidx].name.clone();
+            let ety_name = elem_ty.blood_name(&ctx.helpers);
             let lid = ctx.alloc_loop_id();
-            let saved_vars = ctx.var_types.clone();
-            let saved_closures = ctx.local_closures.clone();
-            let saved_in_bufs = ctx.input_buf_bindings.clone();
-            let saved_out_bufs = ctx.output_buf_bindings.clone();
-            let saved_deref_outs = ctx.deref_out_bindings.clone();
-            let saved_shadowed = ctx.shadowed_planar_args.clone();
-            let saved_key_active = ctx.key_planar_active;
-            let saved_epochs = ctx.binding_epochs.clone();
+            let snap = ctx.snapshot_scope();
             let saved_writeback = ctx
                 .loop_writeback
                 .replace((format!("{arr}[__cur_{lid}]"), loop_var.clone()));
 
             ctx.record_local_rebind(&loop_var);
             ctx.var_types
-                .insert(loop_var.clone(), ValueType::Elem(ElemType::Helper(hidx)));
+                .insert(loop_var.clone(), ValueType::Elem(elem_ty));
             let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
 
             ctx.loop_writeback = saved_writeback;
-            ctx.var_types = saved_vars;
-            ctx.local_closures = saved_closures;
-            ctx.input_buf_bindings = saved_in_bufs;
-            ctx.output_buf_bindings = saved_out_bufs;
-            ctx.deref_out_bindings = saved_deref_outs;
-            ctx.shadowed_planar_args = saved_shadowed;
-            ctx.key_planar_active = saved_key_active;
-            ctx.binding_epochs = saved_epochs;
+            ctx.restore_scope(snap);
             let inner_body = inner_res?;
             return Ok(format!(
                 "{pad}let __idx_{lid}: u64 = 0u64\n\
                  {pad}while __idx_{lid} < {n}u64 {{\n\
                  {pad}    let __cur_{lid}: u64 = __idx_{lid}\n\
                  {pad}    __idx_{lid} += 1u64\n\
-                 {pad}    let {loop_var}: {hname} = {arr}[__cur_{lid}]\n\
+                 {pad}    let {loop_var}: {ety_name} = {arr}[__cur_{lid}]\n\
                  {inner_body}\
                  {pad}    {arr}[__cur_{lid}] = {loop_var}\n\
                  {pad}}}\n"
@@ -2558,47 +3032,85 @@ fn lower_for_loop(
         return Ok(s);
     }
 
-    // Pattern 5: `for var in [c0, c1, ...] { ... }` over a constant integer array literal
+    // Pattern 4b: unrolled 2-tuple array literal `for (ch, s) in [(0usize, l), (1usize, r)] { ... }`
+    if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+        && elems.len() == 2
+        && let (Pat::Ident(a_pat), Pat::Ident(b_pat)) = (&elems[0], &elems[1])
+        && let Expr::Array(arr) = &*fl.expr
+        && !arr.elems.is_empty()
+        && arr.elems.len() <= 4
+        && arr
+            .elems
+            .iter()
+            .all(|el| matches!(el, Expr::Tuple(t) if t.elems.len() == 2))
+    {
+        let a_name = a_pat.ident.to_string();
+        let b_name = b_pat.ident.to_string();
+        reject_reserved_ident(&a_name, ctx, "tuple loop binding")?;
+        reject_reserved_ident(&b_name, ctx, "tuple loop binding")?;
+        let mut s = String::new();
+        for el in &arr.elems {
+            let Expr::Tuple(tup) = el else { unreachable!() };
+            let ta = infer_expr_type(&tup.elems[0], ctx).unwrap_or(ValueType::Elem(ElemType::U64));
+            let tb = infer_expr_type(&tup.elems[1], ctx).unwrap_or(ValueType::Elem(ElemType::F32));
+            let ea = lower_expr(&tup.elems[0], ctx, Some(ta))?;
+            let eb = lower_expr(&tup.elems[1], ctx, Some(tb))?;
+            let snap = ctx.snapshot_scope();
+            let saved_writeback = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&a_name);
+            ctx.record_local_rebind(&b_name);
+            ctx.var_types.insert(a_name.clone(), ta);
+            ctx.var_types.insert(b_name.clone(), tb);
+            let body_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            ctx.restore_scope(snap);
+            let body = body_res?;
+            writeln!(s, "{pad}{{").unwrap();
+            writeln!(
+                s,
+                "{pad}    let {a_name}: {} = {ea}",
+                ta.blood_name(&ctx.helpers)
+            )
+            .unwrap();
+            writeln!(
+                s,
+                "{pad}    let {b_name}: {} = {eb}",
+                tb.blood_name(&ctx.helpers)
+            )
+            .unwrap();
+            s.push_str(&body);
+            writeln!(s, "{pad}}}").unwrap();
+        }
+        return Ok(s);
+    }
+
+    // Pattern 5: `for var in [c0, c1, ...] { ... }` over a constant integer or float array literal
     if let Pat::Ident(PatIdent { ident, .. }) = &*fl.pat
         && let Expr::Array(arr) = &*fl.expr
         && !arr.elems.is_empty()
     {
         let mut consts = Vec::with_capacity(arr.elems.len());
-        let mut all_const = true;
+        let mut all_const_int = true;
         for el in &arr.elems {
             if let Some(v) = eval_const_usize(el, &ctx.int_consts) {
                 consts.push(v);
             } else {
-                all_const = false;
+                all_const_int = false;
                 break;
             }
         }
-        if all_const {
+        if all_const_int {
             let var = ident.to_string();
             reject_reserved_ident(&var, ctx, "loop variable")?;
             let lid = ctx.alloc_loop_id();
-            let saved_vars = ctx.var_types.clone();
-            let saved_closures = ctx.local_closures.clone();
-            let saved_in_bufs = ctx.input_buf_bindings.clone();
-            let saved_out_bufs = ctx.output_buf_bindings.clone();
-            let saved_deref_outs = ctx.deref_out_bindings.clone();
-            let saved_shadowed = ctx.shadowed_planar_args.clone();
-            let saved_key_active = ctx.key_planar_active;
-            let saved_epochs = ctx.binding_epochs.clone();
+            let snap = ctx.snapshot_scope();
             ctx.record_local_rebind(&var);
             ctx.var_types
                 .insert(var.clone(), ValueType::Elem(ElemType::U64));
             let saved_writeback = ctx.loop_writeback.take();
             let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
             ctx.loop_writeback = saved_writeback;
-            ctx.var_types = saved_vars;
-            ctx.local_closures = saved_closures;
-            ctx.input_buf_bindings = saved_in_bufs;
-            ctx.output_buf_bindings = saved_out_bufs;
-            ctx.deref_out_bindings = saved_deref_outs;
-            ctx.shadowed_planar_args = saved_shadowed;
-            ctx.key_planar_active = saved_key_active;
-            ctx.binding_epochs = saved_epochs;
+            ctx.restore_scope(snap);
             let inner = inner_res?;
             let n = consts.len();
             let elems_s = consts
@@ -2614,6 +3126,49 @@ fn lower_for_loop(
                  {pad}    __idx_{lid} += 1u64\n\
                  {inner}\
                  {pad}}}\n"
+            ));
+        }
+
+        // Float/scalar array literal: `for q in [0.25_f32, 0.5, 0.75] { ... }`
+        let elem_ty = arr
+            .elems
+            .iter()
+            .find_map(|el| infer_expr_type(el, ctx).and_then(ValueType::scalar))
+            .unwrap_or(ElemType::F32);
+        let mut lowered_elems = Vec::with_capacity(arr.elems.len());
+        let mut all_ok = true;
+        for el in &arr.elems {
+            match lower_expr(el, ctx, Some(ValueType::Elem(elem_ty))) {
+                Ok(es) => lowered_elems.push(es),
+                Err(_) => {
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if all_ok {
+            let var = ident.to_string();
+            reject_reserved_ident(&var, ctx, "loop variable")?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&var);
+            ctx.var_types.insert(var.clone(), ValueType::Elem(elem_ty));
+            let saved_writeback = ctx.loop_writeback.take();
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            let n = lowered_elems.len();
+            let ty_s = elem_ty.blood_name(&ctx.helpers);
+            return Ok(format!(
+                "{pad}let __vals_{lid}: [{ty_s}; {n}] = [{}]\n\
+                 {pad}let __idx_{lid}: u64 = 0u64\n\
+                 {pad}while __idx_{lid} < {n}u64 {{\n\
+                 {pad}    let {var}: {ty_s} = __vals_{lid}[__idx_{lid}]\n\
+                 {pad}    __idx_{lid} += 1u64\n\
+                 {inner}\
+                 {pad}}}\n",
+                lowered_elems.join(", ")
             ));
         }
     }
@@ -2713,60 +3268,81 @@ fn lower_if(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
-    // Handle `if let Some(ref mut cv) = cv_out { ... }` inside `process_planar` for CV output port.
+    // Handle `if let Some(ref mut cv) = cv_out` or `if let Some([ref mut al, ref mut ar]) = aux_a`
+    // inside `process_planar` for optional output ports.
     if let Expr::Let(ExprLet { pat, expr, .. }) = &*if_expr.cond {
         if ctx.current_fn_is_process_planar
-            && ctx.has_cv_output
-            && expr_ident_name(expr).as_deref() == Some("cv_out")
-            && !ctx.shadowed_planar_args.contains("cv_out")
+            && let Some(port_name) = expr_ident_name(expr)
+            && !ctx.shadowed_planar_args.contains(&port_name)
+            && let Some(slot) = ctx.port_plan.find_output_by_param(&port_name).cloned()
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
-            && let Pat::Ident(cv_pat) = &elems[0]
         {
-            let cv_name = cv_pat.ident.to_string();
-            reject_reserved_ident(&cv_name, ctx, "cv output binding")?;
-            let saved_vars = ctx.var_types.clone();
-            let saved_closures = ctx.local_closures.clone();
-            let saved_in_bufs = ctx.input_buf_bindings.clone();
-            let saved_out_bufs = ctx.output_buf_bindings.clone();
-            let saved_deref_outs = ctx.deref_out_bindings.clone();
-            let saved_shadowed = ctx.shadowed_planar_args.clone();
-            let saved_key_active = ctx.key_planar_active;
-            let saved_epochs = ctx.binding_epochs.clone();
-
-            ctx.record_local_rebind(&cv_name);
-            ctx.var_types.remove(&cv_name);
-            ctx.output_buf_bindings.insert(cv_name, "cv_out");
-            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
-
-            ctx.var_types = saved_vars;
-            ctx.local_closures = saved_closures;
-            ctx.input_buf_bindings = saved_in_bufs;
-            ctx.output_buf_bindings = saved_out_bufs;
-            ctx.deref_out_bindings = saved_deref_outs;
-            ctx.shadowed_planar_args = saved_shadowed;
-            ctx.key_planar_active = saved_key_active;
-            ctx.binding_epochs = saved_epochs;
-            let then_body = then_res?;
-            let mut s = format!("if !cv_out.is_null() {{\n{then_body}{pad}}}");
-            if let Some((_, else_branch)) = &if_expr.else_branch {
-                match &**else_branch {
-                    Expr::If(nested) => {
-                        let nested_s = lower_if(nested, ctx, indent, expected)?;
-                        write!(s, " else {nested_s}").unwrap();
+            let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count) {
+                (Pat::Ident(cv_pat), 1) => {
+                    Some(vec![(cv_pat.ident.to_string(), slot.blood_ptrs[0].clone())])
+                }
+                (
+                    Pat::Slice(PatSlice {
+                        elems: slice_elems, ..
+                    }),
+                    n,
+                ) if slice_elems.len() == n => {
+                    let mut out = Vec::with_capacity(n);
+                    let mut ok = true;
+                    for (sp, ptr) in slice_elems.iter().zip(&slot.blood_ptrs) {
+                        match sp {
+                            Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
+                            Pat::Wild(_) => {}
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
                     }
-                    Expr::Block(ExprBlock { block, .. }) => {
-                        let eb = lower_block(block, ctx, indent + 1, expected)?;
-                        write!(s, " else {{\n{eb}{pad}}}").unwrap();
-                    }
-                    other => {
-                        let e = lower_expr(other, ctx, expected)?;
-                        write!(s, " else {{ {e} }}").unwrap();
+                    ok.then_some(out)
+                }
+                _ => None,
+            };
+            if let Some(bindings) = bindings {
+                for (bname, _) in &bindings {
+                    reject_reserved_ident(bname, ctx, "optional output binding")?;
+                }
+                let snap = ctx.snapshot_scope();
+                for (bname, ptr) in &bindings {
+                    ctx.record_local_rebind(bname);
+                    ctx.var_types.remove(bname);
+                    ctx.output_buf_bindings.insert(bname.clone(), ptr.clone());
+                }
+                let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+                ctx.restore_scope(snap);
+                let then_body = then_res?;
+                let cond_check = slot
+                    .blood_ptrs
+                    .iter()
+                    .map(|p| format!("!{p}.is_null()"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                let mut s = format!("if {cond_check} {{\n{then_body}{pad}}}");
+                if let Some((_, else_branch)) = &if_expr.else_branch {
+                    match &**else_branch {
+                        Expr::If(nested) => {
+                            let nested_s = lower_if(nested, ctx, indent, expected)?;
+                            write!(s, " else {nested_s}").unwrap();
+                        }
+                        Expr::Block(ExprBlock { block, .. }) => {
+                            let eb = lower_block(block, ctx, indent + 1, expected)?;
+                            write!(s, " else {{\n{eb}{pad}}}").unwrap();
+                        }
+                        other => {
+                            let e = lower_expr(other, ctx, expected)?;
+                            write!(s, " else {{ {e} }}").unwrap();
+                        }
                     }
                 }
+                return Ok(s);
             }
-            return Ok(s);
         }
         return Err(LowerError::UnsupportedConstruct(
             "unsupported `if let` pattern".into(),
@@ -2802,6 +3378,115 @@ fn lower_match_stmt(
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
+
+    // Optional stereo/FOA input port match:
+    // `match fm { Some([a, b]) => ..., None => ... }`
+    if ctx.current_fn_is_process_planar
+        && let Some(port_name) = expr_ident_name(&m.expr)
+        && !ctx.shadowed_planar_args.contains(&port_name)
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&port_name).cloned()
+        && m.arms.len() == 2
+        && m.arms.iter().all(|a| a.guard.is_none())
+    {
+        let mut some_arm: Option<(Vec<(String, String)>, &Expr)> = None;
+        let mut none_arm: Option<&Expr> = None;
+        for arm in &m.arms {
+            match &arm.pat {
+                Pat::TupleStruct(PatTupleStruct { path, elems, .. })
+                    if path.segments.last().is_some_and(|s| s.ident == "Some")
+                        && elems.len() == 1 =>
+                {
+                    let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count)
+                    {
+                        (Pat::Ident(pi), 1) => {
+                            Some(vec![(pi.ident.to_string(), slot.blood_ptrs[0].clone())])
+                        }
+                        (Pat::Slice(PatSlice { elems: se, .. }), n) if se.len() == n => {
+                            let mut out = Vec::with_capacity(n);
+                            let mut ok = true;
+                            for (sp, ptr) in se.iter().zip(&slot.blood_ptrs) {
+                                match sp {
+                                    Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
+                                    Pat::Wild(_) => {}
+                                    _ => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            ok.then_some(out)
+                        }
+                        _ => None,
+                    };
+                    if let Some(b) = bindings {
+                        some_arm = Some((b, &*arm.body));
+                    }
+                }
+                Pat::Ident(PatIdent {
+                    ident,
+                    subpat: None,
+                    ..
+                }) if ident == "None" => {
+                    none_arm = Some(&*arm.body);
+                }
+                Pat::Path(pp) if pp.path.is_ident("None") => {
+                    none_arm = Some(&*arm.body);
+                }
+                Pat::Wild(_) => {
+                    none_arm = Some(&*arm.body);
+                }
+                _ => {}
+            }
+        }
+        if let (Some((bindings, some_body)), Some(none_body)) = (some_arm, none_arm) {
+            for (bname, _) in &bindings {
+                reject_reserved_ident(bname, ctx, "optional input binding")?;
+            }
+            let cond = slot
+                .blood_ptrs
+                .iter()
+                .map(|p| format!("!{p}.is_null()"))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let snap = ctx.snapshot_scope();
+            for (bname, ptr) in &bindings {
+                ctx.record_local_rebind(bname);
+                ctx.var_types.remove(bname);
+                ctx.input_buf_bindings.insert(bname.clone(), ptr.clone());
+            }
+            let some_code = match some_body {
+                Expr::Block(ExprBlock { block, .. }) => {
+                    lower_block(block, ctx, indent + 1, expected)?
+                }
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, expected)? {
+                        st
+                    } else {
+                        let e = lower_expr(other, ctx, expected)?;
+                        format!("{pad}    {e}\n")
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            let none_code = match none_body {
+                Expr::Block(ExprBlock { block, .. }) => {
+                    lower_block(block, ctx, indent + 1, expected)?
+                }
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, expected)? {
+                        st
+                    } else {
+                        let e = lower_expr(other, ctx, expected)?;
+                        format!("{pad}    {e}\n")
+                    }
+                }
+            };
+            return Ok(format!(
+                "{pad}if {cond} {{\n{some_code}{pad}}} else {{\n{none_code}{pad}}}\n"
+            ));
+        }
+    }
+
     let mut s = String::new();
     let (scr, scr_ty) = if let Expr::Tuple(ExprTuple { elems, .. }) = &*m.expr
         && elems.len() == 2
@@ -2941,14 +3626,35 @@ fn lower_expr(
             let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             let joined = segs.join("::");
             match joined.as_str() {
-                "self" => Ok("s".to_string()),
-                "None" => Ok("(0.0f32 / 0.0f32)".to_string()),
+                "self" => Ok("__self".to_string()),
+                "None" => {
+                    if let Some(ValueType::OptHelper(hidx)) = expected {
+                        let zero = helper_zero_literal(hidx, &ctx.helpers).ok_or_else(|| {
+                            LowerError::UnsupportedConstruct(format!(
+                                "Option<{}> cannot synthesize zero placeholder",
+                                ctx.helpers[hidx].name
+                            ))
+                        })?;
+                        Ok(format!("(false, {zero})"))
+                    } else {
+                        Ok("(0.0f32 / 0.0f32)".to_string())
+                    }
+                }
                 "std::f32::consts::FRAC_1_SQRT_2" | "FRAC_1_SQRT_2" => Ok("FRAC_1_SQRT_2".into()),
+                "std::f32::consts::FRAC_PI_2" | "FRAC_PI_2" => Ok("FRAC_PI_2_F32".into()),
                 "std::f32::consts::TAU" | "TAU" => Ok("TAU_F32".into()),
                 "std::f32::consts::PI" => Ok("PI_F32".into()),
                 "std::f64::consts::PI" => Ok("PI_F64".into()),
                 "std::f64::consts::TAU" => Ok("TAU_F64".into()),
-                "std::f64::consts::SQRT_2" | "SQRT_2" => Ok("SQRT_2_F64".into()),
+                "std::f32::consts::SQRT_2" => Ok("SQRT_2_F32".into()),
+                "std::f64::consts::SQRT_2" => Ok("SQRT_2_F64".into()),
+                "SQRT_2" => {
+                    if ctx.sqrt_2_is_f32 || exp_scalar == Some(ElemType::F32) {
+                        Ok("SQRT_2_F32".into())
+                    } else {
+                        Ok("SQRT_2_F64".into())
+                    }
+                }
                 "PI" => {
                     if ctx.pi_is_f64 || exp_scalar == Some(ElemType::F64) {
                         Ok("PI_F64".into())
@@ -2956,7 +3662,14 @@ fn lower_expr(
                         Ok("PI_F32".into())
                     }
                 }
-                _ => Ok(segs.last().cloned().unwrap_or(joined)),
+                _ => {
+                    if segs.len() == 1
+                        && let Some((_, place_expr)) = ctx.mut_ref_aliases.get(&segs[0])
+                    {
+                        return Ok(place_expr.clone());
+                    }
+                    Ok(segs.last().cloned().unwrap_or(joined))
+                }
             }
         }
         Expr::Field(ExprField { base, member, .. }) => {
@@ -3180,6 +3893,7 @@ fn lower_expr(
         Expr::Repeat(ExprRepeat { expr: val, len, .. }) => {
             let elem_ty = match expected {
                 Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+                Some(ValueType::Array2D(e, inner_n, _)) => Some(ValueType::Array(e, inner_n)),
                 Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
                 _ => infer_expr_type(val, ctx),
             };
@@ -3198,6 +3912,10 @@ fn lower_expr(
                     (Some(ValueType::Tuple3(a, _, _)), 0) => Some(ValueType::Elem(a)),
                     (Some(ValueType::Tuple3(_, b, _)), 1) => Some(ValueType::Elem(b)),
                     (Some(ValueType::Tuple3(_, _, c)), 2) => Some(ValueType::Elem(c)),
+                    (Some(ValueType::Tuple4(a, _, _, _)), 0) => Some(ValueType::Elem(a)),
+                    (Some(ValueType::Tuple4(_, b, _, _)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::Tuple4(_, _, c, _)), 2) => Some(ValueType::Elem(c)),
+                    (Some(ValueType::Tuple4(_, _, _, d)), 3) => Some(ValueType::Elem(d)),
                     _ => None,
                 };
                 items.push(lower_expr(el, ctx, exp_i)?);
@@ -3207,11 +3925,30 @@ fn lower_expr(
         Expr::Index(ExprIndex {
             expr: base, index, ..
         }) => {
-            if ctx.current_fn_is_process_planar
-                && let Some(buf) = map_input_buf(base, ctx)
-            {
-                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                return Ok(format!("{buf}.read_at({idx})"));
+            if ctx.current_fn_is_process_planar {
+                if let Some(buf) = map_input_buf(base, ctx) {
+                    let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(format!("{buf}.read_at({idx})"));
+                }
+                // Dynamic 2-channel input indexing: `input[channel][frame]`
+                if let Expr::Index(ExprIndex {
+                    expr: port_base,
+                    index: ch_idx,
+                    ..
+                }) = &**base
+                    && let Some(pname) = expr_ident_name(port_base)
+                    && !ctx.shadowed_planar_args.contains(&pname)
+                    && let Some(slot) = ctx.port_plan.find_input_by_param(&pname)
+                    && slot.chan_count == 2
+                {
+                    let p0 = slot.blood_ptrs[0].clone();
+                    let p1 = slot.blood_ptrs[1].clone();
+                    let ch_s = lower_expr(ch_idx, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let fr_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(format!(
+                        "(if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
+                    ));
+                }
             }
             let b = lower_expr(base, ctx, None)?;
             let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
@@ -3352,12 +4089,79 @@ fn lower_call(
         return Ok(format!("fn_{fname}({})", lowered.join(", ")));
     }
 
+    // `std::array::from_fn::<_, N, _>(|id| body)` -> unrolled array literal `[...]`
+    if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
+        && args.len() == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &args[0]
+        && inputs.len() == 1
+    {
+        let pname = match &inputs[0] {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `from_fn`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `from_fn`".into(),
+                ));
+            }
+        };
+        reject_reserved_ident(&pname, ctx, "from_fn closure param")?;
+        let n = extract_from_fn_len(path, &ctx.int_consts)
+            .or(match expected {
+                Some(ValueType::Array(_, n)) => Some(n),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                LowerError::UnsupportedConstruct(
+                    "`std::array::from_fn` requires constant array length".into(),
+                )
+            })?;
+        if n > 32 {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`std::array::from_fn` length {n} exceeds unroll limit 32"
+            )));
+        }
+        let elem_exp = match expected {
+            Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+            _ => None,
+        };
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&pname);
+        ctx.var_types
+            .insert(pname.clone(), ValueType::Elem(ElemType::U64));
+        let body_res = lower_expr(body, ctx, elem_exp);
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        let items: Vec<String> = (0..n)
+            .map(|i| format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"))
+            .collect();
+        return Ok(format!("[{}]", items.join(", ")));
+    }
+
     match segs.as_slice() {
-        [single] if single == "Some" && args.len() == 1 => lower_expr(
-            &args[0],
-            ctx,
-            expected.or(Some(ValueType::Elem(ElemType::F32))),
-        ),
+        [single] if single == "Some" && args.len() == 1 => {
+            if let Some(ValueType::OptHelper(hidx)) = expected {
+                let inner =
+                    lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(&args[0], ctx) {
+                let inner =
+                    lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            lower_expr(
+                &args[0],
+                ctx,
+                expected.or(Some(ValueType::Elem(ElemType::F32))),
+            )
+        }
         [single] if single == "block_peak" => {
             // Detect whether argument references output (`left`/`out_l`) vs input (`input`/`in_l`)!
             let is_out = args.first().is_some_and(|a| expr_mentions_output(a, ctx));
@@ -3375,6 +4179,7 @@ fn lower_call(
                     | "fast_db_to_lin"
                     | "fast_lin_to_db"
                     | "fast_tanh"
+                    | "fast_tan"
                     | "fast_sin_unit"
                     | "flush_denormal"
             ) =>
@@ -3390,6 +4195,7 @@ fn lower_call(
                     | "fast_db_to_lin"
                     | "fast_lin_to_db"
                     | "fast_tanh"
+                    | "fast_tan"
                     | "fast_sin_unit"
                     | "flush_denormal"
             ) =>
@@ -3476,12 +4282,33 @@ fn lower_call(
                 }
                 return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
             }
-            let mut lowered = Vec::new();
-            for a in args {
+            let mut_flags = ctx
+                .method_mut_params
+                .get(method)
+                .cloned()
+                .unwrap_or_default();
+            let has_mut = mut_flags.iter().any(|&m| m);
+            let lid = if has_mut { ctx.alloc_loop_id() } else { 0 };
+            let mut lets = String::new();
+            let mut lowered = Vec::with_capacity(args.len());
+            for (idx, a) in args.iter().enumerate() {
                 let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
-                lowered.push(lower_expr(a, ctx, ty)?);
+                let e = lower_expr(a, ctx, ty)?;
+                if mut_flags.get(idx).copied().unwrap_or(false) {
+                    lowered.push(format!("mut {e}"));
+                } else if has_mut {
+                    let tmp = format!("__ma_{lid}_{idx}");
+                    writeln!(lets, "let {tmp} = {e}").unwrap();
+                    lowered.push(tmp);
+                } else {
+                    lowered.push(e);
+                }
             }
-            Ok(format!("dsp_{method}({})", lowered.join(", ")))
+            if lets.is_empty() {
+                Ok(format!("dsp_{method}({})", lowered.join(", ")))
+            } else {
+                Ok(format!("{{ {lets} dsp_{method}({}) }}", lowered.join(", ")))
+            }
         }
         _ => Err(LowerError::UnsupportedConstruct(format!(
             "call to `{}`",
@@ -3497,7 +4324,98 @@ fn lower_method_call(
 ) -> Result<String, LowerError> {
     let method = mc.method.to_string();
 
-    // `self.target.get(id as usize).copied()` -> `if (id).to_u64() < N { s.target[(id).to_u64()] } else { 0.0f32 / 0.0f32 }`
+    // `buf.get(i).copied().unwrap_or(default)` on a planar input buffer
+    if ctx.current_fn_is_process_planar
+        && method == "unwrap_or"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_copied) = &*mc.receiver
+        && mc_copied.method == "copied"
+        && mc_copied.args.is_empty()
+        && let Expr::MethodCall(mc_get) = &*mc_copied.receiver
+        && mc_get.method == "get"
+        && mc_get.args.len() == 1
+        && let Some(buf) = map_input_buf(&mc_get.receiver, ctx)
+    {
+        let idx = lower_expr(&mc_get.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let def = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+        return Ok(format!(
+            "(if ({idx}) < frames {{ {buf}.read_at({idx}) }} else {{ {def} }})"
+        ));
+    }
+
+    // `opt_helper.unwrap_or_else(|| fallback)` on `OptHelper(hidx)` represented as `(bool, Helper)`
+    if method == "unwrap_or_else"
+        && mc.args.len() == 1
+        && let Some(ValueType::OptHelper(hidx)) = infer_expr_type(&mc.receiver, ctx)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.is_empty()
+    {
+        let recv_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptHelper(hidx)))?;
+        let fb_s = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+        let lid = ctx.alloc_loop_id();
+        return Ok(format!(
+            "{{ let __oh_{lid} = {recv_s}\n if __oh_{lid}.0 {{ __oh_{lid}.1 }} else {{ {fb_s} }} }}"
+        ));
+    }
+
+    // `arr.iter().all(|x| body)` on fixed-size `[T; N]`
+    if method == "all"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_iter) = &*mc.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some(ValueType::Array(elem, n)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+    {
+        let pname = match &inputs[0] {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.all()`".into(),
+                    ));
+                }
+            },
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.all()`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `.all()`".into(),
+                ));
+            }
+        };
+        reject_reserved_ident(&pname, ctx, "all closure param")?;
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&pname);
+        ctx.var_types.insert(pname.clone(), ValueType::Elem(elem));
+        let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        return Ok(format!(
+            "{{ let __aa_{lid} = {arr_s}\n\
+             let __aok_{lid}: bool = true\n\
+             let __ai_{lid}: u64 = 0u64\n\
+             while __ai_{lid} < {n}u64 {{\n\
+                 let {pname}: {} = __aa_{lid}[__ai_{lid}]\n\
+                 if !({body_s}) {{ __aok_{lid} = false; break }}\n\
+                 __ai_{lid} += 1u64\n\
+             }}\n\
+             __aok_{lid} }}",
+            elem.blood_name(&ctx.helpers)
+        ));
+    }
+
+    // `self.target.get(id as usize).copied()` -> `if (id).to_u64() < N { __self.target[(id).to_u64()] } else { 0.0f32 / 0.0f32 }`
     if method == "copied"
         && let Expr::MethodCall(inner_get) = &*mc.receiver
         && inner_get.method == "get"
@@ -3676,26 +4594,26 @@ fn lower_method_call(
         ));
     }
 
-    // `sidechain.is_some()` / `bus_b.is_some()` inside `process_planar` -> `(!sc_l.is_null())`
+    // Optional 2-ch input port helpers (`sidechain.is_some()`, `bus_b.is_some()`, `fm.is_some()`)
     if ctx.current_fn_is_process_planar
-        && ctx.has_sidechain_arg
         && method == "is_some"
         && mc.args.is_empty()
         && let Some(rname) = expr_ident_name(&mc.receiver)
-        && matches!(rname.as_str(), "sidechain" | "bus_b")
         && !ctx.shadowed_planar_args.contains(&rname)
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&rname)
+        && !slot.blood_ptrs.is_empty()
     {
-        return Ok("(!sc_l.is_null())".to_string());
+        return Ok(format!("(!{}.is_null())", slot.blood_ptrs[0]));
     }
 
     // `bus_b.is_none_or(|b| block_peak([&b[0][..frames], &b[1][..frames]]) <= thresh)`
     if ctx.current_fn_is_process_planar
-        && ctx.has_sidechain_arg
         && method == "is_none_or"
         && mc.args.len() == 1
         && let Some(rname) = expr_ident_name(&mc.receiver)
-        && matches!(rname.as_str(), "sidechain" | "bus_b")
         && !ctx.shadowed_planar_args.contains(&rname)
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&rname)
+        && slot.chan_count == 2
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
         && inputs.len() == 1
         && let Pat::Ident(PatIdent { ident: b_ident, .. }) = &inputs[0]
@@ -3708,6 +4626,8 @@ fn lower_method_call(
         )
         && is_sidechain_block_peak_call(left, &b_ident.to_string())
     {
+        let p0 = slot.blood_ptrs[0].clone();
+        let p1 = slot.blood_ptrs[1].clone();
         let rhs = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
         let op_s = match op {
             BinOp::Le(_) => "<=",
@@ -3717,18 +4637,18 @@ fn lower_method_call(
             _ => unreachable!(),
         };
         return Ok(format!(
-            "(sc_l.is_null() || (block_peak_buf(sc_l, sc_r, frames) {op_s} {rhs}))"
+            "({p0}.is_null() || (block_peak_buf({p0}, {p1}, frames) {op_s} {rhs}))"
         ));
     }
 
     // `bus_b.map_or(default, |bus| bus[channel][frame])`
     if ctx.current_fn_is_process_planar
-        && ctx.has_sidechain_arg
         && method == "map_or"
         && mc.args.len() == 2
         && let Some(rname) = expr_ident_name(&mc.receiver)
-        && matches!(rname.as_str(), "sidechain" | "bus_b")
         && !ctx.shadowed_planar_args.contains(&rname)
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&rname)
+        && slot.chan_count == 2
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
         && inputs.len() == 1
         && let Pat::Ident(PatIdent { ident: b_ident, .. }) = &inputs[0]
@@ -3736,18 +4656,21 @@ fn lower_method_call(
         && let Expr::Index(inner_idx) = &*outer_idx.expr
         && expr_ident_name(&inner_idx.expr).as_deref() == Some(b_ident.to_string().as_str())
     {
+        let p0 = slot.blood_ptrs[0].clone();
+        let p1 = slot.blood_ptrs[1].clone();
         let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
         let ch_s = lower_expr(&inner_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
         let fr_s = lower_expr(&outer_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
         return Ok(format!(
-            "(if sc_l.is_null() {{ {def_s} }} else if ({ch_s}) == 0u64 {{ sc_l.read_at({fr_s}) }} else {{ sc_r.read_at({fr_s}) }})"
+            "(if {p0}.is_null() {{ {def_s} }} else if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
         ));
     }
 
-    // `in_l.len().max(1)` inside `process_planar` -> `max_u64(frames, 1u64)`
+    // `in_l.len()` / `out_l.len()` inside `process_planar` -> `frames`
     if ctx.current_fn_is_process_planar
         && method == "len"
-        && map_input_buf(&mc.receiver, ctx).is_some()
+        && (map_input_buf(&mc.receiver, ctx).is_some()
+            || map_output_buf(&mc.receiver, ctx).is_some())
     {
         return Ok("frames".to_string());
     }
@@ -3873,22 +4796,23 @@ fn lower_method_call(
         }
     }
 
-    // `self.helper(...)` calls (hoist read args to avoid aliasing `mut s`)
+    // `self.helper(...)` calls (hoist read args to avoid aliasing `mut __self`)
     if expr_ident_name(&mc.receiver).as_deref() == Some("self")
         && ctx.known_methods.contains(&method)
     {
         let is_mut = ctx.method_mut_self.get(&method).copied().unwrap_or(false);
+        let lid = ctx.alloc_loop_id();
         let mut lets = String::new();
         let mut arg_list = Vec::new();
         if is_mut {
-            arg_list.push("mut s".to_string());
+            arg_list.push("mut __self".to_string());
         } else {
-            arg_list.push("s".to_string());
+            arg_list.push("__self".to_string());
         }
         for (idx, a) in mc.args.iter().enumerate() {
             let lowered = lower_expr(a, ctx, None)?;
             if is_mut {
-                let tmp = format!("__sa{idx}");
+                let tmp = format!("__sa_{lid}_{idx}");
                 writeln!(lets, "let {tmp} = {lowered}").unwrap();
                 arg_list.push(tmp);
             } else {
@@ -3963,7 +4887,9 @@ fn lower_method_call(
         }
         "exp" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.exp({recv})")),
-            _ => Ok(format!("std.f32.exp({recv})")),
+            // Evaluate `f32::exp` via `f64` then round to `f32` so `1.0 - (-1.0 / tau).exp()`
+            // matches correctly-rounded libm `expf` without catastrophic cancellation drift.
+            _ => Ok(format!("std.f64.exp(({recv}).to_f64()).to_f32()")),
         },
         "powf" if mc.args.len() == 1 => {
             let a = lower_expr(&mc.args[0], ctx, recv_ty)?;
@@ -4026,6 +4952,10 @@ fn lower_method_call(
         "ceil" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.ceil({recv})")),
             _ => Ok(format!("std.f32.ceil({recv})")),
+        },
+        "to_radians" => match recv_scalar {
+            Some(ElemType::F64) => Ok(format!("(({recv}) * (PI_F64 / 180.0))")),
+            _ => Ok(format!("to_radians_f32({recv})")),
         },
         _ => Err(LowerError::UnsupportedConstruct(format!(
             "method `.{method}()`"
@@ -4102,16 +5032,25 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             let joined = segs.join("::");
             match joined.as_str() {
-                "std::f64::consts::PI"
-                | "std::f64::consts::TAU"
-                | "std::f64::consts::SQRT_2"
-                | "SQRT_2" => return Some(ValueType::Elem(ElemType::F64)),
+                "std::f64::consts::PI" | "std::f64::consts::TAU" | "std::f64::consts::SQRT_2" => {
+                    return Some(ValueType::Elem(ElemType::F64));
+                }
                 "std::f32::consts::PI"
                 | "std::f32::consts::TAU"
                 | "std::f32::consts::FRAC_1_SQRT_2"
+                | "std::f32::consts::FRAC_PI_2"
+                | "std::f32::consts::SQRT_2"
                 | "FRAC_1_SQRT_2"
+                | "FRAC_PI_2"
                 | "TAU"
                 | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
+                "SQRT_2" => {
+                    return Some(ValueType::Elem(if ctx.sqrt_2_is_f32 {
+                        ElemType::F32
+                    } else {
+                        ElemType::F64
+                    }));
+                }
                 "PI" => {
                     return Some(ValueType::Elem(if ctx.pi_is_f64 {
                         ElemType::F64
@@ -4122,9 +5061,10 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 _ => {}
             }
             let id = segs.last()?;
-            ctx.var_types
+            ctx.mut_ref_aliases
                 .get(id)
-                .copied()
+                .map(|(vt, _)| *vt)
+                .or_else(|| ctx.var_types.get(id).copied())
                 .or_else(|| ctx.const_types.get(id).copied())
         }
         Expr::Field(ExprField { base, member, .. }) => {
@@ -4155,6 +5095,15 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                             _ => None,
                         };
                     }
+                    Some(ValueType::Tuple4(a, b, c, d)) => {
+                        return match idx.index {
+                            0 => Some(ValueType::Elem(a)),
+                            1 => Some(ValueType::Elem(b)),
+                            2 => Some(ValueType::Elem(c)),
+                            3 => Some(ValueType::Elem(d)),
+                            _ => None,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -4181,6 +5130,21 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 .unwrap_or(ElemType::F32);
             Some(ValueType::Tuple3(a, b, c))
         }
+        Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 4 => {
+            let a = infer_expr_type(&elems[0], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let b = infer_expr_type(&elems[1], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let c = infer_expr_type(&elems[2], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            let d = infer_expr_type(&elems[3], ctx)
+                .and_then(ValueType::scalar)
+                .unwrap_or(ElemType::F32);
+            Some(ValueType::Tuple4(a, b, c, d))
+        }
         Expr::Struct(ExprStruct { path, .. }) => {
             let target_seg = path.segments.last()?.ident.to_string();
             if target_seg == "Self" {
@@ -4204,15 +5168,21 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
         }
         Expr::Repeat(ExprRepeat { expr: val, len, .. }) => {
             let n = eval_const_usize(len, &ctx.int_consts)?;
+            if let Some(ValueType::Array(inner_elem, inner_n)) = infer_expr_type(val, ctx) {
+                return Some(ValueType::Array2D(inner_elem, inner_n, n));
+            }
             let elem = infer_expr_type(val, ctx)
                 .and_then(ValueType::scalar)
                 .unwrap_or(ElemType::F32);
             Some(ValueType::Array(elem, n))
         }
-        Expr::Match(m) => m
-            .arms
-            .first()
-            .and_then(|arm| infer_expr_type(&arm.body, ctx)),
+        Expr::Match(m) => m.arms.first().and_then(|arm| match &*arm.body {
+            Expr::Block(ExprBlock { block, .. }) => block.stmts.last().and_then(|st| match st {
+                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                _ => None,
+            }),
+            other => infer_expr_type(other, ctx),
+        }),
         Expr::Macro(ExprMacro { mac, .. }) => {
             let mname = mac
                 .path
@@ -4263,12 +5233,23 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 return Some(vt);
             }
             match m.as_str() {
-                "is_finite" | "contains" | "skip" | "settle" | "is_some" | "is_none_or" => {
+                "is_finite" | "contains" | "skip" | "settle" | "is_some" | "is_none_or" | "all" => {
                     Some(ValueType::Elem(ElemType::Bool))
                 }
                 "len" => Some(ValueType::Elem(ElemType::U64)),
                 "read" | "read_int" | "copied" | "max_delay" | "level" | "map_or" | "process" => {
                     Some(ValueType::Elem(ElemType::F32))
+                }
+                "unwrap_or" => mc
+                    .args
+                    .first()
+                    .and_then(|a| infer_expr_type(a, ctx))
+                    .or(Some(ValueType::Elem(ElemType::F32))),
+                "unwrap_or_else" => {
+                    if let Some(ValueType::OptHelper(hidx)) = infer_expr_type(&mc.receiver, ctx) {
+                        return Some(ValueType::Elem(ElemType::Helper(hidx)));
+                    }
+                    None
                 }
                 "sin_cos" => {
                     let s = infer_expr_type(&mc.receiver, ctx)
@@ -4292,12 +5273,25 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
         }
         Expr::Index(ExprIndex { expr: base, .. }) => match infer_expr_type(base, ctx) {
             Some(ValueType::Array(elem, _)) => Some(ValueType::Elem(elem)),
+            Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
             Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
             _ => Some(ValueType::Elem(ElemType::F32)),
         },
-        Expr::Call(ExprCall { func, .. }) => {
+        Expr::Call(ExprCall { func, args, .. }) => {
             if let Expr::Path(ExprPath { path, .. }) = &**func {
                 let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if segs.as_slice() == ["Some"]
+                    && args.len() == 1
+                    && let Some(ValueType::Elem(ElemType::Helper(hidx))) =
+                        infer_expr_type(&args[0], ctx)
+                {
+                    return Some(ValueType::OptHelper(hidx));
+                }
+                if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
+                    && let Some(n) = extract_from_fn_len(path, &ctx.int_consts)
+                {
+                    return Some(ValueType::Array(ElemType::F32, n));
+                }
                 if segs.as_slice() == ["f64", "from"] {
                     return Some(ValueType::Elem(ElemType::F64));
                 }
@@ -4306,6 +5300,15 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 if segs.as_slice() == ["u8", "from"] {
                     return Some(ValueType::Elem(ElemType::U8));
+                }
+                if segs.len() == 2 && (segs[0] == "Self" || segs[0] == ctx.struct_name) {
+                    if let Some(hidx) = ctx.active_helper_struct {
+                        if let Some(&vt) = ctx.helpers[hidx].method_return_types.get(&segs[1]) {
+                            return Some(vt);
+                        }
+                    } else if let Some(&vt) = ctx.method_return_types.get(&segs[1]) {
+                        return Some(vt);
+                    }
                 }
                 if segs.len() == 2
                     && let Some(&hidx) = ctx.helper_map.get(&segs[0])
@@ -4325,6 +5328,7 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                             | "fast_db_to_lin"
                             | "fast_lin_to_db"
                             | "fast_tanh"
+                            | "fast_tan"
                             | "fast_sin_unit"
                             | "flush_denormal"
                     )
@@ -4350,6 +5354,7 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         | "fast_db_to_lin"
                         | "fast_lin_to_db"
                         | "fast_tanh"
+                        | "fast_tan"
                         | "fast_sin_unit"
                         | "flush_denormal"
                         | "glide_coefficient"
@@ -4361,10 +5366,28 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
             None
         }
-        Expr::If(if_expr) => if_expr.then_branch.stmts.last().and_then(|st| match st {
-            Stmt::Expr(e, None) => infer_expr_type(e, ctx),
-            _ => None,
-        }),
+        Expr::If(if_expr) => if_expr
+            .then_branch
+            .stmts
+            .last()
+            .and_then(|st| match st {
+                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                _ => None,
+            })
+            .or_else(|| {
+                if_expr
+                    .else_branch
+                    .as_ref()
+                    .and_then(|(_, eb)| match &**eb {
+                        Expr::Block(ExprBlock { block, .. }) => {
+                            block.stmts.last().and_then(|st| match st {
+                                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+                                _ => None,
+                            })
+                        }
+                        other => infer_expr_type(other, ctx),
+                    })
+            }),
         _ => None,
     }
 }
@@ -4372,16 +5395,12 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
 fn emit_abi_exports(
     config: &LowerConfig<'_>,
     struct_name: &str,
-    has_audio_input: bool,
-    has_sidechain_arg: bool,
-    has_cv_output: bool,
+    port_plan: &PortPlan,
+    meter_takes_band: bool,
     uses_ring: bool,
     out: &mut String,
 ) {
-    let in_ports = config.spec.inputs.len();
-    let in_chans = in_ports * 2;
-    let out_chans = if has_cv_output { 3 } else { 2 };
-    let total_chans = in_chans + out_chans;
+    let total_chans = port_plan.total_chans.max(1);
 
     writeln!(
         out,
@@ -4465,93 +5484,152 @@ pub fn manifold_node_manifest_copy(ptr: std.ffi.MutPtr<u8>, cap: std.ffi.CSize) 
     let process_call = {
         let mut lines = String::new();
         let mut args = vec!["mut dsp".to_string()];
-        if has_audio_input {
-            lines.push_str("let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base)\n");
-            lines.push_str(
-                "        let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + mf * 4u64)\n",
-            );
-            args.push("in_l".to_string());
-            args.push("in_r".to_string());
+        for inp in &port_plan.inputs {
+            for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
+                if inp.signal == SignalKind::Ambisonics {
+                    // Canonical `manifold-node-v1` FOA layout: 4 contiguous planes `[W, Y, Z, X]`
+                    // of stride `n` (current block `frames`) starting at `slot_offset * mf`.
+                    let base_slot = inp.slot_offset;
+                    writeln!(
+                        lines,
+                        "        let {ptr_name}: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + {base_slot}u64 * mf * 4u64 + {c}u64 * n * 4u64)"
+                    )
+                    .unwrap();
+                } else {
+                    let slot = inp.slot_offset + c;
+                    writeln!(
+                        lines,
+                        "        let {ptr_name}: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * mf * 4u64)"
+                    )
+                    .unwrap();
+                }
+                args.push(ptr_name.clone());
+            }
         }
-        if has_sidechain_arg {
-            lines.push_str("        let sc_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n");
-            lines.push_str("        let sc_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 3u64 * mf * 4u64)\n");
-            args.push("sc_l".to_string());
-            args.push("sc_r".to_string());
-        }
-        args.push("out_l".to_string());
-        args.push("out_r".to_string());
-        if has_cv_output {
-            lines.push_str(&format!(
-                "        let cv_out: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + ({in_chans}u64 + 2u64) * mf * 4u64)\n"
-            ));
-            args.push("cv_out".to_string());
+        for outp in &port_plan.outputs {
+            for (c, ptr_name) in outp.blood_ptrs.iter().enumerate() {
+                if outp.signal == SignalKind::Ambisonics {
+                    let base_slot = outp.slot_offset;
+                    writeln!(
+                        lines,
+                        "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + {base_slot}u64 * mf * 4u64 + {c}u64 * n * 4u64)"
+                    )
+                    .unwrap();
+                } else {
+                    let slot = outp.slot_offset + c;
+                    writeln!(
+                        lines,
+                        "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + {slot}u64 * mf * 4u64)"
+                    )
+                    .unwrap();
+                }
+                args.push(ptr_name.clone());
+            }
         }
         args.push("n".to_string());
-        lines.push_str(&format!("        dsp_process_planar({})", args.join(", ")));
+        write!(lines, "        dsp_process_planar({})", args.join(", ")).unwrap();
         lines
     };
 
     let meter_body = if let Some(mm) = config.meter_method {
-        format!(
-            "    if handle.is_null() || band.to_u64() != 0u64 {{ return 0.0f32 / 0.0f32 }}\n\
-                 provide {{ std.Unsafe }} {{\n\
-                     let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())\n\
-                     dsp_{mm}(inst_ptr.read().dsp)\n\
-                 }}"
-        )
+        if meter_takes_band {
+            format!(
+                "    if handle.is_null() {{ return 0.0f32 / 0.0f32 }}\n\
+                     provide {{ std.Unsafe }} {{\n\
+                         let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())\n\
+                         dsp_{mm}(inst_ptr.read().dsp, band.to_u64())\n\
+                     }}"
+            )
+        } else {
+            format!(
+                "    if handle.is_null() || band.to_u64() != 0u64 {{ return 0.0f32 / 0.0f32 }}\n\
+                     provide {{ std.Unsafe }} {{\n\
+                         let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())\n\
+                         dsp_{mm}(inst_ptr.read().dsp)\n\
+                     }}"
+            )
+        }
     } else {
         "    let _ = handle\n    let _ = band\n    0.0f32 / 0.0f32".to_string()
     };
 
-    let test_call = {
-        let mut args = vec!["mut dsp".to_string()];
-        if has_audio_input {
-            args.push("in_l".to_string());
-            args.push("in_r".to_string());
-        }
-        if has_sidechain_arg {
-            args.push("in_l".to_string());
-            args.push("in_r".to_string());
-        }
-        args.push("out_l".to_string());
-        args.push("out_r".to_string());
-        if has_cv_output {
-            args.push("cv_out".to_string());
-        }
-        args.push("128u64".to_string());
-        format!("dsp_process_planar({})", args.join(", "))
-    };
-    let input_ptr_body = if in_ports == 0 {
+    // Canonical `manifold-node-v1` input pointer mapping:
+    // - Audio: channel 0 -> slot, channel 1 -> slot + 1
+    // - Ambisonics (FOA): channel 0 -> contiguous 4-plane base `slot` (channel >= 1 -> null)
+    // - Control: channel 0 -> slot
+    let input_ptr_body = if port_plan.inputs.is_empty() {
         "    let _ = handle\n    let _ = port\n    let _ = channel\n    std.ffi.MutPtr.null<f32>()"
             .to_string()
     } else {
+        let mut conds = String::new();
+        for (pidx, inp) in port_plan.inputs.iter().enumerate() {
+            let kw = if pidx == 0 { "if" } else { "} else if" };
+            let off = inp.slot_offset;
+            match inp.signal {
+                SignalKind::Audio => {
+                    writeln!(
+                        conds,
+                        "    {kw} p == {pidx}u64 && ch < 2u64 {{\n        {off}u64 + ch"
+                    )
+                    .unwrap();
+                }
+                SignalKind::Ambisonics | SignalKind::Control => {
+                    writeln!(
+                        conds,
+                        "    {kw} p == {pidx}u64 && ch == 0u64 {{\n        {off}u64"
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
         format!(
             "    let p: u64 = port.to_u64()\n\
              let ch: u64 = channel.to_u64()\n\
-             if handle.is_null() || p >= {in_ports}u64 || ch >= 2u64 {{\n\
+             if handle.is_null() {{\n\
+                 return std.ffi.MutPtr.null<f32>()\n\
+             }}\n\
+             let slot: u64 = {conds}    }} else {{\n\
                  return std.ffi.MutPtr.null<f32>()\n\
              }}\n\
              provide {{ std.Unsafe }} {{\n\
                  let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())\n\
                  let mf: u64 = inst_ptr.read().max_frames\n\
-                 let slot: u64 = p * 2u64 + ch\n\
                  std.ffi.MutPtr.from_raw<f32>(handle.raw() + header_bytes() + slot * mf * 4u64)\n\
              }}"
         )
     };
-    let output_ptr_body = if has_cv_output {
+
+    let output_ptr_body = {
+        let mut conds = String::new();
+        for (pidx, outp) in port_plan.outputs.iter().enumerate() {
+            let kw = if pidx == 0 { "if" } else { "} else if" };
+            let off = outp.slot_offset;
+            match outp.signal {
+                SignalKind::Audio => {
+                    writeln!(
+                        conds,
+                        "    {kw} p == {pidx}u64 && ch < 2u64 {{\n        {off}u64 + ch"
+                    )
+                    .unwrap();
+                }
+                SignalKind::Ambisonics | SignalKind::Control => {
+                    writeln!(
+                        conds,
+                        "    {kw} p == {pidx}u64 && ch == 0u64 {{\n        {off}u64"
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
         format!(
             "    let p: u64 = port.to_u64()\n\
              let ch: u64 = channel.to_u64()\n\
              if handle.is_null() {{\n\
                  return std.ffi.Ptr.null<f32>()\n\
              }}\n\
-             let slot: u64 = if p == 0u64 && ch < 2u64 {{\n\
-                 {in_chans}u64 + ch\n\
-             }} else if p == 1u64 && ch == 0u64 {{\n\
-                 {in_chans}u64 + 2u64\n\
-             }} else {{\n\
+             let slot: u64 = {conds}    }} else {{\n\
                  return std.ffi.Ptr.null<f32>()\n\
              }}\n\
              provide {{ std.Unsafe }} {{\n\
@@ -4560,47 +5638,69 @@ pub fn manifold_node_manifest_copy(ptr: std.ffi.MutPtr<u8>, cap: std.ffi.CSize) 
                  std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes() + slot * mf * 4u64)\n\
              }}"
         )
-    } else {
-        format!(
-            "    let ch: u64 = channel.to_u64()\n\
-             if handle.is_null() || port.to_u64() != 0u64 || ch >= 2u64 {{\n\
-                 return std.ffi.Ptr.null<f32>()\n\
-             }}\n\
-             provide {{ std.Unsafe }} {{\n\
-                 let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())\n\
-                 let mf: u64 = inst_ptr.read().max_frames\n\
-                 let slot: u64 = {in_chans}u64 + ch\n\
-                 std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes() + slot * mf * 4u64)\n\
-             }}"
-        )
     };
-    let budget_extra_params = if has_cv_output {
-        ",\n    cv_out: std.ffi.MutPtr<f32>"
-    } else {
-        ""
-    };
-    let budget_unused = if !has_audio_input {
-        "    let _ = in_l\n    let _ = in_r\n"
-    } else {
-        ""
-    };
-    let budget_cv_setup = if has_cv_output {
-        "        let cv_out: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + 512u64 * 4u64)\n"
-    } else {
-        ""
-    };
-    let budget_cv_zero = if has_cv_output {
-        "            cv_out.write_at(i, 0.0f32)\n"
-    } else {
-        ""
-    };
-    let budget_cv_call_arg = if has_cv_output { ", cv_out" } else { "" };
-    let budget_cv_assert = if has_cv_output {
-        "        assert is_finite_f32(cv_out.read_at(64u64))\n"
-    } else {
-        ""
-    };
-    let budget_arena_planes: u64 = if has_cv_output { 5 } else { 4 };
+
+    // Generalized zero-allocation `@budget` test over all declared input/output planes.
+    let mut budget_fn_params = vec![format!("    mut dsp: {struct_name}")];
+    let mut budget_call_args = vec!["mut dsp".to_string()];
+    let mut budget_test_args = vec!["mut dsp".to_string()];
+    let mut budget_ptr_decls = String::new();
+    let mut budget_init_loop = String::new();
+    let mut budget_const_casts = String::new();
+    let mut budget_asserts = String::new();
+
+    for inp in &port_plan.inputs {
+        for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
+            let slot = inp.slot_offset + c;
+            budget_fn_params.push(format!("    {ptr_name}: std.ffi.Ptr<f32>"));
+            budget_call_args.push(ptr_name.clone());
+            budget_test_args.push(ptr_name.clone());
+            writeln!(
+                budget_ptr_decls,
+                "        let {ptr_name}_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * 128u64 * 4u64)"
+            )
+            .unwrap();
+            let freq = 0.1f32 + 0.03f32 * (slot as f32);
+            writeln!(
+                budget_init_loop,
+                "            {ptr_name}_m.write_at(i, std.f32.sin(i.to_f32() * {freq:?}f32) * 0.6f32)"
+            )
+            .unwrap();
+            writeln!(
+                budget_const_casts,
+                "        let {ptr_name}: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>({ptr_name}_m)"
+            )
+            .unwrap();
+        }
+    }
+    for outp in &port_plan.outputs {
+        for (c, ptr_name) in outp.blood_ptrs.iter().enumerate() {
+            let slot = outp.slot_offset + c;
+            budget_fn_params.push(format!("    {ptr_name}: std.ffi.MutPtr<f32>"));
+            budget_call_args.push(ptr_name.clone());
+            budget_test_args.push(ptr_name.clone());
+            writeln!(
+                budget_ptr_decls,
+                "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * 128u64 * 4u64)"
+            )
+            .unwrap();
+            writeln!(
+                budget_init_loop,
+                "            {ptr_name}.write_at(i, 0.0f32)"
+            )
+            .unwrap();
+            writeln!(
+                budget_asserts,
+                "        assert is_finite_f32({ptr_name}.read_at(64u64))"
+            )
+            .unwrap();
+        }
+    }
+    budget_call_args.push("128u64".to_string());
+    let budget_fn_params_s = budget_fn_params.join(",\n");
+    let test_call = format!("dsp_process_planar({})", budget_call_args.join(", "));
+    let budget_test_call_s = budget_test_args.join(", ");
+
     let test_ctor_args = std::iter::once("48000.0f32".to_string())
         .chain(config.ctor_args.iter().map(|b| b.default_blood.clone()))
         .collect::<Vec<_>>()
@@ -4704,10 +5804,8 @@ pub fn manifold_node_process(handle: std.ffi.MutPtr<u8>, frames: std.ffi.CSize) 
         let req: u64 = frames.to_u64()
         let n: u64 = if req < mf {{ req }} else {{ mf }}
         let buf_base: u64 = handle.raw() + header_bytes()
-        let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + {in_chans}u64 * mf * 4u64)
-        let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + ({in_chans}u64 + 1u64) * mf * 4u64)
         let dsp: {struct_name} = inst.dsp
-        {process_call}
+{process_call}
         inst.dsp = dsp
         inst_ptr.write(inst)
     }}
@@ -4810,39 +5908,23 @@ pub fn root(flag: u32) -> u32 {{
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 fn zero_alloc_budget_check(
-    mut dsp: {struct_name},
-    in_l: std.ffi.Ptr<f32>,
-    in_r: std.ffi.Ptr<f32>,
-    out_l: std.ffi.MutPtr<f32>,
-    out_r: std.ffi.MutPtr<f32>{budget_extra_params}
+{budget_fn_params_s}
 ) needs {{ std.Unsafe }} {{
-{budget_unused}    {test_call}
+    {test_call}
 }}
 
 test "auto-lowered {struct_name} enforces @budget(max_heap_allocs: 0, max_buffer_copies: 0)" {{
     let arena = std.arena.SlabArena.new()
-    let base: u64 = arena.alloc_bytes(128u64 * {budget_arena_planes}u64 * 4u64, 16u64)
+    let base: u64 = arena.alloc_bytes(128u64 * {total_chans}u64 * 4u64, 16u64)
     assert base != 0u64
     provide {{ RtMem, std.Unsafe }} {{
-        let in_l_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base)
-        let in_r_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + 128u64 * 4u64)
-        let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + 256u64 * 4u64)
-        let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + 384u64 * 4u64)
-{budget_cv_setup}        let i: u64 = 0u64
+{budget_ptr_decls}        let i: u64 = 0u64
         while i < 128u64 {{
-            in_l_m.write_at(i, std.f32.sin(i.to_f32() * 0.1f32) * 0.6f32)
-            in_r_m.write_at(i, std.f32.cos(i.to_f32() * 0.1f32) * 0.6f32)
-            out_l.write_at(i, 0.0f32)
-            out_r.write_at(i, 0.0f32)
-{budget_cv_zero}            i += 1u64
+{budget_init_loop}            i += 1u64
         }}
         let dsp: {struct_name} = dsp_new({test_ctor_args})
-        let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>(in_l_m)
-        let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>(in_r_m)
-        zero_alloc_budget_check(mut dsp, in_l, in_r, out_l, out_r{budget_cv_call_arg})
-        assert is_finite_f32(out_l.read_at(64u64))
-        assert is_finite_f32(out_r.read_at(64u64))
-{budget_cv_assert}        dsp_drop(mut dsp)
+{budget_const_casts}        zero_alloc_budget_check({budget_test_call_s})
+{budget_asserts}        dsp_drop(mut dsp)
     }}
     std.arena.SlabArena.free(move arena)
 }}
@@ -4881,25 +5963,22 @@ fn is_reserved_planar_param(name: &str) -> bool {
     )
 }
 
-fn map_output_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+fn map_output_buf(expr: &Expr, ctx: &EmitCtx) -> Option<String> {
     if let Some(name) = expr_ident_name(expr) {
-        return ctx.output_buf_bindings.get(&name).copied();
+        return ctx.output_buf_bindings.get(&name).cloned();
     }
     if let Expr::Index(ExprIndex {
         expr: base, index, ..
     }) = expr
         && let Some(id) = expr_ident_name(base)
-        && id == "output"
         && !ctx.shadowed_planar_args.contains(&id)
+        && let Some(slot) = ctx.port_plan.find_output_by_param(&id)
         && let Expr::Lit(ExprLit {
             lit: Lit::Int(li), ..
         }) = &**index
+        && let Ok(ch) = li.base10_parse::<usize>()
     {
-        return match li.base10_digits() {
-            "0" => Some("out_l"),
-            "1" => Some("out_r"),
-            _ => None,
-        };
+        return slot.blood_ptrs.get(ch).cloned();
     }
     None
 }
@@ -4938,7 +6017,7 @@ fn is_full_frames_slice(index: &Expr) -> bool {
     start_is_zero && expr_ident_name(end).as_deref() == Some("frames")
 }
 
-fn map_full_output_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+fn map_full_output_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<String> {
     if let Some(b) = map_output_buf(expr, ctx) {
         return Some(b);
     }
@@ -4952,9 +6031,9 @@ fn map_full_output_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<&'static s
     None
 }
 
-fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<String> {
     if let Some(id) = expr_ident_name(expr) {
-        return ctx.input_buf_bindings.get(&id).copied();
+        return ctx.input_buf_bindings.get(&id).cloned();
     }
     if let Expr::Index(ExprIndex {
         expr: base, index, ..
@@ -4964,19 +6043,23 @@ fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
         && let Expr::Lit(ExprLit {
             lit: Lit::Int(li), ..
         }) = &**index
+        && let Ok(ch) = li.base10_parse::<usize>()
     {
-        return match (id.as_str(), li.base10_digits()) {
-            ("input", "0") => Some("in_l"),
-            ("input", "1") => Some("in_r"),
-            ("key", "0") if ctx.key_planar_active => Some("key_l"),
-            ("key", "1") if ctx.key_planar_active => Some("key_r"),
-            _ => None,
-        };
+        if id == "key" && ctx.key_planar_active {
+            return match ch {
+                0 => Some("key_l".to_string()),
+                1 => Some("key_r".to_string()),
+                _ => None,
+            };
+        }
+        if let Some(slot) = ctx.port_plan.find_input_by_param(&id) {
+            return slot.blood_ptrs.get(ch).cloned();
+        }
     }
     None
 }
 
-fn map_full_input_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+fn map_full_input_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<String> {
     if let Expr::Reference(r) = expr {
         return map_full_input_buf_or_slice(&r.expr, ctx);
     }
@@ -5058,22 +6141,29 @@ fn is_frames_len_init(expr: &Expr, ctx: &EmitCtx) -> bool {
             is_frames_len_init(&mc.receiver, ctx) && is_frames_len_init(&mc.args[0], ctx)
         }
         Expr::MethodCall(mc)
-            if ctx.has_cv_output
-                && mc.method == "map_or"
+            if mc.method == "map_or"
                 && mc.args.len() == 2
                 && let Expr::MethodCall(mc_as_ref) = &*mc.receiver
                 && mc_as_ref.method == "as_ref"
                 && mc_as_ref.args.is_empty()
-                && expr_ident_name(&mc_as_ref.receiver).as_deref() == Some("cv_out")
-                && !ctx.shadowed_planar_args.contains("cv_out")
+                && let Some(pname) = expr_ident_name(&mc_as_ref.receiver)
+                && !ctx.shadowed_planar_args.contains(&pname)
+                && (ctx.port_plan.find_output_by_param(&pname).is_some()
+                    || ctx.port_plan.find_input_by_param(&pname).is_some())
                 && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
                 && inputs.len() == 1
                 && let Pat::Ident(cv_pat) = &inputs[0]
                 && let Expr::MethodCall(mc_len) = &**body
                 && mc_len.method == "len"
                 && mc_len.args.is_empty()
-                && expr_ident_name(&mc_len.receiver).as_deref()
-                    == Some(cv_pat.ident.to_string().as_str()) =>
+                && (expr_ident_name(&mc_len.receiver).as_deref()
+                    == Some(cv_pat.ident.to_string().as_str())
+                    || matches!(
+                        &*mc_len.receiver,
+                        Expr::Index(ExprIndex { expr: b, .. })
+                            if expr_ident_name(b).as_deref()
+                                == Some(cv_pat.ident.to_string().as_str())
+                    )) =>
         {
             true
         }
@@ -5140,6 +6230,46 @@ impl syn::parse::Parse for MatchesMacroArgs {
         let pat: Pat = Pat::parse_multi(input)?;
         Ok(Self { expr, pat })
     }
+}
+
+struct AssertEqArgs {
+    left: Expr,
+    right: Expr,
+}
+
+impl syn::parse::Parse for AssertEqArgs {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let left: Expr = input.parse()?;
+        let _comma: syn::Token![,] = input.parse()?;
+        let right: Expr = input.parse()?;
+        let _ = input.parse::<Option<syn::Token![,]>>();
+        Ok(Self { left, right })
+    }
+}
+
+fn extract_from_fn_len(path: &syn::Path, int_consts: &HashMap<String, usize>) -> Option<usize> {
+    let last = path.segments.last()?;
+    let syn::PathArguments::AngleBracketed(ab) = &last.arguments else {
+        return None;
+    };
+    for arg in &ab.args {
+        match arg {
+            syn::GenericArgument::Const(e) => {
+                if let Some(n) = eval_const_usize(e, int_consts) {
+                    return Some(n);
+                }
+            }
+            syn::GenericArgument::Type(Type::Path(tp)) => {
+                if let Some(id) = tp.path.get_ident()
+                    && let Some(&n) = int_consts.get(&id.to_string())
+                {
+                    return Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn extract_fixed_array_slice_any<'a>(

@@ -2406,7 +2406,9 @@ version = "0.2.44"
 dependencies = [
  "manifold-core",
  "manifold-node",
+ "manifold-pack-daw",
  "manifold-pack-fx",
+ "manifold-pack-spatial",
  "manifold-pack-synth",
  "serde_json",
  "syn 2.0.119",
