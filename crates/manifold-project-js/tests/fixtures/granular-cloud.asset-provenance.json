@@ -1,0 +1,23 @@
+{
+  "format": "manifold.asset-provenance",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.granular-cloud",
+  "packageVersion": "1.0.0",
+  "packageSha256": "0579573f8d068c07292e4ca7027b3bce6df0cef0d3057dc43cd1312714d875dc",
+  "assets": [
+    {
+      "nodeId": 7,
+      "label": "Generated A3 Harmonic Glass Source",
+      "format": "pcm_f32le",
+      "channels": 2,
+      "sourceRate": 48000,
+      "frames": 8192,
+      "byteLength": 65536,
+      "pcmSha256": "83ceaf900349d5416ec9fe7073c99d0dff70bdb954f2f44f828145a9d94dbe66",
+      "origin": "generated",
+      "licenseSpdx": "MIT",
+      "rightsHolder": "ShamanicArts",
+      "attribution": "Deterministic synthetic A3 harmonic chime generated in granular-cloud.mjs"
+    }
+  ]
+}
