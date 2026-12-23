@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use manifold_node::SignalKind;
 use manifold_node::custom_node::CustomNodeSpec;
 use serde_json::json;
 use syn::{
@@ -85,6 +86,19 @@ pub struct CtorArgBinding {
     pub clamp_range: Option<(f32, f32)>,
 }
 
+/// Tail length reported by lowered `manifold_node_tail`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LowerTailSpec {
+    /// Zero tail (`Some(0)`).
+    #[default]
+    Zero,
+    /// Finite tail `(sample_rate.max(1.0) * seconds).ceil() as u32`
+    /// matching `manifold_pack_fx::pack::tail_for_seconds`.
+    Seconds(f64),
+    /// Infinite tail (canonical `manifold-node-v1` `u32::MAX` sentinel -> `None`).
+    Infinite,
+}
+
 /// Configuration for lowering one Rust DSP source file into a Blood `manifold-node-v1` package.
 #[derive(Clone, Debug)]
 pub struct LowerConfig<'a> {
@@ -95,6 +109,8 @@ pub struct LowerConfig<'a> {
     pub ctor_args: Vec<CtorArgBinding>,
     /// Optional method name on the struct returning `f32` for meter band 0.
     pub meter_method: Option<&'a str>,
+    /// Tail length metadata emitted into `manifold_node_tail`.
+    pub tail: LowerTailSpec,
 }
 
 /// Emitted freestanding Blood `manifold-node-v1` package files.
@@ -366,6 +382,41 @@ pub fn lower_rust_dsp_to_blood(
         }
     }
 
+    // P0: Validate that `config.spec` matches the stereo audio buffer layout emitted by
+    // this lowerer (1 stereo audio input, or 2 stereo audio inputs when sidechain is
+    // present, and exactly 1 stereo audio output). Never emit a manifest declaring
+    // `Partials`, `Ambisonics`, `Control`, `Midi`, or extra output ports that the
+    // generated slab does not allocate!
+    let expected_inputs = if has_sidechain_arg { 2 } else { 1 };
+    if config.spec.inputs.len() != expected_inputs
+        || !config
+            .spec
+            .inputs
+            .iter()
+            .all(|p| p.signal == SignalKind::Audio)
+    {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "lowerer requires {expected_inputs} stereo audio input port(s) for `{struct_name}`, found {:?}",
+            config
+                .spec
+                .inputs
+                .iter()
+                .map(|p| (&p.name, p.signal))
+                .collect::<Vec<_>>()
+        )));
+    }
+    if config.spec.outputs.len() != 1 || config.spec.outputs[0].signal != SignalKind::Audio {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "lowerer requires exactly 1 stereo audio output port for `{struct_name}`, found {:?}",
+            config
+                .spec
+                .outputs
+                .iter()
+                .map(|p| (&p.name, p.signal))
+                .collect::<Vec<_>>()
+        )));
+    }
+
     let mut ctx = EmitCtx {
         struct_name: struct_name.clone(),
         field_types,
@@ -377,6 +428,8 @@ pub fn lower_rust_dsp_to_blood(
         free_fn_mut_params,
         var_types: HashMap::new(),
         local_closures: HashMap::new(),
+        input_buf_bindings: HashMap::new(),
+        output_buf_bindings: HashMap::new(),
         current_fn_is_process_planar: false,
         has_sidechain_arg,
         uses_ring,
@@ -450,6 +503,7 @@ pub fn lower_rust_dsp_to_blood(
     writeln!(out, "pub struct Instance {{").unwrap();
     writeln!(out, "    dsp: {struct_name},").unwrap();
     writeln!(out, "    max_frames: u64,").unwrap();
+    writeln!(out, "    tail_samples: u32,").unwrap();
     writeln!(out, "}}\n").unwrap();
 
     // Emit `dsp_is_valid` so `manifold_node_create` catches any failed Ring allocation
@@ -559,6 +613,8 @@ struct EmitCtx {
     free_fn_mut_params: HashMap<String, Vec<bool>>,
     var_types: HashMap<String, ValueType>,
     local_closures: HashMap<String, LocalClosure>,
+    input_buf_bindings: HashMap<String, &'static str>,
+    output_buf_bindings: HashMap<String, &'static str>,
     current_fn_is_process_planar: bool,
     has_sidechain_arg: bool,
     uses_ring: bool,
@@ -711,6 +767,12 @@ fn emit_process_planar(
 ) -> Result<(), LowerError> {
     ctx.var_types.clear();
     ctx.local_closures.clear();
+    ctx.input_buf_bindings.clear();
+    ctx.output_buf_bindings.clear();
+    ctx.input_buf_bindings.insert("in_l".into(), "in_l");
+    ctx.input_buf_bindings.insert("in_r".into(), "in_r");
+    ctx.output_buf_bindings.insert("out_l".into(), "out_l");
+    ctx.output_buf_bindings.insert("out_r".into(), "out_r");
     ctx.current_fn_is_process_planar = true;
     ctx.var_types
         .insert("frames".into(), ValueType::Elem(ElemType::U64));
@@ -843,15 +905,61 @@ fn lower_local(
         if let Pat::Slice(PatSlice { elems, .. }) = &local.pat {
             let rhs_text = expr_ident_name(&init.expr);
             if matches!(rhs_text.as_deref(), Some("input" | "output")) {
+                if elems.len() != 2 {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "stereo slice destructuring must bind exactly 2 channels".into(),
+                    ));
+                }
+                let is_input = rhs_text.as_deref() == Some("input");
+                let targets = if is_input {
+                    ["in_l", "in_r"]
+                } else {
+                    ["out_l", "out_r"]
+                };
+                for (pat, target) in elems.iter().zip(targets) {
+                    match pat {
+                        Pat::Ident(pi) => {
+                            let name = pi.ident.to_string();
+                            if is_input {
+                                ctx.output_buf_bindings.remove(&name);
+                                ctx.input_buf_bindings.insert(name, target);
+                            } else {
+                                ctx.input_buf_bindings.remove(&name);
+                                ctx.output_buf_bindings.insert(name, target);
+                            }
+                        }
+                        Pat::Wild(_) => {}
+                        _ => {
+                            return Err(LowerError::UnsupportedConstruct(
+                                "complex pattern in stereo slice destructuring".into(),
+                            ));
+                        }
+                    }
+                }
                 return Ok(None);
             }
-            // Validate exact `let [key_left, key_right] = if <cond> { sidechain.unwrap_or(input) } else { input };`
-            if elems.len() == 2
-                && let (Pat::Ident(p0), Pat::Ident(p1)) = (&elems[0], &elems[1])
-                && p0.ident == "key_left"
-                && p1.ident == "key_right"
-                && let Some(cond_expr) = match_sidechain_select_if(&init.expr)
-            {
+            // Validate exact `let [a, b] = if <cond> { sidechain.unwrap_or(input) } else { input };`
+            if let Some(cond_expr) = match_sidechain_select_if(&init.expr) {
+                if elems.len() != 2 {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "sidechain destructuring must bind exactly 2 channels".into(),
+                    ));
+                }
+                for (pat, target) in elems.iter().zip(["key_l", "key_r"]) {
+                    match pat {
+                        Pat::Ident(pi) => {
+                            let name = pi.ident.to_string();
+                            ctx.output_buf_bindings.remove(&name);
+                            ctx.input_buf_bindings.insert(name, target);
+                        }
+                        Pat::Wild(_) => {}
+                        _ => {
+                            return Err(LowerError::UnsupportedConstruct(
+                                "complex pattern in sidechain destructuring".into(),
+                            ));
+                        }
+                    }
+                }
                 let cond_s = lower_expr(cond_expr, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
                 return Ok(Some(format!(
                     "{pad}let key_l: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
@@ -863,7 +971,7 @@ fn lower_local(
             let vname = ident.to_string();
             // Only elide `let frames = <buffer_len_min_chain>;` when the RHS genuinely computes
             // the input/output slice frame count — never silently drop arbitrary `let frames = ...`.
-            if vname == "frames" && is_frames_len_init(&init.expr) {
+            if vname == "frames" && is_frames_len_init(&init.expr, ctx) {
                 return Ok(None);
             }
             // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
@@ -955,7 +1063,7 @@ fn lower_stmt_expr(
                 && let Expr::Index(ExprIndex {
                     expr: arr, index, ..
                 }) = &**left
-                && let Some(buf) = map_output_buf(arr)
+                && let Some(buf) = map_output_buf(arr, ctx)
             {
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
@@ -1004,7 +1112,7 @@ fn lower_stmt_expr(
         Expr::Match(m) if tail_ty.is_none() => Ok(Some(lower_match_stmt(m, ctx, indent, None)?)),
         Expr::MethodCall(mc) => {
             if ctx.current_fn_is_process_planar && mc.method == "fill" && mc.args.len() == 1 {
-                if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver) {
+                if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver, ctx) {
                     let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
                 }
@@ -1017,8 +1125,8 @@ fn lower_stmt_expr(
                 && mc.args.len() == 1
             {
                 if let (Some(dst_buf), Some(src_buf)) = (
-                    map_full_output_buf_or_slice(&mc.receiver),
-                    map_full_input_buf_or_slice(&mc.args[0]),
+                    map_full_output_buf_or_slice(&mc.receiver, ctx),
+                    map_full_input_buf_or_slice(&mc.args[0], ctx),
                 ) {
                     return Ok(Some(format!(
                         "{pad}let __ci: u64 = 0u64\n\
@@ -1080,9 +1188,12 @@ fn lower_for_loop(
         && mc_zip.args.len() == 1
         && let Expr::MethodCall(mc_im) = &*mc_zip.receiver
         && mc_im.method == "iter_mut"
-        && let Some(ValueType::Array(ElemType::F32, arr_len)) =
+        && let Some(ValueType::Array(ElemType::F32, lhs_len)) =
             infer_expr_type(&mc_im.receiver, ctx)
+        && let Some(ValueType::Array(ElemType::F32, rhs_len)) =
+            infer_expr_type(&mc_zip.args[0], ctx)
     {
+        let zip_len = lhs_len.min(rhs_len);
         let lhs_arr = lower_expr(&mc_im.receiver, ctx, None)?;
         let rhs_arr = lower_expr(&mc_zip.args[0], ctx, None)?;
         let cur_name = cur_pat.ident.to_string();
@@ -1092,34 +1203,38 @@ fn lower_for_loop(
         ctx.var_types
             .insert(tgt_name.clone(), ValueType::Elem(ElemType::F32));
 
-        // Inspect single-statement body: `*current += ...` or `glide(current, target, coeff, snap)`
+        // Inspect single-statement body strictly: ONLY `*cur += ...` or `glide(cur, tgt, coeff, snap)`.
         if fl.body.stmts.len() == 1
             && let Stmt::Expr(body_expr, _) = &fl.body.stmts[0]
         {
             if let Expr::Call(ExprCall { func, args, .. }) = body_expr
                 && expr_ident_name(func).as_deref() == Some("glide")
                 && args.len() == 4
+                && expr_ident_name(&args[0]).as_deref() == Some(cur_name.as_str())
+                && expr_ident_name(&args[1]).as_deref() == Some(tgt_name.as_str())
             {
                 let coeff = lower_expr(&args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 let snap = lower_expr(&args[3], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!(
                     "{pad}let __zi: u64 = 0u64\n\
-                     {pad}while __zi < {arr_len}u64 {{\n\
+                     {pad}while __zi < {zip_len}u64 {{\n\
                      {pad}    {lhs_arr}[__zi] = glide_step({lhs_arr}[__zi], {rhs_arr}[__zi], {coeff}, {snap})\n\
                      {pad}    __zi += 1u64\n\
                      {pad}}}\n"
                 ));
             }
             if let Expr::Binary(ExprBinary {
+                left,
                 op: BinOp::AddAssign(_),
                 right,
                 ..
             }) = body_expr
+                && is_deref_of_ident(left, &cur_name)
             {
                 let rhs_e = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!(
                     "{pad}let __zi: u64 = 0u64\n\
-                     {pad}while __zi < {arr_len}u64 {{\n\
+                     {pad}while __zi < {zip_len}u64 {{\n\
                      {pad}    let {cur_name}: f32 = {lhs_arr}[__zi]\n\
                      {pad}    let {tgt_name}: f32 = {rhs_arr}[__zi]\n\
                      {pad}    {lhs_arr}[__zi] = {cur_name} + ({rhs_e})\n\
@@ -1128,6 +1243,9 @@ fn lower_for_loop(
                 ));
             }
         }
+        return Err(LowerError::UnsupportedConstruct(
+            "unsupported `.iter_mut().zip()` loop body".into(),
+        ));
     }
 
     // Pattern 3: `for <var> in &mut self.lines { <var>.seal(<clock>); }`
@@ -1200,7 +1318,7 @@ fn lower_for_loop(
         ));
     };
     let start_s = lower_expr(start, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-    let end_s = if ctx.current_fn_is_process_planar && is_frames_len_init(end) {
+    let end_s = if ctx.current_fn_is_process_planar && is_frames_len_init(end, ctx) {
         "frames".to_string()
     } else {
         lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
@@ -1208,10 +1326,13 @@ fn lower_for_loop(
     ctx.var_types
         .insert(var.clone(), ValueType::Elem(ElemType::U64));
     let inner = lower_block(&fl.body, ctx, indent + 1, None)?;
+    // Capture `end` once before the loop so mutating variables referenced in `end`
+    // inside the loop body preserves exact Rust `Range` iterator semantics!
     match limits {
         RangeLimits::HalfOpen(_) => Ok(format!(
-            "{pad}let {var}: u64 = {start_s}\n\
-             {pad}while {var} < {end_s} {{\n\
+            "{pad}let __end_{var}: u64 = {end_s}\n\
+             {pad}let {var}: u64 = {start_s}\n\
+             {pad}while {var} < __end_{var} {{\n\
              {inner}\
              {pad}    {var} += 1u64\n\
              {pad}}}\n"
@@ -1521,7 +1642,7 @@ fn lower_expr(
             expr: base, index, ..
         }) => {
             if ctx.current_fn_is_process_planar
-                && let Some(buf) = map_input_buf(base)
+                && let Some(buf) = map_input_buf(base, ctx)
             {
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 return Ok(format!("{buf}.read_at({idx})"));
@@ -1618,7 +1739,7 @@ fn lower_call(
         ),
         [single] if single == "block_peak" => {
             // Detect whether argument references output (`left`/`out_l`) vs input (`input`/`in_l`)!
-            let is_out = args.first().is_some_and(expr_mentions_output);
+            let is_out = args.first().is_some_and(|a| expr_mentions_output(a, ctx));
             if is_out {
                 Ok("block_peak_mut_buf(out_l, out_r, frames)".to_string())
             } else {
@@ -1723,7 +1844,9 @@ fn lower_method_call(
     }
 
     // `in_l.len().max(1)` inside `process_planar` -> `max_u64(frames, 1u64)`
-    if ctx.current_fn_is_process_planar && method == "len" && map_input_buf(&mc.receiver).is_some()
+    if ctx.current_fn_is_process_planar
+        && method == "len"
+        && map_input_buf(&mc.receiver, ctx).is_some()
     {
         return Ok("frames".to_string());
     }
@@ -2182,6 +2305,14 @@ pub fn manifold_node_manifest_copy(ptr: std.ffi.MutPtr<u8>, cap: std.ffi.CSize) 
         .collect::<Vec<_>>()
         .join(", ");
 
+    let tail_init_expr = match config.tail {
+        LowerTailSpec::Zero => "0u32".to_string(),
+        LowerTailSpec::Seconds(sec) => {
+            format!("std.f64.ceil(max_f32(sample_rate, 1.0f32).to_f64() * {sec:?}).to_u32()")
+        }
+        LowerTailSpec::Infinite => "0xffff_ffffu32".to_string(),
+    };
+
     writeln!(
         out,
         r#"
@@ -2219,7 +2350,8 @@ pub fn manifold_node_create(
             RtMem.free(raw_ptr, std.ffi.CSize.from_u64(total_bytes))
             return std.ffi.MutPtr.null<u8>()
         }}
-        let inst: Instance = Instance {{ dsp: dsp, max_frames: mf }}
+        let tail_samples: u32 = {tail_init_expr}
+        let inst: Instance = Instance {{ dsp: dsp, max_frames: mf, tail_samples: tail_samples }}
         let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(raw_ptr.raw())
         inst_ptr.write(inst)
         let buf_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw_ptr.raw() + header_bytes())
@@ -2358,7 +2490,13 @@ pub fn manifold_node_meter(handle: std.ffi.MutPtr<u8>, band: std.ffi.CSize) -> f
 pub fn manifold_node_latency(_handle: std.ffi.MutPtr<u8>) -> u32 {{ 0u32 }}
 
 @export("manifold_node_tail")
-pub fn manifold_node_tail(_handle: std.ffi.MutPtr<u8>) -> u32 {{ 0u32 }}
+pub fn manifold_node_tail(handle: std.ffi.MutPtr<u8>) -> u32 {{
+    if handle.is_null() {{ return 0u32 }}
+    provide {{ std.Unsafe }} {{
+        let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw())
+        inst_ptr.read().tail_samples
+    }}
+}}
 
 @export("manifold_node_root")
 pub fn root(flag: u32) -> u32 {{
@@ -2447,12 +2585,20 @@ fn eval_const_usize(expr: &Expr, int_consts: &HashMap<String, usize>) -> Option<
     }
 }
 
-fn map_output_buf(expr: &Expr) -> Option<&'static str> {
-    match expr_ident_name(expr)?.as_str() {
-        "left" | "out_l" | "out_left" => Some("out_l"),
-        "right" | "out_r" | "out_right" => Some("out_r"),
-        _ => None,
-    }
+fn map_output_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+    let name = expr_ident_name(expr)?;
+    ctx.output_buf_bindings.get(&name).copied()
+}
+
+fn is_deref_of_ident(expr: &Expr, ident: &str) -> bool {
+    matches!(
+        expr,
+        Expr::Unary(ExprUnary {
+            op: UnOp::Deref(_),
+            expr: inner,
+            ..
+        }) if expr_ident_name(inner).as_deref() == Some(ident)
+    )
 }
 
 fn is_full_frames_slice(index: &Expr) -> bool {
@@ -2478,8 +2624,8 @@ fn is_full_frames_slice(index: &Expr) -> bool {
     start_is_zero && expr_ident_name(end).as_deref() == Some("frames")
 }
 
-fn map_full_output_buf_or_slice(expr: &Expr) -> Option<&'static str> {
-    if let Some(b) = map_output_buf(expr) {
+fn map_full_output_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
+    if let Some(b) = map_output_buf(expr, ctx) {
         return Some(b);
     }
     if let Expr::Index(ExprIndex {
@@ -2487,20 +2633,14 @@ fn map_full_output_buf_or_slice(expr: &Expr) -> Option<&'static str> {
     }) = expr
         && is_full_frames_slice(index)
     {
-        return map_output_buf(inner);
+        return map_output_buf(inner, ctx);
     }
     None
 }
 
-fn map_input_buf(expr: &Expr) -> Option<&'static str> {
+fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
     if let Some(id) = expr_ident_name(expr) {
-        return match id.as_str() {
-            "in_l" | "left" => Some("in_l"),
-            "in_r" | "right" => Some("in_r"),
-            "key_left" => Some("key_l"),
-            "key_right" => Some("key_r"),
-            _ => None,
-        };
+        return ctx.input_buf_bindings.get(&id).copied();
     }
     if let Expr::Index(ExprIndex {
         expr: base, index, ..
@@ -2521,11 +2661,11 @@ fn map_input_buf(expr: &Expr) -> Option<&'static str> {
     None
 }
 
-fn map_full_input_buf_or_slice(expr: &Expr) -> Option<&'static str> {
+fn map_full_input_buf_or_slice(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
     if let Expr::Reference(r) = expr {
-        return map_full_input_buf_or_slice(&r.expr);
+        return map_full_input_buf_or_slice(&r.expr, ctx);
     }
-    if let Some(b) = map_input_buf(expr) {
+    if let Some(b) = map_input_buf(expr, ctx) {
         return Some(b);
     }
     if let Expr::Index(ExprIndex {
@@ -2533,7 +2673,7 @@ fn map_full_input_buf_or_slice(expr: &Expr) -> Option<&'static str> {
     }) = expr
         && is_full_frames_slice(index)
     {
-        return map_input_buf(inner);
+        return map_input_buf(inner, ctx);
     }
     None
 }
@@ -2592,30 +2732,26 @@ fn match_ring_seal_body<'a>(body: &'a Block, loop_var: &str) -> Option<&'a Expr>
 
 /// True ONLY when `expr` computes the stereo block frame count from `.len()` / `.min()`
 /// over planar audio slices (or refers directly to `frames`).
-fn is_frames_len_init(expr: &Expr) -> bool {
+fn is_frames_len_init(expr: &Expr, ctx: &EmitCtx) -> bool {
     match expr {
         Expr::Path(p) => p.path.is_ident("frames"),
         Expr::MethodCall(mc) if mc.method == "len" && mc.args.is_empty() => {
-            map_input_buf(&mc.receiver).is_some() || map_output_buf(&mc.receiver).is_some()
+            map_input_buf(&mc.receiver, ctx).is_some()
+                || map_output_buf(&mc.receiver, ctx).is_some()
         }
         Expr::MethodCall(mc) if mc.method == "min" && mc.args.len() == 1 => {
-            is_frames_len_init(&mc.receiver) && is_frames_len_init(&mc.args[0])
+            is_frames_len_init(&mc.receiver, ctx) && is_frames_len_init(&mc.args[0], ctx)
         }
         _ => false,
     }
 }
 
-fn expr_mentions_output(expr: &Expr) -> bool {
+fn expr_mentions_output(expr: &Expr, ctx: &EmitCtx) -> bool {
     match expr {
-        Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
-            matches!(
-                s.ident.to_string().as_str(),
-                "left" | "right" | "out_l" | "out_r"
-            )
-        }),
-        Expr::Array(a) => a.elems.iter().any(expr_mentions_output),
-        Expr::Index(i) => expr_mentions_output(&i.expr),
-        Expr::Reference(r) => expr_mentions_output(&r.expr),
+        Expr::Path(_) => map_output_buf(expr, ctx).is_some(),
+        Expr::Array(a) => a.elems.iter().any(|e| expr_mentions_output(e, ctx)),
+        Expr::Index(i) => expr_mentions_output(&i.expr, ctx),
+        Expr::Reference(r) => expr_mentions_output(&r.expr, ctx),
         _ => false,
     }
 }
