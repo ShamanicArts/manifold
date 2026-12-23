@@ -3512,7 +3512,6 @@ pub(super) fn lower_stmt_expr(
                 )));
             }
             // Compound-assignment write into a preallocated `F32Buf` / `U64Buf` (`self.buf[i] += val;`).
-            // Indexed write into a preallocated `F32Buf` / `U64Buf` (`self.delay_l[wp] = val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
             }) = &**left
@@ -6041,12 +6040,12 @@ fn try_lower_rtmem_stereo_deinterleave(
     {
         return Ok(None);
     }
-    let frames_s = lower_expr(&frames_e0, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-    let lid = ctx.alloc_loop_id();
+    // Pass `data.len() / 2` directly (matching `data.as_chunks::<2>().0` iteration count)
+    // rather than the `reserve(hint)` capacity argument.
+    let _ = &frames_e0;
     let pad = "    ".repeat(indent);
     Ok(Some(format!(
-        "{pad}let __dfr_{lid}: u64 = {frames_s}\n\
-         {pad}if __dfr_{lid} > ({len_var} / 2u64) || !f32_buf_deinterleave_stereo({data_name}, __dfr_{lid}, mut __self.{cl_l}, mut __self.{cl_r}) {{\n\
+        "{pad}if !f32_buf_deinterleave_stereo({data_name}, {len_var} / 2u64, mut __self.{cl_l}, mut __self.{cl_r}) {{\n\
          {pad}    return false\n\
          {pad}}}\n"
     )))
