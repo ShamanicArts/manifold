@@ -498,7 +498,182 @@ pub(super) fn lower_method_call(
         }
     }
 
-    // `arr.map(|x| body)` or `arr2d.map(|[a, b]| body)` on fixed-size arrays
+    // `(0..N).map(|k| body).collect()` inside a constructor field initializer -> unrolled `[...]`
+    if method == "collect"
+        && mc.args.is_empty()
+        && let Expr::MethodCall(mc_map) = &*mc.receiver
+        && mc_map.method == "map"
+        && mc_map.args.len() == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
+        && inputs.len() == 1
+        && let Expr::Range(ExprRange {
+            start: Some(st),
+            limits: RangeLimits::HalfOpen(_),
+            end: Some(en),
+            ..
+        }) = (match &*mc_map.receiver {
+            Expr::Paren(p) => &*p.expr,
+            other => other,
+        })
+        && eval_const_usize(st, &ctx.int_consts) == Some(0)
+        && let Some(n) = eval_const_usize(en, &ctx.int_consts)
+        && (1..=32).contains(&n)
+    {
+        let elem_exp = match expected {
+            Some(ValueType::Array(e, arr_n)) if arr_n == n => Some(ValueType::Elem(e)),
+            _ => None,
+        };
+        let elem_owns_heap = elem_exp.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
+        if elem_owns_heap {
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`(0..N).map(...).collect()` producing heap-owning elements is only allowed inside a constructor field initializer".into(),
+                ));
+            }
+            if expr_contains_return(body) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`return` inside heap-owning `(0..N).map(...).collect()` would leak partially allocated elements".into(),
+                ));
+            }
+        }
+        let pname_opt: Option<String> = match &inputs[0] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Wild(_) => None,
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                Pat::Wild(_) => None,
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `(0..N).map(...).collect()`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `(0..N).map(...).collect()`".into(),
+                ));
+            }
+        };
+        if let Some(ref pname) = pname_opt {
+            reject_reserved_ident(pname, ctx, "range-map-collect param")?;
+        }
+        let snap = ctx.snapshot_scope();
+        if let Some(ref pname) = pname_opt {
+            ctx.record_local_rebind(pname);
+            ctx.var_types
+                .insert(pname.clone(), ValueType::Elem(ElemType::U64));
+        }
+        let body_res = match &**body {
+            Expr::Block(eb) => lower_block(&eb.block, ctx, 2, elem_exp),
+            other => lower_expr(other, ctx, elem_exp),
+        };
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        let items: Vec<String> = (0..n)
+            .map(|i| match &pname_opt {
+                Some(pname) => format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"),
+                None => format!("{{ {body_s} }}"),
+            })
+            .collect();
+        return Ok(format!("[{}]", items.join(", ")));
+    }
+
+    // `arr.iter().map(|x| body).sum()` / `arr_slice_alias.iter().map(|x| body).sum()`
+    if method == "sum"
+        && mc.args.is_empty()
+        && let Expr::MethodCall(mc_map) = &*mc.receiver
+        && mc_map.method == "map"
+        && mc_map.args.len() == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
+        && inputs.len() == 1
+        && let Expr::MethodCall(mc_iter) = &*mc_map.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+    {
+        let slice_src: Option<(String, ElemType, String)> = if let Some(aname) =
+            expr_ident_name(&mc_iter.receiver)
+            && let Some((arr_s, elem, _n, len_var)) = ctx.arr_slice_aliases.get(&aname).cloned()
+        {
+            Some((arr_s, elem, len_var))
+        } else if let Some((arr_base, elem, n, dyn_end)) =
+            extract_array_or_prefix_slice(&mc_iter.receiver, ctx)
+        {
+            let arr_s = lower_expr(arr_base, ctx, None)?;
+            let len_s = match dyn_end {
+                Some(en) => {
+                    let es = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({n}u64, {es})")
+                }
+                None => format!("{n}u64"),
+            };
+            Some((arr_s, elem, len_s))
+        } else {
+            None
+        };
+        if let Some((arr_s, elem, len_s)) = slice_src {
+            let vname = match &inputs[0] {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => pi.ident.to_string(),
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "complex closure param in `.iter().map(...).sum()`".into(),
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.iter().map(...).sum()`".into(),
+                    ));
+                }
+            };
+            reject_reserved_ident(&vname, ctx, "sum map param")?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&vname);
+            ctx.var_types.insert(vname.clone(), ValueType::Elem(elem));
+            if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
+                ctx.mut_ref_aliases.insert(
+                    vname.clone(),
+                    (ValueType::Elem(elem), format!("{arr_s}[__si_{lid}]")),
+                );
+            }
+            let sum_ty = expected
+                .or_else(|| infer_expr_type(body, ctx))
+                .unwrap_or(ValueType::Elem(ElemType::F32));
+            let body_res = lower_expr(body, ctx, Some(sum_ty));
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            let (ty_s, zero_s) = match sum_ty {
+                ValueType::Elem(ElemType::F64) => ("f64", "0.0"),
+                ValueType::Elem(ElemType::U64) => ("u64", "0u64"),
+                ValueType::Elem(ElemType::U32) => ("u32", "0u32"),
+                ValueType::Elem(ElemType::I32) => ("i32", "0i32"),
+                _ => ("f32", "0.0f32"),
+            };
+            let bind_line = if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
+                String::new()
+            } else {
+                format!(
+                    "let {vname}: {} = {arr_s}[__si_{lid}]\n",
+                    elem.blood_name(&ctx.helpers)
+                )
+            };
+            return Ok(format!(
+                "{{ let __sl_{lid}: u64 = {len_s}\n\
+                 let __sacc_{lid}: {ty_s} = {zero_s}\n\
+                 let __si_{lid}: u64 = 0u64\n\
+                 while __si_{lid} < __sl_{lid} {{\n\
+                     {bind_line}\
+                     __sacc_{lid} += ({body_s})\n\
+                     __si_{lid} += 1u64\n\
+                 }}\n\
+                 __sacc_{lid} }}"
+            ));
+        }
+    }
+
+    // `arr.map(|x| body)` or `arr2d.map(|[a, b]| body)` or `arr2d.map(|row| body)` on fixed-size arrays
     if method == "map"
         && mc.args.len() == 1
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
@@ -567,6 +742,72 @@ pub(super) fn lower_method_call(
             }
             return Err(LowerError::UnsupportedConstruct(
                 "array `.map()` output element type lacks zero initializer".into(),
+            ));
+        }
+        if let Some(ValueType::Array2D(in_elem, inner_m, n)) = infer_expr_type(&mc.receiver, ctx)
+            && let Pat::Ident(pi) = &inputs[0]
+        {
+            let rname = pi.ident.to_string();
+            reject_reserved_ident(&rname, ctx, "array2d map param")?;
+            let arr_s = lower_expr(
+                &mc.receiver,
+                ctx,
+                Some(ValueType::Array2D(in_elem, inner_m, n)),
+            )?;
+            let out_elem_ty = match expected {
+                Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
+                Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
+                _ => None,
+            };
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&rname);
+            ctx.var_types
+                .insert(rname.clone(), ValueType::Array(in_elem, inner_m));
+            let inferred_out = out_elem_ty
+                .or_else(|| infer_expr_type(body, ctx))
+                .unwrap_or(ValueType::Array(in_elem, inner_m));
+            let body_res = lower_expr(body, ctx, Some(inferred_out));
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            let lid = ctx.alloc_loop_id();
+            let row_ty_s = format!("[{}; {inner_m}]", in_elem.blood_name(&ctx.helpers));
+            if let Some(zero) = inferred_out.default_zero_blood(&ctx.helpers) {
+                let out_arr_ty = match inferred_out {
+                    ValueType::Elem(e) => format!("[{}; {n}]", e.blood_name(&ctx.helpers)),
+                    ValueType::Array(e, m) => {
+                        format!("[[{}; {m}]; {n}]", e.blood_name(&ctx.helpers))
+                    }
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "unsupported 2D array `.map()` output element type".into(),
+                        ));
+                    }
+                };
+                return Ok(format!(
+                    "{{ let __msrc_{lid} = {arr_s}\n\
+                     let __mdst_{lid}: {out_arr_ty} = [{zero}; {n}]\n\
+                     let __mi_{lid}: u64 = 0u64\n\
+                     while __mi_{lid} < {n}u64 {{\n\
+                         let {rname}: {row_ty_s} = __msrc_{lid}[__mi_{lid}]\n\
+                         __mdst_{lid}[__mi_{lid}] = {body_s}\n\
+                         __mi_{lid} += 1u64\n\
+                     }}\n\
+                     __mdst_{lid} }}"
+                ));
+            }
+            if n <= 8 {
+                let items: Vec<String> = (0..n)
+                    .map(|i| {
+                        format!("{{ let {rname}: {row_ty_s} = __msrc_{lid}[{i}u64]\n {body_s} }}")
+                    })
+                    .collect();
+                return Ok(format!(
+                    "{{ let __msrc_{lid} = {arr_s}\n [{}] }}",
+                    items.join(", ")
+                ));
+            }
+            return Err(LowerError::UnsupportedConstruct(
+                "2D array `.map()` output element type lacks zero initializer".into(),
             ));
         }
         if let Some(ValueType::Array2D(in_elem, inner_m, n)) = infer_expr_type(&mc.receiver, ctx)
@@ -2019,8 +2260,15 @@ pub(super) fn lower_method_call(
     }
 
     // `in_l.len()` / `out_l.len()` inside `process_planar` -> `frames`,
+    // subblock pair `dry[0].len()` -> `pair.len_var`,
     // and stereo slice port `input.len()` / `output.len()` -> `2u64`
     if ctx.current_fn_is_process_planar && method == "len" && mc.args.is_empty() {
+        if let Expr::Index(ExprIndex { expr: base, .. }) = &*mc.receiver
+            && let Some(pname) = expr_ident_name(base)
+            && let Some(pair) = ctx.planar_subblock_pairs.get(&pname)
+        {
+            return Ok(pair.len_var.clone());
+        }
         if map_input_buf(&mc.receiver, ctx).is_some() || map_output_buf(&mc.receiver, ctx).is_some()
         {
             return Ok("frames".to_string());
@@ -2886,14 +3134,26 @@ pub(super) fn lower_method_call(
             Ok(format!("(({recv}) + ({a}))"))
         }
         "next_power_of_two" if mc.args.is_empty() => Ok(format!("next_pow2_u64({recv})")),
-        "saturating_add" if mc.args.len() == 1 => {
-            let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            Ok(format!("sat_add_u64({recv}, {a})"))
-        }
-        "saturating_sub" if mc.args.len() == 1 => {
-            let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            Ok(format!("sat_sub_u64({recv}, {a})"))
-        }
+        "saturating_add" if mc.args.len() == 1 => match recv_scalar {
+            Some(ElemType::U32) => {
+                let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
+                Ok(format!("sat_add_u32({recv}, {a})"))
+            }
+            _ => {
+                let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                Ok(format!("sat_add_u64({recv}, {a})"))
+            }
+        },
+        "saturating_sub" if mc.args.len() == 1 => match recv_scalar {
+            Some(ElemType::U32) => {
+                let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
+                Ok(format!("sat_sub_u32({recv}, {a})"))
+            }
+            _ => {
+                let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                Ok(format!("sat_sub_u64({recv}, {a})"))
+            }
+        },
         "abs" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("abs_f64({recv})")),
             _ => Ok(format!("abs_f32({recv})")),
@@ -2976,6 +3236,14 @@ pub(super) fn lower_method_call(
         "ln_1p" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("ln_1p_f64({recv})")),
             _ => Ok(format!("ln_1p_f32({recv})")),
+        },
+        "acos" => match recv_scalar {
+            Some(ElemType::F64) => Ok(format!("std.f64.acos({recv})")),
+            _ => Ok(format!("std.f32.acos({recv})")),
+        },
+        "recip" => match recv_scalar {
+            Some(ElemType::F64) => Ok(format!("(1.0 / ({recv}))")),
+            _ => Ok(format!("(1.0f32 / ({recv}))")),
         },
         "atan" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.atan({recv})")),

@@ -10,6 +10,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct LocalClosure {
     pub(super) params: Vec<(String, Option<ValueType>, bool)>,
+    pub(super) ret_ty: Option<ValueType>,
     pub(super) body: Expr,
     pub(super) captured_vars: HashMap<String, ValueType>,
     pub(super) captured_in_bufs: HashMap<String, String>,
@@ -68,6 +69,9 @@ pub(super) struct FnScope {
     /// maps binding name -> `(row_blood_expr, index_var)`.
     pub(super) deref_row_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    /// Immutable prefix slice alias of a fixed array (e.g. `let stages = &self.stages[..count];`):
+    /// maps alias name -> `(array_blood_expr, elem_ty, static_len, len_blood_var)`.
+    pub(super) arr_slice_aliases: HashMap<String, (String, ElemType, usize, String)>,
     /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
     /// maps param name -> Blood length variable name (`__len_<param>`).
     pub(super) slice_f32_params: HashMap<String, String>,
@@ -87,6 +91,9 @@ pub(super) struct FnScope {
 pub(super) struct EmitCtx {
     pub(super) struct_name: String,
     pub(super) field_types: HashMap<String, ValueType>,
+    /// Primary struct `Vec<Helper>` fields proven to have a fixed compile-time length `N <= 32`
+    /// and zero dynamic resizing: maps field name -> `(helper_idx, fixed_len)`.
+    pub(super) fixed_vec_fields: HashMap<String, (usize, usize)>,
     pub(super) helpers: Vec<HelperStructInfo>,
     pub(super) helper_map: HashMap<String, usize>,
     pub(super) type_aliases: HashMap<String, ValueType>,
@@ -220,6 +227,7 @@ impl EmitCtx {
         self.scope.deref_out_bindings.remove(name);
         self.scope.deref_row_bindings.remove(name);
         self.scope.mut_ref_aliases.remove(name);
+        self.scope.arr_slice_aliases.remove(name);
         self.scope.slice_f32_params.remove(name);
         self.scope.active_opt_output_ports.remove(name);
         self.scope.opt_single_output_buf.remove(name);
@@ -580,21 +588,31 @@ pub(super) fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<String> {
         expr: base, index, ..
     }) = expr
         && let Some(id) = expr_ident_name(base)
-        && !ctx.shadowed_planar_args.contains(&id)
         && let Expr::Lit(ExprLit {
             lit: Lit::Int(li), ..
         }) = &**index
         && let Ok(ch) = li.base10_parse::<usize>()
     {
-        if id == "key" && ctx.key_planar_active {
+        if let Some(pair) = ctx.planar_subblock_pairs.get(&id)
+            && !pair.is_out
+        {
             return match ch {
-                0 => Some("key_l".to_string()),
-                1 => Some("key_r".to_string()),
+                0 => Some(pair.ptr_l.clone()),
+                1 => Some(pair.ptr_r.clone()),
                 _ => None,
             };
         }
-        if let Some(slot) = ctx.port_plan.find_input_by_param(&id) {
-            return slot.blood_ptrs.get(ch).cloned();
+        if !ctx.shadowed_planar_args.contains(&id) {
+            if id == "key" && ctx.key_planar_active {
+                return match ch {
+                    0 => Some("key_l".to_string()),
+                    1 => Some("key_r".to_string()),
+                    _ => None,
+                };
+            }
+            if let Some(slot) = ctx.port_plan.find_input_by_param(&id) {
+                return slot.blood_ptrs.get(ch).cloned();
+            }
         }
     }
     None

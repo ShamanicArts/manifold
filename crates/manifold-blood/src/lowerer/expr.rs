@@ -503,15 +503,29 @@ pub(super) fn lower_expr(
                 )));
             };
             let is_ctor_self_struct = target_name == ctx.current_self_struct_name();
-            if is_ctor_self_struct
-                && ctx.current_self_owns_heap()
-                && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
+            let target_owns_heap = if is_ctor_self_struct {
+                ctx.current_self_owns_heap()
+            } else {
+                ctx.helper_map
+                    .get(&target_name)
+                    .is_some_and(|&hidx| ctx.helpers[hidx].owns_heap)
+            };
+            if is_ctor_self_struct && target_owns_heap && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
             {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "discarded or non-returned heap-owning `{target_name}` construction would leak `RtMem`"
                 )));
             }
+            if !is_ctor_self_struct
+                && target_owns_heap
+                && (!ctx.in_ctor || !ctx.in_primary_struct_field_init)
+            {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "heap-owning helper literal `{target_name}` is only allowed inside a constructor field initializer"
+                )));
+            }
             let saved_ctor_ret = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
+            let saved_outer_field_init = ctx.in_primary_struct_field_init;
             let mut parts = Vec::new();
             for fv in fields {
                 let Member::Named(id) = &fv.member else {
@@ -522,10 +536,10 @@ pub(super) fn lower_expr(
                 };
                 let fname = id.to_string();
                 let fty = target_fields.get(&fname).copied();
-                let field_allows_heap_init = is_ctor_self_struct
-                    && ctx.in_ctor
-                    && saved_ctor_ret
-                    && fty.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
+                let field_allows_heap_init = ctx.in_ctor
+                    && fty.is_some_and(|vt| vt.contains_heap(&ctx.helpers))
+                    && ((is_ctor_self_struct && saved_ctor_ret)
+                        || (!is_ctor_self_struct && saved_outer_field_init));
                 let saved_init = std::mem::replace(
                     &mut ctx.in_primary_struct_field_init,
                     field_allows_heap_init,
@@ -885,7 +899,7 @@ pub(super) fn lower_call(
         for (pname, ptr) in buf_binds {
             ctx.input_buf_bindings.insert(pname, ptr);
         }
-        let body_res = lower_expr(&cl.body, ctx, expected);
+        let body_res = lower_expr(&cl.body, ctx, expected.or(cl.ret_ty));
         ctx.restore_scope(snap);
         ctx.in_closure_expansion = saved_in_closure;
         let body_s = body_res?;
@@ -955,16 +969,18 @@ pub(super) fn lower_call(
         return Ok(format!("[{}]", elems.join(", ")));
     }
 
-    // `std::array::from_fn::<_, N, _>(|id| body)` -> unrolled array literal `[...]`
+    // `std::array::from_fn::<_, N, _>(|id| body)` or `|_| body` -> unrolled array literal `[...]`
     if segs.ends_with(&["array".to_string(), "from_fn".to_string()])
         && args.len() == 1
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &args[0]
         && inputs.len() == 1
     {
-        let pname = match &inputs[0] {
-            Pat::Ident(pi) => pi.ident.to_string(),
+        let pname_opt: Option<String> = match &inputs[0] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Wild(_) => None,
             Pat::Type(pt) => match &*pt.pat {
-                Pat::Ident(pi) => pi.ident.to_string(),
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                Pat::Wild(_) => None,
                 _ => {
                     return Err(LowerError::UnsupportedConstruct(
                         "complex closure param in `from_fn`".into(),
@@ -977,7 +993,9 @@ pub(super) fn lower_call(
                 ));
             }
         };
-        reject_reserved_ident(&pname, ctx, "from_fn closure param")?;
+        if let Some(ref pname) = pname_opt {
+            reject_reserved_ident(pname, ctx, "from_fn closure param")?;
+        }
         let n = extract_from_fn_len(path, &ctx.int_consts)
             .or(match expected {
                 Some(ValueType::Array(_, n) | ValueType::Array2D(_, _, n)) => Some(n),
@@ -999,15 +1017,21 @@ pub(super) fn lower_call(
             _ => None,
         };
         let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&pname);
-        ctx.var_types
-            .insert(pname.clone(), ValueType::Elem(ElemType::U64));
+        if let Some(ref pname) = pname_opt {
+            ctx.record_local_rebind(pname);
+            ctx.var_types
+                .insert(pname.clone(), ValueType::Elem(ElemType::U64));
+        }
         let body_res = lower_expr(body, ctx, elem_exp);
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        let items: Vec<String> = (0..n)
-            .map(|i| format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"))
-            .collect();
+        let items: Vec<String> = if let Some(ref pname) = pname_opt {
+            (0..n)
+                .map(|i| format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"))
+                .collect()
+        } else {
+            (0..n).map(|_| body_s.clone()).collect()
+        };
         return Ok(format!("[{}]", items.join(", ")));
     }
 
@@ -2109,6 +2133,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 if segs.len() == 1
                     && let Some(cl) = ctx.local_closures.get(&segs[0])
                 {
+                    if let Some(rt) = cl.ret_ty {
+                        return Some(rt);
+                    }
                     return match &cl.body {
                         Expr::Block(ExprBlock { block, .. }) => {
                             block.stmts.last().and_then(|st| match st {

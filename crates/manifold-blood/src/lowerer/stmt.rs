@@ -252,52 +252,64 @@ pub(super) fn infer_unsuffixed_local_from_stmts(
     None
 }
 
-fn stmt_contains_return(stmt: &Stmt) -> bool {
-    fn walk_expr(e: &Expr) -> bool {
-        match e {
-            Expr::Return(_) => true,
-            Expr::Block(b) => b.block.stmts.iter().any(stmt_contains_return),
-            Expr::If(ei) => {
-                walk_expr(&ei.cond)
-                    || ei.then_branch.stmts.iter().any(stmt_contains_return)
-                    || ei.else_branch.as_ref().is_some_and(|(_, eb)| walk_expr(eb))
-            }
-            Expr::Match(m) => {
-                walk_expr(&m.expr)
-                    || m.arms.iter().any(|a| {
-                        a.guard.as_ref().is_some_and(|(_, g)| walk_expr(g)) || walk_expr(&a.body)
-                    })
-            }
-            Expr::ForLoop(fl) => {
-                walk_expr(&fl.expr) || fl.body.stmts.iter().any(stmt_contains_return)
-            }
-            Expr::While(ew) => {
-                walk_expr(&ew.cond) || ew.body.stmts.iter().any(stmt_contains_return)
-            }
-            Expr::Loop(el) => el.body.stmts.iter().any(stmt_contains_return),
-            Expr::Binary(b) => walk_expr(&b.left) || walk_expr(&b.right),
-            Expr::Unary(u) => walk_expr(&u.expr),
-            Expr::Assign(a) => walk_expr(&a.left) || walk_expr(&a.right),
-            Expr::Call(c) => walk_expr(&c.func) || c.args.iter().any(walk_expr),
-            Expr::MethodCall(m) => walk_expr(&m.receiver) || m.args.iter().any(walk_expr),
-            Expr::Paren(p) => walk_expr(&p.expr),
-            Expr::Reference(r) => walk_expr(&r.expr),
-            Expr::Index(i) => walk_expr(&i.expr) || walk_expr(&i.index),
-            Expr::Field(f) => walk_expr(&f.base),
-            Expr::Cast(c) => walk_expr(&c.expr),
-            Expr::Array(a) => a.elems.iter().any(walk_expr),
-            Expr::Repeat(r) => walk_expr(&r.expr) || walk_expr(&r.len),
-            Expr::Tuple(t) => t.elems.iter().any(walk_expr),
-            Expr::Struct(s) => s.fields.iter().any(|f| walk_expr(&f.expr)),
-            Expr::Let(el) => walk_expr(&el.expr),
-            _ => false,
+pub(super) fn expr_contains_return(e: &Expr) -> bool {
+    match e {
+        Expr::Return(_) => true,
+        Expr::Block(b) => b.block.stmts.iter().any(stmt_contains_return),
+        Expr::If(ei) => {
+            expr_contains_return(&ei.cond)
+                || ei.then_branch.stmts.iter().any(stmt_contains_return)
+                || ei
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, eb)| expr_contains_return(eb))
         }
+        Expr::Match(m) => {
+            expr_contains_return(&m.expr)
+                || m.arms.iter().any(|a| {
+                    a.guard
+                        .as_ref()
+                        .is_some_and(|(_, g)| expr_contains_return(g))
+                        || expr_contains_return(&a.body)
+                })
+        }
+        Expr::ForLoop(fl) => {
+            expr_contains_return(&fl.expr) || fl.body.stmts.iter().any(stmt_contains_return)
+        }
+        Expr::While(ew) => {
+            expr_contains_return(&ew.cond) || ew.body.stmts.iter().any(stmt_contains_return)
+        }
+        Expr::Loop(el) => el.body.stmts.iter().any(stmt_contains_return),
+        Expr::Binary(b) => expr_contains_return(&b.left) || expr_contains_return(&b.right),
+        Expr::Unary(u) => expr_contains_return(&u.expr),
+        Expr::Assign(a) => expr_contains_return(&a.left) || expr_contains_return(&a.right),
+        Expr::Call(c) => expr_contains_return(&c.func) || c.args.iter().any(expr_contains_return),
+        Expr::MethodCall(m) => {
+            expr_contains_return(&m.receiver) || m.args.iter().any(expr_contains_return)
+        }
+        Expr::Paren(p) => expr_contains_return(&p.expr),
+        Expr::Reference(r) => expr_contains_return(&r.expr),
+        Expr::Index(i) => expr_contains_return(&i.expr) || expr_contains_return(&i.index),
+        Expr::Field(f) => expr_contains_return(&f.base),
+        Expr::Cast(c) => expr_contains_return(&c.expr),
+        Expr::Array(a) => a.elems.iter().any(expr_contains_return),
+        Expr::Repeat(r) => expr_contains_return(&r.expr) || expr_contains_return(&r.len),
+        Expr::Tuple(t) => t.elems.iter().any(expr_contains_return),
+        Expr::Struct(s) => s.fields.iter().any(|f| expr_contains_return(&f.expr)),
+        Expr::Let(el) => expr_contains_return(&el.expr),
+        _ => false,
     }
+}
+
+fn stmt_contains_return(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Local(l) => l.init.as_ref().is_some_and(|i| {
-            walk_expr(&i.expr) || i.diverge.as_ref().is_some_and(|(_, d)| walk_expr(d))
+            expr_contains_return(&i.expr)
+                || i.diverge
+                    .as_ref()
+                    .is_some_and(|(_, d)| expr_contains_return(d))
         }),
-        Stmt::Expr(e, _) => walk_expr(e),
+        Stmt::Expr(e, _) => expr_contains_return(e),
         _ => false,
     }
 }
@@ -332,6 +344,307 @@ fn local_is_sole_returned_self(local: &Local, remaining_stmts: &[Stmt]) -> bool 
     true
 }
 
+fn local_is_moved_into_returned_self_heap_field(
+    local: &Local,
+    remaining_stmts: &[Stmt],
+    ctx: &EmitCtx,
+) -> bool {
+    let vname = match &local.pat {
+        Pat::Ident(pi) => pi.ident.to_string(),
+        Pat::Type(pt) => match &*pt.pat {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let mut moved_into_heap_field = false;
+    for (i, st) in remaining_stmts.iter().enumerate() {
+        let is_last = i + 1 == remaining_stmts.len();
+        if stmt_contains_return(st) {
+            return false;
+        }
+        let check_struct = |es: &ExprStruct| -> bool {
+            let target_seg = es
+                .path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default();
+            if target_seg != "Self" && target_seg != ctx.current_self_struct_name() {
+                return false;
+            }
+            es.fields.iter().any(|fv| {
+                expr_ident_name(&fv.expr).as_deref() == Some(vname.as_str())
+                    && matches!(&fv.member, Member::Named(id) if ctx
+                        .current_self_field_types()
+                        .get(&id.to_string())
+                        .is_some_and(|vt| vt.contains_heap(&ctx.helpers)))
+            })
+        };
+        match st {
+            Stmt::Local(loc) => {
+                let mut bound = HashSet::new();
+                collect_pat_idents(&loc.pat, &mut bound);
+                if bound.contains(&vname) {
+                    return false;
+                }
+                if let Some(init) = &loc.init
+                    && let Expr::Struct(es) = &*init.expr
+                    && local_is_sole_returned_self(loc, &remaining_stmts[i + 1..])
+                    && check_struct(es)
+                {
+                    moved_into_heap_field = true;
+                }
+            }
+            Stmt::Expr(Expr::Struct(es), None) if is_last && check_struct(es) => {
+                moved_into_heap_field = true;
+            }
+            _ => {}
+        }
+    }
+    moved_into_heap_field
+}
+
+/// Try to lower Pattern B fixed-capacity `Vec<Helper>` constructor initialization:
+/// `let mut v = Vec::with_capacity(N); for pat in &CONST_ARR { ... v.push(expr); }`
+/// directly into an unrolled `[Helper; N]` Blood array literal.
+fn try_lower_ctor_vec_with_capacity_pair(
+    local: &Local,
+    next_stmt: &Stmt,
+    remaining_after_pair: &[Stmt],
+    ctx: &mut EmitCtx,
+    indent: usize,
+) -> Result<Option<String>, LowerError> {
+    if !ctx.in_ctor {
+        return Ok(None);
+    }
+    let Some(init) = &local.init else {
+        return Ok(None);
+    };
+    let vname = match &local.pat {
+        Pat::Ident(pi) => pi.ident.to_string(),
+        Pat::Type(pt) => match &*pt.pat {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&vname) else {
+        return Ok(None);
+    };
+    let Expr::Call(ec) = &*init.expr else {
+        return Ok(None);
+    };
+    if ec.args.len() != 1 {
+        return Ok(None);
+    }
+    let Expr::Path(ep) = &*ec.func else {
+        return Ok(None);
+    };
+    let segs: Vec<String> = ep
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    if segs.as_slice() != ["Vec", "with_capacity"]
+        || eval_const_usize(&ec.args[0], &ctx.int_consts) != Some(fixed_len)
+    {
+        return Ok(None);
+    }
+    let Stmt::Expr(Expr::ForLoop(fl), _) = next_stmt else {
+        return Ok(None);
+    };
+    if block_contains_loop_ctrl(&fl.body, true, true)
+        || fl.body.stmts.iter().any(stmt_contains_return)
+        || !local_is_moved_into_returned_self_heap_field(local, remaining_after_pair, ctx)
+    {
+        return Ok(None);
+    }
+    let Some(Stmt::Expr(Expr::MethodCall(mc_push), _)) = fl.body.stmts.last() else {
+        return Ok(None);
+    };
+    if mc_push.method != "push"
+        || mc_push.args.len() != 1
+        || expr_ident_name(&mc_push.receiver).as_deref() != Some(vname.as_str())
+    {
+        return Ok(None);
+    }
+    // Fail closed if `vname` is referenced anywhere in the prefix statements or inside `push(...)`'s arg.
+    let mut loop_free = HashSet::new();
+    let empty_bound = HashSet::new();
+    for pst in &fl.body.stmts[..fl.body.stmts.len() - 1] {
+        match pst {
+            Stmt::Local(loc) => {
+                if let Some(li) = &loc.init {
+                    collect_free_idents_expr(&li.expr, &empty_bound, &mut loop_free);
+                }
+            }
+            Stmt::Expr(e, _) => collect_free_idents_expr(e, &empty_bound, &mut loop_free),
+            _ => {}
+        }
+    }
+    collect_free_idents_expr(&mc_push.args[0], &empty_bound, &mut loop_free);
+    if loop_free.contains(&vname) {
+        return Ok(None);
+    }
+    let arr_expr = match &*fl.expr {
+        Expr::Reference(r) => &*r.expr,
+        other => other,
+    };
+    let arr_ty = infer_expr_type(arr_expr, ctx);
+    let arr_len = match arr_ty {
+        Some(ValueType::Array(_, n))
+        | Some(ValueType::Array2D(_, _, n))
+        | Some(ValueType::ArrayTuple2(_, _, n)) => n,
+        _ => return Ok(None),
+    };
+    if arr_len != fixed_len {
+        return Ok(None);
+    }
+    let arr_s = lower_expr(arr_expr, ctx, arr_ty)?;
+    let inner_pat = match &*fl.pat {
+        Pat::Reference(PatReference { pat, .. }) => &**pat,
+        other => other,
+    };
+    let push_expr = &mc_push.args[0];
+    let prefix_stmts = &fl.body.stmts[..fl.body.stmts.len() - 1];
+    let elem_ty = ValueType::Elem(ElemType::Helper(hidx));
+    let mut items = Vec::with_capacity(fixed_len);
+    for idx in 0..fixed_len {
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        let saved_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+        let mut elem_code = String::new();
+        let bind_res: Result<(), LowerError> = match (inner_pat, arr_ty) {
+            (Pat::Tuple(PatTuple { elems, .. }), Some(ValueType::ArrayTuple2(ta, tb, _)))
+                if elems.len() == 2 =>
+            {
+                let a_opt = match &elems[0] {
+                    Pat::Ident(pi) => Some(pi.ident.to_string()),
+                    Pat::Wild(_) => None,
+                    _ => {
+                        ctx.in_primary_struct_field_init = saved_fi;
+                        ctx.restore_scope(snap);
+                        return Err(LowerError::UnsupportedConstruct(
+                            "complex tuple pattern in `Vec::with_capacity` loop".into(),
+                        ));
+                    }
+                };
+                let b_opt = match &elems[1] {
+                    Pat::Ident(pi) => Some(pi.ident.to_string()),
+                    Pat::Wild(_) => None,
+                    _ => {
+                        ctx.in_primary_struct_field_init = saved_fi;
+                        ctx.restore_scope(snap);
+                        return Err(LowerError::UnsupportedConstruct(
+                            "complex tuple pattern in `Vec::with_capacity` loop".into(),
+                        ));
+                    }
+                };
+                writeln!(elem_code, "let __vp_{lid} = {arr_s}[{idx}u64]").unwrap();
+                if let Some(an) = a_opt {
+                    reject_reserved_ident(&an, ctx, "vec-init tuple binding")?;
+                    ctx.record_local_rebind(&an);
+                    ctx.var_types.insert(an.clone(), ValueType::Elem(ta));
+                    writeln!(
+                        elem_code,
+                        "let {an}: {} = __vp_{lid}.0",
+                        ta.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
+                if let Some(bn) = b_opt {
+                    reject_reserved_ident(&bn, ctx, "vec-init tuple binding")?;
+                    ctx.record_local_rebind(&bn);
+                    ctx.var_types.insert(bn.clone(), ValueType::Elem(tb));
+                    writeln!(
+                        elem_code,
+                        "let {bn}: {} = __vp_{lid}.1",
+                        tb.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            }
+            (Pat::Ident(pi), Some(ValueType::Array(et, _))) => {
+                let bn = pi.ident.to_string();
+                reject_reserved_ident(&bn, ctx, "vec-init loop binding")?;
+                ctx.record_local_rebind(&bn);
+                ctx.var_types.insert(bn.clone(), ValueType::Elem(et));
+                writeln!(
+                    elem_code,
+                    "let {bn}: {} = {arr_s}[{idx}u64]",
+                    et.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+                Ok(())
+            }
+            _ => Err(LowerError::UnsupportedConstruct(
+                "unsupported pattern in `Vec::with_capacity` constructor loop".into(),
+            )),
+        };
+        if let Err(e) = bind_res {
+            ctx.in_primary_struct_field_init = saved_fi;
+            ctx.restore_scope(snap);
+            return Err(e);
+        }
+        let mut prefix_res = Ok(());
+        for (pi, pst) in prefix_stmts.iter().enumerate() {
+            match pst {
+                Stmt::Local(loc) => {
+                    match lower_local(loc, &prefix_stmts[pi + 1..], ctx, indent + 2) {
+                        Ok(Some(line)) => elem_code.push_str(&line),
+                        Ok(None) => {}
+                        Err(e) => {
+                            prefix_res = Err(e);
+                            break;
+                        }
+                    }
+                }
+                Stmt::Expr(e, _) => match lower_stmt_expr(e, ctx, indent + 2, None) {
+                    Ok(Some(code)) => elem_code.push_str(&code),
+                    Ok(None) => match lower_expr(e, ctx, None) {
+                        Ok(es) => writeln!(elem_code, "{es}").unwrap(),
+                        Err(err) => {
+                            prefix_res = Err(err);
+                            break;
+                        }
+                    },
+                    Err(err) => {
+                        prefix_res = Err(err);
+                        break;
+                    }
+                },
+                _ => {
+                    prefix_res = Err(LowerError::UnsupportedConstruct(
+                        "unsupported statement inside `Vec::with_capacity` constructor loop".into(),
+                    ));
+                    break;
+                }
+            }
+        }
+        let val_res = prefix_res.and_then(|()| {
+            ctx.in_primary_struct_field_init = true;
+            lower_expr(push_expr, ctx, Some(elem_ty))
+        });
+        ctx.in_primary_struct_field_init = saved_fi;
+        ctx.restore_scope(snap);
+        let val_s = val_res?;
+        items.push(format!("{{ {elem_code}{val_s} }}"));
+    }
+    let pad = "    ".repeat(indent);
+    ctx.record_local_rebind(&vname);
+    let blood_vname = bind_blood_local_name(&vname, ctx, "local")?;
+    let vt = ValueType::Array(ElemType::Helper(hidx), fixed_len);
+    ctx.var_types.insert(vname, vt);
+    Ok(Some(format!(
+        "{pad}let {blood_vname}: {} = [{}]\n",
+        vt.blood_name(&ctx.helpers),
+        items.join(", ")
+    )))
+}
+
 pub(super) fn lower_block_inner(
     block: &Block,
     ctx: &mut EmitCtx,
@@ -343,14 +656,34 @@ pub(super) fn lower_block_inner(
     let mut s = String::new();
     let pad = "    ".repeat(indent);
     let len = block.stmts.len();
-    for (idx, stmt) in block.stmts.iter().enumerate() {
+    let mut idx = 0;
+    while idx < len {
+        let stmt = &block.stmts[idx];
         let is_last = idx + 1 == len;
         match stmt {
             Stmt::Local(local) => {
+                if idx + 1 < len
+                    && let Some(vec_code) = try_lower_ctor_vec_with_capacity_pair(
+                        local,
+                        &block.stmts[idx + 1],
+                        &block.stmts[idx + 2..],
+                        ctx,
+                        indent,
+                    )?
+                {
+                    s.push_str(&vec_code);
+                    idx += 2;
+                    continue;
+                }
                 let rem = &block.stmts[idx + 1..];
                 let allow_ctor_ret = tail_ctor_ret && local_is_sole_returned_self(local, rem);
+                let allow_heap_local_init =
+                    ctx.in_ctor && local_is_moved_into_returned_self_heap_field(local, rem, ctx);
                 let prev_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, allow_ctor_ret);
+                let prev_fi =
+                    std::mem::replace(&mut ctx.in_primary_struct_field_init, allow_heap_local_init);
                 let line_res = lower_local(local, rem, ctx, indent);
+                ctx.in_primary_struct_field_init = prev_fi;
                 ctx.in_ctor_return_expr = prev_cr;
                 if let Some(line) = line_res? {
                     s.push_str(&line);
@@ -475,6 +808,7 @@ pub(super) fn lower_block_inner(
                 ));
             }
         }
+        idx += 1;
     }
     Ok(s)
 }
@@ -693,9 +1027,20 @@ pub(super) fn lower_local(
 
     // Record simple local closures (1+ scalar or planar `&[f32]` args) and inline-expand calls.
     if let Pat::Ident(PatIdent { ident, .. }) = &local.pat
-        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &*init.expr
+        && let Expr::Closure(ExprClosure {
+            inputs,
+            output,
+            body,
+            ..
+        }) = &*init.expr
         && !inputs.is_empty()
     {
+        let closure_ret_ty = match output {
+            syn::ReturnType::Type(_, ty) => {
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+            }
+            syn::ReturnType::Default => None,
+        };
         let mut parsed_params: Vec<(String, Option<ValueType>, bool)> =
             Vec::with_capacity(inputs.len());
         let mut ok = true;
@@ -782,6 +1127,7 @@ pub(super) fn lower_local(
             cname,
             LocalClosure {
                 params: parsed_params,
+                ret_ty: closure_ret_ty,
                 body: (**body).clone(),
                 captured_vars,
                 captured_in_bufs,
@@ -1555,6 +1901,38 @@ pub(super) fn lower_local(
                     "local `{vname}` uses reserved `__` compiler temporary prefix"
                 )));
             }
+            // Immutable prefix slice alias of a fixed array: `let stages = &self.stages[..count];`
+            if let Expr::Reference(ExprReference {
+                mutability: None,
+                expr: inner,
+                ..
+            }) = &*init.expr
+                && let Expr::Index(ExprIndex {
+                    expr: arr_base,
+                    index,
+                    ..
+                }) = &**inner
+                && let Expr::Range(ExprRange {
+                    start: None,
+                    limits: RangeLimits::HalfOpen(_),
+                    end: Some(end_e),
+                    ..
+                }) = &**index
+                && let Some(ValueType::Array(elem, n)) = infer_expr_type(arr_base, ctx)
+            {
+                reject_reserved_ident(&vname, ctx, "array slice alias")?;
+                let arr_s = lower_expr(arr_base, ctx, None)?;
+                let len_s = lower_expr(end_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let lid = ctx.alloc_loop_id();
+                let len_tmp = format!("__aslen_{lid}");
+                ctx.record_local_rebind(&vname);
+                ctx.var_types.remove(&vname);
+                ctx.arr_slice_aliases
+                    .insert(vname, (arr_s, elem, n, len_tmp.clone()));
+                return Ok(Some(format!(
+                    "{pad}let {len_tmp}: u64 = min_u64({len_s}, {n}u64)\n"
+                )));
+            }
             // Mutable place alias: `let st = &mut self.states[channel];` or `let h = &mut self.tp_hist[ch];`
             if let Expr::Reference(ExprReference {
                 mutability: Some(_),
@@ -1703,9 +2081,17 @@ pub(super) fn lower_local(
                     "local `{vname}` uses reserved `__` compiler temporary prefix"
                 )));
             }
-            let Some(vt) =
+            let vt = if let Some(vt) =
                 ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
-            else {
+            {
+                vt
+            } else if ctx.in_ctor
+                && let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&vname)
+                && let Some(elem_hname) = extract_vec_helper_elem_name(&pt.ty)
+                && ctx.helpers[hidx].name == elem_hname
+            {
+                ValueType::Array(ElemType::Helper(hidx), fixed_len)
+            } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "local `{vname}` has unsupported type `{}`",
                     type_summary(&pt.ty)
@@ -1830,6 +2216,63 @@ pub(super) fn lower_local(
                         elem_ty.blood_name(&ctx.helpers)
                     )
                     .unwrap();
+                }
+            }
+            Ok(Some(lines))
+        }
+        Pat::Struct(syn::PatStruct { path, fields, .. }) => {
+            let sname = path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default();
+            let Some(&hidx) = ctx.helper_map.get(&sname) else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct destructuring for unknown helper `{sname}`"
+                )));
+            };
+            if ctx.helpers[hidx].owns_heap {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct destructuring on heap-owning helper `{sname}` would alias/leak buffers"
+                )));
+            }
+            let hty = ValueType::Elem(ElemType::Helper(hidx));
+            let rhs = lower_expr(&init.expr, ctx, Some(hty))?;
+            let lid = ctx.alloc_loop_id();
+            let tmp = format!("__st_{lid}");
+            let mut lines = String::new();
+            writeln!(lines, "{pad}let {tmp}: {sname} = {rhs}").unwrap();
+            for fp in fields {
+                let Member::Named(fid) = &fp.member else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "unnamed field in struct destructuring".into(),
+                    ));
+                };
+                let fname = fid.to_string();
+                let Some(&fty) = ctx.helpers[hidx].field_types.get(&fname) else {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unknown field `{sname}.{fname}` in struct destructuring"
+                    )));
+                };
+                match &*fp.pat {
+                    Pat::Ident(pi) => {
+                        let bname = pi.ident.to_string();
+                        ctx.record_local_rebind(&bname);
+                        let blood_n = bind_blood_local_name(&bname, ctx, "struct binding")?;
+                        ctx.var_types.insert(bname, fty);
+                        writeln!(
+                            lines,
+                            "{pad}let {blood_n}: {} = {tmp}.{fname}",
+                            fty.blood_name(&ctx.helpers)
+                        )
+                        .unwrap();
+                    }
+                    Pat::Wild(_) => {}
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "nested pattern in struct destructuring".into(),
+                        ));
+                    }
                 }
             }
             Ok(Some(lines))

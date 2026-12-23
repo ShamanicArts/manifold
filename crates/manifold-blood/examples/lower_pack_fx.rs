@@ -1513,7 +1513,65 @@ fn main() {
         &mut manifest,
     );
 
-    // 47. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 47. manifold/diffuser (8-stage modulated 4-channel Hadamard scattering diffuser + O(1) live state swap)
+    let diff_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/diffuser.rs")).unwrap();
+    let diff_rust = manifold_pack_fx::pack::diffuser_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/diffuser.rs",
+        &diff_src,
+        &LowerConfig {
+            struct_name: Some("Diffuser"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 9]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(2.0),
+            ..LowerConfig::for_factory("lowered_diffuser", &diff_rust)
+        },
+        &diff_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 48. manifold/foa-reverb (3D First-Order Ambisonics 8-line FDN reverb + dynamic tail_samples())
+    let foa_rev_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_reverb.rs"))
+            .unwrap();
+    let foa_rev_rust = manifold_pack_spatial::pack::foa_reverb_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_reverb.rs",
+        &foa_rev_src,
+        &LowerConfig {
+            struct_name: Some("FoaReverb"),
+            tail: LowerTailSpec::Method("tail_samples"),
+            ..LowerConfig::for_factory("lowered_foa_reverb", &foa_rev_rust)
+        },
+        &foa_rev_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 49. manifold/foa-binaural (8-virtual-speaker spherical-head HRTF + ITD binaural FOA decoder)
+    let foa_bin_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_binaural.rs"))
+            .unwrap();
+    let foa_bin_rust = manifold_pack_spatial::pack::foa_binaural_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_binaural.rs",
+        &foa_bin_src,
+        &LowerConfig {
+            struct_name: Some("FoaBinaural"),
+            ..LowerConfig::for_factory("lowered_foa_binaural", &foa_bin_rust)
+        },
+        &foa_bin_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 50. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
