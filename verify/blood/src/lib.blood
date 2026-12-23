@@ -1,0 +1,8 @@
+/// Manifold Core lock-free concurrency self-verifier (`verify/blood/`).
+///
+/// Uses Blood's `pkg/verify` (`explore_dpor`, `shrink_choices`, `WeakMem`) to
+/// exhaustively check Manifold's lock-free audio-thread protocols:
+/// - `published_meta.blood`: `PublishedRuntimeMeta` (`crates/manifold-plugin-host/src/lib.rs`)
+/// - `retirement_spsc.blood`: `ParameterTransactionRing` reverse-SPSC retirement
+///   (`crates/manifold-native/src/parameter_transactions.rs`)
+namespace manifold_verify;
