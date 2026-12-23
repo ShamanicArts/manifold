@@ -343,3 +343,245 @@ fn unknown_type_and_malformed_descriptor_refusals() {
         Err(PackageError::Invalid("package format"))
     ));
 }
+
+fn render_automated_fx(
+    pkg: &ProjectPackage,
+    registry: &Arc<NodeRegistry>,
+    lanes: &[(u64, f32)],
+) -> Vec<f32> {
+    let proj = NativeProject::parse_with_registry(pkg.state(), registry).expect("parse proj");
+    let mut prep = proj
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare");
+    let mut in_p = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut out_p = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut pcm = Vec::with_capacity(24 * BLOCK_FRAMES * 2);
+    for b in 0..24 {
+        for i in 0..BLOCK_FRAMES {
+            let t = (b * BLOCK_FRAMES + i) as f32 / SAMPLE_RATE;
+            let s = 0.35 * (std::f32::consts::TAU * 330.0 * t).sin()
+                + 0.25 * (std::f32::consts::TAU * 1320.0 * t).sin();
+            in_p[i] = s;
+            in_p[BLOCK_FRAMES + i] = s;
+        }
+        let auto: Vec<TimedAutomation> = if b == 0 {
+            lanes
+                .iter()
+                .map(|&(id, normalized)| TimedAutomation {
+                    offset: 0,
+                    id,
+                    normalized,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        out_p.fill(0.0);
+        prep.processor
+            .process_io_planar_host_automated(
+                &in_p,
+                &mut out_p,
+                BLOCK_FRAMES,
+                BLOCK_FRAMES,
+                &[],
+                &auto,
+            )
+            .expect("process");
+        pcm.extend_from_slice(&out_p);
+    }
+    pcm
+}
+
+#[test]
+fn descriptor_ordering_changes_cannot_retarget_automation_and_duplicate_ids_fail_closed() {
+    let registry = full_registry();
+    let v1_pkg = ProjectPackage::parse_with_registry(AUTO_V1_BYTES, &registry).expect("parse v1");
+    let v1_desc = ControlDescriptorSet::from_package(&v1_pkg).expect("extract v1 descriptors");
+    let v1_proj = NativeProject::parse_with_registry(v1_pkg.state(), &registry).unwrap();
+    let v1_slots = host_slots(&v1_proj, HostSurface::Exported);
+
+    // 1. Capture saved automation IDs and baseline automated PCM on original order.
+    fn lookup<'a>(
+        set: &'a ControlDescriptorSet,
+        path: &str,
+    ) -> &'a manifold_project_js::control_descriptors::ControlDescriptor {
+        set.controls
+            .iter()
+            .find(|c| c.path.as_deref() == Some(path))
+            .unwrap_or_else(|| panic!("missing descriptor for {path}"))
+    }
+    let orig_cutoff = lookup(&v1_desc, "/cutoffHz");
+    let orig_wet = lookup(&v1_desc, "/wetMix");
+    let cutoff_norm = v1_slots[&(orig_cutoff.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(260.0)
+        .unwrap();
+    let wet_norm = v1_slots[&(orig_wet.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(0.90)
+        .unwrap();
+    let saved_lanes = [
+        (orig_cutoff.automation_id.unwrap(), cutoff_norm),
+        (orig_wet.automation_id.unwrap(), wet_norm),
+    ];
+
+    let baseline_unauto = render_automated_fx(&v1_pkg, &registry, &[]);
+    let baseline_auto = render_automated_fx(&v1_pkg, &registry, &saved_lanes);
+    let sha_unauto = pcm_sha256(&baseline_unauto);
+    let sha_auto = pcm_sha256(&baseline_auto);
+    assert_ne!(
+        sha_unauto, sha_auto,
+        "saved automation lanes must audibly alter rendered PCM"
+    );
+
+    // 2. Reversing and rotating `presentation.view` inside the package changes descriptor
+    //    display order, yet every control keeps identical hostSlot + automationId and
+    //    renders bit-exact PCM under saved automation lanes.
+    let orig_ids: Vec<String> = v1_desc.controls.iter().map(|c| c.id.clone()).collect();
+    for (perm_name, perm_fn) in [
+        (
+            "reversed",
+            (|v: &mut Vec<Value>| v.reverse()) as fn(&mut Vec<Value>),
+        ),
+        (
+            "rotated_2",
+            (|v: &mut Vec<Value>| v.rotate_left(2)) as fn(&mut Vec<Value>),
+        ),
+    ] {
+        let mut doc: Value = serde_json::from_slice(AUTO_V1_BYTES).unwrap();
+        let view = doc["presentation"]["view"].as_array_mut().unwrap();
+        perm_fn(view);
+        let perm_pkg =
+            ProjectPackage::parse_with_registry(&serde_json::to_vec(&doc).unwrap(), &registry)
+                .expect("parse permuted package");
+        let perm_desc =
+            ControlDescriptorSet::from_package(&perm_pkg).expect("extract permuted descriptors");
+        let perm_ids: Vec<String> = perm_desc.controls.iter().map(|c| c.id.clone()).collect();
+        assert_ne!(
+            perm_ids, orig_ids,
+            "{perm_name} must actually change presentation descriptor order"
+        );
+        for orig_c in &v1_desc.controls {
+            let perm_c = perm_desc
+                .controls
+                .iter()
+                .find(|c| c.id == orig_c.id)
+                .unwrap();
+            assert_eq!(
+                perm_c.host_slot, orig_c.host_slot,
+                "{perm_name}: hostSlot drifted for {}",
+                orig_c.id
+            );
+            assert_eq!(
+                perm_c.automation_id, orig_c.automation_id,
+                "{perm_name}: automationId drifted for {}",
+                orig_c.id
+            );
+        }
+        let perm_pcm = render_automated_fx(&perm_pkg, &registry, &saved_lanes);
+        assert_eq!(
+            pcm_sha256(&perm_pcm),
+            sha_auto,
+            "{perm_name}: saved automation must render bit-exact PCM regardless of view order"
+        );
+    }
+
+    // 3. Reordering the standalone sidecar `manifold.control-descriptors` JSON (`controls`
+    //    reversed & rotated) still verifies cleanly against the unmodified package and
+    //    resolves identical automation IDs.
+    let mut sidecar_doc = v1_desc.to_canonical_json();
+    sidecar_doc["controls"].as_array_mut().unwrap().reverse();
+    let rev_sidecar =
+        ControlDescriptorSet::parse(&serde_json::to_vec(&sidecar_doc).unwrap()).expect("parse rev");
+    rev_sidecar
+        .verify_against_package(&v1_pkg)
+        .expect("reversed sidecar must verify cleanly against package");
+    let sidecar_lanes = [
+        (
+            lookup(&rev_sidecar, "/cutoffHz").automation_id.unwrap(),
+            cutoff_norm,
+        ),
+        (
+            lookup(&rev_sidecar, "/wetMix").automation_id.unwrap(),
+            wet_norm,
+        ),
+    ];
+    assert_eq!(sidecar_lanes, saved_lanes);
+    let sidecar_pcm = render_automated_fx(&v1_pkg, &registry, &sidecar_lanes);
+    assert_eq!(pcm_sha256(&sidecar_pcm), sha_auto);
+
+    // Also confirm reversed Glass Viola sidecar (`VIOLA_DESC_BYTES`) verifies against package.
+    let viola_pkg = ProjectPackage::parse_with_registry(GLASS_VIOLA_BYTES, &registry).unwrap();
+    let mut viola_sidecar: Value = serde_json::from_slice(VIOLA_DESC_BYTES).unwrap();
+    viola_sidecar["controls"].as_array_mut().unwrap().reverse();
+    let rev_viola_desc = ControlDescriptorSet::parse(&serde_json::to_vec(&viola_sidecar).unwrap())
+        .expect("parse reversed viola sidecar");
+    rev_viola_desc
+        .verify_against_package(&viola_pkg)
+        .expect("reversed viola sidecar must verify cleanly");
+
+    // 4. Negative retargeting check: proving a hypothetical index-based host (using the
+    //    control's reversed array index as slot instead of `automation_id`) would mis-route
+    //    automation and produce different PCM!
+    let rev_cutoff_idx = rev_sidecar
+        .controls
+        .iter()
+        .position(|c| c.path.as_deref() == Some("/cutoffHz"))
+        .unwrap() as u64;
+    let rev_wet_idx = rev_sidecar
+        .controls
+        .iter()
+        .position(|c| c.path.as_deref() == Some("/wetMix"))
+        .unwrap() as u64;
+    let buggy_index_lanes = [
+        (u64::from(HOST_SLOT_BASE) + rev_cutoff_idx, cutoff_norm),
+        (u64::from(HOST_SLOT_BASE) + rev_wet_idx, wet_norm),
+    ];
+    assert_ne!(buggy_index_lanes, saved_lanes);
+    let buggy_pcm = render_automated_fx(&v1_pkg, &registry, &buggy_index_lanes);
+    assert_ne!(
+        pcm_sha256(&buggy_pcm),
+        sha_auto,
+        "index-based targeting after reorder would mis-route automation; stable automationId prevents this"
+    );
+
+    // 5. Negative controls: duplicate IDs rejected fail-closed in BOTH sidecar parse AND
+    //    package `from_package` extraction (including parameter-parameter and parameter-keyboard).
+    let mut dup_sidecar: Value = serde_json::from_slice(VIOLA_DESC_BYTES).unwrap();
+    let id0 = dup_sidecar["controls"][0]["id"].clone();
+    dup_sidecar["controls"][1]["id"] = id0.clone();
+    assert_eq!(
+        ControlDescriptorSet::parse(&serde_json::to_vec(&dup_sidecar).unwrap()),
+        Err(ControlDescriptorError::DuplicateId(
+            id0.as_str().unwrap().to_owned()
+        ))
+    );
+
+    // Duplicate ID colliding between parameter and keyboard widget in sidecar.
+    let mut dup_kbd_sidecar: Value = serde_json::from_slice(VIOLA_DESC_BYTES).unwrap();
+    let last_idx = dup_kbd_sidecar["controls"].as_array().unwrap().len() - 1;
+    dup_kbd_sidecar["controls"][last_idx]["id"] = Value::String("toneCutoff".into());
+    assert_eq!(
+        ControlDescriptorSet::parse(&serde_json::to_vec(&dup_kbd_sidecar).unwrap()),
+        Err(ControlDescriptorError::DuplicateId("toneCutoff".into()))
+    );
+
+    // Duplicate ID inside package `presentation.view` fails closed during `from_package`.
+    let mut dup_view_pkg = viola_pkg.clone();
+    let mut pres = dup_view_pkg.presentation.clone().unwrap();
+    let view_id0 = pres["view"][0]["id"].clone();
+    pres["view"][1]["id"] = view_id0.clone();
+    dup_view_pkg.presentation = Some(pres);
+    assert_eq!(
+        ControlDescriptorSet::from_package(&dup_view_pkg),
+        Err(ControlDescriptorError::DuplicateId(
+            view_id0.as_str().unwrap().to_owned()
+        ))
+    );
+
+    println!(
+        "[#57-verify-order-invariance] PASS v1_sha={} viola_desc_sha={} | perms=reversed+rotated+sidecar_rev sha={sha_auto} | neg_index_differs=true | dup_id_refusals=3/3",
+        sha256_hex(AUTO_V1_BYTES),
+        sha256_hex(VIOLA_DESC_BYTES)
+    );
+}
