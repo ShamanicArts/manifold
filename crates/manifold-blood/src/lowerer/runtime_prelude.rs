@@ -11,6 +11,7 @@ const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
 const LN_2_F32: f32 = 0.6931471805599453f32
 const LOG2_E_F32: f32 = 1.4426950408889634f32
 const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
+const SQRT_2_F32: f32 = 1.4142135623730951f32
 const PI_F64: f64 = 3.14159265358979323846
 const TAU_F64: f64 = 6.28318530717958647692
 const SQRT_2_F64: f64 = 1.41421356237309504880
@@ -67,6 +68,20 @@ fn fast_sin_unit(p_in: f32) -> f32 {
 @inline
 fn flush_denormal(x: f32) -> f32 {
     if abs_f32(x) < 1.0e-20f32 { 0.0f32 } else { x }
+}
+
+@inline
+fn fast_tan(x: f32) -> f32 {
+    let x2: f32 = x * x
+    let x4: f32 = x2 * x2
+    let num: f32 = x * (945.0f32 - 105.0f32 * x2 + x4)
+    let den: f32 = 945.0f32 - 420.0f32 * x2 + 15.0f32 * x4
+    num / den
+}
+
+@inline
+fn to_radians_f32(deg: f32) -> f32 {
+    deg * 0.017453292519943295f32
 }
 
 @inline @overflow(wrap)

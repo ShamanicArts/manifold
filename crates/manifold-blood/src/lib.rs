@@ -2466,7 +2466,7 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             pkg.lib_blood
         );
         assert!(
-            pkg.lib_blood.contains("let __end_1: u64 = s.n")
+            pkg.lib_blood.contains("let __end_1: u64 = __self.n")
                 && pkg.lib_blood.contains("while __idx_1 < __end_1"),
             "half-open loop must capture `end` once before the loop in a collision-free temp\n{}",
             pkg.lib_blood
@@ -2485,10 +2485,10 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             "`let [right, left] = output` must map positional slot 0 (`right`) to `out_l` and slot 1 (`left`) to `out_r`"
         );
         assert!(
-            !pkg.lib_blood.contains("s.params[11u64]"),
+            !pkg.lib_blood.contains("__self.params[11u64]"),
             "`let use_sidechain` must lower its real AST, not hardcoded `params[11]`"
         );
-        assert!(pkg.lib_blood.contains("(s.gain > 0.25f32)"));
+        assert!(pkg.lib_blood.contains("(__self.gain > 0.25f32)"));
 
         // 1b. `.zip()` assigning to something other than `*cur` MUST be rejected!
         let bad_zip_src = r#"
@@ -2649,11 +2649,11 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         // `for i in self.advance()..self.n` must evaluate start BEFORE end into collision-free temps!
         let pos_start = shadow_pkg
             .lib_blood
-            .find(": u64 = dsp_advance(mut s)")
+            .find(": u64 = dsp_advance(mut __self)")
             .expect("start bound lowered");
         let pos_end = shadow_pkg
             .lib_blood
-            .find(": u64 = s.n")
+            .find(": u64 = __self.n")
             .expect("end bound lowered");
         assert!(
             pos_start < pos_end,
@@ -3065,6 +3065,154 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             ),
             Err(LowerError::UnsupportedConstruct(_))
         ));
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_wave_a_foa_daw_and_filter_nodes() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. AnalogFilter: 4-topology ZDF filter + optional stereo FM match + nested &mut loops
+        let af_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/analog_filter.rs"))
+                .expect("read analog_filter.rs");
+        let af_rust = manifold_pack_fx::pack::analog_filter_factory();
+        let af_pkg = lower_rust_dsp_to_blood(
+            &af_src,
+            &LowerConfig {
+                package_name: "lowered_analog_filter",
+                struct_name: Some("AnalogFilter"),
+                spec: af_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(0.5),
+            },
+        )
+        .expect("lower analog_filter.rs");
+        assert!(af_pkg.lib_blood.contains("fast_tan("));
+        assert!(af_pkg.lib_blood.contains("dsp_process_ladder24(mut "));
+
+        // 2. Resonator: Cytomic TPT SVF + from_fn + OptHelper + dynamic stereo indexing
+        let res_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/resonator.rs"))
+                .expect("read resonator.rs");
+        let res_rust = manifold_pack_fx::pack::resonator_factory();
+        let res_pkg = lower_rust_dsp_to_blood(
+            &res_src,
+            &LowerConfig {
+                package_name: "lowered_resonator",
+                struct_name: Some("Resonator"),
+                spec: res_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(8.0),
+            },
+        )
+        .expect("lower resonator.rs");
+        assert!(res_pkg.lib_blood.contains("pub struct SvfCoeffs"));
+        assert!(res_pkg.lib_blood.contains("(bool, SvfCoeffs)"));
+
+        // 3. LoudnessMeter: 2D array `[[f32; 4]; 2]` + mut-ref alias + 8-band meter + f64 sum
+        let lm_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/loudness_meter.rs"))
+                .expect("read loudness_meter.rs");
+        let lm_rust = manifold_pack_daw::pack::loudness_meter_factory();
+        let lm_pkg = lower_rust_dsp_to_blood(
+            &lm_src,
+            &LowerConfig {
+                package_name: "lowered_loudness_meter",
+                struct_name: Some("LoudnessMeter"),
+                spec: lm_rust.spec(),
+                ctor_args: vec![],
+                meter_method: Some("meter"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower loudness_meter.rs");
+        assert!(lm_pkg.lib_blood.contains("tp_hist: [[f32; 4]; 2]"));
+        assert!(
+            lm_pkg
+                .lib_blood
+                .contains("dsp_meter(inst_ptr.read().dsp, band.to_u64())")
+        );
+        assert!(lm_pkg.lib_blood.contains("let m_sum: f64 = 0.0"));
+
+        // 4. ChannelStrip: 3 stereo outputs (`audio`, `auxA`, `auxB`) + tuple assignment + 5-band meter
+        let cs_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/channel_strip.rs"))
+                .expect("read channel_strip.rs");
+        let cs_rust = manifold_pack_daw::pack::channel_strip_factory();
+        let cs_pkg = lower_rust_dsp_to_blood(
+            &cs_src,
+            &LowerConfig {
+                package_name: "lowered_channel_strip",
+                struct_name: Some("ChannelStrip"),
+                spec: cs_rust.spec(),
+                ctor_args: vec![],
+                meter_method: Some("meter"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower channel_strip.rs");
+        assert!(cs_pkg.lib_blood.contains("out1_l: std.ffi.MutPtr<f32>"));
+        assert!(cs_pkg.lib_blood.contains("out2_r: std.ffi.MutPtr<f32>"));
+        assert!(cs_pkg.lib_blood.contains("FRAC_PI_2_F32"));
+        assert!(cs_pkg.lib_blood.contains("SQRT_2_F32"));
+
+        // 5. FoaRotator & FoaDecoder: canonical 4-ch contiguous FOA Ambisonics (stride `n`)
+        let fr_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_rotator.rs"))
+                .expect("read foa_rotator.rs");
+        let fr_rust = manifold_pack_spatial::pack::foa_rotator_factory();
+        let fr_pkg = lower_rust_dsp_to_blood(
+            &fr_src,
+            &LowerConfig {
+                package_name: "lowered_foa_rotator",
+                struct_name: Some("FoaRotator"),
+                spec: fr_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower foa_rotator.rs");
+        assert!(fr_pkg.lib_blood.contains("foa_in_3: std.ffi.Ptr<f32>"));
+        assert!(fr_pkg.lib_blood.contains("foa_out_3: std.ffi.MutPtr<f32>"));
+        assert!(fr_pkg.lib_blood.contains("+ 3u64 * n * 4u64"));
+
+        let fd_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_decoder.rs"))
+                .expect("read foa_decoder.rs");
+        let fd_rust = manifold_pack_spatial::pack::foa_decoder_factory();
+        let fd_pkg = lower_rust_dsp_to_blood(
+            &fd_src,
+            &LowerConfig {
+                package_name: "lowered_foa_decoder",
+                struct_name: Some("FoaDecoder"),
+                spec: fd_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower foa_decoder.rs");
+        assert!(fd_pkg.lib_blood.contains("foa_in_0: std.ffi.Ptr<f32>"));
+        assert!(fd_pkg.lib_blood.contains("out1_l: std.ffi.MutPtr<f32>"));
     }
 
     #[test]
