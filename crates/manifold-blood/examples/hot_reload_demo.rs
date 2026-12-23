@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use manifold_blood::{BloodDynamicPack, BloodNodeFactory};
+use manifold_blood::BloodDynamicPack;
 use manifold_node::SignalKind;
 use manifold_node::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomProcessCtx, MAX_CUSTOM_PORTS,
@@ -109,11 +109,13 @@ fn render_block(node: &mut dyn CustomNode, in_l: &[f32], in_r: &[f32]) -> (Vec<f
 
 fn main() {
     let root = workspace_root();
-    let tmp_ws =
-        PathBuf::from("/home/shamanic/.bb/thread-storage/thr_47w3xri4gh/tmp/blood-lab/hot-reload");
+    let tmp_ws = std::env::var("MANIFOLD_BLOOD_HOT_RELOAD_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::temp_dir().join(format!("manifold-blood-hot-reload-{}", std::process::id()))
+        });
     let pkg_dir = tmp_ws.join("node");
     let sdk_dst = tmp_ws.join("sdk");
-    let _ = std::fs::remove_dir_all(&tmp_ws);
     std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
     std::fs::create_dir_all(sdk_dst.join("src")).unwrap();
     std::fs::create_dir_all(sdk_dst.join("c")).unwrap();
@@ -160,8 +162,7 @@ fn main() {
     let so_v1 = tmp_ws.join("libhot_sat_v1.so");
     let ms_v1 = compile_so(&pkg_dir, &so_v1);
     let pack_v1 = unsafe { BloodDynamicPack::open(&so_v1) }.expect("load v1");
-    let e1 = &pack_v1.entries()[0];
-    let f1 = BloodNodeFactory::from_static(e1.spec.clone(), e1.capabilities, pack_v1.vtable());
+    let f1 = pack_v1.factories().into_iter().next().expect("v1 factory");
     assert!(
         f1.capabilities().transfers_live_state,
         "SDK pack should advertise transfers_live_state"
@@ -199,8 +200,7 @@ fn main() {
     let so_v2 = tmp_ws.join("libhot_sat_v2.so");
     let ms_v2 = compile_so(&pkg_dir, &so_v2);
     let pack_v2 = unsafe { BloodDynamicPack::open(&so_v2) }.expect("load v2");
-    let e2 = &pack_v2.entries()[0];
-    let f2 = BloodNodeFactory::from_static(e2.spec.clone(), e2.capabilities, pack_v2.vtable());
+    let f2 = pack_v2.factories().into_iter().next().expect("v2 factory");
     let mut node_v2 = f2.prepare(&CustomNodeConfig::new(), 48_000.0, 128).unwrap();
 
     // Handoff live state from v1 -> v2 (zero heap allocations, schema-checked!)
@@ -237,8 +237,7 @@ fn main() {
     let so_v3 = tmp_ws.join("libhot_sat_v3.so");
     let ms_v3 = compile_so(&pkg_dir, &so_v3);
     let pack_v3 = unsafe { BloodDynamicPack::open(&so_v3) }.expect("load v3");
-    let e3 = &pack_v3.entries()[0];
-    let f3 = BloodNodeFactory::from_static(e3.spec.clone(), e3.capabilities, pack_v3.vtable());
+    let f3 = pack_v3.factories().into_iter().next().expect("v3 factory");
     let mut node_v3 = f3.prepare(&CustomNodeConfig::new(), 48_000.0, 128).unwrap();
 
     let refused = node_v3.transfer_state_from(&mut *node_v2, &[]);
@@ -255,11 +254,13 @@ fn main() {
         node_v3.parameter_target(0).unwrap(),
     );
 
-    // Keep packs alive until after nodes drop.
     drop(node_v3);
     drop(node_v2);
     drop(node_v1);
     drop(pack_v3);
     drop(pack_v2);
     drop(pack_v1);
+    if std::env::var("MANIFOLD_BLOOD_HOT_RELOAD_DIR").is_err() {
+        let _ = std::fs::remove_dir_all(&tmp_ws);
+    }
 }

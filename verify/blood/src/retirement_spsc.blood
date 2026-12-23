@@ -5,12 +5,16 @@
 /// Proves BOTH sides:
 ///   1. Negative mutant 1 (Gimlet R1 P0): Crossbeam `ArrayQueue`-style early head
 ///      advance before releasing slot stamp -> `explore_dpor` catches audio-thread stall.
-///   2. Negative mutant 2 (`WeakMem` memory-ordering bug): demoting SPSC `tail`
-///      store/load to `Ordering.Relaxed` -> `WeakMem` catches uninitialized payload read
-///      that sequential consistency misses!
-///   3. Positive exhaustive proof (shipped v0.2.42): reverse-SPSC retirement ring with
-///      Release/Acquire ordering -> `explore_dpor` + `WeakMem` returns `ConcVerdict.Proved`:
-///      zero audio stalls, zero stale reads, exact FIFO `[101, 102, 103]`, zero leaks, zero double-frees!
+///   2. Positive exhaustive DPOR proof (shipped v0.2.42): reverse-SPSC retirement ring
+///      INCLUDING bounded wait-free full-ring push rejections (audio attempts push when
+///      full, observes `Err(Full)` immediately without spinning or corrupting slots, then
+///      succeeds once control reclaims) -> exact FIFO `[101, 102, 103]`, zero stalls!
+///   3. WeakMem proof A (`tail` Release/Acquire): proves `Relaxed` tail allows ARM64
+///      control consumer to read uninitialized `slot0 == 0`, while `Release`/`Acquire`
+///      forbids it.
+///   4. WeakMem proof B (`head` Release/Acquire): proves `Relaxed` head allows ARM64
+///      audio producer to observe `head == 1` BEFORE control's slot consumption is
+///      visible (slot-reuse data race), while `Release`/`Acquire` forbids it!
 namespace manifold_verify;
 
 const OBJ_HEAD: u64 = 10u64
@@ -24,10 +28,6 @@ const OBJ_STAMP0: u64 = 14u64
 // ---------------------------------------------------------------------------
 
 fn run_buggy_early_head_retirement(prefix: Vec<u16>) -> verify.ConcRunResult {
-    // Capacity-1 slot initially full with item 101 (stamp = 1 means occupied).
-    // Actor 0 = Control consumer (advances head BEFORE clearing stamp!).
-    // Actor 1 = Audio producer (checks is_full via tail - head < 1, then attempts push;
-    //           if stamp != 0, audio thread must SPIN waiting on preempted control thread -> P0 STALL!).
     let head: u64 = 0u64
     let tail: u64 = 1u64
     let slot_stamp: u64 = 1u64
@@ -89,14 +89,16 @@ fn run_buggy_early_head_retirement(prefix: Vec<u16>) -> verify.ConcRunResult {
 }
 
 // ---------------------------------------------------------------------------
-// 2. EXHAUSTIVE DPOR PROOF: Shipped v0.2.42 Reverse-SPSC Retirement Ring
+// 2. EXHAUSTIVE DPOR PROOF: Reverse-SPSC Retirement Ring WITH full-ring
+//    bounded wait-free backpressure attempts
 // ---------------------------------------------------------------------------
 
 fn run_fixed_reverse_spsc(prefix: Vec<u16>) -> verify.ConcRunResult {
     // Capacity-2 reverse-SPSC ring transferring 3 retired payloads [101, 102, 103]
     // from Audio producer (actor 0) to Control reclaimer (actor 1).
-    // Invariant: Control consumes payload BEFORE advancing `head`; Audio writes payload
-    // BEFORE advancing `tail`. Audio NEVER spins (bounded wait-free attempt).
+    // Audio remains enabled even when the ring is full (up to 2 full-ring probes)
+    // to prove full-ring `try_push` returns `Err(Full)` immediately without
+    // spinning, blocking, or overwriting unread slots.
     let head: u64 = 0u64
     let tail: u64 = 0u64
     let slot0: u64 = 0u64
@@ -105,9 +107,10 @@ fn run_fixed_reverse_spsc(prefix: Vec<u16>) -> verify.ConcRunResult {
     let slot1_busy: bool = false
 
     let next_to_push: u64 = 0u64 // 0..3 -> payloads 101, 102, 103
-    let prod_phase: u32 = 0u32   // 0=check head, 1=write slot, 2=publish tail
+    let prod_phase: u32 = 0u32   // 0=try_push(check head), 1=write slot, 2=publish tail
     let prod_slot: u64 = 0u64
     let prod_payload: u64 = 0u64
+    let full_probes_left: u32 = 2u32
 
     let cons_phase: u32 = 0u32   // 0=check tail, 1=read slot, 2=publish head
     let cons_slot: u64 = 0u64
@@ -122,7 +125,9 @@ fn run_fixed_reverse_spsc(prefix: Vec<u16>) -> verify.ConcRunResult {
 
     while step < 96u64 {
         let enabled: Vec<u16> = []
-        let prod_can_act: bool = (next_to_push < 3u64) && (prod_phase != 0u32 || (tail - head) < 2u64)
+        // Producer is enabled whenever it has items left AND either ring has room OR it can probe full-ring backpressure!
+        let prod_can_act: bool = (next_to_push < 3u64)
+            && (prod_phase != 0u32 || (tail - head) < 2u64 || full_probes_left > 0u32)
         let cons_can_act: bool = (freed.len() < 3u64) && (cons_phase != 0u32 || head < tail)
         if prod_can_act { enabled.push(0u16) }
         if cons_can_act { enabled.push(1u16) }
@@ -142,6 +147,19 @@ fn run_fixed_reverse_spsc(prefix: Vec<u16>) -> verify.ConcRunResult {
                     prod_slot = tail & 1u64
                     prod_payload = 101u64 + next_to_push
                     prod_phase = 1u32
+                } else {
+                    // Wait-free bounded `Err(Full)` backpressure: zero slot touch, immediate return!
+                    if full_probes_left > 0u32 {
+                        full_probes_left -= 1u32
+                    }
+                    // `head` only advances AFTER control consumes the slot, so seeing
+                    // `tail - h >= 2` is always conservative and never touches any slot.
+                    if (tail - h) < 2u64 {
+                        return verify.ConcRunResult {
+                            events: events, choices: choices, enabled_at: enabled_at,
+                            end: .Failed { tag: "false_full_rejection", message: "impossible full branch" },
+                        }
+                    }
                 }
             } else if prod_phase == 1u32 {
                 // Data-race check: slot must NOT be busy (still unread by control)!
@@ -208,7 +226,7 @@ fn run_fixed_reverse_spsc(prefix: Vec<u16>) -> verify.ConcRunResult {
 }
 
 // ---------------------------------------------------------------------------
-// 3. WEAK MEMORY (ARM64) PROOF: Release/Acquire vs Relaxed visibility
+// 3. TESTS: DPOR + WeakMem (`tail` AND `head` Release/Acquire visibility!)
 // ---------------------------------------------------------------------------
 
 test "DPOR catches Crossbeam-style early head advance audio stall (Gimlet R1 P0)" {
@@ -223,7 +241,7 @@ test "DPOR catches Crossbeam-style early head advance audio stall (Gimlet R1 P0)
     }
 }
 
-test "DPOR exhaustively PROVES shipped v0.2.42 reverse-SPSC heap retirement FIFO + zero stalls" {
+test "DPOR exhaustively PROVES reverse-SPSC heap retirement FIFO + bounded full-ring backpressure" {
     let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 6u32, max_schedules: 50_000u64, max_steps: 96u64 }
     let verdict = verify.explore_dpor(cfg) { p => run_fixed_reverse_spsc(p) }
     match verdict {
@@ -231,16 +249,20 @@ test "DPOR exhaustively PROVES shipped v0.2.42 reverse-SPSC heap retirement FIFO
             assert schedules > 0u64
             assert steps > 0u64
         },
-        _ => assert false,
+        .Bounded { schedules, steps } => {
+            let _ = schedules; let _ = steps
+            assert false
+        },
+        .Failed { failure } => {
+            assert failure.tag == "__none__"
+        },
     }
 }
 
-test "WeakMem PROVES Acquire/Release prevents stale ARM64 slot read AND catches Relaxed bug" {
+test "WeakMem PROVES tail Acquire/Release prevents stale ARM64 slot read AND catches Relaxed bug" {
     // Addr 0 = slot0 payload (init 0), Addr 1 = tail (init 0)
     // Actor 0 = Audio producer: write(slot0, 101, Relaxed); write(tail, 1, ord_w)
     // Actor 1 = Control consumer: read(tail, ord_r) == 1 -> read(slot0, Relaxed) MUST be 101!
-
-    // 1. Negative WeakMem check: Relaxed tail allows ARM64 to observe tail==1 with stale slot0==0!
     let wm_bug = verify.WeakMem.new(2u16, 2u16)
     wm_bug.write(0u16, 0u16, 101u64, .Relaxed)
     wm_bug.write(0u16, 1u16, 1u64, .Relaxed)
@@ -261,7 +283,6 @@ test "WeakMem PROVES Acquire/Release prevents stale ARM64 slot read AND catches 
     }
     assert saw_stale_zero
 
-    // 2. Positive WeakMem proof: Release store on tail + Acquire load on tail FORBIDS stale slot0==0!
     let wm_ok = verify.WeakMem.new(2u16, 2u16)
     wm_ok.write(0u16, 0u16, 101u64, .Relaxed)
     wm_ok.write(0u16, 1u16, 1u64, .Release)
@@ -279,4 +300,49 @@ test "WeakMem PROVES Acquire/Release prevents stale ARM64 slot read AND catches 
         }
     }
     assert checked_published
+}
+
+test "WeakMem PROVES head Release/Acquire orders control consumption before audio slot reuse" {
+    // Addr 0 = slot0_consumed_witness (0 = still occupied by 101, 1 = control finished taking 101)
+    // Addr 1 = head (init 0)
+    // Actor 1 = Control consumer: takes slot0 -> write(witness, 1, Relaxed); write(head, 1, ord_w)
+    // Actor 0 = Audio producer: read(head, ord_r) == 1 -> MUST see witness == 1 before reusing slot0!
+
+    // 1. Negative check: Relaxed head allows ARM64 producer to observe head==1 while witness==0!
+    let wm_bug = verify.WeakMem.new(2u16, 2u16)
+    wm_bug.write(1u16, 0u16, 1u64, .Relaxed)
+    wm_bug.write(1u16, 1u16, 1u64, .Relaxed)
+    let head_vers_bug = wm_bug.read_versions(0u16, 1u16, .Relaxed)
+    let saw_unconsumed_race: bool = false
+    for hv in head_vers_bug {
+        let m1 = wm_bug.clone()
+        if m1.apply_read(0u16, 1u16, hv, .Relaxed) == 1u64 {
+            let w_vers = m1.read_versions(0u16, 0u16, .Relaxed)
+            for wv in w_vers {
+                let m2 = m1.clone()
+                if m2.apply_read(0u16, 0u16, wv, .Relaxed) == 0u64 {
+                    saw_unconsumed_race = true
+                }
+            }
+        }
+    }
+    assert saw_unconsumed_race
+
+    // 2. Positive proof: Release store on head + Acquire load on head FORBIDS observing witness==0!
+    let wm_ok = verify.WeakMem.new(2u16, 2u16)
+    wm_ok.write(1u16, 0u16, 1u64, .Relaxed)
+    wm_ok.write(1u16, 1u16, 1u64, .Release)
+    let head_vers_ok = wm_ok.read_versions(0u16, 1u16, .Acquire)
+    let checked_freed: bool = false
+    for hv in head_vers_ok {
+        let m1 = wm_ok.clone()
+        if m1.apply_read(0u16, 1u16, hv, .Acquire) == 1u64 {
+            checked_freed = true
+            let w_vers = m1.read_versions(0u16, 0u16, .Relaxed)
+            assert w_vers.len() == 1u64
+            let m2 = m1.clone()
+            assert m2.apply_read(0u16, 0u16, w_vers[0], .Relaxed) == 1u64
+        }
+    }
+    assert checked_freed
 }

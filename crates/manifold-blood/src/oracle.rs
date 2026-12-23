@@ -14,6 +14,8 @@ use manifold_node::custom_node::{
 };
 use serde_json::{Value, json};
 
+use crate::promotion::DeploymentTarget;
+
 /// Pass/fail thresholds used by [`evaluate_equivalence`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OracleThresholds {
@@ -110,6 +112,7 @@ impl AbbaTiming {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OracleReport {
     pub type_id: String,
+    pub target: DeploymentTarget,
     pub sample_rate: f32,
     pub spec_matched: bool,
     pub spec_mismatch: Option<String>,
@@ -127,6 +130,7 @@ impl OracleReport {
     pub fn to_json(&self) -> Value {
         json!({
             "typeId": self.type_id,
+            "target": self.target.as_str(),
             "sampleRate": self.sample_rate,
             "specMatched": self.spec_matched,
             "specMismatch": self.spec_mismatch,
@@ -143,8 +147,26 @@ impl OracleReport {
 }
 
 /// Run the full deterministic equivalence oracle comparing `reference` (Rust)
-/// against `candidate` (Blood) at `sample_rate`.
+/// against `candidate` (Blood) at `sample_rate` for the current host target.
 pub fn evaluate_equivalence(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> OracleReport {
+    evaluate_equivalence_for_target(
+        DeploymentTarget::current_host(),
+        reference,
+        candidate,
+        sample_rate,
+        thresholds,
+    )
+}
+
+/// Run the full deterministic equivalence oracle bound to an explicit `target`
+/// (for example when evaluating a `wasm32` runtime harness on a host machine).
+pub fn evaluate_equivalence_for_target(
+    target: DeploymentTarget,
     reference: &dyn CustomNodeFactory,
     candidate: &dyn CustomNodeFactory,
     sample_rate: f32,
@@ -157,6 +179,7 @@ pub fn evaluate_equivalence(
     if let Err(mismatch) = check_spec_compatibility(ref_spec, cand_spec) {
         return OracleReport {
             type_id,
+            target,
             sample_rate,
             spec_matched: false,
             spec_mismatch: Some(mismatch.clone()),
@@ -168,6 +191,25 @@ pub fn evaluate_equivalence(
             speed_passed: false,
             passed: false,
             summary_reason: format!("spec mismatch: {mismatch}"),
+        };
+    }
+
+    if let Err(unsupported) = check_oracle_port_coverage(ref_spec) {
+        let sc = failed("port_signal_coverage", unsupported.clone());
+        return OracleReport {
+            type_id,
+            target,
+            sample_rate,
+            spec_matched: true,
+            spec_mismatch: None,
+            scenarios: vec![sc],
+            worst_max_abs_diff: f32::INFINITY,
+            worst_rms_diff: f64::INFINITY,
+            timing: None,
+            parity_passed: false,
+            speed_passed: false,
+            passed: false,
+            summary_reason: unsupported,
         };
     }
 
@@ -203,20 +245,28 @@ pub fn evaluate_equivalence(
         None
     };
 
-    let speed_passed = match timing {
-        Some(t) if thresholds.min_speedup > 0.0 => t.speedup >= thresholds.min_speedup,
-        _ => true,
+    // Fail closed: positive `min_speedup` REQUIRES measured ABBA timing evidence.
+    let speed_passed = if thresholds.min_speedup > 0.0 {
+        timing.is_some_and(|t| t.speedup >= thresholds.min_speedup)
+    } else {
+        true
     };
 
     let passed = parity_passed && speed_passed;
     let summary_reason = if let Some(fail) = first_failure {
         fail
     } else if !speed_passed {
-        let t = timing.expect("timing present when speed_passed is false");
-        format!(
-            "audio parity passed (max_diff={worst_max:.2e}), but native speedup {:.2}x < {:.2}x threshold ({:.1} ns/fr vs Rust {:.1} ns/fr)",
-            t.speedup, thresholds.min_speedup, t.blood_ns_per_frame, t.rust_ns_per_frame
-        )
+        if let Some(t) = timing {
+            format!(
+                "audio parity passed (max_diff={worst_max:.2e}), but native speedup {:.2}x < {:.2}x threshold ({:.1} ns/fr vs Rust {:.1} ns/fr)",
+                t.speedup, thresholds.min_speedup, t.blood_ns_per_frame, t.rust_ns_per_frame
+            )
+        } else {
+            format!(
+                "audio parity passed (max_diff={worst_max:.2e}), but ABBA timing evidence is missing for min_speedup={:.2}x",
+                thresholds.min_speedup
+            )
+        }
     } else if let Some(t) = timing {
         format!(
             "all {} deterministic scenarios passed (max_diff={worst_max:.2e}, speedup={:.2}x)",
@@ -232,6 +282,7 @@ pub fn evaluate_equivalence(
 
     OracleReport {
         type_id,
+        target,
         sample_rate,
         spec_matched: true,
         spec_mismatch: None,
@@ -244,6 +295,34 @@ pub fn evaluate_equivalence(
         passed,
         summary_reason,
     }
+}
+
+/// Fail closed when a node declares port signal kinds that this audio/control oracle
+/// does not independently stimulate and verify (such as `Midi`, `Partials`, `Ambisonics`).
+fn check_oracle_port_coverage(spec: &CustomNodeSpec) -> Result<(), String> {
+    if spec.inputs.len() > MAX_CUSTOM_PORTS || spec.outputs.len() > MAX_CUSTOM_PORTS {
+        return Err(format!(
+            "node `{}` exceeds MAX_CUSTOM_PORTS ({MAX_CUSTOM_PORTS})",
+            spec.type_id
+        ));
+    }
+    for port in &spec.inputs {
+        if !matches!(port.signal, SignalKind::Audio | SignalKind::Control) {
+            return Err(format!(
+                "input port `{}` has signal {:?}, which is not yet verified by this oracle",
+                port.name, port.signal
+            ));
+        }
+    }
+    for port in &spec.outputs {
+        if !matches!(port.signal, SignalKind::Audio | SignalKind::Control) {
+            return Err(format!(
+                "output port `{}` has signal {:?}, which is not yet verified by this oracle",
+                port.name, port.signal
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_spec_compatibility(a: &CustomNodeSpec, b: &CustomNodeSpec) -> Result<(), String> {
@@ -753,6 +832,7 @@ fn measure_abba(
     let run_node = |node: &mut dyn CustomNode| -> f64 {
         let mut out_l = [0.0_f32; 128];
         let mut out_r = [0.0_f32; 128];
+        let mut extra_outputs = alloc_extra_outputs(spec, 128);
         let mut sink = 0.0_f32;
         let t0 = Instant::now();
         for _ in 0..blocks {
@@ -764,6 +844,7 @@ fn measure_abba(
                 &in_r,
                 &mut out_l,
                 &mut out_r,
+                &mut extra_outputs,
             );
             sink += out_l[0];
         }
@@ -799,6 +880,37 @@ fn measure_abba(
     })
 }
 
+fn alloc_extra_outputs(spec: &CustomNodeSpec, frames: usize) -> Vec<Vec<f32>> {
+    spec.outputs
+        .iter()
+        .skip(1)
+        .map(|port| match port.signal {
+            SignalKind::Audio => vec![0.0_f32; frames * 2],
+            SignalKind::Control => vec![0.0_f32; frames],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Derive an independent, non-identical deterministic signal for secondary input port `port >= 1`
+/// so swapped-input or broken-sidechain candidates can never pass parity.
+fn derive_secondary_input(base_l: &[f32], base_r: &[f32], port: usize) -> (Vec<f32>, Vec<f32>) {
+    let frames = base_l.len();
+    let shift = (port * 17 + 5) % frames.max(1);
+    let gain_l = 0.35 + 0.15 * ((port % 3) as f32);
+    let gain_r = -0.45 - 0.1 * ((port % 2) as f32);
+    let mut sec_l = vec![0.0_f32; frames];
+    let mut sec_r = vec![0.0_f32; frames];
+    for i in 0..frames {
+        let j = (i + shift) % frames;
+        let phase = (i as f32 * (0.07 + 0.03 * port as f32)).sin();
+        sec_l[i] = (base_r[j] * gain_l + 0.25 * phase).clamp(-1.5, 1.5);
+        sec_r[i] = (base_l[j] * gain_r - 0.20 * phase).clamp(-1.5, 1.5);
+    }
+    (sec_l, sec_r)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_one(
     spec: &CustomNodeSpec,
     node: &mut dyn CustomNode,
@@ -807,36 +919,63 @@ fn process_one(
     in_r: &[f32],
     out_l: &mut [f32],
     out_r: &mut [f32],
+    extra_outputs: &mut [Vec<f32>],
 ) {
     let frames = in_l.len();
+    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
+    let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
+
+    // Pre-build independent stimuli for secondary input ports (port >= 1).
+    let mut extra_in_storage: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+    for port in 1..in_count {
+        extra_in_storage.push(derive_secondary_input(in_l, in_r, port));
+    }
+
     let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
     let mut input_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
     let mut input_right: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
-    for (idx, port) in spec.inputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
+    for (idx, port) in spec.inputs.iter().enumerate().take(in_count) {
         input_signals[idx] = port.signal;
-        if port.signal == SignalKind::Audio {
-            input_left[idx] = in_l;
-            input_right[idx] = in_r;
+        match port.signal {
+            SignalKind::Audio => {
+                if idx == 0 {
+                    input_left[idx] = in_l;
+                    input_right[idx] = in_r;
+                } else {
+                    input_left[idx] = &extra_in_storage[idx - 1].0;
+                    input_right[idx] = &extra_in_storage[idx - 1].1;
+                }
+            }
+            SignalKind::Control => {
+                if idx == 0 {
+                    input_left[idx] = in_l;
+                } else {
+                    input_left[idx] = &extra_in_storage[idx - 1].0;
+                }
+            }
+            _ => {}
         }
     }
     let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
-    for (idx, port) in spec.outputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
+    for (idx, port) in spec.outputs.iter().enumerate().take(out_count) {
         output_signals[idx] = port.signal;
     }
-    let mut extra_outputs: Vec<Vec<f32>> = Vec::new();
+    for buf in extra_outputs.iter_mut() {
+        buf.fill(0.0);
+    }
     let mut ctx = CustomProcessCtx::new(
         frames,
         sample_rate,
         frames,
-        spec.inputs.len().min(MAX_CUSTOM_PORTS),
+        in_count,
         input_signals,
         input_left,
         input_right,
-        spec.outputs.len().min(MAX_CUSTOM_PORTS),
+        out_count,
         output_signals,
         out_l,
         out_r,
-        &mut extra_outputs,
+        extra_outputs,
     );
     node.process(&mut ctx);
 }
@@ -855,23 +994,75 @@ fn step_and_compare(
     let mut rr = vec![0.0_f32; frames];
     let mut cl = vec![0.0_f32; frames];
     let mut cr = vec![0.0_f32; frames];
-    process_one(spec, rn, sample_rate, in_l, in_r, &mut rl, &mut rr);
-    process_one(spec, cn, sample_rate, in_l, in_r, &mut cl, &mut cr);
-    for i in 0..frames {
-        if !cl[i].is_finite() || !cr[i].is_finite() {
-            return Err(format!(
-                "non-finite Blood output at frame {i}: ({}, {})",
-                cl[i], cr[i]
-            ));
+    let mut r_extra = alloc_extra_outputs(spec, frames);
+    let mut c_extra = alloc_extra_outputs(spec, frames);
+
+    process_one(
+        spec,
+        rn,
+        sample_rate,
+        in_l,
+        in_r,
+        &mut rl,
+        &mut rr,
+        &mut r_extra,
+    );
+    process_one(
+        spec,
+        cn,
+        sample_rate,
+        in_l,
+        in_r,
+        &mut cl,
+        &mut cr,
+        &mut c_extra,
+    );
+
+    if let Some(out0) = spec.outputs.first() {
+        match out0.signal {
+            SignalKind::Audio => {
+                for i in 0..frames {
+                    if !cl[i].is_finite() || !cr[i].is_finite() {
+                        return Err(format!(
+                            "non-finite Blood output port 0 at frame {i}: ({}, {})",
+                            cl[i], cr[i]
+                        ));
+                    }
+                    if !rl[i].is_finite() || !rr[i].is_finite() {
+                        return Err(format!(
+                            "non-finite Rust output port 0 at frame {i}: ({}, {})",
+                            rl[i], rr[i]
+                        ));
+                    }
+                    acc.push(rl[i], cl[i]);
+                    acc.push(rr[i], cr[i]);
+                }
+            }
+            SignalKind::Control => {
+                for i in 0..frames {
+                    if !cl[i].is_finite() || !rl[i].is_finite() {
+                        return Err(format!(
+                            "non-finite control output port 0 at frame {i}: rust={}, blood={}",
+                            rl[i], cl[i]
+                        ));
+                    }
+                    acc.push(rl[i], cl[i]);
+                }
+            }
+            _ => {}
         }
-        if !rl[i].is_finite() || !rr[i].is_finite() {
-            return Err(format!(
-                "non-finite Rust output at frame {i}: ({}, {})",
-                rl[i], rr[i]
-            ));
+    }
+
+    for (extra_idx, (rbuf, cbuf)) in r_extra.iter().zip(c_extra.iter()).enumerate() {
+        let port = extra_idx + 1;
+        for (s_idx, (&rv, &cv)) in rbuf.iter().zip(cbuf.iter()).enumerate() {
+            if !cv.is_finite() || !rv.is_finite() {
+                return Err(format!(
+                    "non-finite output on port {port} sample {s_idx}: rust={rv}, blood={cv}"
+                ));
+            }
+            acc.push(rv, cv);
         }
-        acc.push(rl[i], cl[i]);
-        acc.push(rr[i], cr[i]);
     }
     Ok(())
 }

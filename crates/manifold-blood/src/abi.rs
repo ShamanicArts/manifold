@@ -6,7 +6,8 @@
 
 use std::ffi::c_void;
 
-use manifold_node::custom_node::{CustomNodeSpec, NodeCapabilities};
+use manifold_node::SignalKind;
+use manifold_node::custom_node::{CustomNodeSpec, MAX_CUSTOM_PORTS, NodeCapabilities};
 use manifold_node::node_abi::NODE_ABI_VERSION;
 use serde_json::Value;
 
@@ -36,6 +37,8 @@ pub struct BloodNodeVtable {
     pub set_parameter: unsafe extern "C" fn(BloodNodeHandle, u32, f32) -> u32,
     pub parameter_target: unsafe extern "C" fn(BloodNodeHandle, u32) -> f32,
     pub send_event: Option<unsafe extern "C" fn(BloodNodeHandle, u32, u32, u32, u32, f32) -> u32>,
+    pub drain_midi: Option<unsafe extern "C" fn(BloodNodeHandle, usize) -> usize>,
+    pub midi_out_ptr: Option<unsafe extern "C" fn() -> *const u32>,
     pub reset: unsafe extern "C" fn(BloodNodeHandle),
     pub meter: Option<unsafe extern "C" fn(BloodNodeHandle, usize) -> f32>,
     pub latency: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
@@ -54,6 +57,33 @@ impl BloodNodeVtable {
             && self.state_size.is_some()
             && self.export_state.is_some()
             && self.import_state.is_some()
+    }
+
+    /// True when this pack exposes canonical `manifold-node-v1` MIDI output drain exports.
+    pub fn supports_midi_output(&self) -> bool {
+        self.drain_midi.is_some() && self.midi_out_ptr.is_some()
+    }
+
+    /// Verify that every port shape declared by `spec` is backed by the required ABI exports.
+    pub fn validate_spec(&self, spec: &CustomNodeSpec) -> Result<(), BloodLoadError> {
+        if spec.inputs.len() > MAX_CUSTOM_PORTS || spec.outputs.len() > MAX_CUSTOM_PORTS {
+            return Err(BloodLoadError::InvalidManifest(format!(
+                "node `{}` exceeds MAX_CUSTOM_PORTS ({MAX_CUSTOM_PORTS})",
+                spec.type_id
+            )));
+        }
+        if spec.inputs.iter().any(|p| p.signal == SignalKind::Midi) && self.send_event.is_none() {
+            return Err(BloodLoadError::MissingSymbol("manifold_node_send_event"));
+        }
+        if spec.outputs.iter().any(|p| p.signal == SignalKind::Midi) {
+            if self.drain_midi.is_none() {
+                return Err(BloodLoadError::MissingSymbol("manifold_node_drain_midi"));
+            }
+            if self.midi_out_ptr.is_none() {
+                return Err(BloodLoadError::MissingSymbol("manifold_node_midi_out_ptr"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -128,7 +158,11 @@ impl BloodNodeVtable {
         buf.truncate(copied);
         let text = std::str::from_utf8(&buf)
             .map_err(|e| BloodLoadError::InvalidManifest(format!("non-UTF-8 manifest: {e}")))?;
-        parse_manifest_specs(text)
+        let entries = parse_manifest_specs(text)?;
+        for entry in &entries {
+            self.validate_spec(&entry.spec)?;
+        }
+        Ok(entries)
     }
 }
 

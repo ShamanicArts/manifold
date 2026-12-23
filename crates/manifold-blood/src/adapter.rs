@@ -1,13 +1,12 @@
 //! [`CustomNodeFactory`] and [`CustomNode`] adapters wrapping Blood `manifold-node-v1` packs.
 //!
 //! Real-time discipline:
-//! - [`BloodNodeFactory::prepare`] runs off the audio thread, instantiates the
-//!   Blood node via `manifold_node_create`, and caches every input/output buffer
-//!   pointer once up front.
-//! - [`BloodNodeAdapter::process`] performs **zero heap allocations**, zero
-//!   locks, zero I/O, and zero pointer discovery — it copies planar audio/control
-//!   slices into the cached Blood buffers, calls `manifold_node_process`, and
-//!   copies output slices back into `CustomProcessCtx`.
+//! - [`BloodNodeFactory::prepare`] runs off the audio thread, validates port shapes
+//!   and ABI exports, instantiates the Blood node via `manifold_node_create`, and
+//!   caches every input/output buffer pointer and prepared [`SignalKind`] up front.
+//! - [`BloodNodeAdapter::process`] performs **zero heap allocations**, zero locks,
+//!   zero I/O, zero pointer discovery, and enforces both prepared signal/capacity
+//!   bounds and dynamic-library TLS thread-priming before entering FFI.
 
 use std::sync::Arc;
 
@@ -16,10 +15,11 @@ use manifold_node::custom_node::{
     MAX_CUSTOM_PORTS, NodeCapabilities,
 };
 use manifold_node::events::EventKind;
+use manifold_node::node_abi::{MIDI_OUT_WORDS_PER_EVENT, decode_event};
 use manifold_node::{FOA_CHANNELS, GraphError, PARTIALS_BLOCK_FLOATS, SignalKind};
 
 use crate::abi::{BloodNodeHandle, BloodNodeVtable};
-use crate::dynamic::BloodLibraryHandle;
+use crate::dynamic::{BloodLibraryHandle, peek_thread_token};
 
 /// Maximum inline stack buffer for zero-alloc live hot-reload state transfer.
 pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 4096;
@@ -35,7 +35,17 @@ pub struct BloodNodeFactory {
 
 impl BloodNodeFactory {
     /// Construct a factory backed by statically linked Blood `manifold-node-v1` symbols.
-    pub fn from_static(
+    ///
+    /// For dynamically loaded packs, use [`crate::BloodDynamicPack::factory`] or
+    /// [`crate::BloodDynamicPack::factories`] so the returned factory retains the
+    /// library's `Arc<BloodLibraryHandle>`.
+    ///
+    /// # Safety
+    /// Every function pointer in `vtable` must remain valid for `'static` (for example,
+    /// statically linked via `blood build --emit staticlib`) and must obey the
+    /// `manifold-node-v1` C ABI contract. Passing function pointers obtained from a
+    /// dynamically loaded library that may later be unloaded is undefined behavior.
+    pub unsafe fn from_static(
         spec: CustomNodeSpec,
         mut capabilities: NodeCapabilities,
         vtable: BloodNodeVtable,
@@ -67,6 +77,15 @@ impl BloodNodeFactory {
             library: Some(library),
         }
     }
+
+    /// Off-RT helper: materialize this factory's dynamic `.so` TLS block on the calling
+    /// thread before entering the real-time audio loop. No-op (`true`) for static packs.
+    pub fn prime_current_thread(&self) -> bool {
+        match &self.library {
+            Some(lib) => lib.prime_current_thread_with(self.vtable.abi_version),
+            None => true,
+        }
+    }
 }
 
 impl CustomNodeFactory for BloodNodeFactory {
@@ -87,6 +106,9 @@ impl CustomNodeFactory for BloodNodeFactory {
         if !sample_rate.is_finite() || sample_rate <= 0.0 || max_frames == 0 {
             return Err(GraphError::InvalidPreparation);
         }
+        if self.vtable.validate_spec(&self.spec).is_err() {
+            return Err(GraphError::InvalidPreparation);
+        }
         let cfg_json = config.to_json().to_string();
         let type_bytes = self.spec.type_id.as_bytes();
         let cfg_bytes = cfg_json.as_bytes();
@@ -104,17 +126,23 @@ impl CustomNodeFactory for BloodNodeFactory {
             return Err(GraphError::InvalidPreparation);
         }
 
-        let mut in_ptrs = [[std::ptr::null_mut::<f32>(); FOA_CHANNELS]; MAX_CUSTOM_PORTS];
-        for (port, port_spec) in self.spec.inputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
-            let channels = signal_channels(port_spec.signal);
+        let input_count = self.spec.inputs.len();
+        let output_count = self.spec.outputs.len();
+        let mut input_signals = [None; MAX_CUSTOM_PORTS];
+        let mut in_ptrs = [[std::ptr::null_mut::<f32>(); 2]; MAX_CUSTOM_PORTS];
+        for (port, port_spec) in self.spec.inputs.iter().enumerate() {
+            input_signals[port] = Some(port_spec.signal);
+            let channels = abi_channels_for_signal(port_spec.signal);
             for (ch, slot) in in_ptrs[port].iter_mut().enumerate().take(channels) {
                 *slot = unsafe { (self.vtable.input_ptr)(handle, port, ch) };
             }
         }
 
-        let mut out_ptrs = [[std::ptr::null::<f32>(); FOA_CHANNELS]; MAX_CUSTOM_PORTS];
-        for (port, port_spec) in self.spec.outputs.iter().enumerate().take(MAX_CUSTOM_PORTS) {
-            let channels = signal_channels(port_spec.signal);
+        let mut output_signals = [None; MAX_CUSTOM_PORTS];
+        let mut out_ptrs = [[std::ptr::null::<f32>(); 2]; MAX_CUSTOM_PORTS];
+        for (port, port_spec) in self.spec.outputs.iter().enumerate() {
+            output_signals[port] = Some(port_spec.signal);
+            let channels = abi_channels_for_signal(port_spec.signal);
             for (ch, slot) in out_ptrs[port].iter_mut().enumerate().take(channels) {
                 *slot = unsafe { (self.vtable.output_ptr)(handle, port, ch) };
             }
@@ -123,12 +151,15 @@ impl CustomNodeFactory for BloodNodeFactory {
         Ok(Box::new(BloodNodeAdapter {
             handle,
             vtable: self.vtable,
-            _library: self.library.clone(),
+            library: self.library.clone(),
+            cached_primed_tid: 0,
             max_frames,
+            input_signals,
+            output_signals,
             in_ptrs,
             out_ptrs,
-            input_count: self.spec.inputs.len().min(MAX_CUSTOM_PORTS),
-            output_count: self.spec.outputs.len().min(MAX_CUSTOM_PORTS),
+            input_count,
+            output_count,
         }))
     }
 }
@@ -137,10 +168,13 @@ impl CustomNodeFactory for BloodNodeFactory {
 pub struct BloodNodeAdapter {
     handle: BloodNodeHandle,
     vtable: BloodNodeVtable,
-    _library: Option<Arc<BloodLibraryHandle>>,
+    library: Option<Arc<BloodLibraryHandle>>,
+    cached_primed_tid: u64,
     max_frames: usize,
-    in_ptrs: [[*mut f32; FOA_CHANNELS]; MAX_CUSTOM_PORTS],
-    out_ptrs: [[*const f32; FOA_CHANNELS]; MAX_CUSTOM_PORTS],
+    input_signals: [Option<SignalKind>; MAX_CUSTOM_PORTS],
+    output_signals: [Option<SignalKind>; MAX_CUSTOM_PORTS],
+    in_ptrs: [[*mut f32; 2]; MAX_CUSTOM_PORTS],
+    out_ptrs: [[*const f32; 2]; MAX_CUSTOM_PORTS],
     input_count: usize,
     output_count: usize,
 }
@@ -148,6 +182,44 @@ pub struct BloodNodeAdapter {
 // Each BloodNodeAdapter owns its unique opaque handle exclusively and is never
 // invoked concurrently on two threads (`CustomNode: Send`).
 unsafe impl Send for BloodNodeAdapter {}
+
+impl BloodNodeAdapter {
+    /// Off-RT helper: materialize this node's dynamic `.so` TLS block on the calling
+    /// thread so subsequent real-time `process()` callbacks perform zero TLS allocations.
+    pub fn prime_current_thread(&mut self) -> bool {
+        match &self.library {
+            Some(lib) => {
+                let ok = lib.prime_current_thread_with(self.vtable.abi_version);
+                if ok {
+                    self.cached_primed_tid = peek_thread_token();
+                }
+                ok
+            }
+            None => true,
+        }
+    }
+
+    /// Wait-free check whether the calling thread is admitted to enter this node's FFI.
+    #[inline]
+    fn ensure_rt_thread_primed(&mut self) -> bool {
+        let Some(lib) = &self.library else {
+            return true;
+        };
+        let tid = peek_thread_token();
+        if tid == 0 {
+            return false;
+        }
+        if self.cached_primed_tid == tid {
+            return true;
+        }
+        if lib.is_token_primed(tid) {
+            self.cached_primed_tid = tid;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 impl Drop for BloodNodeAdapter {
     fn drop(&mut self) {
@@ -162,6 +234,10 @@ impl CustomNode for BloodNodeAdapter {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames().min(self.max_frames);
         if frames == 0 || self.handle.is_null() {
+            return;
+        }
+        if !self.ensure_rt_thread_primed() {
+            zero_outputs(ctx, self.output_count, frames);
             return;
         }
 
@@ -181,32 +257,51 @@ impl CustomNode for BloodNodeAdapter {
         }
 
         for port in 0..self.input_count {
-            match ctx.input_signal(port) {
-                Some(SignalKind::Audio) => {
+            let Some(expected_sig) = self.input_signals[port] else {
+                continue;
+            };
+            if ctx.input_signal(port) != Some(expected_sig) {
+                // Prepared port kind disagrees with caller context: never overrun cached FFI buffers.
+                continue;
+            }
+            match expected_sig {
+                SignalKind::Audio => {
                     if let Some([in_l, in_r]) = ctx.input_audio(port) {
-                        copy_into_raw(self.in_ptrs[port][0], &in_l[..frames]);
-                        copy_into_raw(self.in_ptrs[port][1], &in_r[..frames]);
+                        let n_l = frames.min(in_l.len()).min(self.max_frames);
+                        let n_r = frames.min(in_r.len()).min(self.max_frames);
+                        copy_into_raw(self.in_ptrs[port][0], &in_l[..n_l]);
+                        copy_into_raw(self.in_ptrs[port][1], &in_r[..n_r]);
                     }
                 }
-                Some(SignalKind::Control) => {
+                SignalKind::Control => {
                     if let Some(src) = ctx.input_control(port) {
-                        copy_into_raw(self.in_ptrs[port][0], &src[..frames]);
+                        let n = frames.min(src.len()).min(self.max_frames);
+                        copy_into_raw(self.in_ptrs[port][0], &src[..n]);
                     }
                 }
-                Some(SignalKind::Ambisonics) => {
-                    if let Some(planes) = ctx.input_ambisonics(port) {
-                        for (dst, src) in self.in_ptrs[port].iter().zip(planes.iter()) {
-                            copy_into_raw(*dst, &src[..frames]);
+                SignalKind::Ambisonics => {
+                    // Canonical `manifold-node-v1` FOA layout: 4 contiguous planes `[W, Y, Z, X]`
+                    // of stride `frames` through channel 0 (allocated capacity `FOA_CHANNELS * max_frames`).
+                    let base = self.in_ptrs[port][0];
+                    if !base.is_null()
+                        && let Some(planes) = ctx.input_ambisonics(port)
+                    {
+                        for (ch, src) in planes.iter().enumerate() {
+                            let n = frames.min(src.len()).min(self.max_frames);
+                            // SAFETY: `frames <= self.max_frames` and `ch < FOA_CHANNELS`, so
+                            // `ch * frames + n <= FOA_CHANNELS * self.max_frames`.
+                            let dst = unsafe { base.add(ch * frames) };
+                            copy_into_raw(dst, &src[..n]);
                         }
                     }
                 }
-                Some(SignalKind::Partials) => {
+                SignalKind::Partials => {
                     if let Some(src) = ctx.input_partials(port) {
                         let n = src.len().min(PARTIALS_BLOCK_FLOATS);
                         copy_into_raw(self.in_ptrs[port][0], &src[..n]);
                     }
                 }
-                Some(SignalKind::Midi) | None => {}
+                SignalKind::Midi => {}
             }
         }
 
@@ -217,38 +312,59 @@ impl CustomNode for BloodNodeAdapter {
         }
 
         for port in 0..self.output_count {
-            match ctx.output_signal(port) {
-                Some(SignalKind::Audio) => {
+            let Some(expected_sig) = self.output_signals[port] else {
+                continue;
+            };
+            if ctx.output_signal(port) != Some(expected_sig) {
+                zero_single_output(ctx, port, frames);
+                continue;
+            }
+            match expected_sig {
+                SignalKind::Audio => {
                     if let Some([out_l, out_r]) = ctx.output_audio(port) {
-                        copy_from_raw(self.out_ptrs[port][0], &mut out_l[..frames]);
-                        copy_from_raw(self.out_ptrs[port][1], &mut out_r[..frames]);
+                        let n_l = frames.min(out_l.len()).min(self.max_frames);
+                        let n_r = frames.min(out_r.len()).min(self.max_frames);
+                        copy_from_raw(self.out_ptrs[port][0], &mut out_l[..n_l]);
+                        copy_from_raw(self.out_ptrs[port][1], &mut out_r[..n_r]);
                     }
                 }
-                Some(SignalKind::Control) => {
+                SignalKind::Control => {
                     if let Some(dst) = ctx.output_control(port) {
-                        copy_from_raw(self.out_ptrs[port][0], &mut dst[..frames]);
+                        let n = frames.min(dst.len()).min(self.max_frames);
+                        copy_from_raw(self.out_ptrs[port][0], &mut dst[..n]);
                     }
                 }
-                Some(SignalKind::Ambisonics) => {
+                SignalKind::Ambisonics => {
+                    let base = self.out_ptrs[port][0];
                     if let Some(planes) = ctx.output_ambisonics(port) {
-                        for (src, dst) in self.out_ptrs[port].iter().zip(planes) {
-                            copy_from_raw(*src, &mut dst[..frames]);
+                        if !base.is_null() {
+                            for (ch, dst) in planes.into_iter().enumerate() {
+                                let n = frames.min(dst.len()).min(self.max_frames);
+                                // SAFETY: `frames <= self.max_frames` and `ch < FOA_CHANNELS`.
+                                let src = unsafe { base.add(ch * frames) };
+                                copy_from_raw(src, &mut dst[..n]);
+                            }
+                        } else {
+                            for dst in planes {
+                                let n = frames.min(dst.len());
+                                dst[..n].fill(0.0);
+                            }
                         }
                     }
                 }
-                Some(SignalKind::Partials) => {
+                SignalKind::Partials => {
                     if let Some(dst) = ctx.output_partials(port) {
                         let n = dst.len().min(PARTIALS_BLOCK_FLOATS);
                         copy_from_raw(self.out_ptrs[port][0], &mut dst[..n]);
                     }
                 }
-                Some(SignalKind::Midi) | None => {}
+                SignalKind::Midi => {}
             }
         }
     }
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        if self.handle.is_null() {
+        if self.handle.is_null() || !self.ensure_rt_thread_primed() {
             return false;
         }
         unsafe { (self.vtable.set_parameter)(self.handle, id, value) != 0 }
@@ -256,6 +372,11 @@ impl CustomNode for BloodNodeAdapter {
 
     fn parameter_target(&self, id: u32) -> Option<f32> {
         if self.handle.is_null() {
+            return None;
+        }
+        if let Some(lib) = &self.library
+            && !lib.is_current_thread_primed()
+        {
             return None;
         }
         let v = unsafe { (self.vtable.parameter_target)(self.handle, id) };
@@ -266,7 +387,7 @@ impl CustomNode for BloodNodeAdapter {
         let Some(send_fn) = self.vtable.send_event else {
             return;
         };
-        if self.handle.is_null() {
+        if self.handle.is_null() || !self.ensure_rt_thread_primed() {
             return;
         }
         let (kind, a, b, c, value) = manifold_node::node_abi::encode_event(event);
@@ -275,8 +396,46 @@ impl CustomNode for BloodNodeAdapter {
         }
     }
 
+    fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        if out.is_empty() || self.handle.is_null() || !self.ensure_rt_thread_primed() {
+            return 0;
+        }
+        let (Some(drain_fn), Some(ptr_fn)) = (self.vtable.drain_midi, self.vtable.midi_out_ptr)
+        else {
+            return 0;
+        };
+        let count = unsafe { drain_fn(self.handle, out.len()) }.min(out.len());
+        if count == 0 {
+            return 0;
+        }
+        let words_ptr = unsafe { ptr_fn() };
+        if words_ptr.is_null() {
+            return 0;
+        }
+        let words =
+            unsafe { std::slice::from_raw_parts(words_ptr, count * MIDI_OUT_WORDS_PER_EVENT) };
+        let mut written = 0usize;
+        for i in 0..count {
+            let base = i * MIDI_OUT_WORDS_PER_EVENT;
+            let port = words[base] as usize;
+            let kind = words[base + 1];
+            let a = words[base + 2];
+            let b = words[base + 3];
+            let c = words[base + 4];
+            let val = f32::from_bits(words[base + 5]);
+            if port < self.output_count
+                && self.output_signals[port] == Some(SignalKind::Midi)
+                && let Some(ev) = decode_event(kind, a, b, c, val)
+            {
+                out[written] = (port, ev);
+                written += 1;
+            }
+        }
+        written
+    }
+
     fn reset(&mut self) {
-        if !self.handle.is_null() {
+        if !self.handle.is_null() && self.ensure_rt_thread_primed() {
             unsafe { (self.vtable.reset)(self.handle) };
         }
     }
@@ -286,17 +445,32 @@ impl CustomNode for BloodNodeAdapter {
         if self.handle.is_null() {
             return None;
         }
+        if let Some(lib) = &self.library
+            && !lib.is_current_thread_primed()
+        {
+            return None;
+        }
         let v = unsafe { meter_fn(self.handle, band) };
         v.is_finite().then_some(v)
     }
 
     fn latency_samples(&self) -> usize {
+        if let Some(lib) = &self.library
+            && !lib.is_current_thread_primed()
+        {
+            return 0;
+        }
         self.vtable
             .latency
             .map_or(0, |f| unsafe { f(self.handle) as usize })
     }
 
     fn tail_samples(&self) -> Option<u32> {
+        if let Some(lib) = &self.library
+            && !lib.is_current_thread_primed()
+        {
+            return None;
+        }
         self.vtable.tail.map(|f| unsafe { f(self.handle) })
     }
 
@@ -311,6 +485,9 @@ impl CustomNode for BloodNodeAdapter {
             return false;
         };
         if self.handle.is_null() || prev.handle.is_null() {
+            return false;
+        }
+        if !self.ensure_rt_thread_primed() || !prev.ensure_rt_thread_primed() {
             return false;
         }
         let (Some(prev_schema_fn), Some(prev_size_fn), Some(prev_export_fn)) = (
@@ -354,11 +531,15 @@ impl CustomNode for BloodNodeAdapter {
     }
 }
 
-fn signal_channels(signal: SignalKind) -> usize {
+/// Number of distinct channel pointers requested via `manifold_node_input_ptr`/`output_ptr`
+/// per port in the canonical `manifold-node-v1` ABI (`crates/manifold-node/src/node_abi.rs`).
+///
+/// Notably, `SignalKind::Ambisonics` packs all `FOA_CHANNELS = 4` planes contiguously at
+/// channel `0`, so only channel `0` is queried.
+fn abi_channels_for_signal(signal: SignalKind) -> usize {
     match signal {
         SignalKind::Audio => 2,
-        SignalKind::Control | SignalKind::Partials => 1,
-        SignalKind::Ambisonics => FOA_CHANNELS,
+        SignalKind::Control | SignalKind::Partials | SignalKind::Ambisonics => 1,
         SignalKind::Midi => 0,
     }
 }
@@ -383,33 +564,42 @@ fn copy_from_raw(src: *const f32, dst: &mut [f32]) {
     }
 }
 
-fn zero_outputs(ctx: &mut CustomProcessCtx<'_>, output_count: usize, frames: usize) {
-    for port in 0..output_count {
-        match ctx.output_signal(port) {
-            Some(SignalKind::Audio) => {
-                if let Some([out_l, out_r]) = ctx.output_audio(port) {
-                    out_l[..frames].fill(0.0);
-                    out_r[..frames].fill(0.0);
-                }
+fn zero_single_output(ctx: &mut CustomProcessCtx<'_>, port: usize, frames: usize) {
+    match ctx.output_signal(port) {
+        Some(SignalKind::Audio) => {
+            if let Some([out_l, out_r]) = ctx.output_audio(port) {
+                let n_l = frames.min(out_l.len());
+                let n_r = frames.min(out_r.len());
+                out_l[..n_l].fill(0.0);
+                out_r[..n_r].fill(0.0);
             }
-            Some(SignalKind::Control) => {
-                if let Some(dst) = ctx.output_control(port) {
-                    dst[..frames].fill(0.0);
-                }
-            }
-            Some(SignalKind::Ambisonics) => {
-                if let Some(mut planes) = ctx.output_ambisonics(port) {
-                    for plane in &mut planes {
-                        plane[..frames].fill(0.0);
-                    }
-                }
-            }
-            Some(SignalKind::Partials) => {
-                if let Some(dst) = ctx.output_partials(port) {
-                    dst.fill(0.0);
-                }
-            }
-            Some(SignalKind::Midi) | None => {}
         }
+        Some(SignalKind::Control) => {
+            if let Some(dst) = ctx.output_control(port) {
+                let n = frames.min(dst.len());
+                dst[..n].fill(0.0);
+            }
+        }
+        Some(SignalKind::Ambisonics) => {
+            if let Some(mut planes) = ctx.output_ambisonics(port) {
+                for plane in &mut planes {
+                    let n = frames.min(plane.len());
+                    plane[..n].fill(0.0);
+                }
+            }
+        }
+        Some(SignalKind::Partials) => {
+            if let Some(dst) = ctx.output_partials(port) {
+                dst.fill(0.0);
+            }
+        }
+        Some(SignalKind::Midi) | None => {}
+    }
+}
+
+fn zero_outputs(ctx: &mut CustomProcessCtx<'_>, output_count: usize, frames: usize) {
+    let _ = FOA_CHANNELS;
+    for port in 0..output_count {
+        zero_single_output(ctx, port, frames);
     }
 }

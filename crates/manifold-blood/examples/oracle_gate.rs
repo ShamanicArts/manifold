@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 
 use manifold_blood::{
-    BloodDynamicPack, BloodNodeFactory, DeploymentTarget, OracleThresholds, PromotionEntry,
-    PromotionManifest, decide_promotion, evaluate_equivalence, register_promoted_factory,
+    BloodDynamicPack, DeploymentTarget, OracleThresholds, PromotionEntry, PromotionManifest,
+    decide_promotion, evaluate_equivalence, register_promoted_factory,
 };
 use manifold_node::GraphError;
 use manifold_node::custom_node::{
@@ -209,9 +209,8 @@ fn main() {
         .join("examples/blood-tape-saturator/dist/libblood_tape_saturator.so");
 
     let pack = unsafe { BloodDynamicPack::open(&so_path) }.expect("open Blood cdylib");
-    let entry = &pack.entries()[0];
-    let blood_factory =
-        BloodNodeFactory::from_static(entry.spec.clone(), entry.capabilities, pack.vtable());
+    let type_id = pack.entries()[0].spec.type_id.clone();
+    let blood_factory = pack.factory(&type_id).expect("factory for tape-saturator");
     let rust_factory = RustTapeFactory::new();
 
     // 1. Speed-gated policy (default: min_speedup = 0.95)
@@ -265,7 +264,7 @@ fn main() {
     let selected = register_promoted_factory(
         &mut registry,
         RustTapeFactory::new(),
-        BloodNodeFactory::from_static(entry.spec.clone(), entry.capabilities, pack.vtable()),
+        pack.factory(&type_id).expect("factory for tape-saturator"),
         &host_decision,
     )
     .expect("register promoted factory");

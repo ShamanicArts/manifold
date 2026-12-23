@@ -48,7 +48,7 @@ jobs:
       # shell need GTK/WebKit dev headers on Linux; manifold-ui library is tested
       # with --no-default-features, and macOS/Windows jobs check editor too).
       RUST_PACKAGES: >-
-        -p manifold-node -p manifold-faust -p manifold-core -p manifold-audio
+        -p manifold-node -p manifold-faust -p manifold-blood -p manifold-core -p manifold-audio
         -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-looper
         -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral
         -p manifold-pack-synth -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-tape
@@ -115,11 +115,12 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy $RUST_PACKAGES --all-targets -- -D warnings
 
-      - name: Rust tests (workspace + manifold-audio full + manifold-ui lib)
+      - name: Rust tests (workspace + manifold-audio full + manifold-ui lib + manifold-blood no-default-features)
         run: |
           cargo test $RUST_PACKAGES
           cargo test -p manifold-audio --features full
           cargo test -p manifold-ui --no-default-features
+          cargo check -p manifold-blood --no-default-features --all-targets
 
       - name: Lean core builds with zero packs linked
         run: cargo check -p manifold-core --no-default-features
@@ -188,7 +189,7 @@ jobs:
       - name: Check manifold-audio (full + editor + auv3) and test macOS native plug-in crates
         run: |
           cargo check -p manifold-audio --features full,editor,auv3
-          cargo test -p manifold-native-gui -p manifold-clap -p manifold-vst3 -p manifold-auv3
+          cargo test -p manifold-blood -p manifold-native-gui -p manifold-clap -p manifold-vst3 -p manifold-auv3
 
   verify-windows:
     if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
@@ -200,4 +201,4 @@ jobs:
       - name: Check manifold-audio (full + editor) and test Windows native plug-in crates
         run: |
           cargo check -p manifold-audio --features full,editor
-          cargo test -p manifold-native-gui -p manifold-clap -p manifold-vst3
+          cargo test -p manifold-blood -p manifold-native-gui -p manifold-clap -p manifold-vst3
