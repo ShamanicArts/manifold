@@ -807,15 +807,33 @@ impl ExecutionPlan {
     /// and current parameter targets. No allocation or host synchronization.
     pub fn reset_processing(&mut self) {
         for node in &mut self.nodes {
+            for &slot in &node.modulated {
+                let (param_id, base_value) = node.parameter_ports[slot];
+                node.kernel.set_parameter(param_id, base_value);
+            }
             node.kernel.reset_processing();
             for aligner in node.input_aligners.iter_mut().flatten() {
                 aligner.reset();
             }
+            for buf in &mut node.additional_outputs {
+                buf.fill(0.0);
+            }
+            node.ambisonics_output.fill(0.0);
+            node.partial_output.fill(0.0);
+            node.partial_revision = 0;
+            node.partial_seen = 0;
+        }
+        for buf in &mut self.scratch_pool {
+            buf.fill(0.0);
         }
         for bus in &mut self.feedback_buses {
             bus.reset();
         }
+        self.node_sleeping.fill(false);
+        self.node_output_silent.fill(false);
+        self.node_silent_samples.fill(0);
         self.midi_stack.clear();
+        self.midi_output_events.clear();
         self.midi_trace.fill(None);
         self.midi_trace_write = 0;
         self.midi_trace_count = 0;
