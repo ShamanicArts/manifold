@@ -30,6 +30,8 @@ pub(super) fn lower_expr(
                             ))
                         })?;
                         Ok(format!("(false, {zero})"))
+                    } else if expected == Some(ValueType::OptU8) {
+                        Ok("(false, 0u8)".to_string())
                     } else {
                         Ok("(false, 0.0f32)".to_string())
                     }
@@ -115,6 +117,11 @@ pub(super) fn lower_expr(
                         && let Some((_, place_expr)) = ctx.mut_ref_aliases.get(&segs[0])
                     {
                         return Ok(place_expr.clone());
+                    }
+                    if segs.len() == 1
+                        && let Some(renamed) = ctx.local_renames.get(&segs[0])
+                    {
+                        return Ok(renamed.clone());
                     }
                     Ok(segs.last().cloned().unwrap_or(joined))
                 }
@@ -295,6 +302,29 @@ pub(super) fn lower_expr(
                      {final_cmp} }}"
                 ));
             }
+            // Option<u8> / Option<f32> equality / inequality: `self.active_note == Some(note)`
+            if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
+                && let Some(opt_ty @ (ValueType::OptU8 | ValueType::OptF32)) =
+                    infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
+            {
+                let l_s = lower_expr(left, ctx, Some(opt_ty))?;
+                let r_s = lower_expr(right, ctx, Some(opt_ty))?;
+                let lid = ctx.alloc_loop_id();
+                let ty_name = opt_ty.blood_name(&ctx.helpers);
+                let eq = format!(
+                    "((__ol_{lid}.0 == __or_{lid}.0) && (!__ol_{lid}.0 || (__ol_{lid}.1 == __or_{lid}.1)))"
+                );
+                let res = if matches!(op, BinOp::Ne(_)) {
+                    format!("!{eq}")
+                } else {
+                    eq
+                };
+                return Ok(format!(
+                    "{{ let __ol_{lid}: {ty_name} = {l_s}\n\
+                     let __or_{lid}: {ty_name} = {r_s}\n\
+                     {res} }}"
+                ));
+            }
             // Fixed-size array equality / inequality: `self.current[..] != self.target[..12]` or `a != b`
             if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
                 && let Some((lhs_base, lhs_elem, lhs_len)) =
@@ -460,8 +490,7 @@ pub(super) fn lower_expr(
                     "struct literal `{target_seg}`"
                 )));
             };
-            let is_primary_struct =
-                target_name == ctx.struct_name && ctx.active_helper_struct.is_none();
+            let is_ctor_self_struct = target_name == ctx.current_self_struct_name();
             let mut parts = Vec::new();
             for fv in fields {
                 let Member::Named(id) = &fv.member else {
@@ -471,9 +500,11 @@ pub(super) fn lower_expr(
                 };
                 let fname = id.to_string();
                 let fty = target_fields.get(&fname).copied();
+                let field_allows_heap_init =
+                    is_ctor_self_struct && fty.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
                 let saved_init = std::mem::replace(
                     &mut ctx.in_primary_struct_field_init,
-                    is_primary_struct && fty == Some(ValueType::Elem(ElemType::F32Buf)),
+                    field_allows_heap_init,
                 );
                 let val_res = lower_expr(&fv.expr, ctx, fty);
                 ctx.in_primary_struct_field_init = saved_init;
@@ -530,6 +561,13 @@ pub(super) fn lower_expr(
                     (Some(ValueType::Tuple2Pairs(_, _, c, d)), 1) => Some(ValueType::Tuple2(c, d)),
                     (Some(ValueType::Tuple2Arr(a, na, _, _)), 0) => Some(ValueType::Array(a, na)),
                     (Some(ValueType::Tuple2Arr(_, _, b, nb)), 1) => Some(ValueType::Array(b, nb)),
+                    (Some(ValueType::TupleArrElem(a, na, _)), 0) => Some(ValueType::Array(a, na)),
+                    (Some(ValueType::TupleArrElem(_, _, b)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::TupleArrElem2(a, na, _, _)), 0) => {
+                        Some(ValueType::Array(a, na))
+                    }
+                    (Some(ValueType::TupleArrElem2(_, _, b, _)), 1) => Some(ValueType::Elem(b)),
+                    (Some(ValueType::TupleArrElem2(_, _, _, c)), 2) => Some(ValueType::Elem(c)),
                     _ => None,
                 };
                 items.push(lower_expr(el, ctx, exp_i)?);
@@ -572,6 +610,11 @@ pub(super) fn lower_expr(
                 let b = lower_expr(base, ctx, None)?;
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 return Ok(format!("f32_buf_get({b}, {idx})"));
+            }
+            if infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::U64Buf)) {
+                let b = lower_expr(base, ctx, None)?;
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                return Ok(format!("u64_buf_get({b}, {idx})"));
             }
             if let Some(sname) = expr_ident_name(base)
                 && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
@@ -632,14 +675,24 @@ pub(super) fn lower_expr(
                 if let Ok(VecRepeatArgs { val, len }) =
                     syn::parse2::<VecRepeatArgs>(mac.tokens.clone())
                 {
+                    let is_u64_buf = expected == Some(ValueType::Elem(ElemType::U64Buf));
+                    let fill_ty = if is_u64_buf {
+                        ElemType::U64
+                    } else {
+                        ElemType::F32
+                    };
                     let saved_init =
                         std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
-                    let fill_res = lower_expr(&val, ctx, Some(ValueType::Elem(ElemType::F32)));
+                    let fill_res = lower_expr(&val, ctx, Some(ValueType::Elem(fill_ty)));
                     let len_res = lower_expr(&len, ctx, Some(ValueType::Elem(ElemType::U64)));
                     ctx.in_primary_struct_field_init = saved_init;
                     let fill_s = fill_res?;
                     let len_s = len_res?;
-                    Ok(format!("f32_buf_new({len_s}, {fill_s})"))
+                    if is_u64_buf {
+                        Ok(format!("u64_buf_new({len_s}, {fill_s})"))
+                    } else {
+                        Ok(format!("f32_buf_new({len_s}, {fill_s})"))
+                    }
                 } else {
                     Err(LowerError::UnsupportedConstruct(
                         "`vec!` macro is only supported in `vec![fill; len]` form".into(),
@@ -771,6 +824,7 @@ pub(super) fn lower_call(
         // no call-site alias map can ever leak into the closure body.
         ctx.scope = FnScope {
             var_types: cl.captured_vars,
+            local_renames: cl.captured_local_renames,
             input_buf_bindings: cl.captured_in_bufs,
             output_buf_bindings: cl.captured_out_bufs,
             shadowed_planar_args: cl.captured_shadowed_planar_args,
@@ -922,6 +976,13 @@ pub(super) fn lower_call(
             if let Some(ValueType::OptHelper(hidx)) = expected {
                 let inner =
                     lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if expected == Some(ValueType::OptU8)
+                || (expected.is_none()
+                    && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::U8)))
+            {
+                let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U8)))?;
                 return Ok(format!("(true, {inner})"));
             }
             if expected == Some(ValueType::OptF32)
@@ -1149,6 +1210,18 @@ pub(super) fn lower_call(
                 Ok(format!("({a}).to_f64()"))
             }
         }
+        [ty, method] if ty == "Vec" && method == "new" && args.is_empty() => {
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`Vec::new()` is only allowed directly in an `F32Buf`/`U64Buf` struct field initializer inside a constructor".into(),
+                ));
+            }
+            if expected == Some(ValueType::Elem(ElemType::U64Buf)) {
+                Ok("u64_buf_empty()".to_string())
+            } else {
+                Ok("f32_buf_empty()".to_string())
+            }
+        }
         [ty, method] if ty == "Ring" && method == "new" && args.len() == 1 => {
             let n = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             Ok(format!("ring_new({n})"))
@@ -1167,11 +1240,21 @@ pub(super) fn lower_call(
                 return Ok(format!("h_{hname}_default()"));
             }
             if ctx.helpers[hidx].method_mut_self.contains_key(method) {
+                if ctx.helpers[hidx].owns_heap
+                    && ctx.helpers[hidx].method_return_types.get(method)
+                        == Some(&ValueType::Elem(ElemType::Helper(hidx)))
+                    && (!ctx.in_ctor || !ctx.in_primary_struct_field_init)
+                {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "heap-owning helper constructor `{ty}::{method}` is only allowed directly in a struct field initializer inside a constructor"
+                    )));
+                }
                 let ptypes = ctx.helpers[hidx]
                     .method_param_types
                     .get(method)
                     .cloned()
                     .unwrap_or_default();
+                let saved_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
                 let mut lowered = Vec::with_capacity(args.len());
                 for (idx, a) in args.iter().enumerate() {
                     let ty_hint = ptypes
@@ -1179,8 +1262,15 @@ pub(super) fn lower_call(
                         .copied()
                         .or_else(|| infer_expr_type(a, ctx))
                         .or(Some(ValueType::Elem(ElemType::F32)));
-                    lowered.push(lower_expr(a, ctx, ty_hint)?);
+                    match lower_expr(a, ctx, ty_hint) {
+                        Ok(s) => lowered.push(s),
+                        Err(e) => {
+                            ctx.in_primary_struct_field_init = saved_init;
+                            return Err(e);
+                        }
+                    }
                 }
+                ctx.in_primary_struct_field_init = saved_init;
                 return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
             }
             Err(LowerError::UnsupportedConstruct(format!(
@@ -1484,9 +1574,17 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             Some(ValueType::Tuple2(a, b))
         }
         Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 3 => {
-            let a = infer_expr_type(&elems[0], ctx)
-                .and_then(ValueType::scalar)
-                .unwrap_or(ElemType::F32);
+            let e0_ty = infer_expr_type(&elems[0], ctx)?;
+            if let ValueType::Array(a, na) = e0_ty {
+                let b = infer_expr_type(&elems[1], ctx)
+                    .and_then(ValueType::scalar)
+                    .unwrap_or(ElemType::F32);
+                let c = infer_expr_type(&elems[2], ctx)
+                    .and_then(ValueType::scalar)
+                    .unwrap_or(ElemType::F32);
+                return Some(ValueType::TupleArrElem2(a, na, b, c));
+            }
+            let a = e0_ty.scalar()?;
             let b = infer_expr_type(&elems[1], ctx)
                 .and_then(ValueType::scalar)
                 .unwrap_or(ElemType::F32);
@@ -1786,6 +1884,8 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
         }
         Expr::Index(ExprIndex { expr: base, .. }) => match infer_expr_type(base, ctx) {
+            Some(ValueType::Elem(ElemType::U64Buf)) => Some(ValueType::Elem(ElemType::U64)),
+            Some(ValueType::Elem(ElemType::F32Buf)) => Some(ValueType::Elem(ElemType::F32)),
             Some(ValueType::Array(elem, _)) => Some(ValueType::Elem(elem)),
             Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
             Some(ValueType::Array3D(elem, k, m, _)) => Some(ValueType::Array2D(elem, k, m)),
@@ -1802,6 +1902,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         }
                         Some(ValueType::Elem(ElemType::F32)) => {
                             return Some(ValueType::OptF32);
+                        }
+                        Some(ValueType::Elem(ElemType::U8)) => {
+                            return Some(ValueType::OptU8);
                         }
                         _ => {}
                     }
@@ -1957,28 +2060,66 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
             None
         }
-        Expr::If(if_expr) => if_expr
-            .then_branch
-            .stmts
-            .last()
-            .and_then(|st| match st {
-                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
+        Expr::If(if_expr) => {
+            let infer_block_tail = |block: &syn::Block| -> Option<ValueType> {
+                let tail = block.stmts.last().and_then(|st| match st {
+                    Stmt::Expr(e, None) => Some(e),
+                    _ => None,
+                })?;
+                if let Some(vt) = infer_expr_type(tail, ctx) {
+                    return Some(vt);
+                }
+                if matches!(tail, Expr::Tuple(_) | Expr::Array(_)) {
+                    return None;
+                }
+                for st in &block.stmts[..block.stmts.len() - 1] {
+                    if let Stmt::Local(loc) = st
+                        && let Some(init) = &loc.init
+                        && let Pat::Ident(pi) = &loc.pat
+                        && let Some(vt @ ValueType::Elem(ElemType::F64 | ElemType::F32)) =
+                            infer_expr_type(&init.expr, ctx)
+                    {
+                        let mut free = HashSet::new();
+                        collect_free_idents_expr(tail, &HashSet::new(), &mut free);
+                        if free.contains(&pi.ident.to_string()) {
+                            return Some(vt);
+                        }
+                    }
+                }
+                None
+            };
+            let then_tail = if_expr.then_branch.stmts.last().and_then(|st| match st {
+                Stmt::Expr(e, None) => Some(e),
                 _ => None,
-            })
-            .or_else(|| {
+            });
+            let then_is_unsuffixed_lit = matches!(
+                then_tail,
+                Some(Expr::Lit(ExprLit {
+                    lit: Lit::Float(lf),
+                    ..
+                })) if lf.suffix().is_empty()
+            ) || matches!(
+                then_tail,
+                Some(Expr::Lit(ExprLit {
+                    lit: Lit::Int(li),
+                    ..
+                })) if li.suffix().is_empty()
+            );
+            let else_ty = || {
                 if_expr
                     .else_branch
                     .as_ref()
                     .and_then(|(_, eb)| match &**eb {
-                        Expr::Block(ExprBlock { block, .. }) => {
-                            block.stmts.last().and_then(|st| match st {
-                                Stmt::Expr(e, None) => infer_expr_type(e, ctx),
-                                _ => None,
-                            })
-                        }
+                        Expr::Block(ExprBlock { block, .. }) => infer_block_tail(block),
                         other => infer_expr_type(other, ctx),
                     })
-            }),
+            };
+            if then_is_unsuffixed_lit {
+                else_ty().or_else(|| infer_block_tail(&if_expr.then_branch))
+            } else {
+                infer_block_tail(&if_expr.then_branch).or_else(else_ty)
+            }
+        }
         _ => None,
     }
 }

@@ -431,14 +431,21 @@ pub struct F32Buf {
     len: u64,
 }
 
+fn f32_buf_empty() -> F32Buf {
+    F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 0u64 }
+}
+
 fn f32_buf_new(len: u64, fill: f32) -> F32Buf needs { RtMem, std.Unsafe } {
-    if len == 0u64 || len > F32_BUF_MAX_LEN {
-        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 0u64 }
+    if len == 0u64 {
+        return f32_buf_empty()
+    }
+    if len > F32_BUF_MAX_LEN {
+        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 1u64 }
     }
     let bytes: u64 = len * 4u64
     let raw: std.ffi.MutPtr<u8> = RtMem.alloc(std.ffi.CSize.from_u64(bytes), std.ffi.CSize.from_u64(16u64))
     if raw.is_null() {
-        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 0u64 }
+        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 1u64 }
     }
     let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
     let i: u64 = 0u64
@@ -451,7 +458,7 @@ fn f32_buf_new(len: u64, fill: f32) -> F32Buf needs { RtMem, std.Unsafe } {
 
 @inline
 fn f32_buf_is_valid(b: F32Buf) -> bool {
-    !b.ptr.is_null() && b.len > 0u64
+    !b.ptr.is_null() || b.len == 0u64
 }
 
 fn f32_buf_free(mut b: F32Buf) needs { RtMem, std.Unsafe } {
@@ -484,6 +491,77 @@ fn f32_buf_get(b: F32Buf, idx: u64) -> f32 needs { std.Unsafe } {
 
 @inline
 fn f32_buf_set(b: F32Buf, idx: u64, val: f32) needs { std.Unsafe } {
+    if !b.ptr.is_null() && idx < b.len {
+        b.ptr.write_at(idx, val)
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct U64Buf {
+    ptr: std.ffi.MutPtr<u64>,
+    len: u64,
+}
+
+fn u64_buf_empty() -> U64Buf {
+    U64Buf { ptr: std.ffi.MutPtr.null<u64>(), len: 0u64 }
+}
+
+fn u64_buf_new(len: u64, fill: u64) -> U64Buf needs { RtMem, std.Unsafe } {
+    if len == 0u64 {
+        return u64_buf_empty()
+    }
+    if len > F32_BUF_MAX_LEN {
+        return U64Buf { ptr: std.ffi.MutPtr.null<u64>(), len: 1u64 }
+    }
+    let bytes: u64 = len * 8u64
+    let raw: std.ffi.MutPtr<u8> = RtMem.alloc(std.ffi.CSize.from_u64(bytes), std.ffi.CSize.from_u64(16u64))
+    if raw.is_null() {
+        return U64Buf { ptr: std.ffi.MutPtr.null<u64>(), len: 1u64 }
+    }
+    let ptr: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw<u64>(raw.raw())
+    let i: u64 = 0u64
+    while i < len {
+        ptr.write_at(i, fill)
+        i += 1u64
+    }
+    U64Buf { ptr: ptr, len: len }
+}
+
+@inline
+fn u64_buf_is_valid(b: U64Buf) -> bool {
+    !b.ptr.is_null() || b.len == 0u64
+}
+
+fn u64_buf_free(mut b: U64Buf) needs { RtMem, std.Unsafe } {
+    if !b.ptr.is_null() && b.len > 0u64 {
+        let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(b.ptr.raw())
+        RtMem.free(raw, std.ffi.CSize.from_u64(b.len * 8u64))
+        b.ptr = std.ffi.MutPtr.null<u64>()
+        b.len = 0u64
+    }
+}
+
+@inline
+fn u64_buf_fill(b: U64Buf, val: u64) needs { std.Unsafe } {
+    if b.ptr.is_null() { return }
+    let i: u64 = 0u64
+    while i < b.len {
+        b.ptr.write_at(i, val)
+        i += 1u64
+    }
+}
+
+@inline
+fn u64_buf_get(b: U64Buf, idx: u64) -> u64 needs { std.Unsafe } {
+    if !b.ptr.is_null() && idx < b.len {
+        b.ptr.read_at(idx)
+    } else {
+        0u64
+    }
+}
+
+@inline
+fn u64_buf_set(b: U64Buf, idx: u64, val: u64) needs { std.Unsafe } {
     if !b.ptr.is_null() && idx < b.len {
         b.ptr.write_at(idx, val)
     }

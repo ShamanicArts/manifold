@@ -16,6 +16,7 @@ pub(super) struct LocalClosure {
     pub(super) captured_out_bufs: HashMap<String, String>,
     pub(super) captured_shadowed_planar_args: HashSet<String>,
     pub(super) captured_key_planar_active: bool,
+    pub(super) captured_local_renames: HashMap<String, String>,
     pub(super) captured_epochs: HashMap<String, u64>,
 }
 
@@ -33,6 +34,7 @@ pub(super) struct PlanarSubblockPair {
 #[derive(Clone, Default)]
 pub(super) struct FnScope {
     pub(super) var_types: HashMap<String, ValueType>,
+    pub(super) local_renames: HashMap<String, String>,
     pub(super) local_closures: HashMap<String, LocalClosure>,
     pub(super) input_buf_bindings: HashMap<String, String>,
     pub(super) output_buf_bindings: HashMap<String, String>,
@@ -110,6 +112,26 @@ impl std::ops::DerefMut for EmitCtx {
     }
 }
 
+pub(super) fn bind_blood_local_name(
+    name: &str,
+    ctx: &mut EmitCtx,
+    kind: &str,
+) -> Result<String, LowerError> {
+    if name.starts_with("__") {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "{kind} `{name}` uses reserved `__` compiler temporary prefix"
+        )));
+    }
+    if ctx.current_fn_is_process_planar
+        && (is_reserved_planar_param(name) || ctx.port_plan.is_reserved_blood_ptr(name))
+    {
+        let fresh = format!("__u_{}_{name}", ctx.alloc_loop_id());
+        ctx.local_renames.insert(name.to_string(), fresh.clone());
+        return Ok(fresh);
+    }
+    Ok(name.to_string())
+}
+
 pub(super) fn reject_reserved_ident(
     name: &str,
     ctx: &EmitCtx,
@@ -171,6 +193,7 @@ impl EmitCtx {
         self.scope.rem4_bufs.remove(name);
         self.scope.chunk4_cursor.remove(name);
         self.scope.local_self_vars.remove(name);
+        self.scope.local_renames.remove(name);
         if self
             .scope
             .active_opt_input_port

@@ -20,7 +20,7 @@ pub(super) fn lower_block(
     // of blocks (`if`, `else`, `match`, `for`, nested `{ ... }`).
     let snap = ctx.snapshot_scope();
     let saved_field_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
-    let res = lower_block_inner(block, ctx, indent, expected_tail);
+    let res = lower_block_inner(block, ctx, indent, expected_tail, saved_field_init);
     ctx.in_primary_struct_field_init = saved_field_init;
     ctx.restore_scope(snap);
     res
@@ -248,6 +248,7 @@ pub(super) fn lower_block_inner(
     ctx: &mut EmitCtx,
     indent: usize,
     expected_tail: Option<ValueType>,
+    tail_field_init: bool,
 ) -> Result<String, LowerError> {
     let mut s = String::new();
     let pad = "    ".repeat(indent);
@@ -261,17 +262,29 @@ pub(super) fn lower_block_inner(
                 }
             }
             Stmt::Expr(expr, semi) => {
-                let tail_ty = if is_last && semi.is_none() {
-                    expected_tail
-                } else {
-                    None
+                let is_tail = is_last && semi.is_none();
+                let tail_ty = if is_tail { expected_tail } else { None };
+                let prev_fi = std::mem::replace(
+                    &mut ctx.in_primary_struct_field_init,
+                    is_tail && tail_field_init,
+                );
+                let stmt_res = lower_stmt_expr(expr, ctx, indent, tail_ty);
+                let expr_res = match stmt_res {
+                    Ok(Some(stmt_code)) => {
+                        s.push_str(&stmt_code);
+                        Ok(())
+                    }
+                    Ok(None) => match lower_expr(expr, ctx, tail_ty) {
+                        Ok(e) => {
+                            writeln!(s, "{pad}{e}").unwrap();
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(e) => Err(e),
                 };
-                if let Some(stmt_code) = lower_stmt_expr(expr, ctx, indent, tail_ty)? {
-                    s.push_str(&stmt_code);
-                } else {
-                    let e = lower_expr(expr, ctx, tail_ty)?;
-                    writeln!(s, "{pad}{e}").unwrap();
-                }
+                ctx.in_primary_struct_field_init = prev_fi;
+                expr_res?;
             }
             Stmt::Macro(sm) => {
                 let mname = sm
@@ -522,6 +535,7 @@ pub(super) fn lower_local(
         let captured_out_bufs = ctx.output_buf_bindings.clone();
         let captured_shadowed_planar_args = ctx.shadowed_planar_args.clone();
         let captured_key_planar_active = ctx.key_planar_active;
+        let captured_local_renames = ctx.local_renames.clone();
         let captured_epochs = ctx.binding_epochs.clone();
         ctx.record_local_rebind(&cname);
         ctx.var_types.remove(&cname);
@@ -535,6 +549,7 @@ pub(super) fn lower_local(
                 captured_out_bufs,
                 captured_shadowed_planar_args,
                 captured_key_planar_active,
+                captured_local_renames,
                 captured_epochs,
             },
         );
@@ -1042,6 +1057,49 @@ pub(super) fn lower_local(
                 )));
             }
         }
+        // Handle `let Some(target) = arr.get_mut(idx) else { ... };` on fixed-size `[T; N]`.
+        if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &local.pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Expr::MethodCall(mc_gm) = &*init.expr
+            && mc_gm.method == "get_mut"
+            && mc_gm.args.len() == 1
+            && let Some(ValueType::Array(elem_ty, arr_len)) = infer_expr_type(&mc_gm.receiver, ctx)
+        {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "let-else get_mut binding")?;
+            let arr_s = lower_expr(&mc_gm.receiver, ctx, None)?;
+            let idx_s = lower_expr(&mc_gm.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let snap = ctx.snapshot_scope();
+            let diverge_res = match &**diverge_expr {
+                Expr::Block(ExprBlock { block, .. }) => lower_block(block, ctx, indent + 1, None),
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, None)? {
+                        Ok(st)
+                    } else {
+                        let e = lower_expr(other, ctx, None)?;
+                        Ok(format!("{pad}    {e}\n"))
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            let diverge_body = diverge_res?;
+            let lid = ctx.alloc_loop_id();
+            ctx.record_local_rebind(&bname);
+            ctx.var_types
+                .insert(bname.clone(), ValueType::Elem(elem_ty));
+            ctx.mut_ref_aliases.insert(
+                bname,
+                (ValueType::Elem(elem_ty), format!("{arr_s}[__gm_{lid}]")),
+            );
+            return Ok(Some(format!(
+                "{pad}let __gm_{lid}: u64 = {idx_s}\n\
+                 {pad}if __gm_{lid} >= {arr_len}u64 {{\n\
+                 {diverge_body}\
+                 {pad}}}\n"
+            )));
+        }
         // Handle `let Some(inp) = input else { ... };` for optional 1-ch input port (e.g. Control).
         if ctx.current_fn_is_process_planar
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &local.pat
@@ -1088,7 +1146,11 @@ pub(super) fn lower_local(
     match &local.pat {
         Pat::Ident(PatIdent { ident, .. }) => {
             let vname = ident.to_string();
-            reject_reserved_ident(&vname, ctx, "local")?;
+            if vname.starts_with("__") {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "local `{vname}` uses reserved `__` compiler temporary prefix"
+                )));
+            }
             // Mutable place alias: `let st = &mut self.states[channel];` or `let h = &mut self.tp_hist[ch];`
             if let Expr::Reference(ExprReference {
                 mutability: Some(_),
@@ -1176,18 +1238,19 @@ pub(super) fn lower_local(
             );
             // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
             ctx.record_local_rebind(&vname);
+            let blood_vname = bind_blood_local_name(&vname, ctx, "local")?;
             if is_self_init && ctx.active_helper_struct.is_none() {
                 ctx.local_self_vars.insert(vname.clone());
             }
             if let Some(vt) = inferred {
                 ctx.var_types.insert(vname.clone(), vt);
                 Ok(Some(format!(
-                    "{pad}let {vname}: {} = {rhs}\n",
+                    "{pad}let {blood_vname}: {} = {rhs}\n",
                     vt.blood_name(&ctx.helpers)
                 )))
             } else {
                 ctx.var_types.remove(&vname);
-                Ok(Some(format!("{pad}let {vname} = {rhs}\n")))
+                Ok(Some(format!("{pad}let {blood_vname} = {rhs}\n")))
             }
         }
         Pat::Type(pt) => {
@@ -1197,7 +1260,11 @@ pub(super) fn lower_local(
                 ));
             };
             let vname = ident.to_string();
-            reject_reserved_ident(&vname, ctx, "local")?;
+            if vname.starts_with("__") {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "local `{vname}` uses reserved `__` compiler temporary prefix"
+                )));
+            }
             let Some(vt) =
                 ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
             else {
@@ -1217,12 +1284,13 @@ pub(super) fn lower_local(
             );
             // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
             ctx.record_local_rebind(&vname);
+            let blood_vname = bind_blood_local_name(&vname, ctx, "local")?;
             if is_self_init && ctx.active_helper_struct.is_none() {
                 ctx.local_self_vars.insert(vname.clone());
             }
             ctx.var_types.insert(vname.clone(), vt);
             Ok(Some(format!(
-                "{pad}let {vname}: {} = {rhs}\n",
+                "{pad}let {blood_vname}: {} = {rhs}\n",
                 vt.blood_name(&ctx.helpers)
             )))
         }
@@ -1248,12 +1316,12 @@ pub(super) fn lower_local(
             writeln!(lines, "{pad}let {tmp} = {rhs}").unwrap();
             for (idx, maybe_name) in names.iter().enumerate() {
                 if let Some(n) = maybe_name {
-                    reject_reserved_ident(n, ctx, "slice binding")?;
                     ctx.record_local_rebind(n);
+                    let blood_n = bind_blood_local_name(n, ctx, "slice binding")?;
                     ctx.var_types.insert(n.clone(), ValueType::Elem(elem_ty));
                     writeln!(
                         lines,
-                        "{pad}let {n}: {} = {tmp}[{idx}u64]",
+                        "{pad}let {blood_n}: {} = {tmp}[{idx}u64]",
                         elem_ty.blood_name(&ctx.helpers)
                     )
                     .unwrap();
@@ -1287,6 +1355,13 @@ pub(super) fn lower_local(
                 (2, Some(ValueType::TupleArrElem(a, na, b))) => {
                     vec![ValueType::Array(a, na), ValueType::Elem(b)]
                 }
+                (3, Some(ValueType::TupleArrElem2(a, na, b, c))) => {
+                    vec![
+                        ValueType::Array(a, na),
+                        ValueType::Elem(b),
+                        ValueType::Elem(c),
+                    ]
+                }
                 (3, Some(ValueType::Tuple3(a, b, c))) => {
                     vec![ValueType::Elem(a), ValueType::Elem(b), ValueType::Elem(c)]
                 }
@@ -1308,12 +1383,12 @@ pub(super) fn lower_local(
             writeln!(lines, "{pad}let {tmp}: ({}) = {rhs}", tup_ty_s.join(", ")).unwrap();
             for (idx, (maybe_name, elem_ty)) in names.iter().zip(elem_tys).enumerate() {
                 if let Some(n) = maybe_name {
-                    reject_reserved_ident(n, ctx, "tuple binding")?;
                     ctx.record_local_rebind(n);
+                    let blood_n = bind_blood_local_name(n, ctx, "tuple binding")?;
                     ctx.var_types.insert(n.clone(), elem_ty);
                     writeln!(
                         lines,
-                        "{pad}let {n}: {} = {tmp}.{idx}",
+                        "{pad}let {blood_n}: {} = {tmp}.{idx}",
                         elem_ty.blood_name(&ctx.helpers)
                     )
                     .unwrap();
@@ -1434,23 +1509,30 @@ pub(super) fn lower_stmt_expr(
                     )));
                 }
             }
-            // Indexed write into a preallocated `F32Buf` (`self.delay_l[wp] = val;`).
+            // Indexed write into a preallocated `F32Buf` / `U64Buf` (`self.delay_l[wp] = val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
             }) = &**left
-                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+                && let Some(buf_ty @ ValueType::Elem(ElemType::F32Buf | ElemType::U64Buf)) =
+                    infer_expr_type(arr, ctx)
             {
                 let buf_s = lower_expr(arr, ctx, None)?;
                 let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                if buf_ty == ValueType::Elem(ElemType::U64Buf) {
+                    let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(Some(format!(
+                        "{pad}u64_buf_set({buf_s}, {idx_s}, {val_s})\n"
+                    )));
+                }
                 let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(Some(format!(
                     "{pad}f32_buf_set({buf_s}, {idx_s}, {val_s})\n"
                 )));
             }
             let target_ty = infer_expr_type(left, ctx);
-            if target_ty == Some(ValueType::Elem(ElemType::F32Buf)) {
+            if target_ty.is_some_and(|vt| vt.contains_heap(&ctx.helpers)) {
                 return Err(LowerError::UnsupportedConstruct(
-                    "reassigning an owned `F32Buf` (`Vec<f32>`) would leak the previous buffer"
+                    "reassigning an owned heap buffer or heap-owning helper would leak the previous buffer"
                         .into(),
                 ));
             }
@@ -1568,7 +1650,7 @@ pub(super) fn lower_stmt_expr(
                 .map(|(dst, src)| format!("{pad}{dst} = {src}\n"))
                 .unwrap_or_default();
             if let Some(v) = val {
-                let e = lower_expr(v, ctx, tail_ty.or(ctx.current_fn_ret_ty))?;
+                let e = lower_expr(v, ctx, ctx.current_fn_ret_ty)?;
                 Ok(Some(format!("{wb}{pad}return {e}\n")))
             } else {
                 Ok(Some(format!("{wb}{pad}return\n")))
@@ -1813,6 +1895,16 @@ pub(super) fn lower_stmt_expr(
                     let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!("{pad}f32_buf_fill({recv}, {v})\n")));
                 }
+                if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::U64Buf)) {
+                    let recv = lower_expr(&mc.receiver, ctx, None)?;
+                    let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    return Ok(Some(format!("{pad}u64_buf_fill({recv}, {v})\n")));
+                }
+                if let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(&mc.receiver, ctx) {
+                    let recv = lower_expr(&mc.receiver, ctx, None)?;
+                    let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(elem_ty)))?;
+                    return Ok(Some(format!("{pad}{recv} = [{v}; {n}]\n")));
+                }
                 if ctx.current_fn_is_process_planar {
                     if let Some(buf) = map_full_output_buf_or_slice(&mc.receiver, ctx) {
                         let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
@@ -1875,19 +1967,27 @@ pub(super) fn lower_if(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
-    // Handle `if let EventKind::Variant { ... } = event` (including Rust 2024 let-chains `&& guard`).
-    let (ev_let_opt, ev_guard_opt): (Option<&ExprLet>, Option<&Expr>) = match &*if_expr.cond {
-        Expr::Let(el) => (Some(el), None),
-        Expr::Binary(ExprBinary {
+    // Handle `if let EventKind::Variant { ... } = event` (including Rust 2024 multi-guard
+    // let-chains `&& g1 && g2`, which `syn` parses left-associatively as `((let && g1) && g2)`).
+    let (ev_let_opt, ev_guards): (Option<&ExprLet>, Vec<&Expr>) = {
+        let mut guards = Vec::new();
+        let mut cur: &Expr = &if_expr.cond;
+        while let Expr::Binary(ExprBinary {
             left,
             op: BinOp::And(_),
             right,
             ..
-        }) => match &**left {
-            Expr::Let(el) => (Some(el), Some(&**right)),
-            _ => (None, None),
-        },
-        _ => (None, None),
+        }) = cur
+        {
+            guards.push(&**right);
+            cur = left;
+        }
+        if let Expr::Let(el) = cur {
+            guards.reverse();
+            (Some(el), guards)
+        } else {
+            (None, Vec::new())
+        }
     };
     if let Some(el) = ev_let_opt
         && infer_expr_type(&el.expr, ctx) == Some(ValueType::Elem(ElemType::EventKind))
@@ -1908,27 +2008,35 @@ pub(super) fn lower_if(
                 )
                 .unwrap();
             }
-            let guard_res =
-                ev_guard_opt.map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))));
-            let then_res = match &guard_res {
-                Some(Err(_)) => Ok(String::new()),
-                _ => lower_block(
+            let mut guard_strs = Vec::with_capacity(ev_guards.len());
+            let mut guard_err: Option<LowerError> = None;
+            for g in &ev_guards {
+                match lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))) {
+                    Ok(gs) => guard_strs.push(gs),
+                    Err(e) => {
+                        guard_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            let then_res = if guard_err.is_some() {
+                Ok(String::new())
+            } else {
+                lower_block(
                     &if_expr.then_branch,
                     ctx,
-                    if ev_guard_opt.is_some() {
+                    if !ev_guards.is_empty() {
                         indent + 2
                     } else {
                         indent + 1
                     },
                     expected,
-                ),
+                )
             };
             ctx.restore_scope(snap);
-            let guard_s = match guard_res {
-                Some(Ok(gs)) => Some(gs),
-                Some(Err(e)) => return Err(e),
-                None => None,
-            };
+            if let Some(e) = guard_err {
+                return Err(e);
+            }
             let then_body = then_res?;
             let else_str = if let Some((_, else_expr)) = &if_expr.else_branch {
                 match &**else_expr {
@@ -1945,17 +2053,22 @@ pub(super) fn lower_if(
             } else {
                 String::new()
             };
-            if let Some(gs) = guard_s {
+            if !guard_strs.is_empty() {
                 if !else_str.is_empty() {
                     return Err(LowerError::UnsupportedConstruct(
                         "`if let EventKind::... && guard` with `else` is unsupported".into(),
                     ));
                 }
+                let joined_guard = guard_strs
+                    .iter()
+                    .map(|g| format!("({g})"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
                 return Ok(format!(
                     "{{ let {ev_tmp}: EventKind = {ev_s}\n\
                      {pad}if {ev_tmp}.kind == {kind_tag}u32 {{\n\
                      {bind_lines}\
-                     {pad}    if {gs} {{\n\
+                     {pad}    if {joined_guard} {{\n\
                      {then_body}{pad}    }}\n\
                      {pad}}} }}"
                 ));
@@ -2364,6 +2477,83 @@ pub(super) fn lower_match_stmt(
                 "{pad}if {cond} {{\n{some_code}{pad}}} else {{\n{none_code}{pad}}}\n"
             ));
         }
+    }
+
+    // Handle `match event { EventKind::NoteOn { .. } => ..., _ => {} }` cleanly.
+    if infer_expr_type(&m.expr, ctx) == Some(ValueType::Elem(ElemType::EventKind)) {
+        let ev_s = lower_expr(&m.expr, ctx, Some(ValueType::Elem(ElemType::EventKind)))?;
+        let lid = ctx.alloc_loop_id();
+        let ev_tmp = format!("__mev_{lid}");
+        let mut s = format!("{pad}let {ev_tmp}: EventKind = {ev_s}\n");
+        let mut is_first = true;
+        let mut saw_wild = false;
+        for arm in &m.arms {
+            if arm.guard.is_some() {
+                return Err(LowerError::UnsupportedConstruct(
+                    "guarded `match` arm on `EventKind` is unsupported".into(),
+                ));
+            }
+            if matches!(&arm.pat, Pat::Wild(_)) {
+                saw_wild = true;
+                if is_first {
+                    writeln!(s, "{pad}{{").unwrap();
+                } else {
+                    writeln!(s, "{pad}}} else {{").unwrap();
+                }
+                let body_s = match &*arm.body {
+                    Expr::Block(eb) => lower_block(&eb.block, ctx, indent + 1, expected)?,
+                    other => {
+                        if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, expected)? {
+                            st
+                        } else {
+                            let e = lower_expr(other, ctx, expected)?;
+                            format!("{pad}    {e}\n")
+                        }
+                    }
+                };
+                s.push_str(&body_s);
+                writeln!(s, "{pad}}}").unwrap();
+                break;
+            }
+            let Some((kind_tag, bindings)) = extract_event_kind_pat(&arm.pat, &ev_tmp, ctx)? else {
+                return Err(LowerError::UnsupportedConstruct(
+                    "unsupported `EventKind` match pattern".into(),
+                ));
+            };
+            if is_first {
+                writeln!(s, "{pad}if {ev_tmp}.kind == {kind_tag}u32 {{").unwrap();
+                is_first = false;
+            } else {
+                writeln!(s, "{pad}}} else if {ev_tmp}.kind == {kind_tag}u32 {{").unwrap();
+            }
+            let snap = ctx.snapshot_scope();
+            for (bname, bty, bexpr) in &bindings {
+                ctx.record_local_rebind(bname);
+                ctx.var_types.insert(bname.clone(), ValueType::Elem(*bty));
+                writeln!(
+                    s,
+                    "{pad}    let {bname}: {} = {bexpr}",
+                    bty.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            }
+            let body_res = match &*arm.body {
+                Expr::Block(eb) => lower_block(&eb.block, ctx, indent + 1, expected),
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, expected)? {
+                        Ok(st)
+                    } else {
+                        lower_expr(other, ctx, expected).map(|e| format!("{pad}    {e}\n"))
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            s.push_str(&body_res?);
+        }
+        if !saw_wild && !is_first {
+            writeln!(s, "{pad}}}").unwrap();
+        }
+        return Ok(s);
     }
 
     let mut s = String::new();

@@ -15,6 +15,7 @@ pub(super) struct HelperStructInfo {
     pub(super) fields: Vec<(String, ValueType)>,
     pub(super) field_types: HashMap<String, ValueType>,
     pub(super) has_default: bool,
+    pub(super) owns_heap: bool,
     pub(super) consts: HashMap<String, ValueType>,
     pub(super) method_mut_self: HashMap<String, bool>,
     pub(super) method_param_types: HashMap<String, Vec<ValueType>>,
@@ -38,6 +39,7 @@ pub(super) enum ElemType {
     DcBlocker,
     Ring,
     F32Buf,
+    U64Buf,
     EventKind,
     FixedTap,
     BlockAllpass,
@@ -69,9 +71,13 @@ impl ElemType {
             && ab.args.len() == 1
             && let syn::GenericArgument::Type(Type::Path(inner_tp)) = &ab.args[0]
             && inner_tp.qself.is_none()
-            && inner_tp.path.is_ident("f32")
         {
-            return Some(Self::F32Buf);
+            if inner_tp.path.is_ident("f32") {
+                return Some(Self::F32Buf);
+            }
+            if inner_tp.path.is_ident("u64") || inner_tp.path.is_ident("usize") {
+                return Some(Self::U64Buf);
+            }
         }
         if !matches!(seg.arguments, syn::PathArguments::None) {
             return None;
@@ -122,6 +128,7 @@ impl ElemType {
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
             Self::F32Buf => "F32Buf".to_string(),
+            Self::U64Buf => "U64Buf".to_string(),
             Self::EventKind => "EventKind".to_string(),
             Self::FixedTap => "FixedTap".to_string(),
             Self::BlockAllpass => "BlockAllpass".to_string(),
@@ -163,6 +170,7 @@ impl ElemType {
             Self::DcBlocker
             | Self::Ring
             | Self::F32Buf
+            | Self::U64Buf
             | Self::EventKind
             | Self::BlockAllpass
             | Self::DelayBank
@@ -841,8 +849,10 @@ pub(super) enum ValueType {
     Tuple2Pairs(ElemType, ElemType, ElemType, ElemType),
     Tuple2Arr(ElemType, usize, ElemType, usize),
     TupleArrElem(ElemType, usize, ElemType),
+    TupleArrElem2(ElemType, usize, ElemType, ElemType),
     OptHelper(usize),
     OptF32,
+    OptU8,
 }
 
 impl ValueType {
@@ -872,6 +882,9 @@ impl ValueType {
                 }
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::F32) {
                     return Some(Self::OptF32);
+                }
+                if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U8) {
+                    return Some(Self::OptU8);
                 }
             }
             if matches!(seg.arguments, syn::PathArguments::None)
@@ -940,6 +953,17 @@ impl ValueType {
                 )
             {
                 return Some(Self::Tuple2Pairs(a, b, c, d));
+            }
+            if tup.elems.len() == 3
+                && let Type::Array(a0) = &tup.elems[0]
+                && let Some(n0) = eval_const_usize(&a0.len, int_consts)
+                && let (Some(e0), Some(e1), Some(e2)) = (
+                    ElemType::from_syn(&a0.elem, helper_map),
+                    ElemType::from_syn(&tup.elems[1], helper_map),
+                    ElemType::from_syn(&tup.elems[2], helper_map),
+                )
+            {
+                return Some(Self::TupleArrElem2(e0, n0, e1, e2));
             }
             if tup.elems.len() == 3
                 && let (Some(a), Some(b), Some(c)) = (
@@ -1013,8 +1037,15 @@ impl ValueType {
                 a.blood_name(helpers),
                 b.blood_name(helpers)
             ),
+            Self::TupleArrElem2(a, na, b, c) => format!(
+                "([{}; {na}], {}, {})",
+                a.blood_name(helpers),
+                b.blood_name(helpers),
+                c.blood_name(helpers)
+            ),
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
             Self::OptF32 => "(bool, f32)".to_string(),
+            Self::OptU8 => "(bool, u8)".to_string(),
         }
     }
 
@@ -1069,10 +1100,17 @@ impl ValueType {
                 a.default_zero_blood(helpers)?,
                 b.default_zero_blood(helpers)?
             )),
+            Self::TupleArrElem2(a, na, b, c) => Some(format!(
+                "([{}; {na}], {}, {})",
+                a.default_zero_blood(helpers)?,
+                b.default_zero_blood(helpers)?,
+                c.default_zero_blood(helpers)?
+            )),
             Self::OptHelper(hidx) => {
                 Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
             }
             Self::OptF32 => Some("(false, 0.0f32)".to_string()),
+            Self::OptU8 => Some("(false, 0u8)".to_string()),
         }
     }
 
@@ -1089,25 +1127,30 @@ impl ValueType {
             | Self::Tuple2Pairs(_, _, _, _)
             | Self::Tuple2Arr(_, _, _, _)
             | Self::TupleArrElem(_, _, _)
+            | Self::TupleArrElem2(_, _, _, _)
             | Self::OptHelper(_)
-            | Self::OptF32 => None,
+            | Self::OptF32
+            | Self::OptU8 => None,
         }
     }
 
-    pub(super) fn contains_ring(self) -> bool {
-        matches!(
-            self,
-            Self::Elem(
-                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank
-            ) | Self::Array(
-                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank,
-                _
-            ) | Self::Array2D(
-                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank,
-                _,
-                _
-            )
-        )
+    pub(super) fn contains_heap(self, helpers: &[HelperStructInfo]) -> bool {
+        let elem_is_heap = |e: ElemType| match e {
+            ElemType::Ring
+            | ElemType::F32Buf
+            | ElemType::U64Buf
+            | ElemType::BlockAllpass
+            | ElemType::DelayBank => true,
+            ElemType::Helper(hidx) => helpers[hidx].owns_heap,
+            _ => false,
+        };
+        match self {
+            Self::Elem(e)
+            | Self::Array(e, _)
+            | Self::Array2D(e, _, _)
+            | Self::Array3D(e, _, _, _) => elem_is_heap(e),
+            _ => false,
+        }
     }
 }
 

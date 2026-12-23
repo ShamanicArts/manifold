@@ -2842,7 +2842,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             "user local `__end_0` colliding with generated temporary namespace must be rejected"
         );
 
-        // Shadowing reserved planar ABI names (`out_l`, `in_l`, `frames`, ...) must be rejected.
+        // Locals colliding with planar ABI pointer names (`out_l`, `out_r`, `in_l`, ...) are
+        // alpha-renamed in `FnScope::local_renames` so valid Rust code like `let out_l: f32 = 1.0;`
+        // never shadows Blood's `out_l: MutPtr<f32>` parameter.
         let shadow_reserved_src = r#"
             pub struct Synth { gain: f32 }
             impl Synth {
@@ -2857,10 +2859,18 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 }
             }
         "#;
-        assert!(matches!(
-            lower_rust_dsp_to_blood(shadow_reserved_src, &cfg),
-            Err(LowerError::UnsupportedConstruct(_))
-        ));
+        let renamed_pkg = lower_rust_dsp_to_blood(shadow_reserved_src, &cfg)
+            .expect("colliding planar local `out_l` should alpha-rename safely");
+        assert!(
+            renamed_pkg
+                .lib_blood
+                .contains("let __u_0_out_l: f32 = 1.0f32")
+                && renamed_pkg
+                    .lib_blood
+                    .contains("fill_buf(out_l, frames, __u_0_out_l)"),
+            "expected alpha-renamed local preserving ABI `out_l`:\n{}",
+            renamed_pkg.lib_blood
+        );
 
         // Should-fix #4: Canonical `src/lowerer/rt_mem.c` inside the crate must stay byte-identical
         // to `sdk/blood/manifold_node/c/rt_mem.c`.
@@ -5436,5 +5446,260 @@ impl MissingSendEvent {
             ),
             "MIDI-input spec without send_event method must fail closed"
         );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round6_audit_regressions_and_wave_h_lowering() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("workspace root");
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/round6".into(),
+            display_name: "Round6".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "p", "P", 0.0, 1.0, 0.5, "")],
+        };
+
+        // Round 6 P1 #1: `return Some(0.5)` / `return None` inside a typed `Some(match ...)`
+        // must use `ctx.current_fn_ret_ty` (`OptF32`), NOT the enclosing expr's `tail_ty` (`F32`).
+        // Also tests planar helper `current_fn_ret_ty` propagation AND P1 #2 (`[Midi, Audio]` hybrid).
+        let hybrid_spec = CustomNodeSpec {
+            type_id: "test/round6-hybrid".into(),
+            display_name: "Round6Hybrid".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::midi("midi"), CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "g", "G", 0.0, 1.0, 0.5, "")],
+        };
+        let hybrid_src = r#"
+use manifold_node::EventKind;
+pub struct HybridReturnNode { g: f32 }
+impl HybridReturnNode {
+    pub fn new(_sr: f32) -> Self { Self { g: 0.5 } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        if id == 0 && v.is_finite() { self.g = v; true } else { false }
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            0 => self.g,
+            1 => return Some(0.25),
+            _ => return None,
+        })
+    }
+    pub fn send_event(&mut self, event: EventKind) {
+        if let EventKind::NoteOn { note, velocity, .. } = event && velocity > 0 && note >= 36 {
+            self.g = velocity as f32 / 127.0;
+        }
+    }
+    fn probe_peak(&mut self, input: [&[f32]; 2]) -> Option<f32> {
+        let [il, ir] = input;
+        if il.len() == 0 {
+            return None;
+        }
+        Some(il[0].abs().max(ir[0].abs()))
+    }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        let p = self.probe_peak([il, ir]).unwrap_or(0.0);
+        for i in 0..frames {
+            ol[i] = il[i] * self.g + p * 0.0;
+            or[i] = ir[i] * self.g;
+        }
+    }
+}
+"#;
+        let hyb_pkg = lower_rust_dsp_to_blood(
+            hybrid_src,
+            &LowerConfig {
+                struct_name: Some("HybridReturnNode"),
+                ..LowerConfig::for_spec("lowered_hybrid_r6", &hybrid_spec)
+            },
+        )
+        .expect("lower HybridReturnNode");
+        assert!(
+            hyb_pkg.lib_blood.contains("return (true, 0.25f32)")
+                && hyb_pkg.lib_blood.contains("return (false, 0.0f32)")
+                && hyb_pkg
+                    .lib_blood
+                    .contains("fn dsp_probe_peak(mut __self: HybridReturnNode, in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, frames: u64) -> (bool, f32)")
+                && hyb_pkg
+                    .lib_blood
+                    .contains("if ((velocity > 0u8)) && ((note >= 36u8))"),
+            "Round 6 P1 #1/#2/#3 lowering mismatch:\n{}",
+            hyb_pkg.lib_blood
+        );
+
+        // Round 6 P1 #3: bad `send_event` signature must fail closed at lowering time.
+        let bad_se_src = r#"
+use manifold_node::EventKind;
+pub struct BadSendEvent { g: f32 }
+impl BadSendEvent {
+    pub fn new(_sr: f32) -> Self { Self { g: 0.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn send_event(&mut self, _port: usize, _event: EventKind) {}
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        let [ol, or] = output;
+        ol.fill(self.g);
+        or.fill(self.g);
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    bad_se_src,
+                    &LowerConfig {
+                        struct_name: Some("BadSendEvent"),
+                        ..LowerConfig::for_spec("lowered_bad_se", &stereo_spec)
+                    },
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "wrong send_event signature must fail closed"
+        );
+
+        // Wave H: Limiter (`with_options`, `U64Buf`, `Vec::new()` empty sentinel, bool config, PDC + GR meter)
+        let lim_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/limiter.rs"))
+            .expect("read limiter.rs");
+        let lim_rust = manifold_pack_fx::pack::limiter_factory();
+        let lim_pkg = lower_rust_dsp_to_blood(
+            &lim_src,
+            &LowerConfig {
+                struct_name: Some("Limiter"),
+                ctor_method: Some("with_options"),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "fn_defaults()".into(),
+                        blood_type: "[f32; 5]".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("lookaheadMs".into()),
+                        default_blood: "2.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("truePeak".into()),
+                        default_blood: "true".into(),
+                        blood_type: "bool".into(),
+                        clamp_range: None,
+                    },
+                ],
+                meter_method: Some("gain_reduction_db"),
+                ..LowerConfig::for_factory("lowered_limiter", &lim_rust)
+            },
+        )
+        .expect("lower limiter.rs");
+        assert!(lim_pkg.lib_blood.contains("dsp_with_options("));
+        assert!(lim_pkg.lib_blood.contains("u64_buf_new("));
+        assert!(lim_pkg.lib_blood.contains("u64_buf_empty()"));
+        assert!(lim_pkg.lib_blood.contains("u64_buf_free("));
+        assert!(lim_pkg.lib_blood.contains("dsp_latency_samples("));
+        assert!(lim_pkg.lib_blood.contains("dsp_gain_reduction_db("));
+
+        // Wave H: BowedString (`FracDelay` heap-owning helper, `match EventKind`, `OptU8`,
+        // `atan2`, alpha-renamed colliding local `out_r` without shadowing ABI `out_r`)
+        let bow_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/bowed_string.rs"))
+                .expect("read bowed_string.rs");
+        let bow_rust = manifold_pack_synth::pack::bowed_string_factory();
+        let bow_pkg = lower_rust_dsp_to_blood(
+            &bow_src,
+            &LowerConfig {
+                struct_name: Some("BowedString"),
+                tail: LowerTailSpec::Infinite,
+                ..LowerConfig::for_factory("lowered_bowed_string", &bow_rust)
+            },
+        )
+        .expect("lower bowed_string.rs");
+        assert!(bow_pkg.lib_blood.contains("h_FracDelay_is_valid("));
+        assert!(bow_pkg.lib_blood.contains("h_FracDelay_drop("));
+        assert!(bow_pkg.lib_blood.contains("std.f32.atan2("));
+        assert!(bow_pkg.lib_blood.contains("_out_r"));
+        assert!(bow_pkg.lib_blood.contains("out_r.write_at("));
+
+        // Leak guards for heap-owning helpers (`FracDelay::new` outside ctor field init,
+        // and reassigning a heap-owning helper field must both fail closed).
+        for (label, bad_src) in [
+            (
+                "heap helper ctor in reset",
+                r#"
+struct BufH { buf: Vec<f32> }
+impl BufH { fn new() -> Self { Self { buf: vec![0.0; 16] } } }
+pub struct BadHReset { a: BufH }
+impl BadHReset {
+    pub fn new(_sr: f32) -> Self { Self { a: BufH::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { let _ = BufH::new(); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "heap helper local in new",
+                r#"
+struct BufH { buf: Vec<f32> }
+impl BufH { fn new() -> Self { Self { buf: vec![0.0; 16] } } }
+pub struct BadHLocal { a: BufH }
+impl BadHLocal {
+    pub fn new(_sr: f32) -> Self { let _tmp = BufH::new(); Self { a: BufH::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "heap helper field reassign",
+                r#"
+struct BufH { buf: Vec<f32> }
+impl BufH { fn new() -> Self { Self { buf: vec![0.0; 16] } } }
+pub struct BadHAssign { a: BufH, b: BufH }
+impl BadHAssign {
+    pub fn new(_sr: f32) -> Self { Self { a: BufH::new(), b: BufH::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.a = self.b; }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    lower_rust_dsp_to_blood(
+                        bad_src,
+                        &LowerConfig::for_spec("lowered_bad_h", &stereo_spec)
+                    ),
+                    Err(LowerError::UnsupportedConstruct(_))
+                ),
+                "{label} must fail closed"
+            );
+        }
     }
 }

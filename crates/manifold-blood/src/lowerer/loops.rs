@@ -1820,6 +1820,54 @@ pub(super) fn lower_for_loop(
             expr: inner,
             ..
         }) = &*fl.expr
+            && let Some(ValueType::Array2D(elem_ty, inner_m, outer_n)) = infer_expr_type(inner, ctx)
+        {
+            if mutability.is_some() && block_contains_loop_ctrl(&fl.body, true, true) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`break`/`continue` inside mutable 2D array writeback loop is not supported"
+                        .into(),
+                ));
+            }
+            reject_reserved_ident(&loop_var, ctx, "2d-row loop variable")?;
+            let arr = lower_expr(inner, ctx, None)?;
+            let row_ty = ValueType::Array(elem_ty, inner_m);
+            let row_ty_s = row_ty.blood_name(&ctx.helpers);
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            let saved_writeback = if mutability.is_some() {
+                ctx.loop_writeback
+                    .replace((format!("{arr}[__rc_{lid}]"), loop_var.clone()))
+            } else {
+                None
+            };
+            ctx.record_local_rebind(&loop_var);
+            ctx.var_types.insert(loop_var.clone(), row_ty);
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            if mutability.is_some() {
+                ctx.loop_writeback = saved_writeback;
+            }
+            ctx.restore_scope(snap);
+            let inner_body = inner_res?;
+            let writeback_line = if mutability.is_some() {
+                format!("{pad}    {arr}[__rc_{lid}] = {loop_var}\n")
+            } else {
+                String::new()
+            };
+            return Ok(format!(
+                "{pad}let __ri_{lid}: u64 = 0u64\n\
+                 {pad}while __ri_{lid} < {outer_n}u64 {{\n\
+                 {pad}    let __rc_{lid}: u64 = __ri_{lid}\n\
+                 {pad}    __ri_{lid} += 1u64\n\
+                 {pad}    let {loop_var}: {row_ty_s} = {arr}[__rc_{lid}]\n\
+                 {inner_body}{writeback_line}\
+                 {pad}}}\n"
+            ));
+        }
+        if let Expr::Reference(ExprReference {
+            mutability,
+            expr: inner,
+            ..
+        }) = &*fl.expr
             && let Some(ValueType::Array(ElemType::Ring, n)) = infer_expr_type(inner, ctx)
         {
             if mutability.is_none() {
