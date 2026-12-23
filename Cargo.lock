@@ -2409,6 +2409,7 @@ dependencies = [
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-spatial",
+ "manifold-pack-spectral",
  "manifold-pack-synth",
  "serde_json",
  "syn 2.0.119",

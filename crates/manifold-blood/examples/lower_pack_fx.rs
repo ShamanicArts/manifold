@@ -756,7 +756,166 @@ fn main() {
         &mut manifest,
     );
 
-    // 22. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 22. manifold/multiband-dynamics (3-band LR4 OTT multiband compressor/expander + 3-band meter)
+    let mbd_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multiband_dynamics.rs"))
+            .unwrap();
+    let mbd_rust = manifold_pack_fx::pack::multiband_dynamics_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/multiband_dynamics.rs",
+        &mbd_src,
+        &LowerConfig {
+            package_name: "lowered_multiband_dynamics",
+            struct_name: Some("MultibandDynamics"),
+            spec: mbd_rust.spec(),
+            ctor_args: vec![],
+            meter_method: Some("meter"),
+            tail: LowerTailSpec::Zero,
+        },
+        &mbd_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 23. manifold/vocoder (20-band 4th-order stereo channel vocoder, carrier + optional modulator)
+    let voc_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/vocoder.rs")).unwrap();
+    let voc_rust = manifold_pack_spectral::pack::vocoder_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/vocoder.rs",
+        &voc_src,
+        &LowerConfig {
+            package_name: "lowered_vocoder",
+            struct_name: Some("Vocoder"),
+            spec: voc_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &voc_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 24. manifold/spectrum-analyzer (8-band smoothed spectrum analyzer + stereo passthrough)
+    let sa_src = std::fs::read_to_string(
+        root.join("crates/manifold-pack-spectral/src/spectrum_analyzer.rs"),
+    )
+    .unwrap();
+    let sa_rust = manifold_pack_spectral::pack::spectrum_analyzer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/spectrum_analyzer.rs",
+        &sa_src,
+        &LowerConfig {
+            package_name: "lowered_spectrum_analyzer",
+            struct_name: Some("SpectrumAnalyzer"),
+            spec: sa_rust.spec(),
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: Some("sensitivity".into()),
+                    default_blood: "1.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: Some("smoothing".into()),
+                    default_blood: "0.85f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: Some("floorDb".into()),
+                    default_blood: "-72.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+            ],
+            meter_method: Some("band"),
+            tail: LowerTailSpec::Zero,
+        },
+        &sa_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 25. manifold/three-band-eq (3-band stereo low/high shelf + peaking mid EQ)
+    let eq3_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/three_band_eq.rs"))
+            .unwrap();
+    let eq3_rust = manifold_pack_spectral::pack::three_band_eq_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/three_band_eq.rs",
+        &eq3_src,
+        &LowerConfig {
+            package_name: "lowered_three_band_eq",
+            struct_name: Some("LegacyEq"),
+            spec: eq3_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 9]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &eq3_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 26. manifold/phaser (6/12-stage stereo allpass phaser with octave LFO + DC-blocked feedback)
+    let ph_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/phaser.rs")).unwrap();
+    let ph_rust = manifold_pack_fx::pack::phaser_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/phaser.rs",
+        &ph_src,
+        &LowerConfig {
+            package_name: "lowered_phaser",
+            struct_name: Some("Phaser"),
+            spec: ph_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "fn_defaults()".into(),
+                blood_type: "[f32; 5]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(0.5),
+        },
+        &ph_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 27. manifold/frequency-shift (12-section elliptic Hilbert SSB frequency shifter, 32-sample PDC)
+    let fs_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/frequency_shift.rs"))
+            .unwrap();
+    let fs_rust = manifold_pack_fx::pack::frequency_shift_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/frequency_shift.rs",
+        &fs_src,
+        &LowerConfig {
+            package_name: "lowered_frequency_shift",
+            struct_name: Some("FrequencyShift"),
+            spec: fs_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 2]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &fs_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 28. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
