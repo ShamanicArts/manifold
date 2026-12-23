@@ -93,6 +93,7 @@ pub unsafe fn register_static_blood_pack(
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::Arc;
 
     use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
@@ -3182,68 +3183,98 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         }
 
         // 4. End-to-end real native `.so`/`.dylib` promotion directory + apply_overrides + spec mismatch guard.
-        let so_path = default_saturator_lib_path();
-        if so_path.exists() {
-            let filename = so_path.file_name().unwrap().to_string_lossy().into_owned();
-            std::fs::copy(&so_path, dir.join(&filename)).expect("copy native blood saturator");
-            let live_manifest = serde_json::json!({
+        #[cfg(unix)]
+        {
+            let so_path = default_saturator_lib_path();
+            if so_path.exists() {
+                let filename = so_path.file_name().unwrap().to_string_lossy().into_owned();
+                std::fs::copy(&so_path, dir.join(&filename)).expect("copy native blood saturator");
+                let live_manifest = serde_json::json!({
+                    "schemaVersion": 1,
+                    "entries": [
+                        {
+                            "typeId": "shamanic/tape-saturator",
+                            "target": host.as_str(),
+                            "backend": "blood",
+                            "artifact": filename
+                        },
+                        {
+                            "typeId": "manifold/mid-side",
+                            "target": host.as_str(),
+                            "backend": "rust"
+                        }
+                    ]
+                });
+                std::fs::write(
+                    dir.join("promotion-manifest.json"),
+                    serde_json::to_string_pretty(&live_manifest).unwrap(),
+                )
+                .unwrap();
+
+                let pack = unsafe { BloodPromotionPack::open_dir(&dir) }.expect("open live pack");
+                assert_eq!(pack.promoted_count(), 1);
+                assert_eq!(pack.loaded_library_count(), 1);
+                assert_eq!(pack.promoted_type_ids(), vec!["shamanic/tape-saturator"]);
+
+                // Prime a background worker thread cleanly before audio processing.
+                let prime_pack_ok =
+                    std::thread::scope(|s| s.spawn(|| pack.prime_current_thread()).join().unwrap());
+                assert!(prime_pack_ok.is_ok(), "worker thread priming failed");
+
+                // Apply override into an existing registry containing a Rust node with matching spec.
+                let mut reg = NodeRegistry::new();
+                let matching_spec = pack
+                    .factory("shamanic/tape-saturator")
+                    .expect("factory")
+                    .spec()
+                    .clone();
+                reg.register(RefGainFactory::clean_with_spec(matching_spec.clone()))
+                    .expect("register placeholder rust factory");
+                let applied = pack
+                    .apply_overrides(&mut reg)
+                    .expect("apply matching Blood override");
+                assert_eq!(applied, vec!["shamanic/tape-saturator"]);
+                assert!(reg.contains("shamanic/tape-saturator"));
+
+                // Mismatched existing spec MUST fail closed!
+                let mut bad_reg = NodeRegistry::new();
+                let mut mismatched_spec = matching_spec;
+                mismatched_spec.parameters.pop();
+                bad_reg
+                    .register(RefGainFactory::clean_with_spec(mismatched_spec))
+                    .expect("register mismatched spec");
+                assert!(matches!(
+                    pack.apply_overrides(&mut bad_reg),
+                    Err(BloodLoadError::InvalidManifest(_))
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        if !host.blood_supported() {
+            let unsupported_manifest = serde_json::json!({
                 "schemaVersion": 1,
                 "entries": [
                     {
                         "typeId": "shamanic/tape-saturator",
                         "target": host.as_str(),
                         "backend": "blood",
-                        "artifact": filename
-                    },
-                    {
-                        "typeId": "manifold/mid-side",
-                        "target": host.as_str(),
-                        "backend": "rust"
+                        "artifact": "blood_tape_saturator.dll"
                     }
                 ]
             });
             std::fs::write(
                 dir.join("promotion-manifest.json"),
-                serde_json::to_string_pretty(&live_manifest).unwrap(),
+                serde_json::to_string_pretty(&unsupported_manifest).unwrap(),
             )
             .unwrap();
-
-            let pack = unsafe { BloodPromotionPack::open_dir(&dir) }.expect("open live pack");
-            assert_eq!(pack.promoted_count(), 1);
-            assert_eq!(pack.loaded_library_count(), 1);
-            assert_eq!(pack.promoted_type_ids(), vec!["shamanic/tape-saturator"]);
-
-            // Prime a background worker thread cleanly before audio processing.
-            let prime_pack_ok =
-                std::thread::scope(|s| s.spawn(|| pack.prime_current_thread()).join().unwrap());
-            assert!(prime_pack_ok.is_ok(), "worker thread priming failed");
-
-            // Apply override into an existing registry containing a Rust node with matching spec.
-            let mut reg = NodeRegistry::new();
-            let matching_spec = pack
-                .factory("shamanic/tape-saturator")
-                .expect("factory")
-                .spec()
-                .clone();
-            reg.register(RefGainFactory::clean_with_spec(matching_spec.clone()))
-                .expect("register placeholder rust factory");
-            let applied = pack
-                .apply_overrides(&mut reg)
-                .expect("apply matching Blood override");
-            assert_eq!(applied, vec!["shamanic/tape-saturator"]);
-            assert!(reg.contains("shamanic/tape-saturator"));
-
-            // Mismatched existing spec MUST fail closed!
-            let mut bad_reg = NodeRegistry::new();
-            let mut mismatched_spec = matching_spec;
-            mismatched_spec.parameters.pop();
-            bad_reg
-                .register(RefGainFactory::clean_with_spec(mismatched_spec))
-                .expect("register mismatched spec");
-            assert!(matches!(
-                pack.apply_overrides(&mut bad_reg),
-                Err(BloodLoadError::InvalidManifest(_))
-            ));
+            let pack =
+                unsafe { BloodPromotionPack::open_dir(&dir) }.expect("unsupported target fallback");
+            assert_eq!(pack.promoted_count(), 0);
+            assert_eq!(pack.skipped().len(), 1);
+            assert_eq!(
+                pack.skipped()[0].reason,
+                SkipReason::TargetUnsupported(host)
+            );
         }
     }
 }
