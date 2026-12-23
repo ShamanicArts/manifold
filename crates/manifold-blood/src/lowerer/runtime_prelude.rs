@@ -164,6 +164,11 @@ fn dc_blocker_process(mut d: DcBlocker, x: f32) -> f32 {
     y
 }
 
+@inline
+fn dc_blocker_level(d: DcBlocker) -> f32 {
+    abs_f32(d.y)
+}
+
 @repr(C) @derive(Copy)
 pub struct Clock {
     write: u64,

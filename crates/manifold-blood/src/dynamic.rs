@@ -167,7 +167,7 @@ fn thread_primed_insert(id: u64) -> bool {
 /// [`crate::BackendDecision`] created from this pack retains an `Arc<BloodLibraryHandle>`
 /// so the shared object can never be unloaded or remapped while referenced.
 pub struct BloodLibraryHandle {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     raw: *mut std::ffi::c_void,
     handle_id: u64,
 }
@@ -176,7 +176,7 @@ unsafe impl Send for BloodLibraryHandle {}
 unsafe impl Sync for BloodLibraryHandle {}
 
 impl BloodLibraryHandle {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn new(raw: *mut std::ffi::c_void) -> Self {
         Self {
             raw,
@@ -247,6 +247,12 @@ impl Drop for BloodLibraryHandle {
                 unix_dl::dlclose(self.raw);
             }
         }
+        #[cfg(windows)]
+        if !self.raw.is_null() {
+            unsafe {
+                win_dl::FreeLibrary(self.raw);
+            }
+        }
     }
 }
 
@@ -299,7 +305,37 @@ impl BloodDynamicPack {
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub unsafe fn open(path: impl AsRef<Path>) -> Result<Self, BloodLoadError> {
+        use std::os::windows::ffi::OsStrExt;
+
+        let mut wide: Vec<u16> = path.as_ref().as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(BloodLoadError::OpenFailed(
+                "path contains interior NUL code unit".into(),
+            ));
+        }
+        wide.push(0);
+        let raw = unsafe { win_dl::LoadLibraryW(wide.as_ptr()) };
+        if raw.is_null() {
+            let code = unsafe { win_dl::GetLastError() };
+            return Err(BloodLoadError::OpenFailed(format!(
+                "LoadLibraryW failed with Win32 error {code}"
+            )));
+        }
+
+        let library = Arc::new(BloodLibraryHandle::new(raw));
+        let vtable = unsafe { resolve_vtable(raw)? };
+        let entries = unsafe { vtable.read_manifest()? };
+        library.prime_current_thread_with(vtable.abi_version);
+        Ok(Self {
+            library,
+            vtable,
+            entries,
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub unsafe fn open(_path: impl AsRef<Path>) -> Result<Self, BloodLoadError> {
         Err(BloodLoadError::UnsupportedPlatform)
     }
@@ -380,7 +416,18 @@ unsafe fn resolve_symbol<T: Copy>(handle: *mut std::ffi::c_void, name: &'static 
     }
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+unsafe fn resolve_symbol<T: Copy>(handle: *mut std::ffi::c_void, name: &'static [u8]) -> Option<T> {
+    let ptr = unsafe { win_dl::GetProcAddress(handle, name.as_ptr().cast()) };
+    if ptr.is_null() {
+        None
+    } else {
+        // SAFETY: Caller specifies exact C function pointer signature matching `manifold-node-v1`.
+        Some(unsafe { std::mem::transmute_copy::<*const std::ffi::c_void, T>(&ptr) })
+    }
+}
+
+#[cfg(any(unix, windows))]
 unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtable, BloodLoadError> {
     macro_rules! req {
         ($sym:literal, $cstr:literal) => {
@@ -448,6 +495,19 @@ mod unix_dl {
         pub fn dlerror() -> *const c_char;
         #[cfg(target_os = "linux")]
         pub fn dlinfo(handle: *mut c_void, request: c_int, info: *mut c_void) -> c_int;
+    }
+}
+
+#[cfg(windows)]
+mod win_dl {
+    use std::ffi::{c_char, c_int, c_void};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+        pub fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *const c_void;
+        pub fn FreeLibrary(h_lib_module: *mut c_void) -> c_int;
+        pub fn GetLastError() -> u32;
     }
 }
 

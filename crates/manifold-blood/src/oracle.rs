@@ -8,11 +8,12 @@
 use std::any::Any;
 use std::time::Instant;
 
-use manifold_node::SignalKind;
 use manifold_node::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
     MAX_CUSTOM_PORTS,
 };
+use manifold_node::events::{EventKind, note_expression};
+use manifold_node::{FOA_CHANNELS, PARTIALS_BLOCK_FLOATS, SignalKind};
 use serde_json::{Value, json};
 
 use crate::adapter::{BloodArtifactIdentity, BloodNodeFactory};
@@ -234,7 +235,7 @@ where
         };
     }
 
-    let scenarios = vec![
+    let mut scenarios = vec![
         run_config_init_scenario(reference, candidate, sample_rate),
         run_impulse_scenario(reference, candidate, sample_rate, thresholds),
         run_multitone_scenario(reference, candidate, sample_rate, thresholds),
@@ -243,6 +244,14 @@ where
         run_invalid_param_and_fuzz_scenario(reference, candidate, sample_rate, thresholds),
         run_reset_determinism_scenario(reference, candidate, sample_rate, thresholds),
     ];
+    if spec_uses_midi(ref_spec) {
+        scenarios.push(run_midi_events_scenario(
+            reference,
+            candidate,
+            sample_rate,
+            thresholds,
+        ));
+    }
 
     let mut worst_max = 0.0_f32;
     let mut worst_rms = 0.0_f64;
@@ -325,8 +334,16 @@ where
     }
 }
 
-/// Fail closed when a node declares port signal kinds that this audio/control oracle
-/// does not independently stimulate and verify (such as `Midi`, `Partials`, `Ambisonics`).
+fn spec_uses_midi(spec: &CustomNodeSpec) -> bool {
+    spec.inputs
+        .iter()
+        .chain(spec.outputs.iter())
+        .any(|p| p.signal == SignalKind::Midi)
+}
+
+/// Fail closed when a node exceeds `MAX_CUSTOM_PORTS` or declares an unknown future signal kind.
+/// All five canonical Manifold signals (`Audio`, `Control`, `Midi`, `Partials`, `Ambisonics`)
+/// are independently stimulated and verified by this oracle.
 fn check_oracle_port_coverage(spec: &CustomNodeSpec) -> Result<(), String> {
     if spec.inputs.len() > MAX_CUSTOM_PORTS || spec.outputs.len() > MAX_CUSTOM_PORTS {
         return Err(format!(
@@ -334,20 +351,13 @@ fn check_oracle_port_coverage(spec: &CustomNodeSpec) -> Result<(), String> {
             spec.type_id
         ));
     }
-    for port in &spec.inputs {
-        if !matches!(port.signal, SignalKind::Audio | SignalKind::Control) {
-            return Err(format!(
-                "input port `{}` has signal {:?}, which is not yet verified by this oracle",
-                port.name, port.signal
-            ));
-        }
-    }
-    for port in &spec.outputs {
-        if !matches!(port.signal, SignalKind::Audio | SignalKind::Control) {
-            return Err(format!(
-                "output port `{}` has signal {:?}, which is not yet verified by this oracle",
-                port.name, port.signal
-            ));
+    for port in spec.inputs.iter().chain(spec.outputs.iter()) {
+        match port.signal {
+            SignalKind::Audio
+            | SignalKind::Control
+            | SignalKind::Midi
+            | SignalKind::Partials
+            | SignalKind::Ambisonics => {}
         }
     }
     Ok(())
@@ -499,6 +509,7 @@ fn run_impulse_scenario(
             &in_l,
             &in_r,
             &mut acc,
+            thresholds,
         ) {
             return failed("impulse_response", msg);
         }
@@ -539,6 +550,7 @@ fn run_multitone_scenario(
             &in_l,
             &in_r,
             &mut acc,
+            thresholds,
         ) {
             return failed("multitone_steady", msg);
         }
@@ -617,6 +629,7 @@ fn run_parameter_ramp_scenario(
                 &in_l,
                 &in_r,
                 &mut acc,
+                thresholds,
             ) {
                 return failed("parameter_ramp_and_step", msg);
             }
@@ -656,6 +669,7 @@ fn run_odd_block_sizes_scenario(
             &in_l,
             &in_r,
             &mut acc,
+            thresholds,
         ) {
             return failed("odd_block_sizes", msg);
         }
@@ -764,6 +778,7 @@ fn run_invalid_param_and_fuzz_scenario(
         &in_l,
         &in_r,
         &mut acc,
+        thresholds,
     ) {
         return failed("invalid_param_rejection", msg);
     }
@@ -803,6 +818,7 @@ fn run_reset_determinism_scenario(
             &prime_l,
             &prime_r,
             &mut dummy,
+            thresholds,
         ) {
             return failed("reset_determinism", msg);
         }
@@ -842,11 +858,99 @@ fn run_reset_determinism_scenario(
             &probe_l,
             &probe_r,
             &mut acc,
+            thresholds,
         ) {
             return failed("reset_determinism", msg);
         }
     }
     acc.finish("reset_determinism", thresholds)
+}
+
+fn run_midi_events_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> ScenarioResult {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return failed("midi_events", "prepare() failed");
+    };
+
+    let events: &[EventKind] = &[
+        EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 108,
+        },
+        EventKind::NoteOnId {
+            channel: 0,
+            note: 64,
+            note_id: 42,
+            velocity: 0.78,
+        },
+        EventKind::ControlChange {
+            channel: 0,
+            controller: 74,
+            value: 96,
+        },
+        EventKind::PitchBend {
+            channel: 0,
+            value: 9600,
+        },
+        EventKind::PolyPressure {
+            channel: 0,
+            note: 60,
+            pressure: 80,
+        },
+        EventKind::NoteExpression {
+            channel: 0,
+            note: 64,
+            expression_id: note_expression::BRIGHTNESS,
+            value: 0.65,
+        },
+        EventKind::NoteOffId {
+            channel: 0,
+            note: 64,
+            note_id: 42,
+        },
+        EventKind::NoteOff {
+            channel: 0,
+            note: 60,
+        },
+        EventKind::AllNotesOff,
+        EventKind::Panic,
+    ];
+
+    let mut acc = DiffAccum::default();
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+    for (step, &ev) in events.iter().enumerate() {
+        rn.send_event(ev);
+        cn.send_event(ev);
+        for i in 0..128 {
+            let t = (step * 128 + i) as f32 / sample_rate;
+            in_l[i] = 0.25 * (std::f32::consts::TAU * 220.0 * t).sin();
+            in_r[i] = 0.25 * (std::f32::consts::TAU * 330.0 * t).cos();
+        }
+        if let Err(msg) = step_and_compare(
+            spec,
+            &mut *rn,
+            &mut *cn,
+            sample_rate,
+            &in_l,
+            &in_r,
+            &mut acc,
+            thresholds,
+        ) {
+            return failed("midi_events", msg);
+        }
+    }
+    acc.finish("midi_events", thresholds)
 }
 
 fn measure_abba(
@@ -860,6 +964,16 @@ fn measure_abba(
     let mut rn = reference.prepare(&cfg, sample_rate, 128).ok()?;
     let mut cn = candidate.prepare(&cfg, sample_rate, 128).ok()?;
 
+    if spec.inputs.iter().any(|p| p.signal == SignalKind::Midi) {
+        let on = EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        };
+        rn.send_event(on);
+        cn.send_event(on);
+    }
+
     let mut in_l = [0.0_f32; 128];
     let mut in_r = [0.0_f32; 128];
     for i in 0..128 {
@@ -867,16 +981,12 @@ fn measure_abba(
         in_l[i] = 0.65 * (std::f32::consts::TAU * 220.0 * t).sin();
         in_r[i] = 0.55 * (std::f32::consts::TAU * 330.0 * t).cos();
     }
-    // Precompute all secondary input stimuli once OUTSIDE the timed ABBA loop so timing
+    // Precompute all typed input stimuli once OUTSIDE the timed ABBA loop so timing
     // measures pure DSP execution with zero per-block heap allocation or trig overhead.
-    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
-    let precomputed_secondary: Vec<(Vec<f32>, Vec<f32>)> = (1..in_count)
-        .map(|port| derive_secondary_input(&in_l, &in_r, port))
-        .collect();
+    let prepared_inputs = prepare_inputs(spec, &in_l, &in_r);
 
     let run_node = |node: &mut dyn CustomNode| -> f64 {
-        let mut out_l = [0.0_f32; 128];
-        let mut out_r = [0.0_f32; 128];
+        let (mut out_l, mut out_r) = alloc_out0(spec, 128);
         let mut extra_outputs = alloc_extra_outputs(spec, 128);
         let mut sink = 0.0_f32;
         let t0 = Instant::now();
@@ -885,14 +995,13 @@ fn measure_abba(
                 spec,
                 node,
                 sample_rate,
-                &in_l,
-                &in_r,
-                &precomputed_secondary,
+                128,
+                &prepared_inputs,
                 &mut out_l,
                 &mut out_r,
                 &mut extra_outputs,
             );
-            sink += out_l[0];
+            sink += out_l.first().copied().unwrap_or(0.0);
         }
         std::hint::black_box(sink);
         t0.elapsed().as_secs_f64() * 1000.0
@@ -926,6 +1035,92 @@ fn measure_abba(
     })
 }
 
+enum PortInputBuf {
+    Audio { left: Vec<f32>, right: Vec<f32> },
+    Control { mono: Vec<f32> },
+    Ambisonics { foa: Vec<f32> },
+    Partials { block: Vec<f32> },
+    Midi,
+}
+
+fn prepare_inputs(spec: &CustomNodeSpec, in_l: &[f32], in_r: &[f32]) -> Vec<PortInputBuf> {
+    let frames = in_l.len();
+    spec.inputs
+        .iter()
+        .enumerate()
+        .take(MAX_CUSTOM_PORTS)
+        .map(|(port, desc)| match desc.signal {
+            SignalKind::Audio => {
+                if port == 0 {
+                    PortInputBuf::Audio {
+                        left: in_l.to_vec(),
+                        right: in_r.to_vec(),
+                    }
+                } else {
+                    let (left, right) = derive_secondary_input(in_l, in_r, port);
+                    PortInputBuf::Audio { left, right }
+                }
+            }
+            SignalKind::Control => {
+                if port == 0 {
+                    PortInputBuf::Control {
+                        mono: in_l.to_vec(),
+                    }
+                } else {
+                    let (mono, _) = derive_secondary_input(in_l, in_r, port);
+                    PortInputBuf::Control { mono }
+                }
+            }
+            SignalKind::Ambisonics => {
+                // 4 distinct ACN/SN3D channels [W, Y, Z, X] so swapping or dropping any
+                // ambisonic plane produces an immediate parity failure.
+                let mut foa = vec![0.0_f32; frames * FOA_CHANNELS];
+                let port_phase = (port as f32 + 1.0) * 0.37;
+                for i in 0..frames {
+                    let l = in_l[i];
+                    let r = in_r[i];
+                    let t = i as f32 * 0.05 + port_phase;
+                    foa[i] = std::f32::consts::FRAC_1_SQRT_2 * (l + r); // W (omni)
+                    foa[frames + i] = 0.55 * (l - r) + 0.12 * t.sin(); // Y (left-right)
+                    foa[frames * 2 + i] = 0.35 * l * t.cos() - 0.20 * r; // Z (up-down)
+                    foa[frames * 3 + i] = 0.45 * (l + 0.5 * r) * t.sin(); // X (front-back)
+                }
+                PortInputBuf::Ambisonics { foa }
+            }
+            SignalKind::Partials => {
+                // Valid deterministic 16-partial harmonic table [revision, count, f0, (ratio, amp, phase, detune)...].
+                let mut block = vec![0.0_f32; PARTIALS_BLOCK_FLOATS];
+                let seed =
+                    in_l.first().copied().unwrap_or(0.0) + in_r.last().copied().unwrap_or(0.0);
+                block[0] = (port as f32 + 1.0) + (seed.abs() * 10.0).floor();
+                block[1] = 16.0;
+                block[2] = 110.0 + 27.5 * (port as f32) + 15.0 * seed.clamp(-1.0, 1.0);
+                for h in 0..16usize {
+                    let base = 3 + h * 4;
+                    let n = (h + 1) as f32;
+                    block[base] = n;
+                    block[base + 1] = 0.85 / n.powf(1.1);
+                    block[base + 2] =
+                        ((h as f32 * 0.41 + port as f32 * 0.19) % 1.0) * std::f32::consts::TAU;
+                    block[base + 3] = 0.002 * ((h as f32) - 7.5);
+                }
+                PortInputBuf::Partials { block }
+            }
+            SignalKind::Midi => PortInputBuf::Midi,
+        })
+        .collect()
+}
+
+fn alloc_out0(spec: &CustomNodeSpec, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    match spec.outputs.first().map(|p| p.signal) {
+        Some(SignalKind::Ambisonics) => {
+            (vec![0.0_f32; frames * FOA_CHANNELS], vec![0.0_f32; frames])
+        }
+        Some(SignalKind::Partials) => (vec![0.0_f32; PARTIALS_BLOCK_FLOATS], vec![0.0_f32; frames]),
+        _ => (vec![0.0_f32; frames], vec![0.0_f32; frames]),
+    }
+}
+
 fn alloc_extra_outputs(spec: &CustomNodeSpec, frames: usize) -> Vec<Vec<f32>> {
     spec.outputs
         .iter()
@@ -933,7 +1128,9 @@ fn alloc_extra_outputs(spec: &CustomNodeSpec, frames: usize) -> Vec<Vec<f32>> {
         .map(|port| match port.signal {
             SignalKind::Audio => vec![0.0_f32; frames * 2],
             SignalKind::Control => vec![0.0_f32; frames],
-            _ => Vec::new(),
+            SignalKind::Ambisonics => vec![0.0_f32; frames * FOA_CHANNELS],
+            SignalKind::Partials => vec![0.0_f32; PARTIALS_BLOCK_FLOATS],
+            SignalKind::Midi => Vec::new(),
         })
         .collect()
 }
@@ -961,46 +1158,49 @@ fn process_one_precomputed(
     spec: &CustomNodeSpec,
     node: &mut dyn CustomNode,
     sample_rate: f32,
-    in_l: &[f32],
-    in_r: &[f32],
-    extra_in_storage: &[(Vec<f32>, Vec<f32>)],
+    frames: usize,
+    prepared_inputs: &[PortInputBuf],
     out_l: &mut [f32],
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
 ) {
-    let frames = in_l.len();
     let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
     let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
 
     let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
     let mut input_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
     let mut input_right: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
-    for (idx, port) in spec.inputs.iter().enumerate().take(in_count) {
+    for (idx, (port, buf)) in spec
+        .inputs
+        .iter()
+        .zip(prepared_inputs.iter())
+        .enumerate()
+        .take(in_count)
+    {
         input_signals[idx] = port.signal;
-        match port.signal {
-            SignalKind::Audio => {
-                if idx == 0 {
-                    input_left[idx] = in_l;
-                    input_right[idx] = in_r;
-                } else {
-                    input_left[idx] = &extra_in_storage[idx - 1].0;
-                    input_right[idx] = &extra_in_storage[idx - 1].1;
-                }
+        match buf {
+            PortInputBuf::Audio { left, right } => {
+                input_left[idx] = left;
+                input_right[idx] = right;
             }
-            SignalKind::Control => {
-                if idx == 0 {
-                    input_left[idx] = in_l;
-                } else {
-                    input_left[idx] = &extra_in_storage[idx - 1].0;
-                }
+            PortInputBuf::Control { mono } => {
+                input_left[idx] = mono;
             }
-            _ => {}
+            PortInputBuf::Ambisonics { foa } => {
+                input_left[idx] = foa;
+            }
+            PortInputBuf::Partials { block } => {
+                input_left[idx] = block;
+            }
+            PortInputBuf::Midi => {}
         }
     }
     let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
     for (idx, port) in spec.outputs.iter().enumerate().take(out_count) {
         output_signals[idx] = port.signal;
     }
+    out_l.fill(0.0);
+    out_r.fill(0.0);
     for buf in extra_outputs.iter_mut() {
         buf.fill(0.0);
     }
@@ -1032,23 +1232,64 @@ fn process_one(
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
 ) {
-    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
-    let extra_in_storage: Vec<(Vec<f32>, Vec<f32>)> = (1..in_count)
-        .map(|port| derive_secondary_input(in_l, in_r, port))
-        .collect();
+    let prepared = prepare_inputs(spec, in_l, in_r);
     process_one_precomputed(
         spec,
         node,
         sample_rate,
-        in_l,
-        in_r,
-        &extra_in_storage,
+        in_l.len(),
+        &prepared,
         out_l,
         out_r,
         extra_outputs,
     );
 }
 
+fn midi_events_match(a: EventKind, b: EventKind, tol: f32) -> bool {
+    match (a, b) {
+        (
+            EventKind::NoteOnId {
+                channel: ca,
+                note: na,
+                note_id: ida,
+                velocity: va,
+            },
+            EventKind::NoteOnId {
+                channel: cb,
+                note: nb,
+                note_id: idb,
+                velocity: vb,
+            },
+        ) => ca == cb && na == nb && ida == idb && (va - vb).abs() <= tol,
+        (
+            EventKind::NoteExpression {
+                channel: ca,
+                note: na,
+                expression_id: ea,
+                value: va,
+            },
+            EventKind::NoteExpression {
+                channel: cb,
+                note: nb,
+                expression_id: eb,
+                value: vb,
+            },
+        ) => ca == cb && na == nb && ea == eb && (va - vb).abs() <= f64::from(tol),
+        (
+            EventKind::Control {
+                index: ia,
+                value: va,
+            },
+            EventKind::Control {
+                index: ib,
+                value: vb,
+            },
+        ) => ia == ib && (va - vb).abs() <= tol,
+        _ => a == b,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn step_and_compare(
     spec: &CustomNodeSpec,
     rn: &mut dyn CustomNode,
@@ -1057,12 +1298,11 @@ fn step_and_compare(
     in_l: &[f32],
     in_r: &[f32],
     acc: &mut DiffAccum,
+    thresholds: OracleThresholds,
 ) -> Result<(), String> {
     let frames = in_l.len();
-    let mut rl = vec![0.0_f32; frames];
-    let mut rr = vec![0.0_f32; frames];
-    let mut cl = vec![0.0_f32; frames];
-    let mut cr = vec![0.0_f32; frames];
+    let (mut rl, mut rr) = alloc_out0(spec, frames);
+    let (mut cl, mut cr) = alloc_out0(spec, frames);
     let mut r_extra = alloc_extra_outputs(spec, frames);
     let mut c_extra = alloc_extra_outputs(spec, frames);
 
@@ -1118,7 +1358,29 @@ fn step_and_compare(
                     acc.push(rl[i], cl[i]);
                 }
             }
-            _ => {}
+            SignalKind::Ambisonics => {
+                for i in 0..(frames * FOA_CHANNELS) {
+                    if !cl[i].is_finite() || !rl[i].is_finite() {
+                        return Err(format!(
+                            "non-finite FOA output port 0 sample {i}: rust={}, blood={}",
+                            rl[i], cl[i]
+                        ));
+                    }
+                    acc.push(rl[i], cl[i]);
+                }
+            }
+            SignalKind::Partials => {
+                for i in 0..PARTIALS_BLOCK_FLOATS {
+                    if !cl[i].is_finite() || !rl[i].is_finite() {
+                        return Err(format!(
+                            "non-finite partials output port 0 element {i}: rust={}, blood={}",
+                            rl[i], cl[i]
+                        ));
+                    }
+                    acc.push(rl[i], cl[i]);
+                }
+            }
+            SignalKind::Midi => {}
         }
     }
 
@@ -1133,6 +1395,28 @@ fn step_and_compare(
             acc.push(rv, cv);
         }
     }
+
+    if spec.outputs.iter().any(|p| p.signal == SignalKind::Midi) {
+        let mut r_midi = [(0usize, EventKind::AllNotesOff); 64];
+        let mut c_midi = [(0usize, EventKind::AllNotesOff); 64];
+        let r_len = rn.drain_midi_output(&mut r_midi);
+        let c_len = cn.drain_midi_output(&mut c_midi);
+        if r_len != c_len {
+            return Err(format!(
+                "MIDI output count mismatch: rust={r_len}, blood={c_len}"
+            ));
+        }
+        for idx in 0..r_len {
+            let (rp, re) = r_midi[idx];
+            let (cp, ce) = c_midi[idx];
+            if rp != cp || !midi_events_match(re, ce, thresholds.max_abs_diff) {
+                return Err(format!(
+                    "MIDI output event #{idx} mismatch: rust=({rp}, {re:?}), blood=({cp}, {ce:?})"
+                ));
+            }
+        }
+    }
+
     Ok(())
 }
 

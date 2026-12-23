@@ -479,9 +479,9 @@ mod tests {
             "broken secondary output candidate should fail"
         );
 
-        // Node declaring MIDI ports must fail closed instead of blindly passing.
-        struct MidiOnlyFactory(CustomNodeSpec);
-        impl CustomNodeFactory for MidiOnlyFactory {
+        // Node exceeding MAX_CUSTOM_PORTS must fail closed (`port_signal_coverage`).
+        struct TooManyPortsFactory(CustomNodeSpec);
+        impl CustomNodeFactory for TooManyPortsFactory {
             fn spec(&self) -> &CustomNodeSpec {
                 &self.0
             }
@@ -494,22 +494,253 @@ mod tests {
                 Err(GraphError::InvalidPreparation)
             }
         }
+        let oversized_spec = CustomNodeSpec {
+            type_id: "test/oversized".into(),
+            display_name: "Oversized".into(),
+            version: "0.1.0".into(),
+            inputs: (0..(manifold_node::custom_node::MAX_CUSTOM_PORTS + 1))
+                .map(|i| CustomPortSpec::audio(format!("in_{i}")))
+                .collect(),
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+        let of = TooManyPortsFactory(oversized_spec);
+        let over_report = evaluate_equivalence(&of, &of, 48_000.0, thresholds);
+        assert!(!over_report.passed);
+        assert!(
+            over_report
+                .scenarios
+                .iter()
+                .any(|s| s.name == "port_signal_coverage" && !s.passed)
+        );
+
+        // Full 5-signal oracle coverage: Ambisonics (FOA 4-plane), Partials (131 floats), and MIDI!
+        struct FoaNode {
+            swap_yz: bool,
+        }
+        impl CustomNode for FoaNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let f = ctx.frames();
+                let Some([iw, iy, iz, ix]) = ctx.input_ambisonics(0) else {
+                    return;
+                };
+                let Some([ow, oy, oz, ox]) = ctx.output_ambisonics(0) else {
+                    return;
+                };
+                ow[..f].copy_from_slice(&iw[..f]);
+                if self.swap_yz {
+                    oy[..f].copy_from_slice(&iz[..f]);
+                    oz[..f].copy_from_slice(&iy[..f]);
+                } else {
+                    oy[..f].copy_from_slice(&iy[..f]);
+                    oz[..f].copy_from_slice(&iz[..f]);
+                }
+                ox[..f].copy_from_slice(&ix[..f]);
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+        }
+        struct FoaFactory {
+            spec: CustomNodeSpec,
+            swap_yz: bool,
+        }
+        impl CustomNodeFactory for FoaFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _c: &CustomNodeConfig,
+                _sr: f32,
+                _mf: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaNode {
+                    swap_yz: self.swap_yz,
+                }))
+            }
+        }
+        let foa_spec = CustomNodeSpec {
+            type_id: "test/foa-rot".into(),
+            display_name: "FOA Rot".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::ambisonics("foa_in")],
+            outputs: vec![CustomPortSpec::ambisonics("foa_out")],
+            parameters: vec![],
+        };
+        let foa_ref = FoaFactory {
+            spec: foa_spec.clone(),
+            swap_yz: false,
+        };
+        let foa_ok = evaluate_equivalence(&foa_ref, &foa_ref, 48_000.0, thresholds);
+        assert!(
+            foa_ok.passed,
+            "FOA clean oracle failed: {}",
+            foa_ok.summary_reason
+        );
+        let foa_bad = FoaFactory {
+            spec: foa_spec,
+            swap_yz: true,
+        };
+        let foa_fail = evaluate_equivalence(&foa_ref, &foa_bad, 48_000.0, thresholds);
+        assert!(!foa_fail.passed, "FOA Y/Z swap must fail oracle");
+
+        struct PartialsNode {
+            skew: f32,
+        }
+        impl CustomNode for PartialsNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let Some(inp) = ctx.input_partials(0) else {
+                    return;
+                };
+                let Some(out) = ctx.output_partials(0) else {
+                    return;
+                };
+                let n = inp.len().min(out.len());
+                out[..n].copy_from_slice(&inp[..n]);
+                if n > 4 {
+                    out[4] *= 1.0 + self.skew;
+                }
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+        }
+        struct PartialsFactory {
+            spec: CustomNodeSpec,
+            skew: f32,
+        }
+        impl CustomNodeFactory for PartialsFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _c: &CustomNodeConfig,
+                _sr: f32,
+                _mf: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(PartialsNode { skew: self.skew }))
+            }
+        }
+        let partials_spec = CustomNodeSpec {
+            type_id: "test/partials-thru".into(),
+            display_name: "Partials Thru".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::partials("p_in")],
+            outputs: vec![CustomPortSpec::partials("p_out")],
+            parameters: vec![],
+        };
+        let p_ref = PartialsFactory {
+            spec: partials_spec.clone(),
+            skew: 0.0,
+        };
+        let p_ok = evaluate_equivalence(&p_ref, &p_ref, 48_000.0, thresholds);
+        assert!(
+            p_ok.passed,
+            "Partials clean oracle failed: {}",
+            p_ok.summary_reason
+        );
+        let p_bad = PartialsFactory {
+            spec: partials_spec,
+            skew: 0.15,
+        };
+        let p_fail = evaluate_equivalence(&p_ref, &p_bad, 48_000.0, thresholds);
+        assert!(!p_fail.passed, "Partials skew must fail oracle");
+
+        struct MidiEchoNode {
+            drop_panic: bool,
+            queue: Vec<(usize, manifold_node::events::EventKind)>,
+        }
+        impl CustomNode for MidiEchoNode {
+            fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {}
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn send_event(&mut self, event: manifold_node::events::EventKind) {
+                if self.drop_panic && matches!(event, manifold_node::events::EventKind::Panic) {
+                    return;
+                }
+                self.queue.push((0, event));
+            }
+            fn drain_midi_output(
+                &mut self,
+                out: &mut [(usize, manifold_node::events::EventKind)],
+            ) -> usize {
+                let n = self.queue.len().min(out.len());
+                for (dst, src) in out.iter_mut().zip(self.queue.drain(..n)) {
+                    *dst = src;
+                }
+                n
+            }
+        }
+        struct MidiEchoFactory {
+            spec: CustomNodeSpec,
+            drop_panic: bool,
+        }
+        impl CustomNodeFactory for MidiEchoFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _c: &CustomNodeConfig,
+                _sr: f32,
+                _mf: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(MidiEchoNode {
+                    drop_panic: self.drop_panic,
+                    queue: Vec::new(),
+                }))
+            }
+        }
         let midi_spec = CustomNodeSpec {
-            type_id: "test/midi-gen".into(),
-            display_name: "MIDI Gen".into(),
+            type_id: "test/midi-echo".into(),
+            display_name: "MIDI Echo".into(),
             version: "0.1.0".into(),
             inputs: vec![CustomPortSpec::midi("midi_in")],
             outputs: vec![CustomPortSpec::midi("midi_out")],
             parameters: vec![],
         };
-        let mf = MidiOnlyFactory(midi_spec);
-        let midi_report = evaluate_equivalence(&mf, &mf, 48_000.0, thresholds);
-        assert!(!midi_report.passed);
+        let m_ref = MidiEchoFactory {
+            spec: midi_spec.clone(),
+            drop_panic: false,
+        };
+        let m_ok = evaluate_equivalence(&m_ref, &m_ref, 48_000.0, thresholds);
         assert!(
-            midi_report
+            m_ok.passed,
+            "MIDI clean oracle failed: {}",
+            m_ok.summary_reason
+        );
+        assert!(
+            m_ok.scenarios
+                .iter()
+                .any(|s| s.name == "midi_events" && s.passed),
+            "MIDI node must run midi_events scenario"
+        );
+        let m_bad = MidiEchoFactory {
+            spec: midi_spec,
+            drop_panic: true,
+        };
+        let m_fail = evaluate_equivalence(&m_ref, &m_bad, 48_000.0, thresholds);
+        assert!(
+            !m_fail.passed,
+            "MIDI candidate dropping Panic must fail oracle"
+        );
+        assert!(
+            m_fail
                 .scenarios
                 .iter()
-                .any(|s| s.name == "port_signal_coverage" && !s.passed)
+                .any(|s| s.name == "midi_events" && !s.passed)
         );
 
         // P1 #4: Tail mismatch (e.g. 192,000 samples vs 0) MUST fail `config_init`!
@@ -2032,6 +2263,53 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         .expect("lower comb.rs with 4 Ring delay lines");
         assert!(comb_pkg.lib_blood.contains("ring_read("));
 
+        let sd_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/stereo_delay.rs"))
+                .expect("read stereo_delay.rs");
+        let sd_factory = manifold_pack_fx::pack::stereo_delay_factory();
+        let sd_pkg = lower_rust_dsp_to_blood(
+            &sd_src,
+            &LowerConfig {
+                package_name: "lowered_stereo_delay",
+                struct_name: Some("StereoDelay"),
+                spec: sd_factory.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "fn_defaults()".into(),
+                    blood_type: "[f32; 16]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(4.0),
+            },
+        )
+        .expect("lower stereo_delay.rs with Ring + DcBlocker + soft_ceiling");
+        assert!(sd_pkg.lib_blood.contains("dc_blocker_level("));
+        assert!(sd_pkg.lib_blood.contains("soft_ceiling("));
+
+        let bc_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/bitcrusher.rs"))
+                .expect("read bitcrusher.rs");
+        let bc_factory = manifold_pack_fx::pack::bit_crusher_factory();
+        let bc_pkg = lower_rust_dsp_to_blood(
+            &bc_src,
+            &LowerConfig {
+                package_name: "lowered_bit_crusher",
+                struct_name: Some("BitCrusher"),
+                spec: bc_factory.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower bitcrusher.rs with sidechain bus_b logic modes");
+        assert!(bc_pkg.lib_blood.contains("fn_quantize_code("));
+
         let conv_src =
             std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs"))
                 .expect("read convolver.rs");
@@ -2334,20 +2612,19 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             shadow_pkg.lib_blood
         );
         assert!(
-            shadow_pkg
-                .lib_blood
-                .contains("out_r.write_at(__ci, in_r.read_at(__ci))"),
+            shadow_pkg.lib_blood.contains("out_r.write_at(__ci_")
+                && shadow_pkg.lib_blood.contains(", in_r.read_at(__ci_"),
             "outer `scratch` binding must be restored after nested block exits\n{}",
             shadow_pkg.lib_blood
         );
         // `for i in self.advance()..self.n` must evaluate start BEFORE end into collision-free temps!
         let pos_start = shadow_pkg
             .lib_blood
-            .find("let __start_0: u64 = dsp_advance(mut s)")
+            .find(": u64 = dsp_advance(mut s)")
             .expect("start bound lowered");
         let pos_end = shadow_pkg
             .lib_blood
-            .find("let __end_0: u64 = s.n")
+            .find(": u64 = s.n")
             .expect("end bound lowered");
         assert!(
             pos_start < pos_end,

@@ -1,13 +1,15 @@
 //! Multi-node `manifold-pack-fx` Rust-DSP → Blood sweep + Step 2 Equivalence Oracle.
 //!
-//! Takes 7 REAL, unmodified production Rust files straight from `crates/manifold-pack-fx/src/`:
+//! Takes 9 REAL, unmodified production Rust files straight from `crates/manifold-pack-fx/src/`:
 //!   1. `mid_side.rs`          (`manifold/mid-side` — pure linear stereo DSP)
 //!   2. `noise_gate.rs`        (`manifold/noise-gate` — hysteresis + sidechain + dB meter)
 //!   3. `transient_shaper.rs`  (`manifold/transient-shaper` — `[f32; 4]` arrays + `fast_exp2` + dual envelopes)
 //!   4. `compressor.rs`        (`manifold/compressor` — `[f32; 12]` + `fast_lin_to_db`/`fast_db_to_lin` + sidechain)
 //!   5. `allpass.rs`           (`manifold/allpass` — stereo Catmull-Rom `Ring` delay lines + `Clock` + `SleepGate`)
 //!   6. `comb.rs`              (`manifold/comb` — 4 `Ring` delay lines + `Clock` + `SleepGate`)
-//!   7. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
+//!   7. `stereo_delay.rs`      (`manifold/stereo-delay` — 16-param stereo delay + `Ring` + `DcBlocker` + `soft_ceiling` + ducking + ping-pong)
+//!   8. `bitcrusher.rs`        (`manifold/bit-crusher` — bit/rate reduction + dual-input sidechain logic modes)
+//!   9. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
 //!
 //! For each lowered node:
 //!   - Emits standalone Blood `manifold-node-v1` package with `@overflow(wrap)` and `@budget(max_heap_allocs: 0)`
@@ -384,7 +386,57 @@ fn main() {
         &mut manifest,
     );
 
-    // 7. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 7. manifold/stereo-delay (16-param stereo Ring + Clock + DcBlocker + soft_ceiling + ducking + ping-pong!)
+    let sd_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/stereo_delay.rs")).unwrap();
+    let sd_rust = manifold_pack_fx::pack::stereo_delay_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/stereo_delay.rs",
+        &sd_src,
+        &LowerConfig {
+            package_name: "lowered_stereo_delay",
+            struct_name: Some("StereoDelay"),
+            spec: sd_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "fn_defaults()".into(),
+                blood_type: "[f32; 16]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(4.0),
+        },
+        &sd_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 8. manifold/bit-crusher (5-param bit/rate crusher + dual-input sidechain logic modes!)
+    let bc_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/bitcrusher.rs")).unwrap();
+    let bc_rust = manifold_pack_fx::pack::bit_crusher_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/bitcrusher.rs",
+        &bc_src,
+        &LowerConfig {
+            package_name: "lowered_bit_crusher",
+            struct_name: Some("BitCrusher"),
+            spec: bc_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 5]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &bc_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 9. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
