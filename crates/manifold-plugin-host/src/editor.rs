@@ -581,19 +581,91 @@ pub struct EditorBundle {
     pub assets: PathBuf,
 }
 
-/// Linux child editor: `manifold-editor` in `module_dir` plus web editor assets.
-pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
-    let program = module_dir.join(CHILD_EDITOR_BINARY);
-    let has_entry = assets.join("index.html").is_file();
-    (program.is_file() && has_entry).then_some(EditorBundle { program, assets })
+fn resolve_editor_program(module_dir: &Path, runtime_override: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = runtime_override
+        && path.is_file()
+    {
+        return Some(path);
+    }
+    if let Some(path) = option_env!("MANIFOLD_EDITOR_BIN")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
+    }
+    let sibling = module_dir.join(CHILD_EDITOR_BINARY);
+    sibling.is_file().then_some(sibling)
 }
 
-/// Embedded native editor: the WebView loads the shared asset root.
-pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBundle> {
-    let has_entry = assets.join("index.html").is_file() || assets.join("filter.html").is_file();
-    has_entry.then_some(EditorBundle {
-        program: module,
+fn resolve_editor_assets(
+    default_assets: PathBuf,
+    runtime_override: Option<PathBuf>,
+    allow_filter_html: bool,
+) -> Option<PathBuf> {
+    let has_entry = |dir: &Path| {
+        dir.join("index.html").is_file() || (allow_filter_html && dir.join("filter.html").is_file())
+    };
+    if let Some(dir) = runtime_override
+        && has_entry(&dir)
+    {
+        return Some(dir);
+    }
+    if let Some(dir) = option_env!("MANIFOLD_EDITOR_ASSETS_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        && has_entry(&dir)
+    {
+        return Some(dir);
+    }
+    has_entry(&default_assets).then_some(default_assets)
+}
+
+/// Linux child editor: resolves `manifold-editor` from `MANIFOLD_EDITOR_BIN`
+/// (runtime or compile-time) or `module_dir`, and web assets from
+/// `MANIFOLD_EDITOR_ASSETS_DIR` (runtime or compile-time), `assets`, or
+/// `"--embedded"` when the editor binary carries embedded assets.
+pub fn child_editor_bundle(module_dir: &Path, assets: PathBuf) -> Option<EditorBundle> {
+    child_editor_bundle_with_overrides(
+        module_dir,
         assets,
+        std::env::var_os("MANIFOLD_EDITOR_BIN")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        std::env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    )
+}
+
+fn child_editor_bundle_with_overrides(
+    module_dir: &Path,
+    assets: PathBuf,
+    program_override: Option<PathBuf>,
+    assets_override: Option<PathBuf>,
+) -> Option<EditorBundle> {
+    let program = resolve_editor_program(module_dir, program_override)?;
+    let resolved_assets = resolve_editor_assets(assets, assets_override, false)
+        .unwrap_or_else(|| PathBuf::from("--embedded"));
+    Some(EditorBundle {
+        program,
+        assets: resolved_assets,
+    })
+}
+
+/// Embedded native editor: the WebView loads the shared asset root
+/// (honoring `MANIFOLD_EDITOR_ASSETS_DIR` runtime/compile-time overrides first).
+pub fn native_editor_bundle(module: PathBuf, assets: PathBuf) -> Option<EditorBundle> {
+    let resolved_assets = resolve_editor_assets(
+        assets,
+        std::env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        true,
+    )?;
+    Some(EditorBundle {
+        program: module,
+        assets: resolved_assets,
     })
 }
 
@@ -669,9 +741,8 @@ pub fn loaded_module_path() -> Option<PathBuf> {
     if unsafe { libc::dladdr(address, &mut info) } == 0 || info.dli_fname.is_null() {
         return None;
     }
-    Some(PathBuf::from(
-        unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?,
-    ))
+    let path = PathBuf::from(unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?);
+    Some(path.canonicalize().unwrap_or(path))
 }
 
 #[cfg(target_os = "windows")]
@@ -1417,5 +1488,66 @@ mod tests {
                 .decode(&json!({"kind":"gesture-begin","id":id,"version":2}).to_string())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn child_editor_bundle_supports_overrides_sibling_and_embedded_fallback() {
+        let base = std::env::temp_dir().join(format!(
+            "manifold-editor-bundle-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let mod_dir = base.join("lib/clap");
+        let libexec = base.join("libexec");
+        let sibling_assets = mod_dir.join("assets");
+        let custom_assets = base.join("share/manifold/editor");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::create_dir_all(&libexec).unwrap();
+        std::fs::create_dir_all(&custom_assets).unwrap();
+
+        let override_bin = libexec.join("manifold-editor");
+        std::fs::write(&override_bin, b"#!/bin/sh\n").unwrap();
+        std::fs::write(custom_assets.join("index.html"), b"<html></html>").unwrap();
+
+        // 1. Missing binary -> None.
+        assert!(
+            child_editor_bundle_with_overrides(&mod_dir, sibling_assets.clone(), None, None)
+                .is_none()
+        );
+
+        // 2. Override binary + no on-disk assets -> falls back to `--embedded`.
+        let embedded = child_editor_bundle_with_overrides(
+            &mod_dir,
+            sibling_assets.clone(),
+            Some(override_bin.clone()),
+            None,
+        )
+        .expect("override bin with embedded fallback");
+        assert_eq!(embedded.program, override_bin);
+        assert_eq!(embedded.assets, PathBuf::from("--embedded"));
+
+        // 3. Override binary + override assets dir -> uses custom assets dir.
+        let custom = child_editor_bundle_with_overrides(
+            &mod_dir,
+            sibling_assets.clone(),
+            Some(override_bin.clone()),
+            Some(custom_assets.clone()),
+        )
+        .expect("override bin + custom assets");
+        assert_eq!(custom.program, override_bin);
+        assert_eq!(custom.assets, custom_assets);
+
+        // 4. Classic sibling layout still works with zero overrides.
+        let sibling_bin = mod_dir.join(CHILD_EDITOR_BINARY);
+        std::fs::write(&sibling_bin, b"#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(&sibling_assets).unwrap();
+        std::fs::write(sibling_assets.join("index.html"), b"<html></html>").unwrap();
+        let classic =
+            child_editor_bundle_with_overrides(&mod_dir, sibling_assets.clone(), None, None)
+                .expect("classic sibling layout");
+        assert_eq!(classic.program, sibling_bin);
+        assert_eq!(classic.assets, sibling_assets);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
