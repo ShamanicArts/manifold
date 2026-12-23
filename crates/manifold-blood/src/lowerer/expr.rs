@@ -491,26 +491,45 @@ pub(super) fn lower_expr(
                 )));
             };
             let is_ctor_self_struct = target_name == ctx.current_self_struct_name();
+            if is_ctor_self_struct
+                && ctx.current_self_owns_heap()
+                && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
+            {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "discarded or non-returned heap-owning `{target_name}` construction would leak `RtMem`"
+                )));
+            }
+            let saved_ctor_ret = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
             let mut parts = Vec::new();
             for fv in fields {
                 let Member::Named(id) = &fv.member else {
+                    ctx.in_ctor_return_expr = saved_ctor_ret;
                     return Err(LowerError::UnsupportedConstruct(
                         "unnamed struct field init".into(),
                     ));
                 };
                 let fname = id.to_string();
                 let fty = target_fields.get(&fname).copied();
-                let field_allows_heap_init =
-                    is_ctor_self_struct && fty.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
+                let field_allows_heap_init = is_ctor_self_struct
+                    && ctx.in_ctor
+                    && saved_ctor_ret
+                    && fty.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
                 let saved_init = std::mem::replace(
                     &mut ctx.in_primary_struct_field_init,
                     field_allows_heap_init,
                 );
                 let val_res = lower_expr(&fv.expr, ctx, fty);
                 ctx.in_primary_struct_field_init = saved_init;
-                let val = val_res?;
+                let val = match val_res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        ctx.in_ctor_return_expr = saved_ctor_ret;
+                        return Err(e);
+                    }
+                };
                 parts.push(format!("{fname}: {val}"));
             }
+            ctx.in_ctor_return_expr = saved_ctor_ret;
             Ok(format!("{target_name} {{ {} }}", parts.join(", ")))
         }
         Expr::Array(arr) => {
@@ -706,7 +725,10 @@ pub(super) fn lower_expr(
         }
         Expr::Return(ExprReturn { expr: val, .. }) => {
             let ret_s = if let Some(v) = val {
-                let e = lower_expr(v, ctx, ctx.current_fn_ret_ty)?;
+                let prev_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, ctx.in_ctor);
+                let e_res = lower_expr(v, ctx, ctx.current_fn_ret_ty);
+                ctx.in_ctor_return_expr = prev_cr;
+                let e = e_res?;
                 format!("return {e}")
             } else {
                 "return".to_string()
@@ -1283,13 +1305,40 @@ pub(super) fn lower_call(
                 if method == "default" && args.is_empty() && ctx.helpers[hidx].has_default {
                     return Ok(format!("h_{hname}_default()"));
                 }
+                if ctx.helpers[hidx].owns_heap
+                    && ctx.helpers[hidx].method_return_types.get(method)
+                        == Some(&ValueType::Elem(ElemType::Helper(hidx)))
+                    && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
+                {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "discarded or non-returned heap-owning `{hname}::{method}` call would leak `RtMem`"
+                    )));
+                }
+                let saved_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
                 let mut lowered = Vec::new();
                 for a in args {
                     let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
-                    lowered.push(lower_expr(a, ctx, ty)?);
+                    match lower_expr(a, ctx, ty) {
+                        Ok(s) => lowered.push(s),
+                        Err(e) => {
+                            ctx.in_ctor_return_expr = saved_cr;
+                            return Err(e);
+                        }
+                    }
                 }
+                ctx.in_ctor_return_expr = saved_cr;
                 return Ok(format!("h_{hname}_{method}({})", lowered.join(", ")));
             }
+            if ctx.uses_ring
+                && ctx.ctor_methods.contains(method)
+                && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
+            {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "discarded or non-returned heap-owning `{}::{method}` call would leak `RtMem`",
+                    ctx.struct_name
+                )));
+            }
+            let saved_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
             let mut_flags = ctx
                 .method_mut_params
                 .get(method)
@@ -1308,13 +1357,25 @@ pub(super) fn lower_call(
                 if slice_flags.get(idx).copied().unwrap_or(false)
                     && infer_expr_type(a, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
                 {
-                    let e = lower_expr(a, ctx, None)?;
+                    let e = match lower_expr(a, ctx, None) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            ctx.in_ctor_return_expr = saved_cr;
+                            return Err(e);
+                        }
+                    };
                     lowered.push(format!("std.ffi.Ptr.as_const<f32>({e}.ptr)"));
                     lowered.push(format!("{e}.len"));
                     continue;
                 }
                 let ty = infer_expr_type(a, ctx).or(Some(ValueType::Elem(ElemType::F32)));
-                let e = lower_expr(a, ctx, ty)?;
+                let e = match lower_expr(a, ctx, ty) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        ctx.in_ctor_return_expr = saved_cr;
+                        return Err(e);
+                    }
+                };
                 if mut_flags.get(idx).copied().unwrap_or(false) {
                     lowered.push(format!("mut {e}"));
                 } else if has_mut {
@@ -1325,6 +1386,7 @@ pub(super) fn lower_call(
                     lowered.push(e);
                 }
             }
+            ctx.in_ctor_return_expr = saved_cr;
             if lets.is_empty() {
                 Ok(format!("dsp_{method}({})", lowered.join(", ")))
             } else {
@@ -2061,32 +2123,119 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             None
         }
         Expr::If(if_expr) => {
+            fn infer_with_locals(
+                e: &Expr,
+                locals: &std::collections::HashMap<String, Option<ValueType>>,
+                ctx: &EmitCtx,
+            ) -> Option<ValueType> {
+                match e {
+                    Expr::Path(ExprPath {
+                        path, qself: None, ..
+                    }) if path.segments.len() == 1 => {
+                        let id = path.segments[0].ident.to_string();
+                        if let Some(&lvt) = locals.get(&id) {
+                            return lvt;
+                        }
+                        infer_expr_type(e, ctx)
+                    }
+                    Expr::Paren(ExprParen { expr: inner, .. })
+                    | Expr::Unary(ExprUnary { expr: inner, .. })
+                    | Expr::Reference(ExprReference { expr: inner, .. }) => {
+                        infer_with_locals(inner, locals, ctx)
+                    }
+                    Expr::Binary(ExprBinary {
+                        left, op, right, ..
+                    }) => match op {
+                        BinOp::Eq(_)
+                        | BinOp::Ne(_)
+                        | BinOp::Lt(_)
+                        | BinOp::Le(_)
+                        | BinOp::Gt(_)
+                        | BinOp::Ge(_)
+                        | BinOp::And(_)
+                        | BinOp::Or(_) => Some(ValueType::Elem(ElemType::Bool)),
+                        BinOp::Shl(_) | BinOp::Shr(_) => infer_with_locals(left, locals, ctx),
+                        _ => infer_with_locals(left, locals, ctx)
+                            .or_else(|| infer_with_locals(right, locals, ctx)),
+                    },
+                    Expr::MethodCall(mc)
+                        if matches!(
+                            mc.method.to_string().as_str(),
+                            "abs"
+                                | "sin"
+                                | "cos"
+                                | "tan"
+                                | "atan"
+                                | "atan2"
+                                | "exp"
+                                | "ln"
+                                | "ln_1p"
+                                | "log10"
+                                | "log2"
+                                | "sqrt"
+                                | "powf"
+                                | "powi"
+                                | "min"
+                                | "max"
+                                | "clamp"
+                                | "floor"
+                                | "ceil"
+                                | "round"
+                                | "fract"
+                                | "tanh"
+                                | "cosh"
+                                | "recip"
+                                | "to_radians"
+                                | "mul_add"
+                        ) =>
+                    {
+                        infer_with_locals(&mc.receiver, locals, ctx)
+                    }
+                    other => infer_expr_type(other, ctx),
+                }
+            }
             let infer_block_tail = |block: &syn::Block| -> Option<ValueType> {
                 let tail = block.stmts.last().and_then(|st| match st {
                     Stmt::Expr(e, None) => Some(e),
                     _ => None,
                 })?;
-                if let Some(vt) = infer_expr_type(tail, ctx) {
-                    return Some(vt);
+                if block.stmts.len() == 1 {
+                    return infer_expr_type(tail, ctx);
                 }
-                if matches!(tail, Expr::Tuple(_) | Expr::Array(_)) {
-                    return None;
-                }
+                let mut locals: std::collections::HashMap<String, Option<ValueType>> =
+                    std::collections::HashMap::new();
                 for st in &block.stmts[..block.stmts.len() - 1] {
-                    if let Stmt::Local(loc) = st
-                        && let Some(init) = &loc.init
-                        && let Pat::Ident(pi) = &loc.pat
-                        && let Some(vt @ ValueType::Elem(ElemType::F64 | ElemType::F32)) =
-                            infer_expr_type(&init.expr, ctx)
-                    {
-                        let mut free = HashSet::new();
-                        collect_free_idents_expr(tail, &HashSet::new(), &mut free);
-                        if free.contains(&pi.ident.to_string()) {
-                            return Some(vt);
+                    if let Stmt::Local(loc) = st {
+                        match &loc.pat {
+                            Pat::Type(pt) => {
+                                if let Pat::Ident(pi) = &*pt.pat {
+                                    let vt = ValueType::from_syn(
+                                        &pt.ty,
+                                        &ctx.int_consts,
+                                        &ctx.helper_map,
+                                        &ctx.type_aliases,
+                                    );
+                                    locals.insert(pi.ident.to_string(), vt);
+                                }
+                            }
+                            Pat::Ident(pi) => {
+                                let vt = loc
+                                    .init
+                                    .as_ref()
+                                    .and_then(|init| infer_with_locals(&init.expr, &locals, ctx));
+                                locals.insert(pi.ident.to_string(), vt);
+                            }
+                            other => {
+                                let mut bound = HashSet::new();
+                                collect_pat_idents(other, &mut bound);
+                                for name in bound {
+                                    locals.insert(name, None);
+                                }
+                            }
                         }
                     }
                 }
-                None
+                infer_with_locals(tail, &locals, ctx)
             };
             let then_tail = if_expr.then_branch.stmts.last().and_then(|st| match st {
                 Stmt::Expr(e, None) => Some(e),

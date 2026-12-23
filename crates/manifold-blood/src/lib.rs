@@ -5702,4 +5702,299 @@ impl BadHAssign {
             );
         }
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round7_audit_regressions_heap_safety_and_u64buf() {
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/round7".into(),
+            display_name: "Round7".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "p", "P", 0.0, 1.0, 0.5, "")],
+        };
+
+        // P0 #1: All 5 heap-ownership bypasses must fail closed!
+        for (label, bad_src) in [
+            (
+                "Array3D heap field",
+                r#"
+pub struct Bad3D { bufs: [[[Vec<f32>; 2]; 2]; 2] }
+impl Bad3D {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [[[vec![0.0; 4]; 2]; 2]; 2] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "OptHelper heap field",
+                r#"
+struct BufH { buf: Vec<f32> }
+impl BufH { fn new() -> Self { Self { buf: vec![0.0; 16] } } }
+pub struct BadOptH { h: Option<BufH> }
+impl BadOptH {
+    pub fn new(_sr: f32) -> Self { Self { h: Some(BufH::new()) } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "Tuple2 heap field",
+                r#"
+struct BufH { buf: Vec<f32> }
+impl BufH { fn new() -> Self { Self { buf: vec![0.0; 16] } } }
+pub struct BadTupH { h: (BufH, f32) }
+impl BadTupH {
+    pub fn new(_sr: f32) -> Self { Self { h: (BufH::new(), 0.0) } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "array fill on heap elements",
+                r#"
+pub struct BadArrFill { bufs: [Vec<f32>; 2] }
+impl BadArrFill {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 4], vec![0.0; 4]] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.bufs.fill(Vec::new()); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "tuple assign on heap fields",
+                r#"
+pub struct BadTupAssign { a: Vec<f32>, b: Vec<f32> }
+impl BadTupAssign {
+    pub fn new(_sr: f32) -> Self { Self { a: vec![0.0; 4], b: vec![0.0; 4] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { (self.a, self.b) = (self.b, self.a); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "tuple assign into indexed F32Buf",
+                r#"
+pub struct BadTupIdx { buf: Vec<f32> }
+impl BadTupIdx {
+    pub fn new(_sr: f32) -> Self { Self { buf: vec![0.0; 4] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { (self.buf[0], self.buf[1]) = (1.0, 2.0); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "discarded Self struct literal in ctor",
+                r#"
+pub struct BadDiscardSelf { buf: Vec<f32> }
+impl BadDiscardSelf {
+    pub fn new(_sr: f32) -> Self {
+        let _tmp = Self { buf: vec![0.0; 16] };
+        Self { buf: vec![0.0; 16] }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "discarded Self::with_options in ctor",
+                r#"
+pub struct BadDiscardCtor { buf: Vec<f32> }
+impl BadDiscardCtor {
+    pub fn new(sr: f32) -> Self {
+        let _ = Self::with_options(sr);
+        Self::with_options(sr)
+    }
+    pub fn with_options(_sr: f32) -> Self { Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "mut value-copy loop over heap array",
+                r#"
+pub struct BadMutHeapLoop { bufs: [Vec<f32>; 2] }
+impl BadMutHeapLoop {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 4], vec![0.0; 4]] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {
+        for b in &mut self.bufs { b.fill(0.0); }
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    lower_rust_dsp_to_blood(
+                        bad_src,
+                        &LowerConfig::for_spec("lowered_r7_bad", &stereo_spec)
+                    ),
+                    Err(LowerError::UnsupportedConstruct(_))
+                ),
+                "{label} must fail closed"
+            );
+        }
+
+        // P0 #2 (U64Buf compound assign), P0 #3 (nested immutable 2D loop clears outer writeback),
+        // P1 #4 (shadowing & non-overmatching infer_block_tail), P1 #5 (full OptU8 support).
+        let ok_src = r#"
+#[derive(Clone, Copy, Default)]
+struct Ch { state: f32 }
+pub struct Round7Valid {
+    idx: Vec<u64>,
+    chs: [Ch; 2],
+    tp: [[f32; 4]; 2],
+    note: Option<u8>,
+}
+impl Round7Valid {
+    pub fn new(_sr: f32) -> Self {
+        Self {
+            idx: vec![0; 8],
+            chs: [Ch::default(); 2],
+            tp: [[0.0; 4]; 2],
+            note: None,
+        }
+    }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        if id == 0 && v.is_finite() {
+            self.note = if v >= 0.5 { Some(64u8) } else { None };
+            true
+        } else {
+            false
+        }
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 0 {
+            Some(if self.note.is_some() { self.note.unwrap_or(0) as f32 } else { 0.0 })
+        } else {
+            None
+        }
+    }
+    pub fn reset(&mut self) {
+        self.idx.fill(0);
+        self.note = None;
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        self.idx[0] += 1;
+        self.idx[0] ^= 3;
+        let f32_branch = if frames == 0 {
+            1.0
+        } else {
+            let a = 1.0_f64;
+            let b = a as f32;
+            b + (a as f32)
+        };
+        let u32_branch = if frames == 0 {
+            0
+        } else {
+            let x = 1.0_f64;
+            let x = 2u32;
+            x
+        };
+        let mut note_gain = if self.note.is_none() { 0.5f32 } else { 1.0f32 };
+        if let Some(n) = self.note {
+            note_gain = n as f32 / 127.0;
+        }
+        for ch in &mut self.chs {
+            for phase in &self.tp {
+                if phase[0] == 0.0 {
+                    break;
+                }
+            }
+            ch.state = f32_branch + (u32_branch as f32) * 0.0 + note_gain;
+        }
+        for i in 0..frames {
+            ol[i] = il[i] * self.chs[0].state;
+            or[i] = ir[i] * self.chs[1].state;
+        }
+    }
+}
+"#;
+        let ok_pkg = lower_rust_dsp_to_blood(
+            ok_src,
+            &LowerConfig {
+                struct_name: Some("Round7Valid"),
+                ..LowerConfig::for_spec("lowered_r7_ok", &stereo_spec)
+            },
+        )
+        .expect("lower Round7Valid");
+        assert!(
+            ok_pkg.lib_blood.contains("u64_buf_set(__self.idx, __bi_")
+                && ok_pkg.lib_blood.contains("u64_buf_get(__self.idx, __bi_")
+                && ok_pkg.lib_blood.contains("+ (1u64)")
+                && ok_pkg.lib_blood.contains("^ (3u64)")
+                && ok_pkg.lib_blood.contains("let f32_branch: f32 =")
+                && ok_pkg.lib_blood.contains("let u32_branch: u32 =")
+                && ok_pkg.lib_blood.contains("let n: u8 = __of_")
+                && ok_pkg
+                    .lib_blood
+                    .contains("if (phase[0u64] == 0.0f32) {\n                break"),
+            "Round 7 P0 #2/#3 + P1 #4/#5 lowering mismatch:\n{}",
+            ok_pkg.lib_blood
+        );
+    }
 }

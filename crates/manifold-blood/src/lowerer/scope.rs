@@ -77,6 +77,7 @@ pub(super) struct EmitCtx {
     pub(super) method_slice_f32_params: HashMap<String, Vec<bool>>,
     pub(super) method_return_types: HashMap<String, ValueType>,
     pub(super) known_methods: HashSet<String>,
+    pub(super) ctor_methods: HashSet<String>,
     pub(super) planar_helpers: HashMap<String, PlanarHelperSig>,
     pub(super) free_fn_names: HashSet<String>,
     pub(super) free_fn_mut_params: HashMap<String, Vec<bool>>,
@@ -89,6 +90,7 @@ pub(super) struct EmitCtx {
     pub(super) current_fn_is_process_planar: bool,
     pub(super) current_fn_ret_ty: Option<ValueType>,
     pub(super) in_ctor: bool,
+    pub(super) in_ctor_return_expr: bool,
     pub(super) in_primary_struct_field_init: bool,
     pub(super) port_plan: PortPlan,
     pub(super) uses_ring: bool,
@@ -160,8 +162,17 @@ impl EmitCtx {
         self.current_fn_is_process_planar = false;
         self.current_fn_ret_ty = None;
         self.in_ctor = false;
+        self.in_ctor_return_expr = false;
         self.in_primary_struct_field_init = false;
         self.loop_writeback = None;
+    }
+
+    pub(super) fn current_self_owns_heap(&self) -> bool {
+        if let Some(hidx) = self.active_helper_struct {
+            self.helpers[hidx].owns_heap
+        } else {
+            self.uses_ring
+        }
     }
 
     pub(super) fn bump_binding_epoch(&mut self, name: &str) {

@@ -1142,14 +1142,47 @@ impl ValueType {
             | ElemType::BlockAllpass
             | ElemType::DelayBank => true,
             ElemType::Helper(hidx) => helpers[hidx].owns_heap,
-            _ => false,
+            ElemType::F32
+            | ElemType::F64
+            | ElemType::U8
+            | ElemType::U16
+            | ElemType::U32
+            | ElemType::I32
+            | ElemType::U64
+            | ElemType::Bool
+            | ElemType::Clock
+            | ElemType::SleepGate
+            | ElemType::DcBlocker
+            | ElemType::EventKind
+            | ElemType::FixedTap
+            | ElemType::Wander
+            | ElemType::QuadraturePhasor
+            | ElemType::Simd4
+            | ElemType::Decimator2x
+            | ElemType::Decimator4x
+            | ElemType::Oversampler2x
+            | ElemType::Oversampler4x
+            | ElemType::Curve
+            | ElemType::Emphasis
+            | ElemType::Shaper => false,
         };
         match self {
             Self::Elem(e)
             | Self::Array(e, _)
             | Self::Array2D(e, _, _)
             | Self::Array3D(e, _, _, _) => elem_is_heap(e),
-            _ => false,
+            Self::ArrayTuple2(a, b, _) | Self::Tuple2(a, b) | Self::Tuple2Arr(a, _, b, _) => {
+                elem_is_heap(a) || elem_is_heap(b)
+            }
+            Self::TupleArrElem(a, _, b) => elem_is_heap(a) || elem_is_heap(b),
+            Self::Tuple3(a, b, c) | Self::TupleArrElem2(a, _, b, c) => {
+                elem_is_heap(a) || elem_is_heap(b) || elem_is_heap(c)
+            }
+            Self::Tuple4(a, b, c, d) | Self::Tuple2Pairs(a, b, c, d) => {
+                elem_is_heap(a) || elem_is_heap(b) || elem_is_heap(c) || elem_is_heap(d)
+            }
+            Self::OptHelper(hidx) => helpers[hidx].owns_heap,
+            Self::OptF32 | Self::OptU8 => false,
         }
     }
 }

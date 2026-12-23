@@ -704,21 +704,38 @@ fn lower_rust_dsp_to_blood_inner(
             };
             match vt {
                 ValueType::Elem(e) => {
-                    if let Some(k) = push_heap(e) {
-                        heap_fields.push((name.clone(), k, HeapFieldShape::Scalar));
-                    }
+                    let Some(k) = push_heap(e) else {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
+                            vt.blood_name(&helpers)
+                        )));
+                    };
+                    heap_fields.push((name.clone(), k, HeapFieldShape::Scalar));
                 }
                 ValueType::Array(e, n) => {
-                    if let Some(k) = push_heap(e) {
-                        heap_fields.push((name.clone(), k, HeapFieldShape::Arr1D(n)));
-                    }
+                    let Some(k) = push_heap(e) else {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
+                            vt.blood_name(&helpers)
+                        )));
+                    };
+                    heap_fields.push((name.clone(), k, HeapFieldShape::Arr1D(n)));
                 }
                 ValueType::Array2D(e, m, n) => {
-                    if let Some(k) = push_heap(e) {
-                        heap_fields.push((name.clone(), k, HeapFieldShape::Arr2D(m, n)));
-                    }
+                    let Some(k) = push_heap(e) else {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
+                            vt.blood_name(&helpers)
+                        )));
+                    };
+                    heap_fields.push((name.clone(), k, HeapFieldShape::Arr2D(m, n)));
                 }
-                _ => {}
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported heap-owning field shape `{struct_name}.{name}` of type `{}`",
+                        vt.blood_name(&helpers)
+                    )));
+                }
             }
         }
         field_types.insert(name.clone(), vt);
@@ -1044,6 +1061,18 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
+    let ctor_methods: HashSet<String> = methods
+        .iter()
+        .filter_map(|(mname, func)| {
+            let returns_self = matches!(&func.sig.output, ReturnType::Type(_, ty) if is_self_type(ty, &struct_name));
+            let no_receiver = func
+                .sig
+                .inputs
+                .first()
+                .is_none_or(|a| !matches!(a, FnArg::Receiver(_)));
+            (returns_self && no_receiver).then(|| (*mname).clone())
+        })
+        .collect();
     let mut ctx = EmitCtx {
         struct_name: struct_name.clone(),
         field_types,
@@ -1059,6 +1088,7 @@ fn lower_rust_dsp_to_blood_inner(
         method_slice_f32_params: HashMap::new(),
         method_return_types: HashMap::new(),
         known_methods: methods.keys().cloned().collect(),
+        ctor_methods,
         planar_helpers: HashMap::new(),
         free_fn_names,
         free_fn_mut_params,
@@ -1071,6 +1101,7 @@ fn lower_rust_dsp_to_blood_inner(
         current_fn_is_process_planar: false,
         current_fn_ret_ty: None,
         in_ctor: false,
+        in_ctor_return_expr: false,
         in_primary_struct_field_init: false,
         port_plan: port_plan.clone(),
         uses_ring,
