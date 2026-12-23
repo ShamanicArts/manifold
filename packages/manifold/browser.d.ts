@@ -11,6 +11,7 @@ import type {
   SampleOptions,
 } from './device.js';
 import type { BrowserDeviceHost, BrowserDeviceOptions } from './device-browser.js';
+import type { BrowserLifecycleDiagnostic } from './graph-host.js';
 export type {
   AudioTapSnapshot,
   ControlChange,
@@ -33,6 +34,8 @@ export interface StartInstrumentOptions extends BrowserDeviceOptions {
   latencyHint?: AudioContextLatencyCategory | number;
   /** Optional AudioContext sample rate when creating a new context. */
   sampleRate?: number;
+  /** Timeout in milliseconds before standalone `AudioContext.resume()` rejects (default 2500). */
+  resumeTimeoutMs?: number;
 }
 
 /** Configuration options for Start Effect. */
@@ -146,12 +149,18 @@ export interface AudioSessionOptions {
   sampleRate?: number;
   /** Re-arm click/touchend/keydown recovery if the OS suspends/interrupts the context (default true). */
   autoRecover?: boolean;
+  /** Timeout in milliseconds before `unlock()` stops waiting for `AudioContext.resume()` and arms gesture recovery (default 1500). */
+  resumeTimeoutMs?: number;
+  /** Optional observer for non-fatal browser lifecycle diagnostics. */
+  onDiagnostic?: (diagnostic: BrowserLifecycleDiagnostic) => void;
 }
 
 /** Type definition for Manifold audio session. */
 export interface AudioSession {
   readonly context: AudioContext | null;
   readonly state: 'idle' | AudioContextState;
+  /** Bounded list of non-fatal lifecycle diagnostics recorded by this session. */
+  readonly diagnostics: readonly BrowserLifecycleDiagnostic[];
   /** Create and resume the AudioContext safely without deadlocking on non-activating touch pointerdown. */
   unlock(): Promise<AudioContext>;
   /** Pre-fetch and compile Wasm binaries for a Device before the user taps Play. */

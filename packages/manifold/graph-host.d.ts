@@ -89,6 +89,27 @@ export type MidiTrace = Readonly<{
 export function workletGraph<S extends { readonly nodes: readonly { readonly type: string }[] }>(
   signal: S,
 ): S;
+/** Non-fatal browser lifecycle diagnostic emitted by `startInstrument`, `startEffect`, `createAudioSession`, `BrowserDeviceHost`, or `BrowserGraphHost`. */
+export interface BrowserLifecycleDiagnostic {
+  readonly phase:
+    | 'audio-session'
+    | 'resume-timeout'
+    | 'resume-error'
+    | 'resume-late-error'
+    | 'gesture-resume'
+    | 'state-listener'
+    | 'startup-cleanup'
+    | 'close-context';
+  readonly message: string;
+  readonly error: unknown;
+  readonly time: number;
+}
+
+/** Opt into iOS/Safari playback audio session when supported; optional platform failures are reported, never fatal. */
+export function configurePlaybackAudioSession(
+  onDiagnostic?: (diagnostic: BrowserLifecycleDiagnostic) => void,
+): boolean;
+
 /** Manifold runtime class `BrowserGraphHost` (browser graph host). */
 export class BrowserGraphHost {
   readonly ioLayout: import('./graph-workspace.js').IoLayout | null;
@@ -104,6 +125,7 @@ export class BrowserGraphHost {
       preparedWasmUrl?: string | URL;
       preparedWorkletUrl?: string | URL;
       preparedCompilerUrl?: string | URL;
+      onDiagnostic?: (diagnostic: BrowserLifecycleDiagnostic) => void;
     },
   );
   readonly ready: boolean;

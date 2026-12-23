@@ -20,6 +20,27 @@ export function workletGraph(signal) {
   };
 }
 
+/** Opt into iOS/Safari playback audio session when supported; optional platform failures are reported, never fatal. */
+export function configurePlaybackAudioSession(onDiagnostic) {
+  if (!globalThis.navigator?.audioSession) return false;
+  try {
+    globalThis.navigator.audioSession.type = 'playback';
+    return true;
+  } catch (error) {
+    if (typeof onDiagnostic === 'function') {
+      try {
+        onDiagnostic({
+          phase: 'audio-session',
+          message: error instanceof Error ? error.message : String(error),
+          error,
+          time: Date.now(),
+        });
+      } catch {}
+    }
+    return false;
+  }
+}
+
 /** Browser device adapter for a plain authored graph. The caller owns AudioContext and I/O. */
 export class BrowserGraphHost {
   #context;
@@ -63,15 +84,15 @@ export class BrowserGraphHost {
       preparedWasmUrl = new URL('./runtime/manifold-prepared.wasm', import.meta.url),
       preparedWorkletUrl = new URL('./prepared-processor.js', import.meta.url),
       preparedCompilerUrl = null,
+      onDiagnostic = null,
+      configureAudioSession = true,
     } = {},
   ) {
     if (!context?.audioWorklet) {
       throw new TypeError('An AudioContext is required');
     }
-    if (globalThis.navigator?.audioSession) {
-      try {
-        globalThis.navigator.audioSession.type = 'playback';
-      } catch {}
+    if (configureAudioSession) {
+      configurePlaybackAudioSession(onDiagnostic);
     }
     if (execution !== 'worklet' && execution !== 'prepared') {
       throw new TypeError(`Unknown graph execution mode: ${execution}`);

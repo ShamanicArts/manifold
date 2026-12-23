@@ -17,6 +17,7 @@ export type BrowserDeviceOptions = Pick<
   | 'preparedWasmUrl'
   | 'preparedWorkletUrl'
   | 'preparedCompilerUrl'
+  | 'onDiagnostic'
 >;
 
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,

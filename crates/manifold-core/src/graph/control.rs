@@ -880,6 +880,10 @@ impl ExecutionPlan {
     }
 
     /// Select a named source output by index; use output_port_signal to inspect its type.
+    ///
+    /// Strictly transactional and zero-allocation: candidate topological order,
+    /// liveness, and PDC aligner capacity are fully validated in preallocated
+    /// scratch before mutating any node order, edges, latencies, or runtime masks.
     pub fn set_route_from(
         &mut self,
         target: NodeId,
@@ -911,30 +915,246 @@ impl ExecutionPlan {
         } else {
             None
         };
+        let mut scratch = self
+            .route_scratch
+            .take()
+            .ok_or(GraphError::RouteChangeUnavailable)?;
+        let result = self.set_route_from_with_scratch(
+            &mut scratch,
+            target_index,
+            port,
+            source,
+            source_index,
+        );
+        self.route_scratch = Some(scratch);
+        result
+    }
+
+    fn set_route_from_with_scratch(
+        &mut self,
+        scratch: &mut RouteScratch,
+        target_index: usize,
+        port: usize,
+        source: Option<(NodeId, usize)>,
+        source_index: Option<(usize, usize)>,
+    ) -> Result<(), GraphError> {
+        let count = self.nodes.len();
         let prev_edge_id = self.nodes[target_index].sources[port]
             .map(|(src_idx, out_port)| (self.nodes[src_idx].id, out_port));
         let feedback = matches!(self.nodes[target_index].kernel, Kernel::CvFeedback);
-        if !feedback && source_index.is_some_and(|(index, _)| index >= target_index) {
-            self.reorder_for_route(target_index, port, source_index)?;
-        } else {
-            self.nodes[target_index].sources[port] = source_index;
-        }
-        self.refresh_active_liveness();
-        if let Err(err) = self.recompute_latency_and_tail() {
-            // Roll back the edge when live PDC alignment cannot fit inside
-            // existing preallocated aligners (caller must recompile off-thread).
-            if let Some(ti) = self.find_node(target) {
-                let restored =
-                    prev_edge_id.and_then(|(sid, op)| self.find_node(sid).map(|i| (i, op)));
-                self.nodes[ti].sources[port] = restored;
-                self.refresh_active_liveness();
-                let _ = self.recompute_latency_and_tail();
+        let needs_reorder =
+            !feedback && source_index.is_some_and(|(index, _)| index >= target_index);
+
+        // Phase 1: Validate candidate topological order without mutating `self.nodes`.
+        scratch.order.clear();
+        if needs_reorder {
+            scratch.indegree.fill(0);
+            scratch.ready.clear();
+            scratch.adj_head.fill(usize::MAX);
+            scratch.adj_to.clear();
+            scratch.adj_next.clear();
+            for (to, node) in self.nodes.iter().enumerate() {
+                if matches!(node.kernel, Kernel::CvFeedback) {
+                    continue;
+                }
+                for (input, existing) in node.sources.iter().enumerate() {
+                    let edge = if to == target_index && input == port {
+                        source_index
+                    } else {
+                        *existing
+                    };
+                    if let Some((from, _)) = edge {
+                        let edge_idx = scratch.adj_to.len();
+                        scratch.adj_to.push(to);
+                        scratch.adj_next.push(scratch.adj_head[from]);
+                        scratch.adj_head[from] = edge_idx;
+                        scratch.indegree[to] += 1;
+                    }
+                }
             }
-            return Err(err);
+            for (index, degree) in scratch.indegree.iter().enumerate() {
+                if *degree == 0 {
+                    scratch.ready.push(index);
+                }
+            }
+            let mut head = 0;
+            while head < scratch.ready.len() {
+                let index = scratch.ready[head];
+                head += 1;
+                scratch.order.push(index);
+                let mut edge_idx = scratch.adj_head[index];
+                while edge_idx != usize::MAX {
+                    let to = scratch.adj_to[edge_idx];
+                    scratch.indegree[to] -= 1;
+                    if scratch.indegree[to] == 0 {
+                        scratch.ready.push(to);
+                    }
+                    edge_idx = scratch.adj_next[edge_idx];
+                }
+            }
+            if scratch.order.len() != count {
+                return Err(GraphError::Cycle);
+            }
+            if let Some(output) = self.output_index {
+                scratch.order.retain(|index| *index != output);
+                scratch.order.push(output);
+            }
+            for (new, &old) in scratch.order.iter().enumerate() {
+                scratch.old_to_new[old] = new;
+            }
+        } else {
+            for index in 0..count {
+                scratch.order.push(index);
+                scratch.old_to_new[index] = index;
+            }
         }
+
+        // Phase 2: Compute candidate active liveness in scratch (zero state mutation).
+        scratch.candidate_active.fill(false);
+        if self.io.is_none()
+            && let Some(output) = self.output_index
+        {
+            scratch.candidate_active[output] = true;
+        }
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if node.processing_root {
+                scratch.candidate_active[idx] = true;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for &old_idx in scratch.order.iter().rev() {
+                if !scratch.candidate_active[old_idx] {
+                    continue;
+                }
+                for (input_port, existing) in self.nodes[old_idx].sources.iter().enumerate() {
+                    let edge = if old_idx == target_index && input_port == port {
+                        source_index
+                    } else {
+                        *existing
+                    };
+                    if let Some((src_old, _)) = edge
+                        && !scratch.candidate_active[src_old]
+                    {
+                        scratch.candidate_active[src_old] = true;
+                        changed = true;
+                    }
+                }
+                if let Kernel::FeedbackReturn(ret) = &self.nodes[old_idx].kernel {
+                    let bus_id = ret.bus_id;
+                    for (cand_idx, candidate) in self.nodes.iter().enumerate() {
+                        if let Kernel::FeedbackSend(send) = &candidate.kernel
+                            && send.bus_id == bus_id
+                            && !scratch.candidate_active[cand_idx]
+                        {
+                            scratch.candidate_active[cand_idx] = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Phase 3: Validate candidate PDC latencies and preallocated aligner capacities
+        // in candidate topological order before touching any runtime state.
+        scratch.candidate_latencies.fill(0);
+        for &old_idx in &scratch.order {
+            if !scratch.candidate_active[old_idx] {
+                scratch.candidate_latencies[old_idx] = 0;
+                continue;
+            }
+            let node = &self.nodes[old_idx];
+            let mut arrival = 0usize;
+            for (input_port, signal) in node.input_signals.iter().enumerate() {
+                if matches!(*signal, SignalKind::Audio | SignalKind::Ambisonics) {
+                    let edge = if old_idx == target_index && input_port == port {
+                        source_index
+                    } else {
+                        node.sources[input_port]
+                    };
+                    if let Some((src_old, _)) = edge {
+                        arrival = arrival.max(scratch.candidate_latencies[src_old]);
+                    }
+                }
+            }
+            for input_port in 0..node.input_aligners.len() {
+                if matches!(
+                    node.input_signals[input_port],
+                    SignalKind::Audio | SignalKind::Ambisonics
+                ) {
+                    let edge = if old_idx == target_index && input_port == port {
+                        source_index
+                    } else {
+                        node.sources[input_port]
+                    };
+                    if let Some((src_old, _)) = edge {
+                        let delta = arrival.saturating_sub(scratch.candidate_latencies[src_old]);
+                        if delta > 0 {
+                            match node.input_aligners[input_port].as_ref() {
+                                Some(aligner) if delta <= aligner.max_delay() => {}
+                                _ => return Err(GraphError::RouteChangeUnavailable),
+                            }
+                        }
+                    }
+                }
+            }
+            scratch.candidate_latencies[old_idx] = arrival
+                .checked_add(node.kernel.latency_samples())
+                .ok_or(GraphError::ResourceSizeOverflow)?;
+        }
+
+        // Phase 4: Infallible commit. All graph, topology, and PDC checks have succeeded.
+        self.nodes[target_index].sources[port] = source_index;
+        let target_new_index = scratch.old_to_new[target_index];
+        if needs_reorder {
+            for (index, node) in self.nodes.drain(..).enumerate() {
+                scratch.slots[index] = Some(node);
+            }
+            for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
+                if let Some(mut node) = scratch.slots[old_idx].take() {
+                    node.active = scratch.candidate_active[old_idx];
+                    for edge in node.sources.iter_mut().flatten() {
+                        edge.0 = scratch.old_to_new[edge.0];
+                    }
+                    node.refresh_modulated();
+                    self.nodes.push(node);
+                    self.node_latencies[new_idx] = scratch.candidate_latencies[old_idx];
+                }
+            }
+            self.output_index = self.output_index.map(|index| scratch.old_to_new[index]);
+            if let Some(io) = &mut self.io {
+                for route in io.outputs.iter_mut().flatten() {
+                    route.0 = scratch.old_to_new[route.0];
+                }
+            }
+            for (index, _, _) in &mut self.midi_stack {
+                *index = scratch.old_to_new[*index];
+            }
+            for (_, idx) in &mut self.id_to_index {
+                *idx = scratch.old_to_new[*idx];
+            }
+            if self.resource_history_evaluated {
+                for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
+                    self.live_continuity_scratch[new_idx] = self.resource_match_scratch[old_idx];
+                }
+                std::mem::swap(
+                    &mut self.resource_match_scratch,
+                    &mut self.live_continuity_scratch,
+                );
+            }
+        } else {
+            for idx in 0..count {
+                self.nodes[idx].active = scratch.candidate_active[idx];
+                self.nodes[idx].refresh_modulated();
+                self.node_latencies[idx] = scratch.candidate_latencies[idx];
+            }
+        }
+        self.commit_validated_latencies_and_tail();
         if prev_edge_id != source
-            && let Some(ti) = self.find_node(target)
-            && let Some(aligner) = self.nodes[ti].input_aligners[port].as_mut()
+            && let Some(aligner) = self.nodes[target_new_index].input_aligners[port].as_mut()
         {
             aligner.reset();
         }
@@ -946,153 +1166,6 @@ impl ExecutionPlan {
         self.node_sleeping.fill(false);
         self.node_output_silent.fill(false);
         self.node_silent_samples.fill(0);
-        Ok(())
-    }
-
-    fn refresh_active_liveness(&mut self) {
-        for node in &mut self.nodes {
-            node.active = false;
-            node.refresh_modulated();
-        }
-        if self.io.is_none()
-            && let Some(output) = self.output_index
-        {
-            self.nodes[output].active = true;
-        }
-        for node in &mut self.nodes {
-            if node.processing_root {
-                node.active = true;
-            }
-        }
-        // Propagate liveness backwards along edges and across FeedbackReturn -> FeedbackSend pairs.
-        loop {
-            let mut changed = false;
-            for index in (0..self.nodes.len()).rev() {
-                if !self.nodes[index].active {
-                    continue;
-                }
-                for port in 0..self.nodes[index].sources.len() {
-                    if let Some((source, _)) = self.nodes[index].sources[port]
-                        && !self.nodes[source].active
-                    {
-                        self.nodes[source].active = true;
-                        changed = true;
-                    }
-                }
-                if let Kernel::FeedbackReturn(ret) = &self.nodes[index].kernel {
-                    let bus_id = ret.bus_id;
-                    for candidate in &mut self.nodes {
-                        if let Kernel::FeedbackSend(send) = &candidate.kernel
-                            && send.bus_id == bus_id
-                            && !candidate.active
-                        {
-                            candidate.active = true;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-
-    /// Verify the proposed edge before moving kernels, then remap stored indices.
-    /// All scratch was allocated when the patchable plan was compiled.
-    fn reorder_for_route(
-        &mut self,
-        target_index: usize,
-        port: usize,
-        source_index: Option<(usize, usize)>,
-    ) -> Result<(), GraphError> {
-        let count = self.nodes.len();
-        let Some(scratch) = self.route_scratch.as_mut() else {
-            return Err(GraphError::RouteChangeUnavailable);
-        };
-        scratch.indegree.fill(0);
-        scratch.ready.clear();
-        scratch.order.clear();
-        for (to, node) in self.nodes.iter().enumerate() {
-            if matches!(node.kernel, Kernel::CvFeedback) {
-                continue;
-            }
-            for (input, existing) in node.sources.iter().enumerate() {
-                let source = if to == target_index && input == port {
-                    source_index
-                } else {
-                    *existing
-                };
-                if source.is_some() {
-                    scratch.indegree[to] += 1;
-                }
-            }
-        }
-        for (index, degree) in scratch.indegree.iter().enumerate() {
-            if *degree == 0 {
-                scratch.ready.push(index);
-            }
-        }
-        let mut head = 0;
-        while head < scratch.ready.len() {
-            let index = scratch.ready[head];
-            head += 1;
-            scratch.order.push(index);
-            for (to, node) in self.nodes.iter().enumerate() {
-                if matches!(node.kernel, Kernel::CvFeedback) {
-                    continue;
-                }
-                for (input, existing) in node.sources.iter().enumerate() {
-                    let source = if to == target_index && input == port {
-                        source_index
-                    } else {
-                        *existing
-                    };
-                    if source.is_some_and(|(from, _)| from == index) {
-                        scratch.indegree[to] -= 1;
-                        if scratch.indegree[to] == 0 {
-                            scratch.ready.push(to);
-                        }
-                    }
-                }
-            }
-        }
-        if scratch.order.len() != count {
-            return Err(GraphError::Cycle);
-        }
-        if let Some(output) = self.output_index {
-            scratch.order.retain(|index| *index != output);
-            scratch.order.push(output);
-        }
-        for (new, old) in scratch.order.iter().enumerate() {
-            scratch.old_to_new[*old] = new;
-        }
-        self.nodes[target_index].sources[port] = source_index;
-        for (index, node) in self.nodes.drain(..).enumerate() {
-            scratch.slots[index] = Some(node);
-        }
-        for &old in &scratch.order {
-            if let Some(node) = scratch.slots[old].take() {
-                self.nodes.push(node);
-            }
-        }
-        for node in &mut self.nodes {
-            for source in node.sources.iter_mut().flatten() {
-                source.0 = scratch.old_to_new[source.0];
-            }
-        }
-        self.output_index = self.output_index.map(|index| scratch.old_to_new[index]);
-        if let Some(io) = &mut self.io {
-            for route in io.outputs.iter_mut().flatten() {
-                route.0 = scratch.old_to_new[route.0];
-            }
-        }
-        for (index, _, _) in &mut self.midi_stack {
-            *index = scratch.old_to_new[*index];
-        }
-        for (_, idx) in &mut self.id_to_index {
-            *idx = scratch.old_to_new[*idx];
-        }
         Ok(())
     }
 

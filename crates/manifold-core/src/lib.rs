@@ -101,7 +101,6 @@ pub struct Filter {
     target_resonance: f32,
     drive: f32,
     target_drive: f32,
-    mix: f32,
     cutoff_smoothing: f32,
     resonance_smoothing: f32,
     drive_smoothing: f32,
@@ -112,6 +111,7 @@ pub struct Filter {
     cached_a1: f32,
     cached_a2: f32,
     cached_a3: f32,
+    non_finite_faults: u64,
 }
 
 impl Filter {
@@ -130,7 +130,6 @@ impl Filter {
             target_resonance: 0.75,
             drive: 0.0,
             target_drive: 0.0,
-            mix: 1.0,
             cutoff_smoothing: (1.0 - (-1.0 / (0.020 * sample_rate)).exp()).clamp(0.0001, 1.0),
             resonance_smoothing: (1.0 - (-1.0 / (0.010 * sample_rate)).exp()).clamp(0.0001, 1.0),
             drive_smoothing: (1.0 - (-1.0 / (0.010 * sample_rate)).exp()).clamp(0.0001, 1.0),
@@ -141,7 +140,18 @@ impl Filter {
             cached_a1: 0.0,
             cached_a2: 0.0,
             cached_a3: 0.0,
+            non_finite_faults: 0,
         }
+    }
+
+    /// Allocation-free diagnostic counter of non-finite audio/CV or integrator
+    /// fault recoveries observed by this filter instance.
+    pub fn non_finite_faults(&self) -> u64 {
+        self.non_finite_faults
+    }
+
+    pub fn clear_non_finite_faults(&mut self) {
+        self.non_finite_faults = 0;
     }
 
     pub fn mode(&self) -> FilterMode {
@@ -154,10 +164,28 @@ impl Filter {
         if self.sample_rate != previous.sample_rate {
             return false;
         }
-        self.state = previous.state;
-        self.cutoff = previous.cutoff;
-        self.resonance = previous.resonance;
-        self.drive = previous.drive;
+        for (dst, src) in self.state.iter_mut().zip(previous.state.iter()) {
+            *dst = if src.ic1eq.is_finite() && src.ic2eq.is_finite() {
+                *src
+            } else {
+                ChannelState::default()
+            };
+        }
+        self.cutoff = if previous.cutoff.is_finite() {
+            previous.cutoff.clamp(20.0, 20_000.0)
+        } else {
+            self.target_cutoff
+        };
+        self.resonance = if previous.resonance.is_finite() {
+            previous.resonance.clamp(0.06, 1.0)
+        } else {
+            self.target_resonance
+        };
+        self.drive = if previous.drive.is_finite() {
+            previous.drive.clamp(0.0, 10.0)
+        } else {
+            self.target_drive
+        };
         true
     }
     // Getters report the authored target; the same-named `cutoff`/`resonance`/`drive`
@@ -234,10 +262,32 @@ impl Filter {
         let mut a2 = self.cached_a2;
         let mut a3 = self.cached_a3;
 
+        let depth_finite = depth_hz.is_finite();
         for index in 0..left_in.len() {
-            let requested_cutoff = cv.map_or(self.target_cutoff, |cv| {
-                (self.target_cutoff + cv[index] * depth_hz).clamp(20.0, 20_000.0)
-            });
+            let requested_cutoff = match cv {
+                Some(cv) => {
+                    let mod_val = cv[index];
+                    if mod_val.is_finite() && depth_finite {
+                        (self.target_cutoff + mod_val * depth_hz).clamp(20.0, 20_000.0)
+                    } else {
+                        self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+                        self.target_cutoff
+                    }
+                }
+                None => self.target_cutoff,
+            };
+            if !self.cutoff.is_finite() {
+                self.cutoff = self.target_cutoff;
+                self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+            }
+            if !self.resonance.is_finite() {
+                self.resonance = self.target_resonance;
+                self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+            }
+            if !self.drive.is_finite() {
+                self.drive = self.target_drive;
+                self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+            }
             self.cutoff += (requested_cutoff - self.cutoff) * self.cutoff_smoothing;
             self.resonance += (self.target_resonance - self.resonance) * self.resonance_smoothing;
             self.drive += (self.target_drive - self.drive) * self.drive_smoothing;
@@ -275,6 +325,11 @@ impl Filter {
         a2: f32,
         a3: f32,
     ) -> f32 {
+        if !dry.is_finite() {
+            self.state[channel] = ChannelState::default();
+            self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+            return 0.0;
+        }
         // Continuous soft input drive: x / (1 + |d*x| * (1 + |d*x| / 3)); unity when drive == 0.
         let magnitude = (dry * self.drive).abs();
         let input = dry / (1.0 + magnitude * (1.0 + magnitude / 3.0));
@@ -286,6 +341,7 @@ impl Filter {
         state.ic2eq = 2.0 * v2 - state.ic2eq;
         if !state.ic1eq.is_finite() || !state.ic2eq.is_finite() {
             *state = ChannelState::default();
+            self.non_finite_faults = self.non_finite_faults.saturating_add(1);
             return dry;
         }
         // Avoid subnormal state values in long silent tails.
@@ -295,17 +351,17 @@ impl Filter {
         if state.ic2eq.abs() < 1e-20 {
             state.ic2eq = 0.0;
         }
-        let wet = match self.mode {
+        let result = match self.mode {
             FilterMode::Lowpass => v2,
             FilterMode::Bandpass => v1,
             FilterMode::Highpass => input - k * v1 - v2,
             FilterMode::Notch => input - k * v1,
         };
-        let result = dry * (1.0 - self.mix) + wet * self.mix;
         if result.is_finite() {
             result
         } else {
             *state = ChannelState::default();
+            self.non_finite_faults = self.non_finite_faults.saturating_add(1);
             dry
         }
     }
@@ -408,5 +464,108 @@ mod tests {
                 .any(|(a, b)| (a - b).abs() > 0.01)
         );
         assert_eq!(changed, changed_right);
+    }
+
+    #[test]
+    fn svf_recovers_cleanly_from_non_finite_cv_and_depth() {
+        let block = 512usize;
+        let tone: Vec<f32> = (0..block).map(|n| (n as f32 * 0.11).sin() * 0.35).collect();
+        let mut bad_cv = vec![0.0f32; block];
+        bad_cv[0] = f32::NAN;
+        bad_cv[16] = f32::INFINITY;
+        bad_cv[32] = f32::NEG_INFINITY;
+
+        let mut filter = Filter::new(48_000.0);
+        filter.set_parameter(1, 1400.0);
+        filter.set_parameter(2, 0.7);
+        filter.settle();
+
+        let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+        filter.process_planar_with_cv([&tone, &tone], [&mut l, &mut r], Some(&bad_cv), 2000.0);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        assert_eq!(filter.non_finite_faults(), 3);
+
+        // Non-finite depth_hz must also fall back without contaminating cutoff smoother.
+        let finite_cv = vec![0.5f32; block];
+        filter.process_planar_with_cv([&tone, &tone], [&mut l, &mut r], Some(&finite_cv), f32::NAN);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        assert_eq!(filter.non_finite_faults(), 3 + block as u64);
+
+        // Subsequent finite CV + audio must respond cleanly and match a fresh settled filter.
+        let mut reference = Filter::new(48_000.0);
+        reference.set_parameter(1, 1400.0);
+        reference.set_parameter(2, 0.7);
+        reference.settle();
+        let (mut rl, mut rr) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        let (mut fl, mut fr) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        let long_tone: Vec<f32> = (0..2048).map(|n| (n as f32 * 0.11).sin() * 0.35).collect();
+        let valid_cv = vec![0.25f32; 2048];
+        reference.process_planar_with_cv(
+            [&long_tone, &long_tone],
+            [&mut rl, &mut rr],
+            Some(&valid_cv),
+            2000.0,
+        );
+        filter.process_planar_with_cv(
+            [&long_tone, &long_tone],
+            [&mut fl, &mut fr],
+            Some(&valid_cv),
+            2000.0,
+        );
+        assert!(fl.iter().chain(&fr).all(|s| s.is_finite()));
+        let max_tail_err = fl[1024..]
+            .iter()
+            .zip(&rl[1024..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_tail_err < 1e-4,
+            "SVF failed to recover after non-finite CV (max_tail_err={max_tail_err})"
+        );
+    }
+
+    #[test]
+    fn svf_recovers_cleanly_from_non_finite_audio_input() {
+        let mut bad_l = vec![0.25f32; 64];
+        let mut bad_r = vec![-0.25f32; 64];
+        bad_l[4] = f32::NAN;
+        bad_l[10] = f32::INFINITY;
+        bad_r[7] = f32::NEG_INFINITY;
+
+        let mut filter = Filter::new(48_000.0);
+        filter.set_parameter(1, 1200.0);
+        filter.set_parameter(2, 0.85);
+        filter.set_parameter(3, 2.0);
+        filter.settle();
+
+        let (mut ol, mut or) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        filter.process_planar([&bad_l, &bad_r], [&mut ol, &mut or]);
+        assert!(ol.iter().chain(&or).all(|s| s.is_finite()));
+        assert_eq!(ol[4], 0.0);
+        assert_eq!(ol[10], 0.0);
+        assert_eq!(or[7], 0.0);
+        assert_eq!(filter.non_finite_faults(), 3);
+
+        // Valid audio afterwards must recover cleanly to match a fresh filter.
+        let clean: Vec<f32> = (0..2048).map(|n| (n as f32 * 0.09).sin() * 0.3).collect();
+        let mut reference = Filter::new(48_000.0);
+        reference.set_parameter(1, 1200.0);
+        reference.set_parameter(2, 0.85);
+        reference.set_parameter(3, 2.0);
+        reference.settle();
+        let (mut rl, mut rr) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        let (mut fl, mut fr) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        reference.process_planar([&clean, &clean], [&mut rl, &mut rr]);
+        filter.process_planar([&clean, &clean], [&mut fl, &mut fr]);
+        assert!(fl.iter().chain(&fr).all(|s| s.is_finite()));
+        let max_tail_err = fl[1024..]
+            .iter()
+            .zip(&rl[1024..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_tail_err < 1e-4,
+            "SVF failed to recover after non-finite audio (max_tail_err={max_tail_err})"
+        );
     }
 }

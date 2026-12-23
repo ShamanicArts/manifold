@@ -1,5 +1,6 @@
 // @ts-self-types="./browser.d.ts"
 import { BrowserDeviceHost } from './device-browser.js';
+import { configurePlaybackAudioSession } from './graph-host.js';
 import { isDevice, lowerDevice } from './device.js';
 import { loadCachedWasm } from './prepared-runtime.js';
 import { resolveRequiredPackUrls } from './pack-manifest.js';
@@ -8,11 +9,103 @@ export * from './graph-host.js';
 export * from './sab-ring.js';
 export { BrowserDeviceHost };
 
+const DEFAULT_START_RESUME_TIMEOUT_MS = 2_500;
+const DEFAULT_SESSION_RESUME_TIMEOUT_MS = 1_500;
+const MAX_SESSION_DIAGNOSTICS = 32;
+
+function emitDiagnostic(onDiagnostic, phase, error, message) {
+  const entry = {
+    phase,
+    message: message ?? (error instanceof Error ? error.message : String(error ?? phase)),
+    error: error ?? null,
+    time: Date.now(),
+  };
+  if (typeof onDiagnostic === 'function') {
+    try {
+      onDiagnostic(entry);
+    } catch {}
+  }
+  return entry;
+}
+
+/**
+ * Race `audio.resume()` against a bounded timeout so autoplay blocks never hang
+ * indefinitely. Always attaches a late-error handler to `resume()` so rejections
+ * settling after timeout/teardown are observed instead of becoming unhandled.
+ */
+async function resumeContextSafely(
+  audio,
+  { timeoutMs, throwOnTimeout, timeoutMessage, onDiagnostic },
+) {
+  if (audio.state === 'running') return 'running';
+  let settled = false;
+  let timer;
+  let resumePromise;
+  try {
+    resumePromise = Promise.resolve(audio.resume());
+  } catch (error) {
+    if (throwOnTimeout) throw error;
+    emitDiagnostic(onDiagnostic, 'resume-error', error);
+    return audio.state;
+  }
+  // Absorb late rejections once the race has already moved on (e.g. close() after timeout).
+  const observedResume = resumePromise.then(
+    () => {
+      if (!settled) return 'resumed';
+      return 'late-resumed';
+    },
+    (error) => {
+      if (settled) {
+        emitDiagnostic(onDiagnostic, 'resume-late-error', error);
+        return 'late-error';
+      }
+      throw error;
+    },
+  );
+  try {
+    const outcome = await Promise.race([
+      observedResume,
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          settled = true;
+          if (throwOnTimeout) {
+            reject(new Error(timeoutMessage));
+          } else {
+            resolve('timeout');
+          }
+        }, timeoutMs);
+      }),
+    ]);
+    settled = true;
+    if (outcome === 'timeout') {
+      emitDiagnostic(onDiagnostic, 'resume-timeout', null, timeoutMessage);
+    }
+    return outcome;
+  } catch (error) {
+    settled = true;
+    if (throwOnTimeout) throw error;
+    emitDiagnostic(onDiagnostic, 'resume-error', error);
+    return audio.state;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // An AudioNode already identifies its context. Only a standalone instrument
 // needs a new one, and only that instrument may close it.
 async function start(
   device,
-  { context, output, latencyHint = 'playback', sampleRate, ...options },
+  {
+    context,
+    output,
+    latencyHint = 'playback',
+    sampleRate,
+    resumeTimeoutMs = DEFAULT_START_RESUME_TIMEOUT_MS,
+    waitForResume = true,
+    configureAudioSession = true,
+    onDiagnostic,
+    ...options
+  },
   inputs = [],
 ) {
   const shared = context ?? inputs[0]?.source.context ?? output?.context;
@@ -25,48 +118,64 @@ async function start(
   const contextOptions = {};
   if (latencyHint !== undefined) contextOptions.latencyHint = latencyHint;
   if (sampleRate !== undefined) contextOptions.sampleRate = sampleRate;
-  if (globalThis.navigator?.audioSession) {
-    try {
-      globalThis.navigator.audioSession.type = 'playback';
-    } catch {}
+  if (configureAudioSession) {
+    configurePlaybackAudioSession((entry) =>
+      emitDiagnostic(onDiagnostic, entry.phase, entry.error, entry.message),
+    );
   }
   const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
   const audio = shared ?? new AudioCtx(contextOptions);
   let host, closing;
   async function dispose() {
+    let hostError = null;
     try {
       await host?.close();
-    } finally {
-      if (!shared && audio.state !== 'closed') await audio.close();
+    } catch (error) {
+      hostError = error;
     }
+    if (!shared && audio.state !== 'closed') {
+      try {
+        await audio.close();
+      } catch (error) {
+        if (hostError) {
+          emitDiagnostic(onDiagnostic, 'close-context', error);
+        } else {
+          throw error;
+        }
+      }
+    }
+    if (hostError) throw hostError;
   }
   const close = () => (closing ??= dispose());
 
   try {
-    host = new BrowserDeviceHost(audio, options);
+    host = new BrowserDeviceHost(audio, {
+      ...options,
+      onDiagnostic,
+      configureAudioSession: false,
+    });
     // Resume during the gesture, before fetching or compiling the device.
     // Guard against silent hangs when called outside a trusted user gesture (e.g. touch pointerdown on Android).
-    if (audio.state !== 'running') {
-      let timer;
-      await Promise.race([
-        audio.resume(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            reject(
-              new Error(
-                'AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted click, touchend, or keydown gesture (avoid touch pointerdown)',
-              ),
-            );
-          }, 2_500);
-        }),
-      ]).finally(() => clearTimeout(timer));
+    if (waitForResume && audio.state !== 'running') {
+      await resumeContextSafely(audio, {
+        timeoutMs: resumeTimeoutMs,
+        throwOnTimeout: true,
+        timeoutMessage:
+          'AudioContext.resume() did not complete; call startInstrument/startEffect inside a trusted click, touchend, or keydown gesture (avoid touch pointerdown)',
+        onDiagnostic,
+      });
     }
     await host.prepare(device);
     for (const { name, source } of inputs) host.connectInput(name, source);
     host.connectOutput('audio', output ?? audio.destination);
     return { context: audio, host, close };
   } catch (error) {
-    await close();
+    // Preserve the original startup failure even if cleanup/teardown also throws.
+    try {
+      await close();
+    } catch (cleanupError) {
+      emitDiagnostic(onDiagnostic, 'startup-cleanup', cleanupError);
+    }
     throw error;
   }
 }
@@ -235,18 +344,32 @@ export function createAudioSession({
   latencyHint = 'playback',
   sampleRate,
   autoRecover = true,
+  resumeTimeoutMs = DEFAULT_SESSION_RESUME_TIMEOUT_MS,
+  onDiagnostic,
 } = {}) {
   let ctx = null;
   let closed = false;
   let armedDoc = false;
   const listeners = new Set();
+  const diagnostics = [];
+
+  function recordDiagnostic(phase, error, message) {
+    const entry = emitDiagnostic(onDiagnostic, phase, error, message);
+    diagnostics.push(entry);
+    if (diagnostics.length > MAX_SESSION_DIAGNOSTICS) {
+      diagnostics.shift();
+    }
+    return entry;
+  }
 
   function emitState() {
     const st = ctx ? ctx.state : closed ? 'closed' : 'idle';
     for (const fn of [...listeners]) {
       try {
         fn(st, ctx);
-      } catch {}
+      } catch (error) {
+        recordDiagnostic('state-listener', error);
+      }
     }
   }
 
@@ -267,13 +390,21 @@ export function createAudioSession({
       disarmGestureRecovery();
       return;
     }
-    ctx
-      .resume()
+    let resumed;
+    try {
+      resumed = Promise.resolve(ctx.resume());
+    } catch (error) {
+      recordDiagnostic('gesture-resume', error);
+      return;
+    }
+    resumed
       .then(() => {
         if (ctx?.state === 'running') disarmGestureRecovery();
         emitState();
       })
-      .catch(() => {});
+      .catch((error) => {
+        recordDiagnostic('gesture-resume', error);
+      });
   }
 
   function armGestureRecovery() {
@@ -286,12 +417,10 @@ export function createAudioSession({
 
   function ensureContext() {
     if (closed) throw new Error('AudioSession is closed');
-    if (globalThis.navigator?.audioSession) {
-      try {
-        globalThis.navigator.audioSession.type = 'playback';
-      } catch {}
-    }
     if (!ctx || ctx.state === 'closed') {
+      configurePlaybackAudioSession((entry) =>
+        recordDiagnostic(entry.phase, entry.error, entry.message),
+      );
       const opts = {};
       if (latencyHint !== undefined) opts.latencyHint = latencyHint;
       if (sampleRate !== undefined) opts.sampleRate = sampleRate;
@@ -313,16 +442,13 @@ export function createAudioSession({
   async function unlock() {
     const audio = ensureContext();
     if (audio.state !== 'running') {
-      let timer;
-      try {
-        await Promise.race([
-          audio.resume(),
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, 1_500);
-          }),
-        ]);
-      } catch {}
-      clearTimeout(timer);
+      await resumeContextSafely(audio, {
+        timeoutMs: resumeTimeoutMs,
+        throwOnTimeout: false,
+        timeoutMessage:
+          'AudioSession.unlock() timed out waiting for AudioContext.resume(); armed gesture recovery',
+        onDiagnostic: (entry) => recordDiagnostic(entry.phase, entry.error, entry.message),
+      });
       if (audio.state !== 'running') {
         armGestureRecovery();
       } else {
@@ -340,15 +466,44 @@ export function createAudioSession({
     get state() {
       return ctx ? ctx.state : closed ? 'closed' : 'idle';
     },
+    get diagnostics() {
+      return Object.freeze([...diagnostics]);
+    },
     unlock,
     preload: (device, opts = {}) => preloadDevice(device, opts),
     startInstrument: async (instrument, opts = {}) => {
       const audio = await unlock();
-      return startInstrument(instrument, { ...opts, context: audio });
+      return startInstrument(instrument, {
+        ...opts,
+        context: audio,
+        waitForResume: !autoRecover,
+        configureAudioSession: false,
+        onDiagnostic: (entry) => {
+          recordDiagnostic(entry.phase, entry.error, entry.message);
+          if (typeof opts.onDiagnostic === 'function') {
+            try {
+              opts.onDiagnostic(entry);
+            } catch {}
+          }
+        },
+      });
     },
     startEffect: async (effect, opts = {}) => {
       const audio = await unlock();
-      return startEffect(effect, { ...opts, context: audio });
+      return startEffect(effect, {
+        ...opts,
+        context: audio,
+        waitForResume: !autoRecover,
+        configureAudioSession: false,
+        onDiagnostic: (entry) => {
+          recordDiagnostic(entry.phase, entry.error, entry.message);
+          if (typeof opts.onDiagnostic === 'function') {
+            try {
+              opts.onDiagnostic(entry);
+            } catch {}
+          }
+        },
+      });
     },
     onStateChange(fn) {
       if (typeof fn !== 'function') return () => {};
@@ -362,7 +517,11 @@ export function createAudioSession({
       const target = ctx;
       ctx = null;
       if (target && target.state !== 'closed') {
-        await target.close().catch(() => {});
+        try {
+          await target.close();
+        } catch (error) {
+          recordDiagnostic('close-context', error);
+        }
       }
       emitState();
       listeners.clear();
