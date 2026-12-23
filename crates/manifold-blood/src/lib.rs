@@ -1769,12 +1769,28 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     #[test]
-    fn non_unix_dynamic_open_fails_closed_with_unsupported_platform() {
-        let err = unsafe { BloodDynamicPack::open("nonexistent.dll") }
+    fn windows_dynamic_open_uses_load_library_w_and_reports_missing_dll() {
+        let missing = unsafe { BloodDynamicPack::open("nonexistent_manifold_blood_pack.dll") }
             .err()
-            .expect("non-unix must return UnsupportedPlatform");
+            .expect("missing DLL must fail via LoadLibraryW");
+        assert!(
+            matches!(&missing, BloodLoadError::OpenFailed(msg) if msg.contains("LoadLibraryW")),
+            "expected LoadLibraryW OpenFailed, got {missing:?}"
+        );
+        let nul = unsafe { BloodDynamicPack::open("bad\0path.dll") }
+            .err()
+            .expect("interior NUL path must fail");
+        assert!(matches!(nul, BloodLoadError::OpenFailed(_)));
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    #[test]
+    fn unsupported_platform_dynamic_open_fails_closed() {
+        let err = unsafe { BloodDynamicPack::open("nonexistent.bin") }
+            .err()
+            .expect("unsupported platforms must return UnsupportedPlatform");
         assert_eq!(err, BloodLoadError::UnsupportedPlatform);
     }
 
