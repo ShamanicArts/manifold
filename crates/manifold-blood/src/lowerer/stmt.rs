@@ -19,7 +19,9 @@ pub(super) fn lower_block(
     // Snapshot lexical scopes so inner declarations and shadowing never leak out
     // of blocks (`if`, `else`, `match`, `for`, nested `{ ... }`).
     let snap = ctx.snapshot_scope();
+    let saved_field_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
     let res = lower_block_inner(block, ctx, indent, expected_tail);
+    ctx.in_primary_struct_field_init = saved_field_init;
     ctx.restore_scope(snap);
     res
 }
@@ -1446,6 +1448,12 @@ pub(super) fn lower_stmt_expr(
                 )));
             }
             let target_ty = infer_expr_type(left, ctx);
+            if target_ty == Some(ValueType::Elem(ElemType::F32Buf)) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "reassigning an owned `F32Buf` (`Vec<f32>`) would leak the previous buffer"
+                        .into(),
+                ));
+            }
             let lhs = lower_expr(left, ctx, target_ty)?;
             let rhs = lower_expr(right, ctx, target_ty)?;
             Ok(Some(format!("{pad}{lhs} = {rhs}\n")))
@@ -1484,7 +1492,7 @@ pub(super) fn lower_stmt_expr(
                      {pad}{buf}.write_at(__oi_{lid}, {buf}.read_at(__oi_{lid}) {bin_op} ({val}))\n"
                 )));
             }
-            // Indexed write into a preallocated `F32Buf` (`self.delay_l[wp] = val;`).
+            // Compound-assignment write into a preallocated `F32Buf` (`self.buf[i] += val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
             }) = &**left
@@ -1493,8 +1501,21 @@ pub(super) fn lower_stmt_expr(
                 let buf_s = lower_expr(arr, ctx, None)?;
                 let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let bin_op = match op {
+                    BinOp::AddAssign(_) => "+",
+                    BinOp::SubAssign(_) => "-",
+                    BinOp::MulAssign(_) => "*",
+                    BinOp::DivAssign(_) => "/",
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "unsupported compound assignment on F32Buf".into(),
+                        ));
+                    }
+                };
+                let lid = ctx.alloc_loop_id();
                 return Ok(Some(format!(
-                    "{pad}f32_buf_set({buf_s}, {idx_s}, {val_s})\n"
+                    "{pad}let __bi_{lid}: u64 = {idx_s}\n\
+                     {pad}f32_buf_set({buf_s}, __bi_{lid}, f32_buf_get({buf_s}, __bi_{lid}) {bin_op} ({val_s}))\n"
                 )));
             }
             let target_ty = infer_expr_type(left, ctx);
@@ -1547,7 +1568,7 @@ pub(super) fn lower_stmt_expr(
                 .map(|(dst, src)| format!("{pad}{dst} = {src}\n"))
                 .unwrap_or_default();
             if let Some(v) = val {
-                let e = lower_expr(v, ctx, tail_ty)?;
+                let e = lower_expr(v, ctx, tail_ty.or(ctx.current_fn_ret_ty))?;
                 Ok(Some(format!("{wb}{pad}return {e}\n")))
             } else {
                 Ok(Some(format!("{wb}{pad}return\n")))
@@ -1853,6 +1874,100 @@ pub(super) fn lower_if(
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
+
+    // Handle `if let EventKind::Variant { ... } = event` (including Rust 2024 let-chains `&& guard`).
+    let (ev_let_opt, ev_guard_opt): (Option<&ExprLet>, Option<&Expr>) = match &*if_expr.cond {
+        Expr::Let(el) => (Some(el), None),
+        Expr::Binary(ExprBinary {
+            left,
+            op: BinOp::And(_),
+            right,
+            ..
+        }) => match &**left {
+            Expr::Let(el) => (Some(el), Some(&**right)),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    if let Some(el) = ev_let_opt
+        && infer_expr_type(&el.expr, ctx) == Some(ValueType::Elem(ElemType::EventKind))
+    {
+        let ev_s = lower_expr(&el.expr, ctx, Some(ValueType::Elem(ElemType::EventKind)))?;
+        let lid = ctx.alloc_loop_id();
+        let ev_tmp = format!("__ev_{lid}");
+        if let Some((kind_tag, bindings)) = extract_event_kind_pat(&el.pat, &ev_tmp, ctx)? {
+            let snap = ctx.snapshot_scope();
+            let mut bind_lines = String::new();
+            for (bname, bty, bexpr) in &bindings {
+                ctx.record_local_rebind(bname);
+                ctx.var_types.insert(bname.clone(), ValueType::Elem(*bty));
+                writeln!(
+                    bind_lines,
+                    "{pad}    let {bname}: {} = {bexpr}",
+                    bty.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            }
+            let guard_res =
+                ev_guard_opt.map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))));
+            let then_res = match &guard_res {
+                Some(Err(_)) => Ok(String::new()),
+                _ => lower_block(
+                    &if_expr.then_branch,
+                    ctx,
+                    if ev_guard_opt.is_some() {
+                        indent + 2
+                    } else {
+                        indent + 1
+                    },
+                    expected,
+                ),
+            };
+            ctx.restore_scope(snap);
+            let guard_s = match guard_res {
+                Some(Ok(gs)) => Some(gs),
+                Some(Err(e)) => return Err(e),
+                None => None,
+            };
+            let then_body = then_res?;
+            let else_str = if let Some((_, else_expr)) = &if_expr.else_branch {
+                match &**else_expr {
+                    Expr::Block(eb) => {
+                        let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
+                        format!(" else {{\n{eb_s}{pad}}}")
+                    }
+                    Expr::If(ei) => format!(" else {}", lower_if(ei, ctx, indent, expected)?),
+                    other => {
+                        let e = lower_expr(other, ctx, expected)?;
+                        format!(" else {{ {e} }}")
+                    }
+                }
+            } else {
+                String::new()
+            };
+            if let Some(gs) = guard_s {
+                if !else_str.is_empty() {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`if let EventKind::... && guard` with `else` is unsupported".into(),
+                    ));
+                }
+                return Ok(format!(
+                    "{{ let {ev_tmp}: EventKind = {ev_s}\n\
+                     {pad}if {ev_tmp}.kind == {kind_tag}u32 {{\n\
+                     {bind_lines}\
+                     {pad}    if {gs} {{\n\
+                     {then_body}{pad}    }}\n\
+                     {pad}}} }}"
+                ));
+            }
+            return Ok(format!(
+                "{{ let {ev_tmp}: EventKind = {ev_s}\n\
+                 {pad}if {ev_tmp}.kind == {kind_tag}u32 {{\n\
+                 {bind_lines}\
+                 {then_body}{pad}}}{else_str} }}"
+            ));
+        }
+    }
 
     // Handle `if let Some(ref mut cv) = cv_out`, `if let Some([ref mut al, ref mut ar]) = aux_a`,
     // OR `if let Some([bl, br]) = bus` (bundled optional input port) inside `process_planar`.
@@ -2653,5 +2768,137 @@ pub(super) fn match_pat_condition(
         _ => Err(LowerError::UnsupportedConstruct(
             "unsupported `match` pattern".into(),
         )),
+    }
+}
+
+type EventPatBindings = Vec<(String, ElemType, String)>;
+
+/// Extract an `EventKind::Variant { ... }` or unit `EventKind::AllNotesOff` / `EventKind::Panic`
+/// pattern into `(kind_tag, [(binding_name, ElemType, blood_extract_expr)])` matching
+/// `manifold_node::node_abi::encode_event` / `decode_event`.
+pub(super) fn extract_event_kind_pat(
+    pat: &Pat,
+    ev_var: &str,
+    ctx: &EmitCtx,
+) -> Result<Option<(u32, EventPatBindings)>, LowerError> {
+    let variant_field = |variant: &str, field: &str| -> Option<(ElemType, String)> {
+        match (variant, field) {
+            ("NoteOn", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("NoteOn", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("NoteOn", "velocity") => Some((ElemType::U8, format!("{ev_var}.c.to_u8()"))),
+            ("NoteOff", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("NoteOff", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("PitchBend", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("PitchBend", "value") => Some((ElemType::U16, format!("{ev_var}.b.to_u16()"))),
+            ("ControlChange", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("ControlChange", "controller") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("ControlChange", "value") => Some((ElemType::U8, format!("{ev_var}.c.to_u8()"))),
+            ("Control", "index") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("Control", "value") => Some((ElemType::F32, format!("{ev_var}.value"))),
+            ("ChannelPressure", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("ChannelPressure", "pressure") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("PolyPressure", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("PolyPressure", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("PolyPressure", "pressure") => Some((ElemType::U8, format!("{ev_var}.c.to_u8()"))),
+            ("NoteExpression", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("NoteExpression", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("NoteExpression", "expression_id") => Some((ElemType::U32, format!("{ev_var}.c"))),
+            ("NoteExpression", "value") => {
+                Some((ElemType::F64, format!("{ev_var}.value.to_f64()")))
+            }
+            ("NoteOnId", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("NoteOnId", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("NoteOnId", "note_id") => Some((ElemType::I32, format!("{ev_var}.c.to_i32()"))),
+            ("NoteOnId", "velocity") => Some((ElemType::F32, format!("{ev_var}.value"))),
+            ("NoteOffId", "channel") => Some((ElemType::U8, format!("{ev_var}.a.to_u8()"))),
+            ("NoteOffId", "note") => Some((ElemType::U8, format!("{ev_var}.b.to_u8()"))),
+            ("NoteOffId", "note_id") => Some((ElemType::I32, format!("{ev_var}.c.to_i32()"))),
+            _ => None,
+        }
+    };
+    let variant_tag = |variant: &str| -> Option<u32> {
+        match variant {
+            "NoteOn" => Some(0),
+            "NoteOff" => Some(1),
+            "AllNotesOff" => Some(2),
+            "PitchBend" => Some(3),
+            "ControlChange" => Some(4),
+            "Control" => Some(5),
+            "ChannelPressure" => Some(6),
+            "PolyPressure" => Some(7),
+            "NoteExpression" => Some(8),
+            "NoteOnId" => Some(9),
+            "NoteOffId" => Some(10),
+            "Panic" => Some(11),
+            _ => None,
+        }
+    };
+
+    match pat {
+        Pat::Struct(ps) => {
+            let segs: Vec<String> = ps
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if segs.len() < 2 || segs[segs.len() - 2] != "EventKind" {
+                return Ok(None);
+            }
+            let vname = &segs[segs.len() - 1];
+            let Some(tag) = variant_tag(vname) else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "unknown EventKind variant `{vname}`"
+                )));
+            };
+            let mut bindings = Vec::new();
+            for fp in &ps.fields {
+                let Member::Named(fname_id) = &fp.member else {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "unnamed field in EventKind pattern".into(),
+                    ));
+                };
+                let fname = fname_id.to_string();
+                let Some((bty, bexpr)) = variant_field(vname, &fname) else {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unknown field `{fname}` on `EventKind::{vname}`"
+                    )));
+                };
+                match &*fp.pat {
+                    Pat::Wild(_) => {}
+                    Pat::Ident(pi) if pi.subpat.is_none() => {
+                        let bname = pi.ident.to_string();
+                        reject_reserved_ident(&bname, ctx, "EventKind field binding")?;
+                        bindings.push((bname, bty, bexpr));
+                    }
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "nested/literal pattern on `EventKind::{vname}::{fname}` is unsupported"
+                        )));
+                    }
+                }
+            }
+            Ok(Some((tag, bindings)))
+        }
+        Pat::Path(pp) => {
+            let segs: Vec<String> = pp
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if segs.len() < 2 || segs[segs.len() - 2] != "EventKind" {
+                return Ok(None);
+            }
+            let vname = &segs[segs.len() - 1];
+            match vname.as_str() {
+                "AllNotesOff" => Ok(Some((2, Vec::new()))),
+                "Panic" => Ok(Some((11, Vec::new()))),
+                _ => Err(LowerError::UnsupportedConstruct(format!(
+                    "unit EventKind pattern `{vname}` unsupported"
+                ))),
+            }
+        }
+        _ => Ok(None),
     }
 }

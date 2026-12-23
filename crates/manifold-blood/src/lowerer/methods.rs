@@ -103,17 +103,31 @@ pub(super) fn lower_method_call(
         ));
     }
 
-    // `opt_helper.is_none()` / `opt_helper.is_some()` on `OptHelper(hidx)` -> `!(x).0` / `(x).0`
+    // `opt.is_none()` / `opt.is_some()` on `OptHelper(hidx)` or `OptF32` -> `!(x).0` / `(x).0`
     if matches!(method.as_str(), "is_none" | "is_some")
         && mc.args.is_empty()
-        && let Some(ValueType::OptHelper(hidx)) = infer_expr_type(&mc.receiver, ctx)
+        && let Some(opt_ty @ (ValueType::OptHelper(_) | ValueType::OptF32)) =
+            infer_expr_type(&mc.receiver, ctx)
     {
-        let recv_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptHelper(hidx)))?;
+        let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
         return if method == "is_none" {
             Ok(format!("(!({recv_s}).0)"))
         } else {
             Ok(format!("(({recv_s}).0)"))
         };
+    }
+
+    // `opt_f32.unwrap_or(default)` on `OptF32` -> `(bool, f32)` unwrap
+    if method == "unwrap_or"
+        && mc.args.len() == 1
+        && infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32)
+    {
+        let recv_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptF32))?;
+        let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+        let lid = ctx.alloc_loop_id();
+        return Ok(format!(
+            "{{ let __of_{lid}: (bool, f32) = {recv_s}\n if __of_{lid}.0 {{ __of_{lid}.1 }} else {{ {def_s} }} }}"
+        ));
     }
 
     // `arr.map(FixedTap::new)` / `arr.map(f64::from)` / `arr.map(f32::from)` on fixed-size `[T; N]`
@@ -1061,7 +1075,7 @@ pub(super) fn lower_method_call(
         ));
     }
 
-    // `self.target.get(id as usize).copied()` -> `if (id).to_u64() < N { __self.target[(id).to_u64()] } else { 0.0f32 / 0.0f32 }`
+    // `self.target.get(id as usize).copied()` -> `OptF32` `(bool, f32)`
     if method == "copied"
         && let Expr::MethodCall(inner_get) = &*mc.receiver
         && inner_get.method == "get"
@@ -1074,8 +1088,9 @@ pub(super) fn lower_method_call(
             ctx,
             Some(ValueType::Elem(ElemType::U64)),
         )?;
+        let lid = ctx.alloc_loop_id();
         return Ok(format!(
-            "if ({idx}) < {n}u64 {{ {arr}[{idx}] }} else {{ 0.0f32 / 0.0f32 }}"
+            "{{ let __gi_{lid}: u64 = {idx}\n if __gi_{lid} < {n}u64 {{ (true, {arr}[__gi_{lid}]) }} else {{ (false, 0.0f32) }} }}"
         ));
     }
 

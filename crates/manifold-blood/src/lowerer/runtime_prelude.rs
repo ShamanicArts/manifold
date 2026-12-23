@@ -489,6 +489,15 @@ fn f32_buf_set(b: F32Buf, idx: u64, val: f32) needs { std.Unsafe } {
     }
 }
 
+@repr(C) @derive(Copy)
+pub struct EventKind {
+    kind: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    value: f32,
+}
+
 fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
     if max_delay > RING_MAX_DELAY_CAP {
         return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }

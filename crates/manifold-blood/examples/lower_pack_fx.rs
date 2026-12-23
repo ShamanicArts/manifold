@@ -1321,7 +1321,25 @@ fn main() {
         &mut manifest,
     );
 
-    // 42. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 42. manifold/membrane-drum (MIDI-triggered physical Chladni 12-mode drum synth + snare rattle!)
+    let md_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/membrane_drum.rs"))
+            .unwrap();
+    let md_rust = manifold_pack_synth::pack::membrane_drum_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/membrane_drum.rs",
+        &md_src,
+        &LowerConfig {
+            struct_name: Some("MembraneDrum"),
+            tail: LowerTailSpec::Infinite,
+            ..LowerConfig::for_factory("lowered_membrane_drum", &md_rust)
+        },
+        &md_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 43. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
