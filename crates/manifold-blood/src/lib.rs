@@ -28,10 +28,10 @@ pub use adapter::{BloodNodeAdapter, BloodNodeFactory};
 pub use dynamic::{BloodDynamicPack, BloodLibraryHandle};
 #[cfg(feature = "lowerer")]
 pub use lowerer::{
-    CtorArgBinding, LowerCommandSpec, LowerConfig, LowerError, LowerMeterSpec,
-    LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor, LowerResourceSpec,
-    LowerTailSpec, LoweredBloodPackage, lower_rust_dsp_to_blood,
-    lower_rust_dsp_to_blood_oversampled,
+    CtorArgBinding, LowerBufferedOutputsSpec, LowerCommandSpec, LowerConfig, LowerError,
+    LowerMeterSpec, LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor,
+    LowerResourceSpec, LowerStereoPcmResourceSpec, LowerTailSpec, LoweredBloodPackage,
+    lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
@@ -8939,5 +8939,440 @@ impl Minimal {
         );
         assert!(tres_pkg.lib_blood.contains("dsp_clear(mut dsp)"));
         assert!(!tres_pkg.lib_blood.contains("analyze_temporal_stereo"));
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round20_and_wave_q_regressions() {
+        use manifold_node::custom_node::{
+            CustomNodeFactory, CustomNodeSpec, CustomParamSpec, CustomPortSpec, NodeCapabilities,
+        };
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r20".into(),
+            display_name: "R20".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "x".into(),
+                label: "X".into(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+                unit: String::new(),
+                discrete: false,
+            }],
+        };
+
+        // Round 20 P0 #1a: `!arr.get_mut(i).map(|s| { if *s > 0.0 { return true; } false }).unwrap_or(false)` must fail closed.
+        let bad_not_tail = r#"
+            pub struct BadNotTail { arr: [f32; 4] }
+            impl BadNotTail {
+                pub fn new(_sr: f32) -> Self { Self { arr: [0.0; 4] } }
+                pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+                    !self.arr.get_mut(id as usize).map(|s| {
+                        if *s > 0.0 { return true; }
+                        *s = v;
+                        false
+                    }).unwrap_or(false)
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        let err = lower_rust_dsp_to_blood(
+            bad_not_tail,
+            &LowerConfig::for_spec("bad_not_tail", &stereo_spec),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("function tail"),
+            "expected tail-return rejection for `!get_mut().map()`, got: {err}"
+        );
+
+        // Round 20 P0 #1b: `1.0 + { arr.get_mut(...).map(|s| { return 2.0; }).unwrap_or(0.0) }` must fail closed.
+        let bad_bin_block_tail = r#"
+            pub struct BadBinBlock { arr: [f32; 4] }
+            impl BadBinBlock {
+                pub fn new(_sr: f32) -> Self { Self { arr: [0.0; 4] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+                pub fn reset(&mut self) {}
+                fn calc(&mut self, idx: usize) -> f32 {
+                    1.0 + {
+                        self.arr.get_mut(idx).map(|s| {
+                            if *s > 0.0 { return 2.0; }
+                            *s
+                        }).unwrap_or(0.0)
+                    }
+                }
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let _ = self.calc(0);
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        let err = lower_rust_dsp_to_blood(
+            bad_bin_block_tail,
+            &LowerConfig::for_spec("bad_bin_block", &stereo_spec),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("function tail"),
+            "expected tail-return rejection for `1.0 + {{ get_mut().map() }}`, got: {err}"
+        );
+
+        // Round 20 P0 #2a: inclusive `(0u8..=255u8).all(...)` must guard `== __ra_end` before increment
+        // and use `1u8`; untyped `partials[..n].iter().map(|p| p.amplitude).sum()` must infer `f32`.
+        let range_and_sum_ok = r#"
+            use manifold_node::{Partial, PartialSet};
+            pub struct RangeSumOk { set: PartialSet }
+            impl RangeSumOk {
+                pub fn new(_sr: f32) -> Self { Self { set: PartialSet::default() } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+                    let ok = (0u8..=255u8).all(|k| k <= 255u8);
+                    let total = self.set.partials[..4].iter().map(|p| p.amplitude).sum();
+                    ok && total >= 0.0
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        let pkg = lower_rust_dsp_to_blood(
+            range_and_sum_ok,
+            &LowerConfig::for_spec("range_sum_ok", &stereo_spec),
+        )
+        .expect("lower inclusive u8 range + untyped Partial sum");
+        assert!(pkg.lib_blood.contains("== __ra_end_"));
+        assert!(pkg.lib_blood.contains("+= 1u8"));
+        assert!(pkg.lib_blood.contains(": f32 = 0.0f32"));
+
+        // Round 20 P0 #2b: `return` inside range `.all()` and `arr.iter().map().sum()` must fail closed.
+        let bad_range_ret = r#"
+            pub struct BadRangeRet { x: f32 }
+            impl BadRangeRet {
+                pub fn new(_sr: f32) -> Self { Self { x: 0.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+                    (0usize..4usize).all(|i| { if i == 1 { return true; } i < 4 })
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.x) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_range_ret,
+                &LowerConfig::for_spec("bad_range_ret", &stereo_spec),
+            )
+            .is_err()
+        );
+
+        let bad_map_sum_ret = r#"
+            pub struct BadMapSumRet { a: [f32; 4] }
+            impl BadMapSumRet {
+                pub fn new(_sr: f32) -> Self { Self { a: [0.0; 4] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> {
+                    let s: f32 = self.a[..4].iter().map(|v| { return v; }).sum();
+                    Some(s)
+                }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_map_sum_ret,
+                &LowerConfig::for_spec("bad_map_sum_ret", &stereo_spec),
+            )
+            .is_err()
+        );
+
+        // Round 20 P1 #3: subsliced `&[TemporalFrame]` forwarding preserves `__len_<param>`.
+        let tf_fwd_src = r#"
+            use manifold_node::TemporalFrame;
+            fn inner_tf(frames: &[TemporalFrame]) -> f32 {
+                if frames.is_empty() { 0.0 } else { frames[0].rms }
+            }
+            fn outer_tf(frames: &[TemporalFrame]) -> f32 {
+                inner_tf(frames) + inner_tf(&frames[..2])
+            }
+            pub struct TfFwd {
+                frames: Box<[TemporalFrame; 8]>,
+                count: usize,
+            }
+            impl TfFwd {
+                pub fn new(_sr: f32) -> Self {
+                    Self {
+                        frames: Box::new(std::array::from_fn(|_| TemporalFrame::default())),
+                        count: 1,
+                    }
+                }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> {
+                    Some(outer_tf(&self.frames[..self.count]))
+                }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    self.frames[0] = TemporalFrame::default();
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        let tf_pkg =
+            lower_rust_dsp_to_blood(tf_fwd_src, &LowerConfig::for_spec("tf_fwd", &stereo_spec))
+                .expect("lower TemporalFrame slice forwarding + whole-element assignment");
+        assert!(
+            tf_pkg.lib_blood.contains("__len_frames)"),
+            "expected outer_tf -> inner_tf forwarding to propagate __len_frames"
+        );
+        assert!(
+            tf_pkg.lib_blood.contains("min_u64(2u64, __len_frames)"),
+            "expected outer_tf -> inner_tf(&frames[..2]) to clamp against __len_frames"
+        );
+        assert!(
+            tf_pkg
+                .lib_blood
+                .contains("temporal_frame_buf_set(mut __self.frames, 0u64,")
+        );
+
+        // Round 20 P1 #5: nested/compound `TemporalFrameBuf` assignments fail closed, and
+        // primary struct `..base` emits deterministic field order & rejects unknown fields.
+        let bad_tf_nested = r#"
+            use manifold_node::TemporalFrame;
+            pub struct BadTfNested { frames: Box<[TemporalFrame; 4]> }
+            impl BadTfNested {
+                pub fn new(_sr: f32) -> Self { Self { frames: Box::new(std::array::from_fn(|_| TemporalFrame::default())) } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+                    self.frames[0].partials.count = 0;
+                    true
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_tf_nested,
+                &LowerConfig::for_spec("bad_tf_nested", &stereo_spec),
+            )
+            .is_err()
+        );
+
+        let bad_tf_compound = r#"
+            use manifold_node::TemporalFrame;
+            pub struct BadTfCompound { frames: Box<[TemporalFrame; 4]> }
+            impl BadTfCompound {
+                pub fn new(_sr: f32) -> Self { Self { frames: Box::new(std::array::from_fn(|_| TemporalFrame::default())) } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+                    self.frames[0].rms += 1.0;
+                    true
+                }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_tf_compound,
+                &LowerConfig::for_spec("bad_tf_compound", &stereo_spec),
+            )
+            .is_err()
+        );
+
+        // Round 20 P1 #4: reachability retains items referenced only by `impl Default for Helper` and `type` alias.
+        let extra_reach = r#"
+            const HELPER_DEF_VAL: f32 = 0.25;
+            #[derive(Clone, Copy)]
+            pub struct SubHelper { pub v: f32 }
+            impl Default for SubHelper {
+                fn default() -> Self { Self { v: HELPER_DEF_VAL } }
+            }
+            type SubAlias = SubHelper;
+        "#;
+        let main_reach = r#"
+            pub struct ReachHost { h: SubAlias }
+            impl ReachHost {
+                pub fn new(_sr: f32) -> Self { Self { h: SubHelper::default() } }
+                pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.h.v = v; true }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.h.v) }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    output[0].copy_from_slice(input[0]);
+                    output[1].copy_from_slice(input[1]);
+                }
+            }
+        "#;
+        let reach_pkg = lower_rust_dsp_to_blood(
+            main_reach,
+            &LowerConfig {
+                extra_sources: vec![extra_reach],
+                ..LowerConfig::for_spec("reach_host", &stereo_spec)
+            },
+        )
+        .expect("reachability must retain Default-referenced const and type-aliased helper");
+        assert!(reach_pkg.lib_blood.contains("const HELPER_DEF_VAL"));
+        assert!(reach_pkg.lib_blood.contains("pub struct SubHelper"));
+
+        // Wave Q: real `ModMatrix` + `ClipPlayer` + fail-closed capability/config guards + 4 clean declines.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        let mm_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/mod_matrix.rs"))
+                .unwrap();
+        let mm_rust = manifold_pack_synth::pack::mod_matrix_factory();
+        let mm_pkg = lower_rust_dsp_to_blood(
+            &mm_src,
+            &LowerConfig {
+                struct_name: Some("ModMatrix"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "__max_frames_min_4096__".into(),
+                    blood_type: "u64".into(),
+                    clamp_range: None,
+                }],
+                meter_method: Some("meter_band"),
+                buffered_control_outputs: Some(LowerBufferedOutputsSpec {
+                    buf_field: "out_bufs".into(),
+                    stride_field: "buf_cap".into(),
+                }),
+                ..LowerConfig::for_factory("lowered_q_mod_matrix", &mm_rust)
+            },
+        )
+        .expect("lower ModMatrix");
+        assert!(mm_pkg.lib_blood.contains("max_u64(mf, 4096u64)"));
+        assert!(mm_pkg.lib_blood.contains("f32_buf_get(__bco_buf,"));
+        assert!(mm_pkg.lib_blood.contains("manifold_node_transfer_state"));
+        assert!(mm_pkg.lib_blood.contains("manifold_node_apply_command"));
+
+        let cp_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/clip_player.rs"))
+                .unwrap();
+        let cp_rust = manifold_pack_daw::pack::clip_player_factory();
+        // `accepts_pcm_asset: true` WITHOUT `stereo_pcm_resource` must fail closed.
+        assert!(
+            lower_rust_dsp_to_blood(
+                &cp_src,
+                &LowerConfig {
+                    struct_name: Some("ClipPlayer"),
+                    meter_method: Some("meter"),
+                    tail: LowerTailSpec::Infinite,
+                    ..LowerConfig::for_factory("lowered_q_cp_no_res", &cp_rust)
+                },
+            )
+            .is_err()
+        );
+        let cp_pkg = lower_rust_dsp_to_blood(
+            &cp_src,
+            &LowerConfig {
+                struct_name: Some("ClipPlayer"),
+                meter_method: Some("meter"),
+                tail: LowerTailSpec::Infinite,
+                stereo_pcm_resource: Some(LowerStereoPcmResourceSpec {
+                    slots: vec![0, 1],
+                    method: "load_stereo_interleaved".into(),
+                }),
+                ..LowerConfig::for_factory("lowered_q_clip_player", &cp_rust)
+            },
+        )
+        .expect("lower ClipPlayer");
+        assert!(cp_pkg.lib_blood.contains("f32_buf_deinterleave_stereo("));
+        assert!(cp_pkg.lib_blood.contains("fn dsp_load_stereo_interleaved("));
+        // `dsp_process_planar` MUST NOT request `RtMem`!
+        let proc_line = cp_pkg
+            .lib_blood
+            .lines()
+            .find(|l| l.starts_with("fn dsp_process_planar("))
+            .expect("dsp_process_planar signature");
+        assert!(
+            !proc_line.contains("RtMem"),
+            "RT violation: dsp_process_planar must never need RtMem: {proc_line}"
+        );
+
+        // `buffered_control_outputs` with non-Control outputs must fail closed.
+        assert!(
+            lower_rust_dsp_to_blood(
+                &mm_src,
+                &LowerConfig {
+                    struct_name: Some("ModMatrix"),
+                    buffered_control_outputs: Some(LowerBufferedOutputsSpec {
+                        buf_field: "out_bufs".into(),
+                        stride_field: "buf_cap".into(),
+                    }),
+                    capabilities: NodeCapabilities::NONE,
+                    ..LowerConfig::for_spec("bad_bco_audio", &stereo_spec)
+                },
+            )
+            .is_err()
+        );
+
+        // All 4 architectural clean declines across all 6 official packs fail closed with `Err`.
+        for (rel, st_name, fac) in [
+            (
+                "crates/manifold-pack-fx/src/convolver.rs",
+                "Convolver",
+                Box::new(manifold_pack_fx::pack::convolver_factory()) as Box<dyn CustomNodeFactory>,
+            ),
+            (
+                "crates/manifold-pack-synth/src/wavetable_osc.rs",
+                "WavetableOsc",
+                Box::new(manifold_pack_synth::pack::wavetable_osc_factory()),
+            ),
+            (
+                "crates/manifold-pack-spectral/src/granulator.rs",
+                "Granulator",
+                Box::new(manifold_pack_spectral::pack::granulator_factory()),
+            ),
+            (
+                "crates/manifold-pack-spectral/src/phase_vocoder.rs",
+                "PhaseVocoder",
+                Box::new(manifold_pack_spectral::pack::phase_vocoder_factory()),
+            ),
+        ] {
+            let src = std::fs::read_to_string(root.join(rel)).unwrap();
+            assert!(
+                lower_rust_dsp_to_blood(
+                    &src,
+                    &LowerConfig {
+                        struct_name: Some(st_name),
+                        ..LowerConfig::for_factory("clean_decline_probe", &*fac)
+                    },
+                )
+                .is_err(),
+                "{st_name} should cleanly decline"
+            );
+        }
     }
 }

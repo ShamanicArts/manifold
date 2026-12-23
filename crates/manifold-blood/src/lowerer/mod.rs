@@ -162,6 +162,22 @@ pub struct LowerCommandSpec {
     pub method: String,
 }
 
+/// Maps internal striped `F32Buf` outputs written by `process_block` directly to
+/// `SignalKind::Control` output ports (e.g. `ModMatrix`: `out_bufs` with stride `buf_cap`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerBufferedOutputsSpec {
+    pub buf_field: String,
+    pub stride_field: String,
+}
+
+/// Off-thread `resource::STEREO_PCM` loader method (`fn(&mut self, data: &[f32], source_rate: f32) -> bool`)
+/// allowed to reallocate `F32Buf` fields atomically via `RtMem` outside the audio thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerStereoPcmResourceSpec {
+    pub slots: Vec<u32>,
+    pub method: String,
+}
+
 /// Configuration for lowering one Rust DSP source file into a Blood `manifold-node-v1` package.
 #[derive(Clone, Debug)]
 pub struct LowerConfig<'a> {
@@ -193,6 +209,10 @@ pub struct LowerConfig<'a> {
     pub post_ctor: LowerPostCtor<'a>,
     /// Optional zero-arg `apply_command` bindings (e.g. `TemporalResynth::clear`).
     pub commands: Vec<LowerCommandSpec>,
+    /// Optional internal striped `F32Buf` -> `SignalKind::Control` output copy spec (e.g. `ModMatrix`).
+    pub buffered_control_outputs: Option<LowerBufferedOutputsSpec>,
+    /// Optional off-thread `resource::STEREO_PCM` loader (`fn(&mut self, data: &[f32], source_rate: f32) -> bool`).
+    pub stereo_pcm_resource: Option<LowerStereoPcmResourceSpec>,
     /// Optional companion Rust helper modules in the same crate (e.g. `splicer.rs` for `pitch-shifter`/`shimmer`).
     /// Duplicate struct, const, or free-function names across files fail closed.
     pub extra_sources: Vec<&'a str>,
@@ -218,6 +238,8 @@ impl<'a> LowerConfig<'a> {
             partials_input_hook: None,
             post_ctor: LowerPostCtor::None,
             commands: Vec::new(),
+            buffered_control_outputs: None,
+            stereo_pcm_resource: None,
             extra_sources: Vec::new(),
         }
     }
@@ -240,6 +262,8 @@ impl<'a> LowerConfig<'a> {
             partials_input_hook: None,
             post_ctor: LowerPostCtor::None,
             commands: Vec::new(),
+            buffered_control_outputs: None,
+            stereo_pcm_resource: None,
             extra_sources: Vec::new(),
         }
     }
@@ -1451,6 +1475,11 @@ fn lower_rust_dsp_to_blood_inner(
                 collect_idents_in_fn(f, &mut reachable_idents);
             }
         }
+        for it in &item_type_aliases {
+            if reachable_idents.contains(&it.ident.to_string()) {
+                collect_idents_in_type(&it.ty, &mut reachable_idents);
+            }
+        }
         for hs in &all_structs {
             let hname = hs.ident.to_string();
             if reachable_idents.contains(&hname) {
@@ -1458,7 +1487,10 @@ fn lower_rust_dsp_to_blood_inner(
                 for sf in std::iter::once(&file).chain(extra_files.iter()) {
                     for it in &sf.items {
                         if let Item::Impl(imp) = it
-                            && imp.trait_.is_none()
+                            && (imp.trait_.is_none()
+                                || imp.trait_.as_ref().is_some_and(|(_, tp, _)| {
+                                    tp.segments.last().is_some_and(|s| s.ident == "Default")
+                                }))
                             && matches!(
                                 &*imp.self_ty,
                                 Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == hname)
@@ -1586,6 +1618,25 @@ fn lower_rust_dsp_to_blood_inner(
                     fixed_vec_fields: h_fixed_vec_fields,
                     method_return_types: HashMap::new(),
                 });
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+
+    // Re-resolve any same-file / extra_sources `type Alias = ...;` referencing a helper struct
+    // (fixed-point for alias chains) BEFORE resolving helper methods and primary struct fields.
+    loop {
+        let mut progress = false;
+        for it in &item_type_aliases {
+            let k = it.ident.to_string();
+            if !type_aliases.contains_key(&k)
+                && let Some(vt) =
+                    ValueType::from_syn(&it.ty, &int_consts, &helper_map, &type_aliases)
+            {
+                type_aliases.insert(k, vt);
+                progress = true;
             }
         }
         if !progress {
@@ -2210,7 +2261,73 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
+    if let Some(bco) = &config.buffered_control_outputs {
+        if oversample_wrap.is_some() || is_partials_output_spec {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`buffered_control_outputs` on `{struct_name}` cannot combine with oversampling or partials output"
+            )));
+        }
+        if field_types.get(&bco.buf_field) != Some(&ValueType::Elem(ElemType::F32Buf)) {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`buffered_control_outputs.buf_field` `{}` on `{struct_name}` must be `Vec<f32>` (`F32Buf`)",
+                bco.buf_field
+            )));
+        }
+        if field_types.get(&bco.stride_field) != Some(&ValueType::Elem(ElemType::U64)) {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`buffered_control_outputs.stride_field` `{}` on `{struct_name}` must be `usize`/`u64`",
+                bco.stride_field
+            )));
+        }
+        if config.spec.outputs.is_empty()
+            || !config
+                .spec
+                .outputs
+                .iter()
+                .all(|p| p.signal == manifold_node::SignalKind::Control)
+        {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`buffered_control_outputs` on `{struct_name}` requires non-empty `SignalKind::Control` outputs"
+            )));
+        }
+    }
+    if let Some(spr) = &config.stereo_pcm_resource {
+        if spr.slots.is_empty() {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`stereo_pcm_resource` on `{struct_name}` requires at least one slot"
+            )));
+        }
+        let Some(sm) = methods.get(&spr.method) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`stereo_pcm_resource` method `{}` not found on `{struct_name}`",
+                spr.method
+            )));
+        };
+        let valid_sig = sm.sig.inputs.len() == 3
+            && matches!(sm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(sm.sig.inputs[1], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false))
+            && matches!(
+                sm.sig.inputs[2],
+                FnArg::Typed(ref pt)
+                    if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                        == Some(ValueType::Elem(ElemType::F32))
+            )
+            && matches!(
+                &sm.sig.output,
+                ReturnType::Type(_, ty)
+                    if ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                        == Some(ValueType::Elem(ElemType::Bool))
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`stereo_pcm_resource` method `{struct_name}::{}` must have signature `(&mut self, data: &[f32], source_rate: f32) -> bool`",
+                spr.method
+            )));
+        }
+    }
+
     let partials_hook_port = config.partials_input_hook.as_ref().map(|h| h.port_idx);
+    let buffered_control_outputs = config.buffered_control_outputs.is_some();
     let port_plan = if let Some(os_spec) = oversample_wrap {
         if os_spec.has_planar {
             let pp = PortPlan::build(
@@ -2220,6 +2337,7 @@ fn lower_rust_dsp_to_blood_inner(
                 &struct_name,
                 planar_method_name,
                 partials_hook_port,
+                false,
             )?;
             let _ = PortPlan::stereo_audio_default(config.spec, &struct_name)?;
             pp
@@ -2256,6 +2374,7 @@ fn lower_rust_dsp_to_blood_inner(
             &struct_name,
             planar_method_name,
             partials_hook_port,
+            buffered_control_outputs,
         )?
     };
     let new_fn = methods[ctor_method_name];
@@ -2314,8 +2433,9 @@ fn lower_rust_dsp_to_blood_inner(
         (128, Some(pr)) if pr.slot.is_none() => true,
         _ => false,
     };
+    let accepts_pcm_valid = !caps.accepts_pcm_asset || config.stereo_pcm_resource.is_some();
     let transfers_state_valid = !caps.transfers_state || caps.partial_target_slots != 0;
-    if caps.accepts_pcm_asset
+    if !accepts_pcm_valid
         || !partial_slots_valid
         || caps.capture_ring
         || caps.loop_layer
@@ -2454,13 +2574,6 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    // Re-resolve any same-file `type Alias = ...;` that referenced a helper struct.
-    for it in &item_type_aliases {
-        if let Some(vt) = ValueType::from_syn(&it.ty, &int_consts, &helper_map, &type_aliases) {
-            type_aliases.insert(it.ident.to_string(), vt);
-        }
-    }
-
     let ctor_methods: HashSet<String> = methods
         .iter()
         .filter_map(|(mname, func)| {
@@ -2473,8 +2586,10 @@ fn lower_rust_dsp_to_blood_inner(
             (returns_self && no_receiver).then(|| (*mname).clone())
         })
         .collect();
+    let field_names: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
     let mut ctx = EmitCtx {
         struct_name: struct_name.clone(),
+        field_names,
         field_types,
         fixed_vec_fields,
         fixed_vec_pair_fields,
@@ -2513,6 +2628,7 @@ fn lower_rust_dsp_to_blood_inner(
         in_ctor: false,
         in_ctor_return_expr: false,
         in_primary_struct_field_init: false,
+        in_rtmem_method: false,
         port_plan: port_plan.clone(),
         uses_ring,
         pi_is_f64,
@@ -2930,13 +3046,20 @@ fn lower_rust_dsp_to_blood_inner(
         {
             continue;
         }
+        if config.buffered_control_outputs.is_some() && name == "out_slice" {
+            continue;
+        }
         let func = methods[name];
         if name == planar_method_name && !port_plan.is_partials_output_node {
             emit_process_planar(func, &mut ctx, &mut out)?;
         } else if name == "drain_midi_output" && has_drain_midi {
             emit_drain_midi_method(func, &mut ctx, &mut out)?;
         } else {
-            emit_method(name, func, &mut ctx, &mut out)?;
+            let allow_rtmem = config
+                .stereo_pcm_resource
+                .as_ref()
+                .is_some_and(|spr| spr.method == *name);
+            emit_method(name, func, &mut ctx, &mut out, allow_rtmem)?;
         }
     }
     if !has_set_parameter_method {
@@ -3408,6 +3531,19 @@ fn collect_idents_in_block(block: &syn::Block, out: &mut HashSet<String>) {
                 }
             }
             syn::Stmt::Expr(e, _) => collect_idents_in_expr(e, out),
+            syn::Stmt::Item(Item::Const(ic)) => collect_idents_in_const(ic, out),
+            syn::Stmt::Macro(sm) => {
+                for tok in sm
+                    .mac
+                    .tokens
+                    .to_string()
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                {
+                    if !tok.is_empty() {
+                        out.insert(tok.to_string());
+                    }
+                }
+            }
             _ => {}
         }
     }

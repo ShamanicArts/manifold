@@ -324,6 +324,7 @@ pub(super) fn emit_method(
     func: &ImplItemFn,
     ctx: &mut EmitCtx,
     out: &mut String,
+    allow_rtmem: bool,
 ) -> Result<(), LowerError> {
     ctx.reset_fn_scope(None);
 
@@ -519,7 +520,8 @@ pub(super) fn emit_method(
     ctx.in_ctor = is_ctor_fn;
     ctx.in_ctor_return_expr = is_ctor_fn;
     ctx.in_fn_tail_expr = true;
-    let needs_clause = if ctx.uses_ring && is_ctor_fn {
+    ctx.in_rtmem_method = allow_rtmem;
+    let needs_clause = if (ctx.uses_ring && is_ctor_fn) || allow_rtmem {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_f32_param || ctx.uses_ring {
         " needs { std.Unsafe }"
@@ -540,6 +542,7 @@ pub(super) fn emit_method(
     .unwrap();
     let body_res = lower_block(&func.block, ctx, 1, ret_ty);
     ctx.in_fn_tail_expr = false;
+    ctx.in_rtmem_method = false;
     let body = body_res?;
     out.push_str(&body);
     writeln!(out, "}}\n").unwrap();
@@ -1071,6 +1074,12 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             }
         } else if binding.default_blood == "__max_frames__" {
             writeln!(ctor_setup, "        let {vname}: u64 = mf").unwrap();
+        } else if binding.default_blood == "__max_frames_min_4096__" {
+            writeln!(
+                ctor_setup,
+                "        let {vname}: u64 = max_u64(mf, 4096u64)"
+            )
+            .unwrap();
         } else {
             writeln!(
                 ctor_setup,
@@ -1298,6 +1307,38 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         }
         args.push("n".to_string());
         writeln!(lines, "        dsp_process_planar({})", args.join(", ")).unwrap();
+        if let Some(bco) = &config.buffered_control_outputs {
+            let bf = &bco.buf_field;
+            let sf = &bco.stride_field;
+            writeln!(
+                lines,
+                "        let __bco_buf: F32Buf = dsp.{bf}\n\
+                 \x20       let __bco_stride: u64 = dsp.{sf}\n\
+                 \x20       let __bco_copy: u64 = min_u64(n, __bco_stride)"
+            )
+            .unwrap();
+            for (pidx, outp) in port_plan.outputs.iter().enumerate() {
+                let bit = 1u32 << pidx;
+                let slot = outp.slot_offset;
+                writeln!(
+                    lines,
+                    "        if (meta.connected_out_mask & {bit}u32) != 0u32 {{\n\
+                     \x20           let __bco_dst: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64)\n\
+                     \x20           let __bco_base: u64 = {pidx}u64 * __bco_stride\n\
+                     \x20           let __bco_k: u64 = 0u64\n\
+                     \x20           while __bco_k < __bco_copy {{\n\
+                     \x20               __bco_dst.write_at(__bco_k, f32_buf_get(__bco_buf, __bco_base + __bco_k))\n\
+                     \x20               __bco_k += 1u64\n\
+                     \x20           }}\n\
+                     \x20           while __bco_k < n {{\n\
+                     \x20               __bco_dst.write_at(__bco_k, 0.0f32)\n\
+                     \x20               __bco_k += 1u64\n\
+                     \x20           }}\n\
+                     \x20       }}"
+                )
+                .unwrap();
+            }
+        }
         write!(lines, "        dsp_ptr.write(dsp)").unwrap();
         lines
     };
@@ -1599,7 +1640,29 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             .unwrap();
         }
     }
-    for outp in &port_plan.outputs {
+    for (pidx, outp) in port_plan.outputs.iter().enumerate() {
+        if config.buffered_control_outputs.is_some() && outp.blood_ptrs.is_empty() {
+            let ptr_name = format!("bco_out_{pidx}");
+            let slot = outp.slot_offset;
+            budget_fn_params.push(format!("    {ptr_name}: std.ffi.MutPtr<f32>"));
+            budget_test_args.push(ptr_name.clone());
+            writeln!(
+                budget_ptr_decls,
+                "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * {budget_plane}u64 * 4u64)"
+            )
+            .unwrap();
+            writeln!(
+                budget_init_loop,
+                "            {ptr_name}.write_at(i, 0.0f32)"
+            )
+            .unwrap();
+            writeln!(
+                budget_asserts,
+                "        assert is_finite_f32({ptr_name}.read_at(64u64))"
+            )
+            .unwrap();
+            continue;
+        }
         for (c, ptr_name) in outp.blood_ptrs.iter().enumerate() {
             let slot = outp.slot_offset + c;
             budget_fn_params.push(format!("    {ptr_name}: std.ffi.MutPtr<f32>"));
@@ -1703,6 +1766,22 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             budget_call_args.join(", ")
         )
         .unwrap();
+        if let Some(bco) = &config.buffered_control_outputs {
+            let bf = &bco.buf_field;
+            let sf = &bco.stride_field;
+            write!(
+                test_call,
+                "\n    let __bco_buf: F32Buf = dsp.{bf}\n    let __bco_stride: u64 = dsp.{sf}\n    let __bco_copy: u64 = min_u64(128u64, __bco_stride)"
+            )
+            .unwrap();
+            for pidx in 0..port_plan.outputs.len() {
+                write!(
+                    test_call,
+                    "\n    let __bco_k_{pidx}: u64 = 0u64\n    while __bco_k_{pidx} < __bco_copy {{ bco_out_{pidx}.write_at(__bco_k_{pidx}, f32_buf_get(__bco_buf, {pidx}u64 * __bco_stride + __bco_k_{pidx})); __bco_k_{pidx} += 1u64 }}"
+                )
+                .unwrap();
+            }
+        }
     }
     if has_drain_midi {
         test_call.push_str("\n    let _ = dsp_drain_midi_output(mut dsp, midi_words, 64u64)");
@@ -1721,6 +1800,8 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     let budget_arg = |b: &CtorArgBinding| -> String {
         if b.default_blood == "__max_frames__" {
             "128u64".to_string()
+        } else if b.default_blood == "__max_frames_min_4096__" {
+            "4096u64".to_string()
         } else {
             b.default_blood.clone()
         }
@@ -2119,11 +2200,13 @@ pub fn manifold_node_import_state(
     } else {
         ""
     };
-    let has_any_resource_receiver =
-        !config.resource_receivers.is_empty() || config.partial_resource.is_some();
+    let has_any_resource_receiver = !config.resource_receivers.is_empty()
+        || config.partial_resource.is_some()
+        || config.stereo_pcm_resource.is_some();
     let resource_exports = if has_any_resource_receiver {
-        let any_takes_meta =
-            resource_takes_meta.iter().any(|&b| b) || config.partial_resource.is_some();
+        let any_takes_meta = resource_takes_meta.iter().any(|&b| b)
+            || config.partial_resource.is_some()
+            || config.stereo_pcm_resource.is_some();
         let meta_null_check = if any_takes_meta {
             "    if mlen > 0u64 && meta_ptr.is_null() { return 0u32 }\n"
         } else {
@@ -2157,6 +2240,7 @@ pub fn manifold_node_import_state(
         }
         if let Some(pr) = &config.partial_resource {
             let kw = if branch_idx == 0 { "if" } else { "else if" };
+            branch_idx += 1;
             let ps_kind = manifold_node::resource::PARTIAL_SET;
             let cond = match pr.slot {
                 Some(s) => format!("slot == {s}u32 && kind == {ps_kind}u32"),
@@ -2178,6 +2262,29 @@ pub fn manifold_node_import_state(
             )
             .unwrap();
         }
+        if let Some(spr) = &config.stereo_pcm_resource {
+            let kw = if branch_idx == 0 { "if" } else { "else if" };
+            let pcm_kind = manifold_node::resource::STEREO_PCM;
+            let slot_cond = spr
+                .slots
+                .iter()
+                .map(|s| format!("slot == {s}u32"))
+                .collect::<Vec<_>>()
+                .join(" || ");
+            writeln!(
+                dispatch,
+                "        {kw} ({slot_cond}) && kind == {pcm_kind}u32 && mlen == 1u64 {{\n\
+                 \x20           res = dsp_{}(mut dsp, data_ptr, dlen, meta_ptr.read_at(0u64))\n\
+                 \x20       }}",
+                spr.method
+            )
+            .unwrap();
+        }
+        let res_provide = if config.stereo_pcm_resource.is_some() {
+            "provide { RtMem, std.Unsafe }"
+        } else {
+            "provide { std.Unsafe }"
+        };
         format!(
             r#"
 @export("manifold_node_receive_resource")
@@ -2196,7 +2303,7 @@ pub fn manifold_node_receive_resource(
     if handle.is_null() {{ return 0u32 }}
 {meta_null_check}    let dlen: u64 = data_len.to_u64()
     if dlen > 0u64 && data_ptr.is_null() {{ return 0u32 }}
-    let ok: bool = provide {{ std.Unsafe }} {{
+    let ok: bool = {res_provide} {{
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = false

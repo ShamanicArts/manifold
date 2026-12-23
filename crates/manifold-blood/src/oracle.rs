@@ -1336,6 +1336,12 @@ fn run_resource_receiver_scenario(
     let Ok(mut rn) = reference.prepare(&cfg, sample_rate, 256) else {
         return None;
     };
+    let mut stereo_pcm_probe = [0.0_f32; 512];
+    for i in 0..256 {
+        let ph = std::f32::consts::TAU * (i as f32) / 64.0;
+        stereo_pcm_probe[i * 2] = 0.65 * ph.sin();
+        stereo_pcm_probe[i * 2 + 1] = 0.55 * (ph * 1.5).cos();
+    }
     let probes: &[(u32, &[f32], &[f32])] = &[
         (
             manifold_node::resource::MODAL_TABLE,
@@ -1364,6 +1370,11 @@ fn run_resource_receiver_scenario(
             &[
                 220.0, 1.0, 0.1, 0.0, 440.0, 0.6, 0.3, 0.0, 660.0, 0.35, 0.5, 0.0,
             ],
+        ),
+        (
+            manifold_node::resource::STEREO_PCM,
+            &[sample_rate],
+            &stereo_pcm_probe,
         ),
     ];
     let mut accepted: Option<(u32, &[f32], &[f32])> = None;
@@ -1457,6 +1468,10 @@ fn run_resource_receiver_scenario(
         let _ = rn.set_parameter(pa.id, 0.75_f32.clamp(pa.min, pa.max));
         let _ = cn.set_parameter(pa.id, 0.75_f32.clamp(pa.min, pa.max));
     }
+    if let Some(pp) = spec.parameters.iter().find(|p| p.name == "play") {
+        let _ = rn.set_parameter(pp.id, pp.max);
+        let _ = cn.set_parameter(pp.id, pp.max);
+    }
 
     let mut acc = DiffAccum::default();
     let mut in_l = [0.0_f32; 128];
@@ -1537,7 +1552,15 @@ fn run_transport_and_commands_scenario(
         cmd_markov[r * 8 + ((r + 1) % 8)] = 2.0;
     }
     let cmd_cents: [f32; 6] = [0.0, 204.0, 386.0, 702.0, 996.0, 1200.0];
-    let candidate_cmds: &[&[f32]] = &[&cmd_mseg, &cmd_steps, &cmd_markov, &cmd_cents, &[]];
+    let cmd_mod_target: [f32; 5] = [0.0, 0.25, 12.0, -12.0, 12.0];
+    let candidate_cmds: &[&[f32]] = &[
+        &cmd_mseg,
+        &cmd_steps,
+        &cmd_markov,
+        &cmd_cents,
+        &cmd_mod_target,
+        &[],
+    ];
     let accepted_cmd: Option<&[f32]> = candidate_cmds
         .iter()
         .copied()

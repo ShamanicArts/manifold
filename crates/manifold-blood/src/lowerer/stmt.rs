@@ -70,10 +70,17 @@ pub(super) fn infer_unsuffixed_local_from_stmts(
                     | BinOp::DivAssign(_),
                 right,
                 ..
-            }) if expr_ident_name(left).as_deref() == Some(vname) => {
-                if let Some(vt) = infer_expr_type(right, ctx)
+            }) => {
+                if expr_ident_name(left).as_deref() == Some(vname)
+                    && let Some(vt) = infer_expr_type(right, ctx)
                     && accepts(vt, is_float)
                 {
+                    return Some(vt);
+                }
+                if let Some(vt) = scan_expr(vname, is_float, left, ctx) {
+                    return Some(vt);
+                }
+                if let Some(vt) = scan_expr(vname, is_float, right, ctx) {
                     return Some(vt);
                 }
             }
@@ -999,6 +1006,18 @@ pub(super) fn lower_block_inner(
                 }
             }
             Stmt::Expr(expr, semi) => {
+                if ctx.in_rtmem_method
+                    && idx + 4 < len
+                    && let Some(deint_code) = try_lower_rtmem_stereo_deinterleave(
+                        &block.stmts[idx..idx + 5],
+                        ctx,
+                        indent,
+                    )?
+                {
+                    s.push_str(&deint_code);
+                    idx += 5;
+                    continue;
+                }
                 let is_tail = is_last && semi.is_none();
                 let tail_ty = if is_tail { expected_tail } else { None };
                 let prev_fi = std::mem::replace(
@@ -2387,6 +2406,50 @@ pub(super) fn lower_local(
                     "{pad}let {len_tmp}: u64 = min_u64({len_s}, 32u64)\n"
                 )));
             }
+            // `let out = &mut self.out_bufs[start..end];` on an `F32Buf` field/local:
+            // freeze the `F32Buf` descriptor and clamped `[start, end]` range once.
+            if let Expr::Reference(ExprReference {
+                mutability: Some(_),
+                expr: inner,
+                ..
+            }) = &*init.expr
+                && let Expr::Index(ExprIndex {
+                    expr: buf_base,
+                    index,
+                    ..
+                }) = &**inner
+                && let Expr::Range(ExprRange {
+                    start: start_opt,
+                    limits: RangeLimits::HalfOpen(_),
+                    end: end_opt,
+                    ..
+                }) = &**index
+                && infer_expr_type(buf_base, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+            {
+                reject_reserved_ident(&vname, ctx, "F32Buf slice alias")?;
+                let buf_s = lower_expr(buf_base, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
+                let start_s = match start_opt {
+                    Some(se) => lower_expr(se, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                    None => "0u64".to_string(),
+                };
+                let lid = ctx.alloc_loop_id();
+                let btmp = format!("__fb_{lid}");
+                let stmp = format!("__fbs_{lid}");
+                let etmp = format!("__fbe_{lid}");
+                let end_s = match end_opt {
+                    Some(ee) => lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                    None => format!("{btmp}.len"),
+                };
+                ctx.record_local_rebind(&vname);
+                ctx.var_types.remove(&vname);
+                ctx.mut_f32buf_slice_aliases
+                    .insert(vname, (btmp.clone(), stmp.clone(), etmp.clone()));
+                return Ok(Some(format!(
+                    "{pad}let {btmp}: F32Buf = {buf_s}\n\
+                     {pad}let {stmp}: u64 = min_u64({start_s}, {btmp}.len)\n\
+                     {pad}let {etmp}: u64 = min_u64(max_u64({end_s}, {stmp}), {btmp}.len)\n"
+                )));
+            }
             // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if vname == "key"
                 && !ctx.shadowed_planar_args.contains("sidechain")
@@ -2720,11 +2783,39 @@ pub(super) fn lower_local(
                     return Ok(None);
                 }
             }
+            let is_unsuffixed_float = |e: &Expr| -> bool {
+                fn check(e: &Expr) -> bool {
+                    match e {
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Float(lf),
+                            ..
+                        }) => lf.suffix().is_empty(),
+                        Expr::Unary(ExprUnary {
+                            op: UnOp::Neg(_),
+                            expr,
+                            ..
+                        }) => check(expr),
+                        Expr::Paren(ep) => check(&ep.expr),
+                        Expr::Block(eb) => eb
+                            .block
+                            .stmts
+                            .last()
+                            .is_some_and(|st| matches!(st, Stmt::Expr(te, None) if check(te))),
+                        Expr::If(ei) => {
+                            let then_ok =
+                                ei.then_branch.stmts.last().is_some_and(
+                                    |st| matches!(st, Stmt::Expr(te, None) if check(te)),
+                                );
+                            let else_ok = ei.else_branch.as_ref().is_some_and(|(_, eb)| check(eb));
+                            then_ok && else_ok
+                        }
+                        _ => false,
+                    }
+                }
+                check(e)
+            };
             let inferred = infer_expr_type(&init.expr, ctx).or_else(|| match &*init.expr {
-                Expr::Lit(ExprLit {
-                    lit: Lit::Float(lf),
-                    ..
-                }) if lf.suffix().is_empty() => {
+                e if is_unsuffixed_float(e) => {
                     infer_unsuffixed_local_from_stmts(&vname, true, remaining_stmts, ctx)
                 }
                 Expr::Lit(ExprLit {
@@ -3146,6 +3237,12 @@ pub(super) fn lower_stmt_expr(
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(el_ty)))?;
                     return Ok(Some(format!("{pad}{row_s}[{idx_s}] = {val}\n")));
                 }
+                if let Some((buf_tmp, idx_s)) = ctx.deref_f32buf_bindings.get(&ident).cloned() {
+                    let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    return Ok(Some(format!(
+                        "{pad}f32_buf_set({buf_tmp}, {idx_s}, {val})\n"
+                    )));
+                }
             }
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
@@ -3229,6 +3326,26 @@ pub(super) fn lower_stmt_expr(
                      {pad}temporal_frame_buf_set(mut {buf_s}, __tfi_{lid}, __tfv_{lid})\n"
                 )));
             }
+            // Whole-element assignment into a preallocated `TemporalFrameBuf` (`self.frames[idx] = frame;`).
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
+                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::TemporalFrameBuf))
+            {
+                let buf_s = lower_expr(arr, ctx, None)?;
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::TemporalFrame)))?;
+                return Ok(Some(format!(
+                    "{pad}temporal_frame_buf_set(mut {buf_s}, {idx_s}, {val_s})\n"
+                )));
+            }
+            // Reject nested field/index writes through a `TemporalFrameBuf` (e.g. `self.frames[i].partials.count = 0;`)
+            // rather than emitting an invalid assignment to a `temporal_frame_buf_get` rvalue.
+            if expr_base_is_temporal_frame_buf(left, ctx) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "nested assignment into `TemporalFrameBuf` element is unsupported".into(),
+                ));
+            }
             // Indexed write into a preallocated `F32Buf` / `U64Buf` (`self.delay_l[wp] = val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
@@ -3299,6 +3416,12 @@ pub(super) fn lower_stmt_expr(
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(el_ty)))?;
                     return Ok(Some(format!(
                         "{pad}{row_s}[{idx_s}] = {row_s}[{idx_s}] {bin_op} ({val})\n"
+                    )));
+                }
+                if let Some((buf_tmp, idx_s)) = ctx.deref_f32buf_bindings.get(&ident).cloned() {
+                    let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    return Ok(Some(format!(
+                        "{pad}f32_buf_set({buf_tmp}, {idx_s}, f32_buf_get({buf_tmp}, {idx_s}) {bin_op} ({val}))\n"
                     )));
                 }
             }
@@ -3389,6 +3512,7 @@ pub(super) fn lower_stmt_expr(
                 )));
             }
             // Compound-assignment write into a preallocated `F32Buf` / `U64Buf` (`self.buf[i] += val;`).
+            // Indexed write into a preallocated `F32Buf` / `U64Buf` (`self.delay_l[wp] = val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
             }) = &**left
@@ -3423,6 +3547,11 @@ pub(super) fn lower_stmt_expr(
                     "{pad}let __bi_{lid}: u64 = {idx_s}\n\
                      {pad}f32_buf_set({buf_s}, __bi_{lid}, f32_buf_get({buf_s}, __bi_{lid}) {bin_op} ({val_s}))\n"
                 )));
+            }
+            if expr_base_is_temporal_frame_buf(left, ctx) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "compound assignment into `TemporalFrameBuf` element is unsupported".into(),
+                ));
             }
             let target_ty = infer_expr_type(left, ctx);
             let lhs = lower_expr(left, ctx, target_ty)?;
@@ -3792,6 +3921,21 @@ pub(super) fn lower_stmt_expr(
                 }
             }
             if mc.method == "fill" && mc.args.len() == 1 {
+                if let Some(aname) = expr_ident_name(&mc.receiver)
+                    && let Some((btmp, stmp, etmp)) =
+                        ctx.mut_f32buf_slice_aliases.get(&aname).cloned()
+                {
+                    let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    let lid = ctx.alloc_loop_id();
+                    return Ok(Some(format!(
+                        "{pad}let __ffv_{lid}: f32 = {v}\n\
+                         {pad}let __ffi_{lid}: u64 = {stmp}\n\
+                         {pad}while __ffi_{lid} < {etmp} {{\n\
+                         {pad}    f32_buf_set({btmp}, __ffi_{lid}, __ffv_{lid})\n\
+                         {pad}    __ffi_{lid} += 1u64\n\
+                         {pad}}}\n"
+                    )));
+                }
                 if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
                     let recv = lower_expr(&mc.receiver, ctx, None)?;
                     let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
@@ -4363,6 +4507,7 @@ pub(super) fn lower_if(
     indent: usize,
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
+    let saved_fn_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
     let pad = "    ".repeat(indent);
 
     // Peel Rust 2024 let-chains (`pre && let pat = expr && post`).
@@ -4925,23 +5070,32 @@ pub(super) fn lower_if(
     let cond_res = lower_expr(&if_expr.cond, ctx, Some(ValueType::Elem(ElemType::Bool)));
     ctx.in_ctor_return_expr = saved_cond_cr;
     let cond = cond_res?;
-    let then_body = lower_block(&if_expr.then_branch, ctx, indent + 1, expected)?;
+    ctx.in_fn_tail_expr = saved_fn_tail;
+    let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+    ctx.in_fn_tail_expr = false;
+    let then_body = then_res?;
     let mut s = format!("if {cond} {{\n{then_body}{pad}}}");
     if let Some((_, else_branch)) = &if_expr.else_branch {
-        match &**else_branch {
+        ctx.in_fn_tail_expr = saved_fn_tail;
+        let else_res: Result<(), LowerError> = match &**else_branch {
             Expr::If(nested) => {
                 let nested_s = lower_if(nested, ctx, indent, expected)?;
                 write!(s, " else {nested_s}").unwrap();
+                Ok(())
             }
             Expr::Block(ExprBlock { block, .. }) => {
                 let eb = lower_block(block, ctx, indent + 1, expected)?;
                 write!(s, " else {{\n{eb}{pad}}}").unwrap();
+                Ok(())
             }
             other => {
                 let e = lower_expr(other, ctx, expected)?;
                 write!(s, " else {{ {e} }}").unwrap();
+                Ok(())
             }
-        }
+        };
+        ctx.in_fn_tail_expr = false;
+        else_res?;
     }
     Ok(s)
 }
@@ -4952,6 +5106,7 @@ pub(super) fn lower_match_stmt(
     indent: usize,
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
+    let saved_fn_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
     let pad = "    ".repeat(indent);
 
     // Optional stereo/FOA input port match:
@@ -5233,6 +5388,7 @@ pub(super) fn lower_match_stmt(
             }
             writeln!(s, "{inner_pad}if {gcond} {{").unwrap();
             is_branch_start = false;
+            ctx.in_fn_tail_expr = saved_fn_tail;
             let body_res: Result<(), LowerError> = match &*arm.body {
                 Expr::Block(ExprBlock { block, .. }) => {
                     s.push_str(&lower_block(block, ctx, cur_indent + 1, expected)?);
@@ -5249,6 +5405,7 @@ pub(super) fn lower_match_stmt(
                     Ok(())
                 }
             };
+            ctx.in_fn_tail_expr = false;
             ctx.restore_scope(snap);
             body_res?;
             continue;
@@ -5290,6 +5447,7 @@ pub(super) fn lower_match_stmt(
                 writeln!(s, "{cur_pad}    let {bname} = {scr}").unwrap();
             }
         }
+        ctx.in_fn_tail_expr = saved_fn_tail;
         let body_res: Result<(), LowerError> = match &*arm.body {
             Expr::Block(ExprBlock { block, .. }) => {
                 s.push_str(&lower_block(block, ctx, cur_indent + 1, expected)?);
@@ -5305,6 +5463,7 @@ pub(super) fn lower_match_stmt(
                 Ok(())
             }
         };
+        ctx.in_fn_tail_expr = false;
         ctx.restore_scope(snap);
         body_res?;
     }
@@ -5705,4 +5864,190 @@ pub(super) fn extract_event_kind_pat(
         }
         _ => Ok(None),
     }
+}
+
+/// Returns true if `expr` is a field/index projection rooted at a `TemporalFrameBuf` indexing
+/// (e.g. `self.frames[i].partials.count` or `self.frames[i].rms`), used to fail closed on
+/// unsupported nested/compound lvalue writes.
+fn expr_base_is_temporal_frame_buf(expr: &Expr, ctx: &EmitCtx) -> bool {
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expr::Field(ef) => cur = &ef.base,
+            Expr::Index(ei) => {
+                if infer_expr_type(&ei.expr, ctx)
+                    == Some(ValueType::Elem(ElemType::TemporalFrameBuf))
+                {
+                    return true;
+                }
+                cur = &ei.expr;
+            }
+            Expr::Paren(ep) => cur = &ep.expr,
+            _ => return false,
+        }
+    }
+}
+
+/// Strictly inside an off-thread `RtMem`-enabled resource loader (`ctx.in_rtmem_method`),
+/// lowers the canonical stereo PCM deinterleave idiom:
+/// ```ignore
+/// self.pcm_l.clear();
+/// self.pcm_r.clear();
+/// self.pcm_l.reserve(frames);
+/// self.pcm_r.reserve(frames);
+/// for chunk in data.as_chunks::<2>().0 {
+///     self.pcm_l.push(if chunk[0].is_finite() { chunk[0] } else { 0.0 });
+///     self.pcm_r.push(if chunk[1].is_finite() { chunk[1] } else { 0.0 });
+/// }
+/// ```
+/// into an atomic, OOM-safe `f32_buf_deinterleave_stereo(...)` call that leaves existing buffers
+/// untouched on allocation failure and frees the previous buffers on success.
+fn try_lower_rtmem_stereo_deinterleave(
+    stmts: &[Stmt],
+    ctx: &mut EmitCtx,
+    indent: usize,
+) -> Result<Option<String>, LowerError> {
+    if stmts.len() != 5 {
+        return Ok(None);
+    }
+    let self_f32buf_field = |e: &Expr| -> Option<String> {
+        let Expr::Field(ef) = e else { return None };
+        let Member::Named(fid) = &ef.member else {
+            return None;
+        };
+        if expr_ident_name(&ef.base).as_deref() != Some("self") {
+            return None;
+        }
+        let fname = fid.to_string();
+        (ctx.field_types.get(&fname) == Some(&ValueType::Elem(ElemType::F32Buf))).then_some(fname)
+    };
+    let match_clear = |st: &Stmt| -> Option<String> {
+        let Stmt::Expr(Expr::MethodCall(mc), _) = st else {
+            return None;
+        };
+        if mc.method == "clear" && mc.args.is_empty() {
+            self_f32buf_field(&mc.receiver)
+        } else {
+            None
+        }
+    };
+    let match_reserve = |st: &Stmt| -> Option<(String, Expr)> {
+        let Stmt::Expr(Expr::MethodCall(mc), _) = st else {
+            return None;
+        };
+        if mc.method == "reserve" && mc.args.len() == 1 {
+            Some((self_f32buf_field(&mc.receiver)?, mc.args[0].clone()))
+        } else {
+            None
+        }
+    };
+    let (Some(cl_l), Some(cl_r)) = (match_clear(&stmts[0]), match_clear(&stmts[1])) else {
+        return Ok(None);
+    };
+    if cl_l == cl_r {
+        return Ok(None);
+    }
+    let (Some((res_l, frames_e0)), Some((res_r, frames_e1))) =
+        (match_reserve(&stmts[2]), match_reserve(&stmts[3]))
+    else {
+        return Ok(None);
+    };
+    if res_l != cl_l || res_r != cl_r {
+        return Ok(None);
+    }
+    let Some(frames_id0) = expr_ident_name(&frames_e0) else {
+        return Ok(None);
+    };
+    if expr_ident_name(&frames_e1).as_deref() != Some(frames_id0.as_str()) {
+        return Ok(None);
+    }
+    let Stmt::Expr(Expr::ForLoop(fl), _) = &stmts[4] else {
+        return Ok(None);
+    };
+    let Pat::Ident(chunk_pat) = &*fl.pat else {
+        return Ok(None);
+    };
+    let chunk_name = chunk_pat.ident.to_string();
+    let Expr::Field(ef_chunks) = &*fl.expr else {
+        return Ok(None);
+    };
+    let Member::Unnamed(u0) = &ef_chunks.member else {
+        return Ok(None);
+    };
+    if u0.index != 0 {
+        return Ok(None);
+    }
+    let Expr::MethodCall(mc_chunks) = &*ef_chunks.base else {
+        return Ok(None);
+    };
+    if mc_chunks.method != "as_chunks"
+        || !mc_chunks.args.is_empty()
+        || extract_method_turbofish_usize(mc_chunks, &ctx.int_consts) != Some(2)
+    {
+        return Ok(None);
+    }
+    let Some(data_name) = expr_ident_name(&mc_chunks.receiver) else {
+        return Ok(None);
+    };
+    let Some(len_var) = ctx.slice_f32_params.get(&data_name).cloned() else {
+        return Ok(None);
+    };
+    if fl.body.stmts.len() != 2 {
+        return Ok(None);
+    }
+    let is_chunk_elem = |e: &Expr, want_idx: usize| -> bool {
+        let Expr::Index(ei) = e else { return false };
+        expr_ident_name(&ei.expr).as_deref() == Some(chunk_name.as_str())
+            && matches!(&*ei.index, Expr::Lit(ExprLit { lit: Lit::Int(li), .. }) if li.base10_parse::<usize>().ok() == Some(want_idx))
+    };
+    let is_zero_f32 = |e: &Expr| -> bool {
+        matches!(e, Expr::Lit(ExprLit { lit: Lit::Float(lf), .. }) if lf.base10_parse::<f64>().ok() == Some(0.0))
+    };
+    let match_push_finite = |st: &Stmt, want_field: &str, want_idx: usize| -> bool {
+        let Stmt::Expr(Expr::MethodCall(mc), _) = st else {
+            return false;
+        };
+        if mc.method != "push"
+            || mc.args.len() != 1
+            || self_f32buf_field(&mc.receiver).as_deref() != Some(want_field)
+        {
+            return false;
+        }
+        let Expr::If(ei) = &mc.args[0] else {
+            return false;
+        };
+        let Expr::MethodCall(mc_fin) = &*ei.cond else {
+            return false;
+        };
+        if mc_fin.method != "is_finite"
+            || !mc_fin.args.is_empty()
+            || !is_chunk_elem(&mc_fin.receiver, want_idx)
+        {
+            return false;
+        }
+        let then_ok = ei.then_branch.stmts.len() == 1
+            && matches!(&ei.then_branch.stmts[0], Stmt::Expr(te, None) if is_chunk_elem(te, want_idx));
+        let else_ok = ei.else_branch.as_ref().is_some_and(|(_, eb)| match &**eb {
+            Expr::Block(b) => {
+                b.block.stmts.len() == 1
+                    && matches!(&b.block.stmts[0], Stmt::Expr(ee, None) if is_zero_f32(ee))
+            }
+            other => is_zero_f32(other),
+        });
+        then_ok && else_ok
+    };
+    if !match_push_finite(&fl.body.stmts[0], &cl_l, 0)
+        || !match_push_finite(&fl.body.stmts[1], &cl_r, 1)
+    {
+        return Ok(None);
+    }
+    let frames_s = lower_expr(&frames_e0, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+    let lid = ctx.alloc_loop_id();
+    let pad = "    ".repeat(indent);
+    Ok(Some(format!(
+        "{pad}let __dfr_{lid}: u64 = {frames_s}\n\
+         {pad}if __dfr_{lid} > ({len_var} / 2u64) || !f32_buf_deinterleave_stereo({data_name}, __dfr_{lid}, mut __self.{cl_l}, mut __self.{cl_r}) {{\n\
+         {pad}    return false\n\
+         {pad}}}\n"
+    )))
 }

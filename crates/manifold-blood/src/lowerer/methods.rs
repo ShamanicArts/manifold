@@ -10,8 +10,9 @@ pub(super) fn lower_method_call(
     ctx: &mut EmitCtx,
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
+    let is_direct_fn_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
     let method = mc.method.to_string();
-    if let Some(s) = try_lower_method_p1(mc, &method, ctx, expected)? {
+    if let Some(s) = try_lower_method_p1(mc, &method, ctx, expected, is_direct_fn_tail)? {
         return Ok(s);
     }
     if let Some(s) = try_lower_method_p2(mc, &method, ctx, expected)? {
@@ -29,6 +30,7 @@ fn try_lower_method_p1(
     method: &str,
     ctx: &mut EmitCtx,
     expected: Option<ValueType>,
+    is_direct_fn_tail: bool,
 ) -> Result<Option<String>, LowerError> {
     let _ = expected;
     // `opt_port.is_some_and(|g| g.iter()[.take(n)].any(|&v| pred))` (mono Control)
@@ -425,7 +427,7 @@ fn try_lower_method_p1(
         && inputs.len() == 1
         && let Pat::Ident(slot_pat) = &inputs[0]
     {
-        if expr_contains_return(body) && !ctx.in_fn_tail_expr {
+        if expr_contains_return(body) && !is_direct_fn_tail {
             return Err(LowerError::UnsupportedConstruct(
                 "`return` inside `get_mut().map().unwrap_or()` is only supported at function tail"
                     .into(),
@@ -793,6 +795,11 @@ fn try_lower_method_p1(
         && let Some(b_name) = expr_ident_name(&mc_chain.args[0])
         && let Some((b_arr, b_off, b_len, _)) = ctx.slice_f32_views.get(&b_name).cloned()
     {
+        if expr_contains_return(body) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside chained `.map().sum()` closure is unsupported".into(),
+            ));
+        }
         let vname = match &inputs[0] {
             Pat::Ident(pi) => pi.ident.to_string(),
             Pat::Reference(PatReference { pat, .. }) => match &**pat {
@@ -881,6 +888,11 @@ fn try_lower_method_p1(
             None
         };
         if let Some((arr_s, elem, len_s)) = slice_src {
+            if expr_contains_return(body) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`return` inside `.iter().map().sum()` closure is unsupported".into(),
+                ));
+            }
             let vname = match &inputs[0] {
                 Pat::Ident(pi) => pi.ident.to_string(),
                 Pat::Reference(PatReference { pat, .. }) => match &**pat {
@@ -1312,86 +1324,7 @@ fn try_lower_method_p2(
         )));
     }
 
-    // `ARR[..lim].iter().map(|x| body).sum()` and `ARR.iter().map(|x| body).sum()` on fixed-size array
-    if method == "sum"
-        && mc.args.is_empty()
-        && let Expr::MethodCall(mc_map) = &*mc.receiver
-        && mc_map.method == "map"
-        && mc_map.args.len() == 1
-        && let Expr::MethodCall(mc_iter) = &*mc_map.receiver
-        && mc_iter.method == "iter"
-        && mc_iter.args.is_empty()
-        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
-        && inputs.len() == 1
-        && let Some(xname) = match &inputs[0] {
-            Pat::Ident(pi) => Some(pi.ident.to_string()),
-            Pat::Reference(PatReference { pat, .. }) => match &**pat {
-                Pat::Ident(pi) => Some(pi.ident.to_string()),
-                _ => None,
-            },
-            _ => None,
-        }
-    {
-        let arr_and_lim =
-            if let Some(ValueType::Array(el, n)) = infer_expr_type(&mc_iter.receiver, ctx) {
-                Some((&*mc_iter.receiver, el, n, None))
-            } else if let Expr::Index(ExprIndex {
-                expr: arr_e, index, ..
-            }) = &*mc_iter.receiver
-                && let Expr::Range(ExprRange {
-                    start: None,
-                    limits: RangeLimits::HalfOpen(_),
-                    end: Some(end_e),
-                    ..
-                }) = &**index
-                && let Some(ValueType::Array(el, n)) = infer_expr_type(arr_e, ctx)
-            {
-                Some((&**arr_e, el, n, Some(&**end_e)))
-            } else {
-                None
-            };
-        if let Some((arr_e, el, n, lim_opt)) = arr_and_lim {
-            reject_reserved_ident(&xname, ctx, "array map sum param")?;
-            let arr_s = lower_expr(arr_e, ctx, None)?;
-            let lim_s = match lim_opt {
-                Some(le) => {
-                    let ls = lower_expr(le, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                    format!("min_u64({ls}, {n}u64)")
-                }
-                None => format!("{n}u64"),
-            };
-            let acc_elem = expected.and_then(ValueType::scalar).unwrap_or(el);
-            let acc_ty = ValueType::Elem(acc_elem);
-            let lid = ctx.alloc_loop_id();
-            let snap = ctx.snapshot_scope();
-            ctx.record_local_rebind(&xname);
-            ctx.var_types.insert(xname.clone(), ValueType::Elem(el));
-            let body_res = lower_expr(body, ctx, Some(acc_ty));
-            ctx.restore_scope(snap);
-            let body_s = body_res?;
-            let zero = if acc_elem == ElemType::F64 {
-                "0.0"
-            } else {
-                "0.0f32"
-            };
-            return Ok(Some(format!(
-                "{{ let __asa_{lid} = {arr_s}\n\
-                 let __asn_{lid}: u64 = {lim_s}\n\
-                 let __asum_{lid}: {} = {zero}\n\
-                 let __asi_{lid}: u64 = 0u64\n\
-                 while __asi_{lid} < __asn_{lid} {{\n\
-                     let {xname}: {} = __asa_{lid}[__asi_{lid}]\n\
-                     __asum_{lid} = __asum_{lid} + ({body_s})\n\
-                     __asi_{lid} += 1u64\n\
-                 }}\n\
-                 __asum_{lid} }}",
-                acc_elem.blood_name(&ctx.helpers),
-                el.blood_name(&ctx.helpers),
-            )));
-        }
-    }
-
-    // `(lo..hi).all(|v| pred)` / `(lo..hi).any(|v| pred)` on integer ranges
+    // `(lo..hi).all(|v| pred)` / `(lo..=hi).any(|v| pred)` on integer ranges
     if matches!(method, "all" | "any")
         && mc.args.len() == 1
         && let Expr::Paren(ExprParen { expr: inner, .. }) = &*mc.receiver
@@ -1405,12 +1338,30 @@ fn try_lower_method_p2(
         && inputs.len() == 1
         && let Pat::Ident(PatIdent { ident: k_ident, .. }) = &inputs[0]
     {
+        if expr_contains_return(body) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside range `.all()`/`.any()` closure is unsupported".into(),
+            ));
+        }
         let kname = k_ident.to_string();
         reject_reserved_ident(&kname, ctx, "range all/any param")?;
         let idx_elem = infer_expr_type(lo, ctx)
             .or_else(|| infer_expr_type(hi, ctx))
             .and_then(ValueType::scalar)
             .unwrap_or(ElemType::U64);
+        let one = match idx_elem {
+            ElemType::U8 => "1u8",
+            ElemType::U16 => "1u16",
+            ElemType::U32 => "1u32",
+            ElemType::I32 => "1i32",
+            ElemType::I64 => "1i64",
+            ElemType::U64 => "1u64",
+            other => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "non-integer range type `{other:?}` in `.{method}()`"
+                )));
+            }
+        };
         let idx_ty = ValueType::Elem(idx_elem);
         let lo_s = lower_expr(lo, ctx, Some(idx_ty))?;
         let hi_s = lower_expr(hi, ctx, Some(idx_ty))?;
@@ -1421,16 +1372,6 @@ fn try_lower_method_p2(
         let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
         let pred_s = pred_res?;
-        let cmp = match limits {
-            RangeLimits::HalfOpen(_) => "<",
-            RangeLimits::Closed(_) => "<=",
-        };
-        let one = match idx_elem {
-            ElemType::I32 => "1i32",
-            ElemType::I64 => "1i64",
-            ElemType::U32 => "1u32",
-            _ => "1u64",
-        };
         let idx_bt = idx_elem.blood_name(&ctx.helpers);
         let is_all = method == "all";
         let init_val = if is_all { "true" } else { "false" };
@@ -1440,6 +1381,17 @@ fn try_lower_method_p2(
             pred_s
         };
         let hit_val = if is_all { "false" } else { "true" };
+        let step_lines = match limits {
+            RangeLimits::HalfOpen(_) => format!("__ra_i_{lid} += {one}"),
+            // Guard against `@overflow(wrap)` infinite loop when `__ra_end == T::MAX`.
+            RangeLimits::Closed(_) => {
+                format!("if __ra_i_{lid} == __ra_end_{lid} {{ break }}\n __ra_i_{lid} += {one}")
+            }
+        };
+        let cmp = match limits {
+            RangeLimits::HalfOpen(_) => "<",
+            RangeLimits::Closed(_) => "<=",
+        };
         return Ok(Some(format!(
             "{{ let __ra_ok_{lid}: bool = {init_val}\n\
              let __ra_end_{lid}: {idx_bt} = {hi_s}\n\
@@ -1447,10 +1399,95 @@ fn try_lower_method_p2(
              while __ra_i_{lid} {cmp} __ra_end_{lid} {{\n\
                  let {kname}: {idx_bt} = __ra_i_{lid}\n\
                  if {short_cond} {{ __ra_ok_{lid} = {hit_val}; break }}\n\
-                 __ra_i_{lid} += {one}\n\
+                 {step_lines}\n\
              }}\n\
              __ra_ok_{lid} }}"
         )));
+    }
+
+    // `slice.iter()[.take(k)].all(|v| pred)` / `.any(|v| pred)` on `&[f32]` slice parameters
+    if matches!(method, "all" | "any")
+        && mc.args.len() == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+    {
+        let (iter_mc_opt, take_arg_opt) = match &*mc.receiver {
+            Expr::MethodCall(mc_take) if mc_take.method == "take" && mc_take.args.len() == 1 => {
+                if let Expr::MethodCall(mc_iter) = &*mc_take.receiver
+                    && mc_iter.method == "iter"
+                    && mc_iter.args.is_empty()
+                {
+                    (Some(mc_iter), Some(&mc_take.args[0]))
+                } else {
+                    (None, None)
+                }
+            }
+            Expr::MethodCall(mc_iter) if mc_iter.method == "iter" && mc_iter.args.is_empty() => {
+                (Some(mc_iter), None)
+            }
+            _ => (None, None),
+        };
+        if let Some(mc_iter) = iter_mc_opt
+            && let Some(sname) = expr_ident_name(&mc_iter.receiver)
+            && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
+        {
+            if expr_contains_return(body) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`return` inside `&[f32]` `.all()`/`.any()` closure is unsupported".into(),
+                ));
+            }
+            let vname = match &inputs[0] {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => pi.ident.to_string(),
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "complex closure param in `&[f32]` `.all()`/`.any()`".into(),
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `&[f32]` `.all()`/`.any()`".into(),
+                    ));
+                }
+            };
+            reject_reserved_ident(&vname, ctx, "slice all/any param")?;
+            let lim_s = match take_arg_opt {
+                Some(te) => {
+                    let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({ts}, {len_var})")
+                }
+                None => len_var,
+            };
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&vname);
+            ctx.var_types
+                .insert(vname.clone(), ValueType::Elem(ElemType::F32));
+            let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+            ctx.restore_scope(snap);
+            let pred_s = pred_res?;
+            let is_all = method == "all";
+            let init_val = if is_all { "true" } else { "false" };
+            let short_cond = if is_all {
+                format!("!({pred_s})")
+            } else {
+                pred_s
+            };
+            let hit_val = if is_all { "false" } else { "true" };
+            return Ok(Some(format!(
+                "{{ let __sa_ok_{lid}: bool = {init_val}\n\
+                 let __sa_lim_{lid}: u64 = {lim_s}\n\
+                 let __sa_i_{lid}: u64 = 0u64\n\
+                 while __sa_i_{lid} < __sa_lim_{lid} {{\n\
+                     let {vname}: f32 = {sname}.read_at(__sa_i_{lid})\n\
+                     if {short_cond} {{ __sa_ok_{lid} = {hit_val}; break }}\n\
+                     __sa_i_{lid} += 1u64\n\
+                 }}\n\
+                 __sa_ok_{lid} }}"
+            )));
+        }
     }
 
     // `self.states.iter().flatten().flatten().fold(init, |acc, v| body)` on 3D fixed array
@@ -1527,12 +1564,30 @@ fn try_lower_method_p2(
         && inputs.len() == 1
         && let Pat::Ident(PatIdent { ident: k_ident, .. }) = &inputs[0]
     {
+        if expr_contains_return(body) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside range `.map().sum()` closure is unsupported".into(),
+            ));
+        }
         let kname = k_ident.to_string();
         reject_reserved_ident(&kname, ctx, "range sum param")?;
         let idx_elem = infer_expr_type(lo, ctx)
             .or_else(|| infer_expr_type(hi, ctx))
             .and_then(ValueType::scalar)
             .unwrap_or(ElemType::I32);
+        let one = match idx_elem {
+            ElemType::U8 => "1u8",
+            ElemType::U16 => "1u16",
+            ElemType::U32 => "1u32",
+            ElemType::I32 => "1i32",
+            ElemType::I64 => "1i64",
+            ElemType::U64 => "1u64",
+            other => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "non-integer range type `{other:?}` in `.map().sum()`"
+                )));
+            }
+        };
         let idx_ty = ValueType::Elem(idx_elem);
         let acc_elem = expected
             .and_then(ValueType::scalar)
@@ -1551,10 +1606,11 @@ fn try_lower_method_p2(
             RangeLimits::HalfOpen(_) => "<",
             RangeLimits::Closed(_) => "<=",
         };
-        let one = match idx_elem {
-            ElemType::I32 => "1i32",
-            ElemType::U32 => "1u32",
-            _ => "1u64",
+        let step_lines = match limits {
+            RangeLimits::HalfOpen(_) => format!("__si_{lid} += {one}"),
+            RangeLimits::Closed(_) => {
+                format!("if __si_{lid} == __shi_{lid} {{ break }}\n __si_{lid} += {one}")
+            }
         };
         let zero = match acc_elem {
             ElemType::F32 => "0.0f32",
@@ -1570,7 +1626,7 @@ fn try_lower_method_p2(
              while __si_{lid} {cmp} __shi_{lid} {{\n\
                  let {kname}: {idx_bt} = __si_{lid}\n\
                  __sacc_{lid} = __sacc_{lid} + ({body_s})\n\
-                 __si_{lid} += {one}\n\
+                 {step_lines}\n\
              }}\n\
              __sacc_{lid} }}"
         )));
@@ -2792,6 +2848,9 @@ fn try_lower_method_p3(
         if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
             return Ok(Some(format!("({len_var} == 0u64)")));
         }
+        if let Some(len_var) = ctx.slice_tf_params.get(&sname) {
+            return Ok(Some(format!("({len_var} == 0u64)")));
+        }
         if let Some((_, _, len_var, _)) = ctx
             .slice_f32_views
             .get(&sname)
@@ -2830,6 +2889,11 @@ fn try_lower_method_p3(
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
         && inputs.len() == 1
     {
+        if expr_contains_return(body) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside `Option<f32>::filter` closure is unsupported".into(),
+            ));
+        }
         let vname = match &inputs[0] {
             Pat::Ident(pi) => pi.ident.to_string(),
             Pat::Reference(PatReference { pat, .. }) => match &**pat {
@@ -2978,7 +3042,8 @@ fn try_lower_method_p3(
             ValueType::Array(_, n)
             | ValueType::Array2D(_, _, n)
             | ValueType::Array3D(_, _, _, n)
-            | ValueType::ArrayTuple2(_, _, n) => return Ok(Some(format!("{n}u64"))),
+            | ValueType::ArrayTuple2(_, _, n)
+            | ValueType::ArrayTuple3(_, _, _, n) => return Ok(Some(format!("{n}u64"))),
             ValueType::StaticSlice(_, _) => {
                 let r = lower_expr(&mc.receiver, ctx, Some(vt))?;
                 return Ok(Some(format!("({r}).1")));
@@ -3256,6 +3321,9 @@ fn lower_method_call_tail(
                         .into(),
                 ));
             }
+            (ElemType::F32Buf, "is_empty") if mc.args.is_empty() => {
+                return Ok(format!("({recv}.len == 0u64)"));
+            }
             (ElemType::F32Buf, bad) => {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "dynamic `Vec<f32>` method `.{bad}()` is unsupported on RT-fixed `F32Buf`"
@@ -3267,6 +3335,9 @@ fn lower_method_call_tail(
             }
             (ElemType::U64Buf, "len") if mc.args.is_empty() => {
                 return Ok(format!("{recv}.len"));
+            }
+            (ElemType::U64Buf, "is_empty") if mc.args.is_empty() => {
+                return Ok(format!("({recv}.len == 0u64)"));
             }
             (ElemType::U64Buf, bad) => {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -4124,6 +4195,7 @@ fn lower_method_call_tail(
             let a = lower_expr(&mc.args[0], ctx, recv_ty)?;
             match recv_scalar {
                 Some(ElemType::U8) => Ok(format!("min_u8({recv}, {a})")),
+                Some(ElemType::U16) => Ok(format!("min_u16({recv}, {a})")),
                 Some(ElemType::U32) => Ok(format!("min_u32({recv}, {a})")),
                 Some(ElemType::I32) => Ok(format!("min_i32({recv}, {a})")),
                 Some(ElemType::I64) => Ok(format!("min_i64({recv}, {a})")),
@@ -4136,6 +4208,7 @@ fn lower_method_call_tail(
             let a = lower_expr(&mc.args[0], ctx, recv_ty)?;
             match recv_scalar {
                 Some(ElemType::U8) => Ok(format!("max_u8({recv}, {a})")),
+                Some(ElemType::U16) => Ok(format!("max_u16({recv}, {a})")),
                 Some(ElemType::U32) => Ok(format!("max_u32({recv}, {a})")),
                 Some(ElemType::I32) => Ok(format!("max_i32({recv}, {a})")),
                 Some(ElemType::I64) => Ok(format!("max_i64({recv}, {a})")),
@@ -4149,6 +4222,7 @@ fn lower_method_call_tail(
             let hi = lower_expr(&mc.args[1], ctx, recv_ty)?;
             match recv_scalar {
                 Some(ElemType::U8) => Ok(format!("clamp_u8({recv}, {lo}, {hi})")),
+                Some(ElemType::U16) => Ok(format!("clamp_u16({recv}, {lo}, {hi})")),
                 Some(ElemType::I32) => Ok(format!("clamp_i32({recv}, {lo}, {hi})")),
                 Some(ElemType::I64) => Ok(format!("clamp_i64({recv}, {lo}, {hi})")),
                 Some(ElemType::U32) => Ok(format!("clamp_u32({recv}, {lo}, {hi})")),
