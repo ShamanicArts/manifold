@@ -3316,6 +3316,175 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         assert!(mb_pkg.lib_blood.contains("FRAC_PI_4_F32"));
     }
 
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_wave_c1_spectral_dynamics_and_modulation_nodes() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. MultibandDynamics: 3-band OTT compressor with helper methods & sub-block slicing
+        let mbd_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multiband_dynamics.rs"))
+                .expect("read multiband_dynamics.rs");
+        let mbd_rust = manifold_pack_fx::pack::multiband_dynamics_factory();
+        let mbd_pkg = lower_rust_dsp_to_blood(
+            &mbd_src,
+            &LowerConfig {
+                package_name: "lowered_multiband_dynamics",
+                struct_name: Some("MultibandDynamics"),
+                spec: mbd_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower multiband_dynamics.rs");
+        assert!(mbd_pkg.lib_blood.contains("fn h_Biquad2_process("));
+        assert!(mbd_pkg.lib_blood.contains("fn dsp_process_planar("));
+
+        // 2. Vocoder: 20-band 4th-order stereo vocoder with optional carrier input
+        let voc_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/vocoder.rs"))
+                .expect("read vocoder.rs");
+        let voc_rust = manifold_pack_spectral::pack::vocoder_factory();
+        let voc_pkg = lower_rust_dsp_to_blood(
+            &voc_src,
+            &LowerConfig {
+                package_name: "lowered_vocoder",
+                struct_name: Some("Vocoder"),
+                spec: voc_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower vocoder.rs");
+        assert!(voc_pkg.lib_blood.contains("sc_r: std.ffi.Ptr<f32>"));
+
+        // 3. SpectrumAnalyzer: 8-band FFT-free filterbank meter node
+        let sa_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/spectrum_analyzer.rs"),
+        )
+        .expect("read spectrum_analyzer.rs");
+        let sa_rust = manifold_pack_spectral::pack::spectrum_analyzer_factory();
+        let sa_pkg = lower_rust_dsp_to_blood(
+            &sa_src,
+            &LowerConfig {
+                package_name: "lowered_spectrum_analyzer",
+                struct_name: Some("SpectrumAnalyzer"),
+                spec: sa_rust.spec(),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("sensitivity".into()),
+                        default_blood: "1.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("smoothing".into()),
+                        default_blood: "0.85f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("floorDb".into()),
+                        default_blood: "-72.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                ],
+                meter_method: Some("band"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower spectrum_analyzer.rs");
+        assert!(sa_pkg.lib_blood.contains("fn dsp_band("));
+
+        // 4. ThreeBandEq: 3-band stereo EQ with module-local SILENCE + planar helper methods
+        let eq3_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/three_band_eq.rs"),
+        )
+        .expect("read three_band_eq.rs");
+        let eq3_rust = manifold_pack_spectral::pack::three_band_eq_factory();
+        let eq3_pkg = lower_rust_dsp_to_blood(
+            &eq3_src,
+            &LowerConfig {
+                package_name: "lowered_three_band_eq",
+                struct_name: Some("LegacyEq"),
+                spec: eq3_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 9]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower three_band_eq.rs");
+        assert!(eq3_pkg.lib_blood.contains("fn dsp_process_settled("));
+        assert!(eq3_pkg.lib_blood.contains("fn dsp_process_gliding("));
+
+        // 5. Phaser: const-generic 6/12-stage allpass phaser with sub-block loop & LFO
+        let ph_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/phaser.rs"))
+            .expect("read phaser.rs");
+        let ph_rust = manifold_pack_fx::pack::phaser_factory();
+        let ph_pkg = lower_rust_dsp_to_blood(
+            &ph_src,
+            &LowerConfig {
+                package_name: "lowered_phaser",
+                struct_name: Some("Phaser"),
+                spec: ph_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "fn_defaults()".into(),
+                    blood_type: "[f32; 5]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(0.5),
+            },
+        )
+        .expect("lower phaser.rs");
+        assert!(ph_pkg.lib_blood.contains("fn h_Chain_process_6("));
+        assert!(ph_pkg.lib_blood.contains("fn h_Chain_process_12("));
+
+        // 6. FrequencyShift: 12-section Hilbert SSB + QuadraturePhasor + 32-sample PDC latency
+        let fs_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/frequency_shift.rs"))
+                .expect("read frequency_shift.rs");
+        let fs_rust = manifold_pack_fx::pack::frequency_shift_factory();
+        let fs_pkg = lower_rust_dsp_to_blood(
+            &fs_src,
+            &LowerConfig {
+                package_name: "lowered_frequency_shift",
+                struct_name: Some("FrequencyShift"),
+                spec: fs_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 2]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower frequency_shift.rs");
+        assert!(fs_pkg.lib_blood.contains("fn dsp_latency_samples("));
+        assert!(fs_pkg.lib_blood.contains("quad_phasor_step("));
+    }
+
     #[test]
     fn promotion_pack_filters_targets_rejects_traversal_and_falls_back_cleanly() {
         let dir = std::env::temp_dir().join(format!(

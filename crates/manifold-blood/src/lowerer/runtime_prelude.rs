@@ -4,7 +4,7 @@
 //! `manifold_pack_fx::ring` bit-for-bit in zero-allocation Blood.
 
 pub const BLOOD_RUNTIME_HELPERS: &str = r#"
-const SILENCE: f32 = 5.0e-7f32
+const TAIL_SILENCE: f32 = 5.0e-7f32
 const RING_MAX_CHUNK: u64 = 32u64
 const RING_GUARD: u64 = 3u64
 const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
@@ -16,6 +16,7 @@ const SQRT_2_F32: f32 = 1.4142135623730951f32
 const PI_F64: f64 = 3.14159265358979323846
 const TAU_F64: f64 = 6.28318530717958647692
 const SQRT_2_F64: f64 = 1.41421356237309504880
+const FRAC_1_PI_F32: f32 = 0.3183098861837907f32
 
 @inline fn is_finite_f32(x: f32) -> bool { (x - x) == 0.0f32 }
 @inline fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 - x } else { x } }
@@ -51,6 +52,74 @@ fn wrap_unit_f32(p_in: f32) -> f32 {
         }
     }
     p
+}
+
+@inline
+fn wrap_unit_f64(p_in: f64) -> f64 {
+    let p: f64 = p_in
+    if p >= 1.0 {
+        p = p - 1.0
+        if p >= 1.0 {
+            p = p - std.f64.floor(p)
+        }
+    } else if p < 0.0 {
+        p = p + 1.0
+        if p < 0.0 {
+            p = p - std.f64.floor(p)
+        }
+    }
+    p
+}
+
+@inline
+fn rem_euclid_f64(a: f64, b: f64) -> f64 {
+    let r: f64 = a - std.f64.floor(a / b) * b
+    if r < 0.0 { r + b } else if r >= b { r - b } else { r }
+}
+
+@inline
+fn wrap_tau_f64(p_in: f64) -> f64 {
+    let p: f64 = p_in
+    if p >= TAU_F64 {
+        p = p - TAU_F64
+        if p >= TAU_F64 {
+            p = rem_euclid_f64(p, TAU_F64)
+        }
+    } else if p < 0.0 {
+        p = p + TAU_F64
+        if p < 0.0 {
+            p = rem_euclid_f64(p, TAU_F64)
+        }
+    }
+    p
+}
+
+@repr(C) @derive(Copy)
+pub struct QuadraturePhasor {
+    cos: f64,
+    sin: f64,
+    rot_cos: f64,
+    rot_sin: f64,
+}
+
+@inline
+fn quad_phasor_new(phase: f64, inc: f64) -> QuadraturePhasor {
+    QuadraturePhasor {
+        cos: std.f64.cos(phase),
+        sin: std.f64.sin(phase),
+        rot_cos: std.f64.cos(inc),
+        rot_sin: std.f64.sin(inc),
+    }
+}
+
+@inline
+fn quad_phasor_step(mut q: QuadraturePhasor) -> (f64, f64) {
+    let out: (f64, f64) = (q.sin, q.cos)
+    let next_c: f64 = q.cos * q.rot_cos - q.sin * q.rot_sin
+    let next_s: f64 = q.sin * q.rot_cos + q.cos * q.rot_sin
+    q.cos = next_c
+    q.sin = next_s
+    out
 }
 
 @inline
@@ -215,7 +284,7 @@ fn sleep_gate_reset(mut g: SleepGate) {
 
 @inline
 fn sleep_gate_skip(mut g: SleepGate, input_peak: f32) -> bool {
-    let silent: bool = input_peak <= SILENCE
+    let silent: bool = input_peak <= TAIL_SILENCE
     if !silent {
         g.asleep = false
         g.quiet = 0u64
@@ -225,7 +294,7 @@ fn sleep_gate_skip(mut g: SleepGate, input_peak: f32) -> bool {
 
 @inline @overflow(wrap)
 fn sleep_gate_settle(mut g: SleepGate, activity: f32, frames: u64, memory: u64) -> bool {
-    if activity > SILENCE {
+    if activity > TAIL_SILENCE {
         g.quiet = 0u64
         return false
     }
