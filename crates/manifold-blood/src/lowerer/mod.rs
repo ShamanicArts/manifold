@@ -151,6 +151,9 @@ pub struct LowerConfig<'a> {
     pub always_active: bool,
     /// Optional `manifold_node_receive_resource` bindings (e.g. `TAP_TABLE`, `MODAL_TABLE`).
     pub resource_receivers: Vec<LowerResourceSpec>,
+    /// Optional companion Rust helper modules in the same crate (e.g. `splicer.rs` for `pitch-shifter`/`shimmer`).
+    /// Duplicate struct, const, or free-function names across files fail closed.
+    pub extra_sources: Vec<&'a str>,
 }
 
 impl<'a> LowerConfig<'a> {
@@ -169,6 +172,7 @@ impl<'a> LowerConfig<'a> {
             capabilities: factory.capabilities(),
             always_active: factory.always_active(),
             resource_receivers: Vec::new(),
+            extra_sources: Vec::new(),
         }
     }
 
@@ -186,6 +190,7 @@ impl<'a> LowerConfig<'a> {
             capabilities: NodeCapabilities::NONE,
             always_active: false,
             resource_receivers: Vec::new(),
+            extra_sources: Vec::new(),
         }
     }
 }
@@ -987,12 +992,18 @@ fn lower_rust_dsp_to_blood_inner(
     oversample_default: Option<u32>,
 ) -> Result<LoweredBloodPackage, LowerError> {
     let file = syn::parse_file(rust_source).map_err(|e| LowerError::ParseFailed(e.to_string()))?;
+    let mut extra_files: Vec<syn::File> = Vec::with_capacity(config.extra_sources.len());
+    for extra_src in &config.extra_sources {
+        extra_files
+            .push(syn::parse_file(extra_src).map_err(|e| LowerError::ParseFailed(e.to_string()))?);
+    }
 
     // 1. Collect top-level constants (resolving integer constants like `PARAM_COUNT` first),
     //    `use` imports (for `std::f64::consts::PI`), free helper functions, the primary DSP
-    //    struct, and any same-file `Copy` helper structs.
+    //    struct, and any same-file / companion-file helper structs.
     let mut consts: Vec<&ItemConst> = Vec::new();
     let mut free_fns: Vec<&ItemFn> = Vec::new();
+    let mut slice_free_fns: HashMap<String, syn::ItemFn> = HashMap::new();
     let mut int_consts: HashMap<String, usize> = HashMap::new();
     let mut aliased_chunks: Vec<String> = Vec::new();
     let mut imported_tank_consts: HashSet<String> = HashSet::new();
@@ -1000,67 +1011,125 @@ fn lower_rust_dsp_to_blood_inner(
     let mut item_type_aliases: Vec<&syn::ItemType> = Vec::new();
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
+    let mut seen_const_names: HashSet<String> = HashSet::new();
+    let mut seen_fn_names: HashSet<String> = HashSet::new();
+    let mut seen_struct_names: HashSet<String> = HashSet::new();
+    let mut seen_type_alias_names: HashSet<String> = HashSet::new();
+    let mut pi_is_f32 = false;
     let mut pi_is_f64 = false;
+    let mut tau_is_f32 = false;
     let mut tau_is_f64 = false;
     let mut sqrt_2_is_f32 = false;
+    let mut sqrt_2_is_f64 = false;
 
-    for item in &file.items {
-        match item {
-            Item::Use(ItemUse { tree, .. }) => {
-                let mut prefix = Vec::new();
-                if use_tree_imports_const(tree, &mut prefix, "f64", "PI") {
-                    pi_is_f64 = true;
+    for (file_idx, src_file) in std::iter::once(&file).chain(extra_files.iter()).enumerate() {
+        let is_primary_file = file_idx == 0;
+        for item in &src_file.items {
+            match item {
+                Item::Use(ItemUse { tree, .. }) => {
+                    let mut prefix = Vec::new();
+                    if use_tree_imports_const(tree, &mut prefix, "f32", "PI") {
+                        pi_is_f32 = true;
+                    }
+                    prefix.clear();
+                    if use_tree_imports_const(tree, &mut prefix, "f64", "PI") {
+                        pi_is_f64 = true;
+                    }
+                    prefix.clear();
+                    if use_tree_imports_const(tree, &mut prefix, "f32", "TAU") {
+                        tau_is_f32 = true;
+                    }
+                    prefix.clear();
+                    if use_tree_imports_const(tree, &mut prefix, "f64", "TAU") {
+                        tau_is_f64 = true;
+                    }
+                    prefix.clear();
+                    if use_tree_imports_const(tree, &mut prefix, "f32", "SQRT_2") {
+                        sqrt_2_is_f32 = true;
+                    }
+                    prefix.clear();
+                    if use_tree_imports_const(tree, &mut prefix, "f64", "SQRT_2") {
+                        sqrt_2_is_f64 = true;
+                    }
+                    collect_imported_ring_consts(
+                        tree,
+                        false,
+                        &mut int_consts,
+                        &mut aliased_chunks,
+                        &mut imported_tank_consts,
+                        &mut type_aliases,
+                    );
                 }
-                prefix.clear();
-                if use_tree_imports_const(tree, &mut prefix, "f64", "TAU") {
-                    tau_is_f64 = true;
+                Item::Type(it) => {
+                    if it.generics.params.is_empty() {
+                        let tname = it.ident.to_string();
+                        if !seen_type_alias_names.insert(tname.clone()) {
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "duplicate type alias `{tname}` across primary and extra_sources"
+                            )));
+                        }
+                        item_type_aliases.push(it);
+                    }
                 }
-                prefix.clear();
-                if use_tree_imports_const(tree, &mut prefix, "f32", "SQRT_2") {
-                    sqrt_2_is_f32 = true;
+                Item::Const(c) => {
+                    let cname = c.ident.to_string();
+                    if !seen_const_names.insert(cname.clone()) {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "duplicate top-level const `{cname}` across primary and extra_sources"
+                        )));
+                    }
+                    if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
+                        int_consts.insert(cname, v);
+                    }
+                    consts.push(c);
                 }
-                collect_imported_ring_consts(
-                    tree,
-                    false,
-                    &mut int_consts,
-                    &mut aliased_chunks,
-                    &mut imported_tank_consts,
-                    &mut type_aliases,
-                );
+                Item::Fn(f) => {
+                    let fname = f.sig.ident.to_string();
+                    let has_mut_slice_param = f.sig.inputs.iter().any(
+                        |arg| matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, true)),
+                    );
+                    let has_imm_slice_param = f.sig.inputs.iter().any(
+                        |arg| matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, false)),
+                    );
+                    if !has_mut_slice_param {
+                        if !seen_fn_names.insert(fname.clone()) {
+                            return Err(LowerError::UnsupportedConstruct(format!(
+                                "duplicate top-level function `{fname}` across primary and extra_sources"
+                            )));
+                        }
+                        if has_imm_slice_param {
+                            slice_free_fns.insert(fname, f.clone());
+                        } else {
+                            free_fns.push(f);
+                        }
+                    }
+                }
+                Item::Struct(s) => {
+                    let sname = s.ident.to_string();
+                    if !seen_struct_names.insert(sname.clone()) {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "duplicate struct `{sname}` across primary and extra_sources"
+                        )));
+                    }
+                    if is_primary_file
+                        && matches!(s.vis, syn::Visibility::Public(_))
+                        && config.struct_name.is_none_or(|wanted| s.ident == wanted)
+                        && target_struct.is_none()
+                    {
+                        target_struct = Some(s);
+                    } else {
+                        all_structs.push(s);
+                    }
+                }
+                _ => {}
             }
-            Item::Type(it) => {
-                if it.generics.params.is_empty() {
-                    item_type_aliases.push(it);
-                }
-            }
-            Item::Const(c) => {
-                if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
-                    int_consts.insert(c.ident.to_string(), v);
-                }
-                consts.push(c);
-            }
-            Item::Fn(f) => {
-                // Skip non-RT public visualization helpers taking `&mut [f32]` slices
-                // (e.g. `sample_static_transfer_curve`) that are never called by DSP methods.
-                let has_slice_param = f.sig.inputs.iter().any(|arg| {
-                    matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, true) || is_f32_slice_ref(&pt.ty, false))
-                });
-                if !has_slice_param {
-                    free_fns.push(f);
-                }
-            }
-            Item::Struct(s) => {
-                if matches!(s.vis, syn::Visibility::Public(_))
-                    && config.struct_name.is_none_or(|wanted| s.ident == wanted)
-                    && target_struct.is_none()
-                {
-                    target_struct = Some(s);
-                } else {
-                    all_structs.push(s);
-                }
-            }
-            _ => {}
         }
+    }
+    if (pi_is_f32 && pi_is_f64) || (tau_is_f32 && tau_is_f64) || (sqrt_2_is_f32 && sqrt_2_is_f64) {
+        return Err(LowerError::UnsupportedConstruct(
+            "conflicting unqualified f32 and f64 math constant imports (`PI`/`TAU`/`SQRT_2`) across primary and extra_sources"
+                .into(),
+        ));
     }
 
     let item_struct = target_struct.ok_or(LowerError::MissingPrimaryStruct)?;
@@ -1146,84 +1215,89 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    // Collect `impl <Helper>` methods and associated constants for each accepted same-file helper struct.
+    // Collect `impl <Helper>` methods and associated constants across primary + extra_sources.
     let mut helper_impl_fns: Vec<Vec<(String, &ImplItemFn)>> = vec![Vec::new(); helpers.len()];
     let mut helper_impl_consts: Vec<Vec<&syn::ImplItemConst>> = vec![Vec::new(); helpers.len()];
-    for item in &file.items {
-        if let Item::Impl(imp) = item
-            && imp.trait_.is_none()
-            && let Type::Path(tp) = &*imp.self_ty
-            && let Some(seg) = tp.path.segments.last()
-            && let Some(&hidx) = helper_map.get(&seg.ident.to_string())
-        {
-            for impl_item in &imp.items {
-                if let ImplItem::Const(ic) = impl_item {
-                    let cname = ic.ident.to_string();
-                    let cty = if is_self_type(&ic.ty, &helpers[hidx].name) {
-                        Some(ValueType::Elem(ElemType::Helper(hidx)))
-                    } else {
-                        ValueType::from_syn(&ic.ty, &int_consts, &helper_map, &type_aliases)
-                    };
-                    if let Some(vt) = cty {
-                        helpers[hidx].consts.insert(cname, vt);
-                        helper_impl_consts[hidx].push(ic);
+    for src_file in std::iter::once(&file).chain(extra_files.iter()) {
+        for item in &src_file.items {
+            if let Item::Impl(imp) = item
+                && imp.trait_.is_none()
+                && let Type::Path(tp) = &*imp.self_ty
+                && let Some(seg) = tp.path.segments.last()
+                && let Some(&hidx) = helper_map.get(&seg.ident.to_string())
+            {
+                for impl_item in &imp.items {
+                    if let ImplItem::Const(ic) = impl_item {
+                        let cname = ic.ident.to_string();
+                        let cty = if is_self_type(&ic.ty, &helpers[hidx].name) {
+                            Some(ValueType::Elem(ElemType::Helper(hidx)))
+                        } else {
+                            ValueType::from_syn(&ic.ty, &int_consts, &helper_map, &type_aliases)
+                        };
+                        if let Some(vt) = cty {
+                            helpers[hidx].consts.insert(cname, vt);
+                            helper_impl_consts[hidx].push(ic);
+                        }
                     }
-                }
-                if let ImplItem::Fn(func) = impl_item {
-                    let mname = func.sig.ident.to_string();
-                    let is_mut = func.sig.inputs.first().is_some_and(
-                        |arg| matches!(arg, FnArg::Receiver(r) if r.mutability.is_some()),
-                    );
-                    let mut ptypes = Vec::new();
-                    let mut pmut = Vec::new();
-                    let mut has_in_slice = false;
-                    let mut has_out_slice = false;
-                    for arg in &func.sig.inputs {
-                        if let FnArg::Typed(pt) = arg {
-                            if is_f32_slice_ref(&pt.ty, false) {
-                                has_in_slice = true;
-                                continue;
+                    if let ImplItem::Fn(func) = impl_item {
+                        let mname = func.sig.ident.to_string();
+                        let is_mut = func.sig.inputs.first().is_some_and(
+                            |arg| matches!(arg, FnArg::Receiver(r) if r.mutability.is_some()),
+                        );
+                        let mut ptypes = Vec::new();
+                        let mut pmut = Vec::new();
+                        let mut has_in_slice = false;
+                        let mut has_out_slice = false;
+                        for arg in &func.sig.inputs {
+                            if let FnArg::Typed(pt) = arg {
+                                if is_f32_slice_ref(&pt.ty, false) {
+                                    has_in_slice = true;
+                                    continue;
+                                }
+                                if is_f32_slice_ref(&pt.ty, true) {
+                                    has_out_slice = true;
+                                    continue;
+                                }
+                                pmut.push(
+                                    matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some()),
+                                );
+                                let inner_ty = match &*pt.ty {
+                                    Type::Reference(r) => &*r.elem,
+                                    other => other,
+                                };
+                                if is_self_type(inner_ty, &helpers[hidx].name) {
+                                    ptypes.push(ValueType::Elem(ElemType::Helper(hidx)));
+                                } else if let Some(vt) = ValueType::from_syn(
+                                    &pt.ty,
+                                    &int_consts,
+                                    &helper_map,
+                                    &type_aliases,
+                                ) {
+                                    ptypes.push(vt);
+                                }
                             }
-                            if is_f32_slice_ref(&pt.ty, true) {
-                                has_out_slice = true;
-                                continue;
-                            }
-                            pmut.push(
-                                matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some()),
-                            );
-                            let inner_ty = match &*pt.ty {
-                                Type::Reference(r) => &*r.elem,
-                                other => other,
-                            };
-                            if is_self_type(inner_ty, &helpers[hidx].name) {
-                                ptypes.push(ValueType::Elem(ElemType::Helper(hidx)));
+                        }
+                        if has_in_slice || has_out_slice {
+                            helpers[hidx].method_has_slice_io.insert(mname.clone());
+                        }
+                        helpers[hidx].method_mut_self.insert(mname.clone(), is_mut);
+                        helpers[hidx]
+                            .method_param_types
+                            .insert(mname.clone(), ptypes);
+                        helpers[hidx].method_param_mut.insert(mname.clone(), pmut);
+                        if let ReturnType::Type(_, ty) = &func.sig.output {
+                            if is_self_type(ty, &helpers[hidx].name) {
+                                helpers[hidx]
+                                    .method_return_types
+                                    .insert(mname.clone(), ValueType::Elem(ElemType::Helper(hidx)));
                             } else if let Some(vt) =
-                                ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                                ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
                             {
-                                ptypes.push(vt);
+                                helpers[hidx].method_return_types.insert(mname.clone(), vt);
                             }
                         }
+                        helper_impl_fns[hidx].push((mname, func));
                     }
-                    if has_in_slice || has_out_slice {
-                        helpers[hidx].method_has_slice_io.insert(mname.clone());
-                    }
-                    helpers[hidx].method_mut_self.insert(mname.clone(), is_mut);
-                    helpers[hidx]
-                        .method_param_types
-                        .insert(mname.clone(), ptypes);
-                    helpers[hidx].method_param_mut.insert(mname.clone(), pmut);
-                    if let ReturnType::Type(_, ty) = &func.sig.output {
-                        if is_self_type(ty, &helpers[hidx].name) {
-                            helpers[hidx]
-                                .method_return_types
-                                .insert(mname.clone(), ValueType::Elem(ElemType::Helper(hidx)));
-                        } else if let Some(vt) =
-                            ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
-                        {
-                            helpers[hidx].method_return_types.insert(mname.clone(), vt);
-                        }
-                    }
-                    helper_impl_fns[hidx].push((mname, func));
                 }
             }
         }
@@ -1630,6 +1704,10 @@ fn lower_rust_dsp_to_blood_inner(
         free_fn_mut_params,
         free_fn_param_types,
         free_fn_return_types: HashMap::new(),
+        slice_free_fns,
+        emitted_slice_fn_specs: Vec::new(),
+        emitted_slice_fn_names: HashSet::new(),
+        active_slice_fn_specs: HashSet::new(),
         scope: FnScope::default(),
         next_binding_epoch: 1,
         next_loop_id: 0,
@@ -1718,6 +1796,21 @@ fn lower_rust_dsp_to_blood_inner(
         {
             ctx.free_fn_return_types.insert(f.sig.ident.to_string(), vt);
         }
+    }
+    let slice_fn_ret_entries: Vec<(String, ValueType)> = ctx
+        .slice_free_fns
+        .iter()
+        .filter_map(|(name, f)| {
+            if let ReturnType::Type(_, ty) = &f.sig.output {
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+                    .map(|vt| (name.clone(), vt))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (name, vt) in slice_fn_ret_entries {
+        ctx.free_fn_return_types.insert(name, vt);
     }
 
     // 3. Emit Blood source file: lower body first so optional runtime prelude sections
@@ -1928,7 +2021,9 @@ fn lower_rust_dsp_to_blood_inner(
         for (mname, func) in &helper_impl_fns[hidx] {
             if let Some(const_param) = single_const_usize_generic(func) {
                 let mut vals: Vec<usize> = Vec::new();
-                collect_method_turbofish_usizes(&file, mname, &ctx.int_consts, &mut vals);
+                for sf in std::iter::once(&file).chain(extra_files.iter()) {
+                    collect_method_turbofish_usizes(sf, mname, &ctx.int_consts, &mut vals);
+                }
                 vals.sort_unstable();
                 vals.dedup();
                 for cval in vals {
@@ -2026,6 +2121,11 @@ fn lower_rust_dsp_to_blood_inner(
              }}\n"
         )
         .unwrap();
+    }
+
+    // Emit any on-demand monomorphized `&[f32]` slice free-function specializations.
+    for (_, spec_code) in &ctx.emitted_slice_fn_specs {
+        out.push_str(spec_code);
     }
 
     let meter_returns_opt = match resolved_meter {

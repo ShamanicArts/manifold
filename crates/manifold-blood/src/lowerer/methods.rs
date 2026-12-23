@@ -2431,12 +2431,21 @@ pub(super) fn lower_method_call(
     }
 
     // `slice.len()` on `&[f32]` slice parameter (e.g. `packed.len()` in `receive_resource` methods)
+    // or monomorphized `slice_f32_views` / `mut_slice_f32_views`
     if method == "len"
         && mc.args.is_empty()
         && let Some(sname) = expr_ident_name(&mc.receiver)
-        && let Some(len_var) = ctx.slice_f32_params.get(&sname)
     {
-        return Ok(len_var.clone());
+        if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
+            return Ok(len_var.clone());
+        }
+        if let Some((_, _, len_var, _)) = ctx
+            .slice_f32_views
+            .get(&sname)
+            .or_else(|| ctx.mut_slice_f32_views.get(&sname))
+        {
+            return Ok(len_var.clone());
+        }
     }
 
     // `in_l.len()` / `out_l.len()` inside `process_planar` -> `frames`,

@@ -1656,7 +1656,57 @@ fn main() {
         &mut manifest,
     );
 
-    // 53. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 53. manifold/pitch-shifter (WSOLA waveform-aligned pitch shifter + 4th-order Butterworth BandLimiter via extra_sources `splicer.rs`)
+    let splicer_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/splicer.rs")).unwrap();
+    let ps_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/pitch_shifter.rs")).unwrap();
+    let ps_rust = manifold_pack_fx::pack::pitch_shifter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/pitch_shifter.rs",
+        &ps_src,
+        &LowerConfig {
+            struct_name: Some("PitchShifter"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 4]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(0.5),
+            extra_sources: vec![&splicer_src],
+            ..LowerConfig::for_factory("lowered_pitch_shifter", &ps_rust)
+        },
+        &ps_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 54. manifold/shimmer (8-line Hadamard FDN + 4-stage diffuser + parallel WSOLA Splicer & BandLimiter via extra_sources `splicer.rs`)
+    let shim_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/shimmer.rs")).unwrap();
+    let shim_rust = manifold_pack_fx::pack::shimmer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/shimmer.rs",
+        &shim_src,
+        &LowerConfig {
+            struct_name: Some("Shimmer"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 6]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(8.0),
+            extra_sources: vec![&splicer_src],
+            ..LowerConfig::for_factory("lowered_shimmer", &shim_rust)
+        },
+        &shim_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 55. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
