@@ -1,0 +1,413 @@
+/// Exhaustive DPOR + `WeakMem` (ARM64/Acquire-Release) verification of Manifold's
+/// `ParameterTransactionRing` cancellation CAS, staged-sequence membership guard,
+/// and reserved-receipt exactly-once terminal outcome protocol
+/// (`crates/manifold-native/src/parameter_transactions.rs:833-965`).
+///
+/// Proves BOTH sides:
+///   1. Negative mutant: non-atomic check-then-store cancellation races with
+///      audio-thread claiming -> `explore_dpor` catches & shrinks dual outcome
+///      (`Applied` + `Cancelled` on the same sequence!).
+///   2. Positive exhaustive DPOR proof (shipped v0.2.42): single-CAS resolution
+///      (`QUEUED -> CLAIMED` vs `QUEUED -> CANCELLED`) + `staged_seqs` membership
+///      check + duplicate-commit rejection + receipt-slot reservation across 2
+///      concurrent transactions -> every transaction observes EXACTLY ONE
+///      terminal outcome, zero receipt overflows, zero duplicate commits!
+///   3. ARM64 `WeakMem` proof: `Relaxed` `slot_state = QUEUED` allows audio to
+///      read uninitialized transaction payload `0`, while `Release`/`Acquire`
+///      forbids it.
+namespace manifold_verify;
+
+const TX_STATE_EMPTY: u64 = 0u64
+const TX_STATE_QUEUED: u64 = 1u64
+const TX_STATE_CLAIMED: u64 = 2u64
+const TX_STATE_CANCELLED: u64 = 3u64
+
+const TX_OUTCOME_NONE: u64 = 0u64
+const TX_OUTCOME_APPLIED: u64 = 1u64
+const TX_OUTCOME_CANCELLED: u64 = 2u64
+
+const TX_OBJ_SLOT0: u64 = 200u64
+const TX_OBJ_SLOT1: u64 = 201u64
+const TX_OBJ_STAGED: u64 = 202u64
+const TX_OBJ_RECEIPTS: u64 = 203u64
+
+// ---------------------------------------------------------------------------
+// 1. NEGATIVE MUTANT: Non-atomic load + store cancellation race
+// ---------------------------------------------------------------------------
+
+fn run_buggy_nonatomic_cancel(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Actor 0 = Control cancelling seq=1 (non-atomic load then store!)
+    // Actor 1 = Audio claiming seq=1 (non-atomic load then store!)
+    let slot_state: u64 = TX_STATE_QUEUED
+    let ctrl_pc: u32 = 0u32
+    let ctrl_saw_queued: bool = false
+    let ctrl_cancelled: bool = false
+
+    let audio_pc: u32 = 0u32
+    let audio_saw_queued: bool = false
+    let audio_applied: bool = false
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 32u64 {
+        let enabled: Vec<u16> = []
+        if ctrl_pc < 2u32 { enabled.push(0u16) }
+        if audio_pc < 2u32 { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if ctrl_pc == 0u32 {
+                ctrl_saw_queued = slot_state == TX_STATE_QUEUED
+                events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT0, access: .Read, site: 601u32, value: slot_state, progress: 1u64 })
+                ctrl_pc = 1u32
+            } else {
+                if ctrl_saw_queued {
+                    slot_state = TX_STATE_CANCELLED
+                    ctrl_cancelled = true
+                    events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT0, access: .Write, site: 602u32, value: slot_state, progress: 2u64 })
+                } else {
+                    events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT0, access: .Read, site: 603u32, value: slot_state, progress: 2u64 })
+                }
+                ctrl_pc = 2u32
+            }
+        } else {
+            if audio_pc == 0u32 {
+                audio_saw_queued = slot_state == TX_STATE_QUEUED
+                events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_SLOT0, access: .Read, site: 611u32, value: slot_state, progress: 1u64 })
+                audio_pc = 1u32
+            } else {
+                if audio_saw_queued {
+                    slot_state = TX_STATE_CLAIMED
+                    audio_applied = true
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_SLOT0, access: .Write, site: 612u32, value: slot_state, progress: 2u64 })
+                } else {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_SLOT0, access: .Read, site: 613u32, value: slot_state, progress: 2u64 })
+                }
+                audio_pc = 2u32
+            }
+        }
+
+        if ctrl_cancelled && audio_applied {
+            return verify.ConcRunResult {
+                events: events,
+                choices: choices,
+                enabled_at: enabled_at,
+                end: .Failed { tag: "dual_terminal_outcome", message: "tx seq=1 was BOTH cancelled by control AND applied by audio" },
+            }
+        }
+        step += 1u64
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 2. EXHAUSTIVE DPOR PROOF: Single-CAS cancel vs claim + staged_seqs + receipts
+// ---------------------------------------------------------------------------
+
+fn run_fixed_tx_cancel_cas(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Two transactions (seq=1 in slot0, seq=2 in slot1), receipt ring cap = 2.
+    // Actor 0 = Control:
+    //   step 0: enqueue seq=1 (slot0 = QUEUED)
+    //   step 1: enqueue seq=2 (slot1 = QUEUED)
+    //   step 2: cancel(seq=1) via atomic CAS(QUEUED -> CANCELLED)
+    //   step 3: drain receipts (until both seq=1 and seq=2 have terminal receipts)
+    // Actor 1 = Audio:
+    //   drains slot0 then slot1 via atomic CAS(QUEUED -> CLAIMED):
+    //     - if CAS wins: checks receipt reservation, stages seq in `staged_seqs`,
+    //       commits `Applied` receipt, then probes duplicate `record_commit_outcome(seq)`
+    //       which MUST return false without touching receipts/reservations!
+    //     - if CAS sees CANCELLED: emits `Cancelled` receipt directly!
+    let slot0: u64 = TX_STATE_EMPTY
+    let slot1: u64 = TX_STATE_EMPTY
+    let staged0: u64 = 0u64
+    let staged1: u64 = 0u64
+    let pending_staged: u64 = 0u64
+
+    // Receipt ring (capacity 2)
+    let r_cap: u64 = 2u64
+    let r_len: u64 = 0u64
+    let r_seq0: u64 = 0u64
+    let r_out0: u64 = TX_OUTCOME_NONE
+    let r_seq1: u64 = 0u64
+    let r_out1: u64 = TX_OUTCOME_NONE
+
+    // Observed terminal receipts per sequence (counted to prove exactly-once!)
+    let seen1_count: u64 = 0u64
+    let seen1_outcome: u64 = TX_OUTCOME_NONE
+    let seen2_count: u64 = 0u64
+    let seen2_outcome: u64 = TX_OUTCOME_NONE
+
+    let ctrl_pc: u32 = 0u32
+    let ctrl_cancel1_won: bool = false
+
+    let audio_idx: u64 = 0u64      // 0 = slot0 (seq=1), 1 = slot1 (seq=2), 2 = done
+    let audio_phase: u32 = 0u32    // 0 = claim CAS, 1 = emit Cancelled receipt, 2 = stage, 3 = commit staged + dup probe
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 64u64 {
+        let enabled: Vec<u16> = []
+        let ctrl_ready: bool = ctrl_pc < 3u32 || (r_len > 0u64)
+        let cur_slot_val: u64 = if audio_idx == 0u64 { slot0 } else if audio_idx == 1u64 { slot1 } else { TX_STATE_EMPTY }
+        let audio_ready: bool = (audio_idx < 2u64) && (audio_phase != 0u32 || cur_slot_val != TX_STATE_EMPTY)
+        if ctrl_ready { enabled.push(0u16) }
+        if audio_ready { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if ctrl_pc == 0u32 {
+                slot0 = TX_STATE_QUEUED
+                events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT0, access: .Write, site: 700u32, value: slot0, progress: 1u64 })
+                ctrl_pc = 1u32
+            } else if ctrl_pc == 1u32 {
+                slot1 = TX_STATE_QUEUED
+                events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT1, access: .Write, site: 701u32, value: slot1, progress: 2u64 })
+                ctrl_pc = 2u32
+            } else if ctrl_pc == 2u32 {
+                // Atomic CAS(QUEUED -> CANCELLED) on slot0 (seq=1)
+                if slot0 == TX_STATE_QUEUED {
+                    slot0 = TX_STATE_CANCELLED
+                    ctrl_cancel1_won = true
+                }
+                events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_SLOT0, access: .Write, site: 702u32, value: slot0, progress: 3u64 })
+                ctrl_pc = 3u32
+            } else {
+                // Pop one receipt from receipt ring
+                let pop_seq: u64 = r_seq0
+                let pop_out: u64 = r_out0
+                if r_len == 2u64 {
+                    r_seq0 = r_seq1
+                    r_out0 = r_out1
+                    r_seq1 = 0u64
+                    r_out1 = TX_OUTCOME_NONE
+                    r_len = 1u64
+                } else {
+                    r_seq0 = 0u64
+                    r_out0 = TX_OUTCOME_NONE
+                    r_len = 0u64
+                }
+                events.push(verify.ConcEvent { actor: 0u16, obj: TX_OBJ_RECEIPTS, access: .Write, site: 703u32, value: pop_seq, progress: 4u64 + seen1_count + seen2_count })
+                if pop_seq == 1u64 {
+                    seen1_count += 1u64
+                    seen1_outcome = pop_out
+                } else if pop_seq == 2u64 {
+                    seen2_count += 1u64
+                    seen2_outcome = pop_out
+                } else {
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "unknown_receipt_seq", message: "popped receipt with unknown sequence" },
+                    }
+                }
+            }
+        } else {
+            let seq: u64 = audio_idx + 1u64
+            let slot_obj: u64 = if audio_idx == 0u64 { TX_OBJ_SLOT0 } else { TX_OBJ_SLOT1 }
+            if audio_phase == 0u32 {
+                // Reservation check: `available_receipt_slots() == 0` -> defer cleanly!
+                let free_slots: u64 = if r_len + pending_staged >= r_cap { 0u64 } else { r_cap - r_len - pending_staged }
+                if free_slots == 0u64 {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_RECEIPTS, access: .Read, site: 710u32, value: r_len, progress: audio_idx })
+                } else {
+                    // Single atomic CAS(QUEUED -> CLAIMED)
+                    let was_cancelled: bool = false
+                    if audio_idx == 0u64 {
+                        if slot0 == TX_STATE_QUEUED {
+                            slot0 = TX_STATE_CLAIMED
+                        } else if slot0 == TX_STATE_CANCELLED {
+                            was_cancelled = true
+                        }
+                    } else {
+                        if slot1 == TX_STATE_QUEUED {
+                            slot1 = TX_STATE_CLAIMED
+                        } else if slot1 == TX_STATE_CANCELLED {
+                            was_cancelled = true
+                        }
+                    }
+                    events.push(verify.ConcEvent { actor: 1u16, obj: slot_obj, access: .Write, site: 711u32, value: if was_cancelled { TX_STATE_CANCELLED } else { TX_STATE_CLAIMED }, progress: audio_idx })
+                    if was_cancelled {
+                        audio_phase = 1u32
+                    } else {
+                        audio_phase = 2u32
+                    }
+                }
+            } else if audio_phase == 1u32 {
+                // Emit immediate Cancelled receipt (separate DPOR step: 1 event per step)
+                if r_len >= r_cap {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_RECEIPTS, access: .Write, site: 712u32, value: seq, progress: audio_idx })
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "receipt_overflow", message: "receipt ring overflowed on Cancelled" },
+                    }
+                }
+                if r_len == 0u64 { r_seq0 = seq; r_out0 = TX_OUTCOME_CANCELLED } else { r_seq1 = seq; r_out1 = TX_OUTCOME_CANCELLED }
+                r_len += 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_RECEIPTS, access: .Write, site: 712u32, value: seq, progress: audio_idx })
+                audio_phase = 0u32
+                audio_idx += 1u64
+            } else if audio_phase == 2u32 {
+                // Stage sequence & reserve 1 receipt slot (separate DPOR step)
+                if audio_idx == 0u64 { staged0 = seq } else { staged1 = seq }
+                pending_staged += 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_STAGED, access: .Write, site: 713u32, value: seq, progress: audio_idx })
+                audio_phase = 3u32
+            } else {
+                // Commit staged sequence via `record_commit_outcome(seq, Applied)`
+                let is_staged: bool = (staged0 == seq) || (staged1 == seq)
+                if !is_staged {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_STAGED, access: .Read, site: 714u32, value: seq, progress: audio_idx })
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "missing_staged_seq", message: "staged sequence missing before commit" },
+                    }
+                }
+                pending_staged -= 1u64
+                if r_len >= r_cap {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_RECEIPTS, access: .Write, site: 714u32, value: seq, progress: audio_idx })
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "receipt_overflow", message: "receipt reservation violated on Applied" },
+                    }
+                }
+                if r_len == 0u64 { r_seq0 = seq; r_out0 = TX_OUTCOME_APPLIED } else { r_seq1 = seq; r_out1 = TX_OUTCOME_APPLIED }
+                r_len += 1u64
+                if staged0 == seq { staged0 = 0u64 } else { staged1 = 0u64 }
+                events.push(verify.ConcEvent { actor: 1u16, obj: TX_OBJ_RECEIPTS, access: .Write, site: 714u32, value: seq, progress: audio_idx })
+
+                // Duplicate commit probe for the exact same `seq`: MUST see !staged and refuse!
+                let dup_staged: bool = (staged0 == seq) || (staged1 == seq)
+                if dup_staged {
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "duplicate_commit_accepted", message: "duplicate commit sequence was still staged" },
+                    }
+                }
+                audio_phase = 0u32
+                audio_idx += 1u64
+            }
+        }
+        step += 1u64
+    }
+
+    // Final invariants across EVERY interleaving:
+    if seen1_count != 1u64 || seen2_count != 1u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "not_exactly_once", message: "transaction did not receive exactly one terminal receipt" },
+        }
+    }
+    if ctrl_cancel1_won && seen1_outcome != TX_OUTCOME_CANCELLED {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "cancel_applied_conflict", message: "cancel(1) succeeded yet receipt was not Cancelled" },
+        }
+    }
+    if !ctrl_cancel1_won && seen1_outcome != TX_OUTCOME_APPLIED {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "lost_claim_outcome", message: "cancel(1) lost CAS yet receipt was not Applied" },
+        }
+    }
+    if seen2_outcome != TX_OUTCOME_APPLIED || pending_staged != 0u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "tx2_or_reservation_leak", message: "tx2 not Applied or leaked receipt reservation" },
+        }
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 3. EXECUTABLE TESTS
+// ---------------------------------------------------------------------------
+
+test "DPOR catches non-atomic cancellation/claim dual-outcome race" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 4u32, max_schedules: 1000u64, max_steps: 32u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_buggy_nonatomic_cancel(p) }
+    match verdict {
+        .Failed { failure } => {
+            let shrunk = verify.shrink_choices(failure) { p => run_buggy_nonatomic_cancel(p) }
+            assert shrunk.tag == "dual_terminal_outcome"
+        },
+        _ => assert false,
+    }
+}
+
+test "DPOR exhaustively PROVES ParameterTransactionRing CAS cancel + staged_seqs + receipt reservation" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 6u32, max_schedules: 50_000u64, max_steps: 64u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_fixed_tx_cancel_cas(p) }
+    match verdict {
+        .Proved { schedules, steps } => {
+            assert schedules > 0u64
+            assert steps > 0u64
+        },
+        .Bounded { schedules, steps } => {
+            let _ = schedules; let _ = steps
+            assert false
+        },
+        .Failed { failure } => {
+            assert failure.tag == "__none__"
+        },
+    }
+}
+
+test "WeakMem PROVES slot_state Release/Acquire makes tx payload visible on ARM64" {
+    // Addr 0 = tx payload (init 0), Addr 1 = slot_state (init EMPTY=0 -> QUEUED=1)
+    // Actor 0 = Control producer: write(payload, 777, Relaxed); write(slot_state, QUEUED, ord_w)
+    // Actor 1 = Audio consumer: read(slot_state, ord_r) == QUEUED -> read(payload, Relaxed) MUST be 777!
+    let wm_bug = verify.WeakMem.new(2u16, 2u16)
+    wm_bug.write(0u16, 0u16, 777u64, .Relaxed)
+    wm_bug.write(0u16, 1u16, TX_STATE_QUEUED, .Relaxed)
+    let st_vers_bug = wm_bug.read_versions(1u16, 1u16, .Relaxed)
+    let saw_stale: bool = false
+    for sv in st_vers_bug {
+        let m1 = wm_bug.clone()
+        if m1.apply_read(1u16, 1u16, sv, .Relaxed) == TX_STATE_QUEUED {
+            let p_vers = m1.read_versions(1u16, 0u16, .Relaxed)
+            for pv in p_vers {
+                let m2 = m1.clone()
+                if m2.apply_read(1u16, 0u16, pv, .Relaxed) == 0u64 {
+                    saw_stale = true
+                }
+            }
+        }
+    }
+    assert saw_stale
+
+    let wm_ok = verify.WeakMem.new(2u16, 2u16)
+    wm_ok.write(0u16, 0u16, 777u64, .Relaxed)
+    wm_ok.write(0u16, 1u16, TX_STATE_QUEUED, .Release)
+    let st_vers_ok = wm_ok.read_versions(1u16, 1u16, .Acquire)
+    let checked_queued: bool = false
+    for sv in st_vers_ok {
+        let m1 = wm_ok.clone()
+        if m1.apply_read(1u16, 1u16, sv, .Acquire) == TX_STATE_QUEUED {
+            checked_queued = true
+            let p_vers = m1.read_versions(1u16, 0u16, .Relaxed)
+            assert p_vers.len() == 1u64
+            let m2 = m1.clone()
+            assert m2.apply_read(1u16, 0u16, p_vers[0], .Relaxed) == 777u64
+        }
+    }
+    assert checked_queued
+}

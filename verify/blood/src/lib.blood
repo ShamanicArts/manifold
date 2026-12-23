@@ -5,4 +5,8 @@
 /// - `published_meta.blood`: `PublishedRuntimeMeta` (`crates/manifold-plugin-host/src/lib.rs`)
 /// - `retirement_spsc.blood`: `ParameterTransactionRing` reverse-SPSC retirement
 ///   (`crates/manifold-native/src/parameter_transactions.rs`)
+/// - `tx_cancel_cas.blood`: `ParameterTransactionRing` cancellation CAS, staged-sequence
+///   membership guard, and reserved-receipt exactly-once delivery
+/// - `plan_swap_mailbox.blood`: `GraphHost::publish_pending` atomic plan-swap mailbox,
+///   CAS deferral rollback, and off-thread reclamation (`crates/manifold-plugin-host/src/lifecycle.rs`)
 namespace manifold_verify;
