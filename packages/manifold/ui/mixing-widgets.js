@@ -80,6 +80,13 @@ const FADER_TICKS = [
 export function dbToFaderNorm(db, minDb = -60, maxDb = 6) {
   if (db <= minDb) return 0;
   if (db >= maxDb) return 1;
+  if (minDb >= 0 || maxDb <= minDb) {
+    return clamp((db - minDb) / Math.max(1e-6, maxDb - minDb), 0, 1);
+  }
+  if (maxDb <= 0) {
+    const t = clamp((db - minDb) / Math.max(1e-6, maxDb - minDb), 0, 1);
+    return Math.pow(t, 1.45);
+  }
   if (db >= 0) return 0.78 + (db / Math.max(0.1, maxDb)) * 0.22;
   const t = clamp((db - minDb) / Math.max(1, -minDb), 0, 1);
   return Math.pow(t, 1.45) * 0.78;
@@ -87,7 +94,13 @@ export function dbToFaderNorm(db, minDb = -60, maxDb = 6) {
 
 export function faderNormToDb(norm, minDb = -60, maxDb = 6) {
   const u = clamp(norm, 0, 1);
+  if (minDb >= 0 || maxDb <= minDb) {
+    return minDb + u * (maxDb - minDb);
+  }
   if (u <= 0.0001) return minDb;
+  if (maxDb <= 0) {
+    return minDb + Math.pow(u, 1 / 1.45) * (maxDb - minDb);
+  }
   if (u >= 0.78) return ((u - 0.78) / 0.22) * maxDb;
   return minDb + Math.pow(u / 0.78, 1 / 1.45) * -minDb;
 }
@@ -95,15 +108,29 @@ export function faderNormToDb(norm, minDb = -60, maxDb = 6) {
 export function mountFader(element, spec = {}) {
   const minDb = spec.minDb ?? spec.min ?? -60;
   const maxDb = spec.maxDb ?? spec.max ?? 6;
+  const stepSize = Number(spec.step) > 0 ? Number(spec.step) : 0;
+  const isLog = spec.scale === 'log' && minDb > 0 && maxDb > minDb;
   const isLinear =
-    spec.scale === 'linear' || (spec.minDb === undefined && minDb >= 0 && maxDb > minDb);
-  const toNorm = (v) =>
-    isLinear
-      ? clamp((v - minDb) / Math.max(1e-6, maxDb - minDb), 0, 1)
-      : dbToFaderNorm(v, minDb, maxDb);
-  const fromNorm = (n) =>
-    isLinear ? minDb + clamp(n, 0, 1) * (maxDb - minDb) : faderNormToDb(n, minDb, maxDb);
-  const defaultValue = clamp(Number(spec.value ?? (isLinear ? minDb : 0)), minDb, maxDb);
+    !isLog &&
+    (spec.scale === 'linear' || minDb >= 0 || (spec.minDb === undefined && spec.min !== undefined));
+  const isDbTaper = !isLog && !isLinear;
+  const logRatio = isLog ? Math.log(maxDb / minDb) : 1;
+  const toNorm = (v) => {
+    if (isLog) {
+      return clamp(Math.log(Math.max(minDb, v) / minDb) / logRatio, 0, 1);
+    }
+    if (isLinear) {
+      return clamp((v - minDb) / Math.max(1e-6, maxDb - minDb), 0, 1);
+    }
+    return dbToFaderNorm(v, minDb, maxDb);
+  };
+  const fromNorm = (n) => {
+    const u = clamp(n, 0, 1);
+    if (isLog) return minDb * Math.pow(maxDb / minDb, u);
+    if (isLinear) return minDb + u * (maxDb - minDb);
+    return faderNormToDb(u, minDb, maxDb);
+  };
+  const defaultValue = clamp(Number(spec.value ?? (isDbTaper ? 0 : minDb)), minDb, maxDb);
   let value = defaultValue;
   let label = spec.label ?? 'CH';
   let levelL = clamp(Number(spec.levelL ?? 0), 0, 1);
@@ -131,7 +158,11 @@ export function mountFader(element, spec = {}) {
 
   const fmtDb = (v) => {
     if (typeof spec.format === 'function') return spec.format(v);
-    if (isLinear) return `${Math.round(v * 100)}%`;
+    if (!isDbTaper) {
+      if (minDb >= 0 && maxDb <= 1.0001) return `${Math.round(v * 100)}%`;
+      if (Math.abs(v) >= 100) return `${Math.round(v)}`;
+      return Math.abs(maxDb - minDb) <= 10 ? v.toFixed(2) : v.toFixed(1);
+    }
     return v <= minDb + 0.05 ? '-∞' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   };
 
@@ -158,10 +189,19 @@ export function mountFader(element, spec = {}) {
     ctx.font = `500 7.5px ${theme.typography.mono}`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    const ticks = isLinear
+    const ticks = !isDbTaper
       ? [0, 0.25, 0.5, 0.75, 1].map((t) => {
-          const tv = minDb + t * (maxDb - minDb);
-          return { db: tv, label: `${Math.round(tv * 100)}`, zero: Math.abs(tv - 1) < 0.05 };
+          const tv = fromNorm(t);
+          const labelTxt =
+            minDb >= 0 && maxDb <= 1.0001
+              ? `${Math.round(tv * 100)}`
+              : Math.abs(tv) >= 1000
+                ? `${(tv / 1000).toFixed(1)}k`
+                : Math.abs(tv) >= 10
+                  ? `${Math.round(tv)}`
+                  : `${Number(tv.toFixed(1))}`;
+          const isZero = minDb < 0 && maxDb > 0 ? Math.abs(tv) < 1e-4 : Math.abs(tv - 1) < 0.05;
+          return { db: tv, label: labelTxt, zero: isZero };
         })
       : FADER_TICKS.map((t) => ({ ...t, zero: t.db === 0 }));
     for (const tick of ticks) {
@@ -288,10 +328,14 @@ export function mountFader(element, spec = {}) {
   });
 
   function setValue(nextDb, emit = false) {
-    const clamped = clamp(Number(nextDb), minDb, maxDb);
-    if (!Number.isFinite(clamped) || Math.abs(clamped - value) < 1e-4) return;
+    let clamped = clamp(Number(nextDb), minDb, maxDb);
+    if (stepSize > 0) {
+      clamped = clamp(minDb + Math.round((clamped - minDb) / stepSize) * stepSize, minDb, maxDb);
+    }
+    const eps = Math.min(1e-4, Math.max(1e-7, Math.abs(maxDb - minDb) * 1e-6));
+    if (!Number.isFinite(clamped) || Math.abs(clamped - value) < eps) return;
     value = clamped;
-    element.setAttribute('aria-valuenow', String(Number(value.toFixed(2))));
+    element.setAttribute('aria-valuenow', String(Number(value.toFixed(4))));
     paint();
     if (emit) onChange(value);
   }
@@ -341,19 +385,26 @@ export function mountFader(element, spec = {}) {
   element.addEventListener('dblclick', () => setValue(defaultValue, true));
   element.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const baseStep = isLinear ? (maxDb - minDb) / 40 : 1.0;
-    const step = e.shiftKey ? baseStep * 0.2 : baseStep;
-    setValue(value + (e.deltaY < 0 ? step : -step), true);
+    const dir = e.deltaY < 0 ? 1 : -1;
+    if (isLog) {
+      const stepNorm = e.shiftKey ? 0.005 : 0.025;
+      setValue(fromNorm(toNorm(value) + dir * stepNorm), true);
+      return;
+    }
+    const baseStep = stepSize > 0 ? stepSize : isLinear ? (maxDb - minDb) / 40 : 1.0;
+    const step = stepSize > 0 ? stepSize : e.shiftKey ? baseStep * 0.2 : baseStep;
+    setValue(value + dir * step, true);
   });
   element.addEventListener('keydown', (e) => {
-    const baseStep = isLinear ? (maxDb - minDb) / 40 : 1.0;
-    const step = e.shiftKey ? baseStep * 0.25 : baseStep;
+    const baseStep = stepSize > 0 ? stepSize : isLinear ? (maxDb - minDb) / 40 : 1.0;
+    const step = stepSize > 0 ? stepSize : e.shiftKey ? baseStep * 0.25 : baseStep;
+    const stepNorm = e.shiftKey ? 0.00625 : 0.025;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
-      setValue(value + step, true);
+      setValue(isLog ? fromNorm(toNorm(value) + stepNorm) : value + step, true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      setValue(value - step, true);
+      setValue(isLog ? fromNorm(toNorm(value) - stepNorm) : value - step, true);
     } else if (e.key === 'Home') {
       e.preventDefault();
       setValue(maxDb, true);

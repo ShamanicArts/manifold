@@ -744,6 +744,9 @@ export const PORT_CATALOG = {
   },
   "bowed-string": {
     "args": {},
+    "capabilities": {
+      "supportsPanic": true
+    },
     "code": 151,
     "configuration": {},
     "inputs": [

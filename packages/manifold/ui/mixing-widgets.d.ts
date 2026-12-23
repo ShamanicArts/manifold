@@ -7,8 +7,13 @@
 export interface FaderSpec {
   readonly label?: string;
   readonly value?: number;
+  readonly min?: number;
+  readonly max?: number;
   readonly minDb?: number;
   readonly maxDb?: number;
+  readonly scale?: 'linear' | 'log' | 'db';
+  readonly step?: number;
+  readonly format?: (value: number) => string;
   readonly levelL?: number;
   readonly levelR?: number;
   readonly showMeter?: boolean;

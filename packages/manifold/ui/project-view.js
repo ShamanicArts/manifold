@@ -574,11 +574,33 @@ export function mountProjectView(
         row.className = 'manifold-fader';
         row.dataset.parameterPath = component.path;
         applyPortableStyle(row, component.style);
+        const unit = component.unit ?? '';
+        const isDbUnit = typeof unit === 'string' && unit.trim().toLowerCase() === 'db';
+        const isDbFader =
+          component.scale !== 'linear' &&
+          component.scale !== 'log' &&
+          endpoint.min < 0 &&
+          (isDbUnit || (!unit && endpoint.min <= -24 && endpoint.max <= 24));
+        const formatFaderVal =
+          typeof component.valueFormatter === 'function'
+            ? (v) => String(component.valueFormatter(v))
+            : isDbFader
+              ? undefined
+              : (v) =>
+                  formatControlValue(v, {
+                    min: endpoint.min,
+                    max: endpoint.max,
+                    discrete: endpoint.discrete,
+                    unit,
+                  });
         const fader = mountFader(row, {
           label: component.label ?? component.path.slice(1),
-          minDb: endpoint.min,
-          maxDb: endpoint.max,
+          ...(isDbFader
+            ? { minDb: endpoint.min, maxDb: endpoint.max }
+            : { min: endpoint.min, max: endpoint.max, scale: component.scale ?? 'linear' }),
           value: endpoint.default,
+          step: endpoint.discrete ? 1 : 0,
+          format: formatFaderVal,
           height: component.height ?? UI_METRICS.faderHeight,
           showMeter: component.showMeter !== false,
           palette: palKey,

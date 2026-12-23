@@ -531,6 +531,9 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     // Pass 2: Vertical console fader & 2D spatial panner
     assert.ok(Math.abs(faderNormToDb(dbToFaderNorm(-12)) - -12) < 1e-4);
     assert.ok(Math.abs(faderNormToDb(dbToFaderNorm(0)) - 0) < 1e-4);
+    assert.ok(Math.abs(faderNormToDb(dbToFaderNorm(-18, -60, 0), -60, 0) - -18) < 1e-4);
+    assert.ok(Math.abs(dbToFaderNorm(0.5, 0, 1) - 0.5) < 1e-6);
+    assert.ok(Math.abs(faderNormToDb(0.25, 0, 1) - 0.25) < 1e-6);
     const faderEvents = [];
     const faderSlot = dom.createElement('div');
     const fader = mountFader(faderSlot, {
@@ -543,6 +546,45 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     assert.deepEqual(faderEvents, [-1]);
     fader.setLevel(0.7, 0.65);
     fader.destroy();
+
+    // Non-negative / non-dB fader uses full linear travel (even if minDb/maxDb passed)
+    const linSlot = dom.createElement('div');
+    linSlot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 64, height: 264 });
+    const linEvents = [];
+    const linFader = mountFader(linSlot, {
+      label: 'MIX',
+      minDb: 0,
+      maxDb: 1,
+      value: 0,
+      onChange: (v) => linEvents.push(v),
+    });
+    // travel = height - 64 = 200px; dragging up 100px = +0.50 linear throw
+    linSlot.dispatch('pointerdown', { pointerId: 1, button: 0, clientY: 180 });
+    linSlot.dispatch('pointermove', { pointerId: 1, clientY: 80 });
+    linSlot.dispatch('pointerup', { pointerId: 1 });
+    assert.ok(Math.abs(linFader.getValue() - 0.5) < 1e-3, `expected 0.5, got ${linFader.getValue()}`);
+    assert.ok(linEvents.length >= 1 && Math.abs(linEvents.at(-1) - 0.5) < 1e-3);
+    linFader.destroy();
+
+    // Log-scaled frequency fader moves geometrically across full throw
+    const logSlot = dom.createElement('div');
+    logSlot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 64, height: 264 });
+    const logFader = mountFader(logSlot, {
+      label: 'FREQ',
+      min: 20,
+      max: 20000,
+      scale: 'log',
+      value: 20,
+    });
+    logSlot.dispatch('pointerdown', { pointerId: 2, button: 0, clientY: 180 });
+    logSlot.dispatch('pointermove', { pointerId: 2, clientY: 80 });
+    logSlot.dispatch('pointerup', { pointerId: 2 });
+    const expectedGeoMid = Math.sqrt(20 * 20000);
+    assert.ok(
+      Math.abs(logFader.getValue() - expectedGeoMid) < 2,
+      `expected ~${expectedGeoMid}, got ${logFader.getValue()}`,
+    );
+    logFader.destroy();
 
     const sp = mountSpatialPanner(dom.createElement('div'), { roomName: 'Chamber' });
     sp.setSource(0, { x: 0.5, y: 0.25, spread: 0.6 });
