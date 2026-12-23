@@ -1,0 +1,352 @@
+/// Exhaustive DPOR + `WeakMem` (ARM64/Acquire-Release) verification of Manifold's
+/// `GraphHost::publish_pending` atomic plan-swap mailbox & deferral rollback CAS
+/// (`crates/manifold-plugin-host/src/lifecycle.rs:31-87`).
+///
+/// Proves BOTH sides:
+///   1. Negative mutant: naive unconditional `pending.store(next)` when audio
+///      defers a not-yet-ready plan overwrites a newer control-published plan `G2`
+///      -> `explore_dpor` catches & shrinks `lost_newer_generation`!
+///   2. Positive exhaustive DPOR proof (shipped v0.2.42): `pending.swap(null, AcqRel)`,
+///      `pending.compare_exchange(null, next, AcqRel, Acquire)` deferral rollback,
+///      `current.swap(next, AcqRel)`, and off-thread retirement of every displaced
+///      plan (`G0`, `G1`) -> final active generation is ALWAYS `G2`, every plan is
+///      retired EXACTLY ONCE off-thread (zero double-free, zero leaks, zero RT drops)!
+///   3. ARM64 `WeakMem` proof: `Relaxed` pointer publish into `pending` allows
+///      audio to dereference an uninitialized plan payload `0`, while `Release`/`Acquire`
+///      forbids it.
+namespace manifold_verify;
+
+const PLAN_NULL: u64 = 0u64
+const PLAN_G0: u64 = 1u64
+const PLAN_G1: u64 = 2u64
+const PLAN_G2: u64 = 3u64
+
+const SWAP_OBJ_PENDING: u64 = 300u64
+const SWAP_OBJ_CURRENT: u64 = 301u64
+const SWAP_OBJ_RETIRED: u64 = 302u64
+
+// ---------------------------------------------------------------------------
+// 1. NEGATIVE MUTANT: Unconditional `pending.store(next)` on deferral rollback
+// ---------------------------------------------------------------------------
+
+fn run_buggy_unconditional_deferral_store(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Initial: current = G0, pending = G1 (not ready on first attempt).
+    // Actor 0 = Control: publishes G2 into `pending` (swap).
+    // Actor 1 = Audio: swaps `pending` -> gets G1, sees not-ready, BUGGILY does
+    //           unconditional `pending = G1` instead of CAS(null -> G1)!
+    let pending: u64 = PLAN_G1
+    let ctrl_pc: u32 = 0u32
+    let audio_pc: u32 = 0u32
+    let audio_taken: u64 = PLAN_NULL
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 32u64 {
+        let enabled: Vec<u16> = []
+        if ctrl_pc < 1u32 { enabled.push(0u16) }
+        if audio_pc < 2u32 { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            // Control publishes G2 (swapping out whatever was in pending)
+            let _displaced: u64 = pending
+            pending = PLAN_G2
+            events.push(verify.ConcEvent { actor: 0u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 801u32, value: pending, progress: 1u64 })
+            ctrl_pc = 1u32
+        } else {
+            if audio_pc == 0u32 {
+                audio_taken = pending
+                pending = PLAN_NULL
+                events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 811u32, value: pending, progress: 1u64 })
+                audio_pc = 1u32
+            } else {
+                // BUG: unconditional store overwrites G2 if control ran in between!
+                if audio_taken == PLAN_G1 {
+                    let overwritten: u64 = pending
+                    pending = audio_taken
+                    events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 812u32, value: pending, progress: 2u64 })
+                    if overwritten == PLAN_G2 {
+                        return verify.ConcRunResult {
+                            events: events,
+                            choices: choices,
+                            enabled_at: enabled_at,
+                            end: .Failed { tag: "lost_newer_generation", message: "deferral store overwrote control's newer G2 plan (leaked + regressed)" },
+                        }
+                    }
+                } else {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Read, site: 813u32, value: pending, progress: 2u64 })
+                }
+                audio_pc = 2u32
+            }
+        }
+        step += 1u64
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 2. EXHAUSTIVE DPOR PROOF: `GraphHost::publish_pending` CAS deferral + swap
+// ---------------------------------------------------------------------------
+
+fn run_fixed_plan_swap_mailbox(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Initial: current = G0, pending = NULL.
+    // Actor 0 = Control:
+    //   step 0: publish G1 into `pending` (swap; if non-null displaced, free off-thread)
+    //   step 1: publish G2 into `pending` (swap; if non-null displaced, free off-thread)
+    //   step 2+: reclaim retired plans off-thread whenever `retired` has items
+    // Actor 1 = Audio (`publish_pending`, called repeatedly until `current == G2` and `pending == NULL`):
+    //   phase 0: take `next = pending.swap(NULL, AcqRel)`
+    //   phase 1: if `next == G1` and `g1_deferred_once == false`:
+    //              simulate live-history-not-ready deferral ->
+    //              CAS `pending(NULL -> G1)`:
+    //                - if CAS succeeds: put G1 back, mark `g1_deferred_once = true`
+    //                - if CAS fails (control already published G2!): push G1 to `retired`!
+    //            else:
+    //              `old = current.swap(next, AcqRel)`, push `old` to `retired`!
+    let current: u64 = PLAN_G0
+    let pending: u64 = PLAN_NULL
+    let g1_deferred_once: bool = false
+
+    // Retirement queue (capacity 3)
+    let ret_len: u64 = 0u64
+    let ret0: u64 = PLAN_NULL
+    let ret1: u64 = PLAN_NULL
+    let ret2: u64 = PLAN_NULL
+
+    // Exact off-thread free counters per generation (index 1=G0, 2=G1, 3=G2)
+    let freed_g0: u64 = 0u64
+    let freed_g1: u64 = 0u64
+    let freed_g2: u64 = 0u64
+
+    let ctrl_pc: u32 = 0u32
+    let audio_phase: u32 = 0u32 // 0 = take pending, 1 = commit/defer `audio_next`, 2 = push `audio_old` to retired
+    let audio_next: u64 = PLAN_NULL
+    let audio_old: u64 = PLAN_NULL
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 64u64 {
+        let enabled: Vec<u16> = []
+        let ctrl_ready: bool = ctrl_pc < 2u32 || ret_len > 0u64
+        let audio_ready: bool = audio_phase != 0u32 || (pending != PLAN_NULL && ret_len < 3u64)
+        if ctrl_ready { enabled.push(0u16) }
+        if audio_ready { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if ctrl_pc == 0u32 {
+                let displaced: u64 = pending
+                pending = PLAN_G1
+                events.push(verify.ConcEvent { actor: 0u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 850u32, value: pending, progress: 1u64 })
+                if displaced == PLAN_G0 { freed_g0 += 1u64 }
+                else if displaced == PLAN_G1 { freed_g1 += 1u64 }
+                else if displaced == PLAN_G2 { freed_g2 += 1u64 }
+                ctrl_pc = 1u32
+            } else if ctrl_pc == 1u32 {
+                let displaced: u64 = pending
+                pending = PLAN_G2
+                events.push(verify.ConcEvent { actor: 0u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 851u32, value: pending, progress: 2u64 })
+                if displaced == PLAN_G0 { freed_g0 += 1u64 }
+                else if displaced == PLAN_G1 { freed_g1 += 1u64 }
+                else if displaced == PLAN_G2 { freed_g2 += 1u64 }
+                ctrl_pc = 2u32
+            } else {
+                // Reclaim one retired plan off-thread
+                let popped: u64 = ret0
+                if ret_len == 3u64 {
+                    ret0 = ret1; ret1 = ret2; ret2 = PLAN_NULL; ret_len = 2u64
+                } else if ret_len == 2u64 {
+                    ret0 = ret1; ret1 = PLAN_NULL; ret_len = 1u64
+                } else {
+                    ret0 = PLAN_NULL; ret_len = 0u64
+                }
+                events.push(verify.ConcEvent { actor: 0u16, obj: SWAP_OBJ_RETIRED, access: .Write, site: 852u32, value: popped, progress: 3u64 + freed_g0 + freed_g1 })
+                if popped == PLAN_G0 { freed_g0 += 1u64 }
+                else if popped == PLAN_G1 { freed_g1 += 1u64 }
+                else if popped == PLAN_G2 { freed_g2 += 1u64 }
+                else {
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "null_retired", message: "popped null from retired queue" },
+                    }
+                }
+            }
+        } else {
+            if audio_phase == 0u32 {
+                audio_next = pending
+                pending = PLAN_NULL
+                events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 860u32, value: audio_next, progress: audio_next })
+                if audio_next != PLAN_NULL {
+                    audio_phase = 1u32
+                }
+            } else if audio_phase == 1u32 {
+                if audio_next == PLAN_G1 && !g1_deferred_once {
+                    g1_deferred_once = true
+                    // CAS pending(NULL -> G1)
+                    if pending == PLAN_NULL {
+                        pending = audio_next
+                        events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Write, site: 861u32, value: pending, progress: 1u64 })
+                        audio_next = PLAN_NULL
+                        audio_phase = 0u32
+                    } else {
+                        // Control already published G2! Retire G1 off-thread in next step!
+                        events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_PENDING, access: .Read, site: 861u32, value: pending, progress: 2u64 })
+                        audio_old = audio_next
+                        audio_next = PLAN_NULL
+                        audio_phase = 2u32
+                    }
+                } else {
+                    // Swap active runtime: `old = current.swap(next, AcqRel)`
+                    if audio_next < current {
+                        events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_CURRENT, access: .Write, site: 863u32, value: audio_next, progress: current })
+                        return verify.ConcRunResult {
+                            events: events, choices: choices, enabled_at: enabled_at,
+                            end: .Failed { tag: "generation_regression", message: "audio installed older generation over newer current" },
+                        }
+                    }
+                    let old: u64 = current
+                    current = audio_next
+                    events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_CURRENT, access: .Write, site: 863u32, value: current, progress: current })
+                    audio_next = PLAN_NULL
+                    if old != PLAN_NULL {
+                        audio_old = old
+                        audio_phase = 2u32
+                    } else {
+                        audio_phase = 0u32
+                    }
+                }
+            } else {
+                // Push displaced/deferred plan onto off-thread retirement queue (separate DPOR step)
+                if ret_len >= 3u64 {
+                    events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_RETIRED, access: .Write, site: 864u32, value: audio_old, progress: current })
+                    return verify.ConcRunResult {
+                        events: events, choices: choices, enabled_at: enabled_at,
+                        end: .Failed { tag: "retired_overflow", message: "retired queue full" },
+                    }
+                }
+                if ret_len == 0u64 { ret0 = audio_old }
+                else if ret_len == 1u64 { ret1 = audio_old }
+                else { ret2 = audio_old }
+                ret_len += 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: SWAP_OBJ_RETIRED, access: .Write, site: 864u32, value: audio_old, progress: current })
+                audio_old = PLAN_NULL
+                audio_phase = 0u32
+            }
+        }
+        step += 1u64
+    }
+
+    // Final invariants across EVERY interleaving:
+    // 1. Latest generation G2 is ALWAYS installed in `current` (zero lost generations).
+    // 2. G0 and G1 were EACH freed off-thread EXACTLY ONCE (zero leaks, zero double-frees).
+    // 3. Active G2 was NEVER freed (zero use-after-free).
+    if current != PLAN_G2 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "missing_latest_plan", message: "final current plan is not G2" },
+        }
+    }
+    if freed_g0 != 1u64 || freed_g1 != 1u64 || freed_g2 != 0u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "reclamation_mismatch", message: "plan leaked, double-freed, or freed while active" },
+        }
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 3. EXECUTABLE TESTS
+// ---------------------------------------------------------------------------
+
+test "DPOR catches unconditional deferral store overwriting newer ExecutionPlan" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 4u32, max_schedules: 1000u64, max_steps: 32u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_buggy_unconditional_deferral_store(p) }
+    match verdict {
+        .Failed { failure } => {
+            let shrunk = verify.shrink_choices(failure) { p => run_buggy_unconditional_deferral_store(p) }
+            assert shrunk.tag == "lost_newer_generation"
+        },
+        _ => assert false,
+    }
+}
+
+test "DPOR exhaustively PROVES GraphHost publish_pending CAS deferral + exact reclamation" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 6u32, max_schedules: 50_000u64, max_steps: 64u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_fixed_plan_swap_mailbox(p) }
+    match verdict {
+        .Proved { schedules, steps } => {
+            assert schedules > 0u64
+            assert steps > 0u64
+        },
+        .Bounded { schedules, steps } => {
+            let _ = schedules; let _ = steps
+            assert false
+        },
+        .Failed { failure } => {
+            assert failure.tag == "__none__"
+        },
+    }
+}
+
+test "WeakMem PROVES pending pointer Release/Acquire publishes prepared ExecutionPlan on ARM64" {
+    // Addr 0 = prepared ExecutionPlan graph payload (init 0 -> 4200)
+    // Addr 1 = pending AtomicPtr (init NULL=0 -> PLAN_G1=2)
+    // Actor 0 = Control: write(plan_body, 4200, Relaxed); write(pending, PLAN_G1, ord_w)
+    // Actor 1 = Audio: read(pending, ord_r) == PLAN_G1 -> read(plan_body, Relaxed) MUST be 4200!
+    let wm_bug = verify.WeakMem.new(2u16, 2u16)
+    wm_bug.write(0u16, 0u16, 4200u64, .Relaxed)
+    wm_bug.write(0u16, 1u16, PLAN_G1, .Relaxed)
+    let p_vers_bug = wm_bug.read_versions(1u16, 1u16, .Relaxed)
+    let saw_uninit: bool = false
+    for pv in p_vers_bug {
+        let m1 = wm_bug.clone()
+        if m1.apply_read(1u16, 1u16, pv, .Relaxed) == PLAN_G1 {
+            let b_vers = m1.read_versions(1u16, 0u16, .Relaxed)
+            for bv in b_vers {
+                let m2 = m1.clone()
+                if m2.apply_read(1u16, 0u16, bv, .Relaxed) == 0u64 {
+                    saw_uninit = true
+                }
+            }
+        }
+    }
+    assert saw_uninit
+
+    let wm_ok = verify.WeakMem.new(2u16, 2u16)
+    wm_ok.write(0u16, 0u16, 4200u64, .Relaxed)
+    wm_ok.write(0u16, 1u16, PLAN_G1, .Release)
+    let p_vers_ok = wm_ok.read_versions(1u16, 1u16, .Acquire)
+    let checked_plan: bool = false
+    for pv in p_vers_ok {
+        let m1 = wm_ok.clone()
+        if m1.apply_read(1u16, 1u16, pv, .Acquire) == PLAN_G1 {
+            checked_plan = true
+            let b_vers = m1.read_versions(1u16, 0u16, .Relaxed)
+            assert b_vers.len() == 1u64
+            let m2 = m1.clone()
+            assert m2.apply_read(1u16, 0u16, b_vers[0], .Relaxed) == 4200u64
+        }
+    }
+    assert checked_plan
+}
