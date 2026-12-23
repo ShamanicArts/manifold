@@ -854,6 +854,8 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                 )
                 .unwrap();
             }
+        } else if binding.default_blood == "__max_frames__" {
+            writeln!(ctor_setup, "        let {vname}: u64 = mf").unwrap();
         } else {
             writeln!(
                 ctor_setup,
@@ -1269,16 +1271,23 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         (None, Some(ElemType::F64)) => "48000.0".to_string(),
         _ => "48000.0f32".to_string(),
     };
+    let budget_arg = |b: &CtorArgBinding| -> String {
+        if b.default_blood == "__max_frames__" {
+            "128u64".to_string()
+        } else {
+            b.default_blood.clone()
+        }
+    };
     let test_ctor_args = if ctor_sr_type.is_some() || oversample_wrap.is_some() {
         std::iter::once(test_sr_expr)
-            .chain(config.ctor_args.iter().map(|b| b.default_blood.clone()))
+            .chain(config.ctor_args.iter().map(budget_arg))
             .collect::<Vec<_>>()
             .join(", ")
     } else {
         config
             .ctor_args
             .iter()
-            .map(|b| b.default_blood.clone())
+            .map(budget_arg)
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1331,12 +1340,16 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         LowerTailSpec::Infinite => "0xffff_ffffu32".to_string(),
     };
     let tail_body = if let LowerTailSpec::Method(tail_m) = config.tail {
-        let conv = if tail_method_is_u64 { ".to_u32()" } else { "" };
+        let tail_expr = if tail_method_is_u64 {
+            format!("min_u64(dsp_{tail_m}(dsp_ptr.read()), 0xffff_fffeu64).to_u32()")
+        } else {
+            format!("dsp_{tail_m}(dsp_ptr.read())")
+        };
         format!(
             "    if handle.is_null() {{ return 0u32 }}\n\
              \x20   provide {{ std.Unsafe }} {{\n\
              \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
-             \x20       dsp_{tail_m}(dsp_ptr.read()){conv}\n\
+             \x20       {tail_expr}\n\
              \x20   }}"
         )
     } else {

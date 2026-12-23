@@ -851,15 +851,6 @@ pub(super) fn extract_fixed_array_slice_any<'a>(
     None
 }
 
-pub(super) fn extract_fixed_array_prefix<'a>(
-    expr: &'a Expr,
-    expected_elem: ElemType,
-    ctx: &EmitCtx,
-) -> Option<(&'a Expr, usize)> {
-    let (base, elem, len) = extract_fixed_array_slice_any(expr, ctx)?;
-    (elem == expected_elem).then_some((base, len))
-}
-
 pub(super) fn is_sidechain_block_peak_call(expr: &Expr, bus_ident: &str) -> bool {
     let Expr::Call(ExprCall { func, args, .. }) = expr else {
         return false;

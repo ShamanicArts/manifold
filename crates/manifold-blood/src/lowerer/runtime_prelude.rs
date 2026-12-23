@@ -651,6 +651,11 @@ fn ring_max_delay(r: Ring) -> f32 {
 }
 
 @inline @overflow(wrap)
+fn ring_capacity(r: Ring) -> u64 {
+    if r.mask < 63u64 { 0u64 } else { r.mask + 1u64 }
+}
+
+@inline @overflow(wrap)
 fn ring_store(r: Ring, at: u64, val: f32) needs { std.Unsafe } {
     if r.buf.is_null() || r.mask < 63u64 { return }
     let idx: u64 = at & r.mask

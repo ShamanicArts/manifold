@@ -519,23 +519,15 @@ pub(super) fn lower_method_call(
         && let Some(n) = eval_const_usize(en, &ctx.int_consts)
         && (1..=32).contains(&n)
     {
+        if matches!(expected, Some(ValueType::Array(_, arr_n)) if arr_n != n) {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`(0..{n}).map(...).collect()` length does not match expected array length"
+            )));
+        }
         let elem_exp = match expected {
             Some(ValueType::Array(e, arr_n)) if arr_n == n => Some(ValueType::Elem(e)),
             _ => None,
         };
-        let elem_owns_heap = elem_exp.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
-        if elem_owns_heap {
-            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
-                return Err(LowerError::UnsupportedConstruct(
-                    "`(0..N).map(...).collect()` producing heap-owning elements is only allowed inside a constructor field initializer".into(),
-                ));
-            }
-            if expr_contains_return(body) {
-                return Err(LowerError::UnsupportedConstruct(
-                    "`return` inside heap-owning `(0..N).map(...).collect()` would leak partially allocated elements".into(),
-                ));
-            }
-        }
         let pname_opt: Option<String> = match &inputs[0] {
             Pat::Ident(pi) => Some(pi.ident.to_string()),
             Pat::Wild(_) => None,
@@ -563,10 +555,41 @@ pub(super) fn lower_method_call(
             ctx.var_types
                 .insert(pname.clone(), ValueType::Elem(ElemType::U64));
         }
+        let elem_ty_eff = elem_exp.or_else(|| infer_expr_type(body, ctx));
+        let elem_owns_heap = elem_ty_eff.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
+        if elem_owns_heap {
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                ctx.restore_scope(snap);
+                return Err(LowerError::UnsupportedConstruct(
+                    "`(0..N).map(...).collect()` producing heap-owning elements is only allowed inside a constructor field initializer".into(),
+                ));
+            }
+            if expr_contains_return(body) {
+                ctx.restore_scope(snap);
+                return Err(LowerError::UnsupportedConstruct(
+                    "`return` inside heap-owning `(0..N).map(...).collect()` would leak partially allocated elements".into(),
+                ));
+            }
+        } else if elem_ty_eff.is_none()
+            && ctx.in_ctor
+            && ctx.in_primary_struct_field_init
+            && expr_contains_return(body)
+        {
+            ctx.restore_scope(snap);
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside `(0..N).map(...).collect()` within a constructor field initializer is unsupported".into(),
+            ));
+        }
+        let prev_fi = if !elem_owns_heap && elem_ty_eff.is_some() {
+            std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
+        } else {
+            ctx.in_primary_struct_field_init
+        };
         let body_res = match &**body {
             Expr::Block(eb) => lower_block(&eb.block, ctx, 2, elem_exp),
             other => lower_expr(other, ctx, elem_exp),
         };
+        ctx.in_primary_struct_field_init = prev_fi;
         ctx.restore_scope(snap);
         let body_s = body_res?;
         let items: Vec<String> = (0..n)
@@ -682,9 +705,26 @@ pub(super) fn lower_method_call(
         if let Some(ValueType::Array(in_elem, n)) = infer_expr_type(&mc.receiver, ctx)
             && let Pat::Ident(pi) = &inputs[0]
         {
+            if ValueType::Elem(in_elem).contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "array `.map()` over heap-owning elements would shallow-copy and double-free"
+                        .into(),
+                ));
+            }
+            if matches!(
+                expected,
+                Some(ValueType::Array(_, arr_n) | ValueType::Array2D(_, _, arr_n)) if arr_n != n
+            ) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "array `.map()` length {n} does not match expected array length"
+                )));
+            }
             let xname = pi.ident.to_string();
             reject_reserved_ident(&xname, ctx, "array map param")?;
-            let arr_s = lower_expr(&mc.receiver, ctx, Some(ValueType::Array(in_elem, n)))?;
+            let prev_recv_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let arr_res = lower_expr(&mc.receiver, ctx, Some(ValueType::Array(in_elem, n)));
+            ctx.in_primary_struct_field_init = prev_recv_fi;
+            let arr_s = arr_res?;
             let out_elem_ty = match expected {
                 Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
                 Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
@@ -697,7 +737,30 @@ pub(super) fn lower_method_call(
             let inferred_out = out_elem_ty
                 .or_else(|| infer_expr_type(body, ctx))
                 .unwrap_or(ValueType::Elem(in_elem));
+            let out_owns_heap = inferred_out.contains_heap(&ctx.helpers);
+            if out_owns_heap {
+                if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "array `.map()` producing heap-owning elements is only allowed inside a constructor field initializer"
+                            .into(),
+                    ));
+                }
+                if expr_contains_return(body) {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`return` inside heap-owning array `.map()` would leak partially allocated elements"
+                            .into(),
+                    ));
+                }
+            }
+            let prev_body_fi = if !out_owns_heap {
+                std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
+            } else {
+                ctx.in_primary_struct_field_init
+            };
             let body_res = lower_expr(body, ctx, Some(inferred_out));
+            ctx.in_primary_struct_field_init = prev_body_fi;
             ctx.restore_scope(snap);
             let body_s = body_res?;
             let lid = ctx.alloc_loop_id();
@@ -747,13 +810,30 @@ pub(super) fn lower_method_call(
         if let Some(ValueType::Array2D(in_elem, inner_m, n)) = infer_expr_type(&mc.receiver, ctx)
             && let Pat::Ident(pi) = &inputs[0]
         {
+            if ValueType::Elem(in_elem).contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "2D array `.map()` over heap-owning elements would shallow-copy and double-free"
+                        .into(),
+                ));
+            }
+            if matches!(
+                expected,
+                Some(ValueType::Array(_, arr_n) | ValueType::Array2D(_, _, arr_n)) if arr_n != n
+            ) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "2D array `.map()` length {n} does not match expected array length"
+                )));
+            }
             let rname = pi.ident.to_string();
             reject_reserved_ident(&rname, ctx, "array2d map param")?;
-            let arr_s = lower_expr(
+            let prev_recv_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let arr_res = lower_expr(
                 &mc.receiver,
                 ctx,
                 Some(ValueType::Array2D(in_elem, inner_m, n)),
-            )?;
+            );
+            ctx.in_primary_struct_field_init = prev_recv_fi;
+            let arr_s = arr_res?;
             let out_elem_ty = match expected {
                 Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
                 Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
@@ -766,7 +846,30 @@ pub(super) fn lower_method_call(
             let inferred_out = out_elem_ty
                 .or_else(|| infer_expr_type(body, ctx))
                 .unwrap_or(ValueType::Array(in_elem, inner_m));
+            let out_owns_heap = inferred_out.contains_heap(&ctx.helpers);
+            if out_owns_heap {
+                if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "2D array `.map()` producing heap-owning elements is only allowed inside a constructor field initializer"
+                            .into(),
+                    ));
+                }
+                if expr_contains_return(body) {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`return` inside heap-owning 2D array `.map()` would leak partially allocated elements"
+                            .into(),
+                    ));
+                }
+            }
+            let prev_body_fi = if !out_owns_heap {
+                std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
+            } else {
+                ctx.in_primary_struct_field_init
+            };
             let body_res = lower_expr(body, ctx, Some(inferred_out));
+            ctx.in_primary_struct_field_init = prev_body_fi;
             ctx.restore_scope(snap);
             let body_s = body_res?;
             let lid = ctx.alloc_loop_id();
@@ -814,6 +917,12 @@ pub(super) fn lower_method_call(
             && let Pat::Slice(PatSlice { elems: se, .. }) = &inputs[0]
             && se.len() == inner_m
         {
+            if ValueType::Elem(in_elem).contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "2D array `.map()` over heap-owning elements would shallow-copy and double-free"
+                        .into(),
+                ));
+            }
             let bnames: Vec<Option<String>> = se
                 .iter()
                 .map(|p| match p {
@@ -827,11 +936,14 @@ pub(super) fn lower_method_call(
             for b in bnames.iter().flatten() {
                 reject_reserved_ident(b, ctx, "array2d map param")?;
             }
-            let arr_s = lower_expr(
+            let prev_recv_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let arr_res = lower_expr(
                 &mc.receiver,
                 ctx,
                 Some(ValueType::Array2D(in_elem, inner_m, n)),
-            )?;
+            );
+            ctx.in_primary_struct_field_init = prev_recv_fi;
+            let arr_s = arr_res?;
             let out_elem_ty = match expected {
                 Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
                 Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
@@ -845,7 +957,30 @@ pub(super) fn lower_method_call(
             let inferred_out = out_elem_ty
                 .or_else(|| infer_expr_type(body, ctx))
                 .unwrap_or(ValueType::Array(in_elem, inner_m));
+            let out_owns_heap = inferred_out.contains_heap(&ctx.helpers);
+            if out_owns_heap {
+                if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "2D array `.map()` producing heap-owning elements is only allowed inside a constructor field initializer"
+                            .into(),
+                    ));
+                }
+                if expr_contains_return(body) {
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`return` inside heap-owning 2D array `.map()` would leak partially allocated elements"
+                            .into(),
+                    ));
+                }
+            }
+            let prev_body_fi = if !out_owns_heap {
+                std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
+            } else {
+                ctx.in_primary_struct_field_init
+            };
             let body_res = lower_expr(body, ctx, Some(inferred_out));
+            ctx.in_primary_struct_field_init = prev_body_fi;
             ctx.restore_scope(snap);
             let body_s = body_res?;
             let lid = ctx.alloc_loop_id();
@@ -1414,8 +1549,13 @@ pub(super) fn lower_method_call(
                 ));
             }
         };
+        if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`.any()` over heap-owning array elements is unsupported".into(),
+            ));
+        }
         reject_reserved_ident(&pname, ctx, "any closure param")?;
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, Some(ValueType::Array(elem, n)))?;
         let lid = ctx.alloc_loop_id();
         let snap = ctx.snapshot_scope();
         ctx.record_local_rebind(&pname);
@@ -1471,8 +1611,13 @@ pub(super) fn lower_method_call(
                 ));
             }
         };
+        if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`.all()` over heap-owning array elements is unsupported".into(),
+            ));
+        }
         reject_reserved_ident(&pname, ctx, "all closure param")?;
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, Some(ValueType::Array(elem, n)))?;
         let lid = ctx.alloc_loop_id();
         let snap = ctx.snapshot_scope();
         ctx.record_local_rebind(&pname);
@@ -2000,105 +2145,140 @@ pub(super) fn lower_method_call(
         }
     }
 
-    // `arr_a[..n].iter().chain(&arr_b[..m]).fold(init, |acc, item| body)` on two fixed arrays/slices
+    // N-way `a.iter().chain(b.iter()).chain(...).fold(init, |acc, item| body)` on fixed arrays/slices
     if method == "fold"
         && mc.args.len() == 2
-        && let Expr::MethodCall(mc_chain) = &*mc.receiver
-        && mc_chain.method == "chain"
-        && mc_chain.args.len() == 1
-        && let Expr::MethodCall(mc_ia) = &*mc_chain.receiver
-        && mc_ia.method == "iter"
-        && mc_ia.args.is_empty()
-        && let Some((a_base, a_elem, a_static, a_dyn)) =
-            extract_array_or_prefix_slice(&mc_ia.receiver, ctx)
-        && let b_raw = match &mc_chain.args[0] {
-            Expr::Reference(er) => &*er.expr,
-            Expr::MethodCall(mc_ib) if mc_ib.method == "iter" && mc_ib.args.is_empty() => {
-                &*mc_ib.receiver
-            }
-            other => other,
-        }
-        && let Some((b_base, b_elem, b_static, b_dyn)) = extract_array_or_prefix_slice(b_raw, ctx)
-        && a_elem == b_elem
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
         && inputs.len() == 2
     {
-        let extract_pat = |p: &Pat| -> Result<String, LowerError> {
-            match p {
-                Pat::Ident(pi) => Ok(pi.ident.to_string()),
-                Pat::Type(pt) => match &*pt.pat {
-                    Pat::Ident(pi) => Ok(pi.ident.to_string()),
-                    _ => Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.fold()`".into(),
-                    )),
-                },
-                Pat::Reference(PatReference { pat, .. }) => match &**pat {
-                    Pat::Ident(pi) => Ok(pi.ident.to_string()),
-                    _ => Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.fold()`".into(),
-                    )),
-                },
-                _ => Err(LowerError::UnsupportedConstruct(
-                    "complex closure param in `.fold()`".into(),
-                )),
+        let mut rev_parts: Vec<&Expr> = Vec::new();
+        let mut cur: &Expr = &mc.receiver;
+        while let Expr::MethodCall(mc_chain) = cur
+            && mc_chain.method == "chain"
+            && mc_chain.args.len() == 1
+        {
+            rev_parts.push(&mc_chain.args[0]);
+            cur = &mc_chain.receiver;
+        }
+        if !rev_parts.is_empty()
+            && let Expr::MethodCall(mc_ia) = cur
+            && mc_ia.method == "iter"
+            && mc_ia.args.is_empty()
+        {
+            let mut extracted: Vec<(&Expr, ElemType, usize, Option<&Expr>)> =
+                Vec::with_capacity(rev_parts.len() + 1);
+            let mut all_ok = true;
+            if let Some(first) = extract_array_or_prefix_slice(&mc_ia.receiver, ctx) {
+                extracted.push(first);
+            } else {
+                all_ok = false;
             }
-        };
-        let acc_name = extract_pat(&inputs[0])?;
-        let item_name = extract_pat(&inputs[1])?;
-        reject_reserved_ident(&acc_name, ctx, "fold accumulator")?;
-        reject_reserved_ident(&item_name, ctx, "fold item")?;
-        let a_arr_s = lower_expr(a_base, ctx, None)?;
-        let b_arr_s = lower_expr(b_base, ctx, None)?;
-        let a_len_s = if let Some(en) = a_dyn {
-            let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            format!("min_u64({a_static}u64, {e})")
-        } else {
-            format!("{a_static}u64")
-        };
-        let b_len_s = if let Some(en) = b_dyn {
-            let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            format!("min_u64({b_static}u64, {e})")
-        } else {
-            format!("{b_static}u64")
-        };
-        let acc_ty = infer_expr_type(&mc.args[0], ctx)
-            .or(expected)
-            .unwrap_or(ValueType::Elem(ElemType::F32));
-        let init_s = lower_expr(&mc.args[0], ctx, Some(acc_ty))?;
-        let lid = ctx.alloc_loop_id();
-        let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&acc_name);
-        ctx.record_local_rebind(&item_name);
-        ctx.var_types.insert(acc_name.clone(), acc_ty);
-        ctx.var_types
-            .insert(item_name.clone(), ValueType::Elem(a_elem));
-        let body_res = lower_expr(body, ctx, Some(acc_ty));
-        ctx.restore_scope(snap);
-        let body_s = body_res?;
-        let acc_ty_s = acc_ty.blood_name(&ctx.helpers);
-        let elem_ty_s = a_elem.blood_name(&ctx.helpers);
-        return Ok(format!(
-            "{{ let __faa_{lid} = {a_arr_s}\n\
-             let __fab_{lid} = {b_arr_s}\n\
-             let __fla_{lid}: u64 = {a_len_s}\n\
-             let __flb_{lid}: u64 = {b_len_s}\n\
-             let __facc_{lid}: {acc_ty_s} = {init_s}\n\
-             let __fi_{lid}: u64 = 0u64\n\
-             while __fi_{lid} < __fla_{lid} {{\n\
-                 let {acc_name}: {acc_ty_s} = __facc_{lid}\n\
-                 let {item_name}: {elem_ty_s} = __faa_{lid}[__fi_{lid}]\n\
-                 __facc_{lid} = {body_s}\n\
-                 __fi_{lid} += 1u64\n\
-             }}\n\
-             __fi_{lid} = 0u64\n\
-             while __fi_{lid} < __flb_{lid} {{\n\
-                 let {acc_name}: {acc_ty_s} = __facc_{lid}\n\
-                 let {item_name}: {elem_ty_s} = __fab_{lid}[__fi_{lid}]\n\
-                 __facc_{lid} = {body_s}\n\
-                 __fi_{lid} += 1u64\n\
-             }}\n\
-             __facc_{lid} }}"
-        ));
+            if all_ok {
+                for raw_arg in rev_parts.into_iter().rev() {
+                    let unwrapped = match raw_arg {
+                        Expr::Reference(er) => &*er.expr,
+                        Expr::MethodCall(mc_ib)
+                            if mc_ib.method == "iter" && mc_ib.args.is_empty() =>
+                        {
+                            &*mc_ib.receiver
+                        }
+                        other => other,
+                    };
+                    if let Some(item) = extract_array_or_prefix_slice(unwrapped, ctx)
+                        && item.1 == extracted[0].1
+                    {
+                        extracted.push(item);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if all_ok {
+                let elem_ty = extracted[0].1;
+                if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`.iter().chain(...).fold(...)` over heap-owning elements is unsupported"
+                            .into(),
+                    ));
+                }
+                let extract_pat = |p: &Pat| -> Result<String, LowerError> {
+                    match p {
+                        Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                        Pat::Type(pt) => match &*pt.pat {
+                            Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                            _ => Err(LowerError::UnsupportedConstruct(
+                                "complex closure param in `.fold()`".into(),
+                            )),
+                        },
+                        Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                            Pat::Ident(pi) => Ok(pi.ident.to_string()),
+                            _ => Err(LowerError::UnsupportedConstruct(
+                                "complex closure param in `.fold()`".into(),
+                            )),
+                        },
+                        _ => Err(LowerError::UnsupportedConstruct(
+                            "complex closure param in `.fold()`".into(),
+                        )),
+                    }
+                };
+                let acc_name = extract_pat(&inputs[0])?;
+                let item_name = extract_pat(&inputs[1])?;
+                reject_reserved_ident(&acc_name, ctx, "fold accumulator")?;
+                reject_reserved_ident(&item_name, ctx, "fold item")?;
+                let mut lowered_parts: Vec<(String, String)> = Vec::with_capacity(extracted.len());
+                for (base, _, static_n, dyn_end) in &extracted {
+                    let arr_s = lower_expr(base, ctx, None)?;
+                    let len_s = if let Some(en) = dyn_end {
+                        let e = lower_expr(en, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                        format!("min_u64({static_n}u64, {e})")
+                    } else {
+                        format!("{static_n}u64")
+                    };
+                    lowered_parts.push((arr_s, len_s));
+                }
+                let acc_ty = infer_expr_type(&mc.args[0], ctx)
+                    .or(expected)
+                    .unwrap_or(ValueType::Elem(ElemType::F32));
+                let init_s = lower_expr(&mc.args[0], ctx, Some(acc_ty))?;
+                let lid = ctx.alloc_loop_id();
+                let snap = ctx.snapshot_scope();
+                ctx.record_local_rebind(&acc_name);
+                ctx.record_local_rebind(&item_name);
+                ctx.var_types.insert(acc_name.clone(), acc_ty);
+                ctx.var_types
+                    .insert(item_name.clone(), ValueType::Elem(elem_ty));
+                let body_res = lower_expr(body, ctx, Some(acc_ty));
+                ctx.restore_scope(snap);
+                let body_s = body_res?;
+                let acc_ty_s = acc_ty.blood_name(&ctx.helpers);
+                let elem_ty_s = elem_ty.blood_name(&ctx.helpers);
+                let mut out = String::from("{ ");
+                for (k, (arr_s, len_s)) in lowered_parts.iter().enumerate() {
+                    writeln!(out, "let __fa_{lid}_{k} = {arr_s}").unwrap();
+                    writeln!(out, "let __fl_{lid}_{k}: u64 = {len_s}").unwrap();
+                }
+                writeln!(out, "let __facc_{lid}: {acc_ty_s} = {init_s}").unwrap();
+                writeln!(out, "let __fi_{lid}: u64 = 0u64").unwrap();
+                for k in 0..lowered_parts.len() {
+                    if k > 0 {
+                        writeln!(out, "__fi_{lid} = 0u64").unwrap();
+                    }
+                    writeln!(
+                        out,
+                        "while __fi_{lid} < __fl_{lid}_{k} {{\n\
+                             let {acc_name}: {acc_ty_s} = __facc_{lid}\n\
+                             let {item_name}: {elem_ty_s} = __fa_{lid}_{k}[__fi_{lid}]\n\
+                             __facc_{lid} = {body_s}\n\
+                             __fi_{lid} += 1u64\n\
+                         }}"
+                    )
+                    .unwrap();
+                }
+                write!(out, "__facc_{lid} }}").unwrap();
+                return Ok(out);
+            }
+        }
     }
 
     // `arr[..k].iter().fold(init, |acc, item| body)` on fixed-size `[T; N]` or prefix slice
@@ -2285,6 +2465,20 @@ pub(super) fn lower_method_call(
         }
     }
 
+    // Fixed-size array `.len()` (e.g. `DIVISIONS_BEATS.len()`, `self.buf.len()`)
+    if method == "len"
+        && mc.args.is_empty()
+        && let Some(vt) = infer_expr_type(&mc.receiver, ctx)
+    {
+        match vt {
+            ValueType::Array(_, n)
+            | ValueType::Array2D(_, _, n)
+            | ValueType::Array3D(_, _, _, n)
+            | ValueType::ArrayTuple2(_, _, n) => return Ok(format!("{n}u64")),
+            _ => {}
+        }
+    }
+
     // `(lo..=hi).contains(&value)` and `(lo..hi).contains(&value)`
     if method == "contains"
         && mc.args.len() == 1
@@ -2357,6 +2551,7 @@ pub(super) fn lower_method_call(
                 return Ok(format!("ring_seal({recv}, {clk})"));
             }
             (ElemType::Ring, "max_delay") => return Ok(format!("ring_max_delay({recv})")),
+            (ElemType::Ring, "capacity") => return Ok(format!("ring_capacity({recv})")),
             (ElemType::Ring, "put_block") if mc.args.len() == 2 => {
                 let clk = lower_expr(&mc.args[0], ctx, None)?;
                 // Case 1: `&channel[start..end]` where `channel` is a planar input buffer `Ptr<f32>`

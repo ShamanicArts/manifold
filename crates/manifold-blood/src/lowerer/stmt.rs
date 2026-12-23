@@ -301,7 +301,7 @@ pub(super) fn expr_contains_return(e: &Expr) -> bool {
     }
 }
 
-fn stmt_contains_return(stmt: &Stmt) -> bool {
+pub(super) fn stmt_contains_return(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Local(l) => l.init.as_ref().is_some_and(|i| {
             expr_contains_return(&i.expr)
@@ -347,62 +347,109 @@ fn local_is_sole_returned_self(local: &Local, remaining_stmts: &[Stmt]) -> bool 
 fn local_is_moved_into_returned_self_heap_field(
     local: &Local,
     remaining_stmts: &[Stmt],
+    tail_ctor_ret: bool,
     ctx: &EmitCtx,
-) -> bool {
+) -> Option<String> {
+    if !tail_ctor_ret {
+        return None;
+    }
     let vname = match &local.pat {
         Pat::Ident(pi) => pi.ident.to_string(),
         Pat::Type(pt) => match &*pt.pat {
             Pat::Ident(pi) => pi.ident.to_string(),
-            _ => return false,
+            _ => return None,
         },
-        _ => return false,
+        _ => return None,
     };
-    let mut moved_into_heap_field = false;
+    let check_struct = |es: &ExprStruct| -> Option<String> {
+        let target_seg = es
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        if target_seg != "Self" && target_seg != ctx.current_self_struct_name() {
+            return None;
+        }
+        let empty_bound = HashSet::new();
+        let mut matched_field: Option<String> = None;
+        for fv in &es.fields {
+            let mut free = HashSet::new();
+            collect_free_idents_expr(&fv.expr, &empty_bound, &mut free);
+            if !free.contains(&vname) {
+                continue;
+            }
+            // Reject duplicate moves (`Self { a: v, b: v }`) or non-direct uses (`Self { a: foo(v) }`).
+            if matched_field.is_some()
+                || expr_ident_name(&fv.expr).as_deref() != Some(vname.as_str())
+            {
+                return None;
+            }
+            let Member::Named(id) = &fv.member else {
+                return None;
+            };
+            let fname = id.to_string();
+            if !ctx
+                .current_self_field_types()
+                .get(&fname)
+                .is_some_and(|vt| vt.contains_heap(&ctx.helpers))
+            {
+                return None;
+            }
+            matched_field = Some(fname);
+        }
+        matched_field
+    };
+    let mut moved_field: Option<String> = None;
+    let empty_bound = HashSet::new();
     for (i, st) in remaining_stmts.iter().enumerate() {
         let is_last = i + 1 == remaining_stmts.len();
         if stmt_contains_return(st) {
-            return false;
+            return None;
         }
-        let check_struct = |es: &ExprStruct| -> bool {
-            let target_seg = es
-                .path
-                .segments
-                .last()
-                .map(|s| s.ident.to_string())
-                .unwrap_or_default();
-            if target_seg != "Self" && target_seg != ctx.current_self_struct_name() {
-                return false;
-            }
-            es.fields.iter().any(|fv| {
-                expr_ident_name(&fv.expr).as_deref() == Some(vname.as_str())
-                    && matches!(&fv.member, Member::Named(id) if ctx
-                        .current_self_field_types()
-                        .get(&id.to_string())
-                        .is_some_and(|vt| vt.contains_heap(&ctx.helpers)))
-            })
-        };
         match st {
             Stmt::Local(loc) => {
                 let mut bound = HashSet::new();
                 collect_pat_idents(&loc.pat, &mut bound);
                 if bound.contains(&vname) {
-                    return false;
+                    return None;
                 }
-                if let Some(init) = &loc.init
-                    && let Expr::Struct(es) = &*init.expr
-                    && local_is_sole_returned_self(loc, &remaining_stmts[i + 1..])
-                    && check_struct(es)
-                {
-                    moved_into_heap_field = true;
+                if let Some(init) = &loc.init {
+                    if let Expr::Struct(es) = &*init.expr
+                        && local_is_sole_returned_self(loc, &remaining_stmts[i + 1..])
+                    {
+                        if moved_field.is_some() {
+                            return None;
+                        }
+                        moved_field = check_struct(es);
+                    } else {
+                        let mut free = HashSet::new();
+                        collect_free_idents_expr(&init.expr, &empty_bound, &mut free);
+                        if free.contains(&vname) {
+                            // Allow read-only inspection into a provably non-heap local
+                            // (e.g. `let chunk = diffusers.iter().flatten().map(BlockAllpass::len).fold(CHUNK, usize::min)`),
+                            // but reject any alias/copy (`let b = a;`, `let b = [a];`, etc.).
+                            let safe_scalar_read = expr_ident_name(&init.expr).as_deref()
+                                != Some(vname.as_str())
+                                && infer_expr_type(&init.expr, ctx)
+                                    .is_some_and(|vt| !vt.contains_heap(&ctx.helpers));
+                            if !safe_scalar_read {
+                                return None;
+                            }
+                        }
+                    }
                 }
             }
-            Stmt::Expr(Expr::Struct(es), None) if is_last && check_struct(es) => {
-                moved_into_heap_field = true;
+            Stmt::Expr(Expr::Struct(es), None) if is_last => {
+                if moved_field.is_some() {
+                    return None;
+                }
+                moved_field = check_struct(es);
             }
             _ => {}
         }
     }
-    moved_into_heap_field
+    moved_field
 }
 
 /// Try to lower Pattern B fixed-capacity `Vec<Helper>` constructor initialization:
@@ -412,10 +459,11 @@ fn try_lower_ctor_vec_with_capacity_pair(
     local: &Local,
     next_stmt: &Stmt,
     remaining_after_pair: &[Stmt],
+    tail_ctor_ret: bool,
     ctx: &mut EmitCtx,
     indent: usize,
 ) -> Result<Option<String>, LowerError> {
-    if !ctx.in_ctor {
+    if !ctx.in_ctor || !tail_ctor_ret {
         return Ok(None);
     }
     let Some(init) = &local.init else {
@@ -429,7 +477,15 @@ fn try_lower_ctor_vec_with_capacity_pair(
         },
         _ => return Ok(None),
     };
-    let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&vname) else {
+    let Some(target_field) = local_is_moved_into_returned_self_heap_field(
+        local,
+        remaining_after_pair,
+        tail_ctor_ret,
+        ctx,
+    ) else {
+        return Ok(None);
+    };
+    let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&target_field) else {
         return Ok(None);
     };
     let Expr::Call(ec) = &*init.expr else {
@@ -457,7 +513,6 @@ fn try_lower_ctor_vec_with_capacity_pair(
     };
     if block_contains_loop_ctrl(&fl.body, true, true)
         || fl.body.stmts.iter().any(stmt_contains_return)
-        || !local_is_moved_into_returned_self_heap_field(local, remaining_after_pair, ctx)
     {
         return Ok(None);
     }
@@ -494,9 +549,7 @@ fn try_lower_ctor_vec_with_capacity_pair(
     };
     let arr_ty = infer_expr_type(arr_expr, ctx);
     let arr_len = match arr_ty {
-        Some(ValueType::Array(_, n))
-        | Some(ValueType::Array2D(_, _, n))
-        | Some(ValueType::ArrayTuple2(_, _, n)) => n,
+        Some(ValueType::Array(_, n)) | Some(ValueType::ArrayTuple2(_, _, n)) => n,
         _ => return Ok(None),
     };
     if arr_len != fixed_len {
@@ -593,7 +646,7 @@ fn try_lower_ctor_vec_with_capacity_pair(
         for (pi, pst) in prefix_stmts.iter().enumerate() {
             match pst {
                 Stmt::Local(loc) => {
-                    match lower_local(loc, &prefix_stmts[pi + 1..], ctx, indent + 2) {
+                    match lower_local(loc, &prefix_stmts[pi + 1..], None, ctx, indent + 2) {
                         Ok(Some(line)) => elem_code.push_str(&line),
                         Ok(None) => {}
                         Err(e) => {
@@ -667,6 +720,7 @@ pub(super) fn lower_block_inner(
                         local,
                         &block.stmts[idx + 1],
                         &block.stmts[idx + 2..],
+                        tail_ctor_ret,
                         ctx,
                         indent,
                     )?
@@ -677,12 +731,16 @@ pub(super) fn lower_block_inner(
                 }
                 let rem = &block.stmts[idx + 1..];
                 let allow_ctor_ret = tail_ctor_ret && local_is_sole_returned_self(local, rem);
-                let allow_heap_local_init =
-                    ctx.in_ctor && local_is_moved_into_returned_self_heap_field(local, rem, ctx);
+                let moved_heap_field = if ctx.in_ctor {
+                    local_is_moved_into_returned_self_heap_field(local, rem, tail_ctor_ret, ctx)
+                } else {
+                    None
+                };
+                let allow_heap_local_init = moved_heap_field.is_some();
                 let prev_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, allow_ctor_ret);
                 let prev_fi =
                     std::mem::replace(&mut ctx.in_primary_struct_field_init, allow_heap_local_init);
-                let line_res = lower_local(local, rem, ctx, indent);
+                let line_res = lower_local(local, rem, moved_heap_field.as_deref(), ctx, indent);
                 ctx.in_primary_struct_field_init = prev_fi;
                 ctx.in_ctor_return_expr = prev_cr;
                 if let Some(line) = line_res? {
@@ -816,6 +874,7 @@ pub(super) fn lower_block_inner(
 pub(super) fn lower_local(
     local: &Local,
     remaining_stmts: &[Stmt],
+    moved_heap_field: Option<&str>,
     ctx: &mut EmitCtx,
     indent: usize,
 ) -> Result<Option<String>, LowerError> {
@@ -2086,7 +2145,8 @@ pub(super) fn lower_local(
             {
                 vt
             } else if ctx.in_ctor
-                && let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(&vname)
+                && let Some(target_field) = moved_heap_field
+                && let Some(&(hidx, fixed_len)) = ctx.fixed_vec_fields.get(target_field)
                 && let Some(elem_hname) = extract_vec_helper_elem_name(&pt.ty)
                 && ctx.helpers[hidx].name == elem_hname
             {
@@ -2937,6 +2997,23 @@ pub(super) fn lower_stmt_expr(
                         let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                         return Ok(Some(format!("{pad}fill_buf({buf}, frames, {v})\n")));
                     }
+                    if let Expr::Index(ExprIndex {
+                        expr: base, index, ..
+                    }) = &*mc.receiver
+                        && let Some(buf) = map_output_buf(base, ctx)
+                        && let Expr::Range(ExprRange {
+                            start: None,
+                            limits: RangeLimits::HalfOpen(_),
+                            end: Some(end_e),
+                            ..
+                        }) = &**index
+                    {
+                        let end_s = lower_expr(end_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                        let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                        return Ok(Some(format!(
+                            "{pad}fill_buf({buf}, min_u64({end_s}, frames), {v})\n"
+                        )));
+                    }
                     return Err(LowerError::UnsupportedConstruct(
                         "partial or non-output `.fill()` is not supported".into(),
                     ));
@@ -2954,6 +3031,56 @@ pub(super) fn lower_stmt_expr(
                         "{pad}let __ci_{lid}: u64 = 0u64\n\
                          {pad}while __ci_{lid} < frames {{ {dst_buf}.write_at(__ci_{lid}, {src_buf}.read_at(__ci_{lid})); __ci_{lid} += 1u64 }}\n"
                     )));
+                }
+                // Subrange output buffer <- fixed `[f32; N]` prefix slice:
+                // `send_bus[0][offset..offset + copy_n].copy_from_slice(&wet_l[..copy_n]);`
+                if ctx.current_fn_is_process_planar
+                    && let Expr::Index(ExprIndex {
+                        expr: dst_base,
+                        index: dst_idx,
+                        ..
+                    }) = &*mc.receiver
+                    && let Some(dst_ptr) = map_output_buf(dst_base, ctx)
+                    && let Expr::Range(ExprRange {
+                        start: dst_start_opt,
+                        limits: RangeLimits::HalfOpen(_),
+                        end: dst_end_opt,
+                        ..
+                    }) = &**dst_idx
+                {
+                    let src_inner = match &mc.args[0] {
+                        Expr::Reference(r) => &*r.expr,
+                        other => other,
+                    };
+                    if let Some((src_base, ElemType::F32, src_n, src_end_opt)) =
+                        extract_array_or_prefix_slice(src_inner, ctx)
+                    {
+                        let st_s = match dst_start_opt {
+                            Some(se) => lower_expr(se, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                            None => "0u64".to_string(),
+                        };
+                        let en_s = match dst_end_opt {
+                            Some(ee) => lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                            None => "frames".to_string(),
+                        };
+                        let src_s = lower_expr(src_base, ctx, None)?;
+                        let src_len = match src_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, {src_n}u64)")
+                            }
+                            None => format!("{src_n}u64"),
+                        };
+                        let lid = ctx.alloc_loop_id();
+                        return Ok(Some(format!(
+                            "{pad}let __cs_{lid} = {src_s}\n\
+                             {pad}let __cst_{lid}: u64 = min_u64({st_s}, frames)\n\
+                             {pad}let __cen_{lid}: u64 = min_u64({en_s}, frames)\n\
+                             {pad}let __cn_{lid}: u64 = min_u64(sat_sub_u64(__cen_{lid}, __cst_{lid}), {src_len})\n\
+                             {pad}let __ci_{lid}: u64 = 0u64\n\
+                             {pad}while __ci_{lid} < __cn_{lid} {{ {dst_ptr}.write_at(__cst_{lid} + __ci_{lid}, __cs_{lid}[__ci_{lid}]); __ci_{lid} += 1u64 }}\n"
+                        )));
+                    }
                 }
                 // Subslice output buffer <- fixed `[f32; N]` prefix slice:
                 // `side.copy_from_slice(&wet[..end - start]);`
@@ -3007,9 +3134,10 @@ pub(super) fn lower_stmt_expr(
                          {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = {src_buf}.read_at(__ci_{lid}); __ci_{lid} += 1u64 }}\n"
                     )));
                 }
-                // Fixed-size array copy: `dst_arr[..N].copy_from_slice(&src_arr[..N])` or `dst_arr.copy_from_slice(&src_arr)`
-                if let Some((dst_base, dst_elem, dst_len)) =
-                    extract_fixed_array_slice_any(&mc.receiver, ctx)
+                // Fixed-size array copy (full or runtime prefix):
+                // `dst_arr[..n].copy_from_slice(&src_arr[..n])` or `dst_arr.copy_from_slice(&src_arr)`
+                if let Some((dst_base, dst_elem, dst_n, dst_end_opt)) =
+                    extract_array_or_prefix_slice(&mc.receiver, ctx)
                 {
                     if ValueType::Elem(dst_elem).contains_heap(&ctx.helpers) {
                         return Err(LowerError::UnsupportedConstruct(
@@ -3021,16 +3149,32 @@ pub(super) fn lower_stmt_expr(
                         Expr::Reference(r) => &*r.expr,
                         other => other,
                     };
-                    if let Some((src_base, src_len)) =
-                        extract_fixed_array_prefix(src_inner, dst_elem, ctx)
-                        && src_len == dst_len
+                    if let Some((src_base, src_elem, src_n, src_end_opt)) =
+                        extract_array_or_prefix_slice(src_inner, ctx)
+                        && src_elem == dst_elem
                     {
                         let dst_s = lower_expr(dst_base, ctx, None)?;
                         let src_s = lower_expr(src_base, ctx, None)?;
+                        let dst_len = match dst_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, {dst_n}u64)")
+                            }
+                            None => format!("{dst_n}u64"),
+                        };
+                        let src_len = match src_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, {src_n}u64)")
+                            }
+                            None => format!("{src_n}u64"),
+                        };
                         let lid = ctx.alloc_loop_id();
                         return Ok(Some(format!(
-                            "{pad}let __ci_{lid}: u64 = 0u64\n\
-                             {pad}while __ci_{lid} < {dst_len}u64 {{ {dst_s}[__ci_{lid}] = {src_s}[__ci_{lid}]; __ci_{lid} += 1u64 }}\n"
+                            "{pad}let __cs_{lid} = {src_s}\n\
+                             {pad}let __cn_{lid}: u64 = min_u64({dst_len}, {src_len})\n\
+                             {pad}let __ci_{lid}: u64 = 0u64\n\
+                             {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__ci_{lid}]; __ci_{lid} += 1u64 }}\n"
                         )));
                     }
                 }
@@ -3280,14 +3424,9 @@ pub(super) fn lower_if(
     }
 
     // Handle `if [pre &&] let Some(...) = port [&& post]` for optional ports, `OptF32`, `OptU8`,
-    // and `OptHelper`. Guarded let-chains require `else_branch.is_none()`.
+    // and `OptHelper`. Optional-port chains support `else` via a single short-circuiting `if`.
     if let Some(ExprLet { pat, expr, .. }) = let_opt {
         let has_guards = !pre_guards.is_empty() || !post_guards.is_empty();
-        if has_guards && if_expr.else_branch.is_some() {
-            return Err(LowerError::UnsupportedConstruct(
-                "guarded `if let` chain with `else` branch is unsupported".into(),
-            ));
-        }
         let saved_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
         let pre_res: Result<Vec<String>, LowerError> = pre_guards
             .iter()
