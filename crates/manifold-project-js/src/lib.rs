@@ -1,6 +1,7 @@
 //! Native control-thread execution of bundled `manifold/graph` projects.
 //! JavaScript state advances only after the audio host acknowledges a command.
 
+pub mod automation_identity;
 pub mod command_scope;
 pub mod deterministic_replay;
 pub mod engine;
