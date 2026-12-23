@@ -469,17 +469,77 @@ mod tests {
             std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/allpass.rs"))
                 .expect("read allpass.rs");
         let ap_factory = manifold_pack_fx::pack::allpass_factory();
-        let err = lower_rust_dsp_to_blood(
+        let ap_pkg = lower_rust_dsp_to_blood(
             &allpass_src,
             &LowerConfig {
                 package_name: "lowered_allpass",
                 struct_name: Some("Allpass"),
                 spec: ap_factory.spec(),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("maxDelayMs".into()),
+                        default_blood: "2000.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "DEFAULTS".into(),
+                        blood_type: "[f32; 2]".into(),
+                        clamp_range: None,
+                    },
+                ],
+                meter_method: None,
+            },
+        )
+        .expect("lower allpass.rs with Ring delay lines");
+        assert!(ap_pkg.lib_blood.contains("ring_new("));
+        assert!(ap_pkg.lib_blood.contains("ring_free("));
+
+        let comb_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/comb.rs"))
+            .expect("read comb.rs");
+        let comb_factory = manifold_pack_fx::pack::comb_factory();
+        let comb_pkg = lower_rust_dsp_to_blood(
+            &comb_src,
+            &LowerConfig {
+                package_name: "lowered_comb",
+                struct_name: Some("Comb"),
+                spec: comb_factory.spec(),
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("maxDelayMs".into()),
+                        default_blood: "2000.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: None,
+                        default_blood: "DEFAULTS".into(),
+                        blood_type: "[f32; 4]".into(),
+                        clamp_range: None,
+                    },
+                ],
+                meter_method: None,
+            },
+        )
+        .expect("lower comb.rs with 4 Ring delay lines");
+        assert!(comb_pkg.lib_blood.contains("ring_read("));
+
+        let conv_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs"))
+                .expect("read convolver.rs");
+        let conv_factory = manifold_pack_fx::pack::convolver_factory();
+        let err = lower_rust_dsp_to_blood(
+            &conv_src,
+            &LowerConfig {
+                package_name: "lowered_convolver",
+                struct_name: Some("Convolver"),
+                spec: conv_factory.spec(),
                 ctor_args: vec![],
                 meter_method: None,
             },
         )
-        .expect_err("allpass should cleanly decline lowering");
+        .expect_err("convolver FFT node should cleanly decline lowering");
         assert!(matches!(err, LowerError::UnsupportedFieldType { .. }));
     }
 }

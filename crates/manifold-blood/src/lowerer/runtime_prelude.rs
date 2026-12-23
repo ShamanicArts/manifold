@@ -1,0 +1,461 @@
+//! Blood runtime prelude emitted into auto-lowered `manifold-node-v1` packages.
+//!
+//! Mirrors `manifold_node::dsp_math`, `manifold_pack_fx::tail`, and
+//! `manifold_pack_fx::ring` bit-for-bit in zero-allocation Blood.
+
+pub const BLOOD_RUNTIME_HELPERS: &str = r#"
+const SILENCE: f32 = 5.0e-7f32
+const RING_MAX_CHUNK: u64 = 32u64
+const RING_GUARD: u64 = 3u64
+const LN_2_F32: f32 = 0.6931471805599453f32
+const LOG2_E_F32: f32 = 1.4426950408889634f32
+const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
+
+@inline fn is_finite_f32(x: f32) -> bool { (x - x) == 0.0f32 }
+@inline fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 - x } else { x } }
+@inline fn abs_f64(x: f64) -> f64 { if x < 0.0 { 0.0 - x } else { x } }
+@inline fn min_f32(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline fn max_f32(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline fn min_u32(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+@inline fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
+@inline fn min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+@inline fn max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+@inline fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+@inline fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+@inline fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+@inline @overflow(wrap)
+fn sat_add_u64(a: u64, b: u64) -> u64 {
+    let sum: u64 = a + b
+    if sum < a { 0xffff_ffff_ffff_ffffu64 } else { sum }
+}
+
+@inline @overflow(wrap)
+fn fast_exp2(x_in: f32) -> f32 {
+    let x: f32 = clamp_f32(x_in, -126.0f32, 126.0f32)
+    let xi: f32 = std.f32.floor(x)
+    let f: f32 = x - xi
+    let p: f32 = 1.0f32 + f * (LN_2_F32 + f * (0.2402265f32 + f * (0.0555041f32 + f * 0.0096181f32)))
+    let exp_bits: u32 = ((xi.to_i32() + 127i32).to_u32()) << 23u32
+    std.f32.from_bits(exp_bits) * p
+}
+
+@inline @overflow(wrap)
+fn fast_log2(x: f32) -> f32 {
+    let bits: u32 = max_f32(x, 1.0e-30f32).to_bits()
+    let exp: i32 = (bits >> 23u32).to_i32() - 127i32
+    let mant: f32 = std.f32.from_bits((bits & 0x007f_ffffu32) | 0x3f80_0000u32)
+    let m: f32 = mant - 1.0f32
+    let frac: f32 = m * (LOG2_E_F32 + m * (-0.7213475f32 + m * (0.4808983f32 - m * 0.2037f32)))
+    exp.to_f32() + frac
+}
+
+@inline @overflow(wrap)
+fn fast_db_to_lin(db: f32) -> f32 {
+    fast_exp2(db * 0.1660964f32)
+}
+
+@inline @overflow(wrap)
+fn fast_lin_to_db(x: f32) -> f32 {
+    fast_log2(x) * 6.0206f32
+}
+
+@inline
+fn fast_tanh(x: f32) -> f32 {
+    if x >= 3.0f32 {
+        1.0f32
+    } else if x <= -3.0f32 {
+        -1.0f32
+    } else {
+        let x2: f32 = x * x
+        x * (27.0f32 + x2) / (27.0f32 + 9.0f32 * x2)
+    }
+}
+
+@inline
+fn soft_ceiling(x: f32, knee: f32, ceiling: f32) -> f32 {
+    let magnitude: f32 = abs_f32(x)
+    if magnitude <= knee { return x }
+    let room: f32 = ceiling - knee
+    let bent: f32 = knee + room * fast_tanh((magnitude - knee) / room)
+    std.f32.copysign(bent, x)
+}
+
+@inline
+fn glide_coefficient(sample_rate: f32, seconds: f32) -> f32 {
+    let sr: f64 = max_f32(sample_rate, 1.0f32).to_f64()
+    clamp_f64(1.0 - std.f64.exp(-1.0 / (seconds.to_f64() * sr)), 1.0e-5, 1.0).to_f32()
+}
+
+@inline
+fn glide_step(cur: f32, target: f32, coeff: f32, snap: f32) -> f32 {
+    let dist: f32 = target - cur
+    if abs_f32(dist) <= snap { target } else { cur + dist * coeff }
+}
+
+@repr(C) @derive(Copy)
+pub struct SleepGate {
+    asleep: bool,
+    quiet: u64,
+}
+
+fn sleep_gate_new() -> SleepGate {
+    SleepGate { asleep: true, quiet: 0u64 }
+}
+
+fn sleep_gate_reset(mut g: SleepGate) {
+    g.asleep = true
+    g.quiet = 0u64
+}
+
+@inline
+fn sleep_gate_skip(mut g: SleepGate, input_peak: f32) -> bool {
+    let silent: bool = input_peak <= SILENCE
+    if !silent {
+        g.asleep = false
+        g.quiet = 0u64
+    }
+    g.asleep
+}
+
+@inline @overflow(wrap)
+fn sleep_gate_settle(mut g: SleepGate, activity: f32, frames: u64, memory: u64) -> bool {
+    if activity > SILENCE {
+        g.quiet = 0u64
+        return false
+    }
+    g.quiet = sat_add_u64(g.quiet, frames)
+    if g.quiet > memory {
+        g.asleep = true
+    }
+    g.asleep
+}
+
+@repr(C) @derive(Copy)
+pub struct DcBlocker {
+    x: f32,
+    y: f32,
+    r: f32,
+}
+
+fn dc_blocker_new(sample_rate: f32, hz: f32) -> DcBlocker {
+    DcBlocker {
+        x: 0.0f32,
+        y: 0.0f32,
+        r: clamp_f32(1.0f32 - TAU_F32 * hz / max_f32(sample_rate, 1.0f32), 0.9f32, 0.99999f32),
+    }
+}
+
+fn dc_blocker_reset(mut d: DcBlocker) {
+    d.x = 0.0f32
+    d.y = 0.0f32
+}
+
+@inline
+fn dc_blocker_process(mut d: DcBlocker, x: f32) -> f32 {
+    let y: f32 = x - d.x + d.r * d.y
+    d.x = x
+    d.y = y
+    y
+}
+
+@repr(C) @derive(Copy)
+pub struct Clock {
+    write: u64,
+    live: u64,
+}
+
+fn clock_default() -> Clock {
+    Clock { write: 0u64, live: 0u64 }
+}
+
+@inline @overflow(wrap)
+fn clock_advance(mut c: Clock, samples: u64) {
+    c.write = c.write + samples
+    c.live = sat_add_u64(c.live, samples)
+}
+
+@inline
+fn clock_clear(mut c: Clock) {
+    c.live = 0u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Ring {
+    buf: std.ffi.MutPtr<f32>,
+    mask: u64,
+}
+
+@overflow(wrap)
+fn next_pow2_min64(v: u64) -> u64 {
+    let p: u64 = 64u64
+    while p < v && p < 0x4000_0000u64 {
+        p = p * 2u64
+    }
+    p
+}
+
+fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
+    let cap: u64 = next_pow2_min64(max_delay + 4u64 + RING_MAX_CHUNK)
+    let len: u64 = cap + RING_GUARD
+    let raw: std.ffi.MutPtr<u8> = RtMem.alloc(
+        std.ffi.CSize.from_u64(len * 4u64),
+        std.ffi.CSize.from_u64(16u64)
+    )
+    let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
+    if !ptr.is_null() {
+        fill_buf(ptr, len, 0.0f32)
+    }
+    Ring { buf: ptr, mask: cap - 1u64 }
+}
+
+fn ring_free(mut r: Ring) needs { RtMem, std.Unsafe } {
+    if !r.buf.is_null() {
+        let len: u64 = r.mask + 1u64 + RING_GUARD
+        let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(r.buf.raw())
+        RtMem.free(raw, std.ffi.CSize.from_u64(len * 4u64))
+        r.buf = std.ffi.MutPtr.null<f32>()
+    }
+}
+
+@inline @overflow(wrap)
+fn ring_max_delay(r: Ring) -> f32 {
+    (r.mask + 1u64 - 4u64 - RING_MAX_CHUNK).to_f32()
+}
+
+@inline @overflow(wrap)
+fn ring_store(r: Ring, at: u64, val: f32) needs { std.Unsafe } {
+    let idx: u64 = at & r.mask
+    r.buf.write_at(idx, val)
+    if idx < RING_GUARD {
+        r.buf.write_at(r.mask + 1u64 + idx, val)
+    }
+}
+
+@inline @overflow(wrap)
+fn ring_seal(r: Ring, clock: Clock) needs { std.Unsafe } {
+    ring_store(r, clock.write - 1u64, 0.0f32)
+    ring_store(r, clock.write - 2u64, 0.0f32)
+    ring_store(r, clock.write - 3u64, 0.0f32)
+}
+
+@inline @overflow(wrap)
+fn ring_put(r: Ring, clock: Clock, value: f32) needs { std.Unsafe } {
+    let clean: f32 = if abs_f32(value) < 1.0e6f32 { value } else { 0.0f32 }
+    ring_store(r, clock.write, clean)
+}
+
+@inline @overflow(wrap)
+fn ring_read_int(r: Ring, clock: Clock, whole: u64) -> f32 needs { std.Unsafe } {
+    if whole > clock.live { return 0.0f32 }
+    r.buf.read_at((clock.write - whole) & r.mask)
+}
+
+@inline @overflow(wrap)
+fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
+    let delay: f32 = clamp_f32(delay_in, 1.0f32, ring_max_delay(r))
+    let whole: u64 = delay.to_u64()
+    if whole > clock.live { return 0.0f32 }
+    let fraction: f32 = delay - whole.to_f32()
+    if whole < 2u64 {
+        let newer: f32 = ring_read_int(r, clock, 1u64)
+        return newer + (ring_read_int(r, clock, 2u64) - newer) * fraction
+    }
+    let start: u64 = (clock.write - (whole + 2u64)) & r.mask
+    let x0: f32 = r.buf.read_at(start)
+    let x1: f32 = r.buf.read_at(start + 1u64)
+    let x2: f32 = r.buf.read_at(start + 2u64)
+    let x3: f32 = r.buf.read_at(start + 3u64)
+    let t: f32 = 1.0f32 - fraction
+    let t2: f32 = t * t
+    let w0: f32 = t * (-0.5f32 + t * (1.0f32 - 0.5f32 * t))
+    let w1: f32 = 1.0f32 + t2 * (1.5f32 * t - 2.5f32)
+    let w2: f32 = t * (0.5f32 + t * (2.0f32 - 1.5f32 * t))
+    let w3: f32 = t2 * (0.5f32 * t - 0.5f32)
+    x0 * w0 + x1 * w1 + x2 * w2 + x3 * w3
+}
+
+@overflow(wrap)
+fn fill_buf(dst: std.ffi.MutPtr<f32>, n: u64, v: f32) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < n {
+        dst.write_at(i, v)
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+fn block_peak_buf(in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, n: u64) -> f32 needs { std.Unsafe } {
+    let peak: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        peak = max_f32(peak, max_f32(abs_f32(in_l.read_at(i)), abs_f32(in_r.read_at(i))))
+        i += 1u64
+    }
+    peak
+}
+
+@overflow(wrap)
+fn block_peak_mut_buf(out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, n: u64) -> f32 needs { std.Unsafe } {
+    let peak: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        peak = max_f32(peak, max_f32(abs_f32(out_l.read_at(i)), abs_f32(out_r.read_at(i))))
+        i += 1u64
+    }
+    peak
+}
+
+fn bytes_match_str(ptr: std.ffi.Ptr<u8>, len: u64, expected: str) -> bool needs { std.Unsafe } {
+    if len != expected.len() { return false }
+    let i: u64 = 0u64
+    while i < len {
+        if ptr.read_at(i) != expected.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn parse_json_f32(ptr: std.ffi.Ptr<u8>, len: u64, key: str, fallback: f32) -> f32 needs { std.Unsafe } {
+    if ptr.is_null() || len == 0u64 { return fallback }
+    let klen: u64 = key.len()
+    let i: u64 = 0u64
+    while i + klen + 2u64 < len {
+        if ptr.read_at(i) == 34u8 {
+            let matched: bool = true
+            let j: u64 = 0u64
+            while j < klen {
+                if ptr.read_at(i + 1u64 + j) != key.byte(j) {
+                    matched = false
+                    break
+                }
+                j += 1u64
+            }
+            if matched && ptr.read_at(i + 1u64 + klen) == 34u8 {
+                let p: u64 = i + 2u64 + klen
+                while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
+                    p += 1u64
+                }
+                if p < len && ptr.read_at(p) == 58u8 {
+                    p += 1u64
+                    while p < len && (ptr.read_at(p) == 32u8 || ptr.read_at(p) == 9u8 || ptr.read_at(p) == 10u8 || ptr.read_at(p) == 13u8) {
+                        p += 1u64
+                    }
+                    let neg: bool = false
+                    if p < len && ptr.read_at(p) == 45u8 {
+                        neg = true
+                        p += 1u64
+                    } else if p < len && ptr.read_at(p) == 43u8 {
+                        p += 1u64
+                    }
+                    let val: f64 = 0.0
+                    let digits: u64 = 0u64
+                    while p < len {
+                        let b: u8 = ptr.read_at(p)
+                        if b >= 48u8 && b <= 57u8 {
+                            val = val * 10.0 + (b - 48u8).to_f64()
+                            digits += 1u64
+                            p += 1u64
+                        } else {
+                            break
+                        }
+                    }
+                    if p < len && ptr.read_at(p) == 46u8 {
+                        p += 1u64
+                        let scale: f64 = 0.1
+                        while p < len {
+                            let b: u8 = ptr.read_at(p)
+                            if b >= 48u8 && b <= 57u8 {
+                                val = val + (b - 48u8).to_f64() * scale
+                                scale = scale * 0.1
+                                digits += 1u64
+                                p += 1u64
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    if digits > 0u64 {
+                        let signed: f64 = if neg { 0.0 - val } else { val }
+                        let out: f32 = signed.to_f32()
+                        if is_finite_f32(out) { return out }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    fallback
+}
+
+"#;
+
+pub const RT_MEM_C: &str = r#"#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __wasm__
+extern void *blood_alloc(size_t len, size_t align);
+extern void blood_free(void *ptr, size_t len);
+
+static void *g_scratch = NULL;
+static size_t g_scratch_cap = 0;
+
+void *manifold_blood_alloc(size_t len, size_t align) {
+    return blood_alloc(len ? len : 16, align ? align : 16);
+}
+
+void manifold_blood_free(void *ptr, size_t len) {
+    if (ptr) {
+        blood_free(ptr, len);
+    }
+}
+
+void *manifold_blood_scratch(size_t len) {
+    size_t want = len ? len : 16;
+    if (want > g_scratch_cap) {
+        void *next = blood_alloc(want, 16);
+        if (!next) {
+            return NULL;
+        }
+        if (g_scratch) {
+            blood_free(g_scratch, g_scratch_cap);
+        }
+        g_scratch = next;
+        g_scratch_cap = want;
+    }
+    return g_scratch;
+}
+#else
+#include <stdlib.h>
+
+static _Thread_local void *g_scratch = NULL;
+static _Thread_local size_t g_scratch_cap = 0;
+
+void *manifold_blood_alloc(size_t len, size_t align) {
+    (void)align;
+    return calloc(1, len ? len : 16);
+}
+
+void manifold_blood_free(void *ptr, size_t len) {
+    (void)len;
+    free(ptr);
+}
+
+void *manifold_blood_scratch(size_t len) {
+    size_t want = len ? len : 16;
+    if (want > g_scratch_cap) {
+        void *next = realloc(g_scratch, want);
+        if (!next) {
+            return NULL;
+        }
+        g_scratch = next;
+        g_scratch_cap = want;
+    }
+    return g_scratch;
+}
+#endif
+"#;
