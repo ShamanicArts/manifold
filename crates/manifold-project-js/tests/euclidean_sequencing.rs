@@ -368,3 +368,287 @@ fn euclidean_zero_pulses_and_invalid_steps_refusal() {
         "expected PackageError::Project, got {err:?}"
     );
 }
+
+fn capture_looped_transport_run(
+    pkg_bytes: &[u8],
+    registry: &Arc<NodeRegistry>,
+    bars: usize,
+    bar_blocks: usize,
+    wrap_ppq_per_bar: bool,
+    extra_auto: &[(usize, &str, f64)],
+) -> Vec<CapturedMidi> {
+    let pkg = ProjectPackage::parse_with_registry(pkg_bytes, registry).expect("parse pkg");
+    let project = NativeProject::parse_with_registry(pkg.state(), registry).expect("parse proj");
+    let play_slot = host_slot_for_path(pkg.state(), "/play");
+    let slots = host_slots(&project, HostSurface::Exported);
+    let play_param = slots[&(play_slot as usize)].unwrap();
+    let mut prepared = project
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare");
+
+    let play_blocks = bars * bar_blocks;
+    let total_blocks = play_blocks + 4;
+    let bar_frames = bar_blocks * BLOCK_FRAMES;
+    let mut events = Vec::new();
+    let mut out_planar = [0.0f32; BLOCK_FRAMES * 2];
+
+    for b in 0..total_blocks {
+        let base_frame = b * BLOCK_FRAMES;
+        let ppq_frame = if wrap_ppq_per_bar {
+            base_frame % bar_frames
+        } else {
+            base_frame
+        };
+        let ppq = (ppq_frame as f64 / f64::from(SAMPLE_RATE)) * 2.0; // 120 BPM = 2 beats/sec
+        prepared.processor.set_transport(TransportState {
+            valid: true,
+            playing: b < play_blocks,
+            tempo_bpm: 120.0,
+            ppq_position: ppq,
+            bar_start_ppq: (ppq / 4.0).floor() * 4.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+        });
+
+        let mut auto = Vec::new();
+        for &(target_block, path, val) in extra_auto {
+            if b == target_block {
+                let s = host_slot_for_path(pkg.state(), path);
+                let p = slots[&(s as usize)].unwrap();
+                auto.push(TimedAutomation {
+                    offset: 0,
+                    id: u64::from(HOST_SLOT_BASE) + u64::from(s),
+                    normalized: p.to_normalized(val as f32).unwrap(),
+                });
+            }
+        }
+        if b == play_blocks {
+            auto.push(TimedAutomation {
+                offset: 0,
+                id: u64::from(HOST_SLOT_BASE) + u64::from(play_slot),
+                normalized: play_param.to_normalized(0.0).unwrap(),
+            });
+        }
+
+        out_planar.fill(0.0);
+        prepared
+            .processor
+            .process_io_planar_host_automated(
+                &[],
+                &mut out_planar,
+                BLOCK_FRAMES,
+                BLOCK_FRAMES,
+                &[],
+                &auto,
+            )
+            .expect("process looped euclidean");
+        for ev in prepared.processor.midi_output_events() {
+            events.push(CapturedMidi {
+                abs_frame: base_frame + ev.offset,
+                kind: ev.kind,
+            });
+        }
+    }
+    events
+}
+
+fn check_no_duplicated_bar_steps(
+    events: &[CapturedMidi],
+    bars: usize,
+    bar_frames: usize,
+    step_frames: usize,
+) -> Result<Vec<Vec<(usize, usize)>>, String> {
+    let mut per_bar: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bars];
+    for ev in events {
+        if let EventKind::NoteOn { velocity, .. } = ev.kind
+            && velocity > 0
+        {
+            let bar = ev.abs_frame / bar_frames;
+            if bar >= bars {
+                return Err(format!("NoteOn past loop end at frame {}", ev.abs_frame));
+            }
+            let in_bar_frame = ev.abs_frame % bar_frames;
+            let step = (in_bar_frame + step_frames / 2) / step_frames;
+            if let Some(&(prev_step, prev_frame)) = per_bar[bar].last()
+                && prev_step == step
+            {
+                return Err(format!(
+                    "duplicated hit on bar {bar} step {step} (frames {prev_frame} and {in_bar_frame})"
+                ));
+            }
+            per_bar[bar].push((step, in_bar_frame));
+        }
+    }
+    Ok(per_bar)
+}
+
+#[test]
+fn euclidean_rotation_across_loop_boundaries_has_no_duplicate_downbeat_missing_release_or_drift() {
+    let registry = full_registry();
+    let step_frames = 6_000usize; // 16th-note @ 120 BPM, 48 kHz
+    let bar_blocks = 750usize; // 96,000 frames = 4.0 beats = 16 steps (exact multiple of 128!)
+    let bar_frames = bar_blocks * BLOCK_FRAMES;
+    let bars = 4usize;
+
+    // 1. Fixed rotations across 4 host-looped bars (ppq wraps [0.0 .. 4.0) every bar) AND
+    //    4 continuous bars:
+    //    - rot = 1 places a hit directly on step 0 (the downbeat!) -> stresses duplicate downbeat on wrap
+    //    - rot = 0 places a hit on step 15 (the very last step before wrap) -> stresses missing release on wrap
+    //    - rot = 3 places hits off-downbeat -> verifies cyclic phase invariance across bars
+    let mut max_drift_frames = 0usize;
+    let mut verified_rotations = Vec::new();
+    for rot in [0usize, 1, 3] {
+        let bytes = patch_controls(EUC_BYTES, &[("/rotation", rot as f64)]);
+        let expected_steps: Vec<usize> = expected_euclidean_pattern(16, 5, rot)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &h)| h.then_some(i))
+            .collect();
+        if rot == 1 {
+            assert_eq!(expected_steps[0], 0, "rot=1 must hit downbeat step 0");
+        }
+        if rot == 0 {
+            assert_eq!(
+                *expected_steps.last().unwrap(),
+                15,
+                "rot=0 must hit final step 15 right before loop wrap"
+            );
+        }
+
+        for (mode, wrap_ppq) in [("continuous", false), ("loop_wrap", true)] {
+            let evs =
+                capture_looped_transport_run(&bytes, &registry, bars, bar_blocks, wrap_ppq, &[]);
+            let (ons, offs) = verify_balance(&evs);
+            assert_eq!(
+                (ons, offs),
+                (5 * bars, 5 * bars),
+                "rot={rot} {mode}: expected {} balanced NoteOn/NoteOff pairs",
+                5 * bars
+            );
+
+            let per_bar = check_no_duplicated_bar_steps(&evs, bars, bar_frames, step_frames)
+                .unwrap_or_else(|e| panic!("rot={rot} {mode}: {e}"));
+            let bar0_frames: Vec<usize> = per_bar[0].iter().map(|&(_, f)| f).collect();
+            for (b, hits) in per_bar.iter().enumerate() {
+                let steps: Vec<usize> = hits.iter().map(|&(s, _)| s).collect();
+                assert_eq!(
+                    steps, expected_steps,
+                    "rot={rot} {mode} bar {b}: hit steps diverged across loop boundary"
+                );
+                let frames: Vec<usize> = hits.iter().map(|&(_, f)| f).collect();
+                for (&f0, &fb) in bar0_frames.iter().zip(&frames) {
+                    max_drift_frames = max_drift_frames.max(f0.abs_diff(fb));
+                }
+            }
+
+            // For rot=1, explicitly verify downbeat (step 0) fires ONCE per bar (4 total)
+            // and receives higher accent velocity than non-downbeat hits.
+            if rot == 1 {
+                let downbeat_vels: Vec<u8> = evs
+                    .iter()
+                    .filter_map(|e| match e.kind {
+                        EventKind::NoteOn { velocity, .. }
+                            if velocity > 0 && (e.abs_frame % bar_frames) < step_frames / 2 =>
+                        {
+                            Some(velocity)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    downbeat_vels.len(),
+                    bars,
+                    "rot=1 {mode}: downbeat must fire exactly once per bar (no duplicate downbeat)"
+                );
+                let non_downbeat_vel = evs
+                    .iter()
+                    .find_map(|e| match e.kind {
+                        EventKind::NoteOn { velocity, .. }
+                            if velocity > 0 && (e.abs_frame % bar_frames) >= step_frames / 2 =>
+                        {
+                            Some(velocity)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    downbeat_vels.iter().all(|&v| v > non_downbeat_vel),
+                    "rot=1 {mode}: downbeat accent must exceed non-downbeat velocity"
+                );
+            }
+        }
+        verified_rotations.push(rot);
+    }
+    assert_eq!(
+        max_drift_frames, 0,
+        "4-bar Euclidean loop must have exact 0-frame drift, got {max_drift_frames}"
+    );
+
+    // 2. Dynamic rotation changes right at bar boundaries during host-synced loop wrap:
+    //    bar 0: rot=0, bar 1: rot=1 (activates downbeat!), bar 2: rot=3, bar 3: rot=1
+    let dyn_evs = capture_looped_transport_run(
+        EUC_BYTES,
+        &registry,
+        bars,
+        bar_blocks,
+        true,
+        &[
+            (bar_blocks, "/rotation", 1.0),
+            (bar_blocks * 2, "/rotation", 3.0),
+            (bar_blocks * 3, "/rotation", 1.0),
+        ],
+    );
+    let (dyn_ons, dyn_offs) = verify_balance(&dyn_evs);
+    assert_eq!((dyn_ons, dyn_offs), (20, 20));
+    let dyn_per_bar = check_no_duplicated_bar_steps(&dyn_evs, bars, bar_frames, step_frames)
+        .expect("dynamic rotation across loop boundaries must have zero duplicate hits");
+    for (b, rot) in [0usize, 1, 3, 1].into_iter().enumerate() {
+        let expected: Vec<usize> = expected_euclidean_pattern(16, 5, rot)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &h)| h.then_some(i))
+            .collect();
+        let got: Vec<usize> = dyn_per_bar[b].iter().map(|&(s, _)| s).collect();
+        assert_eq!(
+            got, expected,
+            "dynamic rotation bar {b} (rot={rot}) must match exact Bjorklund pattern"
+        );
+    }
+
+    // 3. Negative controls:
+    //    (a) Duplicate-downbeat checker explicitly rejects a synthetic double-hit at bar 1 step 0.
+    let dup_downbeat_stream = vec![
+        CapturedMidi {
+            abs_frame: bar_frames,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 109,
+            },
+        },
+        CapturedMidi {
+            abs_frame: bar_frames + 128,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 109,
+            },
+        },
+    ];
+    let dup_err =
+        check_no_duplicated_bar_steps(&dup_downbeat_stream, bars, bar_frames, step_frames)
+            .expect_err("synthetic duplicate downbeat must be caught");
+    assert!(dup_err.contains("duplicated hit on bar 1 step 0"));
+
+    //    (b) Out-of-range rotation (`rotation = 99 > 31`) fails closed on parse.
+    let bad_rot = patch_controls(EUC_BYTES, &[("/rotation", 99.0)]);
+    assert!(matches!(
+        ProjectPackage::parse_with_registry(&bad_rot, &registry),
+        Err(PackageError::Project(_))
+    ));
+
+    println!(
+        "[#66-verify-loop-rotation] PASS euc_sha={} | rotations={verified_rotations:?} bars={bars} modes=continuous+loop_wrap drift_frames={max_drift_frames} | dyn_rot_bars=[0,1,3,1] notes={dyn_ons}/{dyn_offs} | neg_dup_downbeat=caught neg_rot99=err",
+        sha256_hex(EUC_BYTES)
+    );
+}
