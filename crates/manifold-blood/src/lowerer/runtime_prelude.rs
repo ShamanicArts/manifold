@@ -11,6 +11,7 @@ const RING_MAX_DELAY_CAP: u64 = 0x3fff_0000u64
 const LN_2_F32: f32 = 0.6931471805599453f32
 const LOG2_E_F32: f32 = 1.4426950408889634f32
 const FRAC_PI_2_F32: f32 = 1.5707963267948966f32
+const FRAC_PI_4_F32: f32 = 0.7853981633974483f32
 const SQRT_2_F32: f32 = 1.4142135623730951f32
 const PI_F64: f64 = 3.14159265358979323846
 const TAU_F64: f64 = 6.28318530717958647692
@@ -82,6 +83,50 @@ fn fast_tan(x: f32) -> f32 {
 @inline
 fn to_radians_f32(deg: f32) -> f32 {
     deg * 0.017453292519943295f32
+}
+
+@inline @overflow(wrap)
+fn powi_f32(base_in: f32, exp_in: i32) -> f32 {
+    let acc: f32 = 1.0f32
+    let base: f32 = base_in
+    let e: u32 = if exp_in < 0i32 {
+        base = 1.0f32 / base
+        (0i32 - exp_in).to_u32()
+    } else {
+        exp_in.to_u32()
+    }
+    while e > 0u32 {
+        if (e & 1u32) != 0u32 {
+            acc = acc * base
+        }
+        e = e >> 1u32
+        if e > 0u32 {
+            base = base * base
+        }
+    }
+    acc
+}
+
+@inline @overflow(wrap)
+fn powi_f64(base_in: f64, exp_in: i32) -> f64 {
+    let acc: f64 = 1.0
+    let base: f64 = base_in
+    let e: u32 = if exp_in < 0i32 {
+        base = 1.0 / base
+        (0i32 - exp_in).to_u32()
+    } else {
+        exp_in.to_u32()
+    }
+    while e > 0u32 {
+        if (e & 1u32) != 0u32 {
+            acc = acc * base
+        }
+        e = e >> 1u32
+        if e > 0u32 {
+            base = base * base
+        }
+    }
+    acc
 }
 
 @inline @overflow(wrap)
