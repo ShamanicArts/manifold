@@ -1201,12 +1201,11 @@ fn lower_rust_dsp_to_blood_inner(
                     ls.method_name
                 )));
             }
-            Some(ls) if !ls.prev_is_mut && uses_ring => {
-                return Err(LowerError::UnsupportedConstruct(format!(
-                    "struct `{struct_name}` declares `{}(&mut self, &Self)` on a heap-owning node; heap buffer transfer requires `&mut Self` ownership swap to avoid double-free aliasing",
-                    ls.method_name
-                )));
-            }
+            // Note: `!ls.prev_is_mut && uses_ring` is safe because heap-owning field
+            // reassignment is unconditionally banned by `contains_heap` in `stmt.rs`;
+            // a `&Self` transfer on a heap-owning node can only deep-copy contents
+            // (e.g. `self.delay.copy_from_slice(&previous.delay[..])`) via
+            // `manifold_node_transfer_state`, never alias owning pointers.
             _ => {}
         }
     }

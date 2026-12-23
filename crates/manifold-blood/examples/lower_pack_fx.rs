@@ -1467,7 +1467,53 @@ fn main() {
         &mut manifest,
     );
 
-    // 45. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 45. manifold/plucked-string (digital waveguide plucked/bowed string with Box<[f32; 8192]> + live state handoff)
+    let pluck_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/plucked_string.rs"))
+            .unwrap();
+    let pluck_rust = manifold_pack_synth::pack::plucked_string_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/plucked_string.rs",
+        &pluck_src,
+        &LowerConfig {
+            struct_name: Some("PluckedString"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 9]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_plucked_string", &pluck_rust)
+        },
+        &pluck_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 46. manifold/fdn-tank (8-line multi-topology FDN reverb tank with open send/insert loop + O(1) live state swap)
+    let fdn_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/fdn_tank.rs")).unwrap();
+    let fdn_rust = manifold_pack_fx::pack::fdn_tank_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/fdn_tank.rs",
+        &fdn_src,
+        &LowerConfig {
+            struct_name: Some("FdnTank"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 18]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(12.0),
+            ..LowerConfig::for_factory("lowered_fdn_tank", &fdn_rust)
+        },
+        &fdn_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 47. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

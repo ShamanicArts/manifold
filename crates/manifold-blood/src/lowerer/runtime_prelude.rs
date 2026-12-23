@@ -368,6 +368,17 @@ fn dc_blocker_level(d: DcBlocker) -> f32 {
     abs_f32(d.y)
 }
 
+@inline
+fn dc_blocker_state(d: DcBlocker) -> (f32, f32, f32) {
+    (d.x, d.y, d.r)
+}
+
+@inline
+fn dc_blocker_set_state(mut d: DcBlocker, x: f32, y: f32) {
+    d.x = x
+    d.y = y
+}
+
 @repr(C) @derive(Copy)
 pub struct Clock {
     write: u64,
@@ -493,6 +504,19 @@ fn f32_buf_get(b: F32Buf, idx: u64) -> f32 needs { std.Unsafe } {
 fn f32_buf_set(b: F32Buf, idx: u64, val: f32) needs { std.Unsafe } {
     if !b.ptr.is_null() && idx < b.len {
         b.ptr.write_at(idx, val)
+    }
+}
+
+@inline
+fn f32_buf_copy_from(dst: F32Buf, src: F32Buf) needs { std.Unsafe } {
+    if dst.ptr.is_null() || src.ptr.is_null() || dst.ptr.raw() == src.ptr.raw() {
+        return
+    }
+    let n: u64 = min_u64(dst.len, src.len)
+    let i: u64 = 0u64
+    while i < n {
+        dst.ptr.write_at(i, src.ptr.read_at(i))
+        i += 1u64
     }
 }
 

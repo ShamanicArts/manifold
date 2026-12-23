@@ -139,6 +139,8 @@ pub(super) fn emit_helper_method(
         }
     }
     if has_slice_io {
+        ctx.var_types
+            .insert("frames".to_string(), ValueType::Elem(ElemType::U64));
         params.push("frames: u64".to_string());
         ctx.current_fn_is_process_planar = true;
     }
@@ -226,17 +228,38 @@ pub(super) fn emit_method(
             }
         };
         let saved_port_plan = ctx.port_plan.clone();
-        if let Some(ref in_param) = sig.in_param
-            && let Some(inp) = ctx.port_plan.inputs.iter_mut().find(|p| p.chan_count == 2)
-        {
-            inp.rust_param = in_param.clone();
-            inp.blood_ptrs = vec!["in_l".to_string(), "in_r".to_string()];
+        ctx.port_plan.inputs.clear();
+        ctx.port_plan.outputs.clear();
+        ctx.port_plan.input_array_param = None;
+        if let Some(ref in_param) = sig.in_param {
+            ctx.port_plan.inputs.push(PortSlot {
+                signal: SignalKind::Audio,
+                slot_offset: 0,
+                chan_count: 2,
+                rust_param: in_param.clone(),
+                blood_ptrs: vec!["in_l".to_string(), "in_r".to_string()],
+                is_optional: false,
+            });
         }
-        if let Some(ref out_param) = sig.out_param
-            && let Some(outp) = ctx.port_plan.outputs.iter_mut().find(|p| p.chan_count == 2)
-        {
-            outp.rust_param = out_param.clone();
-            outp.blood_ptrs = vec!["out_l".to_string(), "out_r".to_string()];
+        if let Some(ref opt_in_param) = sig.opt_in_param {
+            ctx.port_plan.inputs.push(PortSlot {
+                signal: SignalKind::Audio,
+                slot_offset: 2,
+                chan_count: 2,
+                rust_param: opt_in_param.clone(),
+                blood_ptrs: vec!["in2_l".to_string(), "in2_r".to_string()],
+                is_optional: true,
+            });
+        }
+        if let Some(ref out_param) = sig.out_param {
+            ctx.port_plan.outputs.push(PortSlot {
+                signal: SignalKind::Audio,
+                slot_offset: 0,
+                chan_count: 2,
+                rust_param: out_param.clone(),
+                blood_ptrs: vec!["out_l".to_string(), "out_r".to_string()],
+                is_optional: false,
+            });
         }
         ctx.current_fn_is_process_planar = true;
         ctx.current_fn_ret_ty = ret_ty;
@@ -254,6 +277,10 @@ pub(super) fn emit_method(
                     params.push("in_l: std.ffi.Ptr<f32>".to_string());
                     params.push("in_r: std.ffi.Ptr<f32>".to_string());
                 }
+                PlanarHelperParamKind::OptInputStereo => {
+                    params.push("in2_l: std.ffi.Ptr<f32>".to_string());
+                    params.push("in2_r: std.ffi.Ptr<f32>".to_string());
+                }
                 PlanarHelperParamKind::OutputStereo => {
                     params.push("out_l: std.ffi.MutPtr<f32>".to_string());
                     params.push("out_r: std.ffi.MutPtr<f32>".to_string());
@@ -269,6 +296,8 @@ pub(super) fn emit_method(
                 }
             }
         }
+        ctx.var_types
+            .insert("frames".to_string(), ValueType::Elem(ElemType::U64));
         params.push("frames: u64".to_string());
         writeln!(out, "@overflow(wrap)").unwrap();
         writeln!(
@@ -373,9 +402,7 @@ pub(super) fn emit_method(
     ctx.in_ctor_return_expr = is_ctor_fn;
     let needs_clause = if ctx.uses_ring && is_ctor_fn {
         " needs { RtMem, std.Unsafe }"
-    } else if has_slice_f32_param
-        || (ctx.uses_ring && !matches!(name, "set_parameter" | "target_parameter"))
-    {
+    } else if has_slice_f32_param || ctx.uses_ring {
         " needs { std.Unsafe }"
     } else {
         ""
@@ -1371,6 +1398,11 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                     ls.method_name
                 )
             };
+            let src_writeback = if ls.prev_is_mut {
+                "\n            src_ptr.write(src_dsp)"
+            } else {
+                ""
+            };
             format!(
                 r#"
 @export("manifold_node_transfer_state")
@@ -1386,8 +1418,7 @@ pub fn manifold_node_transfer_state(
         let src_dsp: {struct_name} = src_ptr.read()
         {call}
         if transferred {{
-            dst_ptr.write(dst_dsp)
-            src_ptr.write(src_dsp)
+            dst_ptr.write(dst_dsp){src_writeback}
         }}
         transferred
     }}
