@@ -127,6 +127,7 @@ impl ExecutionPlan {
                     None,
                     Some(inputs),
                     range.start + position,
+                    position,
                     at - position,
                 );
                 self.advance_transport(at - position);

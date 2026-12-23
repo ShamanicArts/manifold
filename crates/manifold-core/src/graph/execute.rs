@@ -213,7 +213,7 @@ impl ExecutionPlan {
                     if spec.outputs.iter().any(|p| p.signal == SignalKind::Midi) {
                         let mut custom_buf = [(0usize, EventKind::AllNotesOff); 32];
                         let emitted = node.drain_midi_output(&mut custom_buf);
-                        for &(port, ev) in &custom_buf[..emitted] {
+                        for &(port, ev) in custom_buf[..emitted].iter().rev() {
                             self.push_midi_children(index, port, &[ev]);
                         }
                     }
@@ -487,6 +487,7 @@ impl ExecutionPlan {
                     Some([&mut left_out[position..at], &mut right_out[position..at]]),
                     None,
                     0,
+                    position,
                     at - position,
                 );
                 self.advance_transport(at - position);
@@ -687,6 +688,8 @@ impl ExecutionPlan {
         }
     }
 
+    // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_audio_span(
         &mut self,
         input: [&[f32]; 2],
@@ -694,6 +697,7 @@ impl ExecutionPlan {
         output: Option<[&mut [f32]; 2]>,
         io_input: Option<&InputBuffers<'_, '_, '_>>,
         input_offset: usize,
+        midi_offset: usize,
         frames: usize,
     ) {
         assert!(frames <= self.max_frames);
@@ -1791,10 +1795,11 @@ impl ExecutionPlan {
                     }
                     self.scratch_pool[current_slot] = current_scratch;
                     if custom_midi_count > 0 {
-                        for &(port, ev) in &custom_midi[..custom_midi_count] {
+                        self.midi_stack.clear();
+                        for &(port, ev) in custom_midi[..custom_midi_count].iter().rev() {
                             self.push_midi_children(index, port, &[ev]);
                         }
-                        self.drain_midi_stack(0);
+                        self.drain_midi_stack(midi_offset);
                     }
                     continue;
                 }
