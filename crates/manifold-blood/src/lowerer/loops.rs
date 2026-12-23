@@ -12,6 +12,280 @@ pub(super) fn lower_for_loop(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
+    // Pattern 0-t3: `for &(a, b, c) in pts.iter()[.take(N)]` and
+    // `for (i, &(a, b, c)) in pts.iter()[.take(N)].enumerate()` on `static_tuple3_slices`
+    {
+        let mut t3_src: Option<(String, Option<&Expr>, bool)> = None;
+        if let Expr::MethodCall(mc_top) = &*fl.expr {
+            if mc_top.method == "enumerate" && mc_top.args.is_empty() {
+                if let Expr::MethodCall(mc_mid) = &*mc_top.receiver {
+                    if mc_mid.method == "take"
+                        && mc_mid.args.len() == 1
+                        && let Expr::MethodCall(mc_it) = &*mc_mid.receiver
+                        && mc_it.method == "iter"
+                        && mc_it.args.is_empty()
+                        && let Some(sname) = expr_ident_name(&mc_it.receiver)
+                        && ctx.static_tuple3_slices.contains_key(&sname)
+                    {
+                        t3_src = Some((sname, Some(&mc_mid.args[0]), true));
+                    } else if mc_mid.method == "iter"
+                        && mc_mid.args.is_empty()
+                        && let Some(sname) = expr_ident_name(&mc_mid.receiver)
+                        && ctx.static_tuple3_slices.contains_key(&sname)
+                    {
+                        t3_src = Some((sname, None, true));
+                    }
+                }
+            } else if mc_top.method == "take"
+                && mc_top.args.len() == 1
+                && let Expr::MethodCall(mc_it) = &*mc_top.receiver
+                && mc_it.method == "iter"
+                && mc_it.args.is_empty()
+                && let Some(sname) = expr_ident_name(&mc_it.receiver)
+                && ctx.static_tuple3_slices.contains_key(&sname)
+            {
+                t3_src = Some((sname, Some(&mc_top.args[0]), false));
+            } else if mc_top.method == "iter"
+                && mc_top.args.is_empty()
+                && let Some(sname) = expr_ident_name(&mc_top.receiver)
+                && ctx.static_tuple3_slices.contains_key(&sname)
+            {
+                t3_src = Some((sname, None, false));
+            }
+        }
+        if let Some((sname, take_opt, has_enum)) = t3_src {
+            let (arr_v, len_v, ta, tb, tc, _) = ctx.static_tuple3_slices[&sname].clone();
+            let unwrap_tuple3 =
+                |p: &Pat| -> Option<(Option<String>, Option<String>, Option<String>)> {
+                    let inner = match p {
+                        Pat::Reference(PatReference { pat, .. }) => &**pat,
+                        other => other,
+                    };
+                    let Pat::Tuple(PatTuple { elems, .. }) = inner else {
+                        return None;
+                    };
+                    if elems.len() != 3 {
+                        return None;
+                    }
+                    let one = |ep: &Pat| match ep {
+                        Pat::Ident(pi) => Some(Some(pi.ident.to_string())),
+                        Pat::Wild(_) => Some(None),
+                        _ => None,
+                    };
+                    Some((one(&elems[0])?, one(&elems[1])?, one(&elems[2])?))
+                };
+            let parsed_pat = if has_enum {
+                if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+                    && elems.len() == 2
+                    && let Pat::Ident(id_p) = &elems[0]
+                    && let Some((a, b, c)) = unwrap_tuple3(&elems[1])
+                {
+                    Some((Some(id_p.ident.to_string()), a, b, c))
+                } else {
+                    None
+                }
+            } else if let Some((a, b, c)) = unwrap_tuple3(&fl.pat) {
+                Some((None, a, b, c))
+            } else {
+                None
+            };
+            if let Some((id_opt, a_opt, b_opt, c_opt)) = parsed_pat {
+                for nm in [&id_opt, &a_opt, &b_opt, &c_opt].into_iter().flatten() {
+                    reject_reserved_ident(nm, ctx, "tuple3 slice loop var")?;
+                }
+                let lim_s = if let Some(te) = take_opt {
+                    let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({len_v}, {ts})")
+                } else {
+                    len_v.clone()
+                };
+                let lid = ctx.alloc_loop_id();
+                let snap = ctx.snapshot_scope();
+                let saved_wb = ctx.loop_writeback.take();
+                if let Some(ref idn) = id_opt {
+                    ctx.record_local_rebind(idn);
+                    ctx.var_types
+                        .insert(idn.clone(), ValueType::Elem(ElemType::U64));
+                }
+                for (opt_n, ty) in [(&a_opt, ta), (&b_opt, tb), (&c_opt, tc)] {
+                    if let Some(nm) = opt_n {
+                        ctx.record_local_rebind(nm);
+                        ctx.var_types.insert(nm.clone(), ValueType::Elem(ty));
+                    }
+                }
+                let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+                ctx.loop_writeback = saved_wb;
+                ctx.restore_scope(snap);
+                let inner = inner_res?;
+                let mut binds = String::new();
+                if let Some(ref idn) = id_opt {
+                    writeln!(binds, "{pad}    let {idn}: u64 = __t3c_{lid}").unwrap();
+                }
+                writeln!(binds, "{pad}    let __t3e_{lid} = {arr_v}[__t3c_{lid}]").unwrap();
+                if let Some(ref an) = a_opt {
+                    writeln!(
+                        binds,
+                        "{pad}    let {an}: {} = __t3e_{lid}.0",
+                        ta.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
+                if let Some(ref bn) = b_opt {
+                    writeln!(
+                        binds,
+                        "{pad}    let {bn}: {} = __t3e_{lid}.1",
+                        tb.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
+                if let Some(ref cn) = c_opt {
+                    writeln!(
+                        binds,
+                        "{pad}    let {cn}: {} = __t3e_{lid}.2",
+                        tc.blood_name(&ctx.helpers)
+                    )
+                    .unwrap();
+                }
+                return Ok(format!(
+                    "{pad}let __t3n_{lid}: u64 = {lim_s}\n\
+                     {pad}let __t3i_{lid}: u64 = 0u64\n\
+                     {pad}while __t3i_{lid} < __t3n_{lid} {{\n\
+                     {pad}    let __t3c_{lid}: u64 = __t3i_{lid}\n\
+                     {pad}    __t3i_{lid} += 1u64\n\
+                     {binds}\
+                     {inner}\
+                     {pad}}}\n"
+                ));
+            }
+        }
+    }
+
+    // Pattern 0-chunk-slice: `for chunk in args.as_chunks::<K>().0.iter()[.take(N)]` on `&[f32]` slice param
+    {
+        let (iter_expr, take_opt) = match &*fl.expr {
+            Expr::MethodCall(mc_t) if mc_t.method == "take" && mc_t.args.len() == 1 => {
+                (&*mc_t.receiver, Some(&mc_t.args[0]))
+            }
+            other => (other, None),
+        };
+        if let Pat::Ident(PatIdent { ident: cname, .. }) = &*fl.pat
+            && let Expr::MethodCall(mc_it) = iter_expr
+            && mc_it.method == "iter"
+            && mc_it.args.is_empty()
+            && let Expr::Field(syn::ExprField {
+                base: ac_base,
+                member: syn::Member::Unnamed(u0),
+                ..
+            }) = &*mc_it.receiver
+            && u0.index == 0
+            && let Expr::MethodCall(mc_ac) = &**ac_base
+            && mc_ac.method == "as_chunks"
+            && mc_ac.args.is_empty()
+            && let Some(k) = extract_method_turbofish_usize(mc_ac, &ctx.int_consts)
+            && (1..=16).contains(&k)
+            && let Some(sname) = expr_ident_name(&mc_ac.receiver)
+            && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
+        {
+            let chunk_var = cname.to_string();
+            reject_reserved_ident(&chunk_var, ctx, "as_chunks slice loop var")?;
+            let lim_s = if let Some(te) = take_opt {
+                let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                format!("min_u64({len_var} / {k}u64, {ts})")
+            } else {
+                format!("{len_var} / {k}u64")
+            };
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&chunk_var);
+            ctx.var_types
+                .insert(chunk_var.clone(), ValueType::Array(ElemType::F32, k));
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_wb;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            let elems: Vec<String> = (0..k)
+                .map(|j| {
+                    if j == 0 {
+                        format!("{sname}.read_at(__sco_{lid})")
+                    } else {
+                        format!("{sname}.read_at(__sco_{lid} + {j}u64)")
+                    }
+                })
+                .collect();
+            return Ok(format!(
+                "{pad}let __scn_{lid}: u64 = {lim_s}\n\
+                 {pad}let __sci_{lid}: u64 = 0u64\n\
+                 {pad}while __sci_{lid} < __scn_{lid} {{\n\
+                 {pad}    let __sco_{lid}: u64 = __sci_{lid} * {k}u64\n\
+                 {pad}    __sci_{lid} += 1u64\n\
+                 {pad}    let {chunk_var}: [f32; {k}] = [{}]\n\
+                 {inner}\
+                 {pad}}}\n",
+                elems.join(", ")
+            ));
+        }
+    }
+
+    // Pattern 0-out-enum: `for (i, sample) in out.iter_mut().enumerate()[.take(n)]` on 1-ch planar output buffer
+    if ctx.current_fn_is_process_planar
+        && let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+        && elems.len() == 2
+        && let (Pat::Ident(id_pat), Pat::Ident(s_pat)) = (&elems[0], &elems[1])
+    {
+        let (enum_expr, take_opt) = match &*fl.expr {
+            Expr::MethodCall(mc_t) if mc_t.method == "take" && mc_t.args.len() == 1 => {
+                (&*mc_t.receiver, Some(&mc_t.args[0]))
+            }
+            other => (other, None),
+        };
+        if let Expr::MethodCall(mc_enum) = enum_expr
+            && mc_enum.method == "enumerate"
+            && mc_enum.args.is_empty()
+            && let Expr::MethodCall(mc_im) = &*mc_enum.receiver
+            && mc_im.method == "iter_mut"
+            && mc_im.args.is_empty()
+            && let Some(out_ptr) = map_output_buf(&mc_im.receiver, ctx)
+        {
+            let id_name = id_pat.ident.to_string();
+            let s_name = s_pat.ident.to_string();
+            reject_reserved_ident(&id_name, ctx, "output enumerate index")?;
+            reject_reserved_ident(&s_name, ctx, "output enumerate sample")?;
+            let lim_s = if let Some(te) = take_opt {
+                let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                format!("min_u64(frames, {ts})")
+            } else {
+                "frames".to_string()
+            };
+            let lid = ctx.alloc_loop_id();
+            let cur_v = format!("__oec_{lid}");
+            let snap = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&id_name);
+            ctx.record_local_rebind(&s_name);
+            ctx.var_types
+                .insert(id_name.clone(), ValueType::Elem(ElemType::U64));
+            ctx.var_types
+                .insert(s_name.clone(), ValueType::Elem(ElemType::F32));
+            ctx.deref_out_bindings
+                .insert(s_name, (out_ptr, cur_v.clone()));
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_wb;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            return Ok(format!(
+                "{pad}let __oen_{lid}: u64 = {lim_s}\n\
+                 {pad}let __oei_{lid}: u64 = 0u64\n\
+                 {pad}while __oei_{lid} < __oen_{lid} {{\n\
+                 {pad}    let {cur_v}: u64 = __oei_{lid}\n\
+                 {pad}    __oei_{lid} += 1u64\n\
+                 {pad}    let {id_name}: u64 = {cur_v}\n\
+                 {inner}\
+                 {pad}}}\n"
+            ));
+        }
+    }
+
     // Pattern 0: `for (bus_idx, bus) in inputs.iter().enumerate() { ... }` over bundled input port array
     if ctx.current_fn_is_process_planar
         && let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
@@ -264,8 +538,13 @@ pub(super) fn lower_for_loop(
             .insert(xname.clone(), ValueType::Elem(ElemType::F32));
         if out_src.is_mut {
             if out_src.is_row {
-                ctx.deref_row_bindings
-                    .insert(sname.clone(), (out_src.target.clone(), oc_v.clone()));
+                ctx.mut_ref_aliases.insert(
+                    sname.clone(),
+                    (
+                        ValueType::Elem(ElemType::F32),
+                        format!("{}[{oc_v}]", out_src.target),
+                    ),
+                );
             } else {
                 ctx.deref_out_bindings
                     .insert(sname.clone(), (out_src.target.clone(), oc_v.clone()));
@@ -275,10 +554,15 @@ pub(super) fn lower_for_loop(
         ctx.loop_writeback = saved_writeback;
         ctx.restore_scope(snap);
         let inner = inner_res?;
-        let out_read = if out_src.is_row {
-            format!("{}[{oc_v}]", out_src.target)
+        let out_let = if out_src.is_mut {
+            String::new()
+        } else if out_src.is_row {
+            format!("{pad}    let {sname}: f32 = {}[{oc_v}]\n", out_src.target)
         } else {
-            format!("{}.read_at({oc_v})", out_src.target)
+            format!(
+                "{pad}    let {sname}: f32 = {}.read_at({oc_v})\n",
+                out_src.target
+            )
         };
         let in_read = if in_src.is_row {
             format!("{}[{ic_v}]", in_src.target)
@@ -294,7 +578,7 @@ pub(super) fn lower_for_loop(
              {pad}    let {oc_v}: u64 = {} + {os_v} + {idx_v}\n\
              {pad}    let {ic_v}: u64 = {} + {is_v} + {idx_v}\n\
              {pad}    {idx_v} += 1u64\n\
-             {pad}    let {sname}: f32 = {out_read}\n\
+             {out_let}\
              {pad}    let {xname}: f32 = {in_read}\n\
              {inner}\
              {pad}}}\n",
@@ -1150,8 +1434,13 @@ pub(super) fn lower_for_loop(
             .insert(id_name.clone(), ValueType::Elem(ElemType::U64));
         ctx.var_types
             .insert(slot_name.clone(), ValueType::Elem(ElemType::F32));
-        ctx.deref_row_bindings
-            .insert(slot_name, (arr_place, elem_idx));
+        ctx.mut_ref_aliases.insert(
+            slot_name,
+            (
+                ValueType::Elem(ElemType::F32),
+                format!("{arr_place}[{elem_idx}]"),
+            ),
+        );
         let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
         ctx.loop_writeback = saved_wb;
         ctx.restore_scope(snap);

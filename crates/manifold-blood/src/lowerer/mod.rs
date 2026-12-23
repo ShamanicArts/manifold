@@ -1009,12 +1009,14 @@ fn lower_rust_dsp_to_blood_inner(
     let mut imported_tank_consts: HashSet<String> = HashSet::new();
     let mut type_aliases: HashMap<String, ValueType> = HashMap::new();
     let mut item_type_aliases: Vec<&syn::ItemType> = Vec::new();
+    let mut item_enums: Vec<&syn::ItemEnum> = Vec::new();
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
     let mut seen_const_names: HashSet<String> = HashSet::new();
     let mut seen_fn_names: HashSet<String> = HashSet::new();
     let mut seen_struct_names: HashSet<String> = HashSet::new();
     let mut seen_type_alias_names: HashSet<String> = HashSet::new();
+    let mut seen_enum_names: HashSet<String> = HashSet::new();
     let mut pi_is_f32 = false;
     let mut pi_is_f64 = false;
     let mut tau_is_f32 = false;
@@ -1078,10 +1080,16 @@ fn lower_rust_dsp_to_blood_inner(
                             "duplicate top-level const `{cname}` across primary and extra_sources"
                         )));
                     }
-                    if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
-                        int_consts.insert(cname, v);
-                    }
                     consts.push(c);
+                }
+                Item::Enum(en) => {
+                    let ename = en.ident.to_string();
+                    if !seen_enum_names.insert(ename.clone()) {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "duplicate enum `{ename}` across primary and extra_sources"
+                        )));
+                    }
+                    item_enums.push(en);
                 }
                 Item::Fn(f) => {
                     let fname = f.sig.ident.to_string();
@@ -1130,6 +1138,69 @@ fn lower_rust_dsp_to_blood_inner(
             "conflicting unqualified f32 and f64 math constant imports (`PI`/`TAU`/`SQRT_2`) across primary and extra_sources"
                 .into(),
         ));
+    }
+
+    // Populate integer constants to a fixed point so primary-file consts may reference
+    // `extra_sources` consts regardless of file order.
+    loop {
+        let mut progressed = false;
+        for c in &consts {
+            let cname = c.ident.to_string();
+            if int_consts.contains_key(&cname) {
+                continue;
+            }
+            if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
+                int_consts.insert(cname, v);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    // Collect fieldless enums as `u8` discriminants (`enum Stage { Idle, Running, ... }`).
+    let mut enum_variants: HashMap<(String, String), u8> = HashMap::new();
+    for en in &item_enums {
+        let ename = en.ident.to_string();
+        if !en.generics.params.is_empty() {
+            continue;
+        }
+        let mut all_unit = !en.variants.is_empty();
+        let mut next_disc: usize = 0;
+        let mut parsed: Vec<(String, u8)> = Vec::with_capacity(en.variants.len());
+        for var in &en.variants {
+            if !matches!(var.fields, syn::Fields::Unit) {
+                all_unit = false;
+                break;
+            }
+            let disc = if let Some((_, expr)) = &var.discriminant {
+                let Some(v) = eval_const_usize(expr, &int_consts) else {
+                    all_unit = false;
+                    break;
+                };
+                v
+            } else {
+                next_disc
+            };
+            if disc > usize::from(u8::MAX) {
+                all_unit = false;
+                break;
+            }
+            parsed.push((var.ident.to_string(), disc as u8));
+            next_disc = disc.saturating_add(1);
+        }
+        if all_unit {
+            if seen_struct_names.contains(&ename) || seen_type_alias_names.contains(&ename) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "enum `{ename}` collides with a struct or type alias of the same name"
+                )));
+            }
+            type_aliases.insert(ename.clone(), ValueType::Elem(ElemType::U8));
+            for (vname, disc) in parsed {
+                enum_variants.insert((ename.clone(), vname), disc);
+            }
+        }
     }
 
     let item_struct = target_struct.ok_or(LowerError::MissingPrimaryStruct)?;
@@ -1385,6 +1456,10 @@ fn lower_rust_dsp_to_blood_inner(
             Some("process_planar_with_sidechain")
         } else if methods.contains_key("process_planar") {
             Some("process_planar")
+        } else if methods.contains_key("process_block_with_phase") {
+            Some("process_block_with_phase")
+        } else if methods.contains_key("process_control") {
+            Some("process_control")
         } else if methods.contains_key("process_split") {
             Some("process_split")
         } else if methods.contains_key("process_block") {
@@ -1470,6 +1545,56 @@ fn lower_rust_dsp_to_blood_inner(
             "`{struct_name}` declares a MIDI input port without a lowerable `send_event` method"
         )));
     }
+    let has_apply_host_transport = if let Some(ht_fn) = methods.get("apply_host_transport") {
+        let valid_sig = ht_fn.sig.inputs.len() == 2
+            && matches!(ht_fn.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                ht_fn.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if matches!(
+                        ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
+                        Some(ValueType::Elem(ElemType::TransportState))
+                    )
+            )
+            && matches!(ht_fn.sig.output, ReturnType::Default);
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::apply_host_transport` must have signature `(&mut self, transport: TransportState)`"
+            )));
+        }
+        true
+    } else {
+        false
+    };
+    let has_apply_command = if let Some(cmd_fn) = methods.get("apply_command") {
+        let valid_sig = cmd_fn.sig.inputs.len() == 3
+            && matches!(cmd_fn.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                cmd_fn.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if matches!(
+                        ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
+                        Some(ValueType::Elem(ElemType::U32))
+                    )
+            )
+            && matches!(cmd_fn.sig.inputs[2], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false))
+            && matches!(
+                &cmd_fn.sig.output,
+                ReturnType::Type(_, ty)
+                    if matches!(
+                        ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases),
+                        Some(ValueType::Elem(ElemType::Bool))
+                    )
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::apply_command` must have signature `(&mut self, opcode: u32, args: &[f32]) -> bool`"
+            )));
+        }
+        true
+    } else {
+        false
+    };
     let synth_target_from_snapshot =
         !methods.contains_key("target_parameter") && methods.contains_key("control_snapshot");
     if !methods.contains_key("target_parameter") && !synth_target_from_snapshot {
@@ -1689,6 +1814,7 @@ fn lower_rust_dsp_to_blood_inner(
         helpers,
         helper_map,
         type_aliases,
+        enum_variants,
         active_helper_struct: None,
         const_types,
         int_consts,
@@ -1862,6 +1988,7 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
+    let mut resource_takes_meta: Vec<bool> = Vec::with_capacity(config.resource_receivers.len());
     for rr in &config.resource_receivers {
         let Some(func) = methods.get(&rr.method) else {
             return Err(LowerError::UnsupportedConstruct(format!(
@@ -1869,16 +1996,28 @@ fn lower_rust_dsp_to_blood_inner(
                 rr.method
             )));
         };
-        let valid_sig = func.sig.inputs.len() == 2
+        let returns_bool = matches!(
+            &func.sig.output,
+            ReturnType::Type(_, ty)
+                if matches!(
+                    ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases),
+                    Some(ValueType::Elem(ElemType::Bool))
+                )
+        );
+        let one_slice = func.sig.inputs.len() == 2
+            && matches!(func.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(func.sig.inputs[1], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false));
+        let two_slices = func.sig.inputs.len() == 3
             && matches!(func.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
             && matches!(func.sig.inputs[1], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false))
-            && matches!(&func.sig.output, ReturnType::Type(_, ty) if matches!(ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases), Some(ValueType::Elem(ElemType::Bool))));
-        if !valid_sig {
+            && matches!(func.sig.inputs[2], FnArg::Typed(ref pt) if is_f32_slice_ref(&pt.ty, false));
+        if !(returns_bool && (one_slice || two_slices)) {
             return Err(LowerError::UnsupportedConstruct(format!(
-                "resource receiver method `{}` on `{struct_name}` must have signature `(&mut self, data: &[f32]) -> bool`",
+                "resource receiver method `{}` on `{struct_name}` must have signature `(&mut self, data: &[f32]) -> bool` or `(&mut self, meta: &[f32], data: &[f32]) -> bool`",
                 rr.method
             )));
         }
+        resource_takes_meta.push(two_slices);
     }
 
     let mut header = String::new();
@@ -2056,6 +2195,8 @@ fn lower_rust_dsp_to_blood_inner(
     }
     writeln!(out, "}}\n").unwrap();
 
+    let uses_transport = has_apply_host_transport || port_plan.transport_param.is_some();
+
     writeln!(out, "@repr(C) @derive(Copy)").unwrap();
     writeln!(out, "pub struct InstanceMeta {{").unwrap();
     writeln!(out, "    max_frames: u64,").unwrap();
@@ -2064,6 +2205,9 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "    connected_out_mask: u32,").unwrap();
     writeln!(out, "    os_factor: u32,").unwrap();
     writeln!(out, "    os_latency: u32,").unwrap();
+    if uses_transport {
+        writeln!(out, "    transport: TransportState,").unwrap();
+    }
     writeln!(out, "}}\n").unwrap();
 
     // Emit `dsp_is_valid` and `dsp_drop` to catch any failed heap buffer allocation and unwind cleanly.
@@ -2074,6 +2218,9 @@ fn lower_rust_dsp_to_blood_inner(
     // Rust-only cross-runtime snapshot methods not exposed by `manifold-node-v1`).
     for name in &method_order {
         if name == "process_planar" && planar_method_name == "process_planar_with_sidechain" {
+            continue;
+        }
+        if name == "process_block" && planar_method_name == "process_block_with_phase" {
             continue;
         }
         if matches!(
@@ -2152,6 +2299,10 @@ fn lower_rust_dsp_to_blood_inner(
         has_latency_method,
         tail_method_is_u64,
         has_send_event_method,
+        uses_transport,
+        has_apply_host_transport,
+        has_apply_command,
+        &resource_takes_meta,
         uses_ring,
         ctor_sr_type,
         oversample_wrap,

@@ -1706,7 +1706,53 @@ fn main() {
         &mut manifest,
     );
 
-    // 55. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 55. manifold/mseg (16-breakpoint MSEG envelope / host-PPQ-synced LFO + MSEG_POINTS resource + live state handoff)
+    let mseg_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/mseg.rs")).unwrap();
+    let mseg_rust = manifold_pack_synth::pack::mseg_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/mseg.rs",
+        &mseg_src,
+        &LowerConfig {
+            struct_name: Some("Mseg"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 8]".into(),
+                clamp_range: None,
+            }],
+            meter_method: Some("meter_band"),
+            resource_receivers: vec![LowerResourceSpec {
+                slot: 0,
+                kind: manifold_node::resource::MSEG_POINTS,
+                method: "set_custom_points".into(),
+            }],
+            ..LowerConfig::for_factory("lowered_mseg", &mseg_rust)
+        },
+        &mseg_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 56. manifold/automation-lane (host-PPQ synced breakpoint automation lane + apply_command)
+    let al_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/automation_lane.rs"))
+            .unwrap();
+    let al_rust = manifold_pack_daw::pack::automation_lane_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/automation_lane.rs",
+        &al_src,
+        &LowerConfig {
+            struct_name: Some("AutomationLane"),
+            tail: LowerTailSpec::Infinite,
+            ..LowerConfig::for_factory("lowered_automation_lane", &al_rust)
+        },
+        &al_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 57. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

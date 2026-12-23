@@ -250,6 +250,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.latency.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.tail.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.set_transport.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.set_handle_transport.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.set_port_masks.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.state_schema.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.state_size.map(|f| f as usize));
@@ -257,6 +258,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.import_state.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.transfer_state.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.receive_resource.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.apply_command.map(|f| f as usize));
         h
     }
 }
@@ -410,7 +412,21 @@ impl CustomNode for BloodNodeAdapter {
             return;
         }
 
-        if let Some(set_transport) = self.vtable.set_transport {
+        if let Some(set_handle_transport) = self.vtable.set_handle_transport {
+            let t = ctx.transport();
+            unsafe {
+                set_handle_transport(
+                    self.handle,
+                    u32::from(t.playing),
+                    t.tempo_bpm,
+                    t.ppq_position,
+                    t.bar_start_ppq,
+                    u32::from(t.time_sig_num),
+                    u32::from(t.time_sig_den),
+                    u32::from(t.valid),
+                );
+            }
+        } else if let Some(set_transport) = self.vtable.set_transport {
             let t = ctx.transport();
             unsafe {
                 set_transport(
@@ -802,6 +818,17 @@ impl CustomNode for BloodNodeAdapter {
                 data.len(),
             ) != 0
         }
+    }
+
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        let Some(f) = self.vtable.apply_command else {
+            return false;
+        };
+        if self.handle.is_null() || !self.ensure_rt_thread_primed() {
+            return false;
+        }
+        // Rust slice `.as_ptr()` is always non-null and aligned (even for empty slices).
+        unsafe { f(self.handle, opcode, args.as_ptr(), args.len()) != 0 }
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

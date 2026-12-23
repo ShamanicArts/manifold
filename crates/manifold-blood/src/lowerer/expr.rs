@@ -104,6 +104,11 @@ pub(super) fn lower_expr(
                 }
                 _ => {
                     if segs.len() == 2 {
+                        if let Some(&disc) =
+                            ctx.enum_variants.get(&(segs[0].clone(), segs[1].clone()))
+                        {
+                            return Ok(format!("{disc}u8"));
+                        }
                         let hidx_opt = if segs[0] == "Self" {
                             ctx.active_helper_struct
                         } else {
@@ -114,6 +119,12 @@ pub(super) fn lower_expr(
                         {
                             return Ok(format!("h_{}_{}", ctx.helpers[hidx].name, segs[1]));
                         }
+                    }
+                    if segs.len() == 1
+                        && ctx.current_fn_is_process_planar
+                        && let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&segs[0])
+                    {
+                        return Ok(format!("{buf}.read_at({idx_s})"));
                     }
                     if segs.len() == 1
                         && let Some((_, place_expr)) = ctx.mut_ref_aliases.get(&segs[0])
@@ -465,6 +476,27 @@ pub(super) fn lower_expr(
             let e = lower_expr(inner, ctx, src_ty)?;
             if src_ty == Some(ValueType::Elem(dst)) {
                 return Ok(e);
+            }
+            match (src_ty, dst) {
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::U64) => {
+                    return Ok(format!("f32_to_u64_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::U64) => {
+                    return Ok(format!("f64_to_u64_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::U32) => {
+                    return Ok(format!("f32_to_u32_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::U32) => {
+                    return Ok(format!("f64_to_u32_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::U8) => {
+                    return Ok(format!("f32_to_u8_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::U8) => {
+                    return Ok(format!("f64_to_u8_sat({e})"));
+                }
+                _ => {}
             }
             let conv = match dst {
                 ElemType::F32 => "to_f32",
@@ -871,6 +903,7 @@ pub(super) fn lower_call(
         let mut buf_binds: Vec<(String, String)> = Vec::new();
         let mut mut_binds: Vec<(String, ValueType, String)> = Vec::new();
         let mut mut_slice_binds: Vec<(String, String, String, String, usize)> = Vec::new();
+        let mut mut_place_roots: Vec<String> = Vec::new();
         for ((pname, pty_opt, is_mut_ref, is_mut_slice), arg) in cl.params.iter().zip(args.iter()) {
             if *is_mut_slice {
                 let inner = match arg {
@@ -887,10 +920,11 @@ pub(super) fn lower_call(
                     }
                 };
                 if let Some(ValueType::Array(ElemType::F32, cap)) = infer_expr_type(inner, ctx)
-                    && expr_ident_name(inner).is_some()
+                    && let Some(root_name) = expr_ident_name(inner)
                 {
                     let place_s =
                         lower_expr(inner, ctx, Some(ValueType::Array(ElemType::F32, cap)))?;
+                    mut_place_roots.push(root_name);
                     mut_slice_binds.push((
                         pname.clone(),
                         place_s,
@@ -910,6 +944,9 @@ pub(super) fn lower_call(
                         Expr::Reference(r) => &*r.expr,
                         other => other,
                     };
+                    if let Some(root_name) = expr_place_root_ident(inner) {
+                        mut_place_roots.push(root_name);
+                    }
                     let place_s = lower_expr(inner, ctx, Some(*pty))?;
                     mut_binds.push((pname.clone(), *pty, place_s));
                 } else {
@@ -931,6 +968,25 @@ pub(super) fn lower_call(
                         ))
                     })?;
                 buf_binds.push((pname.clone(), ptr));
+            }
+        }
+        if !mut_place_roots.is_empty() {
+            let mut closure_bound: HashSet<String> = cl
+                .params
+                .iter()
+                .filter(|(_, pty_opt, is_mut_ref, is_mut_slice)| {
+                    pty_opt.is_some() && !*is_mut_ref && !*is_mut_slice
+                })
+                .map(|(pname, _, _, _)| pname.clone())
+                .collect();
+            collect_bound_idents_expr(&cl.body, &mut closure_bound);
+            for root in &mut_place_roots {
+                if root != "self" && closure_bound.contains(root) {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "closure `{}` shadows caller mutable place `{root}`",
+                        segs[0]
+                    )));
+                }
             }
         }
 
@@ -1003,7 +1059,11 @@ pub(super) fn lower_call(
                 ));
             };
             let pname = pi.ident.to_string();
-            reject_reserved_ident(&pname, ctx, "slice free fn param")?;
+            if pname.starts_with("__") {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "slice free fn param `{pname}` uses reserved `__` compiler temporary prefix"
+                )));
+            }
             if is_f32_slice_ref(&pt.ty, false) {
                 let inner = match a_expr {
                     Expr::Reference(r) => &*r.expr,
@@ -1710,6 +1770,11 @@ pub(super) fn lower_call(
             let c = lower_expr(&args[2], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             Ok(format!("soft_ceiling({x}, {k}, {c})"))
         }
+        [.., last] if last == "fast_powf_unit" && args.len() == 2 => {
+            let u = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let e = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("fast_powf_unit({u}, {e})"))
+        }
         [ty, method] if ty == "u8" && method == "from" && args.len() == 1 => {
             let cond = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Bool)))?;
             Ok(format!("(if {cond} {{ 1u8 }} else {{ 0u8 }})"))
@@ -2076,6 +2141,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 _ => {}
             }
+            if segs.len() == 2
+                && ctx
+                    .enum_variants
+                    .contains_key(&(segs[0].clone(), segs[1].clone()))
+            {
+                return Some(ValueType::Elem(ElemType::U8));
+            }
             let id = segs.last()?;
             ctx.mut_ref_aliases
                 .get(id)
@@ -2099,6 +2171,18 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 && let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(base, ctx)
             {
                 return ctx.helpers[hidx].field_types.get(&id.to_string()).copied();
+            }
+            if let Member::Named(id) = member
+                && infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::TransportState))
+            {
+                return match id.to_string().as_str() {
+                    "playing" | "valid" => Some(ValueType::Elem(ElemType::Bool)),
+                    "tempo_bpm" | "ppq_position" | "bar_start_ppq" => {
+                        Some(ValueType::Elem(ElemType::F64))
+                    }
+                    "time_sig_num" | "time_sig_den" => Some(ValueType::Elem(ElemType::U16)),
+                    _ => None,
+                };
             }
             if let Member::Unnamed(idx) = member {
                 match infer_expr_type(base, ctx) {
@@ -2427,15 +2511,27 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 "copied" => {
                     if let Expr::MethodCall(inner_get) = &*mc.receiver
-                        && inner_get.method == "get"
-                        && matches!(
+                        && matches!(inner_get.method.to_string().as_str(), "get" | "first")
+                    {
+                        if let Some(sname) = expr_ident_name(&inner_get.receiver)
+                            && ctx.slice_f32_params.contains_key(&sname)
+                        {
+                            return Some(ValueType::OptF32);
+                        }
+                        if matches!(
                             infer_expr_type(&inner_get.receiver, ctx),
                             Some(ValueType::Array(ElemType::F32, _))
-                        )
-                    {
-                        return Some(ValueType::OptF32);
+                        ) {
+                            return Some(ValueType::OptF32);
+                        }
                     }
                     Some(ValueType::Elem(ElemType::F32))
+                }
+                "filter" => {
+                    if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32) {
+                        return Some(ValueType::OptF32);
+                    }
+                    None
                 }
                 "read" | "read_int" | "max_delay" | "level" | "hsum" | "advance" => {
                     Some(ValueType::Elem(ElemType::F32))
@@ -2482,6 +2578,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     .args
                     .first()
                     .and_then(|a| infer_expr_type(a, ctx))
+                    .or_else(|| {
+                        if let Some(Expr::Closure(ec)) = mc.args.get(1) {
+                            infer_expr_type(&ec.body, ctx)
+                        } else {
+                            None
+                        }
+                    })
                     .or(Some(ValueType::Elem(ElemType::F32))),
                 "unwrap_or" => mc
                     .args
@@ -2556,6 +2659,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 if segs.as_slice() == ["u8", "from"] {
                     return Some(ValueType::Elem(ElemType::U8));
+                }
+                if segs.last().map(String::as_str) == Some("fast_powf_unit") {
+                    return Some(ValueType::Elem(ElemType::F32));
                 }
                 if segs.len() == 1
                     && let Some(cl) = ctx.local_closures.get(&segs[0])
@@ -2857,5 +2963,146 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
         }
         _ => None,
+    }
+}
+
+/// Extract the root variable identifier of a mutable place expression (`buf`, `buf[i]`, `s.field`, `*p`).
+fn expr_place_root_ident(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Path(_) => expr_ident_name(expr),
+        Expr::Field(ExprField { base, .. })
+        | Expr::Index(ExprIndex { expr: base, .. })
+        | Expr::Paren(ExprParen { expr: base, .. })
+        | Expr::Reference(ExprReference { expr: base, .. })
+        | Expr::Unary(ExprUnary { expr: base, .. }) => expr_place_root_ident(base),
+        _ => None,
+    }
+}
+
+/// Collect every pattern-bound local identifier introduced anywhere inside `expr`
+/// (including `let`, `for`, `if let`, `while let`, `match` arms, and inner closures).
+fn collect_bound_idents_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Block(ExprBlock { block, .. }) => collect_bound_idents_block(block, out),
+        Expr::If(ei) => {
+            collect_bound_idents_expr(&ei.cond, out);
+            collect_bound_idents_block(&ei.then_branch, out);
+            if let Some((_, eb)) = &ei.else_branch {
+                collect_bound_idents_expr(eb, out);
+            }
+        }
+        Expr::Let(el) => {
+            collect_pat_idents(&el.pat, out);
+            collect_bound_idents_expr(&el.expr, out);
+        }
+        Expr::While(ew) => {
+            collect_bound_idents_expr(&ew.cond, out);
+            collect_bound_idents_block(&ew.body, out);
+        }
+        Expr::ForLoop(fl) => {
+            collect_pat_idents(&fl.pat, out);
+            collect_bound_idents_expr(&fl.expr, out);
+            collect_bound_idents_block(&fl.body, out);
+        }
+        Expr::Loop(el) => collect_bound_idents_block(&el.body, out),
+        Expr::Match(em) => {
+            collect_bound_idents_expr(&em.expr, out);
+            for arm in &em.arms {
+                collect_pat_idents(&arm.pat, out);
+                if let Some((_, g)) = &arm.guard {
+                    collect_bound_idents_expr(g, out);
+                }
+                collect_bound_idents_expr(&arm.body, out);
+            }
+        }
+        Expr::Closure(ec) => {
+            for p in &ec.inputs {
+                collect_pat_idents(p, out);
+            }
+            collect_bound_idents_expr(&ec.body, out);
+        }
+        Expr::Binary(eb) => {
+            collect_bound_idents_expr(&eb.left, out);
+            collect_bound_idents_expr(&eb.right, out);
+        }
+        Expr::Assign(ea) => {
+            collect_bound_idents_expr(&ea.left, out);
+            collect_bound_idents_expr(&ea.right, out);
+        }
+        Expr::Call(ec) => {
+            collect_bound_idents_expr(&ec.func, out);
+            for a in &ec.args {
+                collect_bound_idents_expr(a, out);
+            }
+        }
+        Expr::MethodCall(mc) => {
+            collect_bound_idents_expr(&mc.receiver, out);
+            for a in &mc.args {
+                collect_bound_idents_expr(a, out);
+            }
+        }
+        Expr::Field(ef) => collect_bound_idents_expr(&ef.base, out),
+        Expr::Index(ei) => {
+            collect_bound_idents_expr(&ei.expr, out);
+            collect_bound_idents_expr(&ei.index, out);
+        }
+        Expr::Tuple(et) => {
+            for e in &et.elems {
+                collect_bound_idents_expr(e, out);
+            }
+        }
+        Expr::Array(ea) => {
+            for e in &ea.elems {
+                collect_bound_idents_expr(e, out);
+            }
+        }
+        Expr::Repeat(er) => {
+            collect_bound_idents_expr(&er.expr, out);
+            collect_bound_idents_expr(&er.len, out);
+        }
+        Expr::Struct(es) => {
+            for fv in &es.fields {
+                collect_bound_idents_expr(&fv.expr, out);
+            }
+            if let Some(rest) = &es.rest {
+                collect_bound_idents_expr(rest, out);
+            }
+        }
+        Expr::Paren(ep) => collect_bound_idents_expr(&ep.expr, out),
+        Expr::Unary(eu) => collect_bound_idents_expr(&eu.expr, out),
+        Expr::Reference(er) => collect_bound_idents_expr(&er.expr, out),
+        Expr::Cast(ec) => collect_bound_idents_expr(&ec.expr, out),
+        Expr::Return(er) => {
+            if let Some(e) = &er.expr {
+                collect_bound_idents_expr(e, out);
+            }
+        }
+        Expr::Range(er) => {
+            if let Some(s) = &er.start {
+                collect_bound_idents_expr(s, out);
+            }
+            if let Some(e) = &er.end {
+                collect_bound_idents_expr(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_bound_idents_block(block: &syn::Block, out: &mut HashSet<String>) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(loc) => {
+                collect_pat_idents(&loc.pat, out);
+                if let Some(init) = &loc.init {
+                    collect_bound_idents_expr(&init.expr, out);
+                    if let Some((_, div)) = &init.diverge {
+                        collect_bound_idents_expr(div, out);
+                    }
+                }
+            }
+            Stmt::Expr(e, _) => collect_bound_idents_expr(e, out),
+            _ => {}
+        }
     }
 }

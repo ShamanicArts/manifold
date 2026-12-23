@@ -1048,6 +1048,7 @@ mod tests {
             latency: None,
             tail: None,
             set_transport: None,
+            set_handle_transport: None,
             set_port_masks: None,
             state_schema: None,
             state_size: None,
@@ -1055,6 +1056,7 @@ mod tests {
             import_state: None,
             transfer_state: None,
             receive_resource: None,
+            apply_command: None,
         };
 
         // 1. P0 #2: Prepare 16-frame stereo node, then pass a Partials context (131 floats)!
@@ -7370,5 +7372,324 @@ impl MutClRet {
         .expect("lower Shimmer with extra_sources splicer.rs");
         assert!(shim_pkg.lib_blood.contains("block_allpass_clear"));
         assert!(shim_pkg.lib_blood.contains("h_Splicer_read"));
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round13_and_wave_m_regressions() {
+        use crate::lowerer::{LowerConfig, LowerResourceSpec, lower_rust_dsp_to_blood};
+        use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/round13".into(),
+            display_name: "Round 13".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "gain".into(),
+                label: "Gain".into(),
+                min: 0.0,
+                max: 2.0,
+                default: 1.0,
+                unit: String::new(),
+                discrete: false,
+            }],
+        };
+
+        // 1a. Round 13 P1 #1: `&mut [f32]` closure shadowing caller `buf` via inner `let` must fail closed.
+        let shadow_mut_slice_local = r#"
+pub struct S { g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let mut buf = [0.0f32; 4];
+        let fill = |dst: &mut [f32]| {
+            let mut buf = [9.0f32; 4];
+            dst[0] = buf[0];
+        };
+        fill(&mut buf);
+        for i in 0..ol.len() {
+            ol[i] = il[i] + buf[0];
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                shadow_mut_slice_local,
+                &LowerConfig::for_spec("r13_sh1", &stereo_spec)
+            )
+            .is_err(),
+            "closure shadowing caller `&mut [f32]` local must fail closed"
+        );
+
+        // 1b. Round 13 P1 #1: `&mut [f32]` closure shadowing caller `buf` via scalar param must fail closed.
+        let shadow_mut_slice_param = r#"
+pub struct S { g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let mut buf = [0.0f32; 4];
+        let fill = |dst: &mut [f32], buf: f32| {
+            dst[0] = buf;
+        };
+        fill(&mut buf, 1.0);
+        for i in 0..ol.len() {
+            ol[i] = il[i] + buf[0];
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                shadow_mut_slice_param,
+                &LowerConfig::for_spec("r13_sh2", &stereo_spec)
+            )
+            .is_err(),
+            "closure shadowing caller `&mut [f32]` via scalar param must fail closed"
+        );
+
+        // 1c. Round 13 P1 #1: `&mut f32` closure shadowing caller `acc` via inner `let` must fail closed.
+        let shadow_mut_scalar = r#"
+pub struct S { g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let mut acc: f32 = 0.0;
+        let add = |dst: &mut f32| {
+            let acc: f32 = 5.0;
+            *dst = acc;
+        };
+        add(&mut acc);
+        for i in 0..ol.len() {
+            ol[i] = il[i] + acc;
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                shadow_mut_scalar,
+                &LowerConfig::for_spec("r13_sh3", &stereo_spec)
+            )
+            .is_err(),
+            "closure shadowing caller `&mut f32` local must fail closed"
+        );
+
+        // 1d. Valid `&mut [f32]` closure where the mut-slice param itself shares caller name MUST succeed.
+        let same_name_mut_slice = r#"
+pub struct S { g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let mut buf = [0.0f32; 4];
+        let fill = |buf: &mut [f32]| {
+            for (i, slot) in buf.iter_mut().enumerate() {
+                *slot = i as f32;
+                let live = slot.abs();
+                *slot = live + 1.0;
+            }
+        };
+        fill(&mut buf);
+        for i in 0..ol.len() {
+            ol[i] = il[i] + buf[0];
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        let pkg_1d = lower_rust_dsp_to_blood(
+            same_name_mut_slice,
+            &LowerConfig::for_spec("r13_sh4", &stereo_spec),
+        )
+        .expect("mut-slice closure with matching param name and live auto-deref must lower");
+        assert!(
+            pkg_1d.lib_blood.contains("abs_f32(buf["),
+            "1c-mut-slice-enum must resolve bare auto-deref `slot.abs()` through live `mut_ref_aliases`"
+        );
+
+        // 2. Round 13 P1 #2: `0b-rem4/8` planar + row mutable zip must NOT emit stale `let w: f32`
+        //    and MUST resolve bare `w.abs()` against the live slot.
+        let rem4_live_src = r#"
+pub struct S { g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let (_o_chunks, o_rem) = ol.as_chunks_mut::<4>();
+        let (_i_chunks, i_rem) = il.as_chunks::<4>();
+        for (w, &x) in o_rem.iter_mut().zip(i_rem) {
+            *w = x - 2.0;
+            let live = w.abs();
+            *w = live;
+        }
+        let mut row = [0.0f32; 6];
+        let src = [1.0f32; 6];
+        let (_r_chunks, r_rem) = row.as_chunks_mut::<4>();
+        let (_s_chunks, s_rem) = src.as_chunks::<4>();
+        for (rw, &sx) in r_rem.iter_mut().zip(s_rem) {
+            *rw = sx - 3.0;
+            let rlive = rw.abs();
+            *rw = rlive;
+        }
+        for i in 0..or.len() {
+            or[i] = ir[i] + row[5];
+        }
+    }
+}
+"#;
+        let rem4_pkg = lower_rust_dsp_to_blood(
+            rem4_live_src,
+            &LowerConfig::for_spec("r13_rem", &stereo_spec),
+        )
+        .expect("0b-rem4/8 live auto-deref must lower");
+        assert!(
+            !rem4_pkg.lib_blood.contains("let w: f32 ="),
+            "0b-rem4/8 planar mut zip must not emit stale `let w: f32` snapshot"
+        );
+        assert!(
+            !rem4_pkg.lib_blood.contains("let rw: f32 ="),
+            "0b-rem4/8 row mut zip must not emit stale `let rw: f32` snapshot"
+        );
+        assert!(
+            rem4_pkg.lib_blood.contains("abs_f32(out_l.read_at("),
+            "0b-rem4/8 planar bare `w.abs()` must read live `out_l.read_at(...)`"
+        );
+        assert!(
+            rem4_pkg.lib_blood.contains("abs_f32(row["),
+            "0b-rem4/8 row bare `rw.abs()` must read live `row[...]`"
+        );
+
+        // 3. Round 13 P1 #3 & #4: slice free fn params named `in_l`/`frames` called from
+        //    `process_planar`, plus primary-file `const` depending on an `extra_sources` `const`.
+        let extra_const_src = r#"
+pub const EXTRA_WINDOW: usize = 8;
+pub fn dot(in_l: &[f32], frames: usize) -> f32 {
+    let mut s = 0.0f32;
+    let n = frames.min(in_l.len());
+    for i in 0..n {
+        s += in_l[i];
+    }
+    s
+}
+"#;
+        let primary_const_src = r#"
+const DOUBLED_WIN: usize = EXTRA_WINDOW * 2;
+pub struct S { buf: [f32; DOUBLED_WIN], g: f32 }
+impl S {
+    pub fn new(_sr: f32) -> Self { Self { buf: [0.0; DOUBLED_WIN], g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.g = v; true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let acc = dot(&self.buf, 4);
+        for i in 0..ol.len() {
+            ol[i] = il[i] + acc;
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        let mut cfg_34 = LowerConfig::for_spec("r13_p34", &stereo_spec);
+        cfg_34.extra_sources = vec![extra_const_src];
+        let pkg_34 = lower_rust_dsp_to_blood(primary_const_src, &cfg_34).expect(
+            "cross-file int_consts fixed-point and slice fn param `in_l`/`frames` must lower",
+        );
+        assert!(pkg_34.lib_blood.contains("buf: [f32; 16]"));
+        assert!(pkg_34.lib_blood.contains("fn fn_dot_16("));
+
+        // 4. Wave M: real `mseg.rs` and `automation_lane.rs` emit per-handle TransportState,
+        //    2-slice `receive_resource`, `apply_command`, fieldless enum, and saturating cast.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mseg_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/mseg.rs")).unwrap();
+        let mseg_rust = manifold_pack_synth::pack::mseg_factory();
+        let mseg_pkg = lower_rust_dsp_to_blood(
+            &mseg_src,
+            &LowerConfig {
+                struct_name: Some("Mseg"),
+                ctor_args: vec![crate::lowerer::CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: Some("meter_band"),
+                resource_receivers: vec![LowerResourceSpec {
+                    slot: 0,
+                    kind: manifold_node::resource::MSEG_POINTS,
+                    method: "set_custom_points".into(),
+                }],
+                ..LowerConfig::for_factory("lowered_wm_mseg", &mseg_rust)
+            },
+        )
+        .expect("lower Mseg");
+        assert!(
+            mseg_pkg
+                .lib_blood
+                .contains("manifold_node_set_handle_transport")
+        );
+        assert!(
+            mseg_pkg
+                .lib_blood
+                .contains("dsp_set_custom_points(mut dsp, meta_ptr, mlen, data_ptr, dlen)")
+        );
+        assert!(mseg_pkg.lib_blood.contains("f32_to_u64_sat("));
+
+        let al_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/automation_lane.rs"))
+                .unwrap();
+        let al_rust = manifold_pack_daw::pack::automation_lane_factory();
+        let al_pkg = lower_rust_dsp_to_blood(
+            &al_src,
+            &LowerConfig {
+                struct_name: Some("AutomationLane"),
+                tail: crate::lowerer::LowerTailSpec::Infinite,
+                ..LowerConfig::for_factory("lowered_wm_al", &al_rust)
+            },
+        )
+        .expect("lower AutomationLane");
+        assert!(
+            al_pkg
+                .lib_blood
+                .contains("manifold_node_set_handle_transport")
+        );
+        assert!(al_pkg.lib_blood.contains("manifold_node_apply_command"));
+        assert!(
+            al_pkg
+                .lib_blood
+                .contains("dsp_apply_command(mut dsp, opcode, args_ptr, alen)")
+        );
     }
 }

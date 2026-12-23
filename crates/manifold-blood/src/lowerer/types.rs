@@ -54,6 +54,7 @@ pub(super) enum ElemType {
     Curve,
     Emphasis,
     Shaper,
+    TransportState,
     Helper(usize),
 }
 
@@ -109,6 +110,7 @@ impl ElemType {
             "Curve" => Some(Self::Curve),
             "Emphasis" => Some(Self::Emphasis),
             "Shaper" => Some(Self::Shaper),
+            "TransportState" => Some(Self::TransportState),
             other => helper_map.get(other).copied().map(Self::Helper),
         }
     }
@@ -143,6 +145,7 @@ impl ElemType {
             Self::Curve => "u8".to_string(),
             Self::Emphasis => "Emphasis".to_string(),
             Self::Shaper => "Shaper".to_string(),
+            Self::TransportState => "TransportState".to_string(),
             Self::Helper(idx) => helpers[idx].name.clone(),
         }
     }
@@ -166,6 +169,7 @@ impl ElemType {
             Self::Curve => Some("CURVE_TANH".to_string()),
             Self::Emphasis => Some("emphasis_default()".to_string()),
             Self::Shaper => Some("shaper_new()".to_string()),
+            Self::TransportState => Some("transport_default()".to_string()),
             Self::FixedTap => Some("FixedTap { whole: 0u64, weights: [0.0f32; 4] }".to_string()),
             Self::DcBlocker
             | Self::Ring
@@ -203,6 +207,10 @@ pub(super) struct PortPlan {
     /// When `process_planar` bundles all `K` homogeneous input ports into a single
     /// array parameter `inputs: [Option<[&[f32]; N]>; K]`, records `(param_name, K, N)`.
     pub(super) input_array_param: Option<(String, usize, usize)>,
+    /// When the planar/control process method takes a `TransportState` value parameter
+    /// (e.g. `process_control(&mut self, transport: TransportState, out: &mut [f32])`),
+    /// records its parameter name so it is passed from `InstanceMeta.transport`.
+    pub(super) transport_param: Option<String>,
 }
 
 pub(super) fn is_option_type(ty: &Type) -> bool {
@@ -613,6 +621,7 @@ impl PortPlan {
             }],
             total_chans: 4,
             input_array_param: None,
+            transport_param: None,
         })
     }
 
@@ -631,12 +640,26 @@ impl PortPlan {
             is_bundled_optional: bool,
         }
         let mut rust_params: Vec<RustPortParam> = Vec::new();
+        let mut transport_param: Option<String> = None;
         for arg in &process_planar_fn.sig.inputs {
             if let FnArg::Typed(pt) = arg {
                 let name = match &*pt.pat {
                     Pat::Ident(pi) => pi.ident.to_string(),
                     _ => "_".to_string(),
                 };
+                if matches!(
+                    &*pt.ty,
+                    Type::Path(tp) if tp.qself.is_none()
+                        && tp.path.segments.last().is_some_and(|s| s.ident == "TransportState")
+                ) {
+                    if transport_param.is_some() {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`{struct_name}::{planar_method_name}` takes multiple `TransportState` parameters"
+                        )));
+                    }
+                    transport_param = Some(name);
+                    continue;
+                }
                 rust_params.push(RustPortParam {
                     name,
                     chan_count: rust_port_param_chan_count(&pt.ty, int_consts),
@@ -847,6 +870,7 @@ impl PortPlan {
             outputs,
             total_chans: next_slot,
             input_array_param,
+            transport_param,
         })
     }
 
@@ -1237,7 +1261,8 @@ impl ValueType {
             | ElemType::Oversampler4x
             | ElemType::Curve
             | ElemType::Emphasis
-            | ElemType::Shaper => false,
+            | ElemType::Shaper
+            | ElemType::TransportState => false,
         };
         match self {
             Self::Elem(e)

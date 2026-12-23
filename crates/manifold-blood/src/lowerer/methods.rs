@@ -2411,31 +2411,188 @@ pub(super) fn lower_method_call(
         && mc.args.len() == 2
         && let Some(rname) = expr_ident_name(&mc.receiver)
         && !ctx.shadowed_planar_args.contains(&rname)
-        && let Some(slot) = ctx.port_plan.find_input_by_param(&rname)
-        && slot.chan_count == 2
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&rname).cloned()
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
         && inputs.len() == 1
         && let Pat::Ident(PatIdent { ident: b_ident, .. }) = &inputs[0]
-        && let Expr::Index(outer_idx) = &**body
-        && let Expr::Index(inner_idx) = &*outer_idx.expr
-        && expr_ident_name(&inner_idx.expr).as_deref() == Some(b_ident.to_string().as_str())
     {
-        let p0 = slot.blood_ptrs[0].clone();
-        let p1 = slot.blood_ptrs[1].clone();
-        let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-        let ch_s = lower_expr(&inner_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-        let fr_s = lower_expr(&outer_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        if slot.chan_count == 1 {
+            let ptr = slot.blood_ptrs[0].clone();
+            let bname = b_ident.to_string();
+            reject_reserved_ident(&bname, ctx, "map_or closure param")?;
+            let res_ty = expected
+                .or_else(|| infer_expr_type(&mc.args[0], ctx))
+                .or_else(|| infer_expr_type(body, ctx))
+                .or(Some(ValueType::Elem(ElemType::F32)));
+            let def_s = lower_expr(&mc.args[0], ctx, res_ty)?;
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&bname);
+            ctx.input_buf_bindings.insert(bname, ptr.clone());
+            let body_res = lower_expr(body, ctx, res_ty);
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            return Ok(format!(
+                "(if {ptr}.is_null() {{ {def_s} }} else {{ {body_s} }})"
+            ));
+        }
+        if slot.chan_count == 2
+            && let Expr::Index(outer_idx) = &**body
+            && let Expr::Index(inner_idx) = &*outer_idx.expr
+            && expr_ident_name(&inner_idx.expr).as_deref() == Some(b_ident.to_string().as_str())
+        {
+            let p0 = slot.blood_ptrs[0].clone();
+            let p1 = slot.blood_ptrs[1].clone();
+            let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let ch_s = lower_expr(&inner_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let fr_s = lower_expr(&outer_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            return Ok(format!(
+                "(if {p0}.is_null() {{ {def_s} }} else if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
+            ));
+        }
+    }
+
+    // `slice.is_empty()` on `&[f32]` slice parameter or `slice_f32_views`
+    if method == "is_empty"
+        && mc.args.is_empty()
+        && let Some(sname) = expr_ident_name(&mc.receiver)
+    {
+        if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
+            return Ok(format!("({len_var} == 0u64)"));
+        }
+        if let Some((_, _, len_var, _)) = ctx
+            .slice_f32_views
+            .get(&sname)
+            .or_else(|| ctx.mut_slice_f32_views.get(&sname))
+        {
+            return Ok(format!("({len_var} == 0u64)"));
+        }
+    }
+
+    // `slice.first().copied()` and `slice.get(idx).copied()` on `&[f32]` slice parameter -> `OptF32`
+    if method == "copied"
+        && mc.args.is_empty()
+        && let Expr::MethodCall(inner_mc) = &*mc.receiver
+        && let Some(sname) = expr_ident_name(&inner_mc.receiver)
+        && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
+    {
+        if inner_mc.method == "first" && inner_mc.args.is_empty() {
+            return Ok(format!(
+                "(if {len_var} > 0u64 {{ (true, {sname}.read_at(0u64)) }} else {{ (false, 0.0f32) }})"
+            ));
+        }
+        if inner_mc.method == "get" && inner_mc.args.len() == 1 {
+            let idx_s = lower_expr(&inner_mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let lid = ctx.alloc_loop_id();
+            return Ok(format!(
+                "{{ let __sgi_{lid}: u64 = {idx_s}\n\
+                 if __sgi_{lid} < {len_var} {{ (true, {sname}.read_at(__sgi_{lid})) }} else {{ (false, 0.0f32) }} }}"
+            ));
+        }
+    }
+
+    // `opt_f32.filter(|v| pred)` -> `OptF32`
+    if method == "filter"
+        && mc.args.len() == 1
+        && infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+    {
+        let vname = match &inputs[0] {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `Option<f32>::filter`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `Option<f32>::filter`".into(),
+                ));
+            }
+        };
+        reject_reserved_ident(&vname, ctx, "option filter param")?;
+        let opt_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptF32))?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&vname);
+        ctx.var_types
+            .insert(vname.clone(), ValueType::Elem(ElemType::F32));
+        let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+        ctx.restore_scope(snap);
+        let pred_s = pred_res?;
         return Ok(format!(
-            "(if {p0}.is_null() {{ {def_s} }} else if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
+            "{{ let __of_{lid}: (bool, f32) = {opt_s}\n\
+             if __of_{lid}.0 {{ let {vname}: f32 = __of_{lid}.1\n\
+             if {pred_s} {{ (true, {vname}) }} else {{ (false, 0.0f32) }} }} else {{ (false, 0.0f32) }} }}"
         ));
     }
 
+    // `opt_f32.map(|v| body).unwrap_or(def)` and `opt_f32.unwrap_or(def)`
+    if method == "unwrap_or" && mc.args.len() == 1 {
+        if let Expr::MethodCall(mc_map) = &*mc.receiver
+            && mc_map.method == "map"
+            && mc_map.args.len() == 1
+            && infer_expr_type(&mc_map.receiver, ctx) == Some(ValueType::OptF32)
+            && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
+            && inputs.len() == 1
+        {
+            let vname = match &inputs[0] {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => pi.ident.to_string(),
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "complex closure param in `Option<f32>::map`".into(),
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `Option<f32>::map`".into(),
+                    ));
+                }
+            };
+            reject_reserved_ident(&vname, ctx, "option map param")?;
+            let opt_s = lower_expr(&mc_map.receiver, ctx, Some(ValueType::OptF32))?;
+            let out_ty = expected
+                .or_else(|| infer_expr_type(&mc.args[0], ctx))
+                .or_else(|| infer_expr_type(body, ctx));
+            let def_s = lower_expr(&mc.args[0], ctx, out_ty)?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&vname);
+            ctx.var_types
+                .insert(vname.clone(), ValueType::Elem(ElemType::F32));
+            let body_res = lower_expr(body, ctx, out_ty);
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            return Ok(format!(
+                "{{ let __om_{lid}: (bool, f32) = {opt_s}\n\
+                 if __om_{lid}.0 {{ let {vname}: f32 = __om_{lid}.1\n {body_s} }} else {{ {def_s} }} }}"
+            ));
+        }
+        if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32) {
+            let opt_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptF32))?;
+            let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            let lid = ctx.alloc_loop_id();
+            return Ok(format!(
+                "{{ let __ou_{lid}: (bool, f32) = {opt_s}\n if __ou_{lid}.0 {{ __ou_{lid}.1 }} else {{ {def_s} }} }}"
+            ));
+        }
+    }
+
     // `slice.len()` on `&[f32]` slice parameter (e.g. `packed.len()` in `receive_resource` methods)
-    // or monomorphized `slice_f32_views` / `mut_slice_f32_views`
+    // or monomorphized `slice_f32_views` / `mut_slice_f32_views` / `static_tuple3_slices`
     if method == "len"
         && mc.args.is_empty()
         && let Some(sname) = expr_ident_name(&mc.receiver)
     {
+        if let Some((_, len_var, _, _, _, _)) = ctx.static_tuple3_slices.get(&sname) {
+            return Ok(len_var.clone());
+        }
         if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
             return Ok(len_var.clone());
         }
@@ -3277,8 +3434,14 @@ pub(super) fn lower_method_call(
         } else {
             arg_list.push(var);
         }
-        for a in &mc.args {
-            arg_list.push(lower_expr(a, ctx, None)?);
+        let param_tys = ctx
+            .method_param_types
+            .get(&method)
+            .cloned()
+            .unwrap_or_default();
+        for (idx, a) in mc.args.iter().enumerate() {
+            let exp_arg = param_tys.get(idx).copied().flatten();
+            arg_list.push(lower_expr(a, ctx, exp_arg)?);
         }
         return Ok(format!("dsp_{method}({})", arg_list.join(", ")));
     }
