@@ -1,0 +1,624 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.spectral-resynth-missing-source",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "waveSample",
+        "type": "parameter",
+        "path": "/waveSample",
+        "label": "Wave / Resynth",
+        "group": "Resynthesis"
+      },
+      {
+        "id": "sampleRoot",
+        "type": "parameter",
+        "path": "/sampleRoot",
+        "label": "Source Root",
+        "group": "Resynthesis"
+      },
+      {
+        "id": "samplePitch",
+        "type": "parameter",
+        "path": "/samplePitch",
+        "label": "Transpose",
+        "unit": "st",
+        "group": "Resynthesis"
+      },
+      {
+        "id": "attack",
+        "type": "parameter",
+        "path": "/attack",
+        "label": "Attack",
+        "unit": "s",
+        "group": "Resynthesis",
+        "scale": "log"
+      },
+      {
+        "id": "decay",
+        "type": "parameter",
+        "path": "/decay",
+        "label": "Decay",
+        "unit": "s",
+        "group": "Resynthesis",
+        "scale": "log"
+      },
+      {
+        "id": "sustain",
+        "type": "parameter",
+        "path": "/sustain",
+        "label": "Sustain",
+        "group": "Resynthesis"
+      },
+      {
+        "id": "release",
+        "type": "parameter",
+        "path": "/release",
+        "label": "Release",
+        "unit": "s",
+        "group": "Resynthesis",
+        "scale": "log"
+      },
+      {
+        "id": "toneCutoff",
+        "type": "parameter",
+        "path": "/toneCutoff",
+        "label": "Tone Cutoff",
+        "unit": "Hz",
+        "group": "Tone & Output",
+        "scale": "log"
+      },
+      {
+        "id": "toneResonance",
+        "type": "parameter",
+        "path": "/toneResonance",
+        "label": "Tone Resonance",
+        "group": "Tone & Output"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Output Level",
+        "group": "Tone & Output"
+      },
+      {
+        "id": "keyboard",
+        "group": "Play",
+        "type": "keyboard"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 0,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "midi-input"
+        },
+        {
+          "id": 5,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 6,
+          "type": "main-voice-bank",
+          "a": 9
+        },
+        {
+          "id": 7,
+          "type": "svf"
+        }
+      ],
+      "connections": [
+        {
+          "from": 7,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 5,
+          "id": 0,
+          "value": 0.85
+        },
+        {
+          "nodeId": 6,
+          "id": 0,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 1,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 2,
+          "value": 57
+        },
+        {
+          "nodeId": 6,
+          "id": 3,
+          "value": 2
+        },
+        {
+          "nodeId": 6,
+          "id": 4,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 5,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 6,
+          "value": 4
+        },
+        {
+          "nodeId": 6,
+          "id": 7,
+          "value": 0.5
+        },
+        {
+          "nodeId": 6,
+          "id": 8,
+          "value": 0.5
+        },
+        {
+          "nodeId": 6,
+          "id": 9,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 10,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 11,
+          "value": 0.004
+        },
+        {
+          "nodeId": 6,
+          "id": 12,
+          "value": 0.18
+        },
+        {
+          "nodeId": 6,
+          "id": 13,
+          "value": 0.85
+        },
+        {
+          "nodeId": 6,
+          "id": 14,
+          "value": 0.22
+        },
+        {
+          "nodeId": 6,
+          "id": 15,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 16,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 17,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 18,
+          "value": 0.2
+        },
+        {
+          "nodeId": 6,
+          "id": 19,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 1,
+          "value": 8800
+        },
+        {
+          "nodeId": 7,
+          "id": 2,
+          "value": 0.12
+        },
+        {
+          "nodeId": 7,
+          "id": 3,
+          "value": 0
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/attack",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 11,
+        "min": 0.001,
+        "max": 0.5,
+        "default": 0.004
+      },
+      {
+        "path": "/decay",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 12,
+        "min": 0.001,
+        "max": 1,
+        "default": 0.18
+      },
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.85
+      },
+      {
+        "path": "/release",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 14,
+        "min": 0.001,
+        "max": 2,
+        "default": 0.22
+      },
+      {
+        "path": "/samplePitch",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 4,
+        "min": -24,
+        "max": 24,
+        "default": 0
+      },
+      {
+        "path": "/sampleRoot",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 2,
+        "min": 36,
+        "max": 84,
+        "default": 57
+      },
+      {
+        "path": "/sustain",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 13,
+        "min": 0,
+        "max": 1,
+        "default": 0.85
+      },
+      {
+        "path": "/toneCutoff",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 1,
+        "min": 300,
+        "max": 16000,
+        "default": 8800
+      },
+      {
+        "path": "/toneResonance",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 2,
+        "min": 0.1,
+        "max": 0.7,
+        "default": 0.12
+      },
+      {
+        "path": "/waveSample",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 1,
+        "min": -1,
+        "max": 1,
+        "default": 1
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 6,
+        "id": 11
+      },
+      {
+        "slot": 1,
+        "nodeId": 6,
+        "id": 12
+      },
+      {
+        "slot": 2,
+        "nodeId": 5,
+        "id": 0
+      },
+      {
+        "slot": 3,
+        "nodeId": 6,
+        "id": 14
+      },
+      {
+        "slot": 4,
+        "nodeId": 6,
+        "id": 4
+      },
+      {
+        "slot": 5,
+        "nodeId": 6,
+        "id": 2
+      },
+      {
+        "slot": 6,
+        "nodeId": 6,
+        "id": 13
+      },
+      {
+        "slot": 7,
+        "nodeId": 7,
+        "id": 1
+      },
+      {
+        "slot": 8,
+        "nodeId": 7,
+        "id": 2
+      },
+      {
+        "slot": 9,
+        "nodeId": 6,
+        "id": 1
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/attack"
+      },
+      {
+        "slot": 1,
+        "path": "/decay"
+      },
+      {
+        "slot": 2,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 3,
+        "path": "/release"
+      },
+      {
+        "slot": 4,
+        "path": "/samplePitch"
+      },
+      {
+        "slot": 5,
+        "path": "/sampleRoot"
+      },
+      {
+        "slot": 6,
+        "path": "/sustain"
+      },
+      {
+        "slot": 7,
+        "path": "/toneCutoff"
+      },
+      {
+        "slot": 8,
+        "path": "/toneResonance"
+      },
+      {
+        "slot": 9,
+        "path": "/waveSample"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/spectral-resynth/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/spectral-resynth/processors/master",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/spectral-resynth/processors/resynth",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/spectral-resynth/processors/tone",
+        "nodeId": 7
+      }
+    ],
+    "presets": [
+      {
+        "name": "Harmonic Chime",
+        "values": {
+          "/waveSample": 1,
+          "/sampleRoot": 57,
+          "/samplePitch": 0,
+          "/attack": 0.004,
+          "/decay": 0.18,
+          "/sustain": 0.85,
+          "/release": 0.22,
+          "/toneCutoff": 8800,
+          "/toneResonance": 0.12,
+          "/outputLevel": 0.85
+        }
+      },
+      {
+        "name": "Warm Sub Pad",
+        "values": {
+          "/waveSample": 0.75,
+          "/sampleRoot": 57,
+          "/samplePitch": -12,
+          "/attack": 0.06,
+          "/decay": 0.45,
+          "/sustain": 0.9,
+          "/release": 0.55,
+          "/toneCutoff": 2400,
+          "/toneResonance": 0.24,
+          "/outputLevel": 0.92
+        }
+      }
+    ],
+    "targets": [
+      {
+        "nodeId": 6,
+        "target": 0,
+        "fundamental": 1,
+        "values": [
+          1,
+          1,
+          0,
+          0,
+          2,
+          0.55,
+          0,
+          0,
+          3,
+          0.35,
+          0,
+          0,
+          4,
+          0.22,
+          0,
+          0
+        ]
+      },
+      {
+        "nodeId": 6,
+        "target": 1,
+        "fundamental": 1,
+        "values": [
+          1,
+          1,
+          0,
+          0,
+          2,
+          0.5,
+          0,
+          0,
+          3,
+          0.3,
+          0,
+          0,
+          4,
+          0.18,
+          0,
+          0
+        ]
+      }
+    ],
+    "temporal": [
+      {
+        "nodeId": 6,
+        "mode": 1,
+        "speed": 1,
+        "smooth": 0.15,
+        "contrast": 1,
+        "recipe": [
+          0,
+          8,
+          0,
+          0,
+          0.5,
+          0,
+          0,
+          0.7,
+          2,
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}
