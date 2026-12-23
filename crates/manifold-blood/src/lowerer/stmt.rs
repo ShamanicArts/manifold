@@ -887,41 +887,37 @@ pub(super) fn lower_local(
         ));
     };
 
-    // Static variable-length tuple3 slice match:
-    // `let pts: &[(f32, f32, T)] = match idx { 1 => &[(...), ...], _ => &[(...), ...] };`
+    // Static variable-length tuple slice match (arity 2, 3, or 4, including empty `&[]` arms):
+    // `let pts: &[(f32, f32, T)] = match idx { 1 => &[(...), ...], _ => &[] };`
     if let Pat::Type(pt) = &local.pat
         && let Pat::Ident(pi) = &*pt.pat
         && let Type::Reference(r) = &*pt.ty
         && r.mutability.is_none()
         && let Type::Slice(sl) = &*r.elem
         && let Type::Tuple(tup) = &*sl.elem
-        && tup.elems.len() == 3
-        && let (Some(ValueType::Elem(ta)), Some(ValueType::Elem(tb)), Some(ValueType::Elem(tc))) = (
-            ValueType::from_syn(
-                &tup.elems[0],
-                &ctx.int_consts,
-                &ctx.helper_map,
-                &ctx.type_aliases,
-            ),
-            ValueType::from_syn(
-                &tup.elems[1],
-                &ctx.int_consts,
-                &ctx.helper_map,
-                &ctx.type_aliases,
-            ),
-            ValueType::from_syn(
-                &tup.elems[2],
-                &ctx.int_consts,
-                &ctx.helper_map,
-                &ctx.type_aliases,
-            ),
-        )
-        && !ValueType::Tuple3(ta, tb, tc).contains_heap(&ctx.helpers)
+        && matches!(tup.elems.len(), 2..=4)
+        && let Some(elem_tys) = tup
+            .elems
+            .iter()
+            .map(|te| {
+                match ValueType::from_syn(te, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases) {
+                    Some(ValueType::Elem(e)) => Some(e),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<ElemType>>>()
+        && let Some(tup_vt) = match elem_tys.as_slice() {
+            [a, b] => Some(ValueType::Tuple2(*a, *b)),
+            [a, b, c] => Some(ValueType::Tuple3(*a, *b, *c)),
+            [a, b, c, d] => Some(ValueType::Tuple4(*a, *b, *c, *d)),
+            _ => None,
+        }
+        && !tup_vt.contains_heap(&ctx.helpers)
         && let Expr::Match(em) = &*init.expr
         && !em.arms.is_empty()
     {
         let vname = pi.ident.to_string();
-        reject_reserved_ident(&vname, ctx, "static tuple3 slice")?;
+        reject_reserved_ident(&vname, ctx, "static tuple slice")?;
         let mut arm_arrays: Vec<(&syn::Pat, &syn::ExprArray)> = Vec::with_capacity(em.arms.len());
         let mut max_len = 0usize;
         let mut ok = true;
@@ -934,7 +930,7 @@ pub(super) fn lower_local(
                 let aname = api.ident.to_string();
                 if api.subpat.is_some() || !ctx.const_types.contains_key(&aname) {
                     return Err(LowerError::UnsupportedConstruct(
-                        "binding catch-all pattern in static tuple3 slice match is unsupported"
+                        "binding catch-all pattern in static tuple slice match is unsupported"
                             .into(),
                     ));
                 }
@@ -950,18 +946,13 @@ pub(super) fn lower_local(
                 ok = false;
                 break;
             };
-            if arr.elems.is_empty() {
-                ok = false;
-                break;
-            }
             max_len = max_len.max(arr.elems.len());
             arm_arrays.push((&arm.pat, arr));
         }
         if ok && max_len > 0 && max_len <= 64 {
-            let Some(zero_tup) = ValueType::Tuple3(ta, tb, tc).default_zero_blood(&ctx.helpers)
-            else {
+            let Some(zero_tup) = tup_vt.default_zero_blood(&ctx.helpers) else {
                 return Err(LowerError::UnsupportedConstruct(
-                    "static tuple3 slice element type has no zero placeholder".into(),
+                    "static tuple slice element type has no zero placeholder".into(),
                 ));
             };
             let scr_ty = infer_expr_type(&em.expr, ctx);
@@ -970,7 +961,7 @@ pub(super) fn lower_local(
             let scr_v = format!("__tsm_{lid}");
             let arr_v = format!("__tsa_{lid}");
             let len_v = format!("__tsl_{lid}");
-            let tup_ty_s = ValueType::Tuple3(ta, tb, tc).blood_name(&ctx.helpers);
+            let tup_ty_s = tup_vt.blood_name(&ctx.helpers);
             let mut out = String::new();
             writeln!(out, "{pad}let {scr_v} = {scr_s}").unwrap();
             writeln!(
@@ -984,22 +975,13 @@ pub(super) fn lower_local(
             for (pat, arr) in arm_arrays {
                 if saw_unconditional {
                     return Err(LowerError::UnsupportedConstruct(
-                        "match arm after unconditional wildcard in static tuple3 slice match"
-                            .into(),
+                        "match arm after unconditional wildcard in static tuple slice match".into(),
                     ));
                 }
                 let cond_opt = match_pat_condition(pat, &scr_v, scr_ty, ctx)?;
                 if cond_opt.is_none() {
                     saw_unconditional = true;
                 }
-                let mut items = Vec::with_capacity(max_len);
-                for el in &arr.elems {
-                    items.push(lower_expr(el, ctx, Some(ValueType::Tuple3(ta, tb, tc)))?);
-                }
-                while items.len() < max_len {
-                    items.push(zero_tup.clone());
-                }
-                let arr_lit = format!("[{}]", items.join(", "));
                 let alen = arr.elems.len();
                 match (first, cond_opt) {
                     (true, Some(cond)) => {
@@ -1017,13 +999,23 @@ pub(super) fn lower_local(
                         writeln!(out, "{pad}}} else {{").unwrap();
                     }
                 }
-                writeln!(out, "{pad}    {arr_v} = {arr_lit}").unwrap();
+                if alen > 0 {
+                    let mut items = Vec::with_capacity(max_len);
+                    for el in &arr.elems {
+                        items.push(lower_expr(el, ctx, Some(tup_vt))?);
+                    }
+                    while items.len() < max_len {
+                        items.push(zero_tup.clone());
+                    }
+                    let arr_lit = format!("[{}]", items.join(", "));
+                    writeln!(out, "{pad}    {arr_v} = {arr_lit}").unwrap();
+                }
                 writeln!(out, "{pad}    {len_v} = {alen}u64").unwrap();
             }
             writeln!(out, "{pad}}}").unwrap();
             ctx.record_local_rebind(&vname);
-            ctx.static_tuple3_slices
-                .insert(vname, (arr_v, len_v, ta, tb, tc, max_len));
+            ctx.static_tuple_slices
+                .insert(vname, (arr_v, len_v, elem_tys, max_len));
             return Ok(Some(out));
         }
     }
@@ -4090,9 +4082,8 @@ pub(super) fn lower_if(
                  {pad}}}"
             ));
         }
-        // `if let Some(slot) = arr.iter_mut().find(|s| pred) { ... }` on non-heap `[T; N]`
+        // `if let Some(slot) = arr.iter_mut().find(|s| pred) { ... } [else { ... }]` on non-heap `[T; N]`
         if !has_guards
-            && if_expr.else_branch.is_none()
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
@@ -4122,12 +4113,17 @@ pub(super) fn lower_if(
             let idx_v = format!("__fmi_{lid}");
             let bt = elem_ty.blood_name(&ctx.helpers);
             let snap_pred = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
             ctx.record_local_rebind(&cname);
             ctx.var_types
                 .insert(cname.clone(), ValueType::Elem(elem_ty));
             let pred_res = lower_expr(c_body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+            ctx.loop_writeback = saved_wb;
             ctx.restore_scope(snap_pred);
             let pred_s = pred_res?;
+            // 2-phase lowering: the search `while` loop finds the first matching index and exits,
+            // then `if idx < N` runs `then_body` OUTSIDE the search loop so `break` / `continue`
+            // / `ctx.loop_writeback` target any enclosing loop with exact Rust semantics.
             let snap_then = ctx.snapshot_scope();
             ctx.record_local_rebind(&bname);
             ctx.deref_row_bindings
@@ -4138,20 +4134,23 @@ pub(super) fn lower_if(
             );
             ctx.var_types
                 .insert(bname.clone(), ValueType::Elem(elem_ty));
-            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 2, None);
+            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 2, expected);
             ctx.restore_scope(snap_then);
             let then_body = then_res?;
+            let else_pad = "    ".repeat(indent + 1);
+            let else_str =
+                emit_else_clause(&if_expr.else_branch, ctx, indent + 1, expected, &else_pad)?;
             return Ok(format!(
                 "{{\n\
                  {pad}    let {idx_v}: u64 = 0u64\n\
                  {pad}    while {idx_v} < {arr_n}u64 {{\n\
                  {pad}        let {cname}: {bt} = {arr_s}[{idx_v}]\n\
-                 {pad}        if {pred_s} {{\n\
-                 {then_body}\
-                 {pad}            break\n\
-                 {pad}        }}\n\
+                 {pad}        if {pred_s} {{ break }}\n\
                  {pad}        {idx_v} += 1u64\n\
                  {pad}    }}\n\
+                 {pad}    if {idx_v} < {arr_n}u64 {{\n\
+                 {then_body}\
+                 {pad}    }}{else_str}\n\
                  {pad}}}"
             ));
         }

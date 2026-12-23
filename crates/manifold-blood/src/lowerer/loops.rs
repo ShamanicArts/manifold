@@ -81,7 +81,20 @@ fn try_lower_prefix_for_loop(
                 }
                 None => format!("{arr_n}u64"),
             };
-            let port_s = lower_expr(&tup_elems[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
+            let port_ty = infer_expr_type(&tup_elems[0], ctx);
+            let is_unsuffixed_int = matches!(
+                &tup_elems[0],
+                Expr::Lit(ExprLit {
+                    lit: Lit::Int(li),
+                    ..
+                }) if li.suffix().is_empty()
+            );
+            let port_raw = lower_expr(&tup_elems[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
+            let port_s = if is_unsuffixed_int || port_ty == Some(ValueType::Elem(ElemType::U32)) {
+                port_raw
+            } else {
+                format!("({port_raw}).to_u32()")
+            };
             let lid = ctx.alloc_loop_id();
             return Ok(Some(format!(
                 "{pad}let __mn_{lid}: u64 = min_u64({cap_var}, {src_len})\n\
@@ -281,6 +294,12 @@ fn try_lower_prefix_for_loop(
                 dst_name.clone(),
                 (arr_s.clone(), idx_v.clone(), ElemType::F32),
             );
+            ctx.mut_ref_aliases.insert(
+                dst_name.clone(),
+                (ValueType::Elem(ElemType::F32), format!("{arr_s}[{idx_v}]")),
+            );
+            ctx.var_types
+                .insert(dst_name.clone(), ValueType::Elem(ElemType::F32));
             ctx.var_types
                 .insert(val_name.clone(), ValueType::Elem(ElemType::F32));
             let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
@@ -442,8 +461,8 @@ fn try_lower_prefix_for_loop(
         }
     }
 
-    // Pattern 0-t3: `for &(a, b, c) in pts.iter()[.take(N)]` and
-    // `for (i, &(a, b, c)) in pts.iter()[.take(N)].enumerate()` on `static_tuple3_slices`
+    // Pattern 0-tuple: `for &(a, b, ...) in pts.iter()[.take(N)]` and
+    // `for (i, &(a, b, ...)) in pts.iter()[.take(N)].enumerate()` on `static_tuple_slices` (arity 2..=4)
     {
         let mut t3_src: Option<(String, Option<&Expr>, bool)> = None;
         if let Expr::MethodCall(mc_top) = &*fl.expr {
@@ -455,13 +474,13 @@ fn try_lower_prefix_for_loop(
                         && mc_it.method == "iter"
                         && mc_it.args.is_empty()
                         && let Some(sname) = expr_ident_name(&mc_it.receiver)
-                        && ctx.static_tuple3_slices.contains_key(&sname)
+                        && ctx.static_tuple_slices.contains_key(&sname)
                     {
                         t3_src = Some((sname, Some(&mc_mid.args[0]), true));
                     } else if mc_mid.method == "iter"
                         && mc_mid.args.is_empty()
                         && let Some(sname) = expr_ident_name(&mc_mid.receiver)
-                        && ctx.static_tuple3_slices.contains_key(&sname)
+                        && ctx.static_tuple_slices.contains_key(&sname)
                     {
                         t3_src = Some((sname, None, true));
                     }
@@ -472,56 +491,60 @@ fn try_lower_prefix_for_loop(
                 && mc_it.method == "iter"
                 && mc_it.args.is_empty()
                 && let Some(sname) = expr_ident_name(&mc_it.receiver)
-                && ctx.static_tuple3_slices.contains_key(&sname)
+                && ctx.static_tuple_slices.contains_key(&sname)
             {
                 t3_src = Some((sname, Some(&mc_top.args[0]), false));
             } else if mc_top.method == "iter"
                 && mc_top.args.is_empty()
                 && let Some(sname) = expr_ident_name(&mc_top.receiver)
-                && ctx.static_tuple3_slices.contains_key(&sname)
+                && ctx.static_tuple_slices.contains_key(&sname)
             {
                 t3_src = Some((sname, None, false));
             }
         }
         if let Some((sname, take_opt, has_enum)) = t3_src {
-            let (arr_v, len_v, ta, tb, tc, _) = ctx.static_tuple3_slices[&sname].clone();
-            let unwrap_tuple3 =
-                |p: &Pat| -> Option<(Option<String>, Option<String>, Option<String>)> {
-                    let inner = match p {
-                        Pat::Reference(PatReference { pat, .. }) => &**pat,
-                        other => other,
-                    };
-                    let Pat::Tuple(PatTuple { elems, .. }) = inner else {
-                        return None;
-                    };
-                    if elems.len() != 3 {
-                        return None;
-                    }
-                    let one = |ep: &Pat| match ep {
-                        Pat::Ident(pi) => Some(Some(pi.ident.to_string())),
-                        Pat::Wild(_) => Some(None),
-                        _ => None,
-                    };
-                    Some((one(&elems[0])?, one(&elems[1])?, one(&elems[2])?))
+            let (arr_v, len_v, elem_tys, _) = ctx.static_tuple_slices[&sname].clone();
+            let arity = elem_tys.len();
+            let unwrap_tuple = |p: &Pat| -> Option<Vec<Option<String>>> {
+                let inner = match p {
+                    Pat::Reference(PatReference { pat, .. }) => &**pat,
+                    other => other,
                 };
+                let Pat::Tuple(PatTuple { elems, .. }) = inner else {
+                    return None;
+                };
+                if elems.len() != arity {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(arity);
+                for ep in elems {
+                    match ep {
+                        Pat::Ident(pi) => out.push(Some(pi.ident.to_string())),
+                        Pat::Wild(_) => out.push(None),
+                        _ => return None,
+                    }
+                }
+                Some(out)
+            };
             let parsed_pat = if has_enum {
                 if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
                     && elems.len() == 2
                     && let Pat::Ident(id_p) = &elems[0]
-                    && let Some((a, b, c)) = unwrap_tuple3(&elems[1])
+                    && let Some(binds) = unwrap_tuple(&elems[1])
                 {
-                    Some((Some(id_p.ident.to_string()), a, b, c))
+                    Some((Some(id_p.ident.to_string()), binds))
                 } else {
                     None
                 }
-            } else if let Some((a, b, c)) = unwrap_tuple3(&fl.pat) {
-                Some((None, a, b, c))
             } else {
-                None
+                unwrap_tuple(&fl.pat).map(|binds| (None, binds))
             };
-            if let Some((id_opt, a_opt, b_opt, c_opt)) = parsed_pat {
-                for nm in [&id_opt, &a_opt, &b_opt, &c_opt].into_iter().flatten() {
-                    reject_reserved_ident(nm, ctx, "tuple3 slice loop var")?;
+            if let Some((id_opt, elem_names)) = parsed_pat {
+                if let Some(ref idn) = id_opt {
+                    reject_reserved_ident(idn, ctx, "tuple slice loop index")?;
+                }
+                for nm in elem_names.iter().flatten() {
+                    reject_reserved_ident(nm, ctx, "tuple slice loop var")?;
                 }
                 let lim_s = if let Some(te) = take_opt {
                     let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
@@ -537,7 +560,7 @@ fn try_lower_prefix_for_loop(
                     ctx.var_types
                         .insert(idn.clone(), ValueType::Elem(ElemType::U64));
                 }
-                for (opt_n, ty) in [(&a_opt, ta), (&b_opt, tb), (&c_opt, tc)] {
+                for (opt_n, &ty) in elem_names.iter().zip(&elem_tys) {
                     if let Some(nm) = opt_n {
                         ctx.record_local_rebind(nm);
                         ctx.var_types.insert(nm.clone(), ValueType::Elem(ty));
@@ -552,29 +575,15 @@ fn try_lower_prefix_for_loop(
                     writeln!(binds, "{pad}    let {idn}: u64 = __t3c_{lid}").unwrap();
                 }
                 writeln!(binds, "{pad}    let __t3e_{lid} = {arr_v}[__t3c_{lid}]").unwrap();
-                if let Some(ref an) = a_opt {
-                    writeln!(
-                        binds,
-                        "{pad}    let {an}: {} = __t3e_{lid}.0",
-                        ta.blood_name(&ctx.helpers)
-                    )
-                    .unwrap();
-                }
-                if let Some(ref bn) = b_opt {
-                    writeln!(
-                        binds,
-                        "{pad}    let {bn}: {} = __t3e_{lid}.1",
-                        tb.blood_name(&ctx.helpers)
-                    )
-                    .unwrap();
-                }
-                if let Some(ref cn) = c_opt {
-                    writeln!(
-                        binds,
-                        "{pad}    let {cn}: {} = __t3e_{lid}.2",
-                        tc.blood_name(&ctx.helpers)
-                    )
-                    .unwrap();
+                for (fidx, (opt_n, &ty)) in elem_names.iter().zip(&elem_tys).enumerate() {
+                    if let Some(nm) = opt_n {
+                        writeln!(
+                            binds,
+                            "{pad}    let {nm}: {} = __t3e_{lid}.{fidx}",
+                            ty.blood_name(&ctx.helpers)
+                        )
+                        .unwrap();
+                    }
                 }
                 return Ok(Some(format!(
                     "{pad}let __t3n_{lid}: u64 = {lim_s}\n\

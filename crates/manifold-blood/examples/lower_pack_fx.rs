@@ -1865,7 +1865,24 @@ fn main() {
         &mut manifest,
     );
 
-    // 63. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 63. manifold/midi-clip (multi-bar polyphonic MIDI pattern / arrangement clip + apply_command)
+    let mc_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/midi_clip.rs")).unwrap();
+    let mc_rust = manifold_pack_daw::pack::midi_clip_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/midi_clip.rs",
+        &mc_src,
+        &LowerConfig {
+            struct_name: Some("MidiClip"),
+            tail: LowerTailSpec::Infinite,
+            ..LowerConfig::for_factory("lowered_midi_clip", &mc_rust)
+        },
+        &mc_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 64. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

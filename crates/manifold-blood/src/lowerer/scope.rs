@@ -85,10 +85,9 @@ pub(super) struct FnScope {
     /// Mutable `&mut [f32]` slice view directly into a caller's fixed `[f32; N]` place (zero-copy closure):
     /// maps param name -> `(arr_place_expr, off_expr, len_expr, static_cap)`.
     pub(super) mut_slice_f32_views: HashMap<String, (String, String, String, usize)>,
-    /// Static variable-length tuple3 slice literal (`let pts: &[(f32, f32, T)] = match ...`):
-    /// maps local name -> `(arr_var, len_var, ta, tb, tc, cap)`.
-    pub(super) static_tuple3_slices:
-        HashMap<String, (String, String, ElemType, ElemType, ElemType, usize)>,
+    /// Static variable-length tuple slice literal (`let pts: &[(f32, f32, ...)] = match ...`):
+    /// maps local name -> `(arr_var, len_var, elem_types, cap)`.
+    pub(super) static_tuple_slices: HashMap<String, (String, String, Vec<ElemType>, usize)>,
     /// Inside `dsp_drain_midi_output`: maps Rust `out: &mut [(usize, EventKind)]` param name
     /// to `(words_ptr_name, max_events_var_name)`.
     pub(super) midi_out_param: Option<(String, String, String)>,
@@ -256,7 +255,7 @@ impl EmitCtx {
         self.scope.slice_f32_params.remove(name);
         self.scope.slice_f32_views.remove(name);
         self.scope.mut_slice_f32_views.remove(name);
-        self.scope.static_tuple3_slices.remove(name);
+        self.scope.static_tuple_slices.remove(name);
         self.scope.active_opt_output_ports.remove(name);
         self.scope.opt_single_output_buf.remove(name);
         self.scope.zero_band_closures.remove(name);

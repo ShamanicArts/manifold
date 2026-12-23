@@ -311,10 +311,23 @@ fn try_lower_method_p1(
         };
     }
 
-    // `opt.take()` on assignable `OptF32` or `OptU8` place -> `{ let __tk = place; place = (false, zero); __tk }`
+    // `opt.take()` on pure side-effect-free assignable `OptF32` or `OptU8` place ->
+    // `{ let __tk = place; place = (false, zero); __tk }`.
+    // Rejects any call/method/side-effecting base expression so the place is never evaluated twice.
+    fn is_pure_place_expr(e: &Expr) -> bool {
+        match e {
+            Expr::Path(_) => true,
+            Expr::Field(ef) => is_pure_place_expr(&ef.base),
+            Expr::Paren(ep) => is_pure_place_expr(&ep.expr),
+            Expr::Index(ei) => {
+                is_pure_place_expr(&ei.expr) && matches!(&*ei.index, Expr::Path(_) | Expr::Lit(_))
+            }
+            _ => false,
+        }
+    }
     if method == "take"
         && mc.args.is_empty()
-        && matches!(&*mc.receiver, Expr::Field(_) | Expr::Path(_))
+        && is_pure_place_expr(&mc.receiver)
         && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8)) =
             infer_expr_type(&mc.receiver, ctx)
     {
@@ -1599,68 +1612,6 @@ fn try_lower_method_p2(
         )));
     }
 
-    // `arr.iter().any(|x| body)` on fixed-size `[T; N]`
-    if method == "any"
-        && mc.args.len() == 1
-        && let Expr::MethodCall(mc_iter) = &*mc.receiver
-        && mc_iter.method == "iter"
-        && mc_iter.args.is_empty()
-        && let Some(ValueType::Array(elem, n)) = infer_expr_type(&mc_iter.receiver, ctx)
-        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
-        && inputs.len() == 1
-    {
-        let pname = match &inputs[0] {
-            Pat::Ident(pi) => pi.ident.to_string(),
-            Pat::Type(pt) => match &*pt.pat {
-                Pat::Ident(pi) => pi.ident.to_string(),
-                _ => {
-                    return Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.any()`".into(),
-                    ));
-                }
-            },
-            Pat::Reference(PatReference { pat, .. }) => match &**pat {
-                Pat::Ident(pi) => pi.ident.to_string(),
-                _ => {
-                    return Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.any()`".into(),
-                    ));
-                }
-            },
-            _ => {
-                return Err(LowerError::UnsupportedConstruct(
-                    "complex closure param in `.any()`".into(),
-                ));
-            }
-        };
-        if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
-            return Err(LowerError::UnsupportedConstruct(
-                "`.any()` over heap-owning array elements is unsupported".into(),
-            ));
-        }
-        reject_reserved_ident(&pname, ctx, "any closure param")?;
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, Some(ValueType::Array(elem, n)))?;
-        let lid = ctx.alloc_loop_id();
-        let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&pname);
-        ctx.var_types.insert(pname.clone(), ValueType::Elem(elem));
-        let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
-        ctx.restore_scope(snap);
-        let body_s = body_res?;
-        return Ok(Some(format!(
-            "{{ let __ya_{lid} = {arr_s}\n\
-             let __yok_{lid}: bool = false\n\
-             let __yi_{lid}: u64 = 0u64\n\
-             while __yi_{lid} < {n}u64 {{\n\
-                 let {pname}: {} = __ya_{lid}[__yi_{lid}]\n\
-                 if ({body_s}) {{ __yok_{lid} = true; break }}\n\
-                 __yi_{lid} += 1u64\n\
-             }}\n\
-             __yok_{lid} }}",
-            elem.blood_name(&ctx.helpers)
-        )));
-    }
-
     // `arr.iter().all(|x| body)` / `arr.iter().any(|x| body)` on fixed-size `[T; N]`
     if matches!(method, "all" | "any")
         && mc.args.len() == 1
@@ -1975,55 +1926,6 @@ fn try_lower_method_p3(
                  __fi_{lid} += 1u64\n\
              }}\n\
              __facc_{lid} }}"
-        )));
-    }
-
-    // `arr.iter().all(|v| pred)` on fixed-size `[T; N]`
-    if method == "all"
-        && mc.args.len() == 1
-        && let Expr::MethodCall(mc_iter) = &*mc.receiver
-        && mc_iter.method == "iter"
-        && mc_iter.args.is_empty()
-        && let Some(ValueType::Array(elem, n)) = infer_expr_type(&mc_iter.receiver, ctx)
-        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
-        && inputs.len() == 1
-    {
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
-        let item_name = match &inputs[0] {
-            Pat::Ident(pi) => pi.ident.to_string(),
-            Pat::Reference(PatReference { pat, .. }) => match &**pat {
-                Pat::Ident(pi) => pi.ident.to_string(),
-                _ => {
-                    return Err(LowerError::UnsupportedConstruct(
-                        "complex `.iter().all()` closure pattern".into(),
-                    ));
-                }
-            },
-            _ => {
-                return Err(LowerError::UnsupportedConstruct(
-                    "complex `.iter().all()` closure pattern".into(),
-                ));
-            }
-        };
-        reject_reserved_ident(&item_name, ctx, "all item")?;
-        let lid = ctx.alloc_loop_id();
-        let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&item_name);
-        ctx.var_types
-            .insert(item_name.clone(), ValueType::Elem(elem));
-        let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
-        ctx.restore_scope(snap);
-        let pred_s = pred_res?;
-        let elem_ty_s = elem.blood_name(&ctx.helpers);
-        return Ok(Some(format!(
-            "{{ let __all_ok_{lid}: bool = true\n\
-             let __ai_{lid}: u64 = 0u64\n\
-             while __ai_{lid} < {n}u64 && __all_ok_{lid} {{\n\
-             let {item_name}: {elem_ty_s} = {arr_s}[__ai_{lid}]\n\
-             if !({pred_s}) {{ __all_ok_{lid} = false }}\n\
-             __ai_{lid} += 1u64\n\
-             }}\n\
-             __all_ok_{lid} }}"
         )));
     }
 
@@ -2717,7 +2619,7 @@ fn try_lower_method_p3(
         {
             return Ok(Some(cap_var.clone()));
         }
-        if let Some((_, len_var, _, _, _, _)) = ctx.static_tuple3_slices.get(&sname) {
+        if let Some((_, len_var, _, _)) = ctx.static_tuple_slices.get(&sname) {
             return Ok(Some(len_var.clone()));
         }
         if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
