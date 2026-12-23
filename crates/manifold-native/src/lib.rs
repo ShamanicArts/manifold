@@ -50,9 +50,11 @@ pub mod packs;
 pub mod parameter_transactions;
 pub mod parameters;
 pub mod resource_budget;
+pub mod retirement_ring;
 pub mod visual_analysis;
 
 pub use pack_port::PackPort;
+pub use retirement_ring::WaitFreeRetirementRing;
 pub mod project;
 
 use parameters::{AutomationError, HOST_SLOT_BASE, HostParameter, TimedAutomation};

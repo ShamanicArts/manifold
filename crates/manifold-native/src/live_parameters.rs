@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_queue::ArrayQueue;
 
-use crate::NativeProcessor;
+use crate::{NativeProcessor, WaitFreeRetirementRing};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParameterCommand {
@@ -16,7 +16,7 @@ pub struct ParameterCommand {
 
 pub struct ParameterMailbox {
     queue: ArrayQueue<ParameterMessage>,
-    retired: ArrayQueue<Box<[(u32, u32, f64)]>>,
+    retired: WaitFreeRetirementRing<Box<[(u32, u32, f64)]>>,
     accepted: AtomicU64,
     rejected: AtomicU64,
 }
@@ -39,7 +39,7 @@ impl ParameterMailbox {
     pub fn new() -> Self {
         Self {
             queue: ArrayQueue::new(1),
-            retired: ArrayQueue::new(1),
+            retired: WaitFreeRetirementRing::new(1),
             accepted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
         }
