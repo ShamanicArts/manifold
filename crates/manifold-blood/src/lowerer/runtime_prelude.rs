@@ -722,6 +722,7 @@ fn reverse_bits_u32(v_in: u32) -> u32 {
 fn hypot_f64(a_in: f64, b_in: f64) -> f64 {
     let a: f64 = std.f64.abs(a_in)
     let b: f64 = std.f64.abs(b_in)
+    if a == (1.0 / 0.0) || b == (1.0 / 0.0) { return 1.0 / 0.0 }
     let hi: f64 = if a > b { a } else { b }
     let lo: f64 = if a > b { b } else { a }
     if hi == 0.0 { return 0.0 }
@@ -2347,6 +2348,294 @@ fn wander_advance(mut w: Wander, per_sample: f32, frames: u64) -> f32 {
     w.first += (noise - w.first) * k
     w.second += (w.first - w.second) * k
     clamp_f32(w.second * 18.0f32, -1.0f32, 1.0f32)
+}
+"#;
+
+pub const BLOOD_PARTIALS_HELPERS: &str = r#"
+const MAX_PARTIALS: u64 = 32u64
+const MAX_TEMPORAL_FRAMES: u64 = 128u64
+const PARTIALS_BLOCK_FLOATS: u64 = 131u64
+const TEMPORAL_FRAME_BUF_MAX_LEN: u64 = 1024u64
+
+@repr(C) @derive(Copy)
+pub struct Partial {
+    frequency: f32,
+    amplitude: f32,
+    phase: f32,
+    decay_rate: f32,
+}
+
+@repr(C) @derive(Copy)
+pub struct PartialSet {
+    fundamental: f32,
+    count: u64,
+    partials: [Partial; 32],
+}
+
+@repr(C) @derive(Copy)
+pub struct TemporalFrame {
+    position: f32,
+    source_start: u64,
+    rms: f32,
+    brightness: f32,
+    partials: PartialSet,
+}
+
+@repr(C) @derive(Copy)
+pub struct SpectralShape {
+    stretch: f32,
+    tilt_mode: u8,
+}
+
+@repr(C) @derive(Copy)
+pub struct MorphRecipe {
+    position: f32,
+    depth: f32,
+    curve: u8,
+}
+
+@repr(C) @derive(Copy)
+pub struct TemporalFrameBuf {
+    ptr: std.ffi.MutPtr<TemporalFrame>,
+    len: u64,
+}
+
+@inline
+fn partial_default() -> Partial {
+    Partial { frequency: 0.0f32, amplitude: 0.0f32, phase: 0.0f32, decay_rate: 0.0f32 }
+}
+
+@inline
+fn partial_set_default() -> PartialSet {
+    PartialSet {
+        fundamental: 440.0f32,
+        count: 0u64,
+        partials: [partial_default(); 32],
+    }
+}
+
+@inline
+fn temporal_frame_default() -> TemporalFrame {
+    TemporalFrame {
+        position: 0.0f32,
+        source_start: 0u64,
+        rms: 0.0f32,
+        brightness: 0.0f32,
+        partials: partial_set_default(),
+    }
+}
+
+@inline
+fn spectral_shape_default() -> SpectralShape {
+    SpectralShape { stretch: 0.0f32, tilt_mode: 0u8 }
+}
+
+@inline
+fn morph_recipe_default() -> MorphRecipe {
+    MorphRecipe { position: 0.0f32, depth: 0.0f32, curve: 0u8 }
+}
+
+@inline
+fn partial_set_validate(set: PartialSet) -> bool {
+    if set.count > 32u64 || !is_finite_f32(set.fundamental) || set.fundamental <= 0.0f32 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < set.count {
+        let p: Partial = set.partials[i]
+        if !is_finite_f32(p.frequency) || p.frequency < 0.0f32 || p.frequency > 24000.0f32 {
+            return false
+        }
+        if !is_finite_f32(p.amplitude) || p.amplitude < 0.0f32 {
+            return false
+        }
+        if !is_finite_f32(p.phase) || !is_finite_f32(p.decay_rate) || p.decay_rate < 0.0f32 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn temporal_frame_buf_empty() -> TemporalFrameBuf {
+    TemporalFrameBuf { ptr: std.ffi.MutPtr.null<TemporalFrame>(), len: 0u64 }
+}
+
+fn temporal_frame_buf_new(len: u64) -> TemporalFrameBuf needs { RtMem, std.Unsafe } {
+    if len == 0u64 {
+        return temporal_frame_buf_empty()
+    }
+    if len > TEMPORAL_FRAME_BUF_MAX_LEN {
+        return TemporalFrameBuf { ptr: std.ffi.MutPtr.null<TemporalFrame>(), len: 1u64 }
+    }
+    let elem_sz: u64 = std.mem.size_of<TemporalFrame>()
+    let bytes: u64 = len * elem_sz
+    let raw: std.ffi.MutPtr<u8> = RtMem.alloc(std.ffi.CSize.from_u64(bytes), std.ffi.CSize.from_u64(16u64))
+    if raw.is_null() {
+        return TemporalFrameBuf { ptr: std.ffi.MutPtr.null<TemporalFrame>(), len: 1u64 }
+    }
+    let ptr: std.ffi.MutPtr<TemporalFrame> = std.ffi.MutPtr.from_raw<TemporalFrame>(raw.raw())
+    let def_tf: TemporalFrame = temporal_frame_default()
+    let i: u64 = 0u64
+    while i < len {
+        ptr.write_at(i, def_tf)
+        i += 1u64
+    }
+    TemporalFrameBuf { ptr: ptr, len: len }
+}
+
+@inline
+fn temporal_frame_buf_is_valid(b: TemporalFrameBuf) -> bool {
+    !b.ptr.is_null() || b.len == 0u64
+}
+
+fn temporal_frame_buf_drop(mut b: TemporalFrameBuf) needs { RtMem, std.Unsafe } {
+    if !b.ptr.is_null() {
+        let bytes: u64 = b.len * std.mem.size_of<TemporalFrame>()
+        let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(b.ptr.raw())
+        RtMem.free(raw, std.ffi.CSize.from_u64(bytes))
+    }
+    b.ptr = std.ffi.MutPtr.null<TemporalFrame>()
+    b.len = 0u64
+}
+
+@inline
+fn temporal_frame_buf_get(b: TemporalFrameBuf, idx: u64) -> TemporalFrame needs { std.Unsafe } {
+    if b.ptr.is_null() || idx >= b.len {
+        return temporal_frame_default()
+    }
+    b.ptr.read_at(idx)
+}
+
+@inline
+fn temporal_frame_buf_get_bounded(b: TemporalFrameBuf, idx: u64, limit: u64) -> TemporalFrame needs { std.Unsafe } {
+    if b.ptr.is_null() || idx >= limit || idx >= b.len {
+        return temporal_frame_default()
+    }
+    b.ptr.read_at(idx)
+}
+
+@inline
+fn temporal_frame_buf_set(mut b: TemporalFrameBuf, idx: u64, v: TemporalFrame) needs { std.Unsafe } {
+    if b.ptr.is_null() || idx >= b.len {
+        return
+    }
+    b.ptr.write_at(idx, v)
+}
+
+@inline @overflow(wrap)
+fn bump_partials_rev(rev: u32) -> u32 {
+    let next: u32 = rev + 1u32
+    if next == 0u32 { 1u32 } else { next }
+}
+
+@inline @overflow(wrap)
+fn pack_partial_set(set: PartialSet, revision: u32, out: std.ffi.MutPtr<f32>) needs { std.Unsafe } {
+    if out.is_null() { return }
+    let masked: u32 = revision & 0x00ff_ffffu32
+    let rev_out: u32 = if masked < 1u32 { 1u32 } else { masked }
+    out.write_at(0u64, rev_out.to_f32())
+    let count: u64 = min_u64(set.count, 32u64)
+    out.write_at(1u64, count.to_f32())
+    out.write_at(2u64, set.fundamental)
+    let i: u64 = 0u64
+    while i < count {
+        let p: Partial = set.partials[i]
+        let base: u64 = 3u64 + i * 4u64
+        out.write_at(base, p.frequency)
+        out.write_at(base + 1u64, p.amplitude)
+        out.write_at(base + 2u64, p.phase)
+        out.write_at(base + 3u64, p.decay_rate)
+        i += 1u64
+    }
+    let j: u64 = 3u64 + count * 4u64
+    while j < 131u64 {
+        out.write_at(j, 0.0f32)
+        j += 1u64
+    }
+}
+
+@inline @overflow(wrap)
+fn unpack_partial_set(buf: std.ffi.Ptr<f32>) -> (bool, u32, PartialSet) needs { std.Unsafe } {
+    if buf.is_null() {
+        return (false, 0u32, partial_set_default())
+    }
+    let rev_f: f32 = buf.read_at(0u64)
+    if !(rev_f > 0.0f32) {
+        return (false, 0u32, partial_set_default())
+    }
+    let rev: u32 = f32_to_u32_sat(rev_f)
+    let cnt_f: f32 = buf.read_at(1u64)
+    let count: u64 = if is_finite_f32(cnt_f) {
+        f32_to_u64_sat(clamp_f32(std.f32.round(cnt_f), 0.0f32, 32.0f32))
+    } else if cnt_f > 0.0f32 {
+        32u64
+    } else {
+        0u64
+    }
+    let f0: f32 = buf.read_at(2u64)
+    let fundamental: f32 = if is_finite_f32(f0) && f0 > 0.0f32 { f0 } else { 440.0f32 }
+    let set: PartialSet = PartialSet {
+        fundamental: fundamental,
+        count: count,
+        partials: [partial_default(); 32],
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let base: u64 = 3u64 + i * 4u64
+        set.partials[i] = Partial {
+            frequency: buf.read_at(base),
+            amplitude: buf.read_at(base + 1u64),
+            phase: buf.read_at(base + 2u64),
+            decay_rate: buf.read_at(base + 3u64),
+        }
+        i += 1u64
+    }
+    (true, rev, set)
+}
+
+@inline @overflow(wrap)
+fn parse_partial_resource(
+    meta_ptr: std.ffi.Ptr<f32>,
+    mlen: u64,
+    data_ptr: std.ffi.Ptr<f32>,
+    dlen: u64
+) -> (bool, PartialSet) needs { std.Unsafe } {
+    if mlen == 0u64 || meta_ptr.is_null() {
+        return (false, partial_set_default())
+    }
+    if dlen > 0u64 && data_ptr.is_null() {
+        return (false, partial_set_default())
+    }
+    let fund: f32 = meta_ptr.read_at(0u64)
+    if !is_finite_f32(fund) || fund <= 0.0f32 || (dlen % 4u64) != 0u64 {
+        return (false, partial_set_default())
+    }
+    let count: u64 = dlen / 4u64
+    if count > 32u64 {
+        return (false, partial_set_default())
+    }
+    let set: PartialSet = PartialSet {
+        fundamental: fund,
+        count: count,
+        partials: [partial_default(); 32],
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let base: u64 = i * 4u64
+        set.partials[i] = Partial {
+            frequency: data_ptr.read_at(base),
+            amplitude: data_ptr.read_at(base + 1u64),
+            phase: data_ptr.read_at(base + 2u64),
+            decay_rate: data_ptr.read_at(base + 3u64),
+        }
+        i += 1u64
+    }
+    if partial_set_validate(set) {
+        (true, set)
+    } else {
+        (false, partial_set_default())
+    }
 }
 "#;
 

@@ -79,6 +79,9 @@ pub(super) struct FnScope {
     /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
     /// maps param name -> Blood length variable name (`__len_<param>`).
     pub(super) slice_f32_params: HashMap<String, String>,
+    /// Immutable `&[TemporalFrame]` slice parameters (inside monomorphized slice free fns):
+    /// maps param name -> Blood length variable name (`__len_<param>`).
+    pub(super) slice_tf_params: HashMap<String, String>,
     /// Immutable `&[f32]` slice view over a fixed `[f32; N]` array (used by monomorphized slice free fns):
     /// maps param name -> `(arr_expr, off_expr, len_expr, static_cap)`.
     pub(super) slice_f32_views: HashMap<String, (String, String, String, usize)>,
@@ -113,6 +116,13 @@ pub(super) struct EmitCtx {
     /// Primary struct `Vec<(f32, f32)>` fields proven to have a fixed compile-time length `N <= 512`
     /// and zero dynamic resizing: maps field name -> `fixed_len`.
     pub(super) fixed_vec_pair_fields: HashMap<String, usize>,
+    /// Primary struct `Box<[TemporalFrame; N]>` fields: maps field name -> `N`.
+    pub(super) fixed_box_tf_fields: HashMap<String, usize>,
+    /// Active fixed length while lowering a `Box<[TemporalFrame; N]>` field initializer.
+    pub(super) active_box_tf_len: Option<usize>,
+    /// True strictly when lowering the top-level tail expression of a function (where closure
+    /// `return v` inside `get_mut().map(|s| ...).unwrap_or(def)` is identical to fn `return v`).
+    pub(super) in_fn_tail_expr: bool,
     pub(super) helpers: Vec<HelperStructInfo>,
     pub(super) helper_map: HashMap<String, usize>,
     pub(super) type_aliases: HashMap<String, ValueType>,
@@ -264,6 +274,7 @@ impl EmitCtx {
         self.scope.mut_ref_aliases.remove(name);
         self.scope.arr_slice_aliases.remove(name);
         self.scope.slice_f32_params.remove(name);
+        self.scope.slice_tf_params.remove(name);
         self.scope.slice_f32_views.remove(name);
         self.scope.mut_slice_f32_views.remove(name);
         self.scope.static_tuple_slices.remove(name);

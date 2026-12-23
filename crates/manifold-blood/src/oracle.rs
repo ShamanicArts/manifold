@@ -1358,6 +1358,13 @@ fn run_resource_receiver_scenario(
                 0.0, 0.0, -0.35, 0.25, 1.0, 0.4, 0.65, 0.45, 0.0, 1.0, 0.0, 0.3,
             ],
         ),
+        (
+            manifold_node::resource::PARTIAL_SET,
+            &[220.0],
+            &[
+                220.0, 1.0, 0.1, 0.0, 440.0, 0.6, 0.3, 0.0, 660.0, 0.35, 0.5, 0.0,
+            ],
+        ),
     ];
     let mut accepted: Option<(u32, &[f32], &[f32])> = None;
     for &(kind, meta, payload) in probes {
@@ -1412,6 +1419,13 @@ fn run_resource_receiver_scenario(
             data: payload,
         },
         BadResource {
+            label: "out_of_range_slot",
+            slot: 999,
+            kind,
+            meta,
+            data: payload,
+        },
+        BadResource {
             label: "wrong_kind",
             slot: 0,
             kind: 0xdead_beef,
@@ -1433,10 +1447,15 @@ fn run_resource_receiver_scenario(
         }
     }
 
-    // Activate custom slot if parameter 0 is a discrete selector (e.g. room=6, geometry=6).
+    // Activate custom slot if parameter 0 is a discrete selector (e.g. room=6, geometry=6),
+    // and ensure oscillator amplitude is audible (e.g. `sine-bank`).
     if let Some(p0) = spec.parameters.first().filter(|p| p.discrete) {
         let _ = rn.set_parameter(p0.id, p0.max);
         let _ = cn.set_parameter(p0.id, p0.max);
+    }
+    if let Some(pa) = spec.parameters.iter().find(|p| p.name == "amplitude") {
+        let _ = rn.set_parameter(pa.id, 0.75_f32.clamp(pa.min, pa.max));
+        let _ = cn.set_parameter(pa.id, 0.75_f32.clamp(pa.min, pa.max));
     }
 
     let mut acc = DiffAccum::default();
@@ -1518,7 +1537,7 @@ fn run_transport_and_commands_scenario(
         cmd_markov[r * 8 + ((r + 1) % 8)] = 2.0;
     }
     let cmd_cents: [f32; 6] = [0.0, 204.0, 386.0, 702.0, 996.0, 1200.0];
-    let candidate_cmds: &[&[f32]] = &[&cmd_mseg, &cmd_steps, &cmd_markov, &cmd_cents];
+    let candidate_cmds: &[&[f32]] = &[&cmd_mseg, &cmd_steps, &cmd_markov, &cmd_cents, &[]];
     let accepted_cmd: Option<&[f32]> = candidate_cmds
         .iter()
         .copied()

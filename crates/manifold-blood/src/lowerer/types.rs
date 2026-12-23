@@ -63,6 +63,12 @@ pub(super) enum ElemType {
     Emphasis,
     Shaper,
     TransportState,
+    Partial,
+    PartialSet,
+    TemporalFrame,
+    SpectralShape,
+    MorphRecipe,
+    TemporalFrameBuf,
     Helper(usize),
 }
 
@@ -120,6 +126,11 @@ impl ElemType {
             "Emphasis" => Some(Self::Emphasis),
             "Shaper" => Some(Self::Shaper),
             "TransportState" => Some(Self::TransportState),
+            "Partial" => Some(Self::Partial),
+            "PartialSet" => Some(Self::PartialSet),
+            "TemporalFrame" => Some(Self::TemporalFrame),
+            "SpectralShape" => Some(Self::SpectralShape),
+            "MorphRecipe" => Some(Self::MorphRecipe),
             other => helper_map.get(other).copied().map(Self::Helper),
         }
     }
@@ -156,6 +167,12 @@ impl ElemType {
             Self::Emphasis => "Emphasis".to_string(),
             Self::Shaper => "Shaper".to_string(),
             Self::TransportState => "TransportState".to_string(),
+            Self::Partial => "Partial".to_string(),
+            Self::PartialSet => "PartialSet".to_string(),
+            Self::TemporalFrame => "TemporalFrame".to_string(),
+            Self::SpectralShape => "SpectralShape".to_string(),
+            Self::MorphRecipe => "MorphRecipe".to_string(),
+            Self::TemporalFrameBuf => "TemporalFrameBuf".to_string(),
             Self::Helper(idx) => helpers[idx].name.clone(),
         }
     }
@@ -181,11 +198,17 @@ impl ElemType {
             Self::Emphasis => Some("emphasis_default()".to_string()),
             Self::Shaper => Some("shaper_new()".to_string()),
             Self::TransportState => Some("transport_default()".to_string()),
+            Self::Partial => Some("partial_default()".to_string()),
+            Self::PartialSet => Some("partial_set_default()".to_string()),
+            Self::TemporalFrame => Some("temporal_frame_default()".to_string()),
+            Self::SpectralShape => Some("spectral_shape_default()".to_string()),
+            Self::MorphRecipe => Some("morph_recipe_default()".to_string()),
             Self::FixedTap => Some("FixedTap { whole: 0u64, weights: [0.0f32; 4] }".to_string()),
             Self::DcBlocker
             | Self::Ring
             | Self::F32Buf
             | Self::U64Buf
+            | Self::TemporalFrameBuf
             | Self::EventKind
             | Self::BlockAllpass
             | Self::DelayBank
@@ -226,6 +249,12 @@ pub(super) struct PortPlan {
     /// (e.g. `process_block(&mut self, frames: usize, transport: TransportState, ...)`),
     /// records its parameter name so it maps directly to the ABI `frames: u64`.
     pub(super) frames_param: Option<String>,
+    /// True for pure block-rate `-> PartialSet` nodes (`PartialSource`, `PartialShape`,
+    /// `PartialDrive`, `PartialMorph`, `TemporalResynth`) whose process method returns
+    /// `PartialSet` directly instead of writing audio slices.
+    pub(super) is_partials_output_node: bool,
+    /// Whether the `is_partials_output_node` process method takes `&mut self` (vs `&self`).
+    pub(super) partials_process_mut_self: bool,
 }
 
 pub(super) fn is_option_type(ty: &Type) -> bool {
@@ -675,6 +704,119 @@ impl PortPlan {
             input_array_param: None,
             transport_param: None,
             frames_param: None,
+            is_partials_output_node: false,
+            partials_process_mut_self: false,
+        })
+    }
+
+    pub(super) fn build_partials_output(
+        spec: &CustomNodeSpec,
+        process_fn: &ImplItemFn,
+        int_consts: &HashMap<String, usize>,
+        helper_map: &HashMap<String, usize>,
+        type_aliases: &HashMap<String, ValueType>,
+        struct_name: &str,
+        method_name: &str,
+    ) -> Result<Self, LowerError> {
+        if spec.outputs.len() != 1 || spec.outputs[0].signal != SignalKind::Partials {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "partials-output lowering on `{struct_name}` requires exactly 1 Partials output"
+            )));
+        }
+        let mut_self = match process_fn.sig.inputs.first() {
+            Some(FnArg::Receiver(r)) => r.mutability.is_some(),
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`{struct_name}::{method_name}` missing `self` receiver"
+                )));
+            }
+        };
+        let returns_partial_set = matches!(
+            &process_fn.sig.output,
+            syn::ReturnType::Type(_, ty)
+                if ValueType::from_syn(ty, int_consts, helper_map, type_aliases)
+                    == Some(ValueType::Elem(ElemType::PartialSet))
+        );
+        if !returns_partial_set {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::{method_name}` must return `PartialSet`"
+            )));
+        }
+        let typed_params: Vec<(String, ValueType)> = process_fn
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|a| match a {
+                FnArg::Typed(pt) => {
+                    let pname = match &*pt.pat {
+                        Pat::Ident(pi) => pi.ident.to_string(),
+                        _ => "_".to_string(),
+                    };
+                    ValueType::from_syn(&pt.ty, int_consts, helper_map, type_aliases)
+                        .map(|vt| (pname, vt))
+                }
+                _ => None,
+            })
+            .collect();
+        if typed_params.len() != spec.inputs.len()
+            || typed_params.len() != process_fn.sig.inputs.len().saturating_sub(1)
+        {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::{method_name}` parameter count/types do not match partials spec ({} inputs)",
+                spec.inputs.len()
+            )));
+        }
+        let mut inputs = Vec::with_capacity(spec.inputs.len());
+        let mut next_slot = 0usize;
+        for (pidx, (port, (pname, vt))) in spec.inputs.iter().zip(typed_params).enumerate() {
+            match (port.signal, vt) {
+                (SignalKind::Partials, ValueType::OptPartialSet) => {
+                    inputs.push(PortSlot {
+                        signal: SignalKind::Partials,
+                        slot_offset: next_slot,
+                        chan_count: 1,
+                        rust_param: pname,
+                        blood_ptrs: vec![format!("partials_in_{pidx}")],
+                        is_optional: true,
+                    });
+                    next_slot += 1;
+                }
+                (SignalKind::Control, ValueType::Elem(ElemType::F32)) => {
+                    inputs.push(PortSlot {
+                        signal: SignalKind::Control,
+                        slot_offset: next_slot,
+                        chan_count: 1,
+                        rust_param: pname,
+                        blood_ptrs: vec![format!("cv_in_{pidx}")],
+                        is_optional: true,
+                    });
+                    next_slot += 1;
+                }
+                (sig, other_vt) => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "`{struct_name}::{method_name}` input `{pname}` type `{other_vt:?}` does not match spec signal `{sig:?}`"
+                    )));
+                }
+            }
+        }
+        let outputs = vec![PortSlot {
+            signal: SignalKind::Partials,
+            slot_offset: next_slot,
+            chan_count: 1,
+            rust_param: String::new(),
+            blood_ptrs: vec!["partials_out_0".to_string()],
+            is_optional: false,
+        }];
+        next_slot += 1;
+        Ok(Self {
+            inputs,
+            outputs,
+            total_chans: next_slot,
+            input_array_param: None,
+            transport_param: None,
+            frames_param: None,
+            is_partials_output_node: true,
+            partials_process_mut_self: mut_self,
         })
     }
 
@@ -684,6 +826,7 @@ impl PortPlan {
         int_consts: &HashMap<String, usize>,
         struct_name: &str,
         planar_method_name: &str,
+        partials_hook_port: Option<usize>,
     ) -> Result<Self, LowerError> {
         struct RustPortParam {
             name: String,
@@ -739,7 +882,8 @@ impl PortPlan {
         let non_midi_inputs = spec
             .inputs
             .iter()
-            .filter(|p| p.signal != SignalKind::Midi)
+            .enumerate()
+            .filter(|(idx, p)| p.signal != SignalKind::Midi && partials_hook_port != Some(*idx))
             .count();
         let non_midi_outputs = spec
             .outputs
@@ -782,7 +926,19 @@ impl PortPlan {
                 });
                 continue;
             }
-            let (chan_count, blood_ptrs) = match port.signal {
+            if port.signal == SignalKind::Partials && partials_hook_port == Some(pidx) {
+                inputs.push(PortSlot {
+                    signal: SignalKind::Partials,
+                    slot_offset: next_slot,
+                    chan_count: 1,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                next_slot += 1;
+                continue;
+            }
+            let (chan_count, mut blood_ptrs) = match port.signal {
                 SignalKind::Audio => {
                     let ptrs = if pidx == 0 {
                         vec!["in_l".to_string(), "in_r".to_string()]
@@ -836,6 +992,14 @@ impl PortPlan {
                 if pidx == 0 {
                     input_array_param = Some((rust_params[0].name.clone(), k, n));
                 }
+            } else if port.signal == SignalKind::Audio
+                && rust_params[rust_in_idx].chan_count == Some(1)
+                && rust_params[rust_in_idx].is_optional
+            {
+                // Stereo Audio port bound as mono optional sync/sidechain slice (`Option<&[f32]>`),
+                // matching `ctx.input_audio(port).map(|[l, _]| l)`: still reserves 2 ABI slots,
+                // passes channel 0 (`in_l` / `sc_l`) to `dsp_process_planar`.
+                blood_ptrs.truncate(1);
             } else if rust_params[rust_in_idx].chan_count != Some(chan_count) {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "`{struct_name}::{planar_method_name}` input param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
@@ -952,6 +1116,8 @@ impl PortPlan {
             input_array_param,
             transport_param,
             frames_param,
+            is_partials_output_node: false,
+            partials_process_mut_self: false,
         })
     }
 
@@ -994,6 +1160,7 @@ pub(super) enum ValueType {
     OptF64,
     OptU8,
     OptU64,
+    OptPartialSet,
     OptArray(ElemType, usize),
     /// Fixed-capacity static slice value `([T; N], u64)` (e.g. `&'static [u8]` scale tables).
     StaticSlice(ElemType, usize),
@@ -1036,6 +1203,13 @@ impl ValueType {
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U64) {
                     return Some(Self::OptU64);
                 }
+                let inner_unwrapped = match inner_ty {
+                    Type::Reference(r) => &*r.elem,
+                    other => other,
+                };
+                if ElemType::from_syn(inner_unwrapped, helper_map) == Some(ElemType::PartialSet) {
+                    return Some(Self::OptPartialSet);
+                }
                 if let Type::Array(arr) = inner_ty
                     && let Some(n) = eval_const_usize(&arr.len, int_consts)
                     && let Some(e) = ElemType::from_syn(&arr.elem, helper_map)
@@ -1048,9 +1222,14 @@ impl ValueType {
                 && ab.args.len() == 1
                 && let syn::GenericArgument::Type(Type::Array(arr)) = &ab.args[0]
                 && eval_const_usize(&arr.len, int_consts).is_some()
-                && ElemType::from_syn(&arr.elem, helper_map) == Some(ElemType::F32)
             {
-                return Some(Self::Elem(ElemType::F32Buf));
+                match ElemType::from_syn(&arr.elem, helper_map) {
+                    Some(ElemType::F32) => return Some(Self::Elem(ElemType::F32Buf)),
+                    Some(ElemType::TemporalFrame) => {
+                        return Some(Self::Elem(ElemType::TemporalFrameBuf));
+                    }
+                    _ => {}
+                }
             }
             if matches!(seg.arguments, syn::PathArguments::None)
                 && let Some(&aliased) = type_aliases.get(&seg.ident.to_string())
@@ -1233,6 +1412,7 @@ impl ValueType {
             Self::OptF64 => "(bool, f64)".to_string(),
             Self::OptU8 => "(bool, u8)".to_string(),
             Self::OptU64 => "(bool, u64)".to_string(),
+            Self::OptPartialSet => "(bool, PartialSet)".to_string(),
             Self::OptArray(e, n) => format!("(bool, [{}; {n}])", e.blood_name(helpers)),
             Self::StaticSlice(e, n) => format!("([{}; {n}], u64)", e.blood_name(helpers)),
         }
@@ -1310,6 +1490,7 @@ impl ValueType {
             Self::OptF64 => Some("(false, 0.0)".to_string()),
             Self::OptU8 => Some("(false, 0u8)".to_string()),
             Self::OptU64 => Some("(false, 0u64)".to_string()),
+            Self::OptPartialSet => Some("(false, partial_set_default())".to_string()),
             Self::OptArray(e, n) => Some(format!(
                 "(false, [{}; {n}])",
                 e.default_zero_blood(helpers)?
@@ -1341,6 +1522,7 @@ impl ValueType {
             | Self::OptF64
             | Self::OptU8
             | Self::OptU64
+            | Self::OptPartialSet
             | Self::OptArray(_, _)
             | Self::StaticSlice(_, _) => None,
         }
@@ -1351,6 +1533,7 @@ impl ValueType {
             ElemType::Ring
             | ElemType::F32Buf
             | ElemType::U64Buf
+            | ElemType::TemporalFrameBuf
             | ElemType::BlockAllpass
             | ElemType::DelayBank => true,
             ElemType::Helper(hidx) => helpers[hidx].owns_heap,
@@ -1378,7 +1561,12 @@ impl ValueType {
             | ElemType::Curve
             | ElemType::Emphasis
             | ElemType::Shaper
-            | ElemType::TransportState => false,
+            | ElemType::TransportState
+            | ElemType::Partial
+            | ElemType::PartialSet
+            | ElemType::TemporalFrame
+            | ElemType::SpectralShape
+            | ElemType::MorphRecipe => false,
         };
         match self {
             Self::Elem(e)
@@ -1399,7 +1587,7 @@ impl ValueType {
             }
             Self::OptHelper(hidx) => helpers[hidx].owns_heap,
             Self::OptArray(e, _) | Self::StaticSlice(e, _) => elem_is_heap(e),
-            Self::OptF32 | Self::OptF64 | Self::OptU8 | Self::OptU64 => false,
+            Self::OptF32 | Self::OptF64 | Self::OptU8 | Self::OptU64 | Self::OptPartialSet => false,
         }
     }
 }

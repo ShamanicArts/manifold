@@ -28,8 +28,10 @@ pub use adapter::{BloodNodeAdapter, BloodNodeFactory};
 pub use dynamic::{BloodDynamicPack, BloodLibraryHandle};
 #[cfg(feature = "lowerer")]
 pub use lowerer::{
-    CtorArgBinding, LowerConfig, LowerError, LowerMeterSpec, LowerResourceSpec, LowerTailSpec,
-    LoweredBloodPackage, lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
+    CtorArgBinding, LowerCommandSpec, LowerConfig, LowerError, LowerMeterSpec,
+    LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor, LowerResourceSpec,
+    LowerTailSpec, LoweredBloodPackage, lower_rust_dsp_to_blood,
+    lower_rust_dsp_to_blood_oversampled,
 };
 pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
@@ -8600,5 +8602,342 @@ impl BadBufEnum {
         );
         assert!(sm_pkg.lib_blood.contains("hypot_f32("));
         assert!(sm_pkg.lib_blood.contains("twiddle: [(f32, f32); 256]"));
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round19_and_wave_p3_partials_regressions() {
+        use crate::lowerer::{
+            CtorArgBinding, LowerCommandSpec, LowerConfig, LowerPartialResourceSpec,
+            LowerPartialsInputHook, LowerPostCtor, LowerTailSpec, lower_rust_dsp_to_blood,
+        };
+        use manifold_node::custom_node::{CustomNodeSpec, CustomPortSpec, NodeCapabilities};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r19_stereo".into(),
+            display_name: "R19 Stereo".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+
+        // 1. Round 19 P1 #1–#4:
+        //    - hypot_f64 guards ±inf so hypot(inf, inf) / hypot(inf, NaN) return +inf
+        //    - Pattern 0-buf-enum freezes __bec_ before binding loop index `i`
+        //    - Pure `&[usize]` / `&[(f32, f32)]` slice free fns route to slice_free_fns
+        //    - const bool generic param named `input` does not trip caller's planar guard
+        //    - Untyped `let mut best = None; best = Some(1.0_f64);` infers `OptF64` (`(bool, f64)`)
+        let r19_src = r#"
+fn lookup_idx(idxs: &[usize], k: usize) -> usize { idxs[k] }
+fn lookup_tw<const input: bool>(tw: &[(f32, f32)], k: usize) -> f32 {
+    if input { tw[k].0 } else { tw[k].1 }
+}
+pub struct R19Probe {
+    buf: Vec<f32>,
+    idxs: Vec<usize>,
+    tw: Vec<(f32, f32)>,
+}
+impl R19Probe {
+    pub fn new(_sr: f32) -> Self {
+        let mut tw = Vec::with_capacity(4);
+        for k in 0..4 {
+            tw.push((k as f32, -(k as f32)));
+        }
+        Self {
+            buf: vec![0.0; 4],
+            idxs: vec![0usize; 4],
+            tw,
+        }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        for (mut i, w) in self.buf.iter_mut().enumerate() {
+            i += 1;
+            *w = i as f32;
+        }
+        let mut best = None;
+        best = Some(1.5_f64);
+        let b = best.unwrap_or(0.0_f64) as f32;
+        let idx = lookup_idx(&self.idxs, 0);
+        let t = lookup_tw::<true>(&self.tw, idx);
+        let h = t.hypot(b);
+        let n = output[0].len();
+        for f in 0..n {
+            output[0][f] = input[0][f] + h;
+            output[1][f] = input[1][f];
+        }
+    }
+}
+"#;
+        let r19_pkg =
+            lower_rust_dsp_to_blood(r19_src, &LowerConfig::for_spec("r19_probe", &stereo_spec))
+                .expect("R19 P1 regressions must lower cleanly");
+        assert!(
+            r19_pkg
+                .lib_blood
+                .contains("if a == (1.0 / 0.0) || b == (1.0 / 0.0) { return 1.0 / 0.0 }")
+        );
+        assert!(r19_pkg.lib_blood.contains("let __bec_"));
+        assert!(r19_pkg.lib_blood.contains("fn fn_lookup_idx_ubuf("));
+        assert!(r19_pkg.lib_blood.contains("fn fn_lookup_tw_t_p4("));
+        assert!(
+            r19_pkg
+                .lib_blood
+                .contains("let best: (bool, f64) = (false, 0.0)")
+        );
+
+        // 2. Non-tail `return` inside `get_mut().map().unwrap_or()` MUST fail closed,
+        //    and shadowing receiver inside `get_mut().map()` MUST fail closed.
+        let bad_non_tail_ret = r#"
+pub struct BadRet { p: [f32; 4] }
+impl BadRet {
+    pub fn new(_sr: f32) -> Self { Self { p: [0.0; 4] } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        let ok = self.p.get_mut(id as usize).map(|s| {
+            *s = match id { 0 => v, _ => return false };
+            true
+        }).unwrap_or(false);
+        ok
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_non_tail_ret,
+                &LowerConfig::for_spec("bad_non_tail_ret", &stereo_spec)
+            )
+            .is_err(),
+            "non-tail return inside get_mut().map().unwrap_or() must fail closed"
+        );
+
+        let bad_shadow_loop = r#"
+pub struct BadShadow { dummy: f32 }
+impl BadShadow {
+    pub fn new(_sr: f32) -> Self { Self { dummy: 0.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let mut arr = [0.0f32; 4];
+        for p in &mut arr[..4] {
+            let arr = [9.0f32; 4];
+            *p = arr[0];
+        }
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_shadow_loop,
+                &LowerConfig::for_spec("bad_shadow_loop", &stereo_spec)
+            )
+            .is_err(),
+            "shadowing aliased array inside mutable prefix loop must fail closed"
+        );
+
+        // 3. Capability validation: `partial_target_slots > 0` without `partial_resource`
+        //    and `transfers_state: true` without `partial_target_slots > 0` MUST fail closed.
+        let minimal_src = r#"
+pub struct Minimal { g: f32 }
+impl Minimal {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                minimal_src,
+                &LowerConfig {
+                    capabilities: NodeCapabilities {
+                        partial_target_slots: 1,
+                        ..NodeCapabilities::NONE
+                    },
+                    ..LowerConfig::for_spec("bad_cap_ps", &stereo_spec)
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            lower_rust_dsp_to_blood(
+                minimal_src,
+                &LowerConfig {
+                    capabilities: NodeCapabilities {
+                        transfers_state: true,
+                        ..NodeCapabilities::NONE
+                    },
+                    ..LowerConfig::for_spec("bad_cap_ts", &stereo_spec)
+                }
+            )
+            .is_err()
+        );
+
+        // 4. All 6 Wave P3 real spectral partials nodes lower cleanly with `plane_floats(mf) >= 131`.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sb_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/sine_bank.rs"))
+                .unwrap();
+        let sb_rust = manifold_pack_spectral::pack::sine_bank_factory();
+        let sb_pkg = lower_rust_dsp_to_blood(
+            &sb_src,
+            &LowerConfig {
+                struct_name: Some("SineBank"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 11]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Infinite,
+                partials_input_hook: Some(LowerPartialsInputHook {
+                    port_idx: 1,
+                    method: "load_partials".into(),
+                }),
+                partial_resource: Some(LowerPartialResourceSpec {
+                    slot: Some(0),
+                    method: "load_partials".into(),
+                }),
+                post_ctor: LowerPostCtor::PreloadSingleSine("load_partials"),
+                ..LowerConfig::for_factory("lowered_p3_sb", &sb_rust)
+            },
+        )
+        .expect("lower SineBank");
+        assert!(
+            sb_pkg
+                .lib_blood
+                .contains("if mf < 131u64 { 131u64 } else { mf }")
+        );
+        assert!(sb_pkg.lib_blood.contains("seen_partials_rev: u32"));
+        assert!(sb_pkg.lib_blood.contains("parse_partial_resource("));
+
+        let pn_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/partial_nodes.rs"),
+        )
+        .unwrap();
+        let st_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/spectral_targets.rs"),
+        )
+        .unwrap();
+        let tp_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/temporal_partials.rs"),
+        )
+        .unwrap();
+
+        let pset_rust = manifold_pack_spectral::pack::partial_set_factory();
+        let pset_pkg = lower_rust_dsp_to_blood(
+            &pn_src,
+            &LowerConfig {
+                struct_name: Some("PartialSource"),
+                partial_resource: Some(LowerPartialResourceSpec {
+                    slot: Some(0),
+                    method: "load".into(),
+                }),
+                ..LowerConfig::for_factory("lowered_p3_pset", &pset_rust)
+            },
+        )
+        .expect("lower PartialSource");
+        assert!(pset_pkg.lib_blood.contains("bump_partials_rev("));
+        assert!(pset_pkg.lib_blood.contains("pack_partial_set("));
+
+        let pshape_rust = manifold_pack_spectral::pack::partial_shape_factory();
+        let _ = lower_rust_dsp_to_blood(
+            &pn_src,
+            &LowerConfig {
+                struct_name: Some("PartialShape"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "SHAPE_DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                extra_sources: vec![&st_src],
+                ..LowerConfig::for_factory("lowered_p3_pshape", &pshape_rust)
+            },
+        )
+        .expect("lower PartialShape");
+
+        let pdrive_rust = manifold_pack_spectral::pack::partial_drive_factory();
+        let _ = lower_rust_dsp_to_blood(
+            &pn_src,
+            &LowerConfig {
+                struct_name: Some("PartialDrive"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DRIVE_DEFAULTS".into(),
+                    blood_type: "[f32; 2]".into(),
+                    clamp_range: None,
+                }],
+                extra_sources: vec![&st_src],
+                ..LowerConfig::for_factory("lowered_p3_pdrive", &pdrive_rust)
+            },
+        )
+        .expect("lower PartialDrive");
+
+        let pmorph_rust = manifold_pack_spectral::pack::partial_morph_factory();
+        let _ = lower_rust_dsp_to_blood(
+            &pn_src,
+            &LowerConfig {
+                struct_name: Some("PartialMorph"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "MORPH_DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                extra_sources: vec![&st_src],
+                ..LowerConfig::for_factory("lowered_p3_pmorph", &pmorph_rust)
+            },
+        )
+        .expect("lower PartialMorph");
+
+        let tres_rust = manifold_pack_spectral::pack::temporal_resynth_factory();
+        let tres_pkg = lower_rust_dsp_to_blood(
+            &pn_src,
+            &LowerConfig {
+                struct_name: Some("TemporalResynth"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "TEMPORAL_DEFAULTS".into(),
+                    blood_type: "[f32; 3]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Infinite,
+                partial_resource: Some(LowerPartialResourceSpec {
+                    slot: None,
+                    method: "load_frame".into(),
+                }),
+                commands: vec![LowerCommandSpec {
+                    opcode: 1,
+                    method: "clear".into(),
+                }],
+                extra_sources: vec![&tp_src],
+                ..LowerConfig::for_factory("lowered_p3_tres", &tres_rust)
+            },
+        )
+        .expect("lower TemporalResynth");
+        assert!(
+            tres_pkg
+                .lib_blood
+                .contains("temporal_frame_buf_new(128u64)")
+        );
+        assert!(
+            tres_pkg
+                .lib_blood
+                .contains("temporal_frame_buf_get_bounded(")
+        );
+        assert!(tres_pkg.lib_blood.contains("dsp_clear(mut dsp)"));
+        assert!(!tres_pkg.lib_blood.contains("analyze_temporal_stereo"));
     }
 }
