@@ -17,6 +17,11 @@ const PI_F64: f64 = 3.14159265358979323846
 const TAU_F64: f64 = 6.28318530717958647692
 const SQRT_2_F64: f64 = 1.41421356237309504880
 const FRAC_1_PI_F32: f32 = 0.3183098861837907f32
+const FRAC_2_PI_F32: f32 = 0.6366197723675814f32
+
+@inline fn cosh_f64(x: f64) -> f64 { 0.5 * (std.f64.exp(x) + std.f64.exp(0.0 - x)) }
+@inline fn log10_f64(x: f64) -> f64 { std.f64.ln(x) * 0.43429448190325182765 }
+@inline fn ln_1p_f32(x: f32) -> f32 { std.f64.ln(1.0 + x.to_f64()).to_f32() }
 
 @inline fn is_finite_f32(x: f32) -> bool { (x - x) == 0.0f32 }
 @inline fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 - x } else { x } }
@@ -679,6 +684,327 @@ fn parse_json_f32(ptr: std.ffi.Ptr<u8>, len: u64, key: str, fallback: f32) -> f3
     fallback
 }
 
+"#;
+
+pub const BLOOD_SIMD4_HELPERS: &str = r#"
+@repr(C) @derive(Copy)
+pub struct Simd4 {
+    v: [f32; 4],
+}
+
+@inline fn simd4_zero() -> Simd4 { Simd4 { v: [0.0f32, 0.0f32, 0.0f32, 0.0f32] } }
+@inline fn simd4_splat(x: f32) -> Simd4 { Simd4 { v: [x, x, x, x] } }
+@inline fn simd4_new(a: f32, b: f32, c: f32, d: f32) -> Simd4 { Simd4 { v: [a, b, c, d] } }
+@inline fn simd4_load(src: [f32; 4]) -> Simd4 { Simd4 { v: src } }
+@inline fn simd4_to_array(a: Simd4) -> [f32; 4] { a.v }
+@inline fn simd4_add(a: Simd4, b: Simd4) -> Simd4 {
+    Simd4 { v: [a.v[0u64] + b.v[0u64], a.v[1u64] + b.v[1u64], a.v[2u64] + b.v[2u64], a.v[3u64] + b.v[3u64]] }
+}
+@inline fn simd4_sub(a: Simd4, b: Simd4) -> Simd4 {
+    Simd4 { v: [a.v[0u64] - b.v[0u64], a.v[1u64] - b.v[1u64], a.v[2u64] - b.v[2u64], a.v[3u64] - b.v[3u64]] }
+}
+@inline fn simd4_mul(a: Simd4, b: Simd4) -> Simd4 {
+    Simd4 { v: [a.v[0u64] * b.v[0u64], a.v[1u64] * b.v[1u64], a.v[2u64] * b.v[2u64], a.v[3u64] * b.v[3u64]] }
+}
+@inline fn simd4_mul_add(a: Simd4, b: Simd4, c: Simd4) -> Simd4 {
+    Simd4 {
+        v: [
+            a.v[0u64] * b.v[0u64] + c.v[0u64],
+            a.v[1u64] * b.v[1u64] + c.v[1u64],
+            a.v[2u64] * b.v[2u64] + c.v[2u64],
+            a.v[3u64] * b.v[3u64] + c.v[3u64],
+        ]
+    }
+}
+@inline fn simd4_max(a: Simd4, b: Simd4) -> Simd4 {
+    Simd4 { v: [max_f32(a.v[0u64], b.v[0u64]), max_f32(a.v[1u64], b.v[1u64]), max_f32(a.v[2u64], b.v[2u64]), max_f32(a.v[3u64], b.v[3u64])] }
+}
+@inline fn simd4_sqrt(a: Simd4) -> Simd4 {
+    Simd4 { v: [std.f32.sqrt(a.v[0u64]), std.f32.sqrt(a.v[1u64]), std.f32.sqrt(a.v[2u64]), std.f32.sqrt(a.v[3u64])] }
+}
+@inline fn simd4_hsum(a: Simd4) -> f32 {
+    (a.v[0u64] + a.v[2u64]) + (a.v[1u64] + a.v[3u64])
+}
+"#;
+
+pub const BLOOD_OVERSAMPLE_HELPERS: &str = r#"
+const OS_MAX_SIDE: u64 = 16u64
+const OS_MAX_HISTORY: u64 = 32u64
+const OS_STAGE1_SIDE: u64 = 15u64
+const OS_STAGE2_SIDE: u64 = 7u64
+
+@inline
+fn os_bessel_i0(x: f64) -> f64 {
+    let q: f64 = 0.25 * x * x
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    let k: u64 = 1u64
+    while k < 64u64 {
+        let kf: f64 = (k * k).to_f64()
+        term = term * (q / kf)
+        sum = sum + term
+        if term < sum * 1.0e-17 {
+            break
+        }
+        k = k + 1u64
+    }
+    sum
+}
+
+@inline
+fn os_kaiser_beta(attenuation_db: f64) -> f64 {
+    if attenuation_db > 50.0 {
+        0.1102 * (attenuation_db - 8.7)
+    } else if attenuation_db >= 21.0 {
+        0.5842 * std.f64.pow(attenuation_db - 21.0, 0.4) + 0.07886 * (attenuation_db - 21.0)
+    } else {
+        0.0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct HalfBandTaps {
+    side: u64,
+    taps: [f32; 16],
+}
+
+@overflow(wrap)
+fn half_band_taps_design(side: u64, attenuation_db: f64) -> HalfBandTaps {
+    let centre: f64 = (2u64 * side - 1u64).to_f64()
+    let beta: f64 = os_kaiser_beta(attenuation_db)
+    let window_norm: f64 = os_bessel_i0(beta)
+    let raw: [f64; 16] = [0.0; 16]
+    let j: u64 = 0u64
+    while j < side {
+        let offset: f64 = (2u64 * j + 1u64).to_f64()
+        let sign: f64 = if (j & 1u64) == 0u64 { 1.0 } else { -1.0 }
+        let ideal: f64 = sign / (PI_F64 * offset)
+        let ratio: f64 = offset / centre
+        let window: f64 = os_bessel_i0(beta * std.f64.sqrt(max_f64(1.0 - ratio * ratio, 0.0))) / window_norm
+        raw[j] = ideal * window
+        j = j + 1u64
+    }
+    let side_sum: f64 = 0.0
+    let s: u64 = 0u64
+    while s < side {
+        side_sum = side_sum + raw[s]
+        s = s + 1u64
+    }
+    let scale: f64 = 0.25 / side_sum
+    let taps: [f32; 16] = [0.0f32; 16]
+    let k: u64 = 0u64
+    while k < side {
+        taps[k] = (raw[k] * scale).to_f32()
+        k = k + 1u64
+    }
+    HalfBandTaps { side: side, taps: taps }
+}
+
+@inline @overflow(wrap)
+fn half_band_taps_centre(t: HalfBandTaps) -> u64 {
+    2u64 * t.side - 1u64
+}
+
+@repr(C) @derive(Copy)
+pub struct OsHistory {
+    len: u64,
+    position: u64,
+    samples: [f32; 64],
+}
+
+fn os_history_new(len: u64) -> OsHistory {
+    OsHistory { len: len, position: 0u64, samples: [0.0f32; 64] }
+}
+
+fn os_history_reset(mut h: OsHistory) {
+    h.position = 0u64
+    h.samples = [0.0f32; 64]
+}
+
+@inline @overflow(wrap)
+fn os_history_push(mut h: OsHistory, value: f32) {
+    if h.position == 0u64 {
+        h.position = h.len - 1u64
+    } else {
+        h.position = h.position - 1u64
+    }
+    h.samples[h.position] = value
+    h.samples[h.position + h.len] = value
+}
+
+@inline @overflow(wrap)
+fn half_band_symmetric_sum(t: HalfBandTaps, h: OsHistory) -> f32 {
+    let side: u64 = t.side
+    let pos: u64 = h.position
+    let sum: f32 = 0.0f32
+    let j: u64 = 0u64
+    while j < side {
+        let a: f32 = h.samples[pos + side - 1u64 - j]
+        let b: f32 = h.samples[pos + side + j]
+        sum = sum + t.taps[j] * (a + b)
+        j = j + 1u64
+    }
+    sum
+}
+
+@repr(C) @derive(Copy)
+pub struct OsInterpolator {
+    taps: HalfBandTaps,
+    history: [OsHistory; 2],
+}
+
+fn os_interp_new(taps: HalfBandTaps) -> OsInterpolator {
+    let h: OsHistory = os_history_new(2u64 * taps.side)
+    OsInterpolator { taps: taps, history: [h, h] }
+}
+
+fn os_interp_reset(mut ip: OsInterpolator) {
+    os_history_reset(mut ip.history[0u64])
+    os_history_reset(mut ip.history[1u64])
+}
+
+@inline @overflow(wrap)
+fn os_interp_process(mut ip: OsInterpolator, input: [f32; 2]) -> [[f32; 2]; 2] {
+    let even: [f32; 2] = [0.0f32; 2]
+    let odd: [f32; 2] = [0.0f32; 2]
+    let ch: u64 = 0u64
+    while ch < 2u64 {
+        os_history_push(mut ip.history[ch], input[ch])
+        even[ch] = 2.0f32 * half_band_symmetric_sum(ip.taps, ip.history[ch])
+        odd[ch] = ip.history[ch].samples[ip.history[ch].position + ip.taps.side - 1u64]
+        ch = ch + 1u64
+    }
+    [even, odd]
+}
+
+@repr(C) @derive(Copy)
+pub struct OsDecimator {
+    taps: HalfBandTaps,
+    even: [OsHistory; 2],
+    odd: [OsHistory; 2],
+}
+
+fn os_decim_new(taps: HalfBandTaps) -> OsDecimator {
+    let e: OsHistory = os_history_new(2u64 * taps.side)
+    let o: OsHistory = os_history_new(taps.side)
+    OsDecimator { taps: taps, even: [e, e], odd: [o, o] }
+}
+
+fn os_decim_reset(mut d: OsDecimator) {
+    os_history_reset(mut d.even[0u64])
+    os_history_reset(mut d.even[1u64])
+    os_history_reset(mut d.odd[0u64])
+    os_history_reset(mut d.odd[1u64])
+}
+
+@inline @overflow(wrap)
+fn os_decim_process(mut d: OsDecimator, even: [f32; 2], odd: [f32; 2]) -> [f32; 2] {
+    let out: [f32; 2] = [0.0f32; 2]
+    let ch: u64 = 0u64
+    while ch < 2u64 {
+        os_history_push(mut d.even[ch], even[ch])
+        let centre: f32 = d.odd[ch].samples[d.odd[ch].position + d.taps.side - 1u64]
+        out[ch] = 0.5f32 * centre + half_band_symmetric_sum(d.taps, d.even[ch])
+        os_history_push(mut d.odd[ch], odd[ch])
+        ch = ch + 1u64
+    }
+    out
+}
+
+@repr(C) @derive(Copy)
+pub struct Decimator2x {
+    down1: OsDecimator,
+}
+
+fn decimator2x_new() -> Decimator2x {
+    let stage1: HalfBandTaps = half_band_taps_design(OS_STAGE1_SIDE, 110.0)
+    Decimator2x { down1: os_decim_new(stage1) }
+}
+
+fn decimator2x_reset(mut d: Decimator2x) {
+    os_decim_reset(mut d.down1)
+}
+
+@inline
+fn decimator2x_process(mut d: Decimator2x, samples: [[f32; 2]; 2]) -> [f32; 2] {
+    os_decim_process(mut d.down1, samples[0u64], samples[1u64])
+}
+
+@repr(C) @derive(Copy)
+pub struct Decimator4x {
+    down2: OsDecimator,
+    down1: OsDecimator,
+}
+
+fn decimator4x_new() -> Decimator4x {
+    let stage1: HalfBandTaps = half_band_taps_design(OS_STAGE1_SIDE, 110.0)
+    let stage2: HalfBandTaps = half_band_taps_design(OS_STAGE2_SIDE, 110.0)
+    Decimator4x { down2: os_decim_new(stage2), down1: os_decim_new(stage1) }
+}
+
+fn decimator4x_reset(mut d: Decimator4x) {
+    os_decim_reset(mut d.down2)
+    os_decim_reset(mut d.down1)
+}
+
+@inline
+fn decimator4x_process(mut d: Decimator4x, samples: [[f32; 2]; 4]) -> [f32; 2] {
+    let m0: [f32; 2] = os_decim_process(mut d.down2, samples[0u64], samples[1u64])
+    let m1: [f32; 2] = os_decim_process(mut d.down2, samples[2u64], samples[3u64])
+    os_decim_process(mut d.down1, m0, m1)
+}
+
+@repr(C) @derive(Copy)
+pub struct Oversampler2x {
+    up: OsInterpolator,
+    down: OsDecimator,
+}
+
+fn oversampler2x_new() -> Oversampler2x {
+    let taps: HalfBandTaps = half_band_taps_design(OS_STAGE1_SIDE, 110.0)
+    Oversampler2x { up: os_interp_new(taps), down: os_decim_new(taps) }
+}
+
+fn oversampler2x_reset(mut o: Oversampler2x) {
+    os_interp_reset(mut o.up)
+    os_decim_reset(mut o.down)
+}
+
+@inline fn oversampler2x_latency(o: Oversampler2x) -> u64 { half_band_taps_centre(o.up.taps) }
+
+@repr(C) @derive(Copy)
+pub struct Oversampler4x {
+    up1: OsInterpolator,
+    up2: OsInterpolator,
+    down2: OsDecimator,
+    down1: OsDecimator,
+    align: [f32; 2],
+}
+
+fn oversampler4x_new() -> Oversampler4x {
+    let stage1: HalfBandTaps = half_band_taps_design(OS_STAGE1_SIDE, 110.0)
+    let stage2: HalfBandTaps = half_band_taps_design(OS_STAGE2_SIDE, 110.0)
+    Oversampler4x {
+        up1: os_interp_new(stage1),
+        up2: os_interp_new(stage2),
+        down2: os_decim_new(stage2),
+        down1: os_decim_new(stage1),
+        align: [0.0f32; 2],
+    }
+}
+
+fn oversampler4x_reset(mut o: Oversampler4x) {
+    os_interp_reset(mut o.up1)
+    os_interp_reset(mut o.up2)
+    os_decim_reset(mut o.down2)
+    os_decim_reset(mut o.down1)
+    o.align = [0.0f32; 2]
+}
+
+@inline @overflow(wrap)
+fn oversampler4x_latency(o: Oversampler4x) -> u64 {
+    (2u64 * half_band_taps_centre(o.up1.taps) + half_band_taps_centre(o.up2.taps) + 1u64) / 2u64
+}
 "#;
 
 pub const RT_MEM_C: &str = include_str!("rt_mem.c");
