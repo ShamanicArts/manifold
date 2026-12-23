@@ -3215,6 +3215,107 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         assert!(fd_pkg.lib_blood.contains("out1_l: std.ffi.MutPtr<f32>"));
     }
 
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_wave_b_multi_bus_mixers_and_modal_bank() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. BusMixer: 8-bus bundled optional stereo inputs `[Option<[&[f32]; 2]>; 8]` + range match + `.any()`
+        let bm_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/bus_mixer.rs"))
+                .expect("read bus_mixer.rs");
+        let bm_rust = manifold_pack_daw::pack::bus_mixer_factory();
+        let bm_pkg = lower_rust_dsp_to_blood(
+            &bm_src,
+            &LowerConfig {
+                package_name: "lowered_bus_mixer",
+                struct_name: Some("BusMixer"),
+                spec: bm_rust.spec(),
+                ctor_args: vec![],
+                meter_method: Some("meter"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower bus_mixer.rs");
+        assert!(bm_pkg.lib_blood.contains("in7_r: std.ffi.Ptr<f32>"));
+        assert!(bm_pkg.lib_blood.contains("idx >= 0u64 && idx <= 7u64"));
+
+        // 2. CrossfadeRouter: 4-bus bundled stereo inputs + dynamic `inputs[idx].map_or(...)`
+        let cr_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/crossfade_router.rs"))
+                .expect("read crossfade_router.rs");
+        let cr_rust = manifold_pack_daw::pack::crossfade_router_factory();
+        let cr_pkg = lower_rust_dsp_to_blood(
+            &cr_src,
+            &LowerConfig {
+                package_name: "lowered_crossfade_router",
+                struct_name: Some("CrossfadeRouter"),
+                spec: cr_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower crossfade_router.rs");
+        assert!(cr_pkg.lib_blood.contains("in3_r: std.ffi.Ptr<f32>"));
+        assert!(cr_pkg.lib_blood.contains("== 3u64 && !in3_l.is_null()"));
+
+        // 3. FoaMixer: 4-bus bundled FOA inputs (16 contiguous input planes + 4 output planes) + `ow[i] += ...`
+        let fm_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_mixer.rs"))
+                .expect("read foa_mixer.rs");
+        let fm_rust = manifold_pack_spatial::pack::foa_mixer_factory();
+        let fm_pkg = lower_rust_dsp_to_blood(
+            &fm_src,
+            &LowerConfig {
+                package_name: "lowered_foa_mixer",
+                struct_name: Some("FoaMixer"),
+                spec: fm_rust.spec(),
+                ctor_args: vec![],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower foa_mixer.rs");
+        assert!(fm_pkg.lib_blood.contains("foa_in3_3: std.ffi.Ptr<f32>"));
+        assert!(fm_pkg.lib_blood.contains("foa_out_0.read_at("));
+
+        // 4. ModalBank: const struct array `GEOMETRIES: [ModeTable; 6]` + `powi` + `step_by` + chained `.all()`
+        let mb_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/modal_bank.rs"))
+                .expect("read modal_bank.rs");
+        let mb_rust = manifold_pack_fx::pack::modal_bank_factory();
+        let mb_pkg = lower_rust_dsp_to_blood(
+            &mb_src,
+            &LowerConfig {
+                package_name: "lowered_modal_bank",
+                struct_name: Some("ModalBank"),
+                spec: mb_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Seconds(6.0),
+            },
+        )
+        .expect("lower modal_bank.rs");
+        assert!(
+            mb_pkg
+                .lib_blood
+                .contains("const GEOMETRIES: [ModeTable; 6]")
+        );
+        assert!(mb_pkg.lib_blood.contains("powi_f32("));
+        assert!(mb_pkg.lib_blood.contains("FRAC_PI_4_F32"));
+    }
+
     #[test]
     fn promotion_pack_filters_targets_rejects_traversal_and_falls_back_cleanly() {
         let dir = std::env::temp_dir().join(format!(

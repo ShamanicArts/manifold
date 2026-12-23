@@ -242,6 +242,9 @@ struct PortPlan {
     inputs: Vec<PortSlot>,
     outputs: Vec<PortSlot>,
     total_chans: usize,
+    /// When `process_planar` bundles all `K` homogeneous input ports into a single
+    /// array parameter `inputs: [Option<[&[f32]; N]>; K]`, records `(param_name, K, N)`.
+    input_array_param: Option<(String, usize, usize)>,
 }
 
 fn rust_port_param_chan_count(ty: &Type, int_consts: &HashMap<String, usize>) -> Option<usize> {
@@ -264,6 +267,19 @@ fn rust_port_param_chan_count(ty: &Type, int_consts: &HashMap<String, usize>) ->
     }
 }
 
+/// Detect `[Option<[&[f32]; N]>; K]` or `[[&[f32]; N]; K]` -> `Some((K, N))`.
+fn rust_input_port_array_shape(
+    ty: &Type,
+    int_consts: &HashMap<String, usize>,
+) -> Option<(usize, usize)> {
+    let Type::Array(outer) = ty else {
+        return None;
+    };
+    let port_count = eval_const_usize(&outer.len, int_consts)?;
+    let chan_count = rust_port_param_chan_count(&outer.elem, int_consts)?;
+    Some((port_count, chan_count))
+}
+
 impl PortPlan {
     fn build(
         spec: &CustomNodeSpec,
@@ -272,18 +288,35 @@ impl PortPlan {
         struct_name: &str,
         planar_method_name: &str,
     ) -> Result<Self, LowerError> {
-        let mut rust_params: Vec<(String, Option<usize>)> = Vec::new();
+        struct RustPortParam {
+            name: String,
+            chan_count: Option<usize>,
+            array_shape: Option<(usize, usize)>,
+        }
+        let mut rust_params: Vec<RustPortParam> = Vec::new();
         for arg in &process_planar_fn.sig.inputs {
             if let FnArg::Typed(pt) = arg {
-                let pname = match &*pt.pat {
+                let name = match &*pt.pat {
                     Pat::Ident(pi) => pi.ident.to_string(),
                     _ => "_".to_string(),
                 };
-                let ch_count = rust_port_param_chan_count(&pt.ty, int_consts);
-                rust_params.push((pname, ch_count));
+                rust_params.push(RustPortParam {
+                    name,
+                    chan_count: rust_port_param_chan_count(&pt.ty, int_consts),
+                    array_shape: rust_input_port_array_shape(&pt.ty, int_consts),
+                });
             }
         }
-        let expected_params = spec.inputs.len() + spec.outputs.len();
+        let bundled_inputs = !spec.inputs.is_empty()
+            && rust_params.len() == 1 + spec.outputs.len()
+            && rust_params[0]
+                .array_shape
+                .is_some_and(|(k, _)| k == spec.inputs.len());
+        let expected_params = if bundled_inputs {
+            1 + spec.outputs.len()
+        } else {
+            spec.inputs.len() + spec.outputs.len()
+        };
         if rust_params.len() != expected_params {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`{struct_name}::{planar_method_name}` has {} non-self parameters, expected {expected_params} for spec ({} in, {} out)",
@@ -295,6 +328,7 @@ impl PortPlan {
 
         let mut next_slot = 0usize;
         let mut inputs = Vec::with_capacity(spec.inputs.len());
+        let mut input_array_param = None;
         for (pidx, port) in spec.inputs.iter().enumerate() {
             let (chan_count, blood_ptrs) = match port.signal {
                 SignalKind::Audio => {
@@ -339,17 +373,33 @@ impl PortPlan {
                     )));
                 }
             };
-            if rust_params[pidx].1 != Some(chan_count) {
+            if bundled_inputs {
+                let (k, n) = rust_params[0].array_shape.unwrap();
+                if n != chan_count {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "`{struct_name}::{planar_method_name}` bundled input param `{}` channel count {n} does not match spec signal `{:?}` ({chan_count} ch)",
+                        rust_params[0].name, port.signal
+                    )));
+                }
+                if pidx == 0 {
+                    input_array_param = Some((rust_params[0].name.clone(), k, n));
+                }
+            } else if rust_params[pidx].chan_count != Some(chan_count) {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "`{struct_name}::{planar_method_name}` input param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
-                    rust_params[pidx].0, rust_params[pidx].1, port.signal
+                    rust_params[pidx].name, rust_params[pidx].chan_count, port.signal
                 )));
             }
+            let rparam = if bundled_inputs {
+                format!("{}[{pidx}]", rust_params[0].name)
+            } else {
+                rust_params[pidx].name.clone()
+            };
             inputs.push(PortSlot {
                 signal: port.signal,
                 slot_offset: next_slot,
                 chan_count,
-                rust_param: rust_params[pidx].0.clone(),
+                rust_param: rparam,
                 blood_ptrs,
             });
             next_slot += chan_count;
@@ -361,6 +411,7 @@ impl PortPlan {
                 "lowerer requires at least 1 output port for `{struct_name}`"
             )));
         }
+        let out_param_base = if bundled_inputs { 1 } else { spec.inputs.len() };
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         for (pidx, port) in spec.outputs.iter().enumerate() {
             let (chan_count, blood_ptrs) = match port.signal {
@@ -404,18 +455,18 @@ impl PortPlan {
                     )));
                 }
             };
-            let param_idx = spec.inputs.len() + pidx;
-            if rust_params[param_idx].1 != Some(chan_count) {
+            let param_idx = out_param_base + pidx;
+            if rust_params[param_idx].chan_count != Some(chan_count) {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "`{struct_name}::{planar_method_name}` output param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
-                    rust_params[param_idx].0, rust_params[param_idx].1, port.signal
+                    rust_params[param_idx].name, rust_params[param_idx].chan_count, port.signal
                 )));
             }
             outputs.push(PortSlot {
                 signal: port.signal,
                 slot_offset: next_slot,
                 chan_count,
-                rust_param: rust_params[param_idx].0.clone(),
+                rust_param: rust_params[param_idx].name.clone(),
                 blood_ptrs,
             });
             next_slot += chan_count;
@@ -425,6 +476,7 @@ impl PortPlan {
             inputs,
             outputs,
             total_chans: next_slot,
+            input_array_param,
         })
     }
 
@@ -949,6 +1001,7 @@ pub fn lower_rust_dsp_to_blood(
         output_buf_bindings: HashMap::new(),
         deref_out_bindings: HashMap::new(),
         mut_ref_aliases: HashMap::new(),
+        active_opt_input_port: None,
         shadowed_planar_args: HashSet::new(),
         key_planar_active: false,
         binding_epochs: HashMap::new(),
@@ -1029,7 +1082,20 @@ pub fn lower_rust_dsp_to_blood(
 
     out.push_str(BLOOD_RUNTIME_HELPERS);
 
-    // Emit top-level constants (scalar, fixed arrays, and tuple arrays like `LIMITS`).
+    // Emit same-file `Copy` helper struct declarations BEFORE top-level `const`s so
+    // constant arrays of helper structs (e.g. `const GEOMETRIES: [ModeTable; 6]`) resolve.
+    for hidx in 0..ctx.helpers.len() {
+        let hname = ctx.helpers[hidx].name.clone();
+        let hfields = ctx.helpers[hidx].fields.clone();
+        writeln!(out, "@repr(C) @derive(Copy)").unwrap();
+        writeln!(out, "pub struct {hname} {{").unwrap();
+        for (fname, fty) in &hfields {
+            writeln!(out, "    {fname}: {},", fty.blood_name(&ctx.helpers)).unwrap();
+        }
+        writeln!(out, "}}\n").unwrap();
+    }
+
+    // Emit top-level constants (scalar, fixed arrays, tuple arrays, and helper struct arrays).
     for c in &consts {
         let name = c.ident.to_string();
         if let Some(vt) = ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map) {
@@ -1044,17 +1110,11 @@ pub fn lower_rust_dsp_to_blood(
     }
     writeln!(out).unwrap();
 
-    // Emit same-file `Copy` helper structs and their inherent methods before free/DSP fns.
+    // Emit helper struct `default()` and inherent methods (after consts so they can reference consts).
     for hidx in 0..ctx.helpers.len() {
         let hname = ctx.helpers[hidx].name.clone();
         let hfields = ctx.helpers[hidx].fields.clone();
         let has_default = ctx.helpers[hidx].has_default;
-        writeln!(out, "@repr(C) @derive(Copy)").unwrap();
-        writeln!(out, "pub struct {hname} {{").unwrap();
-        for (fname, fty) in &hfields {
-            writeln!(out, "    {fname}: {},", fty.blood_name(&ctx.helpers)).unwrap();
-        }
-        writeln!(out, "}}\n").unwrap();
         if has_default {
             let mut inits = Vec::with_capacity(hfields.len());
             for (fname, fty) in &hfields {
@@ -1151,6 +1211,7 @@ pub fn lower_rust_dsp_to_blood(
                 | "transfer_state_from"
                 | "processing_state"
                 | "restore_processing_state"
+                | "set_custom_modes"
         ) {
             continue;
         }
@@ -1233,6 +1294,7 @@ struct EmitCtx {
     output_buf_bindings: HashMap<String, String>,
     deref_out_bindings: HashMap<String, (String, String)>,
     mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    active_opt_input_port: Option<(String, PortSlot)>,
     shadowed_planar_args: HashSet<String>,
     key_planar_active: bool,
     binding_epochs: HashMap<String, u64>,
@@ -1281,9 +1343,21 @@ impl EmitCtx {
         self.output_buf_bindings.remove(name);
         self.deref_out_bindings.remove(name);
         self.mut_ref_aliases.remove(name);
+        if self
+            .active_opt_input_port
+            .as_ref()
+            .is_some_and(|(n, _)| n == name)
+        {
+            self.active_opt_input_port = None;
+        }
         self.local_closures.remove(name);
         let is_port_arg = self.port_plan.find_input_by_param(name).is_some()
-            || self.port_plan.find_output_by_param(name).is_some();
+            || self.port_plan.find_output_by_param(name).is_some()
+            || self
+                .port_plan
+                .input_array_param
+                .as_ref()
+                .is_some_and(|(n, _, _)| n == name);
         if is_port_arg
             || matches!(
                 name,
@@ -1306,6 +1380,7 @@ impl EmitCtx {
             output_buf_bindings: self.output_buf_bindings.clone(),
             deref_out_bindings: self.deref_out_bindings.clone(),
             mut_ref_aliases: self.mut_ref_aliases.clone(),
+            active_opt_input_port: self.active_opt_input_port.clone(),
             shadowed_planar_args: self.shadowed_planar_args.clone(),
             key_planar_active: self.key_planar_active,
             binding_epochs: self.binding_epochs.clone(),
@@ -1319,6 +1394,7 @@ impl EmitCtx {
         self.output_buf_bindings = snap.output_buf_bindings;
         self.deref_out_bindings = snap.deref_out_bindings;
         self.mut_ref_aliases = snap.mut_ref_aliases;
+        self.active_opt_input_port = snap.active_opt_input_port;
         self.shadowed_planar_args = snap.shadowed_planar_args;
         self.key_planar_active = snap.key_planar_active;
         self.binding_epochs = snap.binding_epochs;
@@ -1348,6 +1424,7 @@ struct LexicalScopeSnapshot {
     output_buf_bindings: HashMap<String, String>,
     deref_out_bindings: HashMap<String, (String, String)>,
     mut_ref_aliases: HashMap<String, (ValueType, String)>,
+    active_opt_input_port: Option<(String, PortSlot)>,
     shadowed_planar_args: HashSet<String>,
     key_planar_active: bool,
     binding_epochs: HashMap<String, u64>,
@@ -1499,6 +1576,7 @@ fn emit_free_fn(func: &ItemFn, ctx: &mut EmitCtx, out: &mut String) -> Result<()
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
     ctx.mut_ref_aliases.clear();
+    ctx.active_opt_input_port = None;
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1569,6 +1647,7 @@ fn emit_helper_method(
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
     ctx.mut_ref_aliases.clear();
+    ctx.active_opt_input_port = None;
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1657,6 +1736,7 @@ fn emit_method(
     ctx.local_closures.clear();
     ctx.deref_out_bindings.clear();
     ctx.mut_ref_aliases.clear();
+    ctx.active_opt_input_port = None;
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -1757,6 +1837,7 @@ fn emit_process_planar(
     ctx.output_buf_bindings.clear();
     ctx.deref_out_bindings.clear();
     ctx.mut_ref_aliases.clear();
+    ctx.active_opt_input_port = None;
     ctx.shadowed_planar_args.clear();
     ctx.key_planar_active = false;
     ctx.binding_epochs.clear();
@@ -2498,6 +2579,29 @@ fn lower_stmt_expr(
             right,
             ..
         }) => {
+            // Compound assignment onto planar output buffer: `ow[i] += bw[i] * g;`
+            if ctx.current_fn_is_process_planar
+                && !matches!(op, BinOp::BitXorAssign(_))
+                && let Expr::Index(ExprIndex {
+                    expr: arr, index, ..
+                }) = &**left
+                && let Some(buf) = map_output_buf(arr, ctx)
+            {
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let bin_op = match op {
+                    BinOp::AddAssign(_) => "+",
+                    BinOp::SubAssign(_) => "-",
+                    BinOp::MulAssign(_) => "*",
+                    BinOp::DivAssign(_) => "/",
+                    _ => unreachable!(),
+                };
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __oi_{lid}: u64 = {idx}\n\
+                     {pad}{buf}.write_at(__oi_{lid}, {buf}.read_at(__oi_{lid}) {bin_op} ({val}))\n"
+                )));
+            }
             let target_ty = infer_expr_type(left, ctx);
             let lhs = lower_expr(left, ctx, target_ty)?;
             let rhs = lower_expr(right, ctx, target_ty)?;
@@ -2704,7 +2808,47 @@ fn lower_for_loop(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
-    // Pattern 1: `for (id, value) in arr.into_iter().enumerate()` or `arr.iter().enumerate()` (also `&value`)
+    // Pattern 0: `for (bus_idx, bus) in inputs.iter().enumerate() { ... }` over bundled input port array
+    if ctx.current_fn_is_process_planar
+        && let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+        && elems.len() == 2
+        && let (Pat::Ident(id_pat), Pat::Ident(bus_pat)) = (&elems[0], &elems[1])
+        && let Expr::MethodCall(mc_enum) = &*fl.expr
+        && mc_enum.method == "enumerate"
+        && let Expr::MethodCall(mc_iter) = &*mc_enum.receiver
+        && (mc_iter.method == "iter" || mc_iter.method == "into_iter")
+        && let Some(arr_name) = expr_ident_name(&mc_iter.receiver)
+        && !ctx.shadowed_planar_args.contains(&arr_name)
+        && let Some((param_name, port_count, _)) = ctx.port_plan.input_array_param.clone()
+        && arr_name == param_name
+    {
+        let id_name = id_pat.ident.to_string();
+        let bus_name = bus_pat.ident.to_string();
+        reject_reserved_ident(&id_name, ctx, "bus index")?;
+        reject_reserved_ident(&bus_name, ctx, "bus binding")?;
+        let mut s = String::new();
+        for bus_idx in 0..port_count {
+            let slot = ctx.port_plan.inputs[bus_idx].clone();
+            let snap = ctx.snapshot_scope();
+            let saved_writeback = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&id_name);
+            ctx.record_local_rebind(&bus_name);
+            ctx.var_types
+                .insert(id_name.clone(), ValueType::Elem(ElemType::U64));
+            ctx.active_opt_input_port = Some((bus_name.clone(), slot));
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            writeln!(s, "{pad}{{").unwrap();
+            writeln!(s, "{pad}    let {id_name}: u64 = {bus_idx}u64").unwrap();
+            s.push_str(&inner);
+            writeln!(s, "{pad}}}").unwrap();
+        }
+        return Ok(s);
+    }
+
+    // Pattern 1: `for (id, value) in arr.into_iter().enumerate()` / `iter().enumerate()` / `iter_mut().enumerate()`
     if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
         && elems.len() == 2
         && let Pat::Ident(id_pat) = &elems[0]
@@ -2719,9 +2863,13 @@ fn lower_for_loop(
         && let Expr::MethodCall(mc_enum) = &*fl.expr
         && mc_enum.method == "enumerate"
         && let Expr::MethodCall(mc_into) = &*mc_enum.receiver
-        && (mc_into.method == "into_iter" || mc_into.method == "iter")
+        && matches!(
+            mc_into.method.to_string().as_str(),
+            "into_iter" | "iter" | "iter_mut"
+        )
         && let Some(ValueType::Array(elem_ty, arr_len)) = infer_expr_type(&mc_into.receiver, ctx)
     {
+        let is_mut_iter = mc_into.method == "iter_mut";
         let arr_expr = lower_expr(&mc_into.receiver, ctx, None)?;
         let id_name = id_pat.ident.to_string();
         let val_name = val_pat.ident.to_string();
@@ -2735,11 +2883,30 @@ fn lower_for_loop(
             .insert(id_name.clone(), ValueType::Elem(ElemType::U64));
         ctx.var_types
             .insert(val_name.clone(), ValueType::Elem(elem_ty));
-        let saved_writeback = ctx.loop_writeback.take();
+        let saved_writeback = if is_mut_iter {
+            ctx.loop_writeback
+                .replace((format!("{arr_expr}[__cur_{lid}]"), val_name.clone()))
+        } else {
+            ctx.loop_writeback.take()
+        };
         let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
         ctx.loop_writeback = saved_writeback;
         ctx.restore_scope(snap);
         let inner = inner_res?;
+        if is_mut_iter {
+            return Ok(format!(
+                "{pad}let __idx_{lid}: u64 = 0u64\n\
+                 {pad}while __idx_{lid} < {arr_len}u64 {{\n\
+                 {pad}    let __cur_{lid}: u64 = __idx_{lid}\n\
+                 {pad}    __idx_{lid} += 1u64\n\
+                 {pad}    let {id_name}: u64 = __cur_{lid}\n\
+                 {pad}    let {val_name}: {} = {arr_expr}[__cur_{lid}]\n\
+                 {inner}\
+                 {pad}    {arr_expr}[__cur_{lid}] = {val_name}\n\
+                 {pad}}}\n",
+                elem_ty.blood_name(&ctx.helpers)
+            ));
+        }
         return Ok(format!(
             "{pad}let __enum_arr_{lid} = {arr_expr}\n\
              {pad}let __idx_{lid}: u64 = 0u64\n\
@@ -3173,6 +3340,66 @@ fn lower_for_loop(
         }
     }
 
+    // Pattern 6: `for start in (lo..hi).step_by(step) { ... }`
+    if let Expr::MethodCall(mc_step) = &*fl.expr
+        && mc_step.method == "step_by"
+        && mc_step.args.len() == 1
+        && let Expr::Paren(ExprParen { expr: inner, .. }) = &*mc_step.receiver
+        && let Expr::Range(ExprRange {
+            start: Some(start),
+            limits: RangeLimits::HalfOpen(_),
+            end: Some(end),
+            ..
+        }) = &**inner
+    {
+        let var_opt: Option<String> = match &*fl.pat {
+            Pat::Ident(PatIdent { ident, .. }) => Some(ident.to_string()),
+            Pat::Wild(_) => None,
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex `for ... step_by` pattern".into(),
+                ));
+            }
+        };
+        let start_s = lower_expr(start, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let end_s = if ctx.current_fn_is_process_planar && is_frames_len_init(end, ctx) {
+            "frames".to_string()
+        } else {
+            lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
+        };
+        let step_s = lower_expr(&mc_step.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        if let Some(var) = &var_opt {
+            reject_reserved_ident(var, ctx, "step_by loop variable")?;
+        }
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        let saved_writeback = ctx.loop_writeback.take();
+        if let Some(var) = &var_opt {
+            ctx.record_local_rebind(var);
+            ctx.var_types
+                .insert(var.clone(), ValueType::Elem(ElemType::U64));
+        }
+        let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+        ctx.loop_writeback = saved_writeback;
+        ctx.restore_scope(snap);
+        let inner = inner_res?;
+        let bind_line = match &var_opt {
+            Some(var) => format!("{pad}    let {var}: u64 = __idx_{lid}\n"),
+            None => String::new(),
+        };
+        return Ok(format!(
+            "{pad}let __start_{lid}: u64 = {start_s}\n\
+             {pad}let __end_{lid}: u64 = {end_s}\n\
+             {pad}let __step_{lid}: u64 = {step_s}\n\
+             {pad}let __idx_{lid}: u64 = __start_{lid}\n\
+             {pad}while __idx_{lid} < __end_{lid} {{\n\
+             {bind_line}\
+             {pad}    __idx_{lid} += __step_{lid}\n\
+             {inner}\
+             {pad}}}\n"
+        ));
+    }
+
     // Standard `for var in start..end { ... }`, `for _ in start..end { ... }`, and `start..=end`
     let var_opt: Option<String> = match &*fl.pat {
         Pat::Ident(PatIdent { ident, .. }) => Some(ident.to_string()),
@@ -3268,80 +3495,102 @@ fn lower_if(
 ) -> Result<String, LowerError> {
     let pad = "    ".repeat(indent);
 
-    // Handle `if let Some(ref mut cv) = cv_out` or `if let Some([ref mut al, ref mut ar]) = aux_a`
-    // inside `process_planar` for optional output ports.
+    // Handle `if let Some(ref mut cv) = cv_out`, `if let Some([ref mut al, ref mut ar]) = aux_a`,
+    // OR `if let Some([bl, br]) = bus` (bundled optional input port) inside `process_planar`.
     if let Expr::Let(ExprLet { pat, expr, .. }) = &*if_expr.cond {
         if ctx.current_fn_is_process_planar
             && let Some(port_name) = expr_ident_name(expr)
             && !ctx.shadowed_planar_args.contains(&port_name)
-            && let Some(slot) = ctx.port_plan.find_output_by_param(&port_name).cloned()
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
         {
-            let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count) {
-                (Pat::Ident(cv_pat), 1) => {
-                    Some(vec![(cv_pat.ident.to_string(), slot.blood_ptrs[0].clone())])
-                }
-                (
-                    Pat::Slice(PatSlice {
-                        elems: slice_elems, ..
-                    }),
-                    n,
-                ) if slice_elems.len() == n => {
-                    let mut out = Vec::with_capacity(n);
-                    let mut ok = true;
-                    for (sp, ptr) in slice_elems.iter().zip(&slot.blood_ptrs) {
-                        match sp {
-                            Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
-                            Pat::Wild(_) => {}
-                            _ => {
-                                ok = false;
-                                break;
+            let opt_slot: Option<(bool, PortSlot)> = ctx
+                .port_plan
+                .find_output_by_param(&port_name)
+                .cloned()
+                .map(|s| (false, s))
+                .or_else(|| {
+                    ctx.active_opt_input_port
+                        .as_ref()
+                        .filter(|(n, _)| n == &port_name)
+                        .map(|(_, s)| (true, s.clone()))
+                })
+                .or_else(|| {
+                    ctx.port_plan
+                        .find_input_by_param(&port_name)
+                        .cloned()
+                        .map(|s| (true, s))
+                });
+            if let Some((is_input, slot)) = opt_slot {
+                let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count) {
+                    (Pat::Ident(cv_pat), 1) => {
+                        Some(vec![(cv_pat.ident.to_string(), slot.blood_ptrs[0].clone())])
+                    }
+                    (
+                        Pat::Slice(PatSlice {
+                            elems: slice_elems, ..
+                        }),
+                        n,
+                    ) if slice_elems.len() == n => {
+                        let mut out = Vec::with_capacity(n);
+                        let mut ok = true;
+                        for (sp, ptr) in slice_elems.iter().zip(&slot.blood_ptrs) {
+                            match sp {
+                                Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
+                                Pat::Wild(_) => {}
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        ok.then_some(out)
+                    }
+                    _ => None,
+                };
+                if let Some(bindings) = bindings {
+                    for (bname, _) in &bindings {
+                        reject_reserved_ident(bname, ctx, "optional port binding")?;
+                    }
+                    let snap = ctx.snapshot_scope();
+                    for (bname, ptr) in &bindings {
+                        ctx.record_local_rebind(bname);
+                        ctx.var_types.remove(bname);
+                        if is_input {
+                            ctx.input_buf_bindings.insert(bname.clone(), ptr.clone());
+                        } else {
+                            ctx.output_buf_bindings.insert(bname.clone(), ptr.clone());
+                        }
+                    }
+                    let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+                    ctx.restore_scope(snap);
+                    let then_body = then_res?;
+                    let cond_check = slot
+                        .blood_ptrs
+                        .iter()
+                        .map(|p| format!("!{p}.is_null()"))
+                        .collect::<Vec<_>>()
+                        .join(" && ");
+                    let mut s = format!("if {cond_check} {{\n{then_body}{pad}}}");
+                    if let Some((_, else_branch)) = &if_expr.else_branch {
+                        match &**else_branch {
+                            Expr::If(nested) => {
+                                let nested_s = lower_if(nested, ctx, indent, expected)?;
+                                write!(s, " else {nested_s}").unwrap();
+                            }
+                            Expr::Block(ExprBlock { block, .. }) => {
+                                let eb = lower_block(block, ctx, indent + 1, expected)?;
+                                write!(s, " else {{\n{eb}{pad}}}").unwrap();
+                            }
+                            other => {
+                                let e = lower_expr(other, ctx, expected)?;
+                                write!(s, " else {{ {e} }}").unwrap();
                             }
                         }
                     }
-                    ok.then_some(out)
+                    return Ok(s);
                 }
-                _ => None,
-            };
-            if let Some(bindings) = bindings {
-                for (bname, _) in &bindings {
-                    reject_reserved_ident(bname, ctx, "optional output binding")?;
-                }
-                let snap = ctx.snapshot_scope();
-                for (bname, ptr) in &bindings {
-                    ctx.record_local_rebind(bname);
-                    ctx.var_types.remove(bname);
-                    ctx.output_buf_bindings.insert(bname.clone(), ptr.clone());
-                }
-                let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
-                ctx.restore_scope(snap);
-                let then_body = then_res?;
-                let cond_check = slot
-                    .blood_ptrs
-                    .iter()
-                    .map(|p| format!("!{p}.is_null()"))
-                    .collect::<Vec<_>>()
-                    .join(" && ");
-                let mut s = format!("if {cond_check} {{\n{then_body}{pad}}}");
-                if let Some((_, else_branch)) = &if_expr.else_branch {
-                    match &**else_branch {
-                        Expr::If(nested) => {
-                            let nested_s = lower_if(nested, ctx, indent, expected)?;
-                            write!(s, " else {nested_s}").unwrap();
-                        }
-                        Expr::Block(ExprBlock { block, .. }) => {
-                            let eb = lower_block(block, ctx, indent + 1, expected)?;
-                            write!(s, " else {{\n{eb}{pad}}}").unwrap();
-                        }
-                        other => {
-                            let e = lower_expr(other, ctx, expected)?;
-                            write!(s, " else {{ {e} }}").unwrap();
-                        }
-                    }
-                }
-                return Ok(s);
             }
         }
         return Err(LowerError::UnsupportedConstruct(
@@ -3566,6 +3815,35 @@ fn match_pat_condition(
             let l = lower_lit(lit, scr_ty.and_then(ValueType::scalar))?;
             Ok(Some(format!("{scr} == {l}")))
         }
+        Pat::Range(ExprRange {
+            start: Some(lo),
+            limits,
+            end: Some(hi),
+            ..
+        }) => {
+            let scalar = scr_ty.and_then(ValueType::scalar);
+            let lo_s = match &**lo {
+                Expr::Lit(ExprLit { lit, .. }) => lower_lit(lit, scalar)?,
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "non-literal range pattern start".into(),
+                    ));
+                }
+            };
+            let hi_s = match &**hi {
+                Expr::Lit(ExprLit { lit, .. }) => lower_lit(lit, scalar)?,
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "non-literal range pattern end".into(),
+                    ));
+                }
+            };
+            let op = match limits {
+                RangeLimits::Closed(_) => "<=",
+                RangeLimits::HalfOpen(_) => "<",
+            };
+            Ok(Some(format!("({scr} >= {lo_s} && {scr} {op} {hi_s})")))
+        }
         Pat::Ident(PatIdent {
             ident,
             subpat: None,
@@ -3642,6 +3920,9 @@ fn lower_expr(
                 }
                 "std::f32::consts::FRAC_1_SQRT_2" | "FRAC_1_SQRT_2" => Ok("FRAC_1_SQRT_2".into()),
                 "std::f32::consts::FRAC_PI_2" | "FRAC_PI_2" => Ok("FRAC_PI_2_F32".into()),
+                "std::f32::consts::FRAC_PI_4" | "FRAC_PI_4" => Ok("FRAC_PI_4_F32".into()),
+                "f32::NAN" => Ok("(0.0f32 / 0.0f32)".into()),
+                "f64::NAN" => Ok("(0.0 / 0.0)".into()),
                 "std::f32::consts::TAU" | "TAU" => Ok("TAU_F32".into()),
                 "std::f32::consts::PI" => Ok("PI_F32".into()),
                 "std::f64::consts::PI" => Ok("PI_F64".into()),
@@ -4358,6 +4639,295 @@ fn lower_method_call(
         ));
     }
 
+    // `inputs[idx].map_or(default, |[l, r]| body)` on bundled input port array `[Option<[&[f32]; N]>; K]`
+    if ctx.current_fn_is_process_planar
+        && method == "map_or"
+        && mc.args.len() == 2
+        && let Expr::Index(ExprIndex {
+            expr: base, index, ..
+        }) = &*mc.receiver
+        && let Some(arr_name) = expr_ident_name(base)
+        && !ctx.shadowed_planar_args.contains(&arr_name)
+        && let Some((param_name, port_count, chan_count)) = ctx.port_plan.input_array_param.clone()
+        && arr_name == param_name
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[1]
+        && inputs.len() == 1
+        && let Pat::Slice(PatSlice {
+            elems: slice_elems, ..
+        }) = &inputs[0]
+        && slice_elems.len() == chan_count
+    {
+        let bind_names: Vec<Option<String>> = slice_elems
+            .iter()
+            .map(|p| match p {
+                Pat::Ident(pi) => Ok(Some(pi.ident.to_string())),
+                Pat::Wild(_) => Ok(None),
+                _ => Err(LowerError::UnsupportedConstruct(
+                    "complex slice pattern in bundled input `.map_or()`".into(),
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        for n in bind_names.iter().flatten() {
+            reject_reserved_ident(n, ctx, "map_or input binding")?;
+        }
+        let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let def_ty = infer_expr_type(&mc.args[0], ctx).or(expected);
+        let def_s = lower_expr(&mc.args[0], ctx, def_ty)?;
+        let lid = ctx.alloc_loop_id();
+        let mut out = format!("{{ let __bi_{lid}: u64 = {idx_s}\n");
+        for pidx in 0..port_count {
+            let slot = ctx.port_plan.inputs[pidx].clone();
+            let snap = ctx.snapshot_scope();
+            for (bopt, ptr) in bind_names.iter().zip(&slot.blood_ptrs) {
+                if let Some(bname) = bopt {
+                    ctx.record_local_rebind(bname);
+                    ctx.var_types.remove(bname);
+                    ctx.input_buf_bindings.insert(bname.clone(), ptr.clone());
+                }
+            }
+            let body_res = lower_expr(body, ctx, def_ty);
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            let null_chk = slot
+                .blood_ptrs
+                .iter()
+                .map(|p| format!("!{p}.is_null()"))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let kw = if pidx == 0 { "if" } else { "else if" };
+            writeln!(
+                out,
+                "{kw} __bi_{lid} == {pidx}u64 && {null_chk} {{ {body_s} }}"
+            )
+            .unwrap();
+        }
+        write!(out, "else {{ {def_s} }} }}").unwrap();
+        return Ok(out);
+    }
+
+    // `(lo..hi).all(|k| body)` on integer range
+    if method == "all"
+        && mc.args.len() == 1
+        && let Expr::Paren(ExprParen { expr: inner, .. }) = &*mc.receiver
+        && let Expr::Range(ExprRange {
+            start: Some(lo),
+            limits,
+            end: Some(hi),
+            ..
+        }) = &**inner
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+        && let Pat::Ident(PatIdent { ident: k_ident, .. }) = &inputs[0]
+    {
+        let kname = k_ident.to_string();
+        reject_reserved_ident(&kname, ctx, "range all closure param")?;
+        let lo_s = lower_expr(lo, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let hi_s = lower_expr(hi, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&kname);
+        ctx.var_types
+            .insert(kname.clone(), ValueType::Elem(ElemType::U64));
+        let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        let cmp = match limits {
+            RangeLimits::HalfOpen(_) => "<",
+            RangeLimits::Closed(_) => "<=",
+        };
+        return Ok(format!(
+            "{{ let __rlo_{lid}: u64 = {lo_s}\n\
+             let __rhi_{lid}: u64 = {hi_s}\n\
+             let __rok_{lid}: bool = true\n\
+             let __ri_{lid}: u64 = __rlo_{lid}\n\
+             while __ri_{lid} {cmp} __rhi_{lid} {{\n\
+                 let {kname}: u64 = __ri_{lid}\n\
+                 if !({body_s}) {{ __rok_{lid} = false; break }}\n\
+                 __ri_{lid} += 1u64\n\
+             }}\n\
+             __rok_{lid} }}"
+        ));
+    }
+
+    // `a.iter().zip(&b).all(|(x, y)| body)` on two fixed-size arrays
+    if method == "all"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_zip) = &*mc.receiver
+        && mc_zip.method == "zip"
+        && mc_zip.args.len() == 1
+        && let Expr::MethodCall(mc_iter) = &*mc_zip.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some(ValueType::Array(elem_a, len_a)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && let Some(ValueType::Array(elem_b, len_b)) = infer_expr_type(&mc_zip.args[0], ctx)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+        && let Pat::Tuple(PatTuple { elems: pelems, .. }) = &inputs[0]
+        && pelems.len() == 2
+    {
+        let extract_id = |p: &Pat| -> Option<String> {
+            match p {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => Some(pi.ident.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if let (Some(aname), Some(bname)) = (extract_id(&pelems[0]), extract_id(&pelems[1])) {
+            reject_reserved_ident(&aname, ctx, "zip all param")?;
+            reject_reserved_ident(&bname, ctx, "zip all param")?;
+            let n = len_a.min(len_b);
+            let arr_a = lower_expr(&mc_iter.receiver, ctx, None)?;
+            let arr_b = lower_expr(&mc_zip.args[0], ctx, None)?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&aname);
+            ctx.record_local_rebind(&bname);
+            ctx.var_types.insert(aname.clone(), ValueType::Elem(elem_a));
+            ctx.var_types.insert(bname.clone(), ValueType::Elem(elem_b));
+            let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            return Ok(format!(
+                "{{ let __za_{lid} = {arr_a}\n\
+                 let __zb_{lid} = {arr_b}\n\
+                 let __zok_{lid}: bool = true\n\
+                 let __zi_{lid}: u64 = 0u64\n\
+                 while __zi_{lid} < {n}u64 {{\n\
+                     let {aname}: {} = __za_{lid}[__zi_{lid}]\n\
+                     let {bname}: {} = __zb_{lid}[__zi_{lid}]\n\
+                     if !({body_s}) {{ __zok_{lid} = false; break }}\n\
+                     __zi_{lid} += 1u64\n\
+                 }}\n\
+                 __zok_{lid} }}",
+                elem_a.blood_name(&ctx.helpers),
+                elem_b.blood_name(&ctx.helpers),
+            ));
+        }
+    }
+
+    // `a[..n].iter().chain(b[..n].iter()).all(|v| body)` on dynamic prefix slices of fixed arrays
+    if method == "all"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_chain) = &*mc.receiver
+        && mc_chain.method == "chain"
+        && mc_chain.args.len() == 1
+        && let Expr::MethodCall(mc_ia) = &*mc_chain.receiver
+        && mc_ia.method == "iter"
+        && let Expr::MethodCall(mc_ib) = &mc_chain.args[0]
+        && mc_ib.method == "iter"
+        && let Some((base_a, elem_a, end_a)) = extract_dynamic_array_prefix(&mc_ia.receiver, ctx)
+        && let Some((base_b, elem_b, end_b)) = extract_dynamic_array_prefix(&mc_ib.receiver, ctx)
+        && elem_a == elem_b
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+    {
+        let pname_opt = match &inputs[0] {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(pname) = pname_opt {
+            reject_reserved_ident(&pname, ctx, "chain all param")?;
+            let arr_a = lower_expr(base_a, ctx, None)?;
+            let arr_b = lower_expr(base_b, ctx, None)?;
+            let len_a_s = lower_expr(end_a, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let len_b_s = lower_expr(end_b, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&pname);
+            ctx.var_types.insert(pname.clone(), ValueType::Elem(elem_a));
+            let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            let ty_s = elem_a.blood_name(&ctx.helpers);
+            return Ok(format!(
+                "{{ let __ca_{lid} = {arr_a}\n\
+                 let __cb_{lid} = {arr_b}\n\
+                 let __na_{lid}: u64 = {len_a_s}\n\
+                 let __nb_{lid}: u64 = {len_b_s}\n\
+                 let __cok_{lid}: bool = true\n\
+                 let __ci_{lid}: u64 = 0u64\n\
+                 while __ci_{lid} < __na_{lid} {{\n\
+                     let {pname}: {ty_s} = __ca_{lid}[__ci_{lid}]\n\
+                     if !({body_s}) {{ __cok_{lid} = false; break }}\n\
+                     __ci_{lid} += 1u64\n\
+                 }}\n\
+                 if __cok_{lid} {{\n\
+                     let __cj_{lid}: u64 = 0u64\n\
+                     while __cj_{lid} < __nb_{lid} {{\n\
+                         let {pname}: {ty_s} = __cb_{lid}[__cj_{lid}]\n\
+                         if !({body_s}) {{ __cok_{lid} = false; break }}\n\
+                         __cj_{lid} += 1u64\n\
+                     }}\n\
+                 }}\n\
+                 __cok_{lid} }}"
+            ));
+        }
+    }
+
+    // `arr.iter().any(|x| body)` on fixed-size `[T; N]`
+    if method == "any"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_iter) = &*mc.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some(ValueType::Array(elem, n)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+    {
+        let pname = match &inputs[0] {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.any()`".into(),
+                    ));
+                }
+            },
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => pi.ident.to_string(),
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "complex closure param in `.any()`".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex closure param in `.any()`".into(),
+                ));
+            }
+        };
+        reject_reserved_ident(&pname, ctx, "any closure param")?;
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&pname);
+        ctx.var_types.insert(pname.clone(), ValueType::Elem(elem));
+        let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        return Ok(format!(
+            "{{ let __ya_{lid} = {arr_s}\n\
+             let __yok_{lid}: bool = false\n\
+             let __yi_{lid}: u64 = 0u64\n\
+             while __yi_{lid} < {n}u64 {{\n\
+                 let {pname}: {} = __ya_{lid}[__yi_{lid}]\n\
+                 if ({body_s}) {{ __yok_{lid} = true; break }}\n\
+                 __yi_{lid} += 1u64\n\
+             }}\n\
+             __yok_{lid} }}",
+            elem.blood_name(&ctx.helpers)
+        ));
+    }
+
     // `arr.iter().all(|x| body)` on fixed-size `[T; N]`
     if method == "all"
         && mc.args.len() == 1
@@ -4898,6 +5468,13 @@ fn lower_method_call(
                 _ => Ok(format!("std.f32.pow({recv}, {a})")),
             }
         }
+        "powi" if mc.args.len() == 1 => {
+            let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::I32)))?;
+            match recv_scalar {
+                Some(ElemType::F64) => Ok(format!("powi_f64({recv}, {a})")),
+                _ => Ok(format!("powi_f32({recv}, {a})")),
+            }
+        }
         "log10" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.log10({recv})")),
             _ => Ok(format!("std.f32.log10({recv})")),
@@ -5032,16 +5609,22 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             let joined = segs.join("::");
             match joined.as_str() {
-                "std::f64::consts::PI" | "std::f64::consts::TAU" | "std::f64::consts::SQRT_2" => {
+                "std::f64::consts::PI"
+                | "std::f64::consts::TAU"
+                | "std::f64::consts::SQRT_2"
+                | "f64::NAN" => {
                     return Some(ValueType::Elem(ElemType::F64));
                 }
                 "std::f32::consts::PI"
                 | "std::f32::consts::TAU"
                 | "std::f32::consts::FRAC_1_SQRT_2"
                 | "std::f32::consts::FRAC_PI_2"
+                | "std::f32::consts::FRAC_PI_4"
                 | "std::f32::consts::SQRT_2"
                 | "FRAC_1_SQRT_2"
                 | "FRAC_PI_2"
+                | "FRAC_PI_4"
+                | "f32::NAN"
                 | "TAU"
                 | "SILENCE" => return Some(ValueType::Elem(ElemType::F32)),
                 "SQRT_2" => {
@@ -5233,13 +5816,17 @@ fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 return Some(vt);
             }
             match m.as_str() {
-                "is_finite" | "contains" | "skip" | "settle" | "is_some" | "is_none_or" | "all" => {
-                    Some(ValueType::Elem(ElemType::Bool))
-                }
+                "is_finite" | "contains" | "skip" | "settle" | "is_some" | "is_none_or" | "all"
+                | "any" => Some(ValueType::Elem(ElemType::Bool)),
                 "len" => Some(ValueType::Elem(ElemType::U64)),
-                "read" | "read_int" | "copied" | "max_delay" | "level" | "map_or" | "process" => {
+                "read" | "read_int" | "copied" | "max_delay" | "level" | "process" => {
                     Some(ValueType::Elem(ElemType::F32))
                 }
+                "map_or" => mc
+                    .args
+                    .first()
+                    .and_then(|a| infer_expr_type(a, ctx))
+                    .or(Some(ValueType::Elem(ElemType::F32))),
                 "unwrap_or" => mc
                     .args
                     .first()
@@ -6270,6 +6857,39 @@ fn extract_from_fn_len(path: &syn::Path, int_consts: &HashMap<String, usize>) ->
         }
     }
     None
+}
+
+fn extract_dynamic_array_prefix<'a>(
+    expr: &'a Expr,
+    ctx: &EmitCtx,
+) -> Option<(&'a Expr, ElemType, &'a Expr)> {
+    let inner = match expr {
+        Expr::Reference(r) => &*r.expr,
+        other => other,
+    };
+    let Expr::Index(ExprIndex {
+        expr: base, index, ..
+    }) = inner
+    else {
+        return None;
+    };
+    let ValueType::Array(elem, _) = infer_expr_type(base, ctx)? else {
+        return None;
+    };
+    let Expr::Range(ExprRange {
+        start,
+        limits: RangeLimits::HalfOpen(_),
+        end: Some(end),
+        ..
+    }) = &**index
+    else {
+        return None;
+    };
+    let start_zero = match start {
+        None => true,
+        Some(s) => eval_const_usize(s, &ctx.int_consts) == Some(0),
+    };
+    start_zero.then_some((base, elem, &**end))
 }
 
 fn extract_fixed_array_slice_any<'a>(

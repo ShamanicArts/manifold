@@ -1,7 +1,7 @@
-//! Multi-node `manifold-pack-fx` + `manifold-pack-synth` Rust-DSP → Blood sweep + Equivalence Oracle.
+//! Multi-pack Rust-DSP → Blood sweep + Equivalence Oracle across 4 official Manifold packs.
 //!
-//! Takes 12 REAL, unmodified production Rust files straight from `crates/manifold-pack-fx/src/`
-//! and `crates/manifold-pack-synth/src/`:
+//! Takes 22 REAL, unmodified production Rust files straight from `manifold-pack-fx`,
+//! `manifold-pack-synth`, `manifold-pack-daw`, and `manifold-pack-spatial`:
 //!   1. `mid_side.rs`          (`manifold/mid-side` — pure linear stereo DSP)
 //!   2. `noise_gate.rs`        (`manifold/noise-gate` — hysteresis + sidechain + dB meter)
 //!   3. `transient_shaper.rs`  (`manifold/transient-shaper` — `[f32; 4]` arrays + `fast_exp2` + dual envelopes)
@@ -13,7 +13,17 @@
 //!   9. `stereo_widener.rs`    (`manifold/stereo-widener` — same-file `Copy` helper structs `HpCoeffs` + `HpStage` LR4 bass-mono + correlation meter)
 //!  10. `reverse_delay.rs`     (`manifold/reverse-delay` — same-file `Copy` `Grain` struct + `Ring` + `fast_sin_unit` + `let ... else`)
 //!  11. `chaos_osc.rs`         (`manifold/chaos-osc` — 0-input synth generator + `[Audio, Control]` dual output + RK2 Lorenz/Rössler/Chua/Rungler)
-//!  12. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
+//!  12. `analog_filter.rs`     (`manifold/analog-filter` — 4-topology ZDF Moog/303/MS-20/SEM + audio-rate FM)
+//!  13. `resonator.rs`         (`manifold/resonator` — Cytomic TPT SVF `f64` resonator + `from_fn` + `OptHelper`)
+//!  14. `loudness_meter.rs`    (`manifold/loudness-meter` — ITU-R BS.1770-4 / EBU R128 + 4x cubic true peak + 8-band meter)
+//!  15. `channel_strip.rs`     (`manifold/channel-strip` — DAW console strip + 3 stereo outputs + 5-band meter)
+//!  16. `foa_rotator.rs`       (`manifold/foa-rotator` — First-Order Ambisonics 4-ch contiguous ACN/SN3D 3D rotator)
+//!  17. `foa_decoder.rs`       (`manifold/foa-decoder` — First-Order Ambisonics → Front/Rear Stereo dual-band max-rE decoder)
+//!  18. `bus_mixer.rs`         (`manifold/bus-mixer` — 8-stereo-input DAW summing bus mixer + 33 params + 4-band meter)
+//!  19. `crossfade_router.rs`  (`manifold/crossfade-router` — 4-stereo-input equal-power A/B/C/D monitor controller)
+//!  20. `foa_mixer.rs`         (`manifold/foa-mixer` — 4-bus First-Order Ambisonics soundfield mixer)
+//!  21. `modal_bank.rs`        (`manifold/modal-bank` — 16-mode coupled physical-modeling resonator bank, 6 built-in geometries)
+//!  22. `convolver.rs`         (`manifold/convolver` — FFT/partitioned convolution → cleanly declined → KeepRust)
 //!
 //! For each lowered node:
 //!   - Emits standalone Blood `manifold-node-v1` package with `@overflow(wrap)` and `@budget(max_heap_allocs: 0)`
@@ -659,7 +669,94 @@ fn main() {
         &mut manifest,
     );
 
-    // 18. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 18. manifold/bus-mixer (8-stereo-input DAW summing bus mixer + 33 params + 4-band meter)
+    let bm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/bus_mixer.rs")).unwrap();
+    let bm_rust = manifold_pack_daw::pack::bus_mixer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/bus_mixer.rs",
+        &bm_src,
+        &LowerConfig {
+            package_name: "lowered_bus_mixer",
+            struct_name: Some("BusMixer"),
+            spec: bm_rust.spec(),
+            ctor_args: vec![],
+            meter_method: Some("meter"),
+            tail: LowerTailSpec::Zero,
+        },
+        &bm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 19. manifold/crossfade-router (4-stereo-input equal-power A/B/C/D monitor controller)
+    let cr_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/crossfade_router.rs"))
+            .unwrap();
+    let cr_rust = manifold_pack_daw::pack::crossfade_router_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/crossfade_router.rs",
+        &cr_src,
+        &LowerConfig {
+            package_name: "lowered_crossfade_router",
+            struct_name: Some("CrossfadeRouter"),
+            spec: cr_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &cr_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 20. manifold/foa-mixer (4-bus First-Order Ambisonics soundfield mixer)
+    let fm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_mixer.rs"))
+            .unwrap();
+    let fm_rust = manifold_pack_spatial::pack::foa_mixer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_mixer.rs",
+        &fm_src,
+        &LowerConfig {
+            package_name: "lowered_foa_mixer",
+            struct_name: Some("FoaMixer"),
+            spec: fm_rust.spec(),
+            ctor_args: vec![],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &fm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 21. manifold/modal-bank (16-mode coupled physical-modeling resonator bank, 6 geometries)
+    let mb_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/modal_bank.rs")).unwrap();
+    let mb_rust = manifold_pack_fx::pack::modal_bank_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/modal_bank.rs",
+        &mb_src,
+        &LowerConfig {
+            package_name: "lowered_modal_bank",
+            struct_name: Some("ModalBank"),
+            spec: mb_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 8]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Seconds(6.0),
+        },
+        &mb_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 22. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
