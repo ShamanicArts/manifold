@@ -1957,7 +1957,63 @@ fn main() {
         &mut manifest,
     );
 
-    // 67. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 67. manifold/fft-spectrum (2048-pt Hann radix-2 FFT analyzer with 32 log bands + parabolic peak Hz)
+    let fft_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/fft_spectrum.rs"))
+            .unwrap();
+    let fft_rust = manifold_pack_spectral::pack::fft_spectrum_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/fft_spectrum.rs",
+        &fft_src,
+        &LowerConfig {
+            struct_name: Some("FftSpectrum"),
+            meter_method: Some("meter"),
+            always_active: true,
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: Some("smoothing".into()),
+                    default_blood: "0.45f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: Some("floorDb".into()),
+                    default_blood: "-72.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+            ],
+            ..LowerConfig::for_factory("lowered_fft_spectrum", &fft_rust)
+        },
+        &fft_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 68. manifold/spectral-smear (dual-character pitch-locked micro-loop + 512-pt 4x Hann COLA STFT smear)
+    let sm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/spectral_smear.rs"))
+            .unwrap();
+    let sm_rust = manifold_pack_spectral::pack::spectral_smear_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/spectral_smear.rs",
+        &sm_src,
+        &LowerConfig {
+            struct_name: Some("SpectralSmear"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 6]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_spectral_smear", &sm_rust)
+        },
+        &sm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 69. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

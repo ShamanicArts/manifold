@@ -299,6 +299,7 @@ fn try_lower_method_p1(
         && let Some(
             opt_ty @ (ValueType::OptHelper(_)
             | ValueType::OptF32
+            | ValueType::OptF64
             | ValueType::OptU8
             | ValueType::OptU64
             | ValueType::OptArray(_, _)),
@@ -329,14 +330,16 @@ fn try_lower_method_p1(
     if method == "take"
         && mc.args.is_empty()
         && is_pure_place_expr(&mc.receiver)
-        && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8 | ValueType::OptU64)) =
-            infer_expr_type(&mc.receiver, ctx)
+        && let Some(
+            opt_ty @ (ValueType::OptF32 | ValueType::OptF64 | ValueType::OptU8 | ValueType::OptU64),
+        ) = infer_expr_type(&mc.receiver, ctx)
     {
         let place_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
         let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
         let zero = match opt_ty {
             ValueType::OptU8 => "0u8",
             ValueType::OptU64 => "0u64",
+            ValueType::OptF64 => "0.0",
             _ => "0.0f32",
         };
         let lid = ctx.alloc_loop_id();
@@ -345,15 +348,50 @@ fn try_lower_method_p1(
         )));
     }
 
-    // `opt.unwrap_or(default)` on `OptF32` or `OptU8` -> `(bool, T)` unwrap
+    // `opt_in_port.map(|b| body).unwrap_or(default)` on optional 1-ch input port
+    // (e.g. `smear_cv.map(|b| b.iter().take(frames).any(|&v| v > 1e-4)).unwrap_or(false)`)
     if method == "unwrap_or"
         && mc.args.len() == 1
-        && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8 | ValueType::OptU64)) =
-            infer_expr_type(&mc.receiver, ctx)
+        && ctx.current_fn_is_process_planar
+        && let Expr::MethodCall(mc_map) = &*mc.receiver
+        && mc_map.method == "map"
+        && mc_map.args.len() == 1
+        && let Some(pname) = expr_ident_name(&mc_map.receiver)
+        && !ctx.shadowed_planar_args.contains(&pname)
+        && let Some(slot) = ctx.port_plan.find_input_by_param(&pname).cloned()
+        && slot.chan_count == 1
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
+        && inputs.len() == 1
+        && let Pat::Ident(bpat) = &inputs[0]
+    {
+        let bname = bpat.ident.to_string();
+        reject_reserved_ident(&bname, ctx, "opt port map param")?;
+        let ptr = &slot.blood_ptrs[0];
+        let def_ty = expected.or_else(|| infer_expr_type(&mc.args[0], ctx));
+        let def_s = lower_expr(&mc.args[0], ctx, def_ty)?;
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&bname);
+        ctx.var_types.remove(&bname);
+        ctx.input_buf_bindings.insert(bname, ptr.clone());
+        let body_res = lower_expr(body, ctx, def_ty);
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        return Ok(Some(format!(
+            "(if !{ptr}.is_null() {{ {body_s} }} else {{ {def_s} }})"
+        )));
+    }
+
+    // `opt.unwrap_or(default)` on `OptF32`, `OptF64`, `OptU8`, or `OptU64` -> `(bool, T)` unwrap
+    if method == "unwrap_or"
+        && mc.args.len() == 1
+        && let Some(
+            opt_ty @ (ValueType::OptF32 | ValueType::OptF64 | ValueType::OptU8 | ValueType::OptU64),
+        ) = infer_expr_type(&mc.receiver, ctx)
     {
         let inner_elem = match opt_ty {
             ValueType::OptU8 => ElemType::U8,
             ValueType::OptU64 => ElemType::U64,
+            ValueType::OptF64 => ElemType::F64,
             _ => ElemType::F32,
         };
         let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
@@ -698,7 +736,14 @@ fn try_lower_method_p1(
         };
         reject_reserved_ident(&vname, ctx, "chain sum map param")?;
         let lid = ctx.alloc_loop_id();
-        let acc_elem = match expected.and_then(ValueType::scalar) {
+        let snap = ctx.snapshot_scope();
+        ctx.record_local_rebind(&vname);
+        ctx.var_types
+            .insert(vname.clone(), ValueType::Elem(ElemType::F32));
+        let acc_elem = match expected
+            .or_else(|| infer_expr_type(body, ctx))
+            .and_then(ValueType::scalar)
+        {
             Some(ElemType::F64) => ElemType::F64,
             _ => ElemType::F32,
         };
@@ -707,10 +752,6 @@ fn try_lower_method_p1(
         } else {
             ("f32", "0.0f32")
         };
-        let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&vname);
-        ctx.var_types
-            .insert(vname.clone(), ValueType::Elem(ElemType::F32));
         let body_res = lower_expr(body, ctx, Some(ValueType::Elem(acc_elem)));
         ctx.restore_scope(snap);
         let body_s = body_res?;
@@ -4014,6 +4055,30 @@ fn lower_method_call_tail(
                 let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 Ok(format!("std.f32.atan2({recv}, {x})"))
             }
+        },
+        "hypot" if mc.args.len() == 1 => match recv_scalar {
+            Some(ElemType::F64) => {
+                let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
+                Ok(format!("hypot_f64({recv}, {x})"))
+            }
+            _ => {
+                let x = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                Ok(format!("hypot_f32({recv}, {x})"))
+            }
+        },
+        "trailing_zeros" if mc.args.is_empty() => match recv_scalar {
+            Some(ElemType::U32) => Ok(format!("trailing_zeros_u32({recv})")),
+            Some(ElemType::U64) => Ok(format!("trailing_zeros_u64({recv})")),
+            _ => Err(LowerError::UnsupportedConstruct(
+                "`.trailing_zeros()` is only supported on `u32` and `usize`/`u64`".into(),
+            )),
+        },
+        "reverse_bits" if mc.args.is_empty() => match recv_scalar {
+            Some(ElemType::U32) => Ok(format!("reverse_bits_u32({recv})")),
+            Some(ElemType::U64) => Ok(format!("reverse_bits_u64({recv})")),
+            _ => Err(LowerError::UnsupportedConstruct(
+                "`.reverse_bits()` is only supported on `u32` and `usize`/`u64`".into(),
+            )),
         },
         "tan" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("std.f64.tan({recv})")),

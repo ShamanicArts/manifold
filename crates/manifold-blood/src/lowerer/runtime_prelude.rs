@@ -668,6 +668,72 @@ fn rem_euclid_i64(x: i64, rhs: i64) -> i64 {
     if r < 0i64 { r + abs_rhs } else { r }
 }
 
+@inline @overflow(wrap)
+fn trailing_zeros_u64(v_in: u64) -> u32 {
+    if v_in == 0u64 { return 64u32 }
+    let v: u64 = v_in
+    let n: u32 = 0u32
+    while (v & 1u64) == 0u64 {
+        v = v >> 1u64
+        n += 1u32
+    }
+    n
+}
+
+@inline @overflow(wrap)
+fn trailing_zeros_u32(v_in: u32) -> u32 {
+    if v_in == 0u32 { return 32u32 }
+    let v: u32 = v_in
+    let n: u32 = 0u32
+    while (v & 1u32) == 0u32 {
+        v = v >> 1u32
+        n += 1u32
+    }
+    n
+}
+
+@inline @overflow(wrap)
+fn reverse_bits_u64(v_in: u64) -> u64 {
+    let v: u64 = v_in
+    let r: u64 = 0u64
+    let i: u32 = 0u32
+    while i < 64u32 {
+        r = (r << 1u64) | (v & 1u64)
+        v = v >> 1u64
+        i += 1u32
+    }
+    r
+}
+
+@inline @overflow(wrap)
+fn reverse_bits_u32(v_in: u32) -> u32 {
+    let v: u32 = v_in
+    let r: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 32u32 {
+        r = (r << 1u32) | (v & 1u32)
+        v = v >> 1u32
+        i += 1u32
+    }
+    r
+}
+
+@inline
+fn hypot_f64(a_in: f64, b_in: f64) -> f64 {
+    let a: f64 = std.f64.abs(a_in)
+    let b: f64 = std.f64.abs(b_in)
+    let hi: f64 = if a > b { a } else { b }
+    let lo: f64 = if a > b { b } else { a }
+    if hi == 0.0 { return 0.0 }
+    let r: f64 = lo / hi
+    hi * std.f64.sqrt(1.0 + r * r)
+}
+
+@inline
+fn hypot_f32(a_in: f32, b_in: f32) -> f32 {
+    hypot_f64(a_in.to_f64(), b_in.to_f64()).to_f32()
+}
+
 const F32_BUF_MAX_LEN: u64 = 16_777_216u64
 
 @repr(C) @derive(Copy)

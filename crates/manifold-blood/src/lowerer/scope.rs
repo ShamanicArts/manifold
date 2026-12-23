@@ -110,6 +110,9 @@ pub(super) struct EmitCtx {
     /// Primary struct `Vec<Helper>` fields proven to have a fixed compile-time length `N <= 32`
     /// and zero dynamic resizing: maps field name -> `(helper_idx, fixed_len)`.
     pub(super) fixed_vec_fields: HashMap<String, (usize, usize)>,
+    /// Primary struct `Vec<(f32, f32)>` fields proven to have a fixed compile-time length `N <= 512`
+    /// and zero dynamic resizing: maps field name -> `fixed_len`.
+    pub(super) fixed_vec_pair_fields: HashMap<String, usize>,
     pub(super) helpers: Vec<HelperStructInfo>,
     pub(super) helper_map: HashMap<String, usize>,
     pub(super) type_aliases: HashMap<String, ValueType>,

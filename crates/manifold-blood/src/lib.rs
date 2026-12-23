@@ -8464,4 +8464,141 @@ impl SingleSliceHost {
         );
         assert!(pd_pkg.lib_blood.contains("std.f64.pow(2.0,"));
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn wave_p2_fft_and_spectral_smear_regressions() {
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/wave-p2".into(),
+            display_name: "Wave P2".into(),
+            version: "1.0.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![],
+        };
+
+        // 1. Non-leading `return` inside `std::array::from_fn` MUST fail closed (never leak `return` into enclosing fn).
+        let bad_from_fn_ret = r#"
+pub struct BadFromFn { tbl: [f32; 64] }
+impl BadFromFn {
+    pub fn new(_sr: f32) -> Self {
+        let tbl = std::array::from_fn(|i| {
+            let x = i as f32;
+            if i == 3 { return 1.0; }
+            x
+        });
+        Self { tbl }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_from_fn_ret,
+                &LowerConfig::for_spec("p2_bad_from_fn", &stereo_spec)
+            )
+            .is_err(),
+            "non-leading `return` inside std::array::from_fn must fail closed"
+        );
+
+        // 2. `break`/`continue` inside `F32Buf::iter_mut().enumerate()` MUST fail closed (protects writeback).
+        let bad_buf_enum_ctrl = r#"
+pub struct BadBufEnum { buf: Vec<f32> }
+impl BadBufEnum {
+    pub fn new(_sr: f32) -> Self {
+        let mut buf = vec![0.0f32; 16];
+        for (i, slot) in buf.iter_mut().enumerate() {
+            *slot = i as f32;
+            if i == 4 { break; }
+        }
+        Self { buf }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_buf_enum_ctrl,
+                &LowerConfig::for_spec("p2_bad_buf_enum", &stereo_spec)
+            )
+            .is_err(),
+            "break/continue inside F32Buf iter_mut().enumerate() must fail closed"
+        );
+
+        // 3. Real `fft_spectrum.rs` and `spectral_smear.rs` lower cleanly.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fft_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/fft_spectrum.rs"))
+                .unwrap();
+        let fft_rust = manifold_pack_spectral::pack::fft_spectrum_factory();
+        let fft_pkg = lower_rust_dsp_to_blood(
+            &fft_src,
+            &LowerConfig {
+                struct_name: Some("FftSpectrum"),
+                meter_method: Some("meter"),
+                always_active: true,
+                ctor_args: vec![
+                    CtorArgBinding {
+                        config_key: Some("smoothing".into()),
+                        default_blood: "0.45f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                    CtorArgBinding {
+                        config_key: Some("floorDb".into()),
+                        default_blood: "-72.0f32".into(),
+                        blood_type: "f32".into(),
+                        clamp_range: None,
+                    },
+                ],
+                ..LowerConfig::for_factory("lowered_p2_fft", &fft_rust)
+            },
+        )
+        .expect("lower FftSpectrum");
+        assert!(fft_pkg.lib_blood.contains("trailing_zeros_u64("));
+        assert!(fft_pkg.lib_blood.contains("reverse_bits_u64("));
+        assert!(fft_pkg.lib_blood.contains("while __fi_"));
+
+        let sm_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/spectral_smear.rs"),
+        )
+        .unwrap();
+        let sm_rust = manifold_pack_spectral::pack::spectral_smear_factory();
+        let sm_pkg = lower_rust_dsp_to_blood(
+            &sm_src,
+            &LowerConfig {
+                struct_name: Some("SpectralSmear"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 6]".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_factory("lowered_p2_sm", &sm_rust)
+            },
+        )
+        .expect("lower SpectralSmear");
+        assert!(
+            sm_pkg
+                .lib_blood
+                .contains("fn fn_fft_f_mbuf_mbuf_p256_ubuf(")
+        );
+        assert!(
+            sm_pkg
+                .lib_blood
+                .contains("fn fn_fft_t_mbuf_mbuf_p256_ubuf(")
+        );
+        assert!(sm_pkg.lib_blood.contains("hypot_f32("));
+        assert!(sm_pkg.lib_blood.contains("twiddle: [(f32, f32); 256]"));
+    }
 }
