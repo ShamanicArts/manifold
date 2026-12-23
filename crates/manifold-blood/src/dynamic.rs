@@ -16,7 +16,7 @@
 //! 1. Each loaded [`BloodLibraryHandle`] receives a strictly monotonic, never-reused
 //!    process-unique `handle_id: u64`.
 //! 2. Primed library IDs are tracked **per thread** in thread-local storage (an inline
-//!    16-slot array plus an off-RT overflow `Vec` for threads loading > 16 packs). When
+//!    32-slot `!needs_drop` array plus an off-RT overflow `Vec` for threads loading > 32 packs). When
 //!    a short-lived worker thread exits, its thread-local primed set is automatically
 //!    reclaimed by the OS — unlimited short-lived compilation workers never exhaust a pack.
 //! 3. [`BloodDynamicPack::open`] and [`crate::BloodNodeFactory::prepare`] automatically
@@ -448,5 +448,34 @@ mod unix_dl {
         pub fn dlerror() -> *const c_char;
         #[cfg(target_os = "linux")]
         pub fn dlinfo(handle: *mut c_void, request: c_int, info: *mut c_void) -> c_int;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_primed_overflow_handles_more_than_32_ids_and_cleans_up_on_exit() {
+        // Run on a dedicated thread so `OverflowOwner::drop` executes cleanly on thread exit.
+        let handle = std::thread::spawn(|| {
+            for id in 10_000u64..10_048u64 {
+                assert!(!thread_primed_contains(id));
+                assert!(thread_primed_insert(id));
+                assert!(thread_primed_contains(id));
+            }
+            // Verify all 48 IDs (32 fast inline slots + 16 sorted overflow entries) remain visible.
+            for id in 10_000u64..10_048u64 {
+                assert!(thread_primed_contains(id), "missing primed id {id}");
+            }
+            assert!(!thread_primed_contains(0));
+            assert!(!thread_primed_contains(9_999));
+            assert!(!thread_primed_contains(10_048));
+            assert_eq!(PRIMED_FAST_LEN.with(Cell::get), FAST_PRIMED_SLOTS);
+            assert_eq!(PRIMED_OVERFLOW_LEN.with(Cell::get), 16);
+        });
+        handle
+            .join()
+            .expect("overflow thread passed and exited cleanly");
     }
 }

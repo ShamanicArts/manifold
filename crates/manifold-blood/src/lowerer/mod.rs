@@ -430,6 +430,12 @@ pub fn lower_rust_dsp_to_blood(
         local_closures: HashMap::new(),
         input_buf_bindings: HashMap::new(),
         output_buf_bindings: HashMap::new(),
+        shadowed_planar_args: HashSet::new(),
+        key_planar_active: false,
+        binding_epochs: HashMap::new(),
+        next_binding_epoch: 1,
+        next_loop_id: 0,
+        in_closure_expansion: false,
         current_fn_is_process_planar: false,
         has_sidechain_arg,
         uses_ring,
@@ -601,6 +607,12 @@ pub fn lower_rust_dsp_to_blood(
 struct LocalClosure {
     param_name: String,
     body: Expr,
+    captured_vars: HashMap<String, ValueType>,
+    captured_in_bufs: HashMap<String, &'static str>,
+    captured_out_bufs: HashMap<String, &'static str>,
+    captured_shadowed_planar_args: HashSet<String>,
+    captured_key_planar_active: bool,
+    captured_epochs: HashMap<String, u64>,
 }
 
 struct EmitCtx {
@@ -616,14 +628,205 @@ struct EmitCtx {
     local_closures: HashMap<String, LocalClosure>,
     input_buf_bindings: HashMap<String, &'static str>,
     output_buf_bindings: HashMap<String, &'static str>,
+    shadowed_planar_args: HashSet<String>,
+    key_planar_active: bool,
+    binding_epochs: HashMap<String, u64>,
+    next_binding_epoch: u64,
+    next_loop_id: usize,
+    in_closure_expansion: bool,
     current_fn_is_process_planar: bool,
     has_sidechain_arg: bool,
     uses_ring: bool,
 }
 
+fn reject_reserved_ident(name: &str, ctx: &EmitCtx, kind: &str) -> Result<(), LowerError> {
+    if name.starts_with("__") {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "{kind} `{name}` uses reserved `__` compiler temporary prefix"
+        )));
+    }
+    if ctx.current_fn_is_process_planar && is_reserved_planar_param(name) {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "{kind} `{name}` shadows reserved audio ABI parameter"
+        )));
+    }
+    Ok(())
+}
+
+impl EmitCtx {
+    fn bump_binding_epoch(&mut self, name: &str) {
+        let ep = self.next_binding_epoch;
+        self.next_binding_epoch += 1;
+        self.binding_epochs.insert(name.to_string(), ep);
+    }
+
+    fn alloc_loop_id(&mut self) -> usize {
+        let id = self.next_loop_id;
+        self.next_loop_id += 1;
+        id
+    }
+
+    fn record_local_rebind(&mut self, name: &str) {
+        self.input_buf_bindings.remove(name);
+        self.output_buf_bindings.remove(name);
+        self.local_closures.remove(name);
+        if matches!(name, "input" | "output" | "sidechain" | "key") {
+            self.shadowed_planar_args.insert(name.to_string());
+        }
+        if name == "key" {
+            self.key_planar_active = false;
+        }
+        self.bump_binding_epoch(name);
+    }
+}
+
+fn collect_free_idents_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Path(ep) => {
+            if ep.qself.is_none() && ep.path.segments.len() == 1 {
+                let name = ep.path.segments[0].ident.to_string();
+                if name != "self" && !bound.contains(&name) {
+                    out.insert(name);
+                }
+            }
+        }
+        Expr::Binary(eb) => {
+            collect_free_idents_expr(&eb.left, bound, out);
+            collect_free_idents_expr(&eb.right, bound, out);
+        }
+        Expr::Unary(eu) => collect_free_idents_expr(&eu.expr, bound, out),
+        Expr::Paren(ep) => collect_free_idents_expr(&ep.expr, bound, out),
+        Expr::Cast(ec) => collect_free_idents_expr(&ec.expr, bound, out),
+        Expr::Reference(er) => collect_free_idents_expr(&er.expr, bound, out),
+        Expr::Index(ei) => {
+            collect_free_idents_expr(&ei.expr, bound, out);
+            collect_free_idents_expr(&ei.index, bound, out);
+        }
+        Expr::Field(ef) => collect_free_idents_expr(&ef.base, bound, out),
+        Expr::Assign(ea) => {
+            collect_free_idents_expr(&ea.left, bound, out);
+            collect_free_idents_expr(&ea.right, bound, out);
+        }
+        Expr::Call(ec) => {
+            collect_free_idents_expr(&ec.func, bound, out);
+            for arg in &ec.args {
+                collect_free_idents_expr(arg, bound, out);
+            }
+        }
+        Expr::MethodCall(mc) => {
+            collect_free_idents_expr(&mc.receiver, bound, out);
+            for arg in &mc.args {
+                collect_free_idents_expr(arg, bound, out);
+            }
+        }
+        Expr::If(ei) => {
+            collect_free_idents_expr(&ei.cond, bound, out);
+            collect_free_idents_block(&ei.then_branch, bound, out);
+            if let Some((_, else_e)) = &ei.else_branch {
+                collect_free_idents_expr(else_e, bound, out);
+            }
+        }
+        Expr::Block(eb) => collect_free_idents_block(&eb.block, bound, out),
+        Expr::Match(em) => {
+            collect_free_idents_expr(&em.expr, bound, out);
+            for arm in &em.arms {
+                if let Some((_, guard)) = &arm.guard {
+                    collect_free_idents_expr(guard, bound, out);
+                }
+                collect_free_idents_expr(&arm.body, bound, out);
+            }
+        }
+        Expr::Range(er) => {
+            if let Some(s) = &er.start {
+                collect_free_idents_expr(s, bound, out);
+            }
+            if let Some(e) = &er.end {
+                collect_free_idents_expr(e, bound, out);
+            }
+        }
+        Expr::ForLoop(fl) => {
+            collect_free_idents_expr(&fl.expr, bound, out);
+            let mut inner_bound = bound.clone();
+            collect_pat_idents(&fl.pat, &mut inner_bound);
+            collect_free_idents_block(&fl.body, &inner_bound, out);
+        }
+        Expr::While(ew) => {
+            collect_free_idents_expr(&ew.cond, bound, out);
+            collect_free_idents_block(&ew.body, bound, out);
+        }
+        Expr::Array(ea) => {
+            for e in &ea.elems {
+                collect_free_idents_expr(e, bound, out);
+            }
+        }
+        Expr::Repeat(er) => {
+            collect_free_idents_expr(&er.expr, bound, out);
+            collect_free_idents_expr(&er.len, bound, out);
+        }
+        Expr::Tuple(et) => {
+            for e in &et.elems {
+                collect_free_idents_expr(e, bound, out);
+            }
+        }
+        Expr::Return(er) => {
+            if let Some(e) = &er.expr {
+                collect_free_idents_expr(e, bound, out);
+            }
+        }
+        Expr::Closure(cl) => {
+            let mut inner_bound = bound.clone();
+            for p in &cl.inputs {
+                collect_pat_idents(p, &mut inner_bound);
+            }
+            collect_free_idents_expr(&cl.body, &inner_bound, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_free_idents_block(block: &Block, bound: &HashSet<String>, out: &mut HashSet<String>) {
+    let mut local_bound = bound.clone();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    collect_free_idents_expr(&init.expr, &local_bound, out);
+                }
+                collect_pat_idents(&local.pat, &mut local_bound);
+            }
+            Stmt::Expr(expr, _) => collect_free_idents_expr(expr, &local_bound, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_pat_idents(pat: &Pat, out: &mut HashSet<String>) {
+    match pat {
+        Pat::Ident(pi) => {
+            out.insert(pi.ident.to_string());
+        }
+        Pat::Type(pt) => collect_pat_idents(&pt.pat, out),
+        Pat::Slice(ps) => {
+            for e in &ps.elems {
+                collect_pat_idents(e, out);
+            }
+        }
+        Pat::Tuple(pt) => {
+            for e in &pt.elems {
+                collect_pat_idents(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn emit_free_fn(func: &ItemFn, ctx: &mut EmitCtx, out: &mut String) -> Result<(), LowerError> {
     ctx.var_types.clear();
     ctx.local_closures.clear();
+    ctx.shadowed_planar_args.clear();
+    ctx.key_planar_active = false;
+    ctx.binding_epochs.clear();
+    ctx.in_closure_expansion = false;
     ctx.current_fn_is_process_planar = false;
     let name = func.sig.ident.to_string();
 
@@ -640,6 +843,7 @@ fn emit_free_fn(func: &ItemFn, ctx: &mut EmitCtx, out: &mut String) -> Result<()
             )));
         };
         let pname = pi.ident.to_string();
+        reject_reserved_ident(&pname, ctx, "parameter")?;
         let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
         let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts) else {
             return Err(LowerError::UnsupportedConstruct(format!(
@@ -684,6 +888,10 @@ fn emit_method(
 ) -> Result<(), LowerError> {
     ctx.var_types.clear();
     ctx.local_closures.clear();
+    ctx.shadowed_planar_args.clear();
+    ctx.key_planar_active = false;
+    ctx.binding_epochs.clear();
+    ctx.in_closure_expansion = false;
     ctx.current_fn_is_process_planar = false;
 
     let mut params: Vec<String> = Vec::new();
@@ -705,6 +913,7 @@ fn emit_method(
                         )));
                     }
                 };
+                reject_reserved_ident(&pname, ctx, "parameter")?;
                 if let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts) {
                     ctx.var_types.insert(pname.clone(), vt);
                     params.push(format!("{pname}: {}", vt.blood_name()));
@@ -770,6 +979,10 @@ fn emit_process_planar(
     ctx.local_closures.clear();
     ctx.input_buf_bindings.clear();
     ctx.output_buf_bindings.clear();
+    ctx.shadowed_planar_args.clear();
+    ctx.key_planar_active = false;
+    ctx.binding_epochs.clear();
+    ctx.in_closure_expansion = false;
     ctx.input_buf_bindings.insert("in_l".into(), "in_l");
     ctx.input_buf_bindings.insert("in_r".into(), "in_r");
     ctx.output_buf_bindings.insert("out_l".into(), "out_l");
@@ -811,6 +1024,9 @@ fn lower_block(
     let saved_closures = ctx.local_closures.clone();
     let saved_in_bufs = ctx.input_buf_bindings.clone();
     let saved_out_bufs = ctx.output_buf_bindings.clone();
+    let saved_shadowed_args = ctx.shadowed_planar_args.clone();
+    let saved_key_active = ctx.key_planar_active;
+    let saved_epochs = ctx.binding_epochs.clone();
 
     let res = lower_block_inner(block, ctx, indent, expected_tail);
 
@@ -818,6 +1034,9 @@ fn lower_block(
     ctx.local_closures = saved_closures;
     ctx.input_buf_bindings = saved_in_bufs;
     ctx.output_buf_bindings = saved_out_bufs;
+    ctx.shadowed_planar_args = saved_shadowed_args;
+    ctx.key_planar_active = saved_key_active;
+    ctx.binding_epochs = saved_epochs;
     res
 }
 
@@ -915,13 +1134,27 @@ fn lower_local(
             }
         };
         let cname = ident.to_string();
-        ctx.input_buf_bindings.remove(&cname);
-        ctx.output_buf_bindings.remove(&cname);
+        reject_reserved_ident(&cname, ctx, "closure")?;
+        reject_reserved_ident(&pname, ctx, "closure parameter")?;
+        let captured_vars = ctx.var_types.clone();
+        let captured_in_bufs = ctx.input_buf_bindings.clone();
+        let captured_out_bufs = ctx.output_buf_bindings.clone();
+        let captured_shadowed_planar_args = ctx.shadowed_planar_args.clone();
+        let captured_key_planar_active = ctx.key_planar_active;
+        let captured_epochs = ctx.binding_epochs.clone();
+        ctx.record_local_rebind(&cname);
+        ctx.var_types.remove(&cname);
         ctx.local_closures.insert(
             cname,
             LocalClosure {
                 param_name: pname,
                 body: (**body).clone(),
+                captured_vars,
+                captured_in_bufs,
+                captured_out_bufs,
+                captured_shadowed_planar_args,
+                captured_key_planar_active,
+                captured_epochs,
             },
         );
         return Ok(None);
@@ -930,7 +1163,11 @@ fn lower_local(
     if ctx.current_fn_is_process_planar {
         if let Pat::Slice(PatSlice { elems, .. }) = &local.pat {
             let rhs_text = expr_ident_name(&init.expr);
-            if matches!(rhs_text.as_deref(), Some("input" | "output")) {
+            if matches!(rhs_text.as_deref(), Some("input" | "output"))
+                && !rhs_text
+                    .as_deref()
+                    .is_some_and(|name| ctx.shadowed_planar_args.contains(name))
+            {
                 if elems.len() != 2 {
                     return Err(LowerError::UnsupportedConstruct(
                         "stereo slice destructuring must bind exactly 2 channels".into(),
@@ -946,6 +1183,14 @@ fn lower_local(
                     match pat {
                         Pat::Ident(pi) => {
                             let name = pi.ident.to_string();
+                            if name.starts_with("__") {
+                                return Err(LowerError::UnsupportedConstruct(format!(
+                                    "destructuring binding `{name}` uses reserved `__` compiler temporary prefix"
+                                )));
+                            }
+                            ctx.local_closures.remove(&name);
+                            ctx.var_types.remove(&name);
+                            ctx.bump_binding_epoch(&name);
                             if is_input {
                                 ctx.output_buf_bindings.remove(&name);
                                 ctx.input_buf_bindings.insert(name, target);
@@ -965,7 +1210,10 @@ fn lower_local(
                 return Ok(None);
             }
             // Validate exact `let [a, b] = if <cond> { sidechain.unwrap_or(input) } else { input };`
-            if let Some(cond_expr) = match_sidechain_select_if(&init.expr) {
+            if !ctx.shadowed_planar_args.contains("sidechain")
+                && !ctx.shadowed_planar_args.contains("input")
+                && let Some(cond_expr) = match_sidechain_select_if(&init.expr)
+            {
                 if elems.len() != 2 {
                     return Err(LowerError::UnsupportedConstruct(
                         "sidechain destructuring must bind exactly 2 channels".into(),
@@ -975,6 +1223,14 @@ fn lower_local(
                     match pat {
                         Pat::Ident(pi) => {
                             let name = pi.ident.to_string();
+                            if name.starts_with("__") {
+                                return Err(LowerError::UnsupportedConstruct(format!(
+                                    "sidechain binding `{name}` uses reserved `__` compiler temporary prefix"
+                                )));
+                            }
+                            ctx.local_closures.remove(&name);
+                            ctx.var_types.remove(&name);
+                            ctx.bump_binding_epoch(&name);
                             ctx.output_buf_bindings.remove(&name);
                             ctx.input_buf_bindings.insert(name, target);
                         }
@@ -1002,9 +1258,14 @@ fn lower_local(
             }
             // Validate exact `let key = if <cond> { sidechain.unwrap_or(input) } else { input };`
             if vname == "key"
+                && !ctx.shadowed_planar_args.contains("sidechain")
+                && !ctx.shadowed_planar_args.contains("input")
                 && let Some(cond_expr) = match_sidechain_select_if(&init.expr)
             {
                 let cond_s = lower_expr(cond_expr, ctx, Some(ValueType::Elem(ElemType::Bool)))?;
+                ctx.shadowed_planar_args.remove("key");
+                ctx.key_planar_active = true;
+                ctx.bump_binding_epoch("key");
                 return Ok(Some(format!(
                     "{pad}let key_l: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_l.is_null() {{ sc_l }} else {{ in_l }}\n\
                      {pad}let key_r: std.ffi.Ptr<f32> = if ({cond_s}) && !sc_r.is_null() {{ sc_r }} else {{ in_r }}\n"
@@ -1016,17 +1277,11 @@ fn lower_local(
     match &local.pat {
         Pat::Ident(PatIdent { ident, .. }) => {
             let vname = ident.to_string();
-            if ctx.current_fn_is_process_planar && is_reserved_planar_param(&vname) {
-                return Err(LowerError::UnsupportedConstruct(format!(
-                    "local `{vname}` shadows reserved audio ABI parameter"
-                )));
-            }
+            reject_reserved_ident(&vname, ctx, "local")?;
             let inferred = infer_expr_type(&init.expr, ctx);
             let rhs = lower_expr(&init.expr, ctx, inferred)?;
             // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
-            ctx.input_buf_bindings.remove(&vname);
-            ctx.output_buf_bindings.remove(&vname);
-            ctx.local_closures.remove(&vname);
+            ctx.record_local_rebind(&vname);
             if let Some(vt) = inferred {
                 ctx.var_types.insert(vname.clone(), vt);
                 Ok(Some(format!(
@@ -1045,11 +1300,7 @@ fn lower_local(
                 ));
             };
             let vname = ident.to_string();
-            if ctx.current_fn_is_process_planar && is_reserved_planar_param(&vname) {
-                return Err(LowerError::UnsupportedConstruct(format!(
-                    "local `{vname}` shadows reserved audio ABI parameter"
-                )));
-            }
+            reject_reserved_ident(&vname, ctx, "local")?;
             let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts) else {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "local `{vname}` has unsupported type `{}`",
@@ -1058,9 +1309,7 @@ fn lower_local(
             };
             let rhs = lower_expr(&init.expr, ctx, Some(vt))?;
             // Invalidate any prior buffer/closure alias with the same name AFTER lowering the RHS.
-            ctx.input_buf_bindings.remove(&vname);
-            ctx.output_buf_bindings.remove(&vname);
-            ctx.local_closures.remove(&vname);
+            ctx.record_local_rebind(&vname);
             ctx.var_types.insert(vname.clone(), vt);
             Ok(Some(format!(
                 "{pad}let {vname}: {} = {rhs}\n",
@@ -1080,22 +1329,21 @@ fn lower_local(
                 .collect::<Result<_, _>>()?;
             let rhs = lower_expr(&init.expr, ctx, None)?;
             let mut lines = String::new();
-            let tmp = format!("__arr_{}", names[0]);
+            let tmp = format!("__arr_{}", ctx.alloc_loop_id());
             writeln!(lines, "{pad}let {tmp} = {rhs}").unwrap();
             for (idx, n) in names.iter().enumerate() {
-                if ctx.current_fn_is_process_planar && is_reserved_planar_param(n) {
-                    return Err(LowerError::UnsupportedConstruct(format!(
-                        "slice binding `{n}` shadows reserved audio ABI parameter"
-                    )));
-                }
-                ctx.input_buf_bindings.remove(n);
-                ctx.output_buf_bindings.remove(n);
-                ctx.local_closures.remove(n);
+                reject_reserved_ident(n, ctx, "slice binding")?;
+                ctx.record_local_rebind(n);
                 ctx.var_types
                     .insert(n.clone(), ValueType::Elem(ElemType::F32));
                 writeln!(lines, "{pad}let {n}: f32 = {tmp}[{idx}u64]").unwrap();
             }
             Ok(Some(lines))
+        }
+        Pat::Wild(_) => {
+            let inferred = infer_expr_type(&init.expr, ctx);
+            let rhs = lower_expr(&init.expr, ctx, inferred)?;
+            Ok(Some(format!("{pad}let _ = {rhs}\n")))
         }
         _ => Err(LowerError::UnsupportedConstruct(
             "unsupported `let` pattern".into(),
@@ -1216,17 +1464,39 @@ fn lower_for_loop(
         let arr_expr = lower_expr(&mc_into.receiver, ctx, None)?;
         let id_name = id_pat.ident.to_string();
         let val_name = val_pat.ident.to_string();
+        reject_reserved_ident(&id_name, ctx, "enumerate index")?;
+        reject_reserved_ident(&val_name, ctx, "enumerate value")?;
+        let lid = ctx.alloc_loop_id();
+        let saved_vars = ctx.var_types.clone();
+        let saved_closures = ctx.local_closures.clone();
+        let saved_in_bufs = ctx.input_buf_bindings.clone();
+        let saved_out_bufs = ctx.output_buf_bindings.clone();
+        let saved_shadowed_args = ctx.shadowed_planar_args.clone();
+        let saved_key_active = ctx.key_planar_active;
+        let saved_epochs = ctx.binding_epochs.clone();
+        ctx.record_local_rebind(&id_name);
+        ctx.record_local_rebind(&val_name);
         ctx.var_types
             .insert(id_name.clone(), ValueType::Elem(ElemType::U64));
         ctx.var_types
             .insert(val_name.clone(), ValueType::Elem(elem_ty));
-        let inner = lower_block(&fl.body, ctx, indent + 1, None)?;
+        let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+        ctx.var_types = saved_vars;
+        ctx.local_closures = saved_closures;
+        ctx.input_buf_bindings = saved_in_bufs;
+        ctx.output_buf_bindings = saved_out_bufs;
+        ctx.shadowed_planar_args = saved_shadowed_args;
+        ctx.key_planar_active = saved_key_active;
+        ctx.binding_epochs = saved_epochs;
+        let inner = inner_res?;
         return Ok(format!(
-            "{pad}let {id_name}: u64 = 0u64\n\
-             {pad}while {id_name} < {arr_len}u64 {{\n\
-             {pad}    let {val_name}: {} = {arr_expr}[{id_name}]\n\
+            "{pad}let __enum_arr_{lid} = {arr_expr}\n\
+             {pad}let __idx_{lid}: u64 = 0u64\n\
+             {pad}while __idx_{lid} < {arr_len}u64 {{\n\
+             {pad}    let {id_name}: u64 = __idx_{lid}\n\
+             {pad}    let {val_name}: {} = __enum_arr_{lid}[__idx_{lid}]\n\
+             {pad}    __idx_{lid} += 1u64\n\
              {inner}\
-             {pad}    {id_name} += 1u64\n\
              {pad}}}\n",
             elem_ty.blood_name()
         ));
@@ -1376,41 +1646,51 @@ fn lower_for_loop(
     } else {
         lower_expr(end, ctx, Some(ValueType::Elem(ElemType::U64)))?
     };
-    if ctx.current_fn_is_process_planar && is_reserved_planar_param(&var) {
-        return Err(LowerError::UnsupportedConstruct(format!(
-            "loop variable `{var}` shadows reserved audio ABI parameter"
-        )));
-    }
+    reject_reserved_ident(&var, ctx, "loop variable")?;
+    let lid = ctx.alloc_loop_id();
     let saved_vars = ctx.var_types.clone();
+    let saved_closures = ctx.local_closures.clone();
     let saved_in_bufs = ctx.input_buf_bindings.clone();
     let saved_out_bufs = ctx.output_buf_bindings.clone();
-    ctx.input_buf_bindings.remove(&var);
-    ctx.output_buf_bindings.remove(&var);
+    let saved_shadowed_args = ctx.shadowed_planar_args.clone();
+    let saved_key_active = ctx.key_planar_active;
+    let saved_epochs = ctx.binding_epochs.clone();
+    ctx.record_local_rebind(&var);
     ctx.var_types
         .insert(var.clone(), ValueType::Elem(ElemType::U64));
     let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
     ctx.var_types = saved_vars;
+    ctx.local_closures = saved_closures;
     ctx.input_buf_bindings = saved_in_bufs;
     ctx.output_buf_bindings = saved_out_bufs;
+    ctx.shadowed_planar_args = saved_shadowed_args;
+    ctx.key_planar_active = saved_key_active;
+    ctx.binding_epochs = saved_epochs;
     let inner = inner_res?;
-    // Evaluate `start` BEFORE `end` (exact Rust left-to-right range evaluation order)
-    // and capture `end` once so mutations inside the loop body cannot extend the bound!
+    // Evaluate `start` BEFORE `end` in the ENCLOSING environment into collision-free
+    // temporaries (`__start_<id>`, `__end_<id>`), advance a private counter `__idx_<id>`
+    // BEFORE running the body (so body-local shadowing of `{var}` cannot corrupt it),
+    // and scope `{var}` strictly to the loop body.
     match limits {
         RangeLimits::HalfOpen(_) => Ok(format!(
-            "{pad}let {var}: u64 = {start_s}\n\
-             {pad}let __end_{var}: u64 = {end_s}\n\
-             {pad}while {var} < __end_{var} {{\n\
+            "{pad}let __start_{lid}: u64 = {start_s}\n\
+             {pad}let __end_{lid}: u64 = {end_s}\n\
+             {pad}let __idx_{lid}: u64 = __start_{lid}\n\
+             {pad}while __idx_{lid} < __end_{lid} {{\n\
+             {pad}    let {var}: u64 = __idx_{lid}\n\
+             {pad}    __idx_{lid} += 1u64\n\
              {inner}\
-             {pad}    {var} += 1u64\n\
              {pad}}}\n"
         )),
         RangeLimits::Closed(_) => Ok(format!(
-            "{pad}let {var}: u64 = {start_s}\n\
-             {pad}let __end_{var}: u64 = {end_s}\n\
-             {pad}while {var} <= __end_{var} {{\n\
+            "{pad}let __start_{lid}: u64 = {start_s}\n\
+             {pad}let __end_{lid}: u64 = {end_s}\n\
+             {pad}let __idx_{lid}: u64 = __start_{lid}\n\
+             {pad}let __more_{lid}: bool = __start_{lid} <= __end_{lid}\n\
+             {pad}while __more_{lid} {{\n\
+             {pad}    let {var}: u64 = __idx_{lid}\n\
+             {pad}    if __idx_{lid} == __end_{lid} {{ __more_{lid} = false }} else {{ __idx_{lid} += 1u64 }}\n\
              {inner}\
-             {pad}    if {var} == __end_{var} {{ break }}\n\
-             {pad}    {var} += 1u64\n\
              {pad}}}\n"
         )),
     }
@@ -1760,21 +2040,66 @@ fn lower_call(
 
     // Check local inline closure expansion (e.g. `coefficient(1.0)`)
     if segs.len() == 1
-        && let Some(cl) = ctx.local_closures.get(&segs[0])
+        && let Some(cl) = ctx.local_closures.get(&segs[0]).cloned()
     {
-        let pname = cl.param_name.clone();
-        let body = cl.body.clone();
-        let arg_val = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-        let saved = ctx
-            .var_types
-            .insert(pname.clone(), ValueType::Elem(ElemType::F32));
-        let body_s = lower_expr(&body, ctx, expected)?;
-        if let Some(prev) = saved {
-            ctx.var_types.insert(pname.clone(), prev);
-        } else {
-            ctx.var_types.remove(&pname);
+        if ctx.in_closure_expansion {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "nested local closure expansion `{}` is not supported",
+                segs[0]
+            )));
         }
-        return Ok(format!("{{ let {pname}: f32 = {arg_val}\n {body_s} }}"));
+        if args.len() != 1 {
+            return Err(LowerError::UnsupportedConstruct(
+                "local closure call with wrong arity".into(),
+            ));
+        }
+        let mut bound = HashSet::new();
+        bound.insert(cl.param_name.clone());
+        let mut free_idents = HashSet::new();
+        collect_free_idents_expr(&cl.body, &bound, &mut free_idents);
+        for ident in &free_idents {
+            // If any captured identifier was rebound/shadowed between closure definition
+            // and this call site (either by a buffer destructuring or a local `let`),
+            // inline expansion in Blood could resolve to the wrong binding — decline cleanly!
+            if ctx.binding_epochs.get(ident) != cl.captured_epochs.get(ident) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "closure `{}` captures `{ident}` which was shadowed before the call site",
+                    segs[0]
+                )));
+            }
+        }
+
+        let arg_val = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+        let saved_vars = std::mem::replace(&mut ctx.var_types, cl.captured_vars);
+        let saved_in_bufs = std::mem::replace(&mut ctx.input_buf_bindings, cl.captured_in_bufs);
+        let saved_out_bufs = std::mem::replace(&mut ctx.output_buf_bindings, cl.captured_out_bufs);
+        let saved_shadowed = std::mem::replace(
+            &mut ctx.shadowed_planar_args,
+            cl.captured_shadowed_planar_args,
+        );
+        let saved_key_active =
+            std::mem::replace(&mut ctx.key_planar_active, cl.captured_key_planar_active);
+        // Keep the LIVE emitted-scope `binding_epochs` active during body expansion and
+        // restore it after the emitted `{ ... }` block closes.
+        let saved_epochs = ctx.binding_epochs.clone();
+        let saved_in_closure = std::mem::replace(&mut ctx.in_closure_expansion, true);
+        ctx.input_buf_bindings.remove(&cl.param_name);
+        ctx.output_buf_bindings.remove(&cl.param_name);
+        ctx.var_types
+            .insert(cl.param_name.clone(), ValueType::Elem(ElemType::F32));
+        let body_res = lower_expr(&cl.body, ctx, expected);
+        ctx.var_types = saved_vars;
+        ctx.input_buf_bindings = saved_in_bufs;
+        ctx.output_buf_bindings = saved_out_bufs;
+        ctx.shadowed_planar_args = saved_shadowed;
+        ctx.key_planar_active = saved_key_active;
+        ctx.binding_epochs = saved_epochs;
+        ctx.in_closure_expansion = saved_in_closure;
+        let body_s = body_res?;
+        return Ok(format!(
+            "{{ let {}: f32 = {arg_val}\n {body_s} }}",
+            cl.param_name
+        ));
     }
 
     // Check top-level free functions in the same file (`defaults()`, `set_value(...)`, `quantize_code(...)`)
@@ -2720,6 +3045,7 @@ fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
         expr: base, index, ..
     }) = expr
         && let Some(id) = expr_ident_name(base)
+        && !ctx.shadowed_planar_args.contains(&id)
         && let Expr::Lit(ExprLit {
             lit: Lit::Int(li), ..
         }) = &**index
@@ -2727,8 +3053,8 @@ fn map_input_buf(expr: &Expr, ctx: &EmitCtx) -> Option<&'static str> {
         return match (id.as_str(), li.base10_digits()) {
             ("input", "0") => Some("in_l"),
             ("input", "1") => Some("in_r"),
-            ("key", "0") => Some("key_l"),
-            ("key", "1") => Some("key_r"),
+            ("key", "0") if ctx.key_planar_active => Some("key_l"),
+            ("key", "1") if ctx.key_planar_active => Some("key_r"),
             _ => None,
         };
     }
