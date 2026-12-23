@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) fn emit_free_fn(
     func: &ItemFn,
+    static_slice_caps: &HashMap<ElemType, usize>,
     ctx: &mut EmitCtx,
     out: &mut String,
 ) -> Result<(), LowerError> {
@@ -26,9 +27,16 @@ pub(super) fn emit_free_fn(
         let pname = pi.ident.to_string();
         reject_reserved_ident(&pname, ctx, "parameter")?;
         let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
-        let Some(vt) =
-            ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
-        else {
+        let inner_ty = match &*pt.ty {
+            Type::Reference(r) => &*r.elem,
+            other => other,
+        };
+        let Some(vt) = ValueType::from_syn(
+            inner_ty,
+            &ctx.int_consts,
+            &ctx.helper_map,
+            &ctx.type_aliases,
+        ) else {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "param `{pname}` in `{name}` has unsupported type `{}`",
                 type_summary(&pt.ty)
@@ -48,6 +56,14 @@ pub(super) fn emit_free_fn(
             if let Some(vt) =
                 ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
             {
+                (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
+            } else if let Type::Reference(r) = &**ty
+                && r.mutability.is_none()
+                && let Type::Slice(sl) = &*r.elem
+                && let Some(elem) = ElemType::from_syn(&sl.elem, &ctx.helper_map)
+                && let Some(&cap) = static_slice_caps.get(&elem)
+            {
+                let vt = ValueType::StaticSlice(elem, cap);
                 (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -425,6 +441,47 @@ pub(super) fn emit_method(
     Ok(())
 }
 
+pub(super) fn emit_drain_midi_method(
+    func: &ImplItemFn,
+    ctx: &mut EmitCtx,
+    out: &mut String,
+) -> Result<(), LowerError> {
+    ctx.reset_fn_scope(None);
+    let out_param = match func.sig.inputs.get(1) {
+        Some(FnArg::Typed(pt)) => match &*pt.pat {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            _ => {
+                return Err(LowerError::UnsupportedConstruct(
+                    "complex param pattern in `drain_midi_output`".into(),
+                ));
+            }
+        },
+        _ => {
+            return Err(LowerError::UnsupportedConstruct(
+                "`drain_midi_output` missing output slice param".into(),
+            ));
+        }
+    };
+    reject_reserved_ident(&out_param, ctx, "drain_midi_output param")?;
+    ctx.midi_out_param = Some((
+        out_param,
+        "__midi_words".to_string(),
+        "__midi_cap".to_string(),
+    ));
+    ctx.current_fn_ret_ty = Some(ValueType::Elem(ElemType::U64));
+    writeln!(out, "@overflow(wrap)").unwrap();
+    writeln!(
+        out,
+        "fn dsp_drain_midi_output(mut __self: {}, __midi_words: std.ffi.MutPtr<u32>, __midi_cap: u64) -> u64 needs {{ std.Unsafe }} {{",
+        ctx.struct_name
+    )
+    .unwrap();
+    let body = lower_block(&func.block, ctx, 1, Some(ValueType::Elem(ElemType::U64)))?;
+    out.push_str(&body);
+    writeln!(out, "}}\n").unwrap();
+    Ok(())
+}
+
 pub(super) fn emit_process_planar(
     func: &ImplItemFn,
     ctx: &mut EmitCtx,
@@ -461,10 +518,14 @@ pub(super) fn emit_process_planar(
 
     let mut params = vec![format!("mut __self: {}", ctx.struct_name)];
     if let Some(tparam) = ctx.port_plan.transport_param.clone() {
-        reject_reserved_ident(&tparam, ctx, "transport parameter")?;
-        ctx.var_types
-            .insert(tparam.clone(), ValueType::Elem(ElemType::TransportState));
-        params.push(format!("{tparam}: TransportState"));
+        if tparam == "_" {
+            params.push("_transport: TransportState".to_string());
+        } else {
+            reject_reserved_ident(&tparam, ctx, "transport parameter")?;
+            ctx.var_types
+                .insert(tparam.clone(), ValueType::Elem(ElemType::TransportState));
+            params.push(format!("{tparam}: TransportState"));
+        }
     }
     for inp in &ctx.port_plan.inputs {
         for ptr_name in &inp.blood_ptrs {
@@ -477,6 +538,16 @@ pub(super) fn emit_process_planar(
         }
     }
     params.push("frames: u64".to_string());
+    let mut frames_alias = String::new();
+    if let Some(fp) = ctx.port_plan.frames_param.clone()
+        && fp != "frames"
+        && fp != "_"
+    {
+        reject_reserved_ident(&fp, ctx, "frames parameter")?;
+        ctx.var_types
+            .insert(fp.clone(), ValueType::Elem(ElemType::U64));
+        writeln!(frames_alias, "    let {fp}: u64 = frames").unwrap();
+    }
 
     writeln!(out, "@overflow(wrap)").unwrap();
     writeln!(
@@ -485,6 +556,7 @@ pub(super) fn emit_process_planar(
         params.join(", ")
     )
     .unwrap();
+    out.push_str(&frames_alias);
     let body = lower_block(&func.block, ctx, 1, None)?;
     out.push_str(&body);
     writeln!(out, "}}\n").unwrap();
@@ -503,6 +575,7 @@ pub(super) fn emit_abi_exports(
     has_latency_method: bool,
     tail_method_is_u64: bool,
     has_send_event_method: bool,
+    has_drain_midi: bool,
     uses_transport: bool,
     has_apply_host_transport: bool,
     has_apply_command: bool,
@@ -705,6 +778,11 @@ fn os_process_8x(
         .unwrap();
     }
 
+    let midi_bytes_expr = if has_drain_midi {
+        "align16(64u64 * 6u64 * 4u64)"
+    } else {
+        "0u64"
+    };
     let layout_fns = if oversample_wrap.is_some() {
         format!(
             r#"fn align16(sz: u64) -> u64 {{
@@ -726,8 +804,12 @@ fn os_raw_size_for(f: u32) -> u64 {{
     else {{ 0u64 }}
 }}
 
-fn header_bytes_for(f: u32) -> u64 {{
+fn midi_out_offset_for(f: u32) -> u64 {{
     meta_bytes() + dsp_bytes_aligned() + align16(os_raw_size_for(f))
+}}
+
+fn header_bytes_for(f: u32) -> u64 {{
+    midi_out_offset_for(f) + {midi_bytes_expr}
 }}"#
         )
     } else {
@@ -744,8 +826,12 @@ fn dsp_bytes_aligned() -> u64 {{
     align16(std.mem.size_of<{struct_name}>())
 }}
 
-fn header_bytes_for(_f: u32) -> u64 {{
+fn midi_out_offset_for(_f: u32) -> u64 {{
     meta_bytes() + dsp_bytes_aligned()
+}}
+
+fn header_bytes_for(_f: u32) -> u64 {{
+    meta_bytes() + dsp_bytes_aligned() + {midi_bytes_expr}
 }}"#
         )
     };
@@ -882,10 +968,16 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     let create_provide = "provide { RtMem, std.Unsafe }";
 
     let process_call = if oversample_wrap.is_some() {
+        let os_transport_call = if has_apply_host_transport {
+            "        dsp_apply_host_transport(mut dsp, meta.transport)\n"
+        } else {
+            ""
+        };
         format!(
             "        if (meta.connected_in_mask & 1u32) == 0u32 || (meta.connected_out_mask & 1u32) == 0u32 {{ return 0u32 }}\n\
              \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
              \x20       let dsp: {struct_name} = dsp_ptr.read()\n\
+             {os_transport_call}\
              \x20       let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base)\n\
              \x20       let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 1u64 * mf * 4u64)\n\
              \x20       let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n\
@@ -1154,10 +1246,23 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         )
     };
 
-    let output_ptr_body = {
+    let has_buf_outputs = port_plan.outputs.iter().any(|o| o.chan_count > 0);
+    let output_ptr_body = if !has_buf_outputs {
+        "    let _ = handle\n    let _ = port\n    let _ = channel\n    std.ffi.Ptr.null<f32>()"
+            .to_string()
+    } else {
         let mut conds = String::new();
+        let mut first = true;
         for (pidx, outp) in port_plan.outputs.iter().enumerate() {
-            let kw = if pidx == 0 { "if" } else { "} else if" };
+            if outp.chan_count == 0 {
+                continue;
+            }
+            let kw = if first {
+                first = false;
+                "if"
+            } else {
+                "} else if"
+            };
             let off = outp.slot_offset;
             match outp.signal {
                 SignalKind::Audio => {
@@ -1273,20 +1378,44 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             .unwrap();
         }
     }
+    if has_drain_midi {
+        budget_fn_params.push("    midi_words: std.ffi.MutPtr<u32>".to_string());
+        budget_test_args.push("midi_words".to_string());
+        writeln!(
+            budget_ptr_decls,
+            "        let midi_words: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + {total_chans}u64 * 128u64 * 4u64)"
+        )
+        .unwrap();
+    }
     budget_call_args.push("128u64".to_string());
     let budget_fn_params_s = budget_fn_params.join(",\n");
-    let test_call = if let Some(os_spec) = oversample_wrap {
+    let mut test_call = String::new();
+    if has_apply_host_transport {
+        test_call.push_str("dsp_apply_host_transport(mut dsp, transport_default())\n    ");
+    }
+    if let Some(os_spec) = oversample_wrap {
         let runner = match os_spec.default_factor {
             2 => "os_process_2x",
             4 => "os_process_4x",
             8 => "os_process_8x",
             _ => "os_process_1x",
         };
-        format!("{runner}({})", budget_call_args.join(", "))
+        write!(test_call, "{runner}({})", budget_call_args.join(", ")).unwrap();
     } else {
-        format!("dsp_process_planar({})", budget_call_args.join(", "))
-    };
+        write!(
+            test_call,
+            "dsp_process_planar({})",
+            budget_call_args.join(", ")
+        )
+        .unwrap();
+    }
+    if has_drain_midi {
+        test_call.push_str("\n    let _ = dsp_drain_midi_output(mut dsp, midi_words, 64u64)");
+    }
     let budget_test_call_s = budget_test_args.join(", ");
+    let budget_arena_bytes: u64 = (128u64 * (total_chans as u64) * 4u64
+        + if has_drain_midi { 64 * 6 * 4 } else { 0 })
+    .max(16);
 
     let test_sr_expr = match (oversample_wrap, ctor_sr_type) {
         (Some(os_spec), Some(ElemType::F64)) => format!("(48000.0 * {}.0)", os_spec.default_factor),
@@ -1814,6 +1943,50 @@ pub fn manifold_node_apply_command(
     } else {
         ""
     };
+    let drain_midi_export = if has_drain_midi {
+        format!(
+            r#"
+@export("manifold_node_drain_midi")
+pub fn manifold_node_drain_midi(
+    handle: std.ffi.MutPtr<u8>,
+    max_events: std.ffi.CSize
+) -> std.ffi.CSize {{
+    if handle.is_null() {{ return std.ffi.CSize.from_u64(0u64) }}
+    let cap: u64 = min_u64(max_events.to_u64(), 64u64)
+    if cap == 0u64 {{ return std.ffi.CSize.from_u64(0u64) }}
+    let count: u64 = provide {{ std.Unsafe }} {{
+        let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
+        let meta: InstanceMeta = meta_ptr.read()
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        let words_ptr: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(handle.raw() + midi_out_offset_for(meta.os_factor))
+        let written: u64 = dsp_drain_midi_output(mut dsp, words_ptr, cap)
+        dsp_ptr.write(dsp)
+        min_u64(written, cap)
+    }}
+    std.ffi.CSize.from_u64(count)
+}}
+
+@export("manifold_node_handle_midi_out_ptr")
+pub fn manifold_node_handle_midi_out_ptr(handle: std.ffi.MutPtr<u8>) -> std.ffi.Ptr<u32> {{
+    if handle.is_null() {{ return std.ffi.Ptr.null<u32>() }}
+    provide {{ std.Unsafe }} {{
+        let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
+        let meta: InstanceMeta = meta_ptr.read()
+        std.ffi.Ptr.from_raw<u32>(handle.raw() + midi_out_offset_for(meta.os_factor))
+    }}
+}}
+"#
+        )
+    } else {
+        String::new()
+    };
+    let root_drain_midi_call = if has_drain_midi {
+        "        let _ = manifold_node_drain_midi(h, std.ffi.CSize.from_u64(0u64))\n\
+         \x20       let _ = manifold_node_handle_midi_out_ptr(h)\n"
+    } else {
+        ""
+    };
     let root_command_call = if has_apply_command {
         "        let _ = manifold_node_apply_command(h, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
     } else {
@@ -2025,7 +2198,7 @@ pub fn manifold_node_latency(handle: std.ffi.MutPtr<u8>) -> u32 {{
 pub fn manifold_node_tail(handle: std.ffi.MutPtr<u8>) -> u32 {{
 {tail_body}
 }}
-{state_handoff_exports}{resource_exports}{transport_export}{command_export}
+{state_handoff_exports}{resource_exports}{transport_export}{command_export}{drain_midi_export}
 @export("manifold_node_root")
 pub fn root(flag: u32) -> u32 {{
     if flag == 0x4d4e_5631 {{
@@ -2052,7 +2225,7 @@ pub fn root(flag: u32) -> u32 {{
         let _ = manifold_node_meter(h, std.ffi.CSize.from_u64(0u64))
         let _ = manifold_node_latency(h)
         let _ = manifold_node_tail(h)
-{root_state_calls}{root_resource_call}{root_transport_call}{root_command_call}        manifold_node_destroy(h)
+{root_state_calls}{root_resource_call}{root_transport_call}{root_command_call}{root_drain_midi_call}        manifold_node_destroy(h)
     }}
     1u32
 }}
@@ -2066,7 +2239,7 @@ fn zero_alloc_budget_check(
 
 test "auto-lowered {struct_name} enforces @budget(max_heap_allocs: 0, max_buffer_copies: 0)" {{
     let arena = std.arena.SlabArena.new()
-    let base: u64 = arena.alloc_bytes(128u64 * {total_chans}u64 * 4u64, 16u64)
+    let base: u64 = arena.alloc_bytes({budget_arena_bytes}u64, 16u64)
     assert base != 0u64
     provide {{ RtMem, std.Unsafe }} {{
 {budget_ptr_decls}        let i: u64 = 0u64

@@ -40,6 +40,9 @@ pub struct BloodNodeVtable {
     pub send_event: Option<unsafe extern "C" fn(BloodNodeHandle, u32, u32, u32, u32, f32) -> u32>,
     pub drain_midi: Option<unsafe extern "C" fn(BloodNodeHandle, usize) -> usize>,
     pub midi_out_ptr: Option<unsafe extern "C" fn() -> *const u32>,
+    /// Per-handle MIDI output word pointer returning a handle-private `[u32; 64 * 6]`
+    /// staging buffer (zero global/TLS data races across concurrent audio threads).
+    pub handle_midi_out_ptr: Option<unsafe extern "C" fn(BloodNodeHandle) -> *const u32>,
     pub reset: unsafe extern "C" fn(BloodNodeHandle),
     pub meter: Option<unsafe extern "C" fn(BloodNodeHandle, usize) -> f32>,
     pub latency: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
@@ -87,7 +90,8 @@ impl BloodNodeVtable {
 
     /// True when this pack exposes canonical `manifold-node-v1` MIDI output drain exports.
     pub fn supports_midi_output(&self) -> bool {
-        self.drain_midi.is_some() && self.midi_out_ptr.is_some()
+        self.drain_midi.is_some()
+            && (self.handle_midi_out_ptr.is_some() || self.midi_out_ptr.is_some())
     }
 
     /// Verify that every port shape declared by `spec` is backed by the required ABI exports.
@@ -105,7 +109,7 @@ impl BloodNodeVtable {
             if self.drain_midi.is_none() {
                 return Err(BloodLoadError::MissingSymbol("manifold_node_drain_midi"));
             }
-            if self.midi_out_ptr.is_none() {
+            if self.handle_midi_out_ptr.is_none() && self.midi_out_ptr.is_none() {
                 return Err(BloodLoadError::MissingSymbol("manifold_node_midi_out_ptr"));
             }
         }

@@ -11,7 +11,26 @@ pub(super) fn lower_method_call(
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
     let method = mc.method.to_string();
+    if let Some(s) = try_lower_method_p1(mc, &method, ctx, expected)? {
+        return Ok(s);
+    }
+    if let Some(s) = try_lower_method_p2(mc, &method, ctx, expected)? {
+        return Ok(s);
+    }
+    if let Some(s) = try_lower_method_p3(mc, &method, ctx, expected)? {
+        return Ok(s);
+    }
+    lower_method_call_tail(mc, &method, ctx, expected)
+}
 
+#[inline(never)]
+fn try_lower_method_p1(
+    mc: &ExprMethodCall,
+    method: &str,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<Option<String>, LowerError> {
+    let _ = expected;
     // `opt_port.is_some_and(|g| g.iter()[.take(n)].any(|&v| pred))` (mono Control)
     // and `opt_port.is_some_and(|[el, er]| el.iter()[.take(n)].chain(er.iter()[.take(m)]).any(|&v| pred))` (stereo Audio)
     if ctx.current_fn_is_process_planar
@@ -108,7 +127,7 @@ pub(super) fn lower_method_call(
                 let pred_res = lower_expr(any_body, ctx, Some(ValueType::Elem(ElemType::Bool)));
                 ctx.restore_scope(snap);
                 let pred_s = pred_res?;
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ if !{ptr}.is_null() {{\n\
                      let __ca_{lid}: bool = false\n\
                      let __cl_{lid}: u64 = {lim_s}\n\
@@ -119,7 +138,7 @@ pub(super) fn lower_method_call(
                      __ci_{lid} += 1u64\n\
                      }}\n\
                      __ca_{lid} }} else {{ false }} }}"
-                ));
+                )));
             }
             // Stereo optional port: `exciter.is_some_and(|[el, er]| el.iter()[.take(n)].chain(er.iter()[.take(m)]).any(|&v| pred))`
             if slot.chan_count == 2
@@ -158,7 +177,7 @@ pub(super) fn lower_method_call(
                 let pred_res = lower_expr(any_body, ctx, Some(ValueType::Elem(ElemType::Bool)));
                 ctx.restore_scope(snap);
                 let pred_s = pred_res?;
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ if !{p0}.is_null() && !{p1}.is_null() {{\n\
                      let __ca_{lid}: bool = false\n\
                      let __cl0_{lid}: u64 = {lim_l}\n\
@@ -178,7 +197,7 @@ pub(super) fn lower_method_call(
                      }}\n\
                      }}\n\
                      __ca_{lid} }} else {{ false }} }}"
-                ));
+                )));
             }
         }
     }
@@ -241,7 +260,7 @@ pub(super) fn lower_method_call(
             let pred_res = lower_expr(any_body, ctx, Some(ValueType::Elem(ElemType::Bool)));
             ctx.restore_scope(snap);
             let pred_s = pred_res?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ if !{ptr}.is_null() {{\n\
                  let __ca_{lid}: bool = false\n\
                  let __ci_{lid}: u64 = 0u64\n\
@@ -251,7 +270,7 @@ pub(super) fn lower_method_call(
                  __ci_{lid} += 1u64\n\
                  }}\n\
                  __ca_{lid} }} else {{ {def_s} }} }}"
-            ));
+            )));
         }
     }
 
@@ -269,23 +288,47 @@ pub(super) fn lower_method_call(
     {
         let idx = lower_expr(&mc_get.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
         let def = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "(if ({idx}) < frames {{ {buf}.read_at({idx}) }} else {{ {def} }})"
-        ));
+        )));
     }
 
-    // `opt.is_none()` / `opt.is_some()` on `OptHelper(hidx)`, `OptF32`, or `OptU8` -> `!(x).0` / `(x).0`
-    if matches!(method.as_str(), "is_none" | "is_some")
+    // `opt.is_none()` / `opt.is_some()` on `OptHelper(hidx)`, `OptF32`, `OptU8`, or `OptArray` -> `!(x).0` / `(x).0`
+    if matches!(method, "is_none" | "is_some")
         && mc.args.is_empty()
-        && let Some(opt_ty @ (ValueType::OptHelper(_) | ValueType::OptF32 | ValueType::OptU8)) =
-            infer_expr_type(&mc.receiver, ctx)
+        && let Some(
+            opt_ty @ (ValueType::OptHelper(_)
+            | ValueType::OptF32
+            | ValueType::OptU8
+            | ValueType::OptArray(_, _)),
+        ) = infer_expr_type(&mc.receiver, ctx)
     {
         let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
         return if method == "is_none" {
-            Ok(format!("(!({recv_s}).0)"))
+            Ok(Some(format!("(!({recv_s}).0)")))
         } else {
-            Ok(format!("(({recv_s}).0)"))
+            Ok(Some(format!("(({recv_s}).0)")))
         };
+    }
+
+    // `opt.take()` on assignable `OptF32` or `OptU8` place -> `{ let __tk = place; place = (false, zero); __tk }`
+    if method == "take"
+        && mc.args.is_empty()
+        && matches!(&*mc.receiver, Expr::Field(_) | Expr::Path(_))
+        && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8)) =
+            infer_expr_type(&mc.receiver, ctx)
+    {
+        let place_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
+        let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
+        let zero = if opt_ty == ValueType::OptU8 {
+            "0u8"
+        } else {
+            "0.0f32"
+        };
+        let lid = ctx.alloc_loop_id();
+        return Ok(Some(format!(
+            "{{ let __tk_{lid}: {opt_ty_s} = {place_s}\n {place_s} = (false, {zero})\n __tk_{lid} }}"
+        )));
     }
 
     // `opt.unwrap_or(default)` on `OptF32` or `OptU8` -> `(bool, T)` unwrap
@@ -303,9 +346,9 @@ pub(super) fn lower_method_call(
         let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(inner_elem)))?;
         let lid = ctx.alloc_loop_id();
         let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __of_{lid}: {opt_ty_s} = {recv_s}\n if __of_{lid}.0 {{ __of_{lid}.1 }} else {{ {def_s} }} }}"
-        ));
+        )));
     }
 
     // `arr.map(FixedTap::new)` / `arr.map(f64::from)` / `arr.map(f32::from)` on fixed-size `[T; N]`
@@ -336,7 +379,7 @@ pub(super) fn lower_method_call(
                 )
             })?;
             let call_s = expr_tpl.replace("__x", &format!("__msrc_{lid}[__mi_{lid}]"));
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __msrc_{lid} = {arr_s}\n\
                  let __mdst_{lid}: [{}; {n}] = [{zero}; {n}]\n\
                  let __mi_{lid}: u64 = 0u64\n\
@@ -346,7 +389,7 @@ pub(super) fn lower_method_call(
                  }}\n\
                  __mdst_{lid} }}",
                 out_elem.blood_name(&ctx.helpers),
-            ));
+            )));
         }
     }
 
@@ -360,9 +403,9 @@ pub(super) fn lower_method_call(
         let recv_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptHelper(hidx)))?;
         let fb_s = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
         let lid = ctx.alloc_loop_id();
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __oh_{lid} = {recv_s}\n if __oh_{lid}.0 {{ __oh_{lid}.1 }} else {{ {fb_s} }} }}"
-        ));
+        )));
     }
 
     // `inputs[idx].map_or(default, |[l, r]| body)` on bundled input port array `[Option<[&[f32]; N]>; K]`
@@ -428,7 +471,7 @@ pub(super) fn lower_method_call(
             .unwrap();
         }
         write!(out, "else {{ {def_s} }} }}").unwrap();
-        return Ok(out);
+        return Ok(Some(out));
     }
 
     // `opt_port.map_or(default, |[l, r]| body)` or `opt_cv.map_or(default, |b| body)` on optional input port
@@ -494,7 +537,9 @@ pub(super) fn lower_method_call(
                 .map(|p| format!("!{p}.is_null()"))
                 .collect::<Vec<_>>()
                 .join(" && ");
-            return Ok(format!("(if {null_chk} {{ {body_s} }} else {{ {def_s} }})"));
+            return Ok(Some(format!(
+                "(if {null_chk} {{ {body_s} }} else {{ {def_s} }})"
+            )));
         }
     }
 
@@ -598,7 +643,7 @@ pub(super) fn lower_method_call(
                 None => format!("{{ {body_s} }}"),
             })
             .collect();
-        return Ok(format!("[{}]", items.join(", ")));
+        return Ok(Some(format!("[{}]", items.join(", "))));
     }
 
     // `arr.iter().map(|x| body).sum()` / `arr_slice_alias.iter().map(|x| body).sum()`
@@ -682,7 +727,7 @@ pub(super) fn lower_method_call(
                     elem.blood_name(&ctx.helpers)
                 )
             };
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __sl_{lid}: u64 = {len_s}\n\
                  let __sacc_{lid}: {ty_s} = {zero_s}\n\
                  let __si_{lid}: u64 = 0u64\n\
@@ -692,7 +737,7 @@ pub(super) fn lower_method_call(
                      __si_{lid} += 1u64\n\
                  }}\n\
                  __sacc_{lid} }}"
-            ));
+            )));
         }
     }
 
@@ -776,7 +821,7 @@ pub(super) fn lower_method_call(
                         ));
                     }
                 };
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ let __msrc_{lid} = {arr_s}\n\
                      let __mdst_{lid}: {out_arr_ty} = [{zero}; {n}]\n\
                      let __mi_{lid}: u64 = 0u64\n\
@@ -787,7 +832,7 @@ pub(super) fn lower_method_call(
                      }}\n\
                      __mdst_{lid} }}",
                     in_elem.blood_name(&ctx.helpers),
-                ));
+                )));
             }
             if n <= 8 {
                 let items: Vec<String> = (0..n)
@@ -798,10 +843,10 @@ pub(super) fn lower_method_call(
                         )
                     })
                     .collect();
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ let __msrc_{lid} = {arr_s}\n [{}] }}",
                     items.join(", ")
-                ));
+                )));
             }
             return Err(LowerError::UnsupportedConstruct(
                 "array `.map()` output element type lacks zero initializer".into(),
@@ -886,7 +931,7 @@ pub(super) fn lower_method_call(
                         ));
                     }
                 };
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ let __msrc_{lid} = {arr_s}\n\
                      let __mdst_{lid}: {out_arr_ty} = [{zero}; {n}]\n\
                      let __mi_{lid}: u64 = 0u64\n\
@@ -896,7 +941,7 @@ pub(super) fn lower_method_call(
                          __mi_{lid} += 1u64\n\
                      }}\n\
                      __mdst_{lid} }}"
-                ));
+                )));
             }
             if n <= 8 {
                 let items: Vec<String> = (0..n)
@@ -904,10 +949,10 @@ pub(super) fn lower_method_call(
                         format!("{{ let {rname}: {row_ty_s} = __msrc_{lid}[{i}u64]\n {body_s} }}")
                     })
                     .collect();
-                return Ok(format!(
+                return Ok(Some(format!(
                     "{{ let __msrc_{lid} = {arr_s}\n [{}] }}",
                     items.join(", ")
-                ));
+                )));
             }
             return Err(LowerError::UnsupportedConstruct(
                 "2D array `.map()` output element type lacks zero initializer".into(),
@@ -1011,7 +1056,7 @@ pub(super) fn lower_method_call(
                     .unwrap();
                 }
             }
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __msrc_{lid} = {arr_s}\n\
                  let __mdst_{lid}: {out_arr_ty} = [{zero}; {n}]\n\
                  let __mi_{lid}: u64 = 0u64\n\
@@ -1022,8 +1067,47 @@ pub(super) fn lower_method_call(
                      __mi_{lid} += 1u64\n\
                  }}\n\
                  __mdst_{lid} }}"
-            ));
+            )));
         }
+    }
+
+    Ok(None)
+}
+
+#[inline(never)]
+fn try_lower_method_p2(
+    mc: &ExprMethodCall,
+    method: &str,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<Option<String>, LowerError> {
+    let _ = expected;
+    // `arr.iter().sum()` on fixed-size numeric array `[T; N]`
+    if method == "sum"
+        && mc.args.is_empty()
+        && let Expr::MethodCall(mc_iter) = &*mc.receiver
+        && mc_iter.method == "iter"
+        && mc_iter.args.is_empty()
+        && let Some(ValueType::Array(el, n)) = infer_expr_type(&mc_iter.receiver, ctx)
+        && matches!(
+            el,
+            ElemType::F32 | ElemType::F64 | ElemType::I32 | ElemType::U32 | ElemType::U64
+        )
+    {
+        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
+        let lid = ctx.alloc_loop_id();
+        let zero = el.default_zero_blood(&ctx.helpers).unwrap();
+        let bt = el.blood_name(&ctx.helpers);
+        return Ok(Some(format!(
+            "{{ let __asa_{lid} = {arr_s}\n\
+             let __asum_{lid}: {bt} = {zero}\n\
+             let __asi_{lid}: u64 = 0u64\n\
+             while __asi_{lid} < {n}u64 {{\n\
+                 __asum_{lid} += __asa_{lid}[__asi_{lid}]\n\
+                 __asi_{lid} += 1u64\n\
+             }}\n\
+             __asum_{lid} }}"
+        )));
     }
 
     // `ARR.iter().map(|x| body).sum()` on fixed-size array
@@ -1063,7 +1147,7 @@ pub(super) fn lower_method_call(
         } else {
             "0.0f32"
         };
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __asa_{lid} = {arr_s}\n\
              let __asum_{lid}: {} = {zero}\n\
              let __asi_{lid}: u64 = 0u64\n\
@@ -1075,7 +1159,7 @@ pub(super) fn lower_method_call(
              __asum_{lid} }}",
             acc_elem.blood_name(&ctx.helpers),
             el.blood_name(&ctx.helpers),
-        ));
+        )));
     }
 
     // `self.states.iter().flatten().flatten().fold(init, |acc, v| body)` on 3D fixed array
@@ -1110,7 +1194,7 @@ pub(super) fn lower_method_call(
         let body_res = lower_expr(body, ctx, Some(acc_ty));
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __f3a_{lid} = {arr_s}\n\
              let __f3acc_{lid}: {} = {init_s}\n\
              let __f3i_{lid}: u64 = 0u64\n\
@@ -1132,7 +1216,7 @@ pub(super) fn lower_method_call(
             acc_ty.blood_name(&ctx.helpers),
             acc_ty.blood_name(&ctx.helpers),
             el.blood_name(&ctx.helpers),
-        ));
+        )));
     }
 
     // `(lo..hi).map(|j| body).sum()` on integer ranges
@@ -1187,7 +1271,7 @@ pub(super) fn lower_method_call(
         };
         let idx_bt = idx_elem.blood_name(&ctx.helpers);
         let acc_bt = acc_elem.blood_name(&ctx.helpers);
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __slo_{lid}: {idx_bt} = {lo_s}\n\
              let __shi_{lid}: {idx_bt} = {hi_s}\n\
              let __sacc_{lid}: {acc_bt} = {zero}\n\
@@ -1198,14 +1282,14 @@ pub(super) fn lower_method_call(
                  __si_{lid} += {one}\n\
              }}\n\
              __sacc_{lid} }}"
-        ));
+        )));
     }
 
     // `buf.is_empty()` on planar input/output buffer or stereo port slice
     if ctx.current_fn_is_process_planar && method == "is_empty" && mc.args.is_empty() {
         if map_input_buf(&mc.receiver, ctx).is_some() || map_output_buf(&mc.receiver, ctx).is_some()
         {
-            return Ok("(frames == 0u64)".to_string());
+            return Ok(Some("(frames == 0u64)".to_string()));
         }
         if let Some(pname) = expr_ident_name(&mc.receiver)
             && !ctx.shadowed_planar_args.contains(&pname)
@@ -1213,7 +1297,7 @@ pub(super) fn lower_method_call(
                 || ctx.port_plan.find_output_by_param(&pname).is_some()
                 || ctx.active_opt_output_ports.contains_key(&pname))
         {
-            return Ok("false".to_string());
+            return Ok(Some("false".to_string()));
         }
     }
 
@@ -1247,7 +1331,7 @@ pub(super) fn lower_method_call(
             RangeLimits::HalfOpen(_) => "<",
             RangeLimits::Closed(_) => "<=",
         };
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __rlo_{lid}: u64 = {lo_s}\n\
              let __rhi_{lid}: u64 = {hi_s}\n\
              let __rok_{lid}: bool = true\n\
@@ -1258,7 +1342,7 @@ pub(super) fn lower_method_call(
                  __ri_{lid} += 1u64\n\
              }}\n\
              __rok_{lid} }}"
-        ));
+        )));
     }
 
     // `a.iter().zip(b).zip(c).all(|((x, y), z)| body)` on three fixed-size arrays
@@ -1316,7 +1400,7 @@ pub(super) fn lower_method_call(
             let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
             ctx.restore_scope(snap);
             let body_s = body_res?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __za_{lid} = {arr_a}\n\
                  let __zb_{lid} = {arr_b}\n\
                  let __zc_{lid} = {arr_c}\n\
@@ -1333,7 +1417,7 @@ pub(super) fn lower_method_call(
                 elem_a.blood_name(&ctx.helpers),
                 elem_b.blood_name(&ctx.helpers),
                 elem_c.blood_name(&ctx.helpers),
-            ));
+            )));
         }
     }
 
@@ -1378,7 +1462,7 @@ pub(super) fn lower_method_call(
             let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
             ctx.restore_scope(snap);
             let body_s = body_res?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __za_{lid} = {arr_a}\n\
                  let __zb_{lid} = {arr_b}\n\
                  let __zok_{lid}: bool = true\n\
@@ -1392,7 +1476,7 @@ pub(super) fn lower_method_call(
                  __zok_{lid} }}",
                 elem_a.blood_name(&ctx.helpers),
                 elem_b.blood_name(&ctx.helpers),
-            ));
+            )));
         }
     }
 
@@ -1434,7 +1518,7 @@ pub(super) fn lower_method_call(
             ctx.restore_scope(snap);
             let body_s = body_res?;
             let ty_s = elem_a.blood_name(&ctx.helpers);
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __ca_{lid} = {arr_a}\n\
                  let __cb_{lid} = {arr_b}\n\
                  let __na_{lid}: u64 = {len_a_s}\n\
@@ -1455,7 +1539,7 @@ pub(super) fn lower_method_call(
                      }}\n\
                  }}\n\
                  __cok_{lid} }}"
-            ));
+            )));
         }
     }
 
@@ -1503,7 +1587,7 @@ pub(super) fn lower_method_call(
         let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __yok_{lid}: bool = false\n\
              let __yi_{lid}: u64 = 0u64\n\
              while __yi_{lid} < {len_var} {{\n\
@@ -1512,7 +1596,7 @@ pub(super) fn lower_method_call(
              __yi_{lid} += 1u64\n\
              }}\n\
              __yok_{lid} }}"
-        ));
+        )));
     }
 
     // `arr.iter().any(|x| body)` on fixed-size `[T; N]`
@@ -1563,7 +1647,7 @@ pub(super) fn lower_method_call(
         let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __ya_{lid} = {arr_s}\n\
              let __yok_{lid}: bool = false\n\
              let __yi_{lid}: u64 = 0u64\n\
@@ -1574,11 +1658,11 @@ pub(super) fn lower_method_call(
              }}\n\
              __yok_{lid} }}",
             elem.blood_name(&ctx.helpers)
-        ));
+        )));
     }
 
-    // `arr.iter().all(|x| body)` on fixed-size `[T; N]`
-    if method == "all"
+    // `arr.iter().all(|x| body)` / `arr.iter().any(|x| body)` on fixed-size `[T; N]`
+    if matches!(method, "all" | "any")
         && mc.args.len() == 1
         && let Expr::MethodCall(mc_iter) = &*mc.receiver
         && mc_iter.method == "iter"
@@ -1593,7 +1677,7 @@ pub(super) fn lower_method_call(
                 Pat::Ident(pi) => pi.ident.to_string(),
                 _ => {
                     return Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.all()`".into(),
+                        "complex closure param in `.all()`/`.any()`".into(),
                     ));
                 }
             },
@@ -1601,22 +1685,22 @@ pub(super) fn lower_method_call(
                 Pat::Ident(pi) => pi.ident.to_string(),
                 _ => {
                     return Err(LowerError::UnsupportedConstruct(
-                        "complex closure param in `.all()`".into(),
+                        "complex closure param in `.all()`/`.any()`".into(),
                     ));
                 }
             },
             _ => {
                 return Err(LowerError::UnsupportedConstruct(
-                    "complex closure param in `.all()`".into(),
+                    "complex closure param in `.all()`/`.any()`".into(),
                 ));
             }
         };
         if ValueType::Elem(elem).contains_heap(&ctx.helpers) {
             return Err(LowerError::UnsupportedConstruct(
-                "`.all()` over heap-owning array elements is unsupported".into(),
+                "`.all()`/`.any()` over heap-owning array elements is unsupported".into(),
             ));
         }
-        reject_reserved_ident(&pname, ctx, "all closure param")?;
+        reject_reserved_ident(&pname, ctx, "all/any closure param")?;
         let arr_s = lower_expr(&mc_iter.receiver, ctx, Some(ValueType::Array(elem, n)))?;
         let lid = ctx.alloc_loop_id();
         let snap = ctx.snapshot_scope();
@@ -1625,18 +1709,45 @@ pub(super) fn lower_method_call(
         let body_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        return Ok(format!(
+        let is_any = method == "any";
+        let init_val = if is_any { "false" } else { "true" };
+        let hit_cond = if is_any {
+            format!("({body_s})")
+        } else {
+            format!("!({body_s})")
+        };
+        let hit_val = if is_any { "true" } else { "false" };
+        return Ok(Some(format!(
             "{{ let __aa_{lid} = {arr_s}\n\
-             let __aok_{lid}: bool = true\n\
+             let __aok_{lid}: bool = {init_val}\n\
              let __ai_{lid}: u64 = 0u64\n\
              while __ai_{lid} < {n}u64 {{\n\
                  let {pname}: {} = __aa_{lid}[__ai_{lid}]\n\
-                 if !({body_s}) {{ __aok_{lid} = false; break }}\n\
+                 if {hit_cond} {{ __aok_{lid} = {hit_val}; break }}\n\
                  __ai_{lid} += 1u64\n\
              }}\n\
              __aok_{lid} }}",
             elem.blood_name(&ctx.helpers)
-        ));
+        )));
+    }
+
+    // `args.last().unwrap()` / `args.first().unwrap()` on `&[f32]` slice param
+    if method == "unwrap"
+        && mc.args.is_empty()
+        && let Expr::MethodCall(inner) = &*mc.receiver
+        && matches!(inner.method.to_string().as_str(), "last" | "first")
+        && inner.args.is_empty()
+        && let Some(sname) = expr_ident_name(&inner.receiver)
+        && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
+    {
+        if inner.method == "last" {
+            return Ok(Some(format!(
+                "(if {len_var} > 0u64 {{ {sname}.read_at({len_var} - 1u64) }} else {{ 0.0f32 }})"
+            )));
+        }
+        return Ok(Some(format!(
+            "(if {len_var} > 0u64 {{ {sname}.read_at(0u64) }} else {{ 0.0f32 }})"
+        )));
     }
 
     // `self.target.get(id as usize).copied()` -> `OptF32` `(bool, f32)`
@@ -1653,9 +1764,9 @@ pub(super) fn lower_method_call(
             Some(ValueType::Elem(ElemType::U64)),
         )?;
         let lid = ctx.alloc_loop_id();
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __gi_{lid}: u64 = {idx}\n if __gi_{lid} < {n}u64 {{ (true, {arr}[__gi_{lid}]) }} else {{ (false, 0.0f32) }} }}"
-        ));
+        )));
     }
 
     // `arr[..N].try_into().unwrap()` on fixed-size `[T; M]` where `N <= M`
@@ -1671,10 +1782,10 @@ pub(super) fn lower_method_call(
         let lid = ctx.alloc_loop_id();
         let tmp = format!("__sl_{lid}");
         let items: Vec<String> = (0..slice_len).map(|i| format!("{tmp}[{i}u64]")).collect();
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let {tmp} = {base_s}\n [{}] }}",
             items.join(", ")
-        ));
+        )));
     }
 
     // `arr2d.map(|row| body)` on fixed-size `[[T; M]; N]` (`N <= 8`)
@@ -1721,10 +1832,10 @@ pub(super) fn lower_method_call(
         let items: Vec<String> = (0..n)
             .map(|i| format!("{{ let {pname}: {row_ty} = {tmp}[{i}u64]\n {body_s} }}"))
             .collect();
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let {tmp} = {recv_s}\n [{}] }}",
             items.join(", ")
-        ));
+        )));
     }
 
     // `arr.map(|x| body)` on fixed-size `[T; N]` (`N <= 8`)
@@ -1773,12 +1884,23 @@ pub(super) fn lower_method_call(
                 )
             })
             .collect();
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let {tmp} = {recv_s}\n [{}] }}",
             items.join(", ")
-        ));
+        )));
     }
 
+    Ok(None)
+}
+
+#[inline(never)]
+fn try_lower_method_p3(
+    mc: &ExprMethodCall,
+    method: &str,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<Option<String>, LowerError> {
+    let _ = expected;
     // `buf_a.iter().chain(buf_b[.iter()]).fold(init, |acc, s| body)` on two planar audio buffers
     if ctx.current_fn_is_process_planar
         && method == "fold"
@@ -1836,7 +1958,7 @@ pub(super) fn lower_method_call(
         ctx.restore_scope(snap);
         let body_s = body_res?;
         let acc_bt = acc_ty.blood_name(&ctx.helpers);
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __facc_{lid}: {acc_bt} = {init_s}\n\
              let __fi_{lid}: u64 = 0u64\n\
              while __fi_{lid} < frames {{\n\
@@ -1853,7 +1975,7 @@ pub(super) fn lower_method_call(
                  __fi_{lid} += 1u64\n\
              }}\n\
              __facc_{lid} }}"
-        ));
+        )));
     }
 
     // `arr.iter().all(|v| pred)` on fixed-size `[T; N]`
@@ -1893,7 +2015,7 @@ pub(super) fn lower_method_call(
         ctx.restore_scope(snap);
         let pred_s = pred_res?;
         let elem_ty_s = elem.blood_name(&ctx.helpers);
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __all_ok_{lid}: bool = true\n\
              let __ai_{lid}: u64 = 0u64\n\
              while __ai_{lid} < {n}u64 && __all_ok_{lid} {{\n\
@@ -1902,7 +2024,7 @@ pub(super) fn lower_method_call(
              __ai_{lid} += 1u64\n\
              }}\n\
              __all_ok_{lid} }}"
-        ));
+        )));
     }
 
     // `arr1d.iter().chain(arr2d.iter().flatten()).map(BlockAllpass::len).fold(init, usize::min)`
@@ -1943,7 +2065,7 @@ pub(super) fn lower_method_call(
             let b_s = lower_expr(&mc_ib.receiver, ctx, None)?;
             let init_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             let lid = ctx.alloc_loop_id();
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __facc_{lid}: u64 = {init_s}\n\
                  let __fa_{lid}: u64 = 0u64\n\
                  while __fa_{lid} < {na}u64 {{\n\
@@ -1960,7 +2082,7 @@ pub(super) fn lower_method_call(
                      __fi0_{lid} += 1u64\n\
                  }}\n\
                  __facc_{lid} }}"
-            ));
+            )));
         }
     }
 
@@ -1999,7 +2121,7 @@ pub(super) fn lower_method_call(
             let init_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(et)))?;
             let lid = ctx.alloc_loop_id();
             let ty_s = et.blood_name(&ctx.helpers);
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __farr_{lid} = {arr_s}\n\
                  let __facc_{lid}: {ty_s} = {init_s}\n\
                  let __fi_{lid}: u64 = 0u64\n\
@@ -2008,7 +2130,7 @@ pub(super) fn lower_method_call(
                      __fi_{lid} += 1u64\n\
                  }}\n\
                  __facc_{lid} }}"
-            ));
+            )));
         }
     }
 
@@ -2041,7 +2163,7 @@ pub(super) fn lower_method_call(
             let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
             let init_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             let lid = ctx.alloc_loop_id();
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __facc_{lid}: u64 = {init_s}\n\
                  let __fi0_{lid}: u64 = 0u64\n\
                  while __fi0_{lid} < {n}u64 {{\n\
@@ -2053,7 +2175,7 @@ pub(super) fn lower_method_call(
                      __fi0_{lid} += 1u64\n\
                  }}\n\
                  __facc_{lid} }}"
-            ));
+            )));
         }
     }
 
@@ -2139,9 +2261,9 @@ pub(super) fn lower_method_call(
             lower_mapped_max(&mc_chain.args[0], &acc, ctx)?,
         ) {
             let init_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let {acc}: f32 = {init_s}\n{loop_a}{loop_b}{acc} }}"
-            ));
+            )));
         }
     }
 
@@ -2276,7 +2398,7 @@ pub(super) fn lower_method_call(
                     .unwrap();
                 }
                 write!(out, "__facc_{lid} }}").unwrap();
-                return Ok(out);
+                return Ok(Some(out));
             }
         }
     }
@@ -2337,7 +2459,7 @@ pub(super) fn lower_method_call(
         let body_res = lower_expr(body, ctx, Some(acc_ty));
         ctx.restore_scope(snap);
         let body_s = body_res?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __fa_{lid} = {arr_s}\n\
              let __fl_{lid}: u64 = {len_s}\n\
              let __facc_{lid}: {} = {init_s}\n\
@@ -2352,7 +2474,7 @@ pub(super) fn lower_method_call(
             acc_ty.blood_name(&ctx.helpers),
             acc_ty.blood_name(&ctx.helpers),
             elem.blood_name(&ctx.helpers),
-        ));
+        )));
     }
 
     // Optional input port helpers (`sidechain.is_some()`, `sync.is_none()`, `pm.is_some()`)
@@ -2365,9 +2487,9 @@ pub(super) fn lower_method_call(
         && !slot.blood_ptrs.is_empty()
     {
         if method == "is_none" {
-            return Ok(format!("({}.is_null())", slot.blood_ptrs[0]));
+            return Ok(Some(format!("({}.is_null())", slot.blood_ptrs[0])));
         }
-        return Ok(format!("(!{}.is_null())", slot.blood_ptrs[0]));
+        return Ok(Some(format!("(!{}.is_null())", slot.blood_ptrs[0])));
     }
 
     // `bus_b.is_none_or(|b| block_peak([&b[0][..frames], &b[1][..frames]]) <= thresh)`
@@ -2400,9 +2522,9 @@ pub(super) fn lower_method_call(
             BinOp::Gt(_) => ">",
             _ => unreachable!(),
         };
-        return Ok(format!(
+        return Ok(Some(format!(
             "({p0}.is_null() || (block_peak_buf({p0}, {p1}, frames) {op_s} {rhs}))"
-        ));
+        )));
     }
 
     // `bus_b.map_or(default, |bus| bus[channel][frame])`
@@ -2431,9 +2553,9 @@ pub(super) fn lower_method_call(
             let body_res = lower_expr(body, ctx, res_ty);
             ctx.restore_scope(snap);
             let body_s = body_res?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "(if {ptr}.is_null() {{ {def_s} }} else {{ {body_s} }})"
-            ));
+            )));
         }
         if slot.chan_count == 2
             && let Expr::Index(outer_idx) = &**body
@@ -2445,9 +2567,9 @@ pub(super) fn lower_method_call(
             let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             let ch_s = lower_expr(&inner_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
             let fr_s = lower_expr(&outer_idx.index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "(if {p0}.is_null() {{ {def_s} }} else if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
-            ));
+            )));
         }
     }
 
@@ -2457,14 +2579,14 @@ pub(super) fn lower_method_call(
         && let Some(sname) = expr_ident_name(&mc.receiver)
     {
         if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
-            return Ok(format!("({len_var} == 0u64)"));
+            return Ok(Some(format!("({len_var} == 0u64)")));
         }
         if let Some((_, _, len_var, _)) = ctx
             .slice_f32_views
             .get(&sname)
             .or_else(|| ctx.mut_slice_f32_views.get(&sname))
         {
-            return Ok(format!("({len_var} == 0u64)"));
+            return Ok(Some(format!("({len_var} == 0u64)")));
         }
     }
 
@@ -2476,17 +2598,17 @@ pub(super) fn lower_method_call(
         && let Some(len_var) = ctx.slice_f32_params.get(&sname).cloned()
     {
         if inner_mc.method == "first" && inner_mc.args.is_empty() {
-            return Ok(format!(
+            return Ok(Some(format!(
                 "(if {len_var} > 0u64 {{ (true, {sname}.read_at(0u64)) }} else {{ (false, 0.0f32) }})"
-            ));
+            )));
         }
         if inner_mc.method == "get" && inner_mc.args.len() == 1 {
             let idx_s = lower_expr(&inner_mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             let lid = ctx.alloc_loop_id();
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __sgi_{lid}: u64 = {idx_s}\n\
                  if __sgi_{lid} < {len_var} {{ (true, {sname}.read_at(__sgi_{lid})) }} else {{ (false, 0.0f32) }} }}"
-            ));
+            )));
         }
     }
 
@@ -2523,11 +2645,11 @@ pub(super) fn lower_method_call(
         let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
         let pred_s = pred_res?;
-        return Ok(format!(
+        return Ok(Some(format!(
             "{{ let __of_{lid}: (bool, f32) = {opt_s}\n\
              if __of_{lid}.0 {{ let {vname}: f32 = __of_{lid}.1\n\
              if {pred_s} {{ (true, {vname}) }} else {{ (false, 0.0f32) }} }} else {{ (false, 0.0f32) }} }}"
-        ));
+        )));
     }
 
     // `opt_f32.map(|v| body).unwrap_or(def)` and `opt_f32.unwrap_or(def)`
@@ -2569,39 +2691,44 @@ pub(super) fn lower_method_call(
             let body_res = lower_expr(body, ctx, out_ty);
             ctx.restore_scope(snap);
             let body_s = body_res?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __om_{lid}: (bool, f32) = {opt_s}\n\
                  if __om_{lid}.0 {{ let {vname}: f32 = __om_{lid}.1\n {body_s} }} else {{ {def_s} }} }}"
-            ));
+            )));
         }
         if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32) {
             let opt_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptF32))?;
             let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             let lid = ctx.alloc_loop_id();
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{{ let __ou_{lid}: (bool, f32) = {opt_s}\n if __ou_{lid}.0 {{ __ou_{lid}.1 }} else {{ {def_s} }} }}"
-            ));
+            )));
         }
     }
 
-    // `slice.len()` on `&[f32]` slice parameter (e.g. `packed.len()` in `receive_resource` methods)
-    // or monomorphized `slice_f32_views` / `mut_slice_f32_views` / `static_tuple3_slices`
+    // `slice.len()` on `&[f32]` slice parameter (e.g. `packed.len()` in `receive_resource` methods),
+    // `drain_midi_output` `out.len()`, or monomorphized `slice_f32_views` / `mut_slice_f32_views` / `static_tuple3_slices`
     if method == "len"
         && mc.args.is_empty()
         && let Some(sname) = expr_ident_name(&mc.receiver)
     {
+        if let Some((mparam, _, cap_var)) = &ctx.midi_out_param
+            && sname == *mparam
+        {
+            return Ok(Some(cap_var.clone()));
+        }
         if let Some((_, len_var, _, _, _, _)) = ctx.static_tuple3_slices.get(&sname) {
-            return Ok(len_var.clone());
+            return Ok(Some(len_var.clone()));
         }
         if let Some(len_var) = ctx.slice_f32_params.get(&sname) {
-            return Ok(len_var.clone());
+            return Ok(Some(len_var.clone()));
         }
         if let Some((_, _, len_var, _)) = ctx
             .slice_f32_views
             .get(&sname)
             .or_else(|| ctx.mut_slice_f32_views.get(&sname))
         {
-            return Ok(len_var.clone());
+            return Ok(Some(len_var.clone()));
         }
     }
 
@@ -2613,11 +2740,11 @@ pub(super) fn lower_method_call(
             && let Some(pname) = expr_ident_name(base)
             && let Some(pair) = ctx.planar_subblock_pairs.get(&pname)
         {
-            return Ok(pair.len_var.clone());
+            return Ok(Some(pair.len_var.clone()));
         }
         if map_input_buf(&mc.receiver, ctx).is_some() || map_output_buf(&mc.receiver, ctx).is_some()
         {
-            return Ok("frames".to_string());
+            return Ok(Some("frames".to_string()));
         }
         if let Some(pname) = expr_ident_name(&mc.receiver)
             && !ctx.shadowed_planar_args.contains(&pname)
@@ -2627,11 +2754,11 @@ pub(super) fn lower_method_call(
                 .or_else(|| ctx.port_plan.find_input_by_param(&pname))
                 .or_else(|| ctx.port_plan.find_output_by_param(&pname))
         {
-            return Ok(format!("{}u64", slot.chan_count));
+            return Ok(Some(format!("{}u64", slot.chan_count)));
         }
     }
 
-    // Fixed-size array `.len()` (e.g. `DIVISIONS_BEATS.len()`, `self.buf.len()`)
+    // Fixed-size array / static slice `.len()` (e.g. `DIVISIONS_BEATS.len()`, `self.buf.len()`, `degs.len()`)
     if method == "len"
         && mc.args.is_empty()
         && let Some(vt) = infer_expr_type(&mc.receiver, ctx)
@@ -2640,7 +2767,11 @@ pub(super) fn lower_method_call(
             ValueType::Array(_, n)
             | ValueType::Array2D(_, _, n)
             | ValueType::Array3D(_, _, _, n)
-            | ValueType::ArrayTuple2(_, _, n) => return Ok(format!("{n}u64")),
+            | ValueType::ArrayTuple2(_, _, n) => return Ok(Some(format!("{n}u64"))),
+            ValueType::StaticSlice(_, _) => {
+                let r = lower_expr(&mc.receiver, ctx, Some(vt))?;
+                return Ok(Some(format!("({r}).1")));
+            }
             _ => {}
         }
     }
@@ -2668,13 +2799,25 @@ pub(super) fn lower_method_call(
             RangeLimits::Closed(_) => "<=",
             RangeLimits::HalfOpen(_) => "<",
         };
-        return Ok(format!("(({v}) >= ({lo_s}) && ({v}) {upper_cmp} ({hi_s}))"));
+        return Ok(Some(format!(
+            "(({v}) >= ({lo_s}) && ({v}) {upper_cmp} ({hi_s}))"
+        )));
     }
 
+    Ok(None)
+}
+
+#[inline(never)]
+fn lower_method_call_tail(
+    mc: &ExprMethodCall,
+    method: &str,
+    ctx: &mut EmitCtx,
+    expected: Option<ValueType>,
+) -> Result<String, LowerError> {
     // Builtin DSP struct methods: `SleepGate`, `Clock`, `Ring`, `DcBlocker`
     if let Some(ValueType::Elem(elem)) = infer_expr_type(&mc.receiver, ctx) {
         let recv = lower_expr(&mc.receiver, ctx, None)?;
-        match (elem, method.as_str()) {
+        match (elem, method) {
             (ElemType::SleepGate, "skip") => {
                 let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!(
@@ -3221,7 +3364,7 @@ pub(super) fn lower_method_call(
     // (`process_chunk`, `process_tank`, `mix`, `skip`, `settle`, `process_planar_inner`, etc.).
     if ctx.current_fn_is_process_planar
         && expr_ident_name(&mc.receiver).as_deref() == Some("self")
-        && let Some(sig) = ctx.planar_helpers.get(&method).cloned()
+        && let Some(sig) = ctx.planar_helpers.get(method).cloned()
         && mc.args.len() == sig.params.len()
     {
         let extract_pair = |e: &Expr,
@@ -3381,9 +3524,9 @@ pub(super) fn lower_method_call(
 
     // `self.helper(...)` calls (hoist read args to avoid aliasing `mut __self`)
     if expr_ident_name(&mc.receiver).as_deref() == Some("self")
-        && ctx.known_methods.contains(&method)
+        && ctx.known_methods.contains(method)
     {
-        let is_mut = ctx.method_mut_self.get(&method).copied().unwrap_or(false);
+        let is_mut = ctx.method_mut_self.get(method).copied().unwrap_or(false);
         let lid = ctx.alloc_loop_id();
         let mut lets = String::new();
         let mut arg_list = Vec::new();
@@ -3394,12 +3537,12 @@ pub(super) fn lower_method_call(
         }
         let param_tys = ctx
             .method_param_types
-            .get(&method)
+            .get(method)
             .cloned()
             .unwrap_or_default();
         let mut_params = ctx
             .method_mut_params
-            .get(&method)
+            .get(method)
             .cloned()
             .unwrap_or_default();
         for (idx, a) in mc.args.iter().enumerate() {
@@ -3426,17 +3569,17 @@ pub(super) fn lower_method_call(
 
     // `node.helper(...)` on local struct instance in `new()`
     if let Some(var) = expr_ident_name(&mc.receiver)
-        && ctx.known_methods.contains(&method)
+        && ctx.known_methods.contains(method)
     {
         let mut arg_list = Vec::new();
-        if ctx.method_mut_self.get(&method).copied().unwrap_or(false) {
+        if ctx.method_mut_self.get(method).copied().unwrap_or(false) {
             arg_list.push(format!("mut {var}"));
         } else {
             arg_list.push(var);
         }
         let param_tys = ctx
             .method_param_types
-            .get(&method)
+            .get(method)
             .cloned()
             .unwrap_or_default();
         for (idx, a) in mc.args.iter().enumerate() {
@@ -3450,7 +3593,7 @@ pub(super) fn lower_method_call(
     let recv_scalar = recv_ty.and_then(ValueType::scalar);
     let recv = lower_expr(&mc.receiver, ctx, recv_ty)?;
 
-    match method.as_str() {
+    match method {
         "is_finite" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("is_finite_f64({recv})")),
             _ => Ok(format!("is_finite_f32({recv})")),
@@ -3523,13 +3666,26 @@ pub(super) fn lower_method_call(
         },
         "abs" => match recv_scalar {
             Some(ElemType::F64) => Ok(format!("abs_f64({recv})")),
+            Some(ElemType::I32) => Ok(format!("abs_i32({recv})")),
+            Some(ElemType::I64) => Ok(format!("abs_i64({recv})")),
             _ => Ok(format!("abs_f32({recv})")),
+        },
+        "div_euclid" if mc.args.len() == 1 => match recv_scalar {
+            Some(ElemType::I32) => {
+                let b = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::I32)))?;
+                Ok(format!("div_euclid_i32({recv}, {b})"))
+            }
+            _ => Err(LowerError::UnsupportedConstruct(
+                "`.div_euclid()` only supported on `i32`".into(),
+            )),
         },
         "min" if mc.args.len() == 1 => {
             let a = lower_expr(&mc.args[0], ctx, recv_ty)?;
             match recv_scalar {
+                Some(ElemType::U8) => Ok(format!("min_u8({recv}, {a})")),
                 Some(ElemType::U32) => Ok(format!("min_u32({recv}, {a})")),
                 Some(ElemType::I32) => Ok(format!("min_i32({recv}, {a})")),
+                Some(ElemType::I64) => Ok(format!("min_i64({recv}, {a})")),
                 Some(ElemType::U64) => Ok(format!("min_u64({recv}, {a})")),
                 Some(ElemType::F64) => Ok(format!("min_f64({recv}, {a})")),
                 _ => Ok(format!("min_f32({recv}, {a})")),
@@ -3538,8 +3694,10 @@ pub(super) fn lower_method_call(
         "max" if mc.args.len() == 1 => {
             let a = lower_expr(&mc.args[0], ctx, recv_ty)?;
             match recv_scalar {
+                Some(ElemType::U8) => Ok(format!("max_u8({recv}, {a})")),
                 Some(ElemType::U32) => Ok(format!("max_u32({recv}, {a})")),
                 Some(ElemType::I32) => Ok(format!("max_i32({recv}, {a})")),
+                Some(ElemType::I64) => Ok(format!("max_i64({recv}, {a})")),
                 Some(ElemType::U64) => Ok(format!("max_u64({recv}, {a})")),
                 Some(ElemType::F64) => Ok(format!("max_f64({recv}, {a})")),
                 _ => Ok(format!("max_f32({recv}, {a})")),
@@ -3549,7 +3707,9 @@ pub(super) fn lower_method_call(
             let lo = lower_expr(&mc.args[0], ctx, recv_ty)?;
             let hi = lower_expr(&mc.args[1], ctx, recv_ty)?;
             match recv_scalar {
+                Some(ElemType::U8) => Ok(format!("clamp_u8({recv}, {lo}, {hi})")),
                 Some(ElemType::I32) => Ok(format!("clamp_i32({recv}, {lo}, {hi})")),
+                Some(ElemType::I64) => Ok(format!("clamp_i64({recv}, {lo}, {hi})")),
                 Some(ElemType::U32) => Ok(format!("clamp_u32({recv}, {lo}, {hi})")),
                 Some(ElemType::U64) => Ok(format!("clamp_u64({recv}, {lo}, {hi})")),
                 Some(ElemType::F64) => Ok(format!("clamp_f64({recv}, {lo}, {hi})")),

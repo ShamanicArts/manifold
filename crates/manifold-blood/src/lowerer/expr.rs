@@ -30,12 +30,25 @@ pub(super) fn lower_expr(
                             ))
                         })?;
                         Ok(format!("(false, {zero})"))
+                    } else if let Some(ValueType::OptArray(elem, n)) = expected {
+                        let z = elem.default_zero_blood(&ctx.helpers).ok_or_else(|| {
+                            LowerError::UnsupportedConstruct(
+                                "Option<[T; N]> cannot synthesize zero placeholder".into(),
+                            )
+                        })?;
+                        Ok(format!("(false, [{z}; {n}])"))
                     } else if expected == Some(ValueType::OptU8) {
                         Ok("(false, 0u8)".to_string())
                     } else {
                         Ok("(false, 0.0f32)".to_string())
                     }
                 }
+                "EventKind::AllNotesOff" => {
+                    Ok("EventKind { kind: 2u32, a: 0u32, b: 0u32, c: 0u32, value: 0.0f32 }".into())
+                }
+                "EventKind::Panic" => Ok(
+                    "EventKind { kind: 11u32, a: 0u32, b: 0u32, c: 0u32, value: 0.0f32 }".into(),
+                ),
                 "std::f32::consts::FRAC_1_SQRT_2" | "FRAC_1_SQRT_2" => Ok("FRAC_1_SQRT_2".into()),
                 "std::f32::consts::FRAC_1_PI" | "FRAC_1_PI" => Ok("FRAC_1_PI_F32".into()),
                 "std::f32::consts::FRAC_2_PI" | "FRAC_2_PI" => Ok("FRAC_2_PI_F32".into()),
@@ -53,6 +66,8 @@ pub(super) fn lower_expr(
                 "f64::MIN" => Ok("(-1.7976931348623157e308)".into()),
                 "i32::MIN" => Ok("(-2147483647i32 - 1i32)".into()),
                 "i32::MAX" => Ok("2147483647i32".into()),
+                "i64::MIN" => Ok("(-9223372036854775807i64 - 1i64)".into()),
+                "i64::MAX" => Ok("9223372036854775807i64".into()),
                 "u32::MIN" => Ok("0u32".into()),
                 "u32::MAX" => Ok("0xffff_ffffu32".into()),
                 "usize::MIN" => Ok("0u64".into()),
@@ -157,7 +172,32 @@ pub(super) fn lower_expr(
         Expr::Paren(ExprParen { expr: inner, .. }) => {
             Ok(format!("({})", lower_expr(inner, ctx, expected)?))
         }
-        Expr::Reference(ExprReference { expr: inner, .. }) => lower_expr(inner, ctx, expected),
+        Expr::Reference(ExprReference { expr: inner, .. }) => {
+            if let Some(ValueType::StaticSlice(elem, cap)) = expected
+                && let Expr::Array(arr) = &**inner
+            {
+                if arr.elems.len() > cap {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "static slice literal len {} exceeds capacity {cap}",
+                        arr.elems.len()
+                    )));
+                }
+                let zero = elem.default_zero_blood(&ctx.helpers).ok_or_else(|| {
+                    LowerError::UnsupportedConstruct(
+                        "static slice element has no zero placeholder".into(),
+                    )
+                })?;
+                let mut items = Vec::with_capacity(cap);
+                for el in &arr.elems {
+                    items.push(lower_expr(el, ctx, Some(ValueType::Elem(elem)))?);
+                }
+                while items.len() < cap {
+                    items.push(zero.clone());
+                }
+                return Ok(format!("([{}], {}u64)", items.join(", "), arr.elems.len()));
+            }
+            lower_expr(inner, ctx, expected)
+        }
         Expr::Unary(ExprUnary {
             op, expr: inner, ..
         }) => match op {
@@ -168,7 +208,7 @@ pub(super) fn lower_expr(
                     {
                         return Ok(format!("{buf}.read_at({idx_s})"));
                     }
-                    if let Some((row_s, idx_s)) = ctx.deref_row_bindings.get(&ident).cloned() {
+                    if let Some((row_s, idx_s, _)) = ctx.deref_row_bindings.get(&ident).cloned() {
                         return Ok(format!("{row_s}[{idx_s}]"));
                     }
                 }
@@ -210,6 +250,10 @@ pub(super) fn lower_expr(
                     Some(ElemType::I32) => Ok(format!(
                         "(({}) ^ (-1i32))",
                         lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::I32)))?
+                    )),
+                    Some(ElemType::I64) => Ok(format!(
+                        "(({}) ^ (-1i64))",
+                        lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::I64)))?
                     )),
                     _ => Ok(format!(
                         "!({})",
@@ -496,6 +540,24 @@ pub(super) fn lower_expr(
                 (Some(ValueType::Elem(ElemType::F64)), ElemType::U8) => {
                     return Ok(format!("f64_to_u8_sat({e})"));
                 }
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::U16) => {
+                    return Ok(format!("f32_to_u16_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::U16) => {
+                    return Ok(format!("f64_to_u16_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::I32) => {
+                    return Ok(format!("f32_to_i32_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::I32) => {
+                    return Ok(format!("f64_to_i32_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F32)), ElemType::I64) => {
+                    return Ok(format!("f32_to_i64_sat({e})"));
+                }
+                (Some(ValueType::Elem(ElemType::F64)), ElemType::I64) => {
+                    return Ok(format!("f64_to_i64_sat({e})"));
+                }
                 _ => {}
             }
             let conv = match dst {
@@ -505,6 +567,7 @@ pub(super) fn lower_expr(
                 ElemType::U16 => "to_u16",
                 ElemType::U32 => "to_u32",
                 ElemType::I32 => "to_i32",
+                ElemType::I64 => "to_i64",
                 ElemType::U64 => "to_u64",
                 _ => {
                     return Err(LowerError::UnsupportedConstruct(format!(
@@ -521,6 +584,80 @@ pub(super) fn lower_expr(
             lower_match_stmt(m, ctx, 2, expected)?
         )),
         Expr::Struct(ExprStruct { path, fields, .. }) => {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            if segs.len() == 2 && segs[0] == "EventKind" {
+                let mut f_map: HashMap<String, &Expr> = HashMap::new();
+                for fv in fields {
+                    if let Member::Named(id) = &fv.member {
+                        f_map.insert(id.to_string(), &fv.expr);
+                    }
+                }
+                let lower_u32 =
+                    |name: &str, ty: ElemType, ctx: &mut EmitCtx| -> Result<String, LowerError> {
+                        let e = f_map.get(name).ok_or_else(|| {
+                            LowerError::UnsupportedConstruct(format!(
+                                "EventKind::{} missing field `{name}`",
+                                segs[1]
+                            ))
+                        })?;
+                        let s = lower_expr(e, ctx, Some(ValueType::Elem(ty)))?;
+                        if ty == ElemType::U32 {
+                            Ok(s)
+                        } else {
+                            Ok(format!("({s}).to_u32()"))
+                        }
+                    };
+                return match segs[1].as_str() {
+                    "NoteOn" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let note = lower_u32("note", ElemType::U8, ctx)?;
+                        let vel = lower_u32("velocity", ElemType::U8, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 0u32, a: {ch}, b: {note}, c: {vel}, value: 0.0f32 }}"
+                        ))
+                    }
+                    "NoteOff" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let note = lower_u32("note", ElemType::U8, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 1u32, a: {ch}, b: {note}, c: 0u32, value: 0.0f32 }}"
+                        ))
+                    }
+                    "PitchBend" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let val = lower_u32("value", ElemType::U16, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 3u32, a: {ch}, b: {val}, c: 0u32, value: 0.0f32 }}"
+                        ))
+                    }
+                    "ControlChange" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let cc = lower_u32("controller", ElemType::U8, ctx)?;
+                        let val = lower_u32("value", ElemType::U8, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 4u32, a: {ch}, b: {cc}, c: {val}, value: 0.0f32 }}"
+                        ))
+                    }
+                    "ChannelPressure" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let p = lower_u32("pressure", ElemType::U8, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 6u32, a: {ch}, b: {p}, c: 0u32, value: 0.0f32 }}"
+                        ))
+                    }
+                    "PolyPressure" => {
+                        let ch = lower_u32("channel", ElemType::U8, ctx)?;
+                        let note = lower_u32("note", ElemType::U8, ctx)?;
+                        let p = lower_u32("pressure", ElemType::U8, ctx)?;
+                        Ok(format!(
+                            "EventKind {{ kind: 7u32, a: {ch}, b: {note}, c: {p}, value: 0.0f32 }}"
+                        ))
+                    }
+                    other => Err(LowerError::UnsupportedConstruct(format!(
+                        "EventKind::{other} struct literal"
+                    ))),
+                };
+            }
             let target_seg = path
                 .segments
                 .last()
@@ -735,6 +872,17 @@ pub(super) fn lower_expr(
                 let lid = ctx.alloc_loop_id();
                 return Ok(format!(
                     "{{ let __si_{lid}: u64 = {idx}\n if __si_{lid} < {len_s} {{ {arr_s}[{off_s} + __si_{lid}] }} else {{ 0.0f32 }} }}"
+                ));
+            }
+            if let Some(ValueType::StaticSlice(elem, _)) = infer_expr_type(base, ctx) {
+                let b = lower_expr(base, ctx, None)?;
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let zero = elem
+                    .default_zero_blood(&ctx.helpers)
+                    .unwrap_or_else(|| "0u8".to_string());
+                let lid = ctx.alloc_loop_id();
+                return Ok(format!(
+                    "{{ let __ss_{lid} = {b}\n let __si_{lid}: u64 = {idx}\n if __si_{lid} < __ss_{lid}.1 {{ __ss_{lid}.0[__si_{lid}] }} else {{ {zero} }} }}"
                 ));
             }
             let b = lower_expr(base, ctx, None)?;
@@ -1428,6 +1576,10 @@ pub(super) fn lower_call(
                     lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
                 return Ok(format!("(true, {inner})"));
             }
+            if let Some(ValueType::OptArray(elem, n)) = expected {
+                let inner = lower_expr(&args[0], ctx, Some(ValueType::Array(elem, n)))?;
+                return Ok(format!("(true, {inner})"));
+            }
             if expected == Some(ValueType::OptU8)
                 || (expected.is_none()
                     && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::U8)))
@@ -2021,6 +2173,7 @@ pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String,
                 "u16" => ElemType::U16,
                 "u32" => ElemType::U32,
                 "i32" => ElemType::I32,
+                "i64" => ElemType::I64,
                 "usize" | "u64" => ElemType::U64,
                 "f32" => ElemType::F32,
                 "f64" => ElemType::F64,
@@ -2038,6 +2191,7 @@ pub(super) fn lower_lit(lit: &Lit, expected: Option<ElemType>) -> Result<String,
                 ElemType::U16 => Ok(format!("{digits}u16")),
                 ElemType::U32 => Ok(format!("{digits}u32")),
                 ElemType::I32 => Ok(format!("{digits}i32")),
+                ElemType::I64 => Ok(format!("{digits}i64")),
                 ElemType::U64 => Ok(format!("{digits}u64")),
                 _ => Err(LowerError::UnsupportedConstruct(
                     "int literal as non-numeric".into(),
@@ -2064,6 +2218,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 "u16" => Some(ValueType::Elem(ElemType::U16)),
                 "u32" => Some(ValueType::Elem(ElemType::U32)),
                 "i32" => Some(ValueType::Elem(ElemType::I32)),
+                "i64" => Some(ValueType::Elem(ElemType::I64)),
                 "usize" | "u64" => Some(ValueType::Elem(ElemType::U64)),
                 "f32" => Some(ValueType::Elem(ElemType::F32)),
                 "f64" => Some(ValueType::Elem(ElemType::F64)),
@@ -2110,6 +2265,10 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     return Some(ValueType::Elem(ElemType::F64));
                 }
                 "i32::MIN" | "i32::MAX" => return Some(ValueType::Elem(ElemType::I32)),
+                "i64::MIN" | "i64::MAX" => return Some(ValueType::Elem(ElemType::I64)),
+                "EventKind::AllNotesOff" | "EventKind::Panic" => {
+                    return Some(ValueType::Elem(ElemType::EventKind));
+                }
                 "u32::MIN" | "u32::MAX" => return Some(ValueType::Elem(ElemType::U32)),
                 "usize::MIN" | "usize::MAX" => return Some(ValueType::Elem(ElemType::U64)),
                 "u8::MIN" | "u8::MAX" => return Some(ValueType::Elem(ElemType::U8)),
@@ -2313,6 +2472,10 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             Some(ValueType::Tuple4(a, b, c, d))
         }
         Expr::Struct(ExprStruct { path, .. }) => {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            if segs.len() == 2 && segs[0] == "EventKind" {
+                return Some(ValueType::Elem(ElemType::EventKind));
+            }
             let target_seg = path.segments.last()?.ident.to_string();
             if target_seg == "Self" {
                 ctx.active_helper_struct
@@ -2384,8 +2547,18 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
         Expr::Cast(ExprCast { ty, .. }) => {
             ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
         }
+        Expr::Unary(ExprUnary {
+            op, expr: inner, ..
+        }) => {
+            if matches!(op, UnOp::Deref(_))
+                && let Some(ident) = expr_ident_name(inner)
+                && let Some((_, _, el)) = ctx.deref_row_bindings.get(&ident)
+            {
+                return Some(ValueType::Elem(*el));
+            }
+            infer_expr_type(inner, ctx)
+        }
         Expr::Paren(ExprParen { expr: inner, .. })
-        | Expr::Unary(ExprUnary { expr: inner, .. })
         | Expr::Reference(ExprReference { expr: inner, .. }) => infer_expr_type(inner, ctx),
         Expr::Binary(ExprBinary {
             left, op, right, ..
@@ -2563,6 +2736,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 "latency_samples" => Some(ValueType::Elem(ElemType::U64)),
                 "is_none" => Some(ValueType::Elem(ElemType::Bool)),
+                "div_euclid" => infer_expr_type(&mc.receiver, ctx),
                 "step" => {
                     if infer_expr_type(&mc.receiver, ctx)
                         == Some(ValueType::Elem(ElemType::QuadraturePhasor))
@@ -2612,6 +2786,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     {
                         return Some(ValueType::Array(elem, len));
                     }
+                    if let Expr::MethodCall(lst) = &*mc.receiver
+                        && matches!(lst.method.to_string().as_str(), "last" | "first")
+                        && let Some(sname) = expr_ident_name(&lst.receiver)
+                        && ctx.slice_f32_params.contains_key(&sname)
+                    {
+                        return Some(ValueType::Elem(ElemType::F32));
+                    }
                     None
                 }
                 _ => infer_expr_type(&mc.receiver, ctx),
@@ -2621,6 +2802,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             Some(ValueType::Elem(ElemType::U64Buf)) => Some(ValueType::Elem(ElemType::U64)),
             Some(ValueType::Elem(ElemType::F32Buf)) => Some(ValueType::Elem(ElemType::F32)),
             Some(ValueType::Array(elem, _)) => Some(ValueType::Elem(elem)),
+            Some(ValueType::StaticSlice(elem, _)) => Some(ValueType::Elem(elem)),
             Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
             Some(ValueType::Array3D(elem, k, m, _)) => Some(ValueType::Array2D(elem, k, m)),
             Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),

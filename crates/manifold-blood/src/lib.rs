@@ -1043,6 +1043,7 @@ mod tests {
             send_event: None,
             drain_midi: Some(mock_drain_midi),
             midi_out_ptr: Some(mock_midi_out_ptr),
+            handle_midi_out_ptr: None,
             reset: mock_reset,
             meter: None,
             latency: None,
@@ -7691,5 +7692,253 @@ impl S {
                 .lib_blood
                 .contains("dsp_apply_command(mut dsp, opcode, args_ptr, alen)")
         );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round14_and_wave_n_regressions() {
+        use manifold_node::{CustomNodeSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r14-stereo".into(),
+            display_name: "R14 Stereo".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+
+        // 1. Round 14 P1 #1: `oversample_wrap` + `apply_host_transport` must invoke
+        //    `dsp_apply_host_transport` in BOTH `manifold_node_process` and `zero_alloc_budget_check`,
+        //    and `oversample_wrap` + direct `TransportState` param must fail closed.
+        let os_tr_src = r#"
+use manifold_node::TransportState;
+pub struct OsTr { bpm: f32 }
+impl OsTr {
+    pub fn new(_sr: f32) -> Self { Self { bpm: 120.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn apply_host_transport(&mut self, tr: TransportState) {
+        if tr.valid { self.bpm = tr.tempo_bpm as f32; }
+    }
+    pub fn process_sample(&mut self, x: [f32; 2]) -> [f32; 2] {
+        [x[0] * (self.bpm / 120.0), x[1] * (self.bpm / 120.0)]
+    }
+}
+"#;
+        let os_tr_pkg = crate::lowerer::lower_rust_dsp_to_blood_oversampled(
+            os_tr_src,
+            &LowerConfig {
+                struct_name: Some("OsTr"),
+                ..LowerConfig::for_spec("r14_os_tr", &stereo_spec)
+            },
+            2,
+        )
+        .expect("oversampled node with apply_host_transport must lower");
+        assert!(
+            os_tr_pkg
+                .lib_blood
+                .matches("dsp_apply_host_transport(mut dsp,")
+                .count()
+                >= 2,
+            "expected dsp_apply_host_transport in both process and zero_alloc_budget_check"
+        );
+
+        let os_bad_src = r#"
+use manifold_node::TransportState;
+pub struct OsBad { bpm: f32 }
+impl OsBad {
+    pub fn new(_sr: f32) -> Self { Self { bpm: 120.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_sample(&mut self, x: [f32; 2]) -> [f32; 2] { x }
+    pub fn process_planar(&mut self, _tr: TransportState, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        let os_bad_err = crate::lowerer::lower_rust_dsp_to_blood_oversampled(
+            os_bad_src,
+            &LowerConfig {
+                struct_name: Some("OsBad"),
+                ..LowerConfig::for_spec("r14_os_bad", &stereo_spec)
+            },
+            2,
+        )
+        .expect_err("oversampled wrapper with direct TransportState param must fail closed");
+        assert!(
+            os_bad_err.to_string().contains("apply_host_transport"),
+            "unexpected error: {os_bad_err}"
+        );
+
+        // 2. Round 14 P1 #2: `static_tuple3_slices` rejects catch-all `Pat::Ident` and arms after `_`,
+        //    and accepts fieldless enums via `type_aliases`.
+        let bad_t3_ident = r#"
+pub struct BadT3 { x: f32 }
+impl BadT3 {
+    pub fn new(_sr: f32) -> Self { Self { x: 0.0 } }
+    pub fn set_parameter(&mut self, id: u32, _v: f32) -> bool {
+        let other = 99u32;
+        let pts: &[(f32, f32, u8)] = match id {
+            0 => &[(0.0, 1.0, 0)],
+            other => &[(other as f32, 0.0, 1)],
+        };
+        let _ = pts.len();
+        let _ = other;
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_t3_ident,
+                &LowerConfig::for_spec("r14_bad_t3_ident", &stereo_spec)
+            )
+            .is_err(),
+            "catch-all Pat::Ident in static_tuple3_slices must fail closed"
+        );
+
+        let bad_t3_after_wild = r#"
+pub struct BadT3W { x: f32 }
+impl BadT3W {
+    pub fn new(_sr: f32) -> Self { Self { x: 0.0 } }
+    pub fn set_parameter(&mut self, id: u32, _v: f32) -> bool {
+        let pts: &[(f32, f32, u8)] = match id {
+            _ => &[(0.0, 1.0, 0)],
+            1 => &[(1.0, 0.0, 1)],
+        };
+        let _ = pts.len();
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_t3_after_wild,
+                &LowerConfig::for_spec("r14_bad_t3_wild", &stereo_spec)
+            )
+            .is_err(),
+            "arm after unconditional wildcard in static_tuple3_slices must fail closed"
+        );
+
+        // 3. Round 14 P1 #3 & P1 #5: saturating float casts for u16/i32/i64 and wildcard `_: TransportState`.
+        let casts_and_wild_src = r#"
+use manifold_node::TransportState;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode { A = 0, B = 1 }
+pub struct CastsWild { a: i32, b: i64, c: u16, m: Mode }
+impl CastsWild {
+    pub fn new(_sr: f32) -> Self { Self { a: 0, b: 0, c: 0, m: Mode::A } }
+    pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let pts: &[(f32, f32, Mode)] = match id {
+            0 => &[(0.0, 1.0, Mode::A)],
+            _ => &[(1.0, 0.0, Mode::B)],
+        };
+        for &(x, _y, md) in pts.iter() {
+            self.m = md;
+            self.a = (x as f64 * 100.0) as i32;
+            self.b = (value as f64) as i64;
+            self.c = value as u16;
+        }
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.a as f32) }
+    pub fn process_planar(&mut self, _: TransportState, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        let cw_pkg = lower_rust_dsp_to_blood(
+            casts_and_wild_src,
+            &LowerConfig::for_spec("r14_casts_wild", &stereo_spec),
+        )
+        .expect(
+            "enum tuple3 slice + saturating u16/i32/i64 casts + wildcard TransportState must lower",
+        );
+        assert!(cw_pkg.lib_blood.contains("f64_to_i32_sat("));
+        assert!(cw_pkg.lib_blood.contains("f64_to_i64_sat("));
+        assert!(cw_pkg.lib_blood.contains("f32_to_u16_sat("));
+        assert!(cw_pkg.lib_blood.contains("_transport: TransportState"));
+
+        // 4. Wave N: all 6 `manifold-pack-compose` nodes lower cleanly with per-handle MIDI output
+        //    (`manifold_node_handle_midi_out_ptr` + `manifold_node_drain_midi`) and `@budget` drain coverage.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let scales_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/scales.rs"))
+                .unwrap();
+        let compose_cases: Vec<(&str, &str, Box<dyn CustomNodeFactory>, bool)> = vec![
+            (
+                "crates/manifold-pack-compose/src/euclidean_seq.rs",
+                "EuclideanSeq",
+                Box::new(manifold_pack_compose::pack::euclidean_seq_factory()),
+                true,
+            ),
+            (
+                "crates/manifold-pack-compose/src/turing_machine.rs",
+                "TuringMachine",
+                Box::new(manifold_pack_compose::pack::turing_machine_factory()),
+                true,
+            ),
+            (
+                "crates/manifold-pack-compose/src/step_sequencer.rs",
+                "StepSequencer",
+                Box::new(manifold_pack_compose::pack::step_sequencer_factory()),
+                true,
+            ),
+            (
+                "crates/manifold-pack-compose/src/markov_melody.rs",
+                "MarkovMelody",
+                Box::new(manifold_pack_compose::pack::markov_melody_factory()),
+                true,
+            ),
+            (
+                "crates/manifold-pack-compose/src/microtonal_mapper.rs",
+                "MicrotonalMapper",
+                Box::new(manifold_pack_compose::pack::microtonal_mapper_factory()),
+                false,
+            ),
+            (
+                "crates/manifold-pack-compose/src/chord_engine.rs",
+                "ChordEngine",
+                Box::new(manifold_pack_compose::pack::chord_engine_factory()),
+                true,
+            ),
+        ];
+        for (rel, sname, fac, uses_scales) in compose_cases {
+            let src = std::fs::read_to_string(root.join(rel)).unwrap();
+            let mut cfg = LowerConfig::for_factory("wn_compose", fac.as_ref());
+            cfg.struct_name = Some(sname);
+            if uses_scales {
+                cfg.extra_sources = vec![&scales_src];
+            }
+            let pkg = lower_rust_dsp_to_blood(&src, &cfg)
+                .unwrap_or_else(|e| panic!("Wave N compose `{sname}` failed to lower: {e}"));
+            assert!(
+                pkg.lib_blood
+                    .contains("@export(\"manifold_node_drain_midi\")"),
+                "{sname} missing manifold_node_drain_midi"
+            );
+            assert!(
+                pkg.lib_blood
+                    .contains("@export(\"manifold_node_handle_midi_out_ptr\")"),
+                "{sname} missing manifold_node_handle_midi_out_ptr"
+            );
+            assert!(
+                pkg.lib_blood.contains("dsp_drain_midi_output(mut dsp,"),
+                "{sname} missing @budget drain_midi_output check"
+            );
+        }
     }
 }

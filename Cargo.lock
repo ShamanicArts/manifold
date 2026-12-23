@@ -2406,6 +2406,7 @@ version = "0.2.45"
 dependencies = [
  "manifold-core",
  "manifold-node",
+ "manifold-pack-compose",
  "manifold-pack-daw",
  "manifold-pack-fx",
  "manifold-pack-spatial",

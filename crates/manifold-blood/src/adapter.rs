@@ -246,6 +246,7 @@ impl BloodNodeFactory {
         mix_opt(&mut h, self.vtable.send_event.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.drain_midi.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.midi_out_ptr.map(|f| f as usize));
+        mix_opt(&mut h, self.vtable.handle_midi_out_ptr.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.meter.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.latency.map(|f| f as usize));
         mix_opt(&mut h, self.vtable.tail.map(|f| f as usize));
@@ -643,15 +644,23 @@ impl CustomNode for BloodNodeAdapter {
         if out.is_empty() || self.handle.is_null() || !self.ensure_rt_thread_primed() {
             return 0;
         }
-        let (Some(drain_fn), Some(ptr_fn)) = (self.vtable.drain_midi, self.vtable.midi_out_ptr)
-        else {
+        let Some(drain_fn) = self.vtable.drain_midi else {
             return 0;
         };
+        if self.vtable.handle_midi_out_ptr.is_none() && self.vtable.midi_out_ptr.is_none() {
+            return 0;
+        }
         let count = unsafe { drain_fn(self.handle, out.len()) }.min(out.len());
         if count == 0 {
             return 0;
         }
-        let words_ptr = unsafe { ptr_fn() };
+        let words_ptr = if let Some(hptr_fn) = self.vtable.handle_midi_out_ptr {
+            unsafe { hptr_fn(self.handle) }
+        } else if let Some(ptr_fn) = self.vtable.midi_out_ptr {
+            unsafe { ptr_fn() }
+        } else {
+            std::ptr::null()
+        };
         if words_ptr.is_null() {
             return 0;
         }

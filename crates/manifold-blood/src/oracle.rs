@@ -1511,13 +1511,29 @@ fn run_transport_and_commands_scenario(
     configure_sync(&mut *probe_a);
     configure_sync(&mut *probe_b);
 
-    let cmd_payload: &[f32] = &[0.0, 0.1, 2.0, 1.25, 0.9, 1.0, 2.5, 0.2, 3.0, 4.0, 0.75, 0.0];
-    let accepts_cmd = probe_a.apply_command(1, cmd_payload);
+    let cmd_mseg: [f32; 12] = [0.0, 0.1, 2.0, 1.25, 0.9, 1.0, 2.5, 0.2, 3.0, 4.0, 0.75, 0.0];
+    let cmd_steps: [f32; 10] = [60.0, 110.0, 0.6, 1.0, 1.0, 67.0, 95.0, 0.4, 1.0, 1.0];
+    let mut cmd_markov = [0.25_f32; 64];
+    for r in 0..8 {
+        cmd_markov[r * 8 + ((r + 1) % 8)] = 2.0;
+    }
+    let cmd_cents: [f32; 6] = [0.0, 204.0, 386.0, 702.0, 996.0, 1200.0];
+    let candidate_cmds: &[&[f32]] = &[&cmd_mseg, &cmd_steps, &cmd_markov, &cmd_cents];
+    let accepted_cmd: Option<&[f32]> = candidate_cmds
+        .iter()
+        .copied()
+        .find(|payload| probe_a.apply_command(1, payload));
 
-    // Check whether host TransportState changes the reference output.
+    // Check whether host TransportState changes the reference output (driving non-zero
+    // stereo excitation so tempo-synced audio effects are exercised alongside generators/sequencers).
     let frames = 128usize;
-    let in_l = [0.0_f32; 128];
-    let in_r = [0.0_f32; 128];
+    let mut in_l = [0.0_f32; 128];
+    let mut in_r = [0.0_f32; 128];
+    for i in 0..frames {
+        let t = i as f32 / sample_rate.max(1.0);
+        in_l[i] = (std::f32::consts::TAU * 220.0 * t).sin() * 0.45;
+        in_r[i] = (std::f32::consts::TAU * 330.0 * t).cos() * 0.45;
+    }
     let prepared = prepare_inputs(spec, &in_l, &in_r);
     let (mut a_l, mut a_r) = alloc_out0(spec, frames);
     let mut a_ex = alloc_extra_outputs(spec, frames);
@@ -1526,7 +1542,16 @@ fn run_transport_and_commands_scenario(
     let tr_active = manifold_node::TransportState {
         playing: true,
         tempo_bpm: 132.0,
-        ppq_position: 1.37,
+        ppq_position: 0.76,
+        bar_start_ppq: 0.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        valid: true,
+    };
+    let tr_active_2 = manifold_node::TransportState {
+        playing: true,
+        tempo_bpm: 132.0,
+        ppq_position: 1.55,
         bar_start_ppq: 0.0,
         time_sig_num: 4,
         time_sig_den: 4,
@@ -1535,7 +1560,7 @@ fn run_transport_and_commands_scenario(
     let tr_alt = manifold_node::TransportState {
         playing: true,
         tempo_bpm: 96.0,
-        ppq_position: 2.81,
+        ppq_position: 0.0,
         bar_start_ppq: 0.0,
         time_sig_num: 3,
         time_sig_den: 4,
@@ -1553,39 +1578,56 @@ fn run_transport_and_commands_scenario(
     } else {
         (1u32 << out_count) - 1
     };
-    process_one_precomputed_masks_with_transport(
-        spec,
-        &mut *probe_a,
-        sample_rate,
-        frames,
-        &prepared,
-        in_mask,
-        out_mask,
-        tr_active,
-        &mut a_l,
-        &mut a_r,
-        &mut a_ex,
-    );
-    process_one_precomputed_masks_with_transport(
-        spec,
-        &mut *probe_b,
-        sample_rate,
-        frames,
-        &prepared,
-        in_mask,
-        out_mask,
-        tr_alt,
-        &mut b_l,
-        &mut b_r,
-        &mut b_ex,
-    );
-    let transport_sensitive = a_l
-        .iter()
-        .zip(&b_l)
-        .chain(a_r.iter().zip(&b_r))
-        .any(|(x, y)| (x - y).abs() > 1e-6);
+    let mut a_midi = [(0usize, EventKind::AllNotesOff); 64];
+    let mut b_midi = [(0usize, EventKind::AllNotesOff); 64];
+    let mut transport_sensitive = false;
+    for (tr_a, tr_b) in [(tr_active, tr_alt), (tr_active_2, tr_alt)] {
+        process_one_precomputed_masks_with_transport(
+            spec,
+            &mut *probe_a,
+            sample_rate,
+            frames,
+            &prepared,
+            in_mask,
+            out_mask,
+            tr_a,
+            &mut a_l,
+            &mut a_r,
+            &mut a_ex,
+        );
+        process_one_precomputed_masks_with_transport(
+            spec,
+            &mut *probe_b,
+            sample_rate,
+            frames,
+            &prepared,
+            in_mask,
+            out_mask,
+            tr_b,
+            &mut b_l,
+            &mut b_r,
+            &mut b_ex,
+        );
+        let a_mlen = probe_a.drain_midi_output(&mut a_midi);
+        let b_mlen = probe_b.drain_midi_output(&mut b_midi);
+        let midi_diff = a_mlen != b_mlen || a_midi[..a_mlen] != b_midi[..b_mlen];
+        let extra_diff = a_ex
+            .iter()
+            .zip(&b_ex)
+            .flat_map(|(a, b)| a.iter().zip(b))
+            .any(|(x, y)| (x - y).abs() > 1e-6);
+        let main_diff = a_l
+            .iter()
+            .zip(&b_l)
+            .chain(a_r.iter().zip(&b_r))
+            .any(|(x, y)| (x - y).abs() > 1e-6);
+        if midi_diff || extra_diff || main_diff {
+            transport_sensitive = true;
+            break;
+        }
+    }
 
-    if !accepts_cmd && !transport_sensitive {
+    if accepted_cmd.is_none() && !transport_sensitive {
         return None;
     }
 
@@ -1600,7 +1642,7 @@ fn run_transport_and_commands_scenario(
 
     // 1. Exercise malformed and valid `apply_command` payloads (malformed first so valid
     //    custom data remains active for the subsequent transport render).
-    if accepts_cmd {
+    if let Some(cmd_payload) = accepted_cmd {
         let bad_cmds: &[(&str, u32, &[f32])] = &[
             ("unknown_opcode", 999, cmd_payload),
             ("empty_args", 1, &[]),
@@ -1629,7 +1671,22 @@ fn run_transport_and_commands_scenario(
         }
     }
 
-    // 2. Render across playing, jumped PPQ, paused, and invalid transport states.
+    // 2. Render across playing, jumped PPQ, paused, and invalid transport states,
+    //    interleaving a second candidate handle on `tr_alt` to prove per-handle transport isolation.
+    let mut cn_iso = if transport_sensitive {
+        let Ok(mut other) = candidate.prepare(&cfg, sample_rate, 256) else {
+            return Some(failed(
+                "transport_and_commands",
+                "second candidate prepare() failed for transport isolation check",
+            ));
+        };
+        configure_sync(&mut *other);
+        Some(other)
+    } else {
+        None
+    };
+    let (mut iso_l, mut iso_r) = alloc_out0(spec, frames);
+    let mut iso_ex = alloc_extra_outputs(spec, frames);
     let transports = [
         tr_active,
         manifold_node::TransportState {
@@ -1658,6 +1715,24 @@ fn run_transport_and_commands_scenario(
     let (mut cl, mut cr) = alloc_out0(spec, frames);
     let mut cex = alloc_extra_outputs(spec, frames);
     for (step, tr) in transports.iter().enumerate() {
+        if let Some(other) = cn_iso.as_deref_mut() {
+            // Interleave an unrelated candidate handle with a conflicting transport right before
+            // processing `cn`, proving transport state is strictly per-handle.
+            process_one_precomputed_masks_with_transport(
+                spec,
+                other,
+                sample_rate,
+                frames,
+                &prepared,
+                in_mask,
+                out_mask,
+                tr_alt,
+                &mut iso_l,
+                &mut iso_r,
+                &mut iso_ex,
+            );
+            let _ = other.drain_midi_output(&mut b_midi);
+        }
         process_one_precomputed_masks_with_transport(
             spec,
             &mut *rn,

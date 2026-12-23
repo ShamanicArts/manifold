@@ -1752,7 +1752,120 @@ fn main() {
         &mut manifest,
     );
 
-    // 57. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 57. manifold/euclidean-seq (Bjorklund Euclidean MIDI + Gate/Vel CV sequencer via extra_sources `scales.rs`)
+    let scales_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/scales.rs")).unwrap();
+    let es_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/euclidean_seq.rs"))
+            .unwrap();
+    let es_rust = manifold_pack_compose::pack::euclidean_seq_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/euclidean_seq.rs",
+        &es_src,
+        &LowerConfig {
+            struct_name: Some("EuclideanSeq"),
+            tail: LowerTailSpec::Infinite,
+            extra_sources: vec![&scales_src],
+            ..LowerConfig::for_factory("lowered_euclidean_seq", &es_rust)
+        },
+        &es_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 58. manifold/turing-machine (West-Coast 16-bit shift-register MIDI + Pitch/Gate CV sequencer)
+    let tm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/turing_machine.rs"))
+            .unwrap();
+    let tm_rust = manifold_pack_compose::pack::turing_machine_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/turing_machine.rs",
+        &tm_src,
+        &LowerConfig {
+            struct_name: Some("TuringMachine"),
+            tail: LowerTailSpec::Infinite,
+            extra_sources: vec![&scales_src],
+            ..LowerConfig::for_factory("lowered_turing_machine", &tm_rust)
+        },
+        &tm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 59. manifold/step-sequencer (16-step polymetric MIDI + CV sequencer + apply_command)
+    let ss_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/step_sequencer.rs"))
+            .unwrap();
+    let ss_rust = manifold_pack_compose::pack::step_sequencer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/step_sequencer.rs",
+        &ss_src,
+        &LowerConfig {
+            struct_name: Some("StepSequencer"),
+            tail: LowerTailSpec::Infinite,
+            extra_sources: vec![&scales_src],
+            ..LowerConfig::for_factory("lowered_step_sequencer", &ss_rust)
+        },
+        &ss_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 60. manifold/markov-melody (8-state weighted Markov melody generator + apply_command)
+    let mm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/markov_melody.rs"))
+            .unwrap();
+    let mm_rust = manifold_pack_compose::pack::markov_melody_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/markov_melody.rs",
+        &mm_src,
+        &LowerConfig {
+            struct_name: Some("MarkovMelody"),
+            tail: LowerTailSpec::Infinite,
+            extra_sources: vec![&scales_src],
+            ..LowerConfig::for_factory("lowered_markov_melody", &mm_rust)
+        },
+        &mm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 61. manifold/microtonal-mapper (Scala & non-Western microtonal MIDI/MPE + freq/gate CV engine)
+    let mt_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/microtonal_mapper.rs"))
+            .unwrap();
+    let mt_rust = manifold_pack_compose::pack::microtonal_mapper_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/microtonal_mapper.rs",
+        &mt_src,
+        &LowerConfig {
+            struct_name: Some("MicrotonalMapper"),
+            ..LowerConfig::for_factory("lowered_microtonal_mapper", &mt_rust)
+        },
+        &mt_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 62. manifold/chord-engine (diatonic/modal harmonic voicing + voice-leading pure MIDI engine)
+    let ce_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-compose/src/chord_engine.rs"))
+            .unwrap();
+    let ce_rust = manifold_pack_compose::pack::chord_engine_factory();
+    compile_and_verify(
+        "crates/manifold-pack-compose/src/chord_engine.rs",
+        &ce_src,
+        &LowerConfig {
+            struct_name: Some("ChordEngine"),
+            extra_sources: vec![&scales_src],
+            ..LowerConfig::for_factory("lowered_chord_engine", &ce_rust)
+        },
+        &ce_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 63. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();

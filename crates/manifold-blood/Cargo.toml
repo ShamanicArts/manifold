@@ -20,6 +20,7 @@ syn = { version = "2", features = ["full"], optional = true }
 
 [dev-dependencies]
 manifold-core = { version = "0.2.45", path = "../manifold-core", default-features = false }
+manifold-pack-compose = { version = "0.2.45", path = "../manifold-pack-compose", default-features = false }
 manifold-pack-daw = { version = "0.2.45", path = "../manifold-pack-daw", default-features = false }
 manifold-pack-fx = { version = "0.2.45", path = "../manifold-pack-fx", default-features = false }
 manifold-pack-spatial = { version = "0.2.45", path = "../manifold-pack-spatial", default-features = false }

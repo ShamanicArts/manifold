@@ -1286,11 +1286,34 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    // Collect `impl <Helper>` methods and associated constants across primary + extra_sources.
+    // Collect `impl <Helper>` methods, associated constants, and explicit `impl Default for <Helper>`
+    // across primary + extra_sources.
     let mut helper_impl_fns: Vec<Vec<(String, &ImplItemFn)>> = vec![Vec::new(); helpers.len()];
     let mut helper_impl_consts: Vec<Vec<&syn::ImplItemConst>> = vec![Vec::new(); helpers.len()];
+    let mut helper_default_fns: Vec<Option<&ImplItemFn>> = vec![None; helpers.len()];
     for src_file in std::iter::once(&file).chain(extra_files.iter()) {
         for item in &src_file.items {
+            if let Item::Impl(imp) = item
+                && let Some((_, trait_path, _)) = &imp.trait_
+                && trait_path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "Default")
+                && let Type::Path(tp) = &*imp.self_ty
+                && let Some(seg) = tp.path.segments.last()
+                && let Some(&hidx) = helper_map.get(&seg.ident.to_string())
+                && !helpers[hidx].owns_heap
+            {
+                for impl_item in &imp.items {
+                    if let ImplItem::Fn(func) = impl_item
+                        && func.sig.ident == "default"
+                        && func.sig.inputs.is_empty()
+                    {
+                        helpers[hidx].has_default = true;
+                        helper_default_fns[hidx] = Some(func);
+                    }
+                }
+            }
             if let Item::Impl(imp) = item
                 && imp.trait_.is_none()
                 && let Type::Path(tp) = &*imp.self_ty
@@ -1464,6 +1487,8 @@ fn lower_rust_dsp_to_blood_inner(
             Some("process_split")
         } else if methods.contains_key("process_block") {
             Some("process_block")
+        } else if methods.contains_key("process_cv") {
+            Some("process_cv")
         } else {
             None
         };
@@ -1495,9 +1520,20 @@ fn lower_rust_dsp_to_blood_inner(
         None
     };
 
+    let is_pure_midi_spec = config
+        .spec
+        .inputs
+        .iter()
+        .all(|p| p.signal == manifold_node::SignalKind::Midi)
+        && config
+            .spec
+            .outputs
+            .iter()
+            .all(|p| p.signal == manifold_node::SignalKind::Midi);
     let planar_method_name = match (planar_method_name_opt, oversample_wrap) {
         (Some(name), _) => name,
         (None, Some(_)) => "",
+        (None, None) if is_pure_midi_spec => "",
         (None, None) => {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`impl {struct_name}` missing `process_planar`"
@@ -1543,6 +1579,41 @@ fn lower_rust_dsp_to_blood_inner(
     {
         return Err(LowerError::UnsupportedConstruct(format!(
             "`{struct_name}` declares a MIDI input port without a lowerable `send_event` method"
+        )));
+    }
+    let mut has_drain_midi = false;
+    if let Some(dm_fn) = methods.get("drain_midi_output") {
+        let valid_sig = dm_fn.sig.inputs.len() == 2
+            && matches!(dm_fn.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                dm_fn.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some() && matches!(&*r.elem, Type::Slice(_)))
+            )
+            && matches!(
+                &dm_fn.sig.output,
+                ReturnType::Type(_, ty)
+                    if matches!(
+                        ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases),
+                        Some(ValueType::Elem(ElemType::U64))
+                    )
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::drain_midi_output` must have signature `(&mut self, out: &mut [(usize, EventKind)]) -> usize`"
+            )));
+        }
+        has_drain_midi = true;
+    }
+    if config
+        .spec
+        .outputs
+        .iter()
+        .any(|p| p.signal == manifold_node::SignalKind::Midi)
+        && !has_drain_midi
+    {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "`{struct_name}` declares a MIDI output port without a lowerable `drain_midi_output` method"
         )));
     }
     let has_apply_host_transport = if let Some(ht_fn) = methods.get("apply_host_transport") {
@@ -1616,6 +1687,15 @@ fn lower_rust_dsp_to_blood_inner(
             pp
         } else {
             PortPlan::stereo_audio_default(config.spec, &struct_name)?
+        }
+    } else if planar_method_name.is_empty() && is_pure_midi_spec {
+        PortPlan {
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            total_chans: 0,
+            input_array_param: None,
+            transport_param: None,
+            frames_param: None,
         }
     } else {
         let process_planar_fn = methods[planar_method_name];
@@ -1762,6 +1842,21 @@ fn lower_rust_dsp_to_blood_inner(
     }
 
     let mut const_types: HashMap<String, ValueType> = HashMap::new();
+    let mut static_slice_caps: HashMap<ElemType, usize> = HashMap::new();
+    for c in &consts {
+        if let Type::Reference(r) = &*c.ty
+            && r.mutability.is_none()
+            && let Type::Slice(sl) = &*r.elem
+            && let Some(elem) = ElemType::from_syn(&sl.elem, &helper_map)
+            && let Expr::Reference(er) = &*c.expr
+            && er.mutability.is_none()
+            && let Expr::Array(arr) = &*er.expr
+            && !arr.elems.is_empty()
+        {
+            let entry = static_slice_caps.entry(elem).or_insert(0);
+            *entry = (*entry).max(arr.elems.len());
+        }
+    }
     for alias in &aliased_chunks {
         const_types.insert(alias.clone(), ValueType::Elem(ElemType::U64));
     }
@@ -1785,6 +1880,13 @@ fn lower_rust_dsp_to_blood_inner(
     for c in &consts {
         if let Some(vt) = ValueType::from_syn(&c.ty, &int_consts, &helper_map, &type_aliases) {
             const_types.insert(c.ident.to_string(), vt);
+        } else if let Type::Reference(r) = &*c.ty
+            && r.mutability.is_none()
+            && let Type::Slice(sl) = &*r.elem
+            && let Some(elem) = ElemType::from_syn(&sl.elem, &helper_map)
+            && let Some(&cap) = static_slice_caps.get(&elem)
+        {
+            const_types.insert(c.ident.to_string(), ValueType::StaticSlice(elem, cap));
         }
     }
 
@@ -1916,11 +2018,20 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
     for f in &free_fns {
-        if let ReturnType::Type(_, ty) = &f.sig.output
-            && let Some(vt) =
+        if let ReturnType::Type(_, ty) = &f.sig.output {
+            if let Some(vt) =
                 ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
-        {
-            ctx.free_fn_return_types.insert(f.sig.ident.to_string(), vt);
+            {
+                ctx.free_fn_return_types.insert(f.sig.ident.to_string(), vt);
+            } else if let Type::Reference(r) = &**ty
+                && r.mutability.is_none()
+                && let Type::Slice(sl) = &*r.elem
+                && let Some(elem) = ElemType::from_syn(&sl.elem, &ctx.helper_map)
+                && let Some(&cap) = static_slice_caps.get(&elem)
+            {
+                ctx.free_fn_return_types
+                    .insert(f.sig.ident.to_string(), ValueType::StaticSlice(elem, cap));
+            }
         }
     }
     let slice_fn_ret_entries: Vec<(String, ValueType)> = ctx
@@ -2090,12 +2201,10 @@ fn lower_rust_dsp_to_blood_inner(
         writeln!(out, "const {alias}: u64 = 32u64").unwrap();
     }
 
-    // Emit top-level constants (scalar, fixed arrays, tuple arrays, and helper struct arrays).
+    // Emit top-level constants (scalar, fixed arrays, tuple arrays, static slices, and helper struct arrays).
     for c in &consts {
         let name = c.ident.to_string();
-        if let Some(vt) =
-            ValueType::from_syn(&c.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
-        {
+        if let Some(&vt) = ctx.const_types.get(&name) {
             let expr_s = lower_expr(&c.expr, &mut ctx, Some(vt))?;
             writeln!(
                 out,
@@ -2126,7 +2235,11 @@ fn lower_rust_dsp_to_blood_inner(
             }
         }
         ctx.active_helper_struct = None;
-        if has_default {
+        if let Some(def_fn) = helper_default_fns[hidx] {
+            ctx.active_helper_struct = Some(hidx);
+            emit_helper_method(hidx, "default", def_fn, &mut ctx, &mut out)?;
+            ctx.active_helper_struct = None;
+        } else if has_default {
             let mut inits = Vec::with_capacity(hfields.len());
             for (fname, fty) in &hfields {
                 let z = fty
@@ -2184,7 +2297,7 @@ fn lower_rust_dsp_to_blood_inner(
 
     // Emit top-level free helper functions (e.g. `defaults`, `set_value`, `poly_blep`).
     for f in &free_fns {
-        emit_free_fn(f, &mut ctx, &mut out)?;
+        emit_free_fn(f, &static_slice_caps, &mut ctx, &mut out)?;
     }
 
     // Emit `@repr(C) @derive(Copy) struct <StructName>`.
@@ -2196,6 +2309,12 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "}}\n").unwrap();
 
     let uses_transport = has_apply_host_transport || port_plan.transport_param.is_some();
+    if oversample_wrap.is_some() && port_plan.transport_param.is_some() {
+        return Err(LowerError::UnsupportedConstruct(
+            "oversample wrapper cannot wrap a `process_*` method that takes `TransportState` directly; use `apply_host_transport` instead"
+                .into(),
+        ));
+    }
 
     writeln!(out, "@repr(C) @derive(Copy)").unwrap();
     writeln!(out, "pub struct InstanceMeta {{").unwrap();
@@ -2240,9 +2359,18 @@ fn lower_rust_dsp_to_blood_inner(
         let func = methods[name];
         if name == planar_method_name {
             emit_process_planar(func, &mut ctx, &mut out)?;
+        } else if name == "drain_midi_output" && has_drain_midi {
+            emit_drain_midi_method(func, &mut ctx, &mut out)?;
         } else {
             emit_method(name, func, &mut ctx, &mut out)?;
         }
+    }
+    if planar_method_name.is_empty() && oversample_wrap.is_none() && is_pure_midi_spec {
+        writeln!(
+            out,
+            "@overflow(wrap)\nfn dsp_process_planar(mut __self: {struct_name}, frames: u64) needs {{ std.Unsafe }} {{\n    let _ = __self\n    let _ = frames\n}}\n"
+        )
+        .unwrap();
     }
     if !has_reset_method {
         writeln!(
@@ -2299,6 +2427,7 @@ fn lower_rust_dsp_to_blood_inner(
         has_latency_method,
         tail_method_is_u64,
         has_send_event_method,
+        has_drain_midi,
         uses_transport,
         has_apply_host_transport,
         has_apply_command,
