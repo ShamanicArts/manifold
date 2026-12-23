@@ -3,6 +3,7 @@
 
 pub mod automation_identity;
 pub mod command_scope;
+pub mod control_descriptors;
 pub mod deterministic_replay;
 pub mod engine;
 pub mod native_host;
