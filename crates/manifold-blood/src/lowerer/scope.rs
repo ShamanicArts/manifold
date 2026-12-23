@@ -9,7 +9,8 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct LocalClosure {
-    pub(super) params: Vec<(String, Option<ValueType>, bool)>,
+    /// `(param_name, param_type, is_mut_scalar_ref, is_mut_f32_slice)`
+    pub(super) params: Vec<(String, Option<ValueType>, bool, bool)>,
     pub(super) ret_ty: Option<ValueType>,
     pub(super) body: Expr,
     pub(super) captured_vars: HashMap<String, ValueType>,
@@ -34,7 +35,9 @@ pub(super) struct Chunk4Source {
     pub(super) is_mut: bool,
     pub(super) is_row: bool,
     pub(super) target: String,
+    pub(super) base_off: String,
     pub(super) len: String,
+    pub(super) chunk_size: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +46,7 @@ pub(super) struct Chunk4Cursor {
     pub(super) is_row: bool,
     pub(super) target: String,
     pub(super) off: String,
+    pub(super) chunk_size: usize,
 }
 
 /// All per-function lexical scope maps bundled into a single `Clone + Default` struct
@@ -75,6 +79,12 @@ pub(super) struct FnScope {
     /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
     /// maps param name -> Blood length variable name (`__len_<param>`).
     pub(super) slice_f32_params: HashMap<String, String>,
+    /// Immutable `&[f32]` slice view over a fixed `[f32; N]` array (used by monomorphized slice free fns):
+    /// maps param name -> `(arr_expr, off_expr, len_expr, static_cap)`.
+    pub(super) slice_f32_views: HashMap<String, (String, String, String, usize)>,
+    /// Mutable `&mut [f32]` slice view directly into a caller's fixed `[f32; N]` place (zero-copy closure):
+    /// maps param name -> `(arr_place_expr, off_expr, len_expr, static_cap)`.
+    pub(super) mut_slice_f32_views: HashMap<String, (String, String, String, usize)>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,
@@ -112,6 +122,12 @@ pub(super) struct EmitCtx {
     pub(super) free_fn_mut_params: HashMap<String, Vec<bool>>,
     pub(super) free_fn_param_types: HashMap<String, Vec<Option<ValueType>>>,
     pub(super) free_fn_return_types: HashMap<String, ValueType>,
+    /// Top-level free functions taking immutable `&[f32]` slice params (monomorphized on demand by fixed array capacity).
+    pub(super) slice_free_fns: HashMap<String, syn::ItemFn>,
+    /// Monomorphized Blood bodies emitted for `slice_free_fns` in deterministic insertion order.
+    pub(super) emitted_slice_fn_specs: Vec<(String, String)>,
+    pub(super) emitted_slice_fn_names: HashSet<String>,
+    pub(super) active_slice_fn_specs: HashSet<String>,
     pub(super) scope: FnScope,
     pub(super) next_binding_epoch: u64,
     pub(super) next_loop_id: usize,
@@ -229,6 +245,8 @@ impl EmitCtx {
         self.scope.mut_ref_aliases.remove(name);
         self.scope.arr_slice_aliases.remove(name);
         self.scope.slice_f32_params.remove(name);
+        self.scope.slice_f32_views.remove(name);
+        self.scope.mut_slice_f32_views.remove(name);
         self.scope.active_opt_output_ports.remove(name);
         self.scope.opt_single_output_buf.remove(name);
         self.scope.zero_band_closures.remove(name);

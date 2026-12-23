@@ -431,8 +431,10 @@ fn local_is_moved_into_returned_self_heap_field(
                             // but reject any alias/copy (`let b = a;`, `let b = [a];`, etc.).
                             let safe_scalar_read = expr_ident_name(&init.expr).as_deref()
                                 != Some(vname.as_str())
-                                && infer_expr_type(&init.expr, ctx)
-                                    .is_some_and(|vt| !vt.contains_heap(&ctx.helpers));
+                                && matches!(
+                                    infer_expr_type(&init.expr, ctx),
+                                    Some(ValueType::Elem(e)) if !ValueType::Elem(e).contains_heap(&ctx.helpers)
+                                );
                             if !safe_scalar_read {
                                 return None;
                             }
@@ -912,11 +914,10 @@ pub(super) fn lower_local(
         return Ok(None);
     }
 
-    // `let (o_chunks, o_rem) = out.as_chunks_mut::<4>();` / `let (i_chunks, i_rem) = inp.as_chunks::<4>();`
+    // `let (o_chunks, o_rem) = out.as_chunks_mut::<4>();` / `let (i_chunks, i_rem) = inp.as_chunks::<4 | 8>();`
     // Supports planar audio/control pointers, `subslice_input_bindings`, `mut_row_slice_aliases`,
-    // and fixed `[f32; 32]` row prefix slices (`wet[side][..frames]`, `injected[side][..frames]`).
-    if ctx.current_fn_is_process_planar
-        && let Pat::Tuple(PatTuple { elems, .. }) = &local.pat
+    // `slice_f32_views`, and fixed `[f32; N]` arrays/prefix slices.
+    if let Pat::Tuple(PatTuple { elems, .. }) = &local.pat
         && elems.len() == 2
         && let (Pat::Ident(pc), Pat::Ident(pr)) = (&elems[0], &elems[1])
         && let Expr::MethodCall(mc) = &*init.expr
@@ -924,10 +925,26 @@ pub(super) fn lower_local(
             mc.method.to_string().as_str(),
             "as_chunks" | "as_chunks_mut"
         )
-        && extract_method_turbofish_usize(mc, &ctx.int_consts) == Some(4)
+        && let Some(chunk_sz @ (4 | 8)) = extract_method_turbofish_usize(mc, &ctx.int_consts)
     {
         let is_mut = mc.method == "as_chunks_mut";
         let resolved: Option<(Chunk4Source, Option<String>)> = if !is_mut
+            && let Some(sname) = expr_ident_name(&mc.receiver)
+            && let Some((arr_s, off_s, len_s, _)) = ctx.slice_f32_views.get(&sname).cloned()
+        {
+            Some((
+                Chunk4Source {
+                    is_mut: false,
+                    is_row: true,
+                    target: arr_s,
+                    base_off: off_s,
+                    len: len_s,
+                    chunk_size: chunk_sz,
+                },
+                None,
+            ))
+        } else if ctx.current_fn_is_process_planar
+            && !is_mut
             && let Some(sname) = expr_ident_name(&mc.receiver)
             && let Some((ptr, _, len_var)) = ctx.subslice_input_bindings.get(&sname).cloned()
         {
@@ -936,11 +953,14 @@ pub(super) fn lower_local(
                     is_mut: false,
                     is_row: false,
                     target: ptr,
+                    base_off: "0u64".to_string(),
                     len: len_var,
+                    chunk_size: chunk_sz,
                 },
                 None,
             ))
-        } else if is_mut
+        } else if ctx.current_fn_is_process_planar
+            && is_mut
             && let Some(sname) = expr_ident_name(&mc.receiver)
             && let Some((ptr, _, len_var)) = ctx.subslice_output_bindings.get(&sname).cloned()
         {
@@ -949,7 +969,9 @@ pub(super) fn lower_local(
                     is_mut: true,
                     is_row: false,
                     target: ptr,
+                    base_off: "0u64".to_string(),
                     len: len_var,
+                    chunk_size: chunk_sz,
                 },
                 None,
             ))
@@ -962,7 +984,9 @@ pub(super) fn lower_local(
                     is_mut: true,
                     is_row: true,
                     target: arr_s,
+                    base_off: "0u64".to_string(),
                     len: len_s,
+                    chunk_size: chunk_sz,
                 },
                 None,
             ))
@@ -984,11 +1008,13 @@ pub(super) fn lower_local(
                     is_mut,
                     is_row: true,
                     target: arr_s,
+                    base_off: "0u64".to_string(),
                     len: len_var,
+                    chunk_size: chunk_sz,
                 },
                 Some(len_init),
             ))
-        } else {
+        } else if ctx.current_fn_is_process_planar {
             let buf_opt = if is_mut {
                 map_output_buf(&mc.receiver, ctx)
             } else {
@@ -1000,11 +1026,15 @@ pub(super) fn lower_local(
                         is_mut,
                         is_row: false,
                         target: ptr,
+                        base_off: "0u64".to_string(),
                         len: "frames".to_string(),
+                        chunk_size: chunk_sz,
                     },
                     None,
                 )
             })
+        } else {
+            None
         };
         if let Some((src, preamble)) = resolved {
             let cname = pc.ident.to_string();
@@ -1100,7 +1130,7 @@ pub(super) fn lower_local(
             }
             syn::ReturnType::Default => None,
         };
-        let mut parsed_params: Vec<(String, Option<ValueType>, bool)> =
+        let mut parsed_params: Vec<(String, Option<ValueType>, bool, bool)> =
             Vec::with_capacity(inputs.len());
         let mut ok = true;
         for inp in inputs {
@@ -1110,20 +1140,15 @@ pub(super) fn lower_local(
                         pi.ident.to_string(),
                         Some(ValueType::Elem(ElemType::F32)),
                         false,
+                        false,
                     ));
                 }
                 Pat::Type(pt) => {
-                    let is_imm_slice = matches!(
-                        &*pt.ty,
-                        Type::Reference(r) if r.mutability.is_none() && matches!(&*r.elem, Type::Slice(_))
-                    );
-                    let is_mut_slice = matches!(
-                        &*pt.ty,
-                        Type::Reference(r) if r.mutability.is_some() && matches!(&*r.elem, Type::Slice(_))
-                    );
-                    if is_mut_slice {
+                    let is_imm_slice = is_f32_slice_ref(&pt.ty, false);
+                    let is_mut_slice = is_f32_slice_ref(&pt.ty, true);
+                    if is_mut_slice && expr_contains_return(body) {
                         return Err(LowerError::UnsupportedConstruct(
-                            "local closure with `&mut [f32]` slice parameter is not supported"
+                            "local closure with `&mut [f32]` slice parameter and `return` is not supported"
                                 .into(),
                         ));
                     }
@@ -1131,7 +1156,7 @@ pub(super) fn lower_local(
                         &*pt.ty,
                         Type::Reference(r) if r.mutability.is_some() && !matches!(&*r.elem, Type::Slice(_))
                     );
-                    let pty = if is_imm_slice {
+                    let pty = if is_imm_slice || is_mut_slice {
                         None
                     } else {
                         let Some(vt) = ValueType::from_syn(
@@ -1149,7 +1174,12 @@ pub(super) fn lower_local(
                     };
                     match &*pt.pat {
                         Pat::Ident(pi) => {
-                            parsed_params.push((pi.ident.to_string(), pty, is_mut_scalar_ref));
+                            parsed_params.push((
+                                pi.ident.to_string(),
+                                pty,
+                                is_mut_scalar_ref,
+                                is_mut_slice,
+                            ));
                         }
                         _ => {
                             ok = false;
@@ -1170,7 +1200,7 @@ pub(super) fn lower_local(
         }
         let cname = ident.to_string();
         reject_reserved_ident(&cname, ctx, "closure")?;
-        for (pname, _, _) in &parsed_params {
+        for (pname, _, _, _) in &parsed_params {
             reject_reserved_ident(pname, ctx, "closure parameter")?;
         }
         let captured_vars = ctx.var_types.clone();
@@ -2425,15 +2455,16 @@ pub(super) fn lower_stmt_expr(
                 // Full-frames self-re-slice `out_l = &mut out_l[..frames];` is a no-op.
                 return Ok(Some(String::new()));
             }
-            if ctx.current_fn_is_process_planar
-                && let Expr::Unary(ExprUnary {
-                    op: UnOp::Deref(_),
-                    expr: inner,
-                    ..
-                }) = &**left
+            if let Expr::Unary(ExprUnary {
+                op: UnOp::Deref(_),
+                expr: inner,
+                ..
+            }) = &**left
                 && let Some(ident) = expr_ident_name(inner)
             {
-                if let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&ident).cloned() {
+                if ctx.current_fn_is_process_planar
+                    && let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&ident).cloned()
+                {
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!("{pad}{buf}.write_at({idx_s}, {val})\n")));
                 }
@@ -2441,6 +2472,21 @@ pub(super) fn lower_stmt_expr(
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!("{pad}{row_s}[{idx_s}] = {val}\n")));
                 }
+            }
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
+                && let Some(aname) = expr_ident_name(arr)
+                && let Some((arr_place, off_s, len_s, _)) =
+                    ctx.mut_slice_f32_views.get(&aname).cloned()
+            {
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __msi_{lid}: u64 = {idx_s}\n\
+                     {pad}if __msi_{lid} < {len_s} {{ {arr_place}[{off_s} + __msi_{lid}] = {val_s} }}\n"
+                )));
             }
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
@@ -2529,8 +2575,7 @@ pub(super) fn lower_stmt_expr(
             ..
         }) => {
             // Compound assignment onto dereferenced remainder/zipped output binding: `*w += val;`
-            if ctx.current_fn_is_process_planar
-                && !matches!(op, BinOp::BitXorAssign(_))
+            if !matches!(op, BinOp::BitXorAssign(_))
                 && let Expr::Unary(ExprUnary {
                     op: UnOp::Deref(_),
                     expr: inner,
@@ -2545,7 +2590,9 @@ pub(super) fn lower_stmt_expr(
                     BinOp::DivAssign(_) => "/",
                     _ => unreachable!(),
                 };
-                if let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&ident).cloned() {
+                if ctx.current_fn_is_process_planar
+                    && let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&ident).cloned()
+                {
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!(
                         "{pad}{buf}.write_at({idx_s}, {buf}.read_at({idx_s}) {bin_op} ({val}))\n"
@@ -2557,6 +2604,33 @@ pub(super) fn lower_stmt_expr(
                         "{pad}{row_s}[{idx_s}] = {row_s}[{idx_s}] {bin_op} ({val})\n"
                     )));
                 }
+            }
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
+                && let Some(aname) = expr_ident_name(arr)
+                && let Some((arr_place, off_s, len_s, _)) =
+                    ctx.mut_slice_f32_views.get(&aname).cloned()
+            {
+                let bin_op = match op {
+                    BinOp::AddAssign(_) => "+",
+                    BinOp::SubAssign(_) => "-",
+                    BinOp::MulAssign(_) => "*",
+                    BinOp::DivAssign(_) => "/",
+                    BinOp::BitXorAssign(_) => {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "`^=` on `&mut [f32]` slice view is unsupported".into(),
+                        ));
+                    }
+                    _ => unreachable!(),
+                };
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __msi_{lid}: u64 = {idx_s}\n\
+                     {pad}if __msi_{lid} < {len_s} {{ {arr_place}[{off_s} + __msi_{lid}] = {arr_place}[{off_s} + __msi_{lid}] {bin_op} ({val_s}) }}\n"
+                )));
             }
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
@@ -2889,6 +2963,55 @@ pub(super) fn lower_stmt_expr(
                     writeln!(out, "{pad}fill_buf({ptr}, frames, {v})").unwrap();
                 }
                 return Ok(Some(out));
+            }
+
+            // `self.diffusers.iter_mut().flatten().for_each(BlockAllpass::clear)` on `Array2D`
+            if mc.method == "for_each"
+                && mc.args.len() == 1
+                && let Expr::MethodCall(mc_flat) = &*mc.receiver
+                && mc_flat.method == "flatten"
+                && mc_flat.args.is_empty()
+                && let Expr::MethodCall(mc_im) = &*mc_flat.receiver
+                && mc_im.method == "iter_mut"
+                && mc_im.args.is_empty()
+                && let Some(ValueType::Array2D(elem_ty, inner_m, outer_n)) =
+                    infer_expr_type(&mc_im.receiver, ctx)
+                && let Expr::Path(ExprPath { path, .. }) = &mc.args[0]
+            {
+                let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                let fn_call: Option<&str> = match elem_ty {
+                    ElemType::BlockAllpass
+                        if segs.ends_with(&["BlockAllpass".to_string(), "clear".to_string()]) =>
+                    {
+                        Some("block_allpass_clear")
+                    }
+                    ElemType::DcBlocker
+                        if segs.ends_with(&["DcBlocker".to_string(), "reset".to_string()]) =>
+                    {
+                        Some("dc_blocker_reset")
+                    }
+                    ElemType::Wander
+                        if segs.ends_with(&["Wander".to_string(), "reset".to_string()]) =>
+                    {
+                        Some("wander_reset")
+                    }
+                    ElemType::Shaper
+                        if segs.ends_with(&["Shaper".to_string(), "reset".to_string()]) =>
+                    {
+                        Some("shaper_reset")
+                    }
+                    _ => None,
+                };
+                if let Some(callee) = fn_call {
+                    let arr = lower_expr(&mc_im.receiver, ctx, None)?;
+                    let mut out = String::new();
+                    for i in 0..outer_n {
+                        for j in 0..inner_m {
+                            writeln!(out, "{pad}{callee}(mut {arr}[{i}u64][{j}u64])").unwrap();
+                        }
+                    }
+                    return Ok(Some(out));
+                }
             }
 
             // `self.dc.iter_mut().for_each(DcBlocker::reset)` or `self.side_hp.iter_mut().for_each(HpStage::reset)`

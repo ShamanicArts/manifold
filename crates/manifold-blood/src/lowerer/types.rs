@@ -880,6 +880,10 @@ pub(super) enum ValueType {
     Tuple2Arr(ElemType, usize, ElemType, usize),
     TupleArrElem(ElemType, usize, ElemType),
     TupleArrElem2(ElemType, usize, ElemType, ElemType),
+    /// `([T; A], [[T; B]; C])` (e.g. `BandLimiter` stage `(coeffs, states)`).
+    TupleArrArr2D(ElemType, usize, usize, usize),
+    /// `[([T; A], [[T; B]; C]); N]` (e.g. `BandLimiter::stages`).
+    ArrayTupleArr2D(ElemType, usize, usize, usize, usize),
     OptHelper(usize),
     OptF32,
     OptU8,
@@ -944,6 +948,9 @@ impl ValueType {
                     Self::Array(e, m) => return Some(Self::Array2D(e, m, n)),
                     Self::Array2D(e, k, m) => return Some(Self::Array3D(e, k, m, n)),
                     Self::Tuple2(a, b) => return Some(Self::ArrayTuple2(a, b, n)),
+                    Self::TupleArrArr2D(e, a, b, c) => {
+                        return Some(Self::ArrayTupleArr2D(e, a, b, c, n));
+                    }
                     _ => {}
                 }
             }
@@ -956,6 +963,15 @@ impl ValueType {
                 )
             {
                 return Some(Self::Tuple2(a, b));
+            }
+            if tup.elems.len() == 2
+                && let (Some(Self::Array(e0, a)), Some(Self::Array2D(e1, b, c))) = (
+                    Self::from_syn(&tup.elems[0], int_consts, helper_map, type_aliases),
+                    Self::from_syn(&tup.elems[1], int_consts, helper_map, type_aliases),
+                )
+                && e0 == e1
+            {
+                return Some(Self::TupleArrArr2D(e0, a, b, c));
             }
             if tup.elems.len() == 2
                 && let (Type::Array(a0), Type::Array(a1)) = (&tup.elems[0], &tup.elems[1])
@@ -1082,6 +1098,14 @@ impl ValueType {
                 b.blood_name(helpers),
                 c.blood_name(helpers)
             ),
+            Self::TupleArrArr2D(e, a, b, c) => {
+                let en = e.blood_name(helpers);
+                format!("([{en}; {a}], [[{en}; {b}]; {c}])")
+            }
+            Self::ArrayTupleArr2D(e, a, b, c, n) => {
+                let en = e.blood_name(helpers);
+                format!("[([{en}; {a}], [[{en}; {b}]; {c}]); {n}]")
+            }
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
             Self::OptF32 => "(bool, f32)".to_string(),
             Self::OptU8 => "(bool, u8)".to_string(),
@@ -1145,6 +1169,14 @@ impl ValueType {
                 b.default_zero_blood(helpers)?,
                 c.default_zero_blood(helpers)?
             )),
+            Self::TupleArrArr2D(e, a, b, c) => {
+                let z = e.default_zero_blood(helpers)?;
+                Some(format!("([{z}; {a}], [[{z}; {b}]; {c}])"))
+            }
+            Self::ArrayTupleArr2D(e, a, b, c, n) => {
+                let z = e.default_zero_blood(helpers)?;
+                Some(format!("[([{z}; {a}], [[{z}; {b}]; {c}]); {n}]"))
+            }
             Self::OptHelper(hidx) => {
                 Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
             }
@@ -1167,6 +1199,8 @@ impl ValueType {
             | Self::Tuple2Arr(_, _, _, _)
             | Self::TupleArrElem(_, _, _)
             | Self::TupleArrElem2(_, _, _, _)
+            | Self::TupleArrArr2D(_, _, _, _)
+            | Self::ArrayTupleArr2D(_, _, _, _, _)
             | Self::OptHelper(_)
             | Self::OptF32
             | Self::OptU8 => None,
@@ -1209,7 +1243,9 @@ impl ValueType {
             Self::Elem(e)
             | Self::Array(e, _)
             | Self::Array2D(e, _, _)
-            | Self::Array3D(e, _, _, _) => elem_is_heap(e),
+            | Self::Array3D(e, _, _, _)
+            | Self::TupleArrArr2D(e, _, _, _)
+            | Self::ArrayTupleArr2D(e, _, _, _, _) => elem_is_heap(e),
             Self::ArrayTuple2(a, b, _) | Self::Tuple2(a, b) | Self::Tuple2Arr(a, _, b, _) => {
                 elem_is_heap(a) || elem_is_heap(b)
             }

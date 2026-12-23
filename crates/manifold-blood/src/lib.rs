@@ -7133,4 +7133,242 @@ impl WaveKNode {
         assert!(wk_pkg.lib_blood.contains("(f64, f64)"));
         assert!(wk_pkg.lib_blood.contains("[0u64, 1u64]"));
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn wave_l_extra_sources_slice_fns_and_mut_slice_closure_regressions() {
+        use crate::lowerer::{LowerConfig, lower_rust_dsp_to_blood};
+        use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/wave-l".into(),
+            display_name: "WaveL".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "g".into(),
+                label: "G".into(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.5,
+                unit: "".into(),
+                discrete: false,
+            }],
+        };
+
+        // 1. Round 12 hygiene: `(h, 0.0)` tuple copy of a heap local MUST NOT pass `safe_scalar_read`.
+        let tup_copy_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct TupCopy { a: H }
+impl TupCopy {
+    pub fn new(_sr: f32) -> Self {
+        let h = H::new();
+        let _leak = (h, 0.0f32);
+        Self { a: h }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                tup_copy_src,
+                &LowerConfig {
+                    struct_name: Some("TupCopy"),
+                    ..LowerConfig::for_spec("lowered_wl_tupcopy", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "tuple wrapping a heap local must fail closed in constructor"
+        );
+
+        // 2. Duplicate symbols & conflicting f32/f64 math consts across `extra_sources` MUST fail closed.
+        let primary_src = r#"
+use std::f32::consts::PI;
+const SHARED: f32 = 1.0;
+pub struct MultiMod { g: f32 }
+impl MultiMod {
+    pub fn new(_sr: f32) -> Self { Self { g: SHARED + PI * 0.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i] * self.g; or[i] = ir[i] * self.g; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                primary_src,
+                &LowerConfig {
+                    struct_name: Some("MultiMod"),
+                    extra_sources: vec!["const SHARED: f32 = 2.0;"],
+                    ..LowerConfig::for_spec("lowered_wl_dupconst", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "duplicate const across extra_sources must fail closed"
+        );
+        assert!(
+            lower_rust_dsp_to_blood(
+                primary_src,
+                &LowerConfig {
+                    struct_name: Some("MultiMod"),
+                    extra_sources: vec!["use std::f64::consts::PI; const OTHER: f64 = PI;"],
+                    ..LowerConfig::for_spec("lowered_wl_piconflict", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "conflicting f32 vs f64 PI import across extra_sources must fail closed"
+        );
+
+        // 3. Recursive `&[f32]` slice free fn and `&mut` scalar param in slice free fn MUST fail closed.
+        let rec_slice_src = r#"
+fn bad_rec(a: &[f32]) -> f32 { bad_rec(a) }
+pub struct RecSlice { g: f32 }
+impl RecSlice {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let buf = [1.0f32; 8];
+        let v = bad_rec(&buf);
+        for i in 0..frames { ol[i] = il[i] * v; or[i] = ir[i] * v; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                rec_slice_src,
+                &LowerConfig {
+                    struct_name: Some("RecSlice"),
+                    ..LowerConfig::for_spec("lowered_wl_rec", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "recursive slice free function must fail closed"
+        );
+
+        let mut_param_slice_src = r#"
+fn bad_mut(a: &[f32], out: &mut f32) -> f32 { *out = a[0]; a[0] }
+pub struct MutSliceFn { g: f32 }
+impl MutSliceFn {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let buf = [1.0f32; 8];
+        let mut x = 0.0f32;
+        let v = bad_mut(&buf, &mut x);
+        for i in 0..frames { ol[i] = il[i] * v; or[i] = ir[i] * v; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                mut_param_slice_src,
+                &LowerConfig {
+                    struct_name: Some("MutSliceFn"),
+                    ..LowerConfig::for_spec("lowered_wl_mutfn", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "&mut scalar param in slice free function must fail closed"
+        );
+
+        // 4. Local closure with `&mut [f32]` + early `return` or planar buffer arg MUST fail closed.
+        let mut_cl_ret_src = r#"
+pub struct MutClRet { g: f32 }
+impl MutClRet {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let fill_fn = |dst: &mut [f32]| {
+            if dst.len() == 0 { return; }
+            dst[0] = 1.0;
+        };
+        let mut arr = [0.0f32; 4];
+        fill_fn(&mut arr);
+        for i in 0..frames { ol[i] = il[i] * arr[0]; or[i] = ir[i] * arr[0]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                mut_cl_ret_src,
+                &LowerConfig {
+                    struct_name: Some("MutClRet"),
+                    ..LowerConfig::for_spec("lowered_wl_clret", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "&mut [f32] closure containing early return must fail closed"
+        );
+
+        // 5. Real `pitch_shifter.rs` + `shimmer.rs` with `extra_sources: [splicer.rs]` lower cleanly.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let splicer_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/splicer.rs")).unwrap();
+        let ps_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/pitch_shifter.rs"))
+                .unwrap();
+        let ps_rust = manifold_pack_fx::pack::pitch_shifter_factory();
+        let ps_pkg = lower_rust_dsp_to_blood(
+            &ps_src,
+            &LowerConfig {
+                struct_name: Some("PitchShifter"),
+                ctor_args: vec![crate::lowerer::CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 4]".into(),
+                    clamp_range: None,
+                }],
+                tail: crate::lowerer::LowerTailSpec::Seconds(0.5),
+                extra_sources: vec![&splicer_src],
+                ..LowerConfig::for_factory("lowered_wl_ps", &ps_rust)
+            },
+        )
+        .expect("lower PitchShifter with extra_sources splicer.rs");
+        assert!(ps_pkg.lib_blood.contains("fn fn_dot_120_120("));
+        assert!(ps_pkg.lib_blood.contains("fn fn_wsola_similarity_120_264("));
+        assert!(ps_pkg.lib_blood.contains("pub struct BandLimiter"));
+
+        let shim_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/shimmer.rs")).unwrap();
+        let shim_rust = manifold_pack_fx::pack::shimmer_factory();
+        let shim_pkg = lower_rust_dsp_to_blood(
+            &shim_src,
+            &LowerConfig {
+                struct_name: Some("Shimmer"),
+                ctor_args: vec![crate::lowerer::CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 6]".into(),
+                    clamp_range: None,
+                }],
+                tail: crate::lowerer::LowerTailSpec::Seconds(8.0),
+                extra_sources: vec![&splicer_src],
+                ..LowerConfig::for_factory("lowered_wl_shim", &shim_rust)
+            },
+        )
+        .expect("lower Shimmer with extra_sources splicer.rs");
+        assert!(shim_pkg.lib_blood.contains("block_allpass_clear"));
+        assert!(shim_pkg.lib_blood.contains("h_Splicer_read"));
+    }
 }
