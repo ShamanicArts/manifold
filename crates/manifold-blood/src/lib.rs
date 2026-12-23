@@ -5997,4 +5997,198 @@ impl Round7Valid {
             ok_pkg.lib_blood
         );
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn wave_i_and_round8_hygiene_regressions() {
+        use crate::lowerer::{LowerConfig, lower_rust_dsp_to_blood};
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/wave-i".into(),
+            display_name: "Wave I Regressions".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out"), CustomPortSpec::audio("send")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "gain".into(),
+                label: "Gain".into(),
+                min: 0.0,
+                max: 2.0,
+                default: 1.0,
+                unit: String::new(),
+                discrete: false,
+            }],
+        };
+
+        // Round 8 hygiene #1: sibling mutable writeback loops reject heap-owning elements.
+        let mut_slice_heap = r#"
+pub struct HeapSliceLoop { bufs: [Vec<f32>; 2] }
+impl HeapSliceLoop {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 8], vec![0.0; 8]] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for b in &mut self.bufs[..1] { b.fill(0.0); }
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                mut_slice_heap,
+                &LowerConfig {
+                    struct_name: Some("HeapSliceLoop"),
+                    ..LowerConfig::for_spec("lowered_wi_1", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "mut slice loop over heap-owning elements must fail closed"
+        );
+
+        let enum_heap = r#"
+pub struct HeapEnumLoop { bufs: [Vec<f32>; 2] }
+impl HeapEnumLoop {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 8], vec![0.0; 8]] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for (_i, b) in self.bufs.iter_mut().enumerate() { b.fill(0.0); }
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                enum_heap,
+                &LowerConfig {
+                    struct_name: Some("HeapEnumLoop"),
+                    ..LowerConfig::for_spec("lowered_wi_2", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "iter_mut().enumerate() over heap-owning elements must fail closed"
+        );
+
+        // Round 8 hygiene #2: `in_ctor_return_expr` cleared in `if` cond, and `Expr::Let` scanned for `return`.
+        let ctor_if_cond_leak = r#"
+pub struct CtorIfCondLeak { buf: Vec<f32> }
+impl CtorIfCondLeak {
+    fn check(&self) -> bool { self.buf.len() > 0 }
+    pub fn new(_sr: f32) -> Self {
+        if (Self { buf: vec![0.0; 8] }).check() {
+            Self { buf: vec![0.0; 8] }
+        } else {
+            Self { buf: vec![0.0; 8] }
+        }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                ctor_if_cond_leak,
+                &LowerConfig {
+                    struct_name: Some("CtorIfCondLeak"),
+                    ..LowerConfig::for_spec("lowered_wi_3", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "heap-owning Self construction inside constructor `if` cond must fail closed"
+        );
+
+        // Wave I: `Box::new([0.0; N])` outside constructor field init must fail closed.
+        let box_outside_ctor = r#"
+pub struct BoxLeak { delay: Box<[f32; 8]> }
+impl BoxLeak {
+    pub fn new(_sr: f32) -> Self {
+        let _tmp: Box<[f32; 8]> = Box::new([0.0; 8]);
+        Self { delay: Box::new([0.0; 8]) }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                box_outside_ctor,
+                &LowerConfig {
+                    struct_name: Some("BoxLeak"),
+                    ..LowerConfig::for_spec("lowered_wi_4", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "Box::new([0.0; N]) outside constructor struct field init must fail closed"
+        );
+
+        // Wave I: guarded optional output `if cond && let Some(out) = send` preserves `cond`,
+        // and multi-mutation `*w += ...; *w = *w * 2.0;` in remainder reads live updated slot.
+        let wave_i_ok = r#"
+pub struct WaveIOk { flag: bool }
+impl WaveIOk {
+    pub fn new(_sr: f32) -> Self { Self { flag: true } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(
+        &mut self,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        mut send: Option<[&mut [f32]; 2]>,
+    ) {
+        let [il, ir] = input;
+        let [ol, or] = output;
+        let frames = ol.len().min(or.len());
+        let mut row: [f32; 32] = [0.0; 32];
+        let mut src: [f32; 32] = [1.0; 32];
+        let n = frames.min(32);
+        let (_wc, wr) = row[..n].as_chunks_mut::<4>();
+        let (_ic, ir_rem) = src[..n].as_chunks::<4>();
+        for (w, &x) in wr.iter_mut().zip(ir_rem.iter()) {
+            *w += x;
+            *w = *w * 2.0;
+        }
+        if self.flag && let Some(send) = &mut send {
+            send.iter_mut().for_each(|s| s.fill(0.0));
+        }
+        for i in 0..frames {
+            ol[i] = il[i] + row[i & 31];
+            or[i] = ir[i];
+        }
+    }
+}
+"#;
+        let ok_pkg = lower_rust_dsp_to_blood(
+            wave_i_ok,
+            &LowerConfig {
+                struct_name: Some("WaveIOk"),
+                ..LowerConfig::for_spec("lowered_wi_ok", &stereo_spec)
+            },
+        )
+        .expect("lower WaveIOk");
+        assert!(
+            ok_pkg
+                .lib_blood
+                .contains("(__self.flag) && !out1_l.is_null() && !out1_r.is_null()")
+                && ok_pkg.lib_blood.contains("row[__r4o_")
+                && ok_pkg.lib_blood.contains("(row[__r4o_")
+                && ok_pkg.lib_blood.contains("* 2.0f32"),
+            "Wave I guarded opt-out & live deref-row mismatch:\n{}",
+            ok_pkg.lib_blood
+        );
+    }
 }

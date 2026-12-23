@@ -28,6 +28,22 @@ pub(super) struct PlanarSubblockPair {
     pub(super) len_var: String,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Chunk4Source {
+    pub(super) is_mut: bool,
+    pub(super) is_row: bool,
+    pub(super) target: String,
+    pub(super) len: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Chunk4Cursor {
+    pub(super) is_mut: bool,
+    pub(super) is_row: bool,
+    pub(super) target: String,
+    pub(super) off: String,
+}
+
 /// All per-function lexical scope maps bundled into a single `Clone + Default` struct
 /// so `reset_fn_scope`, `snapshot_scope`, `restore_scope`, and closure isolation can
 /// never drift or forget a map when new lowering constructs are added.
@@ -44,7 +60,13 @@ pub(super) struct FnScope {
     /// Mutable prefix slice alias of an `Array2D` row (e.g. `let row = &mut diffused[side][..frames];`):
     /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
     pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
+    /// Disjoint mutable row bindings from `rows.get_disjoint_mut([i0, i1, ...]).unwrap()`:
+    /// maps binding name -> `(rows_blood_expr, index_temp_var)`.
+    pub(super) disjoint_row_aliases: HashMap<String, (String, String)>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
+    /// Mutable element deref binding into a fixed-size `[f32; N]` row (e.g. `as_chunks_mut` remainder):
+    /// maps binding name -> `(row_blood_expr, index_var)`.
+    pub(super) deref_row_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
     /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
     /// maps param name -> Blood length variable name (`__len_<param>`).
@@ -53,9 +75,9 @@ pub(super) struct FnScope {
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,
     pub(super) zero_band_closures: HashSet<String>,
-    pub(super) chunk4_bufs: HashMap<String, (bool, String)>,
-    pub(super) rem4_bufs: HashMap<String, (bool, String)>,
-    pub(super) chunk4_cursor: HashMap<String, (bool, String, String)>,
+    pub(super) chunk4_bufs: HashMap<String, Chunk4Source>,
+    pub(super) rem4_bufs: HashMap<String, Chunk4Source>,
+    pub(super) chunk4_cursor: HashMap<String, Chunk4Cursor>,
     pub(super) local_self_vars: HashSet<String>,
     pub(super) shadowed_planar_args: HashSet<String>,
     pub(super) key_planar_active: bool,
@@ -194,7 +216,9 @@ impl EmitCtx {
         self.scope.subslice_output_bindings.remove(name);
         self.scope.planar_subblock_pairs.remove(name);
         self.scope.mut_row_slice_aliases.remove(name);
+        self.scope.disjoint_row_aliases.remove(name);
         self.scope.deref_out_bindings.remove(name);
+        self.scope.deref_row_bindings.remove(name);
         self.scope.mut_ref_aliases.remove(name);
         self.scope.slice_f32_params.remove(name);
         self.scope.active_opt_output_ports.remove(name);
@@ -235,12 +259,12 @@ impl EmitCtx {
         self.bump_binding_epoch(name);
     }
 
-    pub(super) fn snapshot_scope(&self) -> FnScope {
-        self.scope.clone()
+    pub(super) fn snapshot_scope(&self) -> Box<FnScope> {
+        Box::new(self.scope.clone())
     }
 
-    pub(super) fn restore_scope(&mut self, snap: FnScope) {
-        self.scope = snap;
+    pub(super) fn restore_scope(&mut self, snap: Box<FnScope>) {
+        self.scope = *snap;
     }
 
     pub(super) fn current_self_field_types(&self) -> &HashMap<String, ValueType> {

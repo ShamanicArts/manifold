@@ -390,6 +390,7 @@ pub(super) fn collect_method_turbofish_usizes(
 #[derive(Clone, Debug)]
 pub(super) enum PlanarHelperParamKind {
     InputStereo,
+    OptInputStereo,
     OutputStereo,
     Value { vt: ValueType, is_mut: bool },
 }
@@ -405,11 +406,13 @@ pub(super) struct PlanarHelperSig {
     pub(super) self_is_mut: bool,
     pub(super) params: Vec<PlanarHelperParam>,
     pub(super) in_param: Option<String>,
+    pub(super) opt_in_param: Option<String>,
     pub(super) out_param: Option<String>,
 }
 
 /// Detect any private helper method on `Self` that accepts stereo planar slices
-/// `[&[f32]; 2]` and/or `[&mut [f32]; 2]` alongside any number of `ValueType` params.
+/// `[&[f32]; 2]`, `Option<[&[f32]; 2]>`, and/or `[&mut [f32]; 2]` alongside any
+/// number of `ValueType` params.
 pub(super) fn detect_planar_helper_sig(
     func: &ImplItemFn,
     int_consts: &HashMap<String, usize>,
@@ -428,10 +431,27 @@ pub(super) fn detect_planar_helper_sig(
             Type::Reference(r) if r.mutability.is_some() == want_mut && matches!(&*r.elem, Type::Slice(_))
         )
     };
+    let is_opt_slice_pair = |ty: &Type| -> bool {
+        let Type::Path(tp) = ty else {
+            return false;
+        };
+        if tp.qself.is_some() || tp.path.segments.len() != 1 {
+            return false;
+        }
+        let seg = &tp.path.segments[0];
+        seg.ident == "Option"
+            && matches!(
+                &seg.arguments,
+                syn::PathArguments::AngleBracketed(ab)
+                    if ab.args.len() == 1
+                        && matches!(&ab.args[0], syn::GenericArgument::Type(inner) if is_slice_pair(inner, false))
+            )
+    };
     let mut self_is_mut = false;
     let mut has_receiver = false;
     let mut params = Vec::new();
     let mut in_param: Option<String> = None;
+    let mut opt_in_param: Option<String> = None;
     let mut out_param: Option<String> = None;
     for arg in &func.sig.inputs {
         match arg {
@@ -452,6 +472,15 @@ pub(super) fn detect_planar_helper_sig(
                     params.push(PlanarHelperParam {
                         name: pname,
                         kind: PlanarHelperParamKind::InputStereo,
+                    });
+                } else if is_opt_slice_pair(&pt.ty) {
+                    if opt_in_param.is_some() {
+                        return None;
+                    }
+                    opt_in_param = Some(pname.clone());
+                    params.push(PlanarHelperParam {
+                        name: pname,
+                        kind: PlanarHelperParamKind::OptInputStereo,
                     });
                 } else if is_slice_pair(&pt.ty, true) {
                     if out_param.is_some() {
@@ -480,6 +509,7 @@ pub(super) fn detect_planar_helper_sig(
         self_is_mut,
         params,
         in_param,
+        opt_in_param,
         out_param,
     })
 }
@@ -886,6 +916,15 @@ impl ValueType {
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U8) {
                     return Some(Self::OptU8);
                 }
+            }
+            if seg.ident == "Box"
+                && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+                && ab.args.len() == 1
+                && let syn::GenericArgument::Type(Type::Array(arr)) = &ab.args[0]
+                && eval_const_usize(&arr.len, int_consts).is_some()
+                && ElemType::from_syn(&arr.elem, helper_map) == Some(ElemType::F32)
+            {
+                return Some(Self::Elem(ElemType::F32Buf));
             }
             if matches!(seg.arguments, syn::PathArguments::None)
                 && let Some(&aliased) = type_aliases.get(&seg.ident.to_string())

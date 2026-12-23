@@ -141,7 +141,19 @@ pub(super) fn lower_expr(
         Expr::Unary(ExprUnary {
             op, expr: inner, ..
         }) => match op {
-            UnOp::Deref(_) => lower_expr(inner, ctx, expected),
+            UnOp::Deref(_) => {
+                if ctx.current_fn_is_process_planar
+                    && let Some(ident) = expr_ident_name(inner)
+                {
+                    if let Some((buf, idx_s)) = ctx.deref_out_bindings.get(&ident).cloned() {
+                        return Ok(format!("{buf}.read_at({idx_s})"));
+                    }
+                    if let Some((row_s, idx_s)) = ctx.deref_row_bindings.get(&ident).cloned() {
+                        return Ok(format!("{row_s}[{idx_s}]"));
+                    }
+                }
+                lower_expr(inner, ctx, expected)
+            }
             UnOp::Neg(_) => {
                 if let Expr::Lit(ExprLit { lit, .. }) = &**inner {
                     let l = lower_lit(lit, exp_scalar)?;
@@ -624,6 +636,12 @@ pub(super) fn lower_expr(
                         "(if ({ch_s}) == 0u64 {{ {p0}.read_at({fr_s}) }} else {{ {p1}.read_at({fr_s}) }})"
                     ));
                 }
+            }
+            if let Some(aname) = expr_ident_name(base)
+                && let Some((arr_s, row_idx)) = ctx.disjoint_row_aliases.get(&aname).cloned()
+            {
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                return Ok(format!("{arr_s}[{row_idx}][{idx}]"));
             }
             if infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
                 let b = lower_expr(base, ctx, None)?;
@@ -1182,14 +1200,74 @@ pub(super) fn lower_call(
                     other => other,
                 };
                 if let Some(cname) = expr_ident_name(inner)
-                    && let Some((_, ptr, off)) = ctx.chunk4_cursor.get(&cname).cloned()
+                    && let Some(cur) = ctx.chunk4_cursor.get(&cname).cloned()
                 {
+                    let tgt = cur.target;
+                    let off = cur.off;
+                    if cur.is_row {
+                        return Ok(format!(
+                            "simd4_new({tgt}[{off}], {tgt}[{off} + 1u64], {tgt}[{off} + 2u64], {tgt}[{off} + 3u64])"
+                        ));
+                    }
                     return Ok(format!(
-                        "simd4_new({ptr}.read_at({off}), {ptr}.read_at({off} + 1u64), {ptr}.read_at({off} + 2u64), {ptr}.read_at({off} + 3u64))"
+                        "simd4_new({tgt}.read_at({off}), {tgt}.read_at({off} + 1u64), {tgt}.read_at({off} + 2u64), {tgt}.read_at({off} + 3u64))"
                     ));
                 }
                 let src = lower_expr(inner, ctx, Some(ValueType::Array(ElemType::F32, 4)))?;
                 Ok(format!("simd4_load({src})"))
+            }
+            ("load_slice", 1) => {
+                let inner = match &args[0] {
+                    Expr::Reference(r) => &*r.expr,
+                    other => other,
+                };
+                let (base_e, off_e) = match inner {
+                    Expr::Index(ExprIndex { expr: b, index, .. })
+                        if matches!(
+                            &**index,
+                            Expr::Range(syn::ExprRange {
+                                start: Some(_),
+                                end: None,
+                                ..
+                            })
+                        ) =>
+                    {
+                        let Expr::Range(syn::ExprRange {
+                            start: Some(st), ..
+                        }) = &**index
+                        else {
+                            unreachable!()
+                        };
+                        (&**b, Some(&**st))
+                    }
+                    other => (other, None),
+                };
+                let lid = ctx.alloc_loop_id();
+                let off_s = match off_e {
+                    Some(o) => lower_expr(o, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                    None => "0u64".to_string(),
+                };
+                if ctx.current_fn_is_process_planar
+                    && let Some(ptr) = map_input_buf(base_e, ctx)
+                {
+                    return Ok(format!(
+                        "{{ let __so_{lid}: u64 = {off_s}\n\
+                         if frames >= 4u64 && __so_{lid} <= frames - 4u64 {{ simd4_new({ptr}.read_at(__so_{lid}), {ptr}.read_at(__so_{lid} + 1u64), {ptr}.read_at(__so_{lid} + 2u64), {ptr}.read_at(__so_{lid} + 3u64)) }} else {{ simd4_zero() }} }}"
+                    ));
+                }
+                if let Some(ValueType::Array(ElemType::F32, n)) = infer_expr_type(base_e, ctx)
+                    && n >= 4
+                {
+                    let arr_s = lower_expr(base_e, ctx, None)?;
+                    let max_off = n - 4;
+                    return Ok(format!(
+                        "{{ let __so_{lid}: u64 = {off_s}\n\
+                         if __so_{lid} <= {max_off}u64 {{ simd4_new({arr_s}[__so_{lid}], {arr_s}[__so_{lid} + 1u64], {arr_s}[__so_{lid} + 2u64], {arr_s}[__so_{lid} + 3u64]) }} else {{ simd4_zero() }} }}"
+                    ));
+                }
+                Err(LowerError::UnsupportedConstruct(
+                    "Simd4::load_slice expects a planar input buffer or `[f32; N]` slice".into(),
+                ))
             }
             _ => Err(LowerError::UnsupportedConstruct(format!(
                 "unsupported Simd4::{method}"
@@ -1247,6 +1325,31 @@ pub(super) fn lower_call(
         [ty, method] if ty == "Ring" && method == "new" && args.len() == 1 => {
             let n = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
             Ok(format!("ring_new({n})"))
+        }
+        [ty, method] if ty == "Box" && method == "new" && args.len() == 1 => {
+            if !ctx.in_ctor
+                || !ctx.in_primary_struct_field_init
+                || expected != Some(ValueType::Elem(ElemType::F32Buf))
+            {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`Box::new([val; N])` is only allowed directly in a fixed `Box<[f32; N]>` struct field initializer inside a constructor"
+                        .into(),
+                ));
+            }
+            if let Expr::Repeat(ExprRepeat { expr: val, len, .. }) = &args[0] {
+                let saved_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+                let len_res = lower_expr(len, ctx, Some(ValueType::Elem(ElemType::U64)));
+                let pair_res = len_res.and_then(|ls| {
+                    let vs = lower_expr(val, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                    Ok((ls, vs))
+                });
+                ctx.in_primary_struct_field_init = saved_init;
+                let (ls, vs) = pair_res?;
+                return Ok(format!("f32_buf_new({ls}, {vs})"));
+            }
+            Err(LowerError::UnsupportedConstruct(
+                "`Box::new(...)` only supports `[f32; N]` repeat initializers".into(),
+            ))
         }
         [ty, method] if ty == "Clock" && method == "default" => Ok("clock_default()".to_string()),
         [ty, method] if ty == "SleepGate" && method == "new" => Ok("sleep_gate_new()".to_string()),
@@ -1463,6 +1566,8 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 "u32" => Some(ValueType::Elem(ElemType::U32)),
                 "i32" => Some(ValueType::Elem(ElemType::I32)),
                 "usize" | "u64" => Some(ValueType::Elem(ElemType::U64)),
+                "f32" => Some(ValueType::Elem(ElemType::F32)),
+                "f64" => Some(ValueType::Elem(ElemType::F64)),
                 _ => None,
             },
             Lit::Bool(_) => Some(ValueType::Elem(ElemType::Bool)),
@@ -1778,9 +1883,8 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             }
             match m.as_str() {
                 "is_finite" | "is_nan" | "contains" | "skip" | "settle" | "is_some"
-                | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of" | "same_shape" => {
-                    Some(ValueType::Elem(ElemType::Bool))
-                }
+                | "is_some_and" | "is_none_or" | "all" | "any" | "is_empty" | "is_multiple_of"
+                | "same_shape" => Some(ValueType::Elem(ElemType::Bool)),
                 "len" | "saturating_add" | "saturating_sub" | "next_power_of_two" => {
                     Some(ValueType::Elem(ElemType::U64))
                 }
@@ -1889,6 +1993,18 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     }
                     _ => Some(ValueType::Elem(ElemType::F32)),
                 },
+                "state" => {
+                    if infer_expr_type(&mc.receiver, ctx)
+                        == Some(ValueType::Elem(ElemType::DcBlocker))
+                    {
+                        return Some(ValueType::Tuple3(
+                            ElemType::F32,
+                            ElemType::F32,
+                            ElemType::F32,
+                        ));
+                    }
+                    None
+                }
                 "to_array" => {
                     if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::Simd4))
                     {
