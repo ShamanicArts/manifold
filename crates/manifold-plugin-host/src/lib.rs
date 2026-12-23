@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crossbeam_queue::ArrayQueue;
 use manifold_core::custom_node::NodeRegistry;
 use manifold_core::events::{EventKind, TimedEvent};
+use manifold_native::WaitFreeRetirementRing;
 use manifold_native::capture_mailbox::{AudioCaptureWorker, CaptureMailbox, CapturedWindow};
 use manifold_native::host_buffers::{HostBuffers, IoHostBuffers};
 use manifold_native::host_transport::{CaptureWindow, HostBarClock};
@@ -582,7 +583,7 @@ pub struct GraphHost<E> {
     pub live_parameters: ParameterMailbox,
     pub live_events: EventMailbox,
     pub gui_midi: ArrayQueue<GuiMidiEvent>,
-    pub retired: ArrayQueue<usize>,
+    pub retired: WaitFreeRetirementRing<usize>,
     pub active: AtomicBool,
     pub processing: AtomicBool,
     pub bar_clock: HostBarClock,
@@ -654,7 +655,7 @@ impl<E> GraphHost<E> {
             live_parameters: ParameterMailbox::new(),
             live_events: EventMailbox::new(),
             gui_midi: ArrayQueue::new(128),
-            retired: ArrayQueue::new(retire_capacity.max(1)),
+            retired: WaitFreeRetirementRing::new(retire_capacity.max(1)),
             active: AtomicBool::new(false),
             processing: AtomicBool::new(false),
             bar_clock: HostBarClock::new(),
