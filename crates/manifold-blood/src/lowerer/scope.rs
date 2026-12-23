@@ -85,6 +85,9 @@ pub(super) struct EmitCtx {
     pub(super) next_loop_id: usize,
     pub(super) in_closure_expansion: bool,
     pub(super) current_fn_is_process_planar: bool,
+    pub(super) current_fn_ret_ty: Option<ValueType>,
+    pub(super) in_ctor: bool,
+    pub(super) in_primary_struct_field_init: bool,
     pub(super) port_plan: PortPlan,
     pub(super) uses_ring: bool,
     pub(super) pi_is_f64: bool,
@@ -133,6 +136,9 @@ impl EmitCtx {
         self.scope = FnScope::default();
         self.in_closure_expansion = false;
         self.current_fn_is_process_planar = false;
+        self.current_fn_ret_ty = None;
+        self.in_ctor = false;
+        self.in_primary_struct_field_init = false;
         self.loop_writeback = None;
     }
 

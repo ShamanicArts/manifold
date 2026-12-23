@@ -38,6 +38,7 @@ pub(super) enum ElemType {
     DcBlocker,
     Ring,
     F32Buf,
+    EventKind,
     FixedTap,
     BlockAllpass,
     DelayBank,
@@ -88,6 +89,7 @@ impl ElemType {
             "SleepGate" => Some(Self::SleepGate),
             "DcBlocker" => Some(Self::DcBlocker),
             "Ring" => Some(Self::Ring),
+            "EventKind" => Some(Self::EventKind),
             "FixedTap" => Some(Self::FixedTap),
             "BlockAllpass" => Some(Self::BlockAllpass),
             "DelayBank" => Some(Self::DelayBank),
@@ -120,6 +122,7 @@ impl ElemType {
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
             Self::F32Buf => "F32Buf".to_string(),
+            Self::EventKind => "EventKind".to_string(),
             Self::FixedTap => "FixedTap".to_string(),
             Self::BlockAllpass => "BlockAllpass".to_string(),
             Self::DelayBank => "DelayBank".to_string(),
@@ -160,6 +163,7 @@ impl ElemType {
             Self::DcBlocker
             | Self::Ring
             | Self::F32Buf
+            | Self::EventKind
             | Self::BlockAllpass
             | Self::DelayBank
             | Self::Wander
@@ -604,29 +608,52 @@ impl PortPlan {
                 });
             }
         }
-        let bundled_inputs = !spec.inputs.is_empty()
-            && rust_params.len() == 1 + spec.outputs.len()
+        let non_midi_inputs = spec
+            .inputs
+            .iter()
+            .filter(|p| p.signal != SignalKind::Midi)
+            .count();
+        let non_midi_outputs = spec
+            .outputs
+            .iter()
+            .filter(|p| p.signal != SignalKind::Midi)
+            .count();
+        let bundled_inputs = non_midi_inputs > 0
+            && non_midi_inputs == spec.inputs.len()
+            && rust_params.len() == 1 + non_midi_outputs
             && rust_params[0]
                 .array_shape
-                .is_some_and(|(k, _)| k == spec.inputs.len());
+                .is_some_and(|(k, _)| k == non_midi_inputs);
         let expected_params = if bundled_inputs {
-            1 + spec.outputs.len()
+            1 + non_midi_outputs
         } else {
-            spec.inputs.len() + spec.outputs.len()
+            non_midi_inputs + non_midi_outputs
         };
         if rust_params.len() != expected_params {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`{struct_name}::{planar_method_name}` has {} non-self parameters, expected {expected_params} for spec ({} in, {} out)",
                 rust_params.len(),
-                spec.inputs.len(),
-                spec.outputs.len(),
+                non_midi_inputs,
+                non_midi_outputs,
             )));
         }
 
         let mut next_slot = 0usize;
         let mut inputs = Vec::with_capacity(spec.inputs.len());
         let mut input_array_param = None;
+        let mut rust_in_idx = 0usize;
         for (pidx, port) in spec.inputs.iter().enumerate() {
+            if port.signal == SignalKind::Midi {
+                inputs.push(PortSlot {
+                    signal: SignalKind::Midi,
+                    slot_offset: next_slot,
+                    chan_count: 0,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                continue;
+            }
             let (chan_count, blood_ptrs) = match port.signal {
                 SignalKind::Audio => {
                     let ptrs = if pidx == 0 {
@@ -681,22 +708,23 @@ impl PortPlan {
                 if pidx == 0 {
                     input_array_param = Some((rust_params[0].name.clone(), k, n));
                 }
-            } else if rust_params[pidx].chan_count != Some(chan_count) {
+            } else if rust_params[rust_in_idx].chan_count != Some(chan_count) {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "`{struct_name}::{planar_method_name}` input param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
-                    rust_params[pidx].name, rust_params[pidx].chan_count, port.signal
+                    rust_params[rust_in_idx].name, rust_params[rust_in_idx].chan_count, port.signal
                 )));
             }
             let rparam = if bundled_inputs {
                 format!("{}[{pidx}]", rust_params[0].name)
             } else {
-                rust_params[pidx].name.clone()
+                rust_params[rust_in_idx].name.clone()
             };
             let is_optional = if bundled_inputs {
                 rust_params[0].is_bundled_optional
             } else {
-                rust_params[pidx].is_optional
+                rust_params[rust_in_idx].is_optional
             };
+            rust_in_idx += 1;
             inputs.push(PortSlot {
                 signal: port.signal,
                 slot_offset: next_slot,
@@ -714,7 +742,7 @@ impl PortPlan {
                 "lowerer requires at least 1 output port for `{struct_name}`"
             )));
         }
-        let out_param_base = if bundled_inputs { 1 } else { spec.inputs.len() };
+        let out_param_base = if bundled_inputs { 1 } else { non_midi_inputs };
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         for (pidx, port) in spec.outputs.iter().enumerate() {
             let (chan_count, blood_ptrs) = match port.signal {
@@ -1122,16 +1150,6 @@ pub(super) fn eval_const_usize(expr: &Expr, int_consts: &HashMap<String, usize>)
 
 pub(super) fn is_self_type(ty: &Type, struct_name: &str) -> bool {
     matches!(ty, Type::Path(tp) if tp.path.is_ident("Self") || tp.path.is_ident(struct_name))
-}
-
-pub(super) fn is_option_f32(ty: &Type) -> bool {
-    let Type::Path(tp) = ty else {
-        return false;
-    };
-    tp.path
-        .segments
-        .last()
-        .is_some_and(|seg| seg.ident == "Option")
 }
 
 pub(super) fn type_summary(ty: &Type) -> String {

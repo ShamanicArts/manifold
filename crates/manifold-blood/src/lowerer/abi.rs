@@ -45,9 +45,7 @@ pub(super) fn emit_free_fn(
     let (ret_clause, ret_ty) = match &func.sig.output {
         ReturnType::Default => (String::new(), None),
         ReturnType::Type(_, ty) => {
-            if is_option_f32(ty) {
-                (" -> f32".to_string(), Some(ValueType::Elem(ElemType::F32)))
-            } else if let Some(vt) =
+            if let Some(vt) =
                 ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
             {
                 (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
@@ -60,6 +58,7 @@ pub(super) fn emit_free_fn(
         }
     };
 
+    ctx.current_fn_ret_ty = ret_ty;
     writeln!(out, "@overflow(wrap)").unwrap();
     writeln!(out, "fn fn_{name}({}){ret_clause} {{", params.join(", ")).unwrap();
     let body = lower_block(&func.block, ctx, 1, ret_ty)?;
@@ -165,6 +164,7 @@ pub(super) fn emit_helper_method(
         }
     };
 
+    ctx.current_fn_ret_ty = ret_ty;
     let needs_clause = if has_slice_io {
         " needs { std.Unsafe }"
     } else {
@@ -335,8 +335,6 @@ pub(super) fn emit_method(
         ReturnType::Type(_, ty) => {
             if is_self_type(ty, &ctx.struct_name) {
                 (format!(" -> {}", ctx.struct_name), None)
-            } else if is_option_f32(ty) {
-                (" -> f32".to_string(), Some(ValueType::Elem(ElemType::F32)))
             } else if let Some(vt) =
                 ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
             {
@@ -350,6 +348,8 @@ pub(super) fn emit_method(
         }
     };
 
+    ctx.current_fn_ret_ty = ret_ty;
+    ctx.in_ctor = name == "new";
     let needs_clause = if ctx.uses_ring && name == "new" {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_f32_param
@@ -445,9 +445,11 @@ pub(super) fn emit_abi_exports(
     struct_name: &str,
     port_plan: &PortPlan,
     meter: LowerMeterSpec<'_>,
+    meter_returns_opt: bool,
     has_latency_method: bool,
+    has_send_event_method: bool,
     uses_ring: bool,
-    ctor_takes_sample_rate: bool,
+    ctor_sr_type: Option<ElemType>,
     oversample_wrap: Option<OversampleWrapSpec>,
     live_state_transfer: Option<LiveStateTransferSpec<'_>>,
     out: &mut String,
@@ -754,11 +756,16 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             "        let eff_sr: f32 = sample_rate * os_factor.to_f32()"
         )
         .unwrap();
-        vec!["eff_sr".to_string()]
-    } else if ctor_takes_sample_rate {
-        vec!["sample_rate".to_string()]
+        match ctor_sr_type {
+            Some(ElemType::F64) => vec!["eff_sr.to_f64()".to_string()],
+            _ => vec!["eff_sr".to_string()],
+        }
     } else {
-        Vec::new()
+        match ctor_sr_type {
+            Some(ElemType::F32) => vec!["sample_rate".to_string()],
+            Some(ElemType::F64) => vec!["sample_rate.to_f64()".to_string()],
+            _ => Vec::new(),
+        }
     };
     for (idx, binding) in config.ctor_args.iter().enumerate() {
         let vname = format!("arg_{idx}");
@@ -922,24 +929,39 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         lines
     };
 
+    let unwrap_meter = |call: String| -> String {
+        if meter_returns_opt {
+            format!(
+                "let __mv: (bool, f32) = {call}\n        if __mv.0 {{ __mv.1 }} else {{ 0.0f32 / 0.0f32 }}"
+            )
+        } else {
+            call
+        }
+    };
     let meter_body = match meter {
         LowerMeterSpec::None => {
             "    let _ = handle\n    let _ = band\n    0.0f32 / 0.0f32".to_string()
         }
-        LowerMeterSpec::Single(mm) => format!(
-            "    if handle.is_null() || band.to_u64() != 0u64 {{ return 0.0f32 / 0.0f32 }}\n\
-             \x20   provide {{ std.Unsafe }} {{\n\
-             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
-             \x20       dsp_{mm}(dsp_ptr.read())\n\
-             \x20   }}"
-        ),
-        LowerMeterSpec::Indexed(mm) => format!(
-            "    if handle.is_null() {{ return 0.0f32 / 0.0f32 }}\n\
-             \x20   provide {{ std.Unsafe }} {{\n\
-             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
-             \x20       dsp_{mm}(dsp_ptr.read(), band.to_u64())\n\
-             \x20   }}"
-        ),
+        LowerMeterSpec::Single(mm) => {
+            let expr = unwrap_meter(format!("dsp_{mm}(dsp_ptr.read())"));
+            format!(
+                "    if handle.is_null() || band.to_u64() != 0u64 {{ return 0.0f32 / 0.0f32 }}\n\
+                 \x20   provide {{ std.Unsafe }} {{\n\
+                 \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+                 \x20       {expr}\n\
+                 \x20   }}"
+            )
+        }
+        LowerMeterSpec::Indexed(mm) => {
+            let expr = unwrap_meter(format!("dsp_{mm}(dsp_ptr.read(), band.to_u64())"));
+            format!(
+                "    if handle.is_null() {{ return 0.0f32 / 0.0f32 }}\n\
+                 \x20   provide {{ std.Unsafe }} {{\n\
+                 \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+                 \x20       {expr}\n\
+                 \x20   }}"
+            )
+        }
         LowerMeterSpec::LogFreqResponse {
             method,
             bins,
@@ -948,13 +970,14 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         } => {
             let ratio = f64::from(max_hz) / f64::from(min_hz.max(1e-6));
             let denom = (bins.saturating_sub(1).max(1)) as f64;
+            let expr = unwrap_meter(format!("dsp_{method}(dsp_ptr.read(), freq)"));
             format!(
                 "    let b: u64 = band.to_u64()\n\
                  \x20   if handle.is_null() || b >= {bins}u64 {{ return 0.0f32 / 0.0f32 }}\n\
                  \x20   let freq: f32 = ({min_hz:?}f32.to_f64() * std.f64.pow({ratio:?}, b.to_f64() / {denom:?})).to_f32()\n\
                  \x20   provide {{ std.Unsafe }} {{\n\
                  \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
-                 \x20       dsp_{method}(dsp_ptr.read(), freq)\n\
+                 \x20       {expr}\n\
                  \x20   }}"
             )
         }
@@ -992,13 +1015,23 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     // - Audio: channel 0 -> slot, channel 1 -> slot + 1
     // - Ambisonics (FOA): channel 0 -> contiguous 4-plane base `slot` (channel >= 1 -> null)
     // - Control: channel 0 -> slot
-    let input_ptr_body = if port_plan.inputs.is_empty() {
+    let has_buf_inputs = port_plan.inputs.iter().any(|i| i.chan_count > 0);
+    let input_ptr_body = if !has_buf_inputs {
         "    let _ = handle\n    let _ = port\n    let _ = channel\n    std.ffi.MutPtr.null<f32>()"
             .to_string()
     } else {
         let mut conds = String::new();
+        let mut first = true;
         for (pidx, inp) in port_plan.inputs.iter().enumerate() {
-            let kw = if pidx == 0 { "if" } else { "} else if" };
+            if inp.chan_count == 0 {
+                continue;
+            }
+            let kw = if first {
+                first = false;
+                "if"
+            } else {
+                "} else if"
+            };
             let off = inp.slot_offset;
             match inp.signal {
                 SignalKind::Audio => {
@@ -1167,12 +1200,13 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     };
     let budget_test_call_s = budget_test_args.join(", ");
 
-    let test_sr_expr = if let Some(os_spec) = oversample_wrap {
-        format!("(48000.0f32 * {}.0f32)", os_spec.default_factor)
-    } else {
-        "48000.0f32".to_string()
+    let test_sr_expr = match (oversample_wrap, ctor_sr_type) {
+        (Some(os_spec), Some(ElemType::F64)) => format!("(48000.0 * {}.0)", os_spec.default_factor),
+        (Some(os_spec), _) => format!("(48000.0f32 * {}.0f32)", os_spec.default_factor),
+        (None, Some(ElemType::F64)) => "48000.0".to_string(),
+        _ => "48000.0f32".to_string(),
     };
-    let test_ctor_args = if ctor_takes_sample_rate || oversample_wrap.is_some() {
+    let test_ctor_args = if ctor_sr_type.is_some() || oversample_wrap.is_some() {
         std::iter::once(test_sr_expr)
             .chain(config.ctor_args.iter().map(|b| b.default_blood.clone()))
             .collect::<Vec<_>>()
@@ -1569,6 +1603,40 @@ pub fn manifold_node_receive_resource(
     } else {
         String::new()
     };
+    let send_event_export = if has_send_event_method {
+        format!(
+            r#"@export("manifold_node_send_event")
+pub fn manifold_node_send_event(
+    handle: std.ffi.MutPtr<u8>,
+    k: u32,
+    a: u32,
+    b: u32,
+    c: u32,
+    v: f32
+) -> u32 {{
+    if handle.is_null() {{ return 0u32 }}
+    provide {{ std.Unsafe }} {{
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        let ev: EventKind = EventKind {{ kind: k, a: a, b: b, c: c, value: v }}
+        dsp_send_event(mut dsp, ev)
+        dsp_ptr.write(dsp)
+    }}
+    1u32
+}}"#
+        )
+    } else {
+        r#"@export("manifold_node_send_event")
+pub fn manifold_node_send_event(
+    _h: std.ffi.MutPtr<u8>,
+    _k: u32,
+    _a: u32,
+    _b: u32,
+    _c: u32,
+    _v: f32
+) -> u32 { 0u32 }"#
+            .to_string()
+    };
     let root_resource_call = if !config.resource_receivers.is_empty() {
         "        let _ = manifold_node_receive_resource(h, 0u32, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64), std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
     } else {
@@ -1712,19 +1780,12 @@ pub fn manifold_node_parameter_target(handle: std.ffi.MutPtr<u8>, id: u32) -> f3
     if handle.is_null() {{ return 0.0f32 / 0.0f32 }}
     provide {{ std.Unsafe }} {{
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
-        dsp_target_parameter(dsp_ptr.read(), id)
+        let __pt: (bool, f32) = dsp_target_parameter(dsp_ptr.read(), id)
+        if __pt.0 {{ __pt.1 }} else {{ 0.0f32 / 0.0f32 }}
     }}
 }}
 
-@export("manifold_node_send_event")
-pub fn manifold_node_send_event(
-    _h: std.ffi.MutPtr<u8>,
-    _k: u32,
-    _a: u32,
-    _b: u32,
-    _c: u32,
-    _v: f32
-) -> u32 {{ 0u32 }}
+{send_event_export}
 
 @export("manifold_node_reset")
 pub fn manifold_node_reset(handle: std.ffi.MutPtr<u8>) {{

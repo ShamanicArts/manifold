@@ -5089,4 +5089,352 @@ impl BadHeapTransfer {
             "heap-owning F32Buf node with &Self transfer_state_from must fail closed"
         );
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round5_audit_regressions_and_wave_g_lowering() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("workspace root");
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/round5".into(),
+            display_name: "Round5".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec::float(0, "p", "P", 0.0, 1.0, 0.5, "")],
+        };
+
+        // P0 #1: F32Buf compound assignment (`+=`, `*=`) must read-modify-write, never overwrite.
+        let buf_accum_src = r#"
+pub struct BufAccum { buf: Vec<f32> }
+impl BufAccum {
+    pub fn new(_sr: f32) -> Self { Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.buf.fill(0.0); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            let idx = i & 15;
+            self.buf[idx] += in_l[i];
+            self.buf[idx] *= 0.5;
+            out_l[i] = self.buf[idx];
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let ba_pkg = lower_rust_dsp_to_blood(
+            buf_accum_src,
+            &LowerConfig {
+                struct_name: Some("BufAccum"),
+                ..LowerConfig::for_spec("lowered_buf_accum", &stereo_spec)
+            },
+        )
+        .expect("lower BufAccum");
+        assert!(
+            ba_pkg.lib_blood.contains("f32_buf_get(__self.buf, __bi_")
+                && ba_pkg.lib_blood.contains(") + (")
+                && ba_pkg.lib_blood.contains(") * (0.5f32)"),
+            "F32Buf compound assignment must read-modify-write via f32_buf_get:\n{}",
+            ba_pkg.lib_blood
+        );
+
+        // P0 #2: Unified OptF32 `(bool, f32)` across free fns, methods, `get().copied()`,
+        // `if let Some(v)`, and `.unwrap_or()`, unwrapping to NaN ONLY at C ABI boundary.
+        let opt_f32_src = r#"
+fn maybe_scale(x: f32) -> Option<f32> {
+    if x < 0.0 {
+        return None;
+    }
+    Some(x * 0.5)
+}
+pub struct OptHelperNode { params: [f32; 2] }
+impl OptHelperNode {
+    pub fn new(_sr: f32) -> Self { Self { params: [0.5, 0.25] } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        if id < 2 && v.is_finite() { self.params[id as usize] = v; true } else { false }
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        self.params.get(id as usize).copied()
+    }
+    fn calc_gain(&self, x: f32) -> Option<f32> {
+        if let Some(s) = maybe_scale(x) {
+            Some(s + self.params[0])
+        } else {
+            None
+        }
+    }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            let g = self.calc_gain(in_l[i]).unwrap_or(0.0);
+            out_l[i] = g;
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let opt_pkg = lower_rust_dsp_to_blood(
+            opt_f32_src,
+            &LowerConfig {
+                struct_name: Some("OptHelperNode"),
+                ..LowerConfig::for_spec("lowered_opt_helper", &stereo_spec)
+            },
+        )
+        .expect("lower OptHelperNode");
+        assert!(
+            opt_pkg
+                .lib_blood
+                .contains("fn fn_maybe_scale(x: f32) -> (bool, f32)")
+                && opt_pkg
+                    .lib_blood
+                    .contains("fn dsp_calc_gain(__self: OptHelperNode, x: f32) -> (bool, f32)")
+                && opt_pkg.lib_blood.contains(
+                    "fn dsp_target_parameter(__self: OptHelperNode, id: u32) -> (bool, f32)"
+                )
+                && opt_pkg.lib_blood.contains("return (false, 0.0f32)")
+                && opt_pkg
+                    .lib_blood
+                    .contains("if __pt.0 { __pt.1 } else { 0.0f32 / 0.0f32 }"),
+            "Option<f32> must uniformly lower as (bool, f32) internally and unwrap only at C ABI"
+        );
+
+        // P1 #3: `vec!` outside primary struct field init in `new()` and `F32Buf` reassignment
+        // must both fail closed so heap allocations can never leak.
+        for (label, bad_src) in [
+            (
+                "local vec in new",
+                r#"
+pub struct LeakLocal { buf: Vec<f32> }
+impl LeakLocal {
+    pub fn new(_sr: f32) -> Self { let _tmp = vec![0.0; 16]; Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input; let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "vec in reset",
+                r#"
+pub struct LeakReset { buf: Vec<f32> }
+impl LeakReset {
+    pub fn new(_sr: f32) -> Self { Self { buf: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.buf = vec![0.0; 16]; }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input; let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "F32Buf field alias reassign",
+                r#"
+pub struct LeakReassign { a: Vec<f32>, b: Vec<f32> }
+impl LeakReassign {
+    pub fn new(_sr: f32) -> Self { Self { a: vec![0.0; 16], b: vec![0.0; 16] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.a = self.b; }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input; let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i]; out_r[i] = in_r[i]; }
+    }
+}
+"#,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    lower_rust_dsp_to_blood(
+                        bad_src,
+                        &LowerConfig::for_spec("lowered_leak_check", &stereo_spec)
+                    ),
+                    Err(LowerError::UnsupportedConstruct(_))
+                ),
+                "{label} must fail closed"
+            );
+        }
+
+        // P1 #4: Shift RHS must not inherit LHS `expected` type (`1u16 << (pc + 1)` with `pc: i32`).
+        let shift_src = r#"
+pub struct ShiftCheck { mask: u16 }
+impl ShiftCheck {
+    pub fn new(_sr: f32) -> Self { Self { mask: 1 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let pc: i32 = 2;
+        let bit = 1u16 << (pc + 1);
+        let active = (self.mask & bit) != 0;
+        let g = if active { 1.0 } else { 0.5 };
+        for i in 0..frames {
+            out_l[i] = in_l[i] * g;
+            out_r[i] = in_r[i] * g;
+        }
+    }
+}
+"#;
+        let sh_pkg = lower_rust_dsp_to_blood(
+            shift_src,
+            &LowerConfig {
+                struct_name: Some("ShiftCheck"),
+                ..LowerConfig::for_spec("lowered_shift_check", &stereo_spec)
+            },
+        )
+        .expect("lower ShiftCheck");
+        assert!(
+            sh_pkg.lib_blood.contains("(pc + 1i32)")
+                && sh_pkg.lib_blood.contains(".to_u16()")
+                && sh_pkg.lib_blood.contains("let bit: u16 =")
+                && !sh_pkg.lib_blood.contains("pc + 1u16"),
+            "shift RHS must keep i32 arithmetic and infer LHS u16 type:\n{}",
+            sh_pkg.lib_blood
+        );
+
+        // P1 #5: `new(gain: f32)` does not inject sample_rate; `new(sample_rate: f64)` converts via `.to_f64()`.
+        let gain_ctor_src = r#"
+pub struct GainOnlyCtor { gain: f32 }
+impl GainOnlyCtor {
+    pub fn new(gain: f32) -> Self { Self { gain } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool { self.gain = v; true }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> { if id == 0 { Some(self.gain) } else { None } }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input; let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames { out_l[i] = in_l[i] * self.gain; out_r[i] = in_r[i] * self.gain; }
+    }
+}
+"#;
+        let gc_pkg = lower_rust_dsp_to_blood(
+            gain_ctor_src,
+            &LowerConfig {
+                struct_name: Some("GainOnlyCtor"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "1.0f32".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                }],
+                ..LowerConfig::for_spec("lowered_gain_ctor", &stereo_spec)
+            },
+        )
+        .expect("new(gain: f32) with 1 ctor_arg must succeed");
+        assert!(
+            gc_pkg.lib_blood.contains("dsp_new(1.0f32)")
+                && !gc_pkg.lib_blood.contains("dsp_new(sample_rate")
+        );
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    gain_ctor_src,
+                    &LowerConfig {
+                        struct_name: Some("GainOnlyCtor"),
+                        ..LowerConfig::for_spec("lowered_gain_ctor_bad", &stereo_spec)
+                    },
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "new(gain: f32) with 0 ctor_args must fail closed"
+        );
+
+        let f64_sr_src = r#"
+pub struct F64SrCtor { sr: f64 }
+impl F64SrCtor {
+    pub fn new(sample_rate: f64) -> Self { Self { sr: sample_rate } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input; let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let g = (self.sr * 0.0) as f32 + 1.0;
+        for i in 0..frames { out_l[i] = in_l[i] * g; out_r[i] = in_r[i] * g; }
+    }
+}
+"#;
+        let f64_pkg = lower_rust_dsp_to_blood(
+            f64_sr_src,
+            &LowerConfig {
+                struct_name: Some("F64SrCtor"),
+                ..LowerConfig::for_spec("lowered_f64_sr", &stereo_spec)
+            },
+        )
+        .expect("new(sample_rate: f64) must succeed");
+        assert!(f64_pkg.lib_blood.contains("dsp_new(sample_rate.to_f64())"));
+
+        // Wave G: `membrane-drum` MIDI instrument lowers with `@export("manifold_node_send_event")`,
+        // and a MIDI-input spec without `send_event` fails closed.
+        let md_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/membrane_drum.rs"))
+                .expect("read membrane_drum.rs");
+        let md_rust = manifold_pack_synth::pack::membrane_drum_factory();
+        let md_pkg = lower_rust_dsp_to_blood(
+            &md_src,
+            &LowerConfig {
+                struct_name: Some("MembraneDrum"),
+                tail: LowerTailSpec::Infinite,
+                ..LowerConfig::for_factory("lowered_membrane_drum", &md_rust)
+            },
+        )
+        .expect("lower membrane_drum.rs");
+        assert!(
+            md_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_send_event\")")
+        );
+        assert!(md_pkg.lib_blood.contains("fn dsp_send_event("));
+        assert!(md_pkg.lib_blood.contains(".kind == 0u32"));
+
+        let missing_midi_src = r#"
+pub struct MissingSendEvent { g: f32 }
+impl MissingSendEvent {
+    pub fn new(_sr: f32) -> Self { Self { g: 0.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        let [ol, or] = output;
+        ol.fill(self.g);
+        or.fill(self.g);
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    missing_midi_src,
+                    &LowerConfig {
+                        struct_name: Some("MissingSendEvent"),
+                        ..LowerConfig::for_factory("lowered_missing_midi", &md_rust)
+                    },
+                ),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "MIDI-input spec without send_event method must fail closed"
+        );
+    }
 }

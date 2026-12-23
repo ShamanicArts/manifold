@@ -30,10 +30,8 @@ pub(super) fn lower_expr(
                             ))
                         })?;
                         Ok(format!("(false, {zero})"))
-                    } else if expected == Some(ValueType::OptF32) {
-                        Ok("(false, 0.0f32)".to_string())
                     } else {
-                        Ok("(0.0f32 / 0.0f32)".to_string())
+                        Ok("(false, 0.0f32)".to_string())
                     }
                 }
                 "std::f32::consts::FRAC_1_SQRT_2" | "FRAC_1_SQRT_2" => Ok("FRAC_1_SQRT_2".into()),
@@ -344,7 +342,12 @@ pub(super) fn lower_expr(
                     .or_else(|| infer_expr_type(right, ctx))
             };
             let l = lower_expr(left, ctx, operand_ty)?;
-            let r_raw = lower_expr(right, ctx, operand_ty)?;
+            let rhs_expected = if matches!(op, BinOp::Shl(_) | BinOp::Shr(_)) {
+                infer_expr_type(right, ctx).or(operand_ty)
+            } else {
+                operand_ty
+            };
+            let r_raw = lower_expr(right, ctx, rhs_expected)?;
             let r = if matches!(op, BinOp::Shl(_) | BinOp::Shr(_))
                 && let Some(ValueType::Elem(lhs_e)) = operand_ty
                 && let Some(rhs_vt) = infer_expr_type(right, ctx)
@@ -457,6 +460,8 @@ pub(super) fn lower_expr(
                     "struct literal `{target_seg}`"
                 )));
             };
+            let is_primary_struct =
+                target_name == ctx.struct_name && ctx.active_helper_struct.is_none();
             let mut parts = Vec::new();
             for fv in fields {
                 let Member::Named(id) = &fv.member else {
@@ -466,7 +471,13 @@ pub(super) fn lower_expr(
                 };
                 let fname = id.to_string();
                 let fty = target_fields.get(&fname).copied();
-                let val = lower_expr(&fv.expr, ctx, fty)?;
+                let saved_init = std::mem::replace(
+                    &mut ctx.in_primary_struct_field_init,
+                    is_primary_struct && fty == Some(ValueType::Elem(ElemType::F32Buf)),
+                );
+                let val_res = lower_expr(&fv.expr, ctx, fty);
+                ctx.in_primary_struct_field_init = saved_init;
+                let val = val_res?;
                 parts.push(format!("{fname}: {val}"));
             }
             Ok(format!("{target_name} {{ {} }}", parts.join(", ")))
@@ -597,9 +608,9 @@ pub(super) fn lower_expr(
                     .unwrap_or_else(|| "true".to_string());
                 Ok(format!("{{ let {tmp} = {scr}\n ({cond}) }}"))
             } else if mname == "vec" {
-                if ctx.current_fn_is_process_planar {
+                if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
                     return Err(LowerError::UnsupportedConstruct(
-                        "`vec!` allocation inside real-time `process_planar` is forbidden".into(),
+                        "`vec![fill; len]` is only allowed directly in a primary struct `F32Buf` field initializer inside `new()`".into(),
                     ));
                 }
                 // Support `vec![fill; len]` for preallocated fixed-capacity `F32Buf` fields.
@@ -621,8 +632,13 @@ pub(super) fn lower_expr(
                 if let Ok(VecRepeatArgs { val, len }) =
                     syn::parse2::<VecRepeatArgs>(mac.tokens.clone())
                 {
-                    let fill_s = lower_expr(&val, ctx, Some(ValueType::Elem(ElemType::F32)))?;
-                    let len_s = lower_expr(&len, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let saved_init =
+                        std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+                    let fill_res = lower_expr(&val, ctx, Some(ValueType::Elem(ElemType::F32)));
+                    let len_res = lower_expr(&len, ctx, Some(ValueType::Elem(ElemType::U64)));
+                    ctx.in_primary_struct_field_init = saved_init;
+                    let fill_s = fill_res?;
+                    let len_s = len_res?;
                     Ok(format!("f32_buf_new({len_s}, {fill_s})"))
                 } else {
                     Err(LowerError::UnsupportedConstruct(
@@ -637,7 +653,7 @@ pub(super) fn lower_expr(
         }
         Expr::Return(ExprReturn { expr: val, .. }) => {
             let ret_s = if let Some(v) = val {
-                let e = lower_expr(v, ctx, None)?;
+                let e = lower_expr(v, ctx, ctx.current_fn_ret_ty)?;
                 format!("return {e}")
             } else {
                 "return".to_string()
@@ -908,7 +924,10 @@ pub(super) fn lower_call(
                     lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Helper(hidx))))?;
                 return Ok(format!("(true, {inner})"));
             }
-            if expected == Some(ValueType::OptF32) {
+            if expected == Some(ValueType::OptF32)
+                || (expected.is_none()
+                    && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::F32)))
+            {
                 let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!("(true, {inner})"));
             }
@@ -1577,6 +1596,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             | BinOp::Ge(_)
             | BinOp::And(_)
             | BinOp::Or(_) => Some(ValueType::Elem(ElemType::Bool)),
+            BinOp::Shl(_) | BinOp::Shr(_) => infer_expr_type(left, ctx),
             _ => infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx)),
         },
         Expr::MethodCall(mc) => {
@@ -1688,7 +1708,19 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         None
                     }
                 }
-                "read" | "read_int" | "copied" | "max_delay" | "level" | "hsum" | "advance" => {
+                "copied" => {
+                    if let Expr::MethodCall(inner_get) = &*mc.receiver
+                        && inner_get.method == "get"
+                        && matches!(
+                            infer_expr_type(&inner_get.receiver, ctx),
+                            Some(ValueType::Array(ElemType::F32, _))
+                        )
+                    {
+                        return Some(ValueType::OptF32);
+                    }
+                    Some(ValueType::Elem(ElemType::F32))
+                }
+                "read" | "read_int" | "max_delay" | "level" | "hsum" | "advance" => {
                     Some(ValueType::Elem(ElemType::F32))
                 }
                 "process" => match infer_expr_type(&mc.receiver, ctx) {

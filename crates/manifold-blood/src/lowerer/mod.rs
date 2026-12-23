@@ -796,6 +796,18 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
     let has_reset_method = methods.contains_key("reset");
+    let has_send_event_method = methods.contains_key("send_event");
+    if config
+        .spec
+        .inputs
+        .iter()
+        .any(|p| p.signal == manifold_node::SignalKind::Midi)
+        && !has_send_event_method
+    {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "`{struct_name}` declares a MIDI input port without a lowerable `send_event` method"
+        )));
+    }
     let synth_target_from_snapshot =
         !methods.contains_key("target_parameter") && methods.contains_key("control_snapshot");
     if !methods.contains_key("target_parameter") && !synth_target_from_snapshot {
@@ -829,16 +841,34 @@ fn lower_rust_dsp_to_blood_inner(
         )?
     };
     let new_fn = methods["new"];
-    let first_param_is_sr = matches!(
-        new_fn.sig.inputs.first(),
-        Some(FnArg::Typed(pt))
-            if matches!(
-                ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
-                Some(ValueType::Elem(ElemType::F32 | ElemType::F64))
-            )
-    );
-    let ctor_takes_sample_rate =
-        first_param_is_sr && oversample_wrap.is_none() || oversample_wrap.is_some();
+    let first_param_sr_elem = match new_fn.sig.inputs.first() {
+        Some(FnArg::Typed(pt)) => {
+            let pname = match &*pt.pat {
+                syn::Pat::Ident(pi) => pi.ident.to_string(),
+                _ => String::new(),
+            };
+            let name_is_sr = matches!(
+                pname.trim_start_matches('_'),
+                "sample_rate" | "sr" | "output_rate"
+            );
+            if name_is_sr || oversample_wrap.is_some() {
+                match ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases) {
+                    Some(ValueType::Elem(ElemType::F32)) => Some(ElemType::F32),
+                    Some(ValueType::Elem(ElemType::F64)) => Some(ElemType::F64),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let ctor_sr_type: Option<ElemType> = if oversample_wrap.is_some() {
+        Some(first_param_sr_elem.unwrap_or(ElemType::F32))
+    } else {
+        first_param_sr_elem
+    };
+    let ctor_takes_sample_rate = ctor_sr_type.is_some();
     let expected_extra_ctor_args = if ctor_takes_sample_rate {
         new_fn.sig.inputs.len().saturating_sub(1)
     } else {
@@ -1003,6 +1033,9 @@ fn lower_rust_dsp_to_blood_inner(
         next_loop_id: 0,
         in_closure_expansion: false,
         current_fn_is_process_planar: false,
+        current_fn_ret_ty: None,
+        in_ctor: false,
+        in_primary_struct_field_init: false,
         port_plan: port_plan.clone(),
         uses_ring,
         pi_is_f64,
@@ -1422,23 +1455,33 @@ fn lower_rust_dsp_to_blood_inner(
         };
         writeln!(
             out,
-            "fn dsp_target_parameter(__self: {struct_name}, id: u32) -> f32 {{\n\
+            "fn dsp_target_parameter(__self: {struct_name}, id: u32) -> (bool, f32) {{\n\
              \x20   let snap: [f32; {snap_len}] = dsp_control_snapshot(__self)\n\
-             \x20   if id.to_u64() < {snap_len}u64 {{ snap[id.to_u64()] }} else {{ 0.0f32 / 0.0f32 }}\n\
+             \x20   if id.to_u64() < {snap_len}u64 {{ (true, snap[id.to_u64()]) }} else {{ (false, 0.0f32) }}\n\
              }}\n"
         )
         .unwrap();
     }
 
+    let meter_returns_opt = match resolved_meter {
+        LowerMeterSpec::Single(m)
+        | LowerMeterSpec::Indexed(m)
+        | LowerMeterSpec::LogFreqResponse { method: m, .. } => {
+            ctx.method_return_types.get(m) == Some(&ValueType::OptF32)
+        }
+        LowerMeterSpec::None => false,
+    };
     let has_latency_method = methods.contains_key("latency_samples");
     emit_abi_exports(
         config,
         &struct_name,
         &port_plan,
         resolved_meter,
+        meter_returns_opt,
         has_latency_method,
+        has_send_event_method,
         uses_ring,
-        ctor_takes_sample_rate,
+        ctor_sr_type,
         oversample_wrap,
         live_state_transfer,
         &mut out,
