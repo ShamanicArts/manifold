@@ -2474,6 +2474,38 @@ pub(super) fn lower_for_loop(
             }
             return Ok(s);
         }
+        // By-value iteration over fixed-size non-heap array: `for weight in weights { ... }`
+        if let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(&fl.expr, ctx) {
+            if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "by-value `for` loop over fixed array of heap-owning elements is unsupported"
+                        .into(),
+                ));
+            }
+            reject_reserved_ident(&loop_var, ctx, "array-value loop variable")?;
+            let arr_s = lower_expr(&fl.expr, ctx, Some(ValueType::Array(elem_ty, n)))?;
+            let ety_name = elem_ty.blood_name(&ctx.helpers);
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            let saved_writeback = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&loop_var);
+            ctx.var_types
+                .insert(loop_var.clone(), ValueType::Elem(elem_ty));
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            ctx.restore_scope(snap);
+            let inner_body = inner_res?;
+            return Ok(format!(
+                "{pad}let __va_{lid} = {arr_s}\n\
+                 {pad}let __vi_{lid}: u64 = 0u64\n\
+                 {pad}while __vi_{lid} < {n}u64 {{\n\
+                 {pad}    let __vc_{lid}: u64 = __vi_{lid}\n\
+                 {pad}    __vi_{lid} += 1u64\n\
+                 {pad}    let {loop_var}: {ety_name} = __va_{lid}[__vc_{lid}]\n\
+                 {inner_body}\
+                 {pad}}}\n"
+            ));
+        }
     }
 
     // Pattern 4: `for (ch, inp, dst) in [(0, in_l[frame], &mut out_l[frame]), (1, in_r[frame], &mut out_r[frame])] { ... }`

@@ -2527,8 +2527,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             sum_zip_pkg.lib_blood
         );
 
-        // 2. Partial `.fill()` MUST be rejected with LowerError instead of filling all `frames`!
-        let partial_fill_src = r#"
+        // 2. Prefix `.fill()` MUST clamp to `min_u64(8u64, frames)` (not all `frames`),
+        //    and non-zero-start partial `.fill()` MUST be rejected with LowerError!
+        let prefix_fill_src = r#"
             pub struct Synth { gain: f32 }
             impl Synth {
                 pub fn new(_sr: f32) -> Self { Self { gain: 0.5 } }
@@ -2538,6 +2539,31 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
                     let [out_l, _out_r] = output;
                     out_l[..8].fill(0.0);
+                }
+            }
+        "#;
+        let prefix_fill_pkg =
+            lower_rust_dsp_to_blood(prefix_fill_src, &cfg).expect("prefix fill lowers");
+        assert!(
+            prefix_fill_pkg
+                .lib_blood
+                .contains("fill_buf(out_l, min_u64(8u64, frames), 0.0f32)")
+                && !prefix_fill_pkg
+                    .lib_blood
+                    .contains("fill_buf(out_l, frames, 0.0f32)"),
+            "prefix `.fill()` must bound to min_u64(8u64, frames):\n{}",
+            prefix_fill_pkg.lib_blood
+        );
+        let partial_fill_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 0.5 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [out_l, _out_r] = output;
+                    out_l[2..8].fill(0.0);
                 }
             }
         "#;
@@ -6707,5 +6733,404 @@ impl DynTailNode {
             "u32 tail method must not emit invalid .to_u32():\n{}",
             tail_pkg.lib_blood
         );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round11_and_wave_k_regressions() {
+        use crate::lowerer::{LowerConfig, LowerTailSpec, lower_rust_dsp_to_blood};
+        use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r11k".into(),
+            display_name: "R11K".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "g".into(),
+                label: "G".into(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.5,
+                unit: "".into(),
+                discrete: false,
+            }],
+        };
+
+        // 1. Round 11 P0 #1: Ring::new / BlockAllpass::new / DelayBank::new MUST be rejected outside ctor field init.
+        for (name, body) in [
+            ("RingLeak", "let _tmp = Ring::new(64); Self { g: 1.0 }"),
+            (
+                "AllpassLeak",
+                "let _tmp = BlockAllpass::new(16); Self { g: 1.0 }",
+            ),
+            (
+                "DelayBankLeak",
+                "let _tmp = DelayBank::new([64.0; 8]); Self { g: 1.0 }",
+            ),
+        ] {
+            let src = format!(
+                r#"
+pub struct {name} {{ g: f32 }}
+impl {name} {{
+    pub fn new(_sr: f32) -> Self {{ {body} }}
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {{ true }}
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> {{ Some(self.g) }}
+    pub fn reset(&mut self) {{}}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {{
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames {{ ol[i] = il[i]; or[i] = ir[i]; }}
+    }}
+}}
+"#
+            );
+            assert!(
+                lower_rust_dsp_to_blood(
+                    &src,
+                    &LowerConfig {
+                        struct_name: Some(name),
+                        ..LowerConfig::for_spec("lowered_r11_leak", &stereo_spec)
+                    }
+                )
+                .is_err(),
+                "{name} must reject leaked RtMem allocation outside struct field init"
+            );
+        }
+
+        // 2. Round 11 P0 #2: (0..N).map().collect() length mismatch & untyped heap collect,
+        //    plus Array::map / Array2D::map over heap-owning inputs or heap outputs outside ctor.
+        let bad_range_len_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct BadRangeLen { hs: [H; 4] }
+impl BadRangeLen {
+    pub fn new(_sr: f32) -> Self { Self { hs: (0..2).map(|_| H::new()).collect() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_range_len_src,
+                &LowerConfig {
+                    struct_name: Some("BadRangeLen"),
+                    ..LowerConfig::for_spec("lowered_r11_rlen", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "(0..2).map().collect() for [H; 4] must fail closed"
+        );
+
+        let heap_arr_map_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct HeapArrMap { hs: [H; 2] }
+impl HeapArrMap {
+    pub fn new(_sr: f32) -> Self { Self { hs: [H::new(), H::new()] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let _copy = self.hs.map(|x| x);
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                heap_arr_map_src,
+                &LowerConfig {
+                    struct_name: Some("HeapArrMap"),
+                    ..LowerConfig::for_spec("lowered_r11_hmap", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "Array::map over heap-owning elements must fail closed"
+        );
+
+        // 3. Round 11 P0 #3: reject double-move `Self { a: v, b: v }`, and accept renamed `Vec<H>` local -> field.
+        let double_move_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct DoubleMove { a: H, b: H }
+impl DoubleMove {
+    pub fn new(_sr: f32) -> Self {
+        let h = H::new();
+        Self { a: h, b: h }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                double_move_src,
+                &LowerConfig {
+                    struct_name: Some("DoubleMove"),
+                    ..LowerConfig::for_spec("lowered_r11_dmove", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "double-move of heap local into two fields must fail closed"
+        );
+        let alias_copy_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct AliasCopy { a: H, b: H }
+impl AliasCopy {
+    pub fn new(_sr: f32) -> Self {
+        let h = H::new();
+        let h2 = h;
+        Self { a: h, b: h2 }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                alias_copy_src,
+                &LowerConfig {
+                    struct_name: Some("AliasCopy"),
+                    ..LowerConfig::for_spec("lowered_r11_acopy", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "aliasing heap local through `let h2 = h` must fail closed"
+        );
+
+        let renamed_vec_src = r#"
+const SPECS: [f32; 2] = [1.0, 2.0];
+struct H { b: Vec<f32>, g: f32 }
+impl H { fn new(g: f32) -> Self { Self { b: vec![0.0; 4], g } } }
+pub struct RenamedVec { delay_lines: Vec<H> }
+impl RenamedVec {
+    pub fn new(_sr: f32) -> Self {
+        let mut lines = Vec::with_capacity(2);
+        for &g in &SPECS {
+            lines.push(H::new(g));
+        }
+        Self { delay_lines: lines }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.delay_lines[0].g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        let renamed_pkg = lower_rust_dsp_to_blood(
+            renamed_vec_src,
+            &LowerConfig {
+                struct_name: Some("RenamedVec"),
+                ..LowerConfig::for_spec("lowered_r11_rvec", &stereo_spec)
+            },
+        )
+        .expect("renamed Pattern B Vec<Helper> local moved into struct field must succeed");
+        assert!(renamed_pkg.lib_blood.contains("delay_lines: [H; 2]"));
+
+        // 4. Round 11 P1 #4: `usize` tail method MUST clamp with `min_u64(..., 0xffff_fffeu64).to_u32()`.
+        let usize_tail_src = r#"
+pub struct UsizeTail { sr: f32 }
+impl UsizeTail {
+    pub fn new(sr: f32) -> Self { Self { sr } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.sr) }
+    pub fn reset(&mut self) {}
+    pub fn tail_samples(&self) -> usize { self.sr as usize }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        let utail_pkg = lower_rust_dsp_to_blood(
+            usize_tail_src,
+            &LowerConfig {
+                struct_name: Some("UsizeTail"),
+                tail: LowerTailSpec::Method("tail_samples"),
+                ..LowerConfig::for_spec("lowered_r11_utail", &stereo_spec)
+            },
+        )
+        .expect("usize tail method");
+        assert!(
+            utail_pkg
+                .lib_blood
+                .contains("min_u64(dsp_tail_samples(dsp_ptr.read()), 0xffff_fffeu64).to_u32()"),
+            "usize tail method must clamp below u32::MAX sentinel:\n{}",
+            utail_pkg.lib_blood
+        );
+
+        // 5. Round 11 P1 #5: `infer_fixed_vec_helper_len` fails closed on early-return ctor branches.
+        let branch_vec_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct BranchVec { hs: Vec<H> }
+impl BranchVec {
+    pub fn new(sr: f32) -> Self {
+        if sr < 1000.0 {
+            return Self { hs: (0..2).map(|_| H::new()).collect() };
+        }
+        Self { hs: (0..4).map(|_| H::new()).collect() }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                branch_vec_src,
+                &LowerConfig {
+                    struct_name: Some("BranchVec"),
+                    ..LowerConfig::for_spec("lowered_r11_bvec", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "early-return branching Vec<Helper> ctor must fail closed"
+        );
+
+        // 6. Round 11 P1 #6: `std::array::from_fn` rejects heap-owning output outside ctor or with early return.
+        let bad_from_fn_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct BadFromFn { g: f32 }
+impl BadFromFn {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let _leak: [H; 2] = std::array::from_fn(|_| H::new());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_from_fn_src,
+                &LowerConfig {
+                    struct_name: Some("BadFromFn"),
+                    ..LowerConfig::for_spec("lowered_r11_ffn", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "std::array::from_fn producing heap elements outside ctor must fail closed"
+        );
+
+        // 7. Wave K: reject by-value `for` loop over heap-owning array, and verify Wave K constructs lower cleanly.
+        let heap_for_val_src = r#"
+struct H { b: Vec<f32> }
+impl H { fn new() -> Self { Self { b: vec![0.0; 4] } } }
+pub struct HeapForVal { hs: [H; 2] }
+impl HeapForVal {
+    pub fn new(_sr: f32) -> Self { Self { hs: [H::new(), H::new()] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for _h in self.hs {}
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                heap_for_val_src,
+                &LowerConfig {
+                    struct_name: Some("HeapForVal"),
+                    ..LowerConfig::for_spec("lowered_wk_hfor", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "by-value for loop over heap-owning fixed array must fail closed"
+        );
+
+        let wave_k_ok_src = r#"
+const TABLE: [f64; 3] = [0.25, 0.5, 1.0];
+pub struct WaveKNode { a: [f32; 2], b: [f32; 2], c: [f32; 2] }
+impl WaveKNode {
+    pub fn new(_sr: f32) -> Self { Self { a: [0.0; 2], b: [0.0; 2], c: [0.0; 2] } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        if id == 0 && v.is_finite() {
+            let max_i = (TABLE.len() - 1) as f32;
+            self.a[0] = v.clamp(0.0, max_i);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 0 { Some(self.a[0]) } else { None }
+    }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let (x, y) = if self.a[0] >= 0.5 {
+            let scale = 2.0_f64;
+            (TABLE[0] * scale, TABLE[1] * scale)
+        } else {
+            (f64::from(self.a[0]), f64::from(self.b[0]))
+        };
+        let peak = self
+            .a
+            .iter()
+            .chain(self.b.iter())
+            .chain(self.c.iter())
+            .fold((x + y) as f32, |p, v| p.max(v.abs()));
+        let weights = [0.25_f32, 0.25_f32, 0.25_f32, 0.25_f32];
+        let mut acc = 0.0_f32;
+        for w in weights {
+            acc += w * peak;
+        }
+        let any_nz = [0, 1].iter().any(|&i| self.a[i].abs() > 1e-6);
+        let mut tmp = [0.0_f32; 16];
+        let mut dst = [0.0_f32; 16];
+        let n = frames.min(16);
+        dst[..n].copy_from_slice(&tmp[..n]);
+        for i in 0..frames {
+            let g = if any_nz { acc } else { dst[0] };
+            ol[i] = il[i] + g;
+            or[i] = ir[i] + g;
+        }
+    }
+}
+"#;
+        let wk_pkg = lower_rust_dsp_to_blood(
+            wave_k_ok_src,
+            &LowerConfig {
+                struct_name: Some("WaveKNode"),
+                ..LowerConfig::for_spec("lowered_wk_ok", &stereo_spec)
+            },
+        )
+        .expect("Wave K constructs must lower cleanly");
+        assert!(wk_pkg.lib_blood.contains("(f64, f64)"));
+        assert!(wk_pkg.lib_blood.contains("[0u64, 1u64]"));
     }
 }

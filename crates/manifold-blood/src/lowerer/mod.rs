@@ -618,22 +618,39 @@ fn infer_fixed_vec_helper_len(
     }
     let ctor = ctor_fn?;
     let stmts = &ctor.block.stmts;
+    if stmts.iter().any(stmt_contains_return) {
+        return None;
+    }
+    let self_struct_name = match &*imp.self_ty {
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    };
+    let is_self_path = |path: &syn::Path| -> bool {
+        path.segments.last().is_some_and(|s| {
+            let seg = s.ident.to_string();
+            seg == "Self" || self_struct_name.as_deref() == Some(seg.as_str())
+        })
+    };
 
-    // Locate the `Self { ... }` struct literal returned by the constructor.
+    // Locate the sole `Self { ... }` / `StructName { ... }` struct literal returned by the constructor.
     let mut self_struct: Option<&syn::ExprStruct> = None;
     for st in stmts {
         match st {
             syn::Stmt::Local(loc) => {
                 if let Some(init) = &loc.init
                     && let Expr::Struct(es) = &*init.expr
-                    && es.path.segments.last().is_some_and(|s| s.ident == "Self")
+                    && is_self_path(&es.path)
                 {
+                    if self_struct.is_some() {
+                        return None;
+                    }
                     self_struct = Some(es);
                 }
             }
-            syn::Stmt::Expr(Expr::Struct(es), _)
-                if es.path.segments.last().is_some_and(|s| s.ident == "Self") =>
-            {
+            syn::Stmt::Expr(Expr::Struct(es), _) if is_self_path(&es.path) => {
+                if self_struct.is_some() {
+                    return None;
+                }
                 self_struct = Some(es);
             }
             _ => {}
@@ -654,9 +671,8 @@ fn infer_fixed_vec_helper_len(
     let local_var = expr_ident_name(&field_val.expr)?;
     let mut const_arr_lens: HashMap<String, usize> = HashMap::new();
     for c in consts {
-        if let Some(
-            ValueType::Array(_, n) | ValueType::Array2D(_, _, n) | ValueType::ArrayTuple2(_, _, n),
-        ) = ValueType::from_syn(&c.ty, int_consts, helper_map, type_aliases)
+        if let Some(ValueType::Array(_, n) | ValueType::ArrayTuple2(_, _, n)) =
+            ValueType::from_syn(&c.ty, int_consts, helper_map, type_aliases)
         {
             const_arr_lens.insert(c.ident.to_string(), n);
         }

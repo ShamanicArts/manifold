@@ -45,6 +45,8 @@ pub(super) fn lower_expr(
                 "f64::NAN" => Ok("(0.0 / 0.0)".into()),
                 "f32::INFINITY" => Ok("(1.0f32 / 0.0f32)".into()),
                 "f64::INFINITY" => Ok("(1.0 / 0.0)".into()),
+                "f32::EPSILON" => Ok("1.1920929e-7f32".into()),
+                "f64::EPSILON" => Ok("2.220446049250313e-16".into()),
                 "f32::MAX" => Ok("3.4028235e38f32".into()),
                 "f32::MIN" => Ok("(-3.4028235e38f32)".into()),
                 "f64::MAX" => Ok("1.7976931348623157e308".into()),
@@ -122,6 +124,13 @@ pub(super) fn lower_expr(
                         && let Some(renamed) = ctx.local_renames.get(&segs[0])
                     {
                         return Ok(renamed.clone());
+                    }
+                    if segs.len() == 1
+                        && !ctx.var_types.contains_key(&segs[0])
+                        && !ctx.const_types.contains_key(&segs[0])
+                        && let Some(&cval) = ctx.int_consts.get(&segs[0])
+                    {
+                        return Ok(format!("{cval}u64"));
                     }
                     Ok(segs.last().cloned().unwrap_or(joined))
                 }
@@ -1011,6 +1020,14 @@ pub(super) fn lower_call(
                 "`std::array::from_fn` length {n} exceeds unroll limit 32"
             )));
         }
+        if matches!(
+            expected,
+            Some(ValueType::Array(_, arr_n) | ValueType::Array2D(_, _, arr_n)) if arr_n != n
+        ) {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`std::array::from_fn` length {n} does not match expected array length"
+            )));
+        }
         let elem_exp = match expected {
             Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
             Some(ValueType::Array2D(e, m, _)) => Some(ValueType::Array(e, m)),
@@ -1022,7 +1039,41 @@ pub(super) fn lower_call(
             ctx.var_types
                 .insert(pname.clone(), ValueType::Elem(ElemType::U64));
         }
+        let elem_ty_eff = elem_exp.or_else(|| infer_expr_type(body, ctx));
+        let elem_owns_heap = elem_ty_eff.is_some_and(|vt| vt.contains_heap(&ctx.helpers));
+        if elem_owns_heap {
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                ctx.restore_scope(snap);
+                return Err(LowerError::UnsupportedConstruct(
+                    "`std::array::from_fn` producing heap-owning elements is only allowed inside a constructor field initializer"
+                        .into(),
+                ));
+            }
+            if expr_contains_return(body) {
+                ctx.restore_scope(snap);
+                return Err(LowerError::UnsupportedConstruct(
+                    "`return` inside heap-owning `std::array::from_fn` would leak partially allocated elements"
+                        .into(),
+                ));
+            }
+        } else if elem_ty_eff.is_none()
+            && ctx.in_ctor
+            && ctx.in_primary_struct_field_init
+            && expr_contains_return(body)
+        {
+            ctx.restore_scope(snap);
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside `std::array::from_fn` within a constructor field initializer is unsupported"
+                    .into(),
+            ));
+        }
+        let prev_fi = if !elem_owns_heap && elem_ty_eff.is_some() {
+            std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
+        } else {
+            ctx.in_primary_struct_field_init
+        };
         let body_res = lower_expr(body, ctx, elem_exp);
+        ctx.in_primary_struct_field_init = prev_fi;
         ctx.restore_scope(snap);
         let body_s = body_res?;
         let items: Vec<String> = if let Some(ref pname) = pname_opt {
@@ -1109,6 +1160,10 @@ pub(super) fn lower_call(
             let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             Ok(format!("{last}({a})"))
         }
+        [.., last] if last == "cubic_weights" && args.len() == 1 => {
+            let t = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+            Ok(format!("cubic_weights({t})"))
+        }
         [.., last] if matches!(last.as_str(), "wrap_unit_f64" | "wrap_tau_f64") => {
             let a = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
             Ok(format!("{last}({a})"))
@@ -1131,12 +1186,28 @@ pub(super) fn lower_call(
             Ok(format!("fixed_tap_new({d})"))
         }
         [ty, method] if ty == "BlockAllpass" && method == "new" && args.len() == 1 => {
-            let len = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            Ok(format!("block_allpass_new({len})"))
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`BlockAllpass::new(...)` is only allowed directly in a struct field initializer inside a constructor"
+                        .into(),
+                ));
+            }
+            let prev_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let len = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)));
+            ctx.in_primary_struct_field_init = prev_fi;
+            Ok(format!("block_allpass_new({})", len?))
         }
         [ty, method] if ty == "DelayBank" && method == "new" && args.len() == 1 => {
-            let longest = lower_expr(&args[0], ctx, Some(ValueType::Array(ElemType::F32, 8)))?;
-            Ok(format!("delay_bank_new({longest})"))
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`DelayBank::new(...)` is only allowed directly in a struct field initializer inside a constructor"
+                        .into(),
+                ));
+            }
+            let prev_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let longest = lower_expr(&args[0], ctx, Some(ValueType::Array(ElemType::F32, 8)));
+            ctx.in_primary_struct_field_init = prev_fi;
+            Ok(format!("delay_bank_new({})", longest?))
         }
         [ty, method] if ty == "Wander" && method == "new" && args.len() == 1 => {
             let seed = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U32)))?;
@@ -1347,8 +1418,16 @@ pub(super) fn lower_call(
             }
         }
         [ty, method] if ty == "Ring" && method == "new" && args.len() == 1 => {
-            let n = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
-            Ok(format!("ring_new({n})"))
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`Ring::new(...)` is only allowed directly in a struct field initializer inside a constructor"
+                        .into(),
+                ));
+            }
+            let prev_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+            let n = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)));
+            ctx.in_primary_struct_field_init = prev_fi;
+            Ok(format!("ring_new({})", n?))
         }
         [ty, method] if ty == "Box" && method == "new" && args.len() == 1 => {
             if !ctx.in_ctor
@@ -2194,6 +2273,11 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     return infer_expr_type(a1, ctx);
                 }
                 if let Some(last) = segs.last()
+                    && last == "cubic_weights"
+                {
+                    return Some(ValueType::Array(ElemType::F32, 4));
+                }
+                if let Some(last) = segs.last()
                     && matches!(last.as_str(), "wrap_unit_f64" | "wrap_tau_f64")
                 {
                     return Some(ValueType::Elem(ElemType::F64));
@@ -2338,6 +2422,13 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         ) =>
                     {
                         infer_with_locals(&mc.receiver, locals, ctx)
+                    }
+                    Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 2 => {
+                        let a = infer_with_locals(&elems[0], locals, ctx)
+                            .and_then(ValueType::scalar)?;
+                        let b = infer_with_locals(&elems[1], locals, ctx)
+                            .and_then(ValueType::scalar)?;
+                        Some(ValueType::Tuple2(a, b))
                     }
                     other => infer_expr_type(other, ctx),
                 }

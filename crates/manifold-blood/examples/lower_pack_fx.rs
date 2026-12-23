@@ -1571,7 +1571,92 @@ fn main() {
         &mut manifest,
     );
 
-    // 50. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 50. manifold/time-shaper (4-mode TimeCurve/TapeStop/HalfTime/Reverse varispeed buffer FX + 2 CV ports)
+    let ts_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/time_shaper.rs")).unwrap();
+    let ts_rust = manifold_pack_fx::pack::time_shaper_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/time_shaper.rs",
+        &ts_src,
+        &LowerConfig {
+            struct_name: Some("TimeShaper"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 7]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Seconds(2.0),
+            ..LowerConfig::for_factory("lowered_time_shaper", &ts_rust)
+        },
+        &ts_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 51. manifold/stutter (8-second stamped ring stutter/repeat with raised-cosine de-click)
+    let stut_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/stutter.rs")).unwrap();
+    let stut_rust = manifold_pack_fx::pack::stutter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/stutter.rs",
+        &stut_src,
+        &LowerConfig {
+            struct_name: Some("Stutter"),
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "__max_frames__".into(),
+                    blood_type: "u64".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 8]".into(),
+                    clamp_range: None,
+                },
+            ],
+            tail: LowerTailSpec::Seconds(4.0),
+            ..LowerConfig::for_factory("lowered_stutter", &stut_rust)
+        },
+        &stut_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 52. manifold/mod-delay (stereo modulated cubic Hermite delay, Tape/Crossfade, Simd4 fast path, send/insert + O(1) swap)
+    let md_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/mod_delay.rs")).unwrap();
+    let md_rust = manifold_pack_fx::pack::mod_delay_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/mod_delay.rs",
+        &md_src,
+        &LowerConfig {
+            struct_name: Some("ModDelay"),
+            ctor_args: vec![
+                CtorArgBinding {
+                    config_key: Some("maxDelayMs".into()),
+                    default_blood: "MAX_DELAY_MS".into(),
+                    blood_type: "f32".into(),
+                    clamp_range: None,
+                },
+                CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 17]".into(),
+                    clamp_range: None,
+                },
+            ],
+            tail: LowerTailSpec::Seconds(6.0),
+            ..LowerConfig::for_factory("lowered_mod_delay", &md_rust)
+        },
+        &md_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 53. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
