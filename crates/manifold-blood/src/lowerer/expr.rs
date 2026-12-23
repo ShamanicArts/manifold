@@ -41,6 +41,8 @@ pub(super) fn lower_expr(
                         Ok("(false, 0u8)".to_string())
                     } else if expected == Some(ValueType::OptU64) {
                         Ok("(false, 0u64)".to_string())
+                    } else if expected == Some(ValueType::OptF64) {
+                        Ok("(false, 0.0)".to_string())
                     } else {
                         Ok("(false, 0.0f32)".to_string())
                     }
@@ -74,8 +76,10 @@ pub(super) fn lower_expr(
                 "i64::MAX" | "isize::MAX" => Ok("9223372036854775807i64".into()),
                 "u32::MIN" => Ok("0u32".into()),
                 "u32::MAX" => Ok("0xffff_ffffu32".into()),
+                "u32::BITS" => Ok("32u32".into()),
                 "usize::MIN" => Ok("0u64".into()),
                 "usize::MAX" => Ok("0xffff_ffff_ffff_ffffu64".into()),
+                "usize::BITS" | "u64::BITS" => Ok("64u32".into()),
                 "u8::MIN" => Ok("0u8".into()),
                 "u8::MAX" => Ok("255u8".into()),
                 "std::f32::consts::TAU" => Ok("TAU_F32".into()),
@@ -382,10 +386,14 @@ pub(super) fn lower_expr(
                      {final_cmp} }}"
                 ));
             }
-            // Option<u8> / Option<u64> / Option<f32> equality / inequality: `self.active_note == Some(note)`
+            // Option<u8> / Option<u64> / Option<f32> / Option<f64> equality / inequality
             if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
-                && let Some(opt_ty @ (ValueType::OptU8 | ValueType::OptU64 | ValueType::OptF32)) =
-                    infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
+                && let Some(
+                    opt_ty @ (ValueType::OptU8
+                    | ValueType::OptU64
+                    | ValueType::OptF32
+                    | ValueType::OptF64),
+                ) = infer_expr_type(left, ctx).or_else(|| infer_expr_type(right, ctx))
             {
                 let l_s = lower_expr(left, ctx, Some(opt_ty))?;
                 let r_s = lower_expr(right, ctx, Some(opt_ty))?;
@@ -939,7 +947,9 @@ pub(super) fn lower_expr(
                 if let Ok(VecRepeatArgs { val, len }) =
                     syn::parse2::<VecRepeatArgs>(mac.tokens.clone())
                 {
-                    let is_u64_buf = expected == Some(ValueType::Elem(ElemType::U64Buf));
+                    let is_u64_buf = expected == Some(ValueType::Elem(ElemType::U64Buf))
+                        || (expected.is_none()
+                            && infer_expr_type(&val, ctx) == Some(ValueType::Elem(ElemType::U64)));
                     let fill_ty = if is_u64_buf {
                         ElemType::U64
                     } else {
@@ -1183,25 +1193,51 @@ pub(super) fn lower_call(
         return Ok(format!("{{ {scalar_lets} {body_s} }}"));
     }
 
-    // Check top-level `&[f32]` slice free functions (on-demand monomorphization by fixed array capacity)
+    // Check top-level slice free functions (on-demand monomorphization by slice storage + optional `const FLAG: bool`)
     if segs.len() == 1
         && let Some(slice_fn) = ctx.slice_free_fns.get(&segs[0]).cloned()
         && slice_fn.sig.inputs.len() == args.len()
     {
         let fname = &segs[0];
+        let mut const_bool_bind: Option<(String, bool)> = None;
         if !slice_fn.sig.generics.params.is_empty() {
-            return Err(LowerError::UnsupportedConstruct(format!(
-                "generic slice free function `{fname}` is unsupported"
-            )));
+            if slice_fn.sig.generics.params.len() == 1
+                && let syn::GenericParam::Const(cp) = &slice_fn.sig.generics.params[0]
+                && type_summary(&cp.ty) == "bool"
+                && let Some(last_seg) = path.segments.last()
+                && let syn::PathArguments::AngleBracketed(ab) = &last_seg.arguments
+                && ab.args.len() == 1
+                && let syn::GenericArgument::Const(Expr::Lit(ExprLit {
+                    lit: Lit::Bool(lb), ..
+                })) = &ab.args[0]
+            {
+                let cname = cp.ident.to_string();
+                reject_reserved_ident(&cname, ctx, "const bool generic param")?;
+                const_bool_bind = Some((cname, lb.value));
+            } else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "generic slice free function `{fname}` is unsupported"
+                )));
+            }
         }
         enum SliceParamKind {
             FixedArray(usize),
             F32Buf,
+            MutF32Buf,
+            U64Buf,
+            F32PairArray(usize),
             Value(ValueType),
         }
         let mut preamble = String::new();
         let mut call_args: Vec<String> = Vec::new();
         let mut spec_tags: Vec<String> = Vec::new();
+        if let Some((_, bval)) = &const_bool_bind {
+            spec_tags.push(if *bval {
+                "t".to_string()
+            } else {
+                "f".to_string()
+            });
+        }
         let mut spec_params: Vec<(String, SliceParamKind)> = Vec::new();
         let mut uses_unsafe_ptr = false;
 
@@ -1222,11 +1258,73 @@ pub(super) fn lower_call(
                     "slice free fn param `{pname}` uses reserved `__` compiler temporary prefix"
                 )));
             }
-            if is_f32_slice_ref(&pt.ty, false) {
+            if let Some(elem_ty) = typed_slice_ref_elem(&pt.ty, true) {
+                if type_summary(elem_ty) != "f32" {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported `&mut [{}]` param `{pname}` in slice free fn `{fname}`",
+                        type_summary(elem_ty)
+                    )));
+                }
+                let inner = match a_expr {
+                    Expr::Reference(r) if r.mutability.is_some() => &*r.expr,
+                    _ => {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`&mut [f32]` arg to `{fname}` must be `&mut <F32Buf>`"
+                        )));
+                    }
+                };
+                if infer_expr_type(inner, ctx) != Some(ValueType::Elem(ElemType::F32Buf)) {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "`&mut [f32]` arg to `{fname}` must be an `F32Buf`"
+                    )));
+                }
+                let buf_s = lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
+                spec_tags.push("mbuf".to_string());
+                spec_params.push((pname, SliceParamKind::MutF32Buf));
+                call_args.push(buf_s);
+                uses_unsafe_ptr = true;
+            } else if let Some(elem_ty) = typed_slice_ref_elem(&pt.ty, false) {
                 let inner = match a_expr {
                     Expr::Reference(r) => &*r.expr,
                     other => other,
                 };
+                if matches!(type_summary(elem_ty).as_str(), "usize" | "u64") {
+                    if infer_expr_type(inner, ctx) != Some(ValueType::Elem(ElemType::U64Buf)) {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`&[usize]` arg to `{fname}` must be a `U64Buf`"
+                        )));
+                    }
+                    let buf_s = lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::U64Buf)))?;
+                    spec_tags.push("ubuf".to_string());
+                    spec_params.push((pname, SliceParamKind::U64Buf));
+                    call_args.push(buf_s);
+                    uses_unsafe_ptr = true;
+                    continue;
+                }
+                if is_f32_pair_type(elem_ty) {
+                    let Some(ValueType::ArrayTuple2(ElemType::F32, ElemType::F32, cap)) =
+                        infer_expr_type(inner, ctx)
+                    else {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`&[(f32, f32)]` arg to `{fname}` must be a fixed `[(f32, f32); N]` array"
+                        )));
+                    };
+                    let arr_s = lower_expr(
+                        inner,
+                        ctx,
+                        Some(ValueType::ArrayTuple2(ElemType::F32, ElemType::F32, cap)),
+                    )?;
+                    spec_tags.push(format!("p{cap}"));
+                    spec_params.push((pname, SliceParamKind::F32PairArray(cap)));
+                    call_args.push(arr_s);
+                    continue;
+                }
+                if type_summary(elem_ty) != "f32" {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported `&[{}]` param `{pname}` in slice free fn `{fname}`",
+                        type_summary(elem_ty)
+                    )));
+                }
                 if infer_expr_type(inner, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
                     let lid = ctx.alloc_loop_id();
                     let buf_s = lower_expr(inner, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
@@ -1382,6 +1480,17 @@ pub(super) fn lower_call(
 
             ctx.reset_fn_scope(None);
             ctx.current_fn_ret_ty = ret_ty;
+            let mut const_prefix = String::new();
+            if let Some((cname, bval)) = &const_bool_bind {
+                ctx.var_types
+                    .insert(cname.clone(), ValueType::Elem(ElemType::Bool));
+                writeln!(
+                    const_prefix,
+                    "    let {cname}: bool = {}",
+                    if *bval { "true" } else { "false" }
+                )
+                .unwrap();
+            }
             let mut blood_params: Vec<String> = Vec::new();
             for (pname, kind) in &spec_params {
                 match kind {
@@ -1400,6 +1509,23 @@ pub(super) fn lower_call(
                         blood_params.push(format!("{pname}: std.ffi.Ptr<f32>"));
                         blood_params.push(format!("{p_len}: u64"));
                         ctx.slice_f32_params.insert(pname.clone(), p_len);
+                    }
+                    SliceParamKind::MutF32Buf => {
+                        blood_params.push(format!("{pname}: F32Buf"));
+                        ctx.var_types
+                            .insert(pname.clone(), ValueType::Elem(ElemType::F32Buf));
+                    }
+                    SliceParamKind::U64Buf => {
+                        blood_params.push(format!("{pname}: U64Buf"));
+                        ctx.var_types
+                            .insert(pname.clone(), ValueType::Elem(ElemType::U64Buf));
+                    }
+                    SliceParamKind::F32PairArray(cap) => {
+                        blood_params.push(format!("{pname}: [(f32, f32); {cap}]"));
+                        ctx.var_types.insert(
+                            pname.clone(),
+                            ValueType::ArrayTuple2(ElemType::F32, ElemType::F32, *cap),
+                        );
                     }
                     SliceParamKind::Value(vt) => {
                         blood_params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
@@ -1431,7 +1557,7 @@ pub(super) fn lower_call(
                 ""
             };
             let fn_code = format!(
-                "@inline @overflow(wrap)\nfn {spec_name}({}){ret_sig}{needs_sig} {{\n{body_s}}}\n\n",
+                "@inline @overflow(wrap)\nfn {spec_name}({}){ret_sig}{needs_sig} {{\n{const_prefix}{body_s}}}\n\n",
                 blood_params.join(", ")
             );
             ctx.emitted_slice_fn_names.insert(spec_name.clone());
@@ -1543,9 +1669,9 @@ pub(super) fn lower_call(
                     "`std::array::from_fn` requires constant array length".into(),
                 )
             })?;
-        if n > 32 {
+        if n > 4096 {
             return Err(LowerError::UnsupportedConstruct(format!(
-                "`std::array::from_fn` length {n} exceeds unroll limit 32"
+                "`std::array::from_fn` length {n} exceeds limit 4096"
             )));
         }
         if matches!(
@@ -1577,6 +1703,12 @@ pub(super) fn lower_call(
                         .into(),
                 ));
             }
+            if n > 32 {
+                ctx.restore_scope(snap);
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "heap-owning `std::array::from_fn` length {n} exceeds unroll limit 32"
+                )));
+            }
             if expr_contains_return(body) {
                 ctx.restore_scope(snap);
                 return Err(LowerError::UnsupportedConstruct(
@@ -1584,26 +1716,85 @@ pub(super) fn lower_call(
                         .into(),
                 ));
             }
-        } else if elem_ty_eff.is_none()
-            && ctx.in_ctor
-            && ctx.in_primary_struct_field_init
-            && expr_contains_return(body)
-        {
-            ctx.restore_scope(snap);
-            return Err(LowerError::UnsupportedConstruct(
-                "`return` inside `std::array::from_fn` within a constructor field initializer is unsupported"
-                    .into(),
-            ));
         }
         let prev_fi = if !elem_owns_heap && elem_ty_eff.is_some() {
             std::mem::replace(&mut ctx.in_primary_struct_field_init, false)
         } else {
             ctx.in_primary_struct_field_init
         };
-        let body_res = lower_expr(body, ctx, elem_exp);
+        // Handle a single leading early-return guard `if cond { return val; } <rest>` inside a
+        // `from_fn` closure without emitting `return` into the enclosing function; reject any
+        // other `return` inside `from_fn`.
+        let body_res: Result<String, LowerError> = if expr_contains_return(body) {
+            if let Expr::Block(eb) = &**body
+                && eb.block.stmts.len() >= 2
+                && let Stmt::Expr(Expr::If(guard_if), _) = &eb.block.stmts[0]
+                && guard_if.else_branch.is_none()
+                && guard_if.then_branch.stmts.len() == 1
+                && let Stmt::Expr(
+                    Expr::Return(syn::ExprReturn {
+                        expr: Some(ret_val),
+                        ..
+                    }),
+                    _,
+                ) = &guard_if.then_branch.stmts[0]
+                && !expr_contains_return(&guard_if.cond)
+                && !expr_contains_return(ret_val)
+                && !eb.block.stmts[1..].iter().any(stmt_contains_return)
+            {
+                let rest_block = syn::Block {
+                    brace_token: eb.block.brace_token,
+                    stmts: eb.block.stmts[1..].to_vec(),
+                };
+                lower_expr(&guard_if.cond, ctx, Some(ValueType::Elem(ElemType::Bool))).and_then(
+                    |c_s| {
+                        let v_s = lower_expr(ret_val, ctx, elem_exp)?;
+                        let rest_s = lower_block(&rest_block, ctx, 2, elem_exp)?;
+                        Ok(format!("if {c_s} {{ {v_s} }} else {{\n{rest_s}    }}"))
+                    },
+                )
+            } else {
+                Err(LowerError::UnsupportedConstruct(
+                    "`return` inside `std::array::from_fn` closure (other than a single leading `if cond { return val; }`) is unsupported"
+                        .into(),
+                ))
+            }
+        } else {
+            lower_expr(body, ctx, elem_exp)
+        };
         ctx.in_primary_struct_field_init = prev_fi;
         ctx.restore_scope(snap);
         let body_s = body_res?;
+        if n > 32 {
+            let Some(arr_vt) = expected
+                .filter(|v| matches!(v, ValueType::Array(_, _) | ValueType::Array2D(_, _, _)))
+            else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`std::array::from_fn` length {n} > 32 requires known array type"
+                )));
+            };
+            let Some(zero_arr) = arr_vt.default_zero_blood(&ctx.helpers) else {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`std::array::from_fn` length {n} > 32 requires zero-initializable element type"
+                )));
+            };
+            let lid = ctx.alloc_loop_id();
+            let arr_ty_s = arr_vt.blood_name(&ctx.helpers);
+            let bind_line = if let Some(ref pname) = pname_opt {
+                format!("let {pname}: u64 = __fi_{lid}\n")
+            } else {
+                String::new()
+            };
+            return Ok(format!(
+                "{{ let __fa_{lid}: {arr_ty_s} = {zero_arr}\n\
+                 let __fi_{lid}: u64 = 0u64\n\
+                 while __fi_{lid} < {n}u64 {{\n\
+                 {bind_line}__fa_{lid}[__fi_{lid}] = {body_s}\n\
+                 __fi_{lid} += 1u64\n\
+                 }}\n\
+                 __fa_{lid} }}"
+            ));
+        }
         let items: Vec<String> = if let Some(ref pname) = pname_opt {
             (0..n)
                 .map(|i| format!("{{ let {pname}: u64 = {i}u64\n {body_s} }}"))
@@ -1644,6 +1835,13 @@ pub(super) fn lower_call(
                     && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::F32)))
             {
                 let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(format!("(true, {inner})"));
+            }
+            if expected == Some(ValueType::OptF64)
+                || (expected.is_none()
+                    && infer_expr_type(&args[0], ctx) == Some(ValueType::Elem(ElemType::F64)))
+            {
+                let inner = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
                 return Ok(format!("(true, {inner})"));
             }
             if let Some(ValueType::Elem(ElemType::Helper(hidx))) = infer_expr_type(&args[0], ctx) {
@@ -2295,7 +2493,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 "EventKind::AllNotesOff" | "EventKind::Panic" => {
                     return Some(ValueType::Elem(ElemType::EventKind));
                 }
-                "u32::MIN" | "u32::MAX" => return Some(ValueType::Elem(ElemType::U32)),
+                "u32::MIN" | "u32::MAX" | "u32::BITS" | "usize::BITS" | "u64::BITS" => {
+                    return Some(ValueType::Elem(ElemType::U32));
+                }
                 "usize::MIN" | "usize::MAX" => return Some(ValueType::Elem(ElemType::U64)),
                 "u8::MIN" | "u8::MAX" => return Some(ValueType::Elem(ElemType::U8)),
                 "TAU" => {
@@ -2624,7 +2824,8 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 "len" | "saturating_add" | "saturating_sub" | "next_power_of_two" => {
                     Some(ValueType::Elem(ElemType::U64))
                 }
-                "wrapping_mul" | "wrapping_sub" | "wrapping_add" => {
+                "trailing_zeros" => Some(ValueType::Elem(ElemType::U32)),
+                "wrapping_mul" | "wrapping_sub" | "wrapping_add" | "reverse_bits" | "hypot" => {
                     infer_expr_type(&mc.receiver, ctx)
                 }
                 "map" => {
@@ -2847,6 +3048,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                         }
                         Some(ValueType::Elem(ElemType::F32)) => {
                             return Some(ValueType::OptF32);
+                        }
+                        Some(ValueType::Elem(ElemType::F64)) => {
+                            return Some(ValueType::OptF64);
                         }
                         Some(ValueType::Elem(ElemType::U8)) => {
                             return Some(ValueType::OptU8);
@@ -3083,11 +3287,16 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                                 | "tanh"
                                 | "cosh"
                                 | "recip"
+                                | "hypot"
+                                | "reverse_bits"
                                 | "to_radians"
                                 | "mul_add"
                         ) =>
                     {
                         infer_with_locals(&mc.receiver, locals, ctx)
+                    }
+                    Expr::MethodCall(mc) if mc.method == "trailing_zeros" => {
+                        Some(ValueType::Elem(ElemType::U32))
                     }
                     Expr::Tuple(ExprTuple { elems, .. }) if elems.len() == 2 => {
                         let a = infer_with_locals(&elems[0], locals, ctx)

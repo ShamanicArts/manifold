@@ -593,17 +593,55 @@ fn match_range_map_collect_len(expr: &Expr, int_consts: &HashMap<String, usize>)
     (1..=32).contains(&n).then_some(n)
 }
 
-/// Prove that a struct field `field: Vec<Helper>` is initialized in the constructor
-/// to a fixed compile-time length `1 <= N <= 32` and never dynamically resized anywhere in any `impl`.
+fn extract_vec_f32_pair(ty: &Type) -> bool {
+    if let Type::Path(tp) = ty
+        && tp.qself.is_none()
+        && tp.path.segments.len() == 1
+        && tp.path.segments[0].ident == "Vec"
+        && let syn::PathArguments::AngleBracketed(ab) = &tp.path.segments[0].arguments
+        && ab.args.len() == 1
+        && let syn::GenericArgument::Type(inner_ty) = &ab.args[0]
+    {
+        is_f32_pair_type(inner_ty)
+    } else {
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FixedVecShape {
+    /// `Vec<Helper>` initialized from a const array (max 32 elements).
+    Helpers,
+    /// `Vec<(f32, f32)>` initialized from a const array or `0..N` range (max 512 elements).
+    F32Pairs,
+}
+
+struct FixedVecEnv<'a> {
+    int_consts: &'a HashMap<String, usize>,
+    consts: &'a [&'a ItemConst],
+    helper_map: &'a HashMap<String, usize>,
+    type_aliases: &'a HashMap<String, ValueType>,
+}
+
+/// Prove that a struct field `field: Vec<T>` is initialized in the constructor
+/// to a fixed compile-time length and never dynamically resized anywhere in any `impl`.
 fn infer_fixed_vec_helper_len(
     field_name: &str,
     impls: &[&ItemImpl],
     ctor_method_name: &str,
-    int_consts: &HashMap<String, usize>,
-    consts: &[&ItemConst],
-    helper_map: &HashMap<String, usize>,
-    type_aliases: &HashMap<String, ValueType>,
+    shape: FixedVecShape,
+    env: &FixedVecEnv<'_>,
 ) -> Option<usize> {
+    let &FixedVecEnv {
+        int_consts,
+        consts,
+        helper_map,
+        type_aliases,
+    } = env;
+    let (max_len, allow_range) = match shape {
+        FixedVecShape::Helpers => (32, false),
+        FixedVecShape::F32Pairs => (512, true),
+    };
     // 1. Fail closed if ANY method across ALL inherent `impl Struct` blocks dynamically
     //    resizes/mutates `self.<field>`, and locate the sole constructor across all impl blocks.
     let mut ctor_fn: Option<(&ItemImpl, &ImplItemFn)> = None;
@@ -722,7 +760,7 @@ fn infer_fixed_vec_helper_len(
                 .as_slice()
                 == ["Vec", "with_capacity"]
             && let Some(cap_n) = eval_const_usize(&ec.args[0], int_consts)
-            && (1..=32).contains(&cap_n)
+            && (1..=max_len).contains(&cap_n)
             && let Some(syn::Stmt::Expr(Expr::ForLoop(fl), _)) = stmts.get(idx + 1)
             && !block_contains_loop_ctrl(&fl.body, true, true)
         {
@@ -733,6 +771,19 @@ fn infer_fixed_vec_helper_len(
             let arr_matches = expr_ident_name(arr_expr)
                 .and_then(|n| const_arr_lens.get(&n).copied())
                 == Some(cap_n);
+            let range_matches = allow_range
+                && match arr_expr {
+                    Expr::Range(syn::ExprRange {
+                        start: Some(st_e),
+                        limits: syn::RangeLimits::HalfOpen(_),
+                        end: Some(en_e),
+                        ..
+                    }) => {
+                        eval_const_usize(st_e, int_consts) == Some(0)
+                            && eval_const_usize(en_e, int_consts) == Some(cap_n)
+                    }
+                    _ => false,
+                };
             let last_is_push = fl.body.stmts.last().is_some_and(|last| {
                 matches!(
                     last,
@@ -750,7 +801,7 @@ fn infer_fixed_vec_helper_len(
                 || fl.body.stmts[..fl.body.stmts.len().saturating_sub(1)]
                     .iter()
                     .any(|s| stmt_mentions_ident_call(s, &local_var));
-            if arr_matches && last_is_push && !extra_mut {
+            if (arr_matches || range_matches) && last_is_push && !extra_mut {
                 return Some(cap_n);
             }
         }
@@ -1133,42 +1184,42 @@ fn lower_rust_dsp_to_blood_inner(
                 }
                 Item::Fn(f) => {
                     let fname = f.sig.ident.to_string();
-                    let has_mut_slice_param = f.sig.inputs.iter().any(
-                        |arg| matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, true)),
-                    );
-                    let has_imm_slice_param = f.sig.inputs.iter().any(
-                        |arg| matches!(arg, FnArg::Typed(pt) if is_f32_slice_ref(&pt.ty, false)),
-                    );
-                    if !has_mut_slice_param {
-                        if !seen_fn_names.insert(fname.clone()) {
-                            // Allow exact identical canonical `flush_denormal(x: f32) -> f32`
-                            // (`if x.abs() < <thresh> { 0.0 } else { x }`) across companion files
-                            // only when both definitions have the exact same AST shape and threshold.
-                            let identical_flush = fname == "flush_denormal"
-                                && free_fns
-                                    .iter()
-                                    .find(|p| p.sig.ident == f.sig.ident)
-                                    .is_some_and(|prev| {
-                                        matches!(
-                                            (
-                                                extract_canonical_flush_denormal_threshold(prev),
-                                                extract_canonical_flush_denormal_threshold(f),
-                                            ),
-                                            (Some(a), Some(b)) if a.to_bits() == b.to_bits()
-                                        )
-                                    });
-                            if identical_flush {
-                                continue;
-                            }
-                            return Err(LowerError::UnsupportedConstruct(format!(
-                                "duplicate top-level function `{fname}` across primary and extra_sources"
-                            )));
+                    let has_any_slice_param = f.sig.inputs.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            FnArg::Typed(pt)
+                                if is_f32_slice_ref(&pt.ty, false)
+                                    || is_f32_slice_ref(&pt.ty, true)
+                        )
+                    });
+                    if !seen_fn_names.insert(fname.clone()) {
+                        // Allow exact identical canonical `flush_denormal(x: f32) -> f32`
+                        // (`if x.abs() < <thresh> { 0.0 } else { x }`) across companion files
+                        // only when both definitions have the exact same AST shape and threshold.
+                        let identical_flush = fname == "flush_denormal"
+                            && free_fns
+                                .iter()
+                                .find(|p| p.sig.ident == f.sig.ident)
+                                .is_some_and(|prev| {
+                                    matches!(
+                                        (
+                                            extract_canonical_flush_denormal_threshold(prev),
+                                            extract_canonical_flush_denormal_threshold(f),
+                                        ),
+                                        (Some(a), Some(b)) if a.to_bits() == b.to_bits()
+                                    )
+                                });
+                        if identical_flush {
+                            continue;
                         }
-                        if has_imm_slice_param {
-                            slice_free_fns.insert(fname, f.clone());
-                        } else {
-                            free_fns.push(f);
-                        }
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "duplicate top-level function `{fname}` across primary and extra_sources"
+                        )));
+                    }
+                    if has_any_slice_param {
+                        slice_free_fns.insert(fname, f.clone());
+                    } else {
+                        free_fns.push(f);
                     }
                 }
                 Item::Struct(s) => {
@@ -1330,10 +1381,13 @@ fn lower_rust_dsp_to_blood_inner(
                         &fname,
                         &h_impls,
                         "new",
-                        &int_consts,
-                        &consts,
-                        &helper_map,
-                        &type_aliases,
+                        FixedVecShape::Helpers,
+                        &FixedVecEnv {
+                            int_consts: &int_consts,
+                            consts: &consts,
+                            helper_map: &helper_map,
+                            type_aliases: &type_aliases,
+                        },
                     )
                 {
                     h_fixed_vec_fields.insert(fname.clone(), (inner_hidx, fixed_len));
@@ -1565,6 +1619,7 @@ fn lower_rust_dsp_to_blood_inner(
     let mut field_types: HashMap<String, ValueType> = HashMap::new();
     let mut heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
     let mut fixed_vec_fields: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut fixed_vec_pair_fields: HashMap<String, usize> = HashMap::new();
     for Field { ident, ty, .. } in &named_fields.named {
         let name = ident
             .as_ref()
@@ -1579,14 +1634,33 @@ fn lower_rust_dsp_to_blood_inner(
                 &name,
                 &[imp],
                 ctor_name_pre,
-                &int_consts,
-                &consts,
-                &helper_map,
-                &type_aliases,
+                FixedVecShape::Helpers,
+                &FixedVecEnv {
+                    int_consts: &int_consts,
+                    consts: &consts,
+                    helper_map: &helper_map,
+                    type_aliases: &type_aliases,
+                },
             )
         {
             fixed_vec_fields.insert(name.clone(), (hidx, fixed_len));
             ValueType::Array(ElemType::Helper(hidx), fixed_len)
+        } else if extract_vec_f32_pair(ty)
+            && let Some(fixed_len) = infer_fixed_vec_helper_len(
+                &name,
+                &[imp],
+                ctor_name_pre,
+                FixedVecShape::F32Pairs,
+                &FixedVecEnv {
+                    int_consts: &int_consts,
+                    consts: &consts,
+                    helper_map: &helper_map,
+                    type_aliases: &type_aliases,
+                },
+            )
+        {
+            fixed_vec_pair_fields.insert(name.clone(), fixed_len);
+            ValueType::ArrayTuple2(ElemType::F32, ElemType::F32, fixed_len)
         } else {
             return Err(LowerError::UnsupportedFieldType {
                 struct_name,
@@ -2068,6 +2142,7 @@ fn lower_rust_dsp_to_blood_inner(
         struct_name: struct_name.clone(),
         field_types,
         fixed_vec_fields,
+        fixed_vec_pair_fields,
         helpers,
         helper_map,
         type_aliases,

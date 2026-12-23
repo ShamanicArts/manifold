@@ -279,6 +279,28 @@ pub(super) fn is_f32_slice_ref(ty: &Type, want_mut: bool) -> bool {
     )
 }
 
+pub(super) fn typed_slice_ref_elem(ty: &Type, want_mut: bool) -> Option<&Type> {
+    if let Type::Reference(r) = ty
+        && r.mutability.is_some() == want_mut
+        && let Type::Slice(s) = &*r.elem
+    {
+        Some(&s.elem)
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_f32_pair_type(ty: &Type) -> bool {
+    if let Type::Tuple(t) = ty
+        && t.elems.len() == 2
+        && let (Type::Path(a), Type::Path(b)) = (&t.elems[0], &t.elems[1])
+    {
+        a.qself.is_none() && b.qself.is_none() && a.path.is_ident("f32") && b.path.is_ident("f32")
+    } else {
+        false
+    }
+}
+
 pub(super) fn is_planar_slice_array_ref(
     ty: &Type,
     want_mut: bool,
@@ -969,6 +991,7 @@ pub(super) enum ValueType {
     ArrayTupleArr2D(ElemType, usize, usize, usize, usize),
     OptHelper(usize),
     OptF32,
+    OptF64,
     OptU8,
     OptU64,
     OptArray(ElemType, usize),
@@ -1003,6 +1026,9 @@ impl ValueType {
                 }
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::F32) {
                     return Some(Self::OptF32);
+                }
+                if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::F64) {
+                    return Some(Self::OptF64);
                 }
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U8) {
                     return Some(Self::OptU8);
@@ -1204,6 +1230,7 @@ impl ValueType {
             }
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
             Self::OptF32 => "(bool, f32)".to_string(),
+            Self::OptF64 => "(bool, f64)".to_string(),
             Self::OptU8 => "(bool, u8)".to_string(),
             Self::OptU64 => "(bool, u64)".to_string(),
             Self::OptArray(e, n) => format!("(bool, [{}; {n}])", e.blood_name(helpers)),
@@ -1280,6 +1307,7 @@ impl ValueType {
                 Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
             }
             Self::OptF32 => Some("(false, 0.0f32)".to_string()),
+            Self::OptF64 => Some("(false, 0.0)".to_string()),
             Self::OptU8 => Some("(false, 0u8)".to_string()),
             Self::OptU64 => Some("(false, 0u64)".to_string()),
             Self::OptArray(e, n) => Some(format!(
@@ -1310,6 +1338,7 @@ impl ValueType {
             | Self::ArrayTupleArr2D(_, _, _, _, _)
             | Self::OptHelper(_)
             | Self::OptF32
+            | Self::OptF64
             | Self::OptU8
             | Self::OptU64
             | Self::OptArray(_, _)
@@ -1370,7 +1399,7 @@ impl ValueType {
             }
             Self::OptHelper(hidx) => helpers[hidx].owns_heap,
             Self::OptArray(e, _) | Self::StaticSlice(e, _) => elem_is_heap(e),
-            Self::OptF32 | Self::OptU8 | Self::OptU64 => false,
+            Self::OptF32 | Self::OptF64 | Self::OptU8 | Self::OptU64 => false,
         }
     }
 }

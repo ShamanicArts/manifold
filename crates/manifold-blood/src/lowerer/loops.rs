@@ -33,6 +33,153 @@ fn try_lower_for_loop_p0(
 ) -> Result<Option<String>, LowerError> {
     let pad = "    ".repeat(indent);
 
+    // Pattern 0-arr-ref-imm:
+    // `for x in &arr` / `for &x in &arr` on non-heap fixed `[T; N]`
+    if let Expr::Reference(ExprReference {
+        mutability: None,
+        expr: arr_e,
+        ..
+    }) = &*fl.expr
+        && let Some(ValueType::Array(elem_ty, arr_n)) = infer_expr_type(arr_e, ctx)
+        && !ValueType::Elem(elem_ty).contains_heap(&ctx.helpers)
+        && let Some(val_name) = match &*fl.pat {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    {
+        reject_reserved_ident(&val_name, ctx, "arr ref loop val")?;
+        let arr_s = lower_expr(arr_e, ctx, None)?;
+        let lid = ctx.alloc_loop_id();
+        let bt = elem_ty.blood_name(&ctx.helpers);
+        let snap = ctx.snapshot_scope();
+        let saved_wb = ctx.loop_writeback.take();
+        ctx.record_local_rebind(&val_name);
+        ctx.var_types
+            .insert(val_name.clone(), ValueType::Elem(elem_ty));
+        let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+        ctx.loop_writeback = saved_wb;
+        ctx.restore_scope(snap);
+        let inner = inner_res?;
+        return Ok(Some(format!(
+            "{pad}let __ari_{lid}: u64 = 0u64\n\
+             {pad}while __ari_{lid} < {arr_n}u64 {{\n\
+             {pad}    let {val_name}: {bt} = {arr_s}[__ari_{lid}]\n\
+             {pad}    __ari_{lid} += 1u64\n\
+             {inner}\
+             {pad}}}\n"
+        )));
+    }
+
+    // Pattern 0-buf-enum:
+    // `for (i, w) in f32_or_u64_buf.iter_mut().enumerate()[.take(n)]`
+    // and `for (i, &v) in f32_or_u64_buf.iter().enumerate()[.take(n)]`
+    {
+        let (enum_expr, take_opt) = match &*fl.expr {
+            Expr::MethodCall(mc_t) if mc_t.method == "take" && mc_t.args.len() == 1 => {
+                (&*mc_t.receiver, Some(&mc_t.args[0]))
+            }
+            other => (other, None),
+        };
+        if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
+            && elems.len() == 2
+            && let Pat::Ident(idx_pat) = &elems[0]
+            && let Some(val_name) = match &elems[1] {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                Pat::Reference(PatReference { pat, .. }) => match &**pat {
+                    Pat::Ident(pi) => Some(pi.ident.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            }
+            && let Expr::MethodCall(mc_enum) = enum_expr
+            && mc_enum.method == "enumerate"
+            && mc_enum.args.is_empty()
+            && let Expr::MethodCall(mc_it) = &*mc_enum.receiver
+            && matches!(mc_it.method.to_string().as_str(), "iter" | "iter_mut")
+            && mc_it.args.is_empty()
+            && let Some(ValueType::Elem(buf_kind @ (ElemType::F32Buf | ElemType::U64Buf))) =
+                infer_expr_type(&mc_it.receiver, ctx)
+        {
+            let is_mut = mc_it.method == "iter_mut";
+            let idx_name = idx_pat.ident.to_string();
+            reject_reserved_ident(&idx_name, ctx, "buf enum index")?;
+            reject_reserved_ident(&val_name, ctx, "buf enum val")?;
+            let buf_s = lower_expr(&mc_it.receiver, ctx, Some(ValueType::Elem(buf_kind)))?;
+            let lid = ctx.alloc_loop_id();
+            let btmp = format!("__beb_{lid}");
+            let (buf_ty_s, elem_ty, elem_blood, get_fn, set_fn) = if buf_kind == ElemType::F32Buf {
+                ("F32Buf", ElemType::F32, "f32", "f32_buf_get", "f32_buf_set")
+            } else {
+                ("U64Buf", ElemType::U64, "u64", "u64_buf_get", "u64_buf_set")
+            };
+            let lim_s = match take_opt {
+                Some(te) => {
+                    let ts = lower_expr(te, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({btmp}.len, {ts})")
+                }
+                None => format!("{btmp}.len"),
+            };
+            let snap = ctx.snapshot_scope();
+            let saved_wb = ctx.loop_writeback.take();
+            ctx.record_local_rebind(&idx_name);
+            ctx.record_local_rebind(&val_name);
+            ctx.var_types
+                .insert(idx_name.clone(), ValueType::Elem(ElemType::U64));
+            ctx.var_types
+                .insert(val_name.clone(), ValueType::Elem(elem_ty));
+            if is_mut {
+                if block_contains_loop_ctrl(&fl.body, true, true)
+                    || fl.body.stmts.iter().any(stmt_contains_return)
+                {
+                    ctx.loop_writeback = saved_wb;
+                    ctx.restore_scope(snap);
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`break`/`continue`/`return` inside `F32Buf`/`U64Buf` `.iter_mut().enumerate()` is unsupported"
+                            .into(),
+                    ));
+                }
+                let vtmp = format!("__bev_{lid}");
+                ctx.mut_ref_aliases
+                    .insert(val_name.clone(), (ValueType::Elem(elem_ty), vtmp.clone()));
+                let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+                ctx.loop_writeback = saved_wb;
+                ctx.restore_scope(snap);
+                let inner = inner_res?;
+                return Ok(Some(format!(
+                    "{pad}let {btmp}: {buf_ty_s} = {buf_s}\n\
+                     {pad}let __ben_{lid}: u64 = if {btmp}.ptr.is_null() {{ 0u64 }} else {{ {lim_s} }}\n\
+                     {pad}let __bei_{lid}: u64 = 0u64\n\
+                     {pad}while __bei_{lid} < __ben_{lid} {{\n\
+                     {pad}    let {idx_name}: u64 = __bei_{lid}\n\
+                     {pad}    __bei_{lid} += 1u64\n\
+                     {pad}    let {vtmp}: {elem_blood} = {get_fn}({btmp}, {idx_name})\n\
+                     {inner}\
+                     {pad}    {set_fn}({btmp}, {idx_name}, {vtmp})\n\
+                     {pad}}}\n"
+                )));
+            }
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_wb;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            return Ok(Some(format!(
+                "{pad}let {btmp}: {buf_ty_s} = {buf_s}\n\
+                 {pad}let __ben_{lid}: u64 = if {btmp}.ptr.is_null() {{ 0u64 }} else {{ {lim_s} }}\n\
+                 {pad}let __bei_{lid}: u64 = 0u64\n\
+                 {pad}while __bei_{lid} < __ben_{lid} {{\n\
+                 {pad}    let {idx_name}: u64 = __bei_{lid}\n\
+                 {pad}    __bei_{lid} += 1u64\n\
+                 {pad}    let {val_name}: {elem_blood} = {get_fn}({btmp}, {idx_name})\n\
+                 {inner}\
+                 {pad}}}\n"
+            )));
+        }
+    }
+
     // Pattern 0-opt-in-flatten:
     // `for cv in [opt_in_0, opt_in_1, ...].into_iter().flatten() { ... }`
     // Uses a real `while` loop so `break` and `continue` match exact Rust semantics.
@@ -4132,21 +4279,27 @@ fn lower_for_loop_tail(
             "non-range `for` loop".into(),
         ));
     };
-    let is_signed_range = matches!(
-        start.as_ref(),
-        Expr::Unary(ExprUnary {
-            op: UnOp::Neg(_),
-            ..
-        })
-    ) || matches!(
-        end.as_ref(),
-        Expr::Unary(ExprUnary {
-            op: UnOp::Neg(_),
-            ..
-        })
-    ) || infer_expr_type(start, ctx) == Some(ValueType::Elem(ElemType::I32))
-        || infer_expr_type(end, ctx) == Some(ValueType::Elem(ElemType::I32));
-    let (idx_elem, idx_blood, one_lit) = if is_signed_range {
+    let is_i64_range = infer_expr_type(start, ctx) == Some(ValueType::Elem(ElemType::I64))
+        || infer_expr_type(end, ctx) == Some(ValueType::Elem(ElemType::I64));
+    let is_i32_range = !is_i64_range
+        && (matches!(
+            start.as_ref(),
+            Expr::Unary(ExprUnary {
+                op: UnOp::Neg(_),
+                ..
+            })
+        ) || matches!(
+            end.as_ref(),
+            Expr::Unary(ExprUnary {
+                op: UnOp::Neg(_),
+                ..
+            })
+        ) || infer_expr_type(start, ctx) == Some(ValueType::Elem(ElemType::I32))
+            || infer_expr_type(end, ctx) == Some(ValueType::Elem(ElemType::I32)));
+    let is_signed_range = is_i64_range || is_i32_range;
+    let (idx_elem, idx_blood, one_lit) = if is_i64_range {
+        (ElemType::I64, "i64", "1i64")
+    } else if is_i32_range {
         (ElemType::I32, "i32", "1i32")
     } else {
         (ElemType::U64, "u64", "1u64")

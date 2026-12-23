@@ -311,16 +311,12 @@ fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Opti
                         .start
                         .as_deref()
                         .and_then(|e| infer_expr_type(e, ctx))
-                        .is_some_and(|t| {
-                            matches!(t, ValueType::Elem(ElemType::I32 | ElemType::I64))
-                        })
+                        .is_some_and(|t| !matches!(t, ValueType::Elem(ElemType::U64)))
                         || er
                             .end
                             .as_deref()
                             .and_then(|e| infer_expr_type(e, ctx))
-                            .is_some_and(|t| {
-                                matches!(t, ValueType::Elem(ElemType::I32 | ElemType::I64))
-                            });
+                            .is_some_and(|t| !matches!(t, ValueType::Elem(ElemType::U64)));
                     if !is_signed {
                         next_u64.insert(pi.ident.to_string());
                     }
@@ -333,10 +329,18 @@ fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Opti
                 }
                 scan_stmts(vname, &fl.body.stmts, &next_u64, ctx)
             }
-            Expr::Match(em) => em
-                .arms
-                .iter()
-                .find_map(|a| scan_expr(vname, &a.body, u64_loop_vars, ctx)),
+            Expr::Match(em) => em.arms.iter().find_map(|a| {
+                let mut pat_bound = HashSet::new();
+                collect_pat_idents(&a.pat, &mut pat_bound);
+                if pat_bound.contains(vname) {
+                    return None;
+                }
+                let mut next_u64 = u64_loop_vars.clone();
+                for b in &pat_bound {
+                    next_u64.remove(b);
+                }
+                scan_expr(vname, &a.body, &next_u64, ctx)
+            }),
             _ => None,
         }
     }
@@ -346,16 +350,17 @@ fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Opti
         u64_loop_vars: &HashSet<String>,
         ctx: &EmitCtx,
     ) -> Option<ValueType> {
+        let mut active_u64 = u64_loop_vars.clone();
         for st in stmts {
             match st {
                 Stmt::Expr(e, _) => {
-                    if let Some(vt) = scan_expr(vname, e, u64_loop_vars, ctx) {
+                    if let Some(vt) = scan_expr(vname, e, &active_u64, ctx) {
                         return Some(vt);
                     }
                 }
                 Stmt::Local(loc) => {
                     if let Some(init) = &loc.init
-                        && let Some(vt) = scan_expr(vname, &init.expr, u64_loop_vars, ctx)
+                        && let Some(vt) = scan_expr(vname, &init.expr, &active_u64, ctx)
                     {
                         return Some(vt);
                     }
@@ -363,6 +368,9 @@ fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Opti
                     collect_pat_idents(&loc.pat, &mut bound);
                     if bound.contains(vname) {
                         return None;
+                    }
+                    for b in &bound {
+                        active_u64.remove(b);
                     }
                 }
                 _ => {}
@@ -510,11 +518,13 @@ fn local_is_moved_into_returned_self_heap_field(
                 return None;
             };
             let fname = id.to_string();
-            if !ctx
+            let is_valid_moved = ctx
                 .current_self_field_types()
                 .get(&fname)
                 .is_some_and(|vt| vt.contains_heap(&ctx.helpers))
-            {
+                || (ctx.active_helper_struct.is_none()
+                    && ctx.fixed_vec_pair_fields.contains_key(&fname));
+            if !is_valid_moved {
                 return None;
             }
             matched_field = Some(fname);
@@ -608,9 +618,18 @@ fn try_lower_ctor_vec_with_capacity_pair(
     ) else {
         return Ok(None);
     };
-    let Some((hidx, fixed_len)) = ctx.active_fixed_vec_field(&target_field) else {
+    let (pair_fixed_len, helper_fixed) = if let Some(pair_len) =
+        (ctx.active_helper_struct.is_none())
+            .then(|| ctx.fixed_vec_pair_fields.get(&target_field).copied())
+            .flatten()
+    {
+        (Some(pair_len), None)
+    } else if let Some(hf) = ctx.active_fixed_vec_field(&target_field) {
+        (None, Some(hf))
+    } else {
         return Ok(None);
     };
+    let fixed_len = pair_fixed_len.unwrap_or_else(|| helper_fixed.unwrap().1);
     let Expr::Call(ec) = &*init.expr else {
         return Ok(None);
     };
@@ -670,6 +689,99 @@ fn try_lower_ctor_vec_with_capacity_pair(
         Expr::Reference(r) => &*r.expr,
         other => other,
     };
+    if let Some(pair_len) = pair_fixed_len {
+        let pad = "    ".repeat(indent);
+        let Expr::Range(ExprRange {
+            start: Some(st_e),
+            limits: RangeLimits::HalfOpen(_),
+            end: Some(en_e),
+            ..
+        }) = arr_expr
+        else {
+            return Ok(None);
+        };
+        if eval_const_usize(st_e, &ctx.int_consts) != Some(0)
+            || eval_const_usize(en_e, &ctx.int_consts) != Some(pair_len)
+        {
+            return Ok(None);
+        }
+        let Pat::Ident(k_pat) = &*fl.pat else {
+            return Ok(None);
+        };
+        let kname = k_pat.ident.to_string();
+        reject_reserved_ident(&kname, ctx, "vec pair init loop var")?;
+        reject_reserved_ident(&vname, ctx, "vec pair local")?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        let saved_fi = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
+        ctx.record_local_rebind(&kname);
+        ctx.var_types
+            .insert(kname.clone(), ValueType::Elem(ElemType::U64));
+        let prefix_stmts = &fl.body.stmts[..fl.body.stmts.len() - 1];
+        let mut body_lines = String::new();
+        let mut step_res = Ok(());
+        for (pi, pst) in prefix_stmts.iter().enumerate() {
+            match pst {
+                Stmt::Local(loc) => {
+                    match lower_local(loc, &prefix_stmts[pi + 1..], None, ctx, indent + 1) {
+                        Ok(Some(line)) => body_lines.push_str(&line),
+                        Ok(None) => {}
+                        Err(e) => {
+                            step_res = Err(e);
+                            break;
+                        }
+                    }
+                }
+                Stmt::Expr(e, _) => match lower_stmt_expr(e, ctx, indent + 1, None) {
+                    Ok(Some(code)) => body_lines.push_str(&code),
+                    Ok(None) => match lower_expr(e, ctx, None) {
+                        Ok(es) => writeln!(body_lines, "{pad}    {es}").unwrap(),
+                        Err(err) => {
+                            step_res = Err(err);
+                            break;
+                        }
+                    },
+                    Err(err) => {
+                        step_res = Err(err);
+                        break;
+                    }
+                },
+                _ => {
+                    step_res = Err(LowerError::UnsupportedConstruct(
+                        "unsupported statement inside `Vec::with_capacity` pair init loop".into(),
+                    ));
+                    break;
+                }
+            }
+        }
+        let push_res = step_res.and_then(|()| {
+            lower_expr(
+                &mc_push.args[0],
+                ctx,
+                Some(ValueType::Tuple2(ElemType::F32, ElemType::F32)),
+            )
+        });
+        ctx.in_primary_struct_field_init = saved_fi;
+        ctx.restore_scope(snap);
+        let push_s = push_res?;
+        ctx.record_local_rebind(&vname);
+        let blood_vname = bind_blood_local_name(&vname, ctx, "vec pair local")?;
+        ctx.var_types.insert(
+            vname,
+            ValueType::ArrayTuple2(ElemType::F32, ElemType::F32, pair_len),
+        );
+        return Ok(Some(format!(
+            "{pad}let {blood_vname}: [(f32, f32); {pair_len}] = [(0.0f32, 0.0f32); {pair_len}]\n\
+             {pad}let __vpi_{lid}: u64 = 0u64\n\
+             {pad}while __vpi_{lid} < {pair_len}u64 {{\n\
+             {pad}    let {kname}: u64 = __vpi_{lid}\n\
+             {body_lines}\
+             {pad}    {blood_vname}[__vpi_{lid}] = {push_s}\n\
+             {pad}    __vpi_{lid} += 1u64\n\
+             {pad}}}\n"
+        )));
+    }
+    let hidx = helper_fixed.unwrap().0;
     let arr_ty = infer_expr_type(arr_expr, ctx);
     let arr_len = match arr_ty {
         Some(ValueType::Array(_, n)) | Some(ValueType::ArrayTuple2(_, _, n)) => n,
@@ -2568,6 +2680,10 @@ pub(super) fn lower_local(
                         found_ty
                     } else if expr_ident_name(&init.expr).as_deref() == Some("None") {
                         infer_none_local_opt_type(&vname, remaining_stmts, ctx)
+                    } else if let Some(target_field) = moved_heap_field
+                        && matches!(&*init.expr, Expr::Macro(em) if em.mac.path.is_ident("vec"))
+                    {
+                        ctx.current_self_field_types().get(target_field).copied()
                     } else {
                         None
                     }
@@ -3624,6 +3740,47 @@ pub(super) fn lower_stmt_expr(
                      {pad}}}\n"
                 )));
             }
+            if mc.method == "swap" && mc.args.len() == 2 {
+                if let Some(ValueType::Array(elem_ty, arr_n)) = infer_expr_type(&mc.receiver, ctx) {
+                    if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "`.swap()` on an array of heap-owning buffers/helpers is unsupported"
+                                .into(),
+                        ));
+                    }
+                    let arr_s = lower_expr(&mc.receiver, ctx, None)?;
+                    let ia = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let ib = lower_expr(&mc.args[1], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let lid = ctx.alloc_loop_id();
+                    let bt = elem_ty.blood_name(&ctx.helpers);
+                    return Ok(Some(format!(
+                        "{pad}let __swa_{lid}: u64 = {ia}\n\
+                         {pad}let __swb_{lid}: u64 = {ib}\n\
+                         {pad}if __swa_{lid} < {arr_n}u64 && __swb_{lid} < {arr_n}u64 {{\n\
+                         {pad}    let __swt_{lid}: {bt} = {arr_s}[__swa_{lid}]\n\
+                         {pad}    {arr_s}[__swa_{lid}] = {arr_s}[__swb_{lid}]\n\
+                         {pad}    {arr_s}[__swb_{lid}] = __swt_{lid}\n\
+                         {pad}}}\n"
+                    )));
+                }
+                if infer_expr_type(&mc.receiver, ctx) == Some(ValueType::Elem(ElemType::F32Buf)) {
+                    let buf_s =
+                        lower_expr(&mc.receiver, ctx, Some(ValueType::Elem(ElemType::F32Buf)))?;
+                    let ia = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let ib = lower_expr(&mc.args[1], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let lid = ctx.alloc_loop_id();
+                    return Ok(Some(format!(
+                        "{pad}let __swbuf_{lid}: F32Buf = {buf_s}\n\
+                         {pad}let __swa_{lid}: u64 = {ia}\n\
+                         {pad}let __swb_{lid}: u64 = {ib}\n\
+                         {pad}if !__swbuf_{lid}.ptr.is_null() && __swa_{lid} < __swbuf_{lid}.len && __swb_{lid} < __swbuf_{lid}.len {{\n\
+                         {pad}    let __swt_{lid}: f32 = f32_buf_get(__swbuf_{lid}, __swa_{lid})\n\
+                         {pad}    f32_buf_set(__swbuf_{lid}, __swa_{lid}, f32_buf_get(__swbuf_{lid}, __swb_{lid}))\n\
+                         {pad}    f32_buf_set(__swbuf_{lid}, __swb_{lid}, __swt_{lid})\n\
+                         {pad}}}\n"
+                    )));
+                }
+            }
             if mc.method == "copy_within"
                 && mc.args.len() == 2
                 && let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(&mc.receiver, ctx)
@@ -4213,7 +4370,7 @@ pub(super) fn lower_if(
             .collect();
         ctx.in_ctor_return_expr = saved_cr;
         let pre_strs = pre_res?;
-        // `if [pre &&] let Some(x) = opt { ... }` on `OptF32`, `OptU8`, `OptU64`, or `OptArray`
+        // `if [pre &&] let Some(x) = opt { ... }` on `OptF32`, `OptF64`, `OptU8`, `OptU64`, or `OptArray`
         if post_guards.is_empty()
             && (pre_strs.is_empty() || if_expr.else_branch.is_none())
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
@@ -4222,6 +4379,7 @@ pub(super) fn lower_if(
             && let Pat::Ident(bpat) = &elems[0]
             && let Some(
                 opt_ty @ (ValueType::OptF32
+                | ValueType::OptF64
                 | ValueType::OptU8
                 | ValueType::OptU64
                 | ValueType::OptArray(_, _)),
@@ -4233,6 +4391,7 @@ pub(super) fn lower_if(
                 ValueType::OptU8 => ValueType::Elem(ElemType::U8),
                 ValueType::OptU64 => ValueType::Elem(ElemType::U64),
                 ValueType::OptF32 => ValueType::Elem(ElemType::F32),
+                ValueType::OptF64 => ValueType::Elem(ElemType::F64),
                 ValueType::OptArray(el, n) => ValueType::Array(el, n),
                 _ => unreachable!(),
             };
