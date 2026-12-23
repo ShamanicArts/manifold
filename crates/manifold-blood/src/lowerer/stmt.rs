@@ -887,6 +887,113 @@ pub(super) fn lower_local(
         ));
     };
 
+    // Static variable-length tuple3 slice match:
+    // `let pts: &[(f32, f32, T)] = match idx { 1 => &[(...), ...], _ => &[(...), ...] };`
+    if let Pat::Type(pt) = &local.pat
+        && let Pat::Ident(pi) = &*pt.pat
+        && let Type::Reference(r) = &*pt.ty
+        && r.mutability.is_none()
+        && let Type::Slice(sl) = &*r.elem
+        && let Type::Tuple(tup) = &*sl.elem
+        && tup.elems.len() == 3
+        && let (Some(ta), Some(tb), Some(tc)) = (
+            ElemType::from_syn(&tup.elems[0], &ctx.helper_map),
+            ElemType::from_syn(&tup.elems[1], &ctx.helper_map),
+            ElemType::from_syn(&tup.elems[2], &ctx.helper_map),
+        )
+        && !ValueType::Tuple3(ta, tb, tc).contains_heap(&ctx.helpers)
+        && let Expr::Match(em) = &*init.expr
+        && !em.arms.is_empty()
+    {
+        let vname = pi.ident.to_string();
+        reject_reserved_ident(&vname, ctx, "static tuple3 slice")?;
+        let mut arm_arrays: Vec<(&syn::Pat, &syn::ExprArray)> = Vec::with_capacity(em.arms.len());
+        let mut max_len = 0usize;
+        let mut ok = true;
+        for arm in &em.arms {
+            if arm.guard.is_some() {
+                ok = false;
+                break;
+            }
+            let body_ref = match &*arm.body {
+                Expr::Reference(er) if er.mutability.is_none() => &*er.expr,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            };
+            let Expr::Array(arr) = body_ref else {
+                ok = false;
+                break;
+            };
+            if arr.elems.is_empty() {
+                ok = false;
+                break;
+            }
+            max_len = max_len.max(arr.elems.len());
+            arm_arrays.push((&arm.pat, arr));
+        }
+        if ok && max_len > 0 && max_len <= 64 {
+            let Some(zero_tup) = ValueType::Tuple3(ta, tb, tc).default_zero_blood(&ctx.helpers)
+            else {
+                return Err(LowerError::UnsupportedConstruct(
+                    "static tuple3 slice element type has no zero placeholder".into(),
+                ));
+            };
+            let scr_ty = infer_expr_type(&em.expr, ctx);
+            let scr_s = lower_expr(&em.expr, ctx, scr_ty)?;
+            let lid = ctx.alloc_loop_id();
+            let scr_v = format!("__tsm_{lid}");
+            let arr_v = format!("__tsa_{lid}");
+            let len_v = format!("__tsl_{lid}");
+            let tup_ty_s = ValueType::Tuple3(ta, tb, tc).blood_name(&ctx.helpers);
+            let mut out = String::new();
+            writeln!(out, "{pad}let {scr_v} = {scr_s}").unwrap();
+            writeln!(
+                out,
+                "{pad}let {arr_v}: [{tup_ty_s}; {max_len}] = [{zero_tup}; {max_len}]"
+            )
+            .unwrap();
+            writeln!(out, "{pad}let {len_v}: u64 = 0u64").unwrap();
+            let mut first = true;
+            for (pat, arr) in arm_arrays {
+                let cond_opt = match_pat_condition(pat, &scr_v, scr_ty, ctx)?;
+                let mut items = Vec::with_capacity(max_len);
+                for el in &arr.elems {
+                    items.push(lower_expr(el, ctx, Some(ValueType::Tuple3(ta, tb, tc)))?);
+                }
+                while items.len() < max_len {
+                    items.push(zero_tup.clone());
+                }
+                let arr_lit = format!("[{}]", items.join(", "));
+                let alen = arr.elems.len();
+                match (first, cond_opt) {
+                    (true, Some(cond)) => {
+                        writeln!(out, "{pad}if {cond} {{").unwrap();
+                        first = false;
+                    }
+                    (false, Some(cond)) => {
+                        writeln!(out, "{pad}}} else if {cond} {{").unwrap();
+                    }
+                    (true, None) => {
+                        writeln!(out, "{pad}{{").unwrap();
+                        first = false;
+                    }
+                    (false, None) => {
+                        writeln!(out, "{pad}}} else {{").unwrap();
+                    }
+                }
+                writeln!(out, "{pad}    {arr_v} = {arr_lit}").unwrap();
+                writeln!(out, "{pad}    {len_v} = {alen}u64").unwrap();
+            }
+            writeln!(out, "{pad}}}").unwrap();
+            ctx.record_local_rebind(&vname);
+            ctx.static_tuple3_slices
+                .insert(vname, (arr_v, len_v, ta, tb, tc, max_len));
+            return Ok(Some(out));
+        }
+    }
+
     // Optional stereo output zeroing closure:
     // ONLY match when the closure body is proven to zero every channel with `fill(0.0)`
     // (`|band: &mut Option<&mut [&mut [f32]]>| { if let Some(out) = band.as_deref_mut() { for ch in out.iter_mut() { ... fill(0.0); } } }`).
@@ -4108,7 +4215,9 @@ pub(super) fn lower_match_stmt(
     let mut extra_closing_braces = 0usize;
     let mut cur_indent = indent;
     let mut is_branch_start = true;
-    for arm in &m.arms {
+    let arm_count = m.arms.len();
+    for (arm_idx, arm) in m.arms.iter().enumerate() {
+        let is_last_arm = arm_idx + 1 == arm_count;
         let cur_pad = "    ".repeat(cur_indent);
         let catch_all_bind: Option<String> = match &arm.pat {
             Pat::Ident(PatIdent {
@@ -4185,6 +4294,10 @@ pub(super) fn lower_match_stmt(
 
         let full_cond = match (pat_cond, guard_cond) {
             (Some(p), Some(g)) => Some(format!("({p}) && ({g})")),
+            // Exhaustive value-producing Rust `match` (e.g. covering all fieldless enum
+            // variants or `true`/`false` without `_ =>`): Blood requires a final `else`
+            // branch to yield a non-unit expression type.
+            (Some(_), None) if is_last_arm && !is_branch_start && expected.is_some() => None,
             (Some(p), None) => Some(p),
             (None, Some(g)) => Some(g),
             (None, None) => None,
@@ -4444,6 +4557,20 @@ pub(super) fn match_pat_condition(
             ..
         }) if ctx.const_types.contains_key(&ident.to_string()) => {
             Ok(Some(format!("{scr} == {ident}")))
+        }
+        Pat::Path(pp)
+            if pp.qself.is_none()
+                && pp.path.segments.len() == 2
+                && ctx.enum_variants.contains_key(&(
+                    pp.path.segments[0].ident.to_string(),
+                    pp.path.segments[1].ident.to_string(),
+                )) =>
+        {
+            let disc = ctx.enum_variants[&(
+                pp.path.segments[0].ident.to_string(),
+                pp.path.segments[1].ident.to_string(),
+            )];
+            Ok(Some(format!("{scr} == {disc}u8")))
         }
         Pat::Path(pp)
             if pp.qself.is_none()

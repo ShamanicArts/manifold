@@ -45,6 +45,10 @@ pub struct BloodNodeVtable {
     pub latency: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub tail: Option<unsafe extern "C" fn(BloodNodeHandle) -> u32>,
     pub set_transport: Option<unsafe extern "C" fn(u32, f64, f64, f64, u32, u32, u32)>,
+    /// Per-handle transport setter storing `TransportState` inside `InstanceMeta`
+    /// with zero global/TLS state and zero data races across concurrent audio threads.
+    pub set_handle_transport:
+        Option<unsafe extern "C" fn(BloodNodeHandle, u32, f64, f64, f64, u32, u32, u32)>,
     pub set_port_masks: Option<unsafe extern "C" fn(BloodNodeHandle, u32, u32)>,
     pub state_schema: Option<unsafe extern "C" fn(BloodNodeHandle) -> u64>,
     pub state_size: Option<unsafe extern "C" fn(BloodNodeHandle) -> usize>,
@@ -66,6 +70,8 @@ pub struct BloodNodeVtable {
             usize,
         ) -> u32,
     >,
+    /// Optional native `manifold-node-v1` control command receiver (`opcode`, `args`, `args_len`).
+    pub apply_command: Option<unsafe extern "C" fn(BloodNodeHandle, u32, *const f32, usize) -> u32>,
 }
 
 impl BloodNodeVtable {

@@ -98,6 +98,9 @@ fn wrap_unit_f64(p_in: f64) -> f64 {
 @inline
 fn rem_euclid_f64(a: f64, b: f64) -> f64 {
     let bm: f64 = abs_f64(b)
+    if bm == 0.0 || !is_finite_f64(bm) {
+        return 0.0 / 0.0
+    }
     let r: f64 = a - std.f64.floor(a / bm) * bm
     if r < 0.0 { r + bm } else if r >= bm { r - bm } else { r }
 }
@@ -246,6 +249,96 @@ fn sat_sub_u64(a: u64, b: u64) -> u64 {
 }
 
 @inline @overflow(wrap)
+fn f32_to_u64_sat(x: f32) -> u64 {
+    if !(x > 0.0f32) {
+        0u64
+    } else if x >= 18446744073709551616.0f32 {
+        0xffff_ffff_ffff_ffffu64
+    } else {
+        x.to_u64()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_u64_sat(x: f64) -> u64 {
+    if !(x > 0.0) {
+        0u64
+    } else if x >= 18446744073709551616.0 {
+        0xffff_ffff_ffff_ffffu64
+    } else {
+        x.to_u64()
+    }
+}
+
+@inline @overflow(wrap)
+fn f32_to_u32_sat(x: f32) -> u32 {
+    if !(x > 0.0f32) {
+        0u32
+    } else if x >= 4294967296.0f32 {
+        0xffff_ffffu32
+    } else {
+        x.to_u32()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_u32_sat(x: f64) -> u32 {
+    if !(x > 0.0) {
+        0u32
+    } else if x >= 4294967296.0 {
+        0xffff_ffffu32
+    } else {
+        x.to_u32()
+    }
+}
+
+@inline @overflow(wrap)
+fn f32_to_u8_sat(x: f32) -> u8 {
+    if !(x > 0.0f32) {
+        0u8
+    } else if x >= 255.0f32 {
+        255u8
+    } else {
+        x.to_u8()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_u8_sat(x: f64) -> u8 {
+    if !(x > 0.0) {
+        0u8
+    } else if x >= 255.0 {
+        255u8
+    } else {
+        x.to_u8()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct TransportState {
+    playing: bool,
+    tempo_bpm: f64,
+    ppq_position: f64,
+    bar_start_ppq: f64,
+    time_sig_num: u16,
+    time_sig_den: u16,
+    valid: bool,
+}
+
+@inline
+fn transport_default() -> TransportState {
+    TransportState {
+        playing: false,
+        tempo_bpm: 120.0,
+        ppq_position: 0.0,
+        bar_start_ppq: 0.0,
+        time_sig_num: 4u16,
+        time_sig_den: 4u16,
+        valid: false,
+    }
+}
+
+@inline @overflow(wrap)
 fn fast_exp2(x_in: f32) -> f32 {
     let x: f32 = clamp_f32(x_in, -126.0f32, 126.0f32)
     let xi: f32 = std.f32.floor(x)
@@ -273,6 +366,17 @@ fn fast_db_to_lin(db: f32) -> f32 {
 @inline @overflow(wrap)
 fn fast_lin_to_db(x: f32) -> f32 {
     fast_log2(x) * 6.0206f32
+}
+
+@inline @overflow(wrap)
+fn fast_powf_unit(u: f32, exp: f32) -> f32 {
+    if u <= 0.0f32 {
+        0.0f32
+    } else if u >= 1.0f32 {
+        1.0f32
+    } else {
+        clamp_f32(fast_exp2(exp * fast_log2(u)), 0.0f32, 1.0f32)
+    }
 }
 
 @inline

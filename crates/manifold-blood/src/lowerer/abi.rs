@@ -460,6 +460,12 @@ pub(super) fn emit_process_planar(
         .insert("frames".into(), ValueType::Elem(ElemType::U64));
 
     let mut params = vec![format!("mut __self: {}", ctx.struct_name)];
+    if let Some(tparam) = ctx.port_plan.transport_param.clone() {
+        reject_reserved_ident(&tparam, ctx, "transport parameter")?;
+        ctx.var_types
+            .insert(tparam.clone(), ValueType::Elem(ElemType::TransportState));
+        params.push(format!("{tparam}: TransportState"));
+    }
     for inp in &ctx.port_plan.inputs {
         for ptr_name in &inp.blood_ptrs {
             params.push(format!("{ptr_name}: std.ffi.Ptr<f32>"));
@@ -497,6 +503,10 @@ pub(super) fn emit_abi_exports(
     has_latency_method: bool,
     tail_method_is_u64: bool,
     has_send_event_method: bool,
+    uses_transport: bool,
+    has_apply_host_transport: bool,
+    has_apply_command: bool,
+    resource_takes_meta: &[bool],
     uses_ring: bool,
     ctor_sr_type: Option<ElemType>,
     oversample_wrap: Option<OversampleWrapSpec>,
@@ -929,7 +939,17 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              \x20       let dsp: {struct_name} = dsp_ptr.read()"
         )
         .unwrap();
+        if has_apply_host_transport {
+            writeln!(
+                lines,
+                "        dsp_apply_host_transport(mut dsp, meta.transport)"
+            )
+            .unwrap();
+        }
         let mut args = vec!["mut dsp".to_string()];
+        if port_plan.transport_param.is_some() {
+            args.push("meta.transport".to_string());
+        }
         for (pidx, inp) in port_plan.inputs.iter().enumerate() {
             let bit = 1u32 << pidx;
             for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
@@ -1198,6 +1218,9 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         vec!["mut dsp".to_string()]
     };
     let mut budget_test_args = budget_call_args.clone();
+    if oversample_wrap.is_none() && port_plan.transport_param.is_some() {
+        budget_call_args.push("transport_default()".to_string());
+    }
     let mut budget_ptr_decls = String::new();
     let mut budget_init_loop = String::new();
     let mut budget_const_casts = String::new();
@@ -1656,17 +1679,35 @@ pub fn manifold_node_import_state(
         String::new()
     };
     let resource_exports = if !config.resource_receivers.is_empty() {
+        let any_takes_meta = resource_takes_meta.iter().any(|&b| b);
+        let meta_null_check = if any_takes_meta {
+            "    if mlen > 0u64 && meta_ptr.is_null() { return 0u32 }\n"
+        } else {
+            ""
+        };
         let mut dispatch = String::new();
         for (idx, rr) in config.resource_receivers.iter().enumerate() {
             let kw = if idx == 0 { "if" } else { "else if" };
-            writeln!(
-                dispatch,
-                "        {kw} slot == {}u32 && kind == {}u32 {{\n\
-                 \x20           res = dsp_{}(mut dsp, data_ptr, dlen)\n\
-                 \x20       }}",
-                rr.slot, rr.kind, rr.method
-            )
-            .unwrap();
+            let takes_meta = resource_takes_meta.get(idx).copied().unwrap_or(false);
+            if takes_meta {
+                writeln!(
+                    dispatch,
+                    "        {kw} slot == {}u32 && kind == {}u32 {{\n\
+                     \x20           res = dsp_{}(mut dsp, meta_ptr, mlen, data_ptr, dlen)\n\
+                     \x20       }}",
+                    rr.slot, rr.kind, rr.method
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    dispatch,
+                    "        {kw} slot == {}u32 && kind == {}u32 {{\n\
+                     \x20           res = dsp_{}(mut dsp, data_ptr, dlen)\n\
+                     \x20       }}",
+                    rr.slot, rr.kind, rr.method
+                )
+                .unwrap();
+            }
         }
         format!(
             r#"
@@ -1681,9 +1722,10 @@ pub fn manifold_node_receive_resource(
     data_len: std.ffi.CSize
 ) -> u32 {{
     let _ = meta_ptr
-    let _ = meta_len
+    let mlen: u64 = meta_len.to_u64()
+    let _ = mlen
     if handle.is_null() {{ return 0u32 }}
-    let dlen: u64 = data_len.to_u64()
+{meta_null_check}    let dlen: u64 = data_len.to_u64()
     if dlen > 0u64 && data_ptr.is_null() {{ return 0u32 }}
     let ok: bool = provide {{ std.Unsafe }} {{
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
@@ -1700,6 +1742,82 @@ pub fn manifold_node_receive_resource(
         )
     } else {
         String::new()
+    };
+    let transport_export = if uses_transport {
+        r#"
+@export("manifold_node_set_handle_transport")
+pub fn manifold_node_set_handle_transport(
+    handle: std.ffi.MutPtr<u8>,
+    playing: u32,
+    tempo_bpm: f64,
+    ppq_position: f64,
+    bar_start_ppq: f64,
+    time_sig_num: u32,
+    time_sig_den: u32,
+    valid: u32
+) {
+    if handle.is_null() { return }
+    provide { std.Unsafe } {
+        let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
+        let meta: InstanceMeta = meta_ptr.read()
+        meta.transport = TransportState {
+            playing: playing != 0u32,
+            tempo_bpm: tempo_bpm,
+            ppq_position: ppq_position,
+            bar_start_ppq: bar_start_ppq,
+            time_sig_num: min_u32(time_sig_num, 65535u32).to_u16(),
+            time_sig_den: min_u32(time_sig_den, 65535u32).to_u16(),
+            valid: valid != 0u32,
+        }
+        meta_ptr.write(meta)
+    }
+}
+"#
+        .to_string()
+    } else {
+        String::new()
+    };
+    let command_export = if has_apply_command {
+        format!(
+            r#"
+@export("manifold_node_apply_command")
+pub fn manifold_node_apply_command(
+    handle: std.ffi.MutPtr<u8>,
+    opcode: u32,
+    args_ptr: std.ffi.Ptr<f32>,
+    args_len: std.ffi.CSize
+) -> u32 {{
+    if handle.is_null() {{ return 0u32 }}
+    let alen: u64 = args_len.to_u64()
+    if alen > 0u64 && args_ptr.is_null() {{ return 0u32 }}
+    let ok: bool = provide {{ std.Unsafe }} {{
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        let res: bool = dsp_apply_command(mut dsp, opcode, args_ptr, alen)
+        dsp_ptr.write(dsp)
+        res
+    }}
+    if ok {{ 1u32 }} else {{ 0u32 }}
+}}
+"#
+        )
+    } else {
+        String::new()
+    };
+    let meta_transport_init = if uses_transport {
+        "\n            transport: transport_default(),"
+    } else {
+        ""
+    };
+    let root_transport_call = if uses_transport {
+        "        manifold_node_set_handle_transport(h, 0u32, 120.0, 0.0, 0.0, 4u32, 4u32, 0u32)\n"
+    } else {
+        ""
+    };
+    let root_command_call = if has_apply_command {
+        "        let _ = manifold_node_apply_command(h, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
+    } else {
+        ""
     };
     let send_event_export = if has_send_event_method {
         format!(
@@ -1799,7 +1917,7 @@ pub fn manifold_node_create(
             connected_in_mask: 0xffff_ffffu32,
             connected_out_mask: 0xffff_ffffu32,
             os_factor: os_factor,
-            os_latency: os_lat,
+            os_latency: os_lat,{meta_transport_init}
         }}
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(raw_ptr.raw())
         meta_ptr.write(meta)
@@ -1907,7 +2025,7 @@ pub fn manifold_node_latency(handle: std.ffi.MutPtr<u8>) -> u32 {{
 pub fn manifold_node_tail(handle: std.ffi.MutPtr<u8>) -> u32 {{
 {tail_body}
 }}
-{state_handoff_exports}{resource_exports}
+{state_handoff_exports}{resource_exports}{transport_export}{command_export}
 @export("manifold_node_root")
 pub fn root(flag: u32) -> u32 {{
     if flag == 0x4d4e_5631 {{
@@ -1934,7 +2052,7 @@ pub fn root(flag: u32) -> u32 {{
         let _ = manifold_node_meter(h, std.ffi.CSize.from_u64(0u64))
         let _ = manifold_node_latency(h)
         let _ = manifold_node_tail(h)
-{root_state_calls}{root_resource_call}        manifold_node_destroy(h)
+{root_state_calls}{root_resource_call}{root_transport_call}{root_command_call}        manifold_node_destroy(h)
     }}
     1u32
 }}

@@ -85,6 +85,10 @@ pub(super) struct FnScope {
     /// Mutable `&mut [f32]` slice view directly into a caller's fixed `[f32; N]` place (zero-copy closure):
     /// maps param name -> `(arr_place_expr, off_expr, len_expr, static_cap)`.
     pub(super) mut_slice_f32_views: HashMap<String, (String, String, String, usize)>,
+    /// Static variable-length tuple3 slice literal (`let pts: &[(f32, f32, T)] = match ...`):
+    /// maps local name -> `(arr_var, len_var, ta, tb, tc, cap)`.
+    pub(super) static_tuple3_slices:
+        HashMap<String, (String, String, ElemType, ElemType, ElemType, usize)>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,
@@ -107,6 +111,8 @@ pub(super) struct EmitCtx {
     pub(super) helpers: Vec<HelperStructInfo>,
     pub(super) helper_map: HashMap<String, usize>,
     pub(super) type_aliases: HashMap<String, ValueType>,
+    /// Fieldless enum variants (`(EnumName, VariantName) -> u8` discriminant).
+    pub(super) enum_variants: HashMap<(String, String), u8>,
     pub(super) active_helper_struct: Option<usize>,
     pub(super) const_types: HashMap<String, ValueType>,
     pub(super) int_consts: HashMap<String, usize>,
@@ -247,6 +253,7 @@ impl EmitCtx {
         self.scope.slice_f32_params.remove(name);
         self.scope.slice_f32_views.remove(name);
         self.scope.mut_slice_f32_views.remove(name);
+        self.scope.static_tuple3_slices.remove(name);
         self.scope.active_opt_output_ports.remove(name);
         self.scope.opt_single_output_buf.remove(name);
         self.scope.zero_band_closures.remove(name);

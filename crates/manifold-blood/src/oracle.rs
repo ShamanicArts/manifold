@@ -267,6 +267,11 @@ where
     {
         scenarios.push(res_sc);
     }
+    if let Some(tc_sc) =
+        run_transport_and_commands_scenario(reference, candidate, sample_rate, thresholds)
+    {
+        scenarios.push(tc_sc);
+    }
 
     let mut worst_max = 0.0_f32;
     let mut worst_rms = 0.0_f64;
@@ -1331,28 +1336,37 @@ fn run_resource_receiver_scenario(
     let Ok(mut rn) = reference.prepare(&cfg, sample_rate, 256) else {
         return None;
     };
-    let probes: &[(u32, &[f32])] = &[
+    let probes: &[(u32, &[f32], &[f32])] = &[
         (
             manifold_node::resource::MODAL_TABLE,
+            &[],
             &[
                 1.0, 0.85, 0.9, 2.37, 0.55, 0.65, 4.19, 0.35, 0.45, 7.11, 0.22, 0.25,
             ],
         ),
         (
             manifold_node::resource::TAP_TABLE,
+            &[],
             &[
                 4.5, 6.2, 0.85, 11.3, 13.7, -0.65, 22.1, 25.4, 0.50, 39.8, 43.2, -0.35,
             ],
         ),
+        (
+            manifold_node::resource::MSEG_POINTS,
+            &[2.0, 1.0, 2.0],
+            &[
+                0.0, 0.0, -0.35, 0.25, 1.0, 0.4, 0.65, 0.45, 0.0, 1.0, 0.0, 0.3,
+            ],
+        ),
     ];
-    let mut accepted: Option<(u32, &[f32])> = None;
-    for &(kind, payload) in probes {
-        if rn.receive_resource(0, kind, &[], payload) {
-            accepted = Some((kind, payload));
+    let mut accepted: Option<(u32, &[f32], &[f32])> = None;
+    for &(kind, meta, payload) in probes {
+        if rn.receive_resource(0, kind, meta, payload) {
+            accepted = Some((kind, meta, payload));
             break;
         }
     }
-    let (kind, payload) = accepted?;
+    let (kind, meta, payload) = accepted?;
 
     let Ok(mut cn) = candidate.prepare(&cfg, sample_rate, 256) else {
         return Some(failed(
@@ -1360,7 +1374,7 @@ fn run_resource_receiver_scenario(
             "candidate prepare() failed",
         ));
     };
-    if !cn.receive_resource(0, kind, &[], payload) {
+    if !cn.receive_resource(0, kind, meta, payload) {
         return Some(failed(
             "receive_resource_tables",
             format!("candidate rejected valid resource kind={kind} that reference accepted"),
@@ -1368,19 +1382,53 @@ fn run_resource_receiver_scenario(
     }
 
     // Verify both reject malformed payloads identically.
-    let bad_cases: &[(&str, u32, u32, &[f32])] = &[
-        ("short_payload", 0, kind, &[1.0, 2.0]),
-        ("nan_payload", 0, kind, &[1.0, f32::NAN, 0.5]),
-        ("wrong_slot", 7, kind, payload),
-        ("wrong_kind", 0, 0xdead_beef, payload),
+    struct BadResource<'a> {
+        label: &'static str,
+        slot: u32,
+        kind: u32,
+        meta: &'a [f32],
+        data: &'a [f32],
+    }
+    let bad_cases = [
+        BadResource {
+            label: "short_payload",
+            slot: 0,
+            kind,
+            meta,
+            data: &[1.0, 2.0],
+        },
+        BadResource {
+            label: "nan_payload",
+            slot: 0,
+            kind,
+            meta,
+            data: &[1.0, f32::NAN, 0.5],
+        },
+        BadResource {
+            label: "wrong_slot",
+            slot: 7,
+            kind,
+            meta,
+            data: payload,
+        },
+        BadResource {
+            label: "wrong_kind",
+            slot: 0,
+            kind: 0xdead_beef,
+            meta,
+            data: payload,
+        },
     ];
-    for &(label, slot, bad_kind, data) in bad_cases {
-        let r_bad = rn.receive_resource(slot, bad_kind, &[], data);
-        let c_bad = cn.receive_resource(slot, bad_kind, &[], data);
+    for bc in bad_cases {
+        let r_bad = rn.receive_resource(bc.slot, bc.kind, bc.meta, bc.data);
+        let c_bad = cn.receive_resource(bc.slot, bc.kind, bc.meta, bc.data);
         if r_bad != c_bad {
             return Some(failed(
                 "receive_resource_tables",
-                format!("malformed resource `{label}` mismatch: rust={r_bad}, blood={c_bad}"),
+                format!(
+                    "malformed resource `{}` mismatch: rust={r_bad}, blood={c_bad}",
+                    bc.label
+                ),
             ));
         }
     }
@@ -1421,6 +1469,237 @@ fn run_resource_receiver_scenario(
         }
     }
     Some(acc.finish("receive_resource_tables", thresholds))
+}
+
+/// Probes host `TransportState` delivery (`valid`, `playing`, `tempo_bpm`, `ppq_position`)
+/// and control `apply_command(opcode, args)` parity. Activates automatically whenever the
+/// reference node either accepts a probed command or responds to host transport changes.
+fn run_transport_and_commands_scenario(
+    reference: &dyn CustomNodeFactory,
+    candidate: &dyn CustomNodeFactory,
+    sample_rate: f32,
+    thresholds: OracleThresholds,
+) -> Option<ScenarioResult> {
+    let spec = reference.spec();
+    let cfg = non_default_config(spec);
+    let Ok(mut probe_a) = reference.prepare(&cfg, sample_rate, 256) else {
+        return None;
+    };
+    let Ok(mut probe_b) = reference.prepare(&cfg, sample_rate, 256) else {
+        return None;
+    };
+
+    // Enable host-sync / LFO-like parameters on probe nodes if present so transport-synced
+    // modes are genuinely exercised.
+    let configure_sync = |node: &mut dyn CustomNode| {
+        for p in &spec.parameters {
+            match p.name.as_str() {
+                "sync" | "loop" => {
+                    let _ = node.set_parameter(p.id, p.max);
+                }
+                "mode" => {
+                    // MSEG mode 2 = Host-Synced LFO
+                    let _ = node.set_parameter(p.id, 2.0_f32.clamp(p.min, p.max));
+                }
+                "smoothMs" => {
+                    let _ = node.set_parameter(p.id, 0.0_f32.clamp(p.min, p.max));
+                }
+                _ => {}
+            }
+        }
+    };
+    configure_sync(&mut *probe_a);
+    configure_sync(&mut *probe_b);
+
+    let cmd_payload: &[f32] = &[0.0, 0.1, 2.0, 1.25, 0.9, 1.0, 2.5, 0.2, 3.0, 4.0, 0.75, 0.0];
+    let accepts_cmd = probe_a.apply_command(1, cmd_payload);
+
+    // Check whether host TransportState changes the reference output.
+    let frames = 128usize;
+    let in_l = [0.0_f32; 128];
+    let in_r = [0.0_f32; 128];
+    let prepared = prepare_inputs(spec, &in_l, &in_r);
+    let (mut a_l, mut a_r) = alloc_out0(spec, frames);
+    let mut a_ex = alloc_extra_outputs(spec, frames);
+    let (mut b_l, mut b_r) = alloc_out0(spec, frames);
+    let mut b_ex = alloc_extra_outputs(spec, frames);
+    let tr_active = manifold_node::TransportState {
+        playing: true,
+        tempo_bpm: 132.0,
+        ppq_position: 1.37,
+        bar_start_ppq: 0.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        valid: true,
+    };
+    let tr_alt = manifold_node::TransportState {
+        playing: true,
+        tempo_bpm: 96.0,
+        ppq_position: 2.81,
+        bar_start_ppq: 0.0,
+        time_sig_num: 3,
+        time_sig_den: 4,
+        valid: true,
+    };
+    let in_count = spec.inputs.len().min(MAX_CUSTOM_PORTS);
+    let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
+    let in_mask = if in_count == 0 {
+        0u32
+    } else {
+        (1u32 << in_count) - 1
+    };
+    let out_mask = if out_count == 0 {
+        0u32
+    } else {
+        (1u32 << out_count) - 1
+    };
+    process_one_precomputed_masks_with_transport(
+        spec,
+        &mut *probe_a,
+        sample_rate,
+        frames,
+        &prepared,
+        in_mask,
+        out_mask,
+        tr_active,
+        &mut a_l,
+        &mut a_r,
+        &mut a_ex,
+    );
+    process_one_precomputed_masks_with_transport(
+        spec,
+        &mut *probe_b,
+        sample_rate,
+        frames,
+        &prepared,
+        in_mask,
+        out_mask,
+        tr_alt,
+        &mut b_l,
+        &mut b_r,
+        &mut b_ex,
+    );
+    let transport_sensitive = a_l
+        .iter()
+        .zip(&b_l)
+        .chain(a_r.iter().zip(&b_r))
+        .any(|(x, y)| (x - y).abs() > 1e-6);
+
+    if !accepts_cmd && !transport_sensitive {
+        return None;
+    }
+
+    let (Ok(mut rn), Ok(mut cn)) = (
+        reference.prepare(&cfg, sample_rate, 256),
+        candidate.prepare(&cfg, sample_rate, 256),
+    ) else {
+        return Some(failed("transport_and_commands", "prepare() failed"));
+    };
+    configure_sync(&mut *rn);
+    configure_sync(&mut *cn);
+
+    // 1. Exercise malformed and valid `apply_command` payloads (malformed first so valid
+    //    custom data remains active for the subsequent transport render).
+    if accepts_cmd {
+        let bad_cmds: &[(&str, u32, &[f32])] = &[
+            ("unknown_opcode", 999, cmd_payload),
+            ("empty_args", 1, &[]),
+            ("misaligned_args", 1, &[0.0, 0.5]),
+            ("nan_args", 1, &[0.0, f32::NAN, 0.0]),
+        ];
+        for &(label, op, args) in bad_cmds {
+            let r_bad = rn.apply_command(op, args);
+            let c_bad = cn.apply_command(op, args);
+            if r_bad != c_bad {
+                return Some(failed(
+                    "transport_and_commands",
+                    format!(
+                        "malformed apply_command `{label}` mismatch: rust={r_bad}, blood={c_bad}"
+                    ),
+                ));
+            }
+        }
+        let r_ok = rn.apply_command(1, cmd_payload);
+        let c_ok = cn.apply_command(1, cmd_payload);
+        if r_ok != c_ok || !c_ok {
+            return Some(failed(
+                "transport_and_commands",
+                format!("valid apply_command(1) mismatch: rust={r_ok}, blood={c_ok}"),
+            ));
+        }
+    }
+
+    // 2. Render across playing, jumped PPQ, paused, and invalid transport states.
+    let transports = [
+        tr_active,
+        manifold_node::TransportState {
+            playing: true,
+            tempo_bpm: 132.0,
+            ppq_position: 2.12,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        },
+        manifold_node::TransportState {
+            playing: false,
+            tempo_bpm: 132.0,
+            ppq_position: 2.75,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        },
+        manifold_node::TransportState::inactive(),
+    ];
+    let mut acc = DiffAccum::default();
+    let (mut rl, mut rr) = alloc_out0(spec, frames);
+    let mut rex = alloc_extra_outputs(spec, frames);
+    let (mut cl, mut cr) = alloc_out0(spec, frames);
+    let mut cex = alloc_extra_outputs(spec, frames);
+    for (step, tr) in transports.iter().enumerate() {
+        process_one_precomputed_masks_with_transport(
+            spec,
+            &mut *rn,
+            sample_rate,
+            frames,
+            &prepared,
+            in_mask,
+            out_mask,
+            *tr,
+            &mut rl,
+            &mut rr,
+            &mut rex,
+        );
+        process_one_precomputed_masks_with_transport(
+            spec,
+            &mut *cn,
+            sample_rate,
+            frames,
+            &prepared,
+            in_mask,
+            out_mask,
+            *tr,
+            &mut cl,
+            &mut cr,
+            &mut cex,
+        );
+        if let Err(msg) = compare_output_buffers(
+            spec, frames, &rl, &rr, &rex, &cl, &cr, &cex, &mut *rn, &mut *cn, &mut acc, thresholds,
+        ) {
+            return Some(failed(
+                "transport_and_commands",
+                format!("transport step {step}: {msg}"),
+            ));
+        }
+        if let Err(msg) = check_all_meter_bands(&*rn, &*cn, thresholds.max_abs_diff) {
+            return Some(failed(
+                "transport_and_commands",
+                format!("transport step {step} meter: {msg}"),
+            ));
+        }
+    }
+    Some(acc.finish("transport_and_commands", thresholds))
 }
 
 fn run_midi_events_scenario(
@@ -1731,6 +2010,35 @@ fn process_one_precomputed_masks(
     out_r: &mut [f32],
     extra_outputs: &mut [Vec<f32>],
 ) {
+    process_one_precomputed_masks_with_transport(
+        spec,
+        node,
+        sample_rate,
+        frames,
+        prepared_inputs,
+        in_mask,
+        out_mask,
+        manifold_node::TransportState::inactive(),
+        out_l,
+        out_r,
+        extra_outputs,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_one_precomputed_masks_with_transport(
+    spec: &CustomNodeSpec,
+    node: &mut dyn CustomNode,
+    sample_rate: f32,
+    frames: usize,
+    prepared_inputs: &[PortInputBuf],
+    in_mask: u32,
+    out_mask: u32,
+    transport: manifold_node::TransportState,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    extra_outputs: &mut [Vec<f32>],
+) {
     let max_in = spec.inputs.len().min(MAX_CUSTOM_PORTS);
     let max_out = spec.outputs.len().min(MAX_CUSTOM_PORTS);
     let in_count = (0..max_in)
@@ -1806,7 +2114,8 @@ fn process_one_precomputed_masks(
         out_l,
         out_r,
         extra_slice,
-    );
+    )
+    .with_transport(transport);
     node.process(&mut ctx);
 }
 
@@ -1973,6 +2282,26 @@ fn step_and_compare_port_masks(
         &mut c_extra,
     );
 
+    compare_output_buffers(
+        spec, frames, &rl, &rr, &r_extra, &cl, &cr, &c_extra, rn, cn, acc, thresholds,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_output_buffers(
+    spec: &CustomNodeSpec,
+    frames: usize,
+    rl: &[f32],
+    rr: &[f32],
+    r_extra: &[Vec<f32>],
+    cl: &[f32],
+    cr: &[f32],
+    c_extra: &[Vec<f32>],
+    rn: &mut dyn CustomNode,
+    cn: &mut dyn CustomNode,
+    acc: &mut DiffAccum,
+    thresholds: OracleThresholds,
+) -> Result<(), String> {
     if let Some(out0) = spec.outputs.first() {
         match out0.signal {
             SignalKind::Audio => {

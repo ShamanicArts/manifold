@@ -474,6 +474,7 @@ unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtabl
         latency: opt!(b"manifold_node_latency\0"),
         tail: opt!(b"manifold_node_tail\0"),
         set_transport: opt!(b"manifold_node_set_transport\0"),
+        set_handle_transport: opt!(b"manifold_node_set_handle_transport\0"),
         set_port_masks: opt!(b"manifold_node_set_port_masks\0"),
         state_schema: opt!(b"manifold_node_state_schema\0"),
         state_size: opt!(b"manifold_node_state_size\0"),
@@ -481,6 +482,7 @@ unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtabl
         import_state: opt!(b"manifold_node_import_state\0"),
         transfer_state: opt!(b"manifold_node_transfer_state\0"),
         receive_resource: opt!(b"manifold_node_receive_resource\0"),
+        apply_command: opt!(b"manifold_node_apply_command\0"),
     })
 }
 
