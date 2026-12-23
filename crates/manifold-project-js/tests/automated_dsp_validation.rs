@@ -11,6 +11,12 @@ use manifold_project_js::validation::{DspValidationConfig, validate_device_packa
 
 const KOTO_HARP_BYTES: &[u8] = include_bytes!("fixtures/koto-harp.manifold.json");
 const VELVET_CHAMBER_BYTES: &[u8] = include_bytes!("fixtures/velvet-chamber.manifold.json");
+const GLASS_VIOLA_BYTES: &[u8] = include_bytes!("fixtures/glass-viola.manifold.json");
+const GLASS_VIOLA_UNSAFE_BYTES: &[u8] =
+    include_bytes!("fixtures/glass-viola-unsafe-refusal.manifold.json");
+const SPECTRAL_RESYNTH_BYTES: &[u8] = include_bytes!("fixtures/spectral-resynth.manifold.json");
+const SPECTRAL_MISSING_SOURCE_BYTES: &[u8] =
+    include_bytes!("fixtures/spectral-resynth-missing-source-refusal.manifold.json");
 const RUNAWAY_REFUSAL_BYTES: &[u8] = include_bytes!("fixtures/runaway-gain-refusal.manifold.json");
 
 fn full_registry() -> Arc<NodeRegistry> {
@@ -117,5 +123,170 @@ fn intentional_refusal_cases_fail_with_revision_tagged_diagnostics() {
         "refusal diagnostics PASS:\n  runaway: {}\n  budget: {}",
         runaway.to_json(),
         over_budget.to_json()
+    );
+}
+
+#[test]
+fn new_devices_pass_automated_validation_preset_sweep_and_malformed_state_controls() {
+    let registry = full_registry();
+    let cfg = DspValidationConfig::default();
+
+    // 1. Full automated DSP validation + preset sweep on Glass Viola (`#63`).
+    let viola = validate_device_package(GLASS_VIOLA_BYTES, &registry, &cfg)
+        .expect("glass-viola must pass automated DSP validation");
+    assert_eq!(viola.device_kind, "instrument");
+    assert_eq!(viola.input_channels, 0);
+    assert_eq!(viola.output_channels, 2);
+    assert_eq!(viola.control_count, 12);
+    assert_eq!(viola.latency_samples, 0);
+    assert!(viola.silence_peak <= cfg.max_silence_peak);
+    assert!(viola.excitation_peak >= cfg.min_excitation_peak);
+    assert!(viola.excitation_peak <= cfg.max_excitation_peak);
+    assert!(viola.extreme_min_peak > 0.0 && viola.extreme_min_peak <= cfg.max_extreme_peak);
+    assert!(viola.extreme_max_peak > 0.0 && viola.extreme_max_peak <= cfg.max_extreme_peak);
+    assert_eq!(viola.native_pcm_sha256, viola.repeat_pcm_sha256);
+    assert_eq!(viola.native_pcm_sha256, viola.offline_pcm_sha256);
+    assert_eq!(viola.preset_peaks.len(), 2);
+    assert_eq!(viola.preset_peaks[0].0, "Concert Glass Viola");
+    assert_eq!(viola.preset_peaks[1].0, "Sul Ponticello Cello");
+    assert!(viola.preset_peaks[0].1 >= cfg.min_excitation_peak);
+    assert!(viola.preset_peaks[1].1 >= cfg.min_excitation_peak);
+    assert!(
+        (viola.preset_peaks[0].1 - viola.preset_peaks[1].1).abs() > 1e-3,
+        "Glass Viola presets must produce distinct audible responses: {:?}",
+        viola.preset_peaks
+    );
+    assert!(viola.resource_total_bytes <= cfg.resource_limits.max_total_bytes);
+
+    // 2. Full automated DSP validation + preset sweep on Spectral Chime Resynth (`#64`).
+    let spectral = validate_device_package(SPECTRAL_RESYNTH_BYTES, &registry, &cfg)
+        .expect("spectral-resynth must pass automated DSP validation");
+    assert_eq!(spectral.device_kind, "instrument");
+    assert_eq!(spectral.input_channels, 0);
+    assert_eq!(spectral.output_channels, 2);
+    assert_eq!(spectral.control_count, 10);
+    assert_eq!(spectral.latency_samples, 0);
+    assert!(spectral.silence_peak <= cfg.max_silence_peak);
+    assert!(spectral.excitation_peak >= cfg.min_excitation_peak);
+    assert!(spectral.excitation_peak <= cfg.max_excitation_peak);
+    assert!(spectral.extreme_min_peak > 0.0 && spectral.extreme_min_peak <= cfg.max_extreme_peak);
+    assert!(spectral.extreme_max_peak > 0.0 && spectral.extreme_max_peak <= cfg.max_extreme_peak);
+    assert_eq!(spectral.native_pcm_sha256, spectral.repeat_pcm_sha256);
+    assert_eq!(spectral.native_pcm_sha256, spectral.offline_pcm_sha256);
+    assert_eq!(spectral.preset_peaks.len(), 2);
+    assert_eq!(spectral.preset_peaks[0].0, "Harmonic Chime");
+    assert_eq!(spectral.preset_peaks[1].0, "Warm Sub Pad");
+    assert!(spectral.preset_peaks[0].1 >= cfg.min_excitation_peak);
+    assert!(spectral.preset_peaks[1].1 >= cfg.min_excitation_peak);
+    assert!(
+        (spectral.preset_peaks[0].1 - spectral.preset_peaks[1].1).abs() > 1e-3,
+        "Spectral Resynth presets must produce distinct audible responses: {:?}",
+        spectral.preset_peaks
+    );
+    assert_eq!(spectral.resource_charge.decoded_resources_bytes, 131_072);
+    assert!(spectral.resource_total_bytes <= cfg.resource_limits.max_total_bytes);
+
+    // 3. Malformed-state controls on BOTH new devices fail closed with structured diagnostics.
+    let check_refusal =
+        |label: &str, bytes: &[u8], test_cfg: &DspValidationConfig, expected_stage: &str| {
+            let err = validate_device_package(bytes, &registry, test_cfg)
+                .expect_err(&format!("{label} must fail closed"));
+            assert_eq!(
+                err.stage, expected_stage,
+                "{label}: expected stage={expected_stage}, got stage={} ({})",
+                err.stage, err.reason
+            );
+            assert!(!err.engine_version.is_empty());
+            assert_eq!(err.fixture_sha256.len(), 64);
+            assert_eq!(err.to_json()["passed"], false);
+        };
+
+    // (a) Versioned out-of-range Glass Viola fixture (`bowForce = 999.0`).
+    check_refusal(
+        "glass-viola-unsafe",
+        GLASS_VIOLA_UNSAFE_BYTES,
+        &cfg,
+        "parse",
+    );
+
+    // (b) Versioned missing-source Spectral Resynth fixture.
+    check_refusal(
+        "spectral-missing-source",
+        SPECTRAL_MISSING_SOURCE_BYTES,
+        &cfg,
+        "parse",
+    );
+
+    // (c) Glass Viola with non-numeric preset state value fails closed in preset sweep.
+    let mut viola_bad_preset_type: serde_json::Value =
+        serde_json::from_slice(GLASS_VIOLA_BYTES).unwrap();
+    viola_bad_preset_type["state"]["presets"][0]["values"]["/bowForce"] =
+        serde_json::Value::String("not-a-number".into());
+    check_refusal(
+        "viola-bad-preset-type",
+        &serde_json::to_vec(&viola_bad_preset_type).unwrap(),
+        &cfg,
+        "parse",
+    );
+
+    // (d) Glass Viola with out-of-range preset value (`bowForce = 999.0`) fails closed.
+    let mut viola_oob_preset: serde_json::Value =
+        serde_json::from_slice(GLASS_VIOLA_BYTES).unwrap();
+    viola_oob_preset["state"]["presets"][0]["values"]["/bowForce"] = serde_json::json!(999.0);
+    check_refusal(
+        "viola-oob-preset",
+        &serde_json::to_vec(&viola_oob_preset).unwrap(),
+        &cfg,
+        "presets",
+    );
+
+    // (e) Spectral Resynth with corrupted `state.signal.nodes` fails closed at parse.
+    let mut spectral_bad_signal: serde_json::Value =
+        serde_json::from_slice(SPECTRAL_RESYNTH_BYTES).unwrap();
+    spectral_bad_signal["state"]["signal"]["nodes"] = serde_json::json!("corrupt-nodes");
+    check_refusal(
+        "spectral-corrupt-signal",
+        &serde_json::to_vec(&spectral_bad_signal).unwrap(),
+        &cfg,
+        "parse",
+    );
+
+    // (f) Spectral Resynth with tampered `control.sha256` fails closed at parse.
+    let mut spectral_bad_sha: serde_json::Value =
+        serde_json::from_slice(SPECTRAL_RESYNTH_BYTES).unwrap();
+    spectral_bad_sha["control"]["sha256"] = serde_json::Value::String("0".repeat(64));
+    check_refusal(
+        "spectral-tampered-bundle-sha",
+        &serde_json::to_vec(&spectral_bad_sha).unwrap(),
+        &cfg,
+        "parse",
+    );
+
+    // (g) Spectral Resynth under tight decoded-resource ceiling (64 KiB < 131,072 B) fails at resource_budget.
+    let tight_pcm_cfg = DspValidationConfig {
+        resource_limits: ResourceLimits::with_total_bytes(64 * 1024 * 1024)
+            .max_decoded_resources_bytes(64 * 1024),
+        ..DspValidationConfig::default()
+    };
+    check_refusal(
+        "spectral-decoded-budget",
+        SPECTRAL_RESYNTH_BYTES,
+        &tight_pcm_cfg,
+        "resource_budget",
+    );
+
+    println!(
+        "[#69-NEW-DEVICES] PASS | glass-viola: controls={} presets={:?} min={:.4} max={:.4} sha={} | spectral-resynth: controls={} presets={:?} min={:.4} max={:.4} decoded={}B sha={} | malformed_controls_refused=7/7",
+        viola.control_count,
+        viola.preset_peaks,
+        viola.extreme_min_peak,
+        viola.extreme_max_peak,
+        viola.native_pcm_sha256,
+        spectral.control_count,
+        spectral.preset_peaks,
+        spectral.extreme_min_peak,
+        spectral.extreme_max_peak,
+        spectral.resource_charge.decoded_resources_bytes,
+        spectral.native_pcm_sha256,
     );
 }
