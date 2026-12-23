@@ -17,12 +17,14 @@ use std::thread;
 use std::time::Duration;
 
 use manifold_core::custom_node::NodeRegistry;
+use manifold_core::events::{EventKind, TimedEvent};
 use manifold_native::packs::register_official_packs;
 use manifold_native::project::{NativeProject, replace_sample_asset};
 use manifold_native::resource_budget::{
     ResourceBudgetError, ResourceCategory, ResourceCharge, ResourceLedger, ResourceLimits,
 };
 use manifold_project_js::ScriptError;
+use manifold_project_js::deterministic_replay::sha256_hex;
 use manifold_project_js::native_host::{NativeHostError, NativeScriptAudio};
 use manifold_project_js::package::{PackageError, ProjectPackage};
 use serde_json::{Value, json};
@@ -698,5 +700,253 @@ fn contain_hung_and_oom_controllers_without_audio_thread_work() {
         "[#46] PASS: hung & OOM controllers contained off-audio | oom_audio_blocks_during_hang={} | sibling_blocks_during_hang={}",
         after_oom_blocks - before_oom_blocks,
         after_sibling_blocks - before_sibling_blocks,
+    );
+}
+
+#[test]
+fn saturated_resource_refusal_leaves_unrelated_sounding_device_pcm_identical() {
+    let registry = full_registry();
+    let koto_pkg = ProjectPackage::parse_with_registry(KOTO_FIXTURE, &registry).expect("koto");
+    let velvet_pkg =
+        ProjectPackage::parse_with_registry(VELVET_FIXTURE, &registry).expect("velvet");
+
+    let midi_node_id = |project_bytes: &[u8]| -> u64 {
+        let doc: Value = serde_json::from_slice(project_bytes).expect("valid project json");
+        doc["signal"]["nodes"]
+            .as_array()
+            .expect("nodes array")
+            .iter()
+            .find(|n| n["type"] == "midi-input")
+            .and_then(|n| n["id"].as_u64())
+            .expect("midi-input node")
+    };
+
+    let phrase = [
+        (
+            0usize,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 112,
+            },
+        ),
+        (
+            1_024,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 64,
+                velocity: 104,
+            },
+        ),
+        (
+            2_048,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 67,
+                velocity: 108,
+            },
+        ),
+        (
+            6_144,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 60,
+            },
+        ),
+        (
+            6_144,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 64,
+            },
+        ),
+        (
+            6_144,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 67,
+            },
+        ),
+    ];
+    let total_frames = 12_288usize;
+    let blocks = total_frames / BLOCK_FRAMES;
+
+    let render_block =
+        |audio: &mut NativeScriptAudio, midi_node: u64, block_idx: usize, out: &mut Vec<f32>| {
+            let base_frame = block_idx * BLOCK_FRAMES;
+            let mut events = Vec::new();
+            for &(ev_frame, kind) in &phrase {
+                if ev_frame >= base_frame && ev_frame < base_frame + BLOCK_FRAMES {
+                    events.push(TimedEvent {
+                        offset: ev_frame - base_frame,
+                        node: midi_node,
+                        kind,
+                    });
+                }
+            }
+            let mut out_planar = [0.0f32; BLOCK_FRAMES * 2];
+            audio
+                .process_io_planar(&[], &mut out_planar, BLOCK_FRAMES, BLOCK_FRAMES, &events)
+                .expect("process_io_planar");
+            for i in 0..BLOCK_FRAMES {
+                out.push(out_planar[i]);
+                out.push(out_planar[BLOCK_FRAMES + i]);
+            }
+        };
+
+    // 1. Solo baseline render of Koto Harp with zero contention.
+    let (solo_ctrl, mut solo_audio) = koto_pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare solo koto");
+    let solo_midi = midi_node_id(solo_ctrl.current_project());
+    let mut solo_pcm = Vec::with_capacity(total_frames * 2);
+    for b in 0..blocks {
+        render_block(&mut solo_audio, solo_midi, b, &mut solo_pcm);
+    }
+    let solo_rms = (solo_pcm
+        .iter()
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum::<f64>()
+        / solo_pcm.len() as f64)
+        .sqrt();
+    assert!(
+        solo_rms > 1e-2,
+        "solo baseline must be audible, got {solo_rms}"
+    );
+    let pcm_hash = |samples: &[f32]| -> String {
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
+        for &s in samples {
+            assert!(s.is_finite());
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        sha256_hex(&bytes)
+    };
+    let solo_sha = pcm_hash(&solo_pcm);
+
+    // 2. Prepare live Koto Harp + candidate Velvet Chamber, then saturate a shared
+    //    ResourceLedger so Koto fits cleanly but EVERY new admission / replacement hits
+    //    aggregate saturation or per-instance ceilings mid-stream.
+    let (live_ctrl, mut live_audio) = koto_pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare live koto");
+    let live_midi = midi_node_id(live_ctrl.current_project());
+    let (_velvet_ctrl, velvet_audio) = velvet_pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare candidate velvet");
+
+    let koto_charge = live_audio.resource_charge(4, 4 * 32 * 1024, 256 * 1024);
+    let velvet_charge = velvet_audio.resource_charge(0, 0, 256 * 1024);
+    let koto_total = koto_charge.checked_total_bytes().unwrap();
+
+    // Roomy per-instance ceiling; aggregate ceiling is saturated right above Koto.
+    let per_instance = ResourceLimits::with_total_bytes(koto_total * 2)
+        .max_voices(8)
+        .max_decoded_resources_bytes(128 * 1024);
+    let aggregate = ResourceLimits::with_total_bytes(koto_total + 128)
+        .max_voices(4)
+        .max_decoded_resources_bytes(128 * 1024);
+    let mut ledger = ResourceLedger::new(per_instance, aggregate);
+    ledger.admit(1, koto_charge).expect("admit live koto");
+    let expected_agg = ledger.current_aggregate().unwrap();
+
+    // Interleave sounding Koto blocks with repeated saturated refusals on unrelated candidates.
+    let mut live_pcm = Vec::with_capacity(total_frames * 2);
+    let mut refusal_count = 0usize;
+    for b in 0..blocks {
+        if b == 8 || b == 32 || b == 64 {
+            // Unrelated Velvet Chamber refused on aggregate TotalBytes saturation.
+            let candidate_id = 100 + b as u64;
+            assert!(matches!(
+                ledger.admit(candidate_id, velvet_charge),
+                Err(ResourceBudgetError::AggregateLimitExceeded {
+                    instance_id,
+                    category: ResourceCategory::TotalBytes,
+                    ..
+                }) if instance_id == candidate_id
+            ));
+            refusal_count += 1;
+        }
+        if b == 16 || b == 48 {
+            // Unrelated instrument refused on aggregate Voices saturation.
+            let voice_only = ResourceCharge {
+                voices: 1,
+                ..ResourceCharge::default()
+            };
+            let candidate_id = 200 + b as u64;
+            assert!(matches!(
+                ledger.admit(candidate_id, voice_only),
+                Err(ResourceBudgetError::AggregateLimitExceeded {
+                    instance_id,
+                    category: ResourceCategory::Voices,
+                    requested: 5,
+                    limit: 4,
+                }) if instance_id == candidate_id
+            ));
+            refusal_count += 1;
+        }
+        if b == 24 || b == 72 {
+            // Unrelated oversized PCM asset refused on per-instance DecodedResourcesBytes.
+            let huge_pcm = ResourceCharge {
+                decoded_resources_bytes: 256 * 1024,
+                ..ResourceCharge::default()
+            };
+            let candidate_id = 300 + b as u64;
+            assert!(matches!(
+                ledger.admit(candidate_id, huge_pcm),
+                Err(ResourceBudgetError::PerInstanceLimitExceeded {
+                    instance_id,
+                    category: ResourceCategory::DecodedResourcesBytes,
+                    requested: 262_144,
+                    limit: 131_072,
+                }) if instance_id == candidate_id
+            ));
+            refusal_count += 1;
+        }
+        if b == 40 {
+            // Live replacement of Koto itself refused on combined aggregate TotalBytes.
+            assert!(matches!(
+                ledger.stage_replacement(1, koto_charge),
+                Err(ResourceBudgetError::AggregateLimitExceeded {
+                    instance_id: 1,
+                    category: ResourceCategory::TotalBytes,
+                    ..
+                })
+            ));
+            refusal_count += 1;
+        }
+
+        // Ledger stays completely unperturbed by every refusal.
+        assert_eq!(ledger.active_instance_count(), 1);
+        assert_eq!(ledger.current_aggregate().unwrap(), expected_agg);
+
+        render_block(&mut live_audio, live_midi, b, &mut live_pcm);
+    }
+
+    let max_diff = solo_pcm
+        .iter()
+        .zip(&live_pcm)
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    let live_sha = pcm_hash(&live_pcm);
+    assert_eq!(
+        max_diff, 0.0,
+        "saturated resource refusals must leave unrelated sounding device sample-for-sample identical"
+    );
+    assert_eq!(
+        solo_sha, live_sha,
+        "saturated resource refusals must leave unrelated sounding device PCM SHA-256 bit-identical"
+    );
+
+    // Clean teardown leaves zero residual ledger balance.
+    let _ = live_audio.stop_and_snapshot().expect("stop live koto");
+    ledger.release(1).expect("release koto");
+    assert_eq!(ledger.active_instance_count(), 0);
+    assert_eq!(
+        ledger.current_aggregate().unwrap().checked_total_bytes(),
+        Ok(0)
+    );
+
+    println!(
+        "[#46-ISOLATION] PASS: refusals={refusal_count} | koto_total={koto_total}B (cap={}B) | solo_rms={solo_rms:.4} | max_diff={max_diff:.6} | pcm_sha256={live_sha}",
+        koto_total + 128
     );
 }
