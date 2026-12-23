@@ -24,7 +24,7 @@ pub(super) struct HelperStructInfo {
     pub(super) method_return_types: HashMap<String, ValueType>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ElemType {
     F32,
     F64,
@@ -32,6 +32,7 @@ pub(super) enum ElemType {
     U16,
     U32,
     I32,
+    I64,
     U64,
     Bool,
     Clock,
@@ -90,6 +91,7 @@ impl ElemType {
             "u16" => Some(Self::U16),
             "u32" => Some(Self::U32),
             "i32" => Some(Self::I32),
+            "i64" => Some(Self::I64),
             "usize" | "u64" => Some(Self::U64),
             "bool" => Some(Self::Bool),
             "Clock" => Some(Self::Clock),
@@ -123,6 +125,7 @@ impl ElemType {
             Self::U16 => "u16".to_string(),
             Self::U32 => "u32".to_string(),
             Self::I32 => "i32".to_string(),
+            Self::I64 => "i64".to_string(),
             Self::U64 => "u64".to_string(),
             Self::Bool => "bool".to_string(),
             Self::Clock => "Clock".to_string(),
@@ -158,6 +161,7 @@ impl ElemType {
             Self::U16 => Some("0u16".to_string()),
             Self::U32 => Some("0u32".to_string()),
             Self::I32 => Some("0i32".to_string()),
+            Self::I64 => Some("0i64".to_string()),
             Self::U64 => Some("0u64".to_string()),
             Self::Bool => Some("false".to_string()),
             Self::Clock => Some("clock_default()".to_string()),
@@ -211,6 +215,10 @@ pub(super) struct PortPlan {
     /// (e.g. `process_control(&mut self, transport: TransportState, out: &mut [f32])`),
     /// records its parameter name so it is passed from `InstanceMeta.transport`.
     pub(super) transport_param: Option<String>,
+    /// When the planar/control process method takes an explicit `frames: usize` parameter
+    /// (e.g. `process_block(&mut self, frames: usize, transport: TransportState, ...)`),
+    /// records its parameter name so it maps directly to the ABI `frames: u64`.
+    pub(super) frames_param: Option<String>,
 }
 
 pub(super) fn is_option_type(ty: &Type) -> bool {
@@ -622,6 +630,7 @@ impl PortPlan {
             total_chans: 4,
             input_array_param: None,
             transport_param: None,
+            frames_param: None,
         })
     }
 
@@ -641,6 +650,7 @@ impl PortPlan {
         }
         let mut rust_params: Vec<RustPortParam> = Vec::new();
         let mut transport_param: Option<String> = None;
+        let mut frames_param: Option<String> = None;
         for arg in &process_planar_fn.sig.inputs {
             if let FnArg::Typed(pt) = arg {
                 let name = match &*pt.pat {
@@ -658,6 +668,19 @@ impl PortPlan {
                         )));
                     }
                     transport_param = Some(name);
+                    continue;
+                }
+                if matches!(
+                    &*pt.ty,
+                    Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("usize")
+                ) && matches!(name.trim_start_matches('_'), "frames" | "len" | "n")
+                {
+                    if frames_param.is_some() {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`{struct_name}::{planar_method_name}` takes multiple `frames: usize` parameters"
+                        )));
+                    }
+                    frames_param = Some(name);
                     continue;
                 }
                 rust_params.push(RustPortParam {
@@ -805,7 +828,19 @@ impl PortPlan {
         }
         let out_param_base = if bundled_inputs { 1 } else { non_midi_inputs };
         let mut outputs = Vec::with_capacity(spec.outputs.len());
+        let mut rust_out_idx = 0usize;
         for (pidx, port) in spec.outputs.iter().enumerate() {
+            if port.signal == SignalKind::Midi {
+                outputs.push(PortSlot {
+                    signal: SignalKind::Midi,
+                    slot_offset: next_slot,
+                    chan_count: 0,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                continue;
+            }
             let (chan_count, blood_ptrs) = match port.signal {
                 SignalKind::Audio => {
                     let ptrs = if pidx == 0 {
@@ -847,7 +882,8 @@ impl PortPlan {
                     )));
                 }
             };
-            let param_idx = out_param_base + pidx;
+            let param_idx = out_param_base + rust_out_idx;
+            rust_out_idx += 1;
             if rust_params[param_idx].chan_count != Some(chan_count) {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "`{struct_name}::{planar_method_name}` output param `{}` channel count {:?} does not match spec signal `{:?}` ({chan_count} ch)",
@@ -871,6 +907,7 @@ impl PortPlan {
             total_chans: next_slot,
             input_array_param,
             transport_param,
+            frames_param,
         })
     }
 
@@ -911,6 +948,9 @@ pub(super) enum ValueType {
     OptHelper(usize),
     OptF32,
     OptU8,
+    OptArray(ElemType, usize),
+    /// Fixed-capacity static slice value `([T; N], u64)` (e.g. `&'static [u8]` scale tables).
+    StaticSlice(ElemType, usize),
 }
 
 impl ValueType {
@@ -943,6 +983,12 @@ impl ValueType {
                 }
                 if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::U8) {
                     return Some(Self::OptU8);
+                }
+                if let Type::Array(arr) = inner_ty
+                    && let Some(n) = eval_const_usize(&arr.len, int_consts)
+                    && let Some(e) = ElemType::from_syn(&arr.elem, helper_map)
+                {
+                    return Some(Self::OptArray(e, n));
                 }
             }
             if seg.ident == "Box"
@@ -1133,6 +1179,8 @@ impl ValueType {
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
             Self::OptF32 => "(bool, f32)".to_string(),
             Self::OptU8 => "(bool, u8)".to_string(),
+            Self::OptArray(e, n) => format!("(bool, [{}; {n}])", e.blood_name(helpers)),
+            Self::StaticSlice(e, n) => format!("([{}; {n}], u64)", e.blood_name(helpers)),
         }
     }
 
@@ -1206,6 +1254,13 @@ impl ValueType {
             }
             Self::OptF32 => Some("(false, 0.0f32)".to_string()),
             Self::OptU8 => Some("(false, 0u8)".to_string()),
+            Self::OptArray(e, n) => Some(format!(
+                "(false, [{}; {n}])",
+                e.default_zero_blood(helpers)?
+            )),
+            Self::StaticSlice(e, n) => {
+                Some(format!("([{}; {n}], 0u64)", e.default_zero_blood(helpers)?))
+            }
         }
     }
 
@@ -1227,7 +1282,9 @@ impl ValueType {
             | Self::ArrayTupleArr2D(_, _, _, _, _)
             | Self::OptHelper(_)
             | Self::OptF32
-            | Self::OptU8 => None,
+            | Self::OptU8
+            | Self::OptArray(_, _)
+            | Self::StaticSlice(_, _) => None,
         }
     }
 
@@ -1245,6 +1302,7 @@ impl ValueType {
             | ElemType::U16
             | ElemType::U32
             | ElemType::I32
+            | ElemType::I64
             | ElemType::U64
             | ElemType::Bool
             | ElemType::Clock
@@ -1282,6 +1340,7 @@ impl ValueType {
                 elem_is_heap(a) || elem_is_heap(b) || elem_is_heap(c) || elem_is_heap(d)
             }
             Self::OptHelper(hidx) => helpers[hidx].owns_heap,
+            Self::OptArray(e, _) | Self::StaticSlice(e, _) => elem_is_heap(e),
             Self::OptF32 | Self::OptU8 => false,
         }
     }

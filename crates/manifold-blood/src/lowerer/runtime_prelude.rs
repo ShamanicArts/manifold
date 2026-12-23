@@ -53,6 +53,27 @@ fn rem_euclid_f32(a: f32, b: f32) -> f32 {
 @inline fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 @inline fn min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
 @inline fn max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+@inline fn abs_i32(x: i32) -> i32 { if x < 0i32 { 0i32 - x } else { x } }
+@inline fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+@inline fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+@inline fn abs_i64(x: i64) -> i64 { if x < 0i64 { 0i64 - x } else { x } }
+@inline fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline @overflow(wrap)
+fn div_euclid_i32(a: i32, b: i32) -> i32 {
+    if b == 0i32 {
+        return 0i32
+    }
+    if b == -1i32 {
+        return 0i32 - a
+    }
+    let q: i32 = a / b
+    let r: i32 = a % b
+    if r < 0i32 {
+        if b > 0i32 { q - 1i32 } else { q + 1i32 }
+    } else {
+        q
+    }
+}
 @inline fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 @inline fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 @inline fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
@@ -289,6 +310,95 @@ fn f64_to_u32_sat(x: f64) -> u32 {
         0xffff_ffffu32
     } else {
         x.to_u32()
+    }
+}
+
+@inline
+fn min_u8(a: u8, b: u8) -> u8 {
+    if a < b { a } else { b }
+}
+
+@inline
+fn max_u8(a: u8, b: u8) -> u8 {
+    if a > b { a } else { b }
+}
+
+@inline
+fn clamp_u8(x: u8, lo: u8, hi: u8) -> u8 {
+    min_u8(max_u8(x, lo), hi)
+}
+
+@inline @overflow(wrap)
+fn f32_to_u16_sat(x: f32) -> u16 {
+    if !(x > 0.0f32) {
+        0u16
+    } else if x >= 65535.0f32 {
+        65535u16
+    } else {
+        x.to_u16()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_u16_sat(x: f64) -> u16 {
+    if !(x > 0.0) {
+        0u16
+    } else if x >= 65535.0 {
+        65535u16
+    } else {
+        x.to_u16()
+    }
+}
+
+@inline @overflow(wrap)
+fn f32_to_i32_sat(x: f32) -> i32 {
+    if x != x {
+        0i32
+    } else if x >= 2147483648.0f32 {
+        2147483647i32
+    } else if x <= -2147483648.0f32 {
+        -2147483647i32 - 1i32
+    } else {
+        x.to_i32()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_i32_sat(x: f64) -> i32 {
+    if x != x {
+        0i32
+    } else if x >= 2147483647.0 {
+        2147483647i32
+    } else if x <= -2147483648.0 {
+        -2147483647i32 - 1i32
+    } else {
+        x.to_i32()
+    }
+}
+
+@inline @overflow(wrap)
+fn f32_to_i64_sat(x: f32) -> i64 {
+    if x != x {
+        0i64
+    } else if x >= 9223372036854775808.0f32 {
+        9223372036854775807i64
+    } else if x <= -9223372036854775808.0f32 {
+        -9223372036854775807i64 - 1i64
+    } else {
+        x.to_i64()
+    }
+}
+
+@inline @overflow(wrap)
+fn f64_to_i64_sat(x: f64) -> i64 {
+    if x != x {
+        0i64
+    } else if x >= 9223372036854775808.0 {
+        9223372036854775807i64
+    } else if x <= -9223372036854775808.0 {
+        -9223372036854775807i64 - 1i64
+    } else {
+        x.to_i64()
     }
 }
 
@@ -713,6 +823,17 @@ pub struct EventKind {
     b: u32,
     c: u32,
     value: f32,
+}
+
+@inline @overflow(wrap)
+fn event_write_words(out_words: std.ffi.MutPtr<u32>, idx: u64, port: u32, ev: EventKind) needs { std.Unsafe } {
+    let base: u64 = idx * 6u64
+    out_words.write_at(base, port)
+    out_words.write_at(base + 1u64, ev.kind)
+    out_words.write_at(base + 2u64, ev.a)
+    out_words.write_at(base + 3u64, ev.b)
+    out_words.write_at(base + 4u64, ev.c)
+    out_words.write_at(base + 5u64, ev.value.to_bits())
 }
 
 fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {

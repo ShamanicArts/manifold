@@ -896,10 +896,25 @@ pub(super) fn lower_local(
         && let Type::Slice(sl) = &*r.elem
         && let Type::Tuple(tup) = &*sl.elem
         && tup.elems.len() == 3
-        && let (Some(ta), Some(tb), Some(tc)) = (
-            ElemType::from_syn(&tup.elems[0], &ctx.helper_map),
-            ElemType::from_syn(&tup.elems[1], &ctx.helper_map),
-            ElemType::from_syn(&tup.elems[2], &ctx.helper_map),
+        && let (Some(ValueType::Elem(ta)), Some(ValueType::Elem(tb)), Some(ValueType::Elem(tc))) = (
+            ValueType::from_syn(
+                &tup.elems[0],
+                &ctx.int_consts,
+                &ctx.helper_map,
+                &ctx.type_aliases,
+            ),
+            ValueType::from_syn(
+                &tup.elems[1],
+                &ctx.int_consts,
+                &ctx.helper_map,
+                &ctx.type_aliases,
+            ),
+            ValueType::from_syn(
+                &tup.elems[2],
+                &ctx.int_consts,
+                &ctx.helper_map,
+                &ctx.type_aliases,
+            ),
         )
         && !ValueType::Tuple3(ta, tb, tc).contains_heap(&ctx.helpers)
         && let Expr::Match(em) = &*init.expr
@@ -914,6 +929,15 @@ pub(super) fn lower_local(
             if arm.guard.is_some() {
                 ok = false;
                 break;
+            }
+            if let Pat::Ident(api) = &arm.pat {
+                let aname = api.ident.to_string();
+                if api.subpat.is_some() || !ctx.const_types.contains_key(&aname) {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "binding catch-all pattern in static tuple3 slice match is unsupported"
+                            .into(),
+                    ));
+                }
             }
             let body_ref = match &*arm.body {
                 Expr::Reference(er) if er.mutability.is_none() => &*er.expr,
@@ -956,8 +980,18 @@ pub(super) fn lower_local(
             .unwrap();
             writeln!(out, "{pad}let {len_v}: u64 = 0u64").unwrap();
             let mut first = true;
+            let mut saw_unconditional = false;
             for (pat, arr) in arm_arrays {
+                if saw_unconditional {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "match arm after unconditional wildcard in static tuple3 slice match"
+                            .into(),
+                    ));
+                }
                 let cond_opt = match_pat_condition(pat, &scr_v, scr_ty, ctx)?;
+                if cond_opt.is_none() {
+                    saw_unconditional = true;
+                }
                 let mut items = Vec::with_capacity(max_len);
                 for el in &arr.elems {
                     items.push(lower_expr(el, ctx, Some(ValueType::Tuple3(ta, tb, tc)))?);
@@ -990,6 +1024,151 @@ pub(super) fn lower_local(
             ctx.record_local_rebind(&vname);
             ctx.static_tuple3_slices
                 .insert(vname, (arr_v, len_v, ta, tb, tc, max_len));
+            return Ok(Some(out));
+        }
+    }
+
+    // Static variable-length scalar slice match:
+    // `let notes: &[u8] = match preset { 1 => &[48, ...], ..., _ => return };`
+    if let Pat::Type(pt) = &local.pat
+        && let Pat::Ident(pi) = &*pt.pat
+        && let Type::Reference(r) = &*pt.ty
+        && r.mutability.is_none()
+        && let Type::Slice(sl) = &*r.elem
+        && let Some(ValueType::Elem(el_ty)) = ValueType::from_syn(
+            &sl.elem,
+            &ctx.int_consts,
+            &ctx.helper_map,
+            &ctx.type_aliases,
+        )
+        && !ValueType::Elem(el_ty).contains_heap(&ctx.helpers)
+        && let Expr::Match(em) = &*init.expr
+        && !em.arms.is_empty()
+    {
+        let vname = pi.ident.to_string();
+        reject_reserved_ident(&vname, ctx, "static scalar slice")?;
+        enum ScalarSliceArm<'a> {
+            Array(&'a syn::ExprArray),
+            Return(&'a syn::Expr),
+        }
+        let mut arms: Vec<(&syn::Pat, ScalarSliceArm<'_>)> = Vec::with_capacity(em.arms.len());
+        let mut max_len = 0usize;
+        let mut ok = true;
+        for arm in &em.arms {
+            if arm.guard.is_some() {
+                ok = false;
+                break;
+            }
+            if let Pat::Ident(api) = &arm.pat {
+                let aname = api.ident.to_string();
+                if api.subpat.is_some() || !ctx.const_types.contains_key(&aname) {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "binding catch-all pattern in static slice match is unsupported".into(),
+                    ));
+                }
+            }
+            match &*arm.body {
+                Expr::Reference(er) if er.mutability.is_none() => {
+                    if let Expr::Array(arr) = &*er.expr {
+                        max_len = max_len.max(arr.elems.len());
+                        arms.push((&arm.pat, ScalarSliceArm::Array(arr)));
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                Expr::Return(_) => {
+                    arms.push((&arm.pat, ScalarSliceArm::Return(&arm.body)));
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && max_len > 0 && max_len <= 64 {
+            let Some(zero_el) = el_ty.default_zero_blood(&ctx.helpers) else {
+                return Err(LowerError::UnsupportedConstruct(
+                    "static slice element type has no zero placeholder".into(),
+                ));
+            };
+            let scr_ty = infer_expr_type(&em.expr, ctx);
+            let scr_s = lower_expr(&em.expr, ctx, scr_ty)?;
+            let lid = ctx.alloc_loop_id();
+            let scr_v = format!("__ssm_{lid}");
+            let el_ty_s = el_ty.blood_name(&ctx.helpers);
+            let mut out = String::new();
+            writeln!(out, "{pad}let {scr_v} = {scr_s}").unwrap();
+            writeln!(
+                out,
+                "{pad}let {vname}: ([{el_ty_s}; {max_len}], u64) = ([{zero_el}; {max_len}], 0u64)"
+            )
+            .unwrap();
+            let mut first = true;
+            let mut saw_unconditional = false;
+            for (pat, kind) in arms {
+                if saw_unconditional {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "match arm after unconditional wildcard in static slice match".into(),
+                    ));
+                }
+                let cond_opt = match_pat_condition(pat, &scr_v, scr_ty, ctx)?;
+                if cond_opt.is_none() {
+                    saw_unconditional = true;
+                }
+                match (first, cond_opt) {
+                    (true, Some(cond)) => {
+                        writeln!(out, "{pad}if {cond} {{").unwrap();
+                        first = false;
+                    }
+                    (false, Some(cond)) => {
+                        writeln!(out, "{pad}}} else if {cond} {{").unwrap();
+                    }
+                    (true, None) => {
+                        writeln!(out, "{pad}{{").unwrap();
+                        first = false;
+                    }
+                    (false, None) => {
+                        writeln!(out, "{pad}}} else {{").unwrap();
+                    }
+                }
+                match kind {
+                    ScalarSliceArm::Array(arr) => {
+                        let mut items = Vec::with_capacity(max_len);
+                        for el in &arr.elems {
+                            items.push(lower_expr(el, ctx, Some(ValueType::Elem(el_ty)))?);
+                        }
+                        while items.len() < max_len {
+                            items.push(zero_el.clone());
+                        }
+                        writeln!(
+                            out,
+                            "{pad}    {vname} = ([{}], {}u64)",
+                            items.join(", "),
+                            arr.elems.len()
+                        )
+                        .unwrap();
+                    }
+                    ScalarSliceArm::Return(ret_expr) => {
+                        if let Some(st) = lower_stmt_expr(ret_expr, ctx, indent + 1, None)? {
+                            out.push_str(&st);
+                        } else {
+                            return Err(LowerError::UnsupportedConstruct(
+                                "unsupported return arm in static slice match".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if !saw_unconditional {
+                return Err(LowerError::UnsupportedConstruct(
+                    "static slice match must end with an unconditional wildcard arm".into(),
+                ));
+            }
+            writeln!(out, "{pad}}}").unwrap();
+            ctx.record_local_rebind(&vname);
+            ctx.var_types
+                .insert(vname, ValueType::StaticSlice(el_ty, max_len));
             return Ok(Some(out));
         }
     }
@@ -2575,8 +2754,8 @@ pub(super) fn lower_stmt_expr(
                     let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
                     return Ok(Some(format!("{pad}{buf}.write_at({idx_s}, {val})\n")));
                 }
-                if let Some((row_s, idx_s)) = ctx.deref_row_bindings.get(&ident).cloned() {
-                    let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                if let Some((row_s, idx_s, el_ty)) = ctx.deref_row_bindings.get(&ident).cloned() {
+                    let val = lower_expr(right, ctx, Some(ValueType::Elem(el_ty)))?;
                     return Ok(Some(format!("{pad}{row_s}[{idx_s}] = {val}\n")));
                 }
             }
@@ -2705,8 +2884,8 @@ pub(super) fn lower_stmt_expr(
                         "{pad}{buf}.write_at({idx_s}, {buf}.read_at({idx_s}) {bin_op} ({val}))\n"
                     )));
                 }
-                if let Some((row_s, idx_s)) = ctx.deref_row_bindings.get(&ident).cloned() {
-                    let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                if let Some((row_s, idx_s, el_ty)) = ctx.deref_row_bindings.get(&ident).cloned() {
+                    let val = lower_expr(right, ctx, Some(ValueType::Elem(el_ty)))?;
                     return Ok(Some(format!(
                         "{pad}{row_s}[{idx_s}] = {row_s}[{idx_s}] {bin_op} ({val})\n"
                     )));
@@ -3249,6 +3428,94 @@ pub(super) fn lower_stmt_expr(
                     ));
                 }
             }
+            if mc.method == "sort_unstable"
+                && mc.args.is_empty()
+                && let Some((arr_base, elem_ty, arr_n, end_opt)) =
+                    extract_array_or_prefix_slice(&mc.receiver, ctx)
+                && matches!(
+                    elem_ty,
+                    ElemType::I32
+                        | ElemType::I64
+                        | ElemType::U8
+                        | ElemType::U16
+                        | ElemType::U32
+                        | ElemType::U64
+                        | ElemType::F32
+                        | ElemType::F64
+                )
+            {
+                let arr_s = lower_expr(arr_base, ctx, None)?;
+                let len_s = match end_opt {
+                    Some(ee) => {
+                        let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                        format!("min_u64({es}, {arr_n}u64)")
+                    }
+                    None => format!("{arr_n}u64"),
+                };
+                let bt = elem_ty.blood_name(&ctx.helpers);
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __sn_{lid}: u64 = {len_s}\n\
+                     {pad}let __si_{lid}: u64 = 1u64\n\
+                     {pad}while __si_{lid} < __sn_{lid} {{\n\
+                     {pad}    let __sk_{lid}: {bt} = {arr_s}[__si_{lid}]\n\
+                     {pad}    let __sj_{lid}: u64 = __si_{lid}\n\
+                     {pad}    while __sj_{lid} > 0u64 && {arr_s}[__sj_{lid} - 1u64] > __sk_{lid} {{\n\
+                     {pad}        {arr_s}[__sj_{lid}] = {arr_s}[__sj_{lid} - 1u64]\n\
+                     {pad}        __sj_{lid} -= 1u64\n\
+                     {pad}    }}\n\
+                     {pad}    {arr_s}[__sj_{lid}] = __sk_{lid}\n\
+                     {pad}    __si_{lid} += 1u64\n\
+                     {pad}}}\n"
+                )));
+            }
+            if mc.method == "copy_within"
+                && mc.args.len() == 2
+                && let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(&mc.receiver, ctx)
+                && let Expr::Range(ExprRange {
+                    start: st_opt,
+                    limits: RangeLimits::HalfOpen(_),
+                    end: en_opt,
+                    ..
+                }) = &mc.args[0]
+            {
+                if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`.copy_within()` on an array of heap-owning buffers/helpers would leak and double-free"
+                            .into(),
+                    ));
+                }
+                let arr_s = lower_expr(&mc.receiver, ctx, None)?;
+                let st_s = match st_opt {
+                    Some(se) => lower_expr(se, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                    None => "0u64".to_string(),
+                };
+                let en_s = match en_opt {
+                    Some(ee) => lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                    None => format!("{n}u64"),
+                };
+                let dst_s = lower_expr(&mc.args[1], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __cws_{lid}: u64 = min_u64({st_s}, {n}u64)\n\
+                     {pad}let __cwe_{lid}: u64 = min_u64({en_s}, {n}u64)\n\
+                     {pad}let __cwd_{lid}: u64 = min_u64({dst_s}, {n}u64)\n\
+                     {pad}let __cwn_{lid}: u64 = min_u64(sat_sub_u64(__cwe_{lid}, __cws_{lid}), sat_sub_u64({n}u64, __cwd_{lid}))\n\
+                     {pad}if __cwd_{lid} <= __cws_{lid} {{\n\
+                     {pad}    let __cwi_{lid}: u64 = 0u64\n\
+                     {pad}    while __cwi_{lid} < __cwn_{lid} {{\n\
+                     {pad}        {arr_s}[__cwd_{lid} + __cwi_{lid}] = {arr_s}[__cws_{lid} + __cwi_{lid}]\n\
+                     {pad}        __cwi_{lid} += 1u64\n\
+                     {pad}    }}\n\
+                     {pad}}} else {{\n\
+                     {pad}    let __cwi_{lid}: u64 = __cwn_{lid}\n\
+                     {pad}    while __cwi_{lid} > 0u64 {{\n\
+                     {pad}        __cwi_{lid} -= 1u64\n\
+                     {pad}        {arr_s}[__cwd_{lid} + __cwi_{lid}] = {arr_s}[__cws_{lid} + __cwi_{lid}]\n\
+                     {pad}    }}\n\
+                     {pad}}}\n"
+                )));
+            }
             if mc.method == "copy_from_slice" && mc.args.len() == 1 {
                 if ctx.current_fn_is_process_planar
                     && let (Some(dst_buf), Some(src_buf)) = (
@@ -3364,8 +3631,8 @@ pub(super) fn lower_stmt_expr(
                          {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = {src_buf}.read_at(__ci_{lid}); __ci_{lid} += 1u64 }}\n"
                     )));
                 }
-                // Fixed-size array copy (full or runtime prefix):
-                // `dst_arr[..n].copy_from_slice(&src_arr[..n])` or `dst_arr.copy_from_slice(&src_arr)`
+                // Fixed-size array copy (full, runtime prefix, or subrange):
+                // `dst_arr[..n].copy_from_slice(&src_arr[..n])` or `dst_arr.copy_from_slice(&src_arr[st..en])`
                 if let Some((dst_base, dst_elem, dst_n, dst_end_opt)) =
                     extract_array_or_prefix_slice(&mc.receiver, ctx)
                 {
@@ -3405,6 +3672,45 @@ pub(super) fn lower_stmt_expr(
                              {pad}let __cn_{lid}: u64 = min_u64({dst_len}, {src_len})\n\
                              {pad}let __ci_{lid}: u64 = 0u64\n\
                              {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__ci_{lid}]; __ci_{lid} += 1u64 }}\n"
+                        )));
+                    }
+                    if let Expr::Index(ExprIndex {
+                        expr: src_base,
+                        index: src_idx,
+                        ..
+                    }) = src_inner
+                        && let Expr::Range(ExprRange {
+                            start: Some(st_e),
+                            limits: RangeLimits::HalfOpen(_),
+                            end: en_opt,
+                            ..
+                        }) = &**src_idx
+                        && let Some(ValueType::Array(src_elem, src_n)) =
+                            infer_expr_type(src_base, ctx)
+                        && src_elem == dst_elem
+                    {
+                        let dst_s = lower_expr(dst_base, ctx, None)?;
+                        let src_s = lower_expr(src_base, ctx, None)?;
+                        let dst_len = match dst_end_opt {
+                            Some(ee) => {
+                                let es = lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                                format!("min_u64({es}, {dst_n}u64)")
+                            }
+                            None => format!("{dst_n}u64"),
+                        };
+                        let st_s = lower_expr(st_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                        let en_s = match en_opt {
+                            Some(ee) => lower_expr(ee, ctx, Some(ValueType::Elem(ElemType::U64)))?,
+                            None => format!("{src_n}u64"),
+                        };
+                        let lid = ctx.alloc_loop_id();
+                        return Ok(Some(format!(
+                            "{pad}let __cs_{lid} = {src_s}\n\
+                             {pad}let __cst_{lid}: u64 = min_u64({st_s}, {src_n}u64)\n\
+                             {pad}let __cen_{lid}: u64 = min_u64({en_s}, {src_n}u64)\n\
+                             {pad}let __cn_{lid}: u64 = min_u64({dst_len}, sat_sub_u64(__cen_{lid}, __cst_{lid}))\n\
+                             {pad}let __ci_{lid}: u64 = 0u64\n\
+                             {pad}while __ci_{lid} < __cn_{lid} {{ {dst_s}[__ci_{lid}] = __cs_{lid}[__cst_{lid} + __ci_{lid}]; __ci_{lid} += 1u64 }}\n"
                         )));
                     }
                 }
@@ -3664,33 +3970,58 @@ pub(super) fn lower_if(
             .collect();
         ctx.in_ctor_return_expr = saved_cr;
         let pre_strs = pre_res?;
-        // `if let Some(x) = opt { ... }` on `OptF32` or `OptU8`
-        if !has_guards
+        // `if [pre &&] let Some(x) = opt { ... }` on `OptF32`, `OptU8`, or `OptArray`
+        if post_guards.is_empty()
+            && (pre_strs.is_empty() || if_expr.else_branch.is_none())
             && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
             && let Pat::Ident(bpat) = &elems[0]
-            && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8)) =
+            && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8 | ValueType::OptArray(_, _))) =
                 infer_expr_type(expr, ctx)
         {
             let bname = bpat.ident.to_string();
-            reject_reserved_ident(&bname, ctx, "option scalar binding")?;
-            let opt_s = lower_expr(expr, ctx, Some(opt_ty))?;
-            let inner_elem = if opt_ty == ValueType::OptU8 {
-                ElemType::U8
-            } else {
-                ElemType::F32
+            reject_reserved_ident(&bname, ctx, "option value binding")?;
+            let inner_vt = match opt_ty {
+                ValueType::OptU8 => ValueType::Elem(ElemType::U8),
+                ValueType::OptF32 => ValueType::Elem(ElemType::F32),
+                ValueType::OptArray(el, n) => ValueType::Array(el, n),
+                _ => unreachable!(),
             };
-            let inner_ty_s = inner_elem.blood_name(&ctx.helpers);
+            if inner_vt.contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`if let Some(...)` over heap-owning Option array is unsupported".into(),
+                ));
+            }
+            let opt_s = lower_expr(expr, ctx, Some(opt_ty))?;
+            let inner_ty_s = inner_vt.blood_name(&ctx.helpers);
             let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
             let lid = ctx.alloc_loop_id();
             let snap = ctx.snapshot_scope();
             ctx.record_local_rebind(&bname);
-            ctx.var_types
-                .insert(bname.clone(), ValueType::Elem(inner_elem));
-            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+            ctx.var_types.insert(bname.clone(), inner_vt);
+            let inner_indent = if pre_strs.is_empty() {
+                indent + 1
+            } else {
+                indent + 2
+            };
+            let then_res = lower_block(&if_expr.then_branch, ctx, inner_indent, expected);
             ctx.restore_scope(snap);
             let then_body = then_res?;
+            if !pre_strs.is_empty() {
+                let pre_cond = pre_strs.join(" && ");
+                // Evaluate `opt_s` strictly inside `if pre_cond` so side-effecting expressions
+                // like `self.sounding_note.take()` preserve Rust short-circuit semantics.
+                return Ok(format!(
+                    "if {pre_cond} {{\n\
+                     {pad}    let __of_{lid}: {opt_ty_s} = {opt_s}\n\
+                     {pad}    if __of_{lid}.0 {{\n\
+                     {pad}        let {bname}: {inner_ty_s} = __of_{lid}.1\n\
+                     {then_body}\
+                     {pad}    }}\n\
+                     {pad}}}"
+                ));
+            }
             let else_str = if let Some((_, else_expr)) = &if_expr.else_branch {
                 match &**else_expr {
                     Expr::Block(eb) => {
@@ -3756,6 +4087,71 @@ pub(super) fn lower_if(
                  {pad}        let {bname}: {hname} = __opt_{lid}.1\n\
                  {then_body}\
                  {pad}    }}{else_str}\n\
+                 {pad}}}"
+            ));
+        }
+        // `if let Some(slot) = arr.iter_mut().find(|s| pred) { ... }` on non-heap `[T; N]`
+        if !has_guards
+            && if_expr.else_branch.is_none()
+            && let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Expr::MethodCall(mc_find) = &**expr
+            && mc_find.method == "find"
+            && mc_find.args.len() == 1
+            && let Expr::MethodCall(mc_im) = &*mc_find.receiver
+            && mc_im.method == "iter_mut"
+            && mc_im.args.is_empty()
+            && let Some(ValueType::Array(elem_ty, arr_n)) = infer_expr_type(&mc_im.receiver, ctx)
+            && !ValueType::Elem(elem_ty).contains_heap(&ctx.helpers)
+            && let Expr::Closure(ExprClosure {
+                inputs: c_inputs,
+                body: c_body,
+                ..
+            }) = &mc_find.args[0]
+            && c_inputs.len() == 1
+            && let Pat::Ident(c_pat) = &c_inputs[0]
+        {
+            let bname = bpat.ident.to_string();
+            let cname = c_pat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "find binding")?;
+            reject_reserved_ident(&cname, ctx, "find closure param")?;
+            let arr_s = lower_expr(&mc_im.receiver, ctx, None)?;
+            let lid = ctx.alloc_loop_id();
+            let idx_v = format!("__fmi_{lid}");
+            let bt = elem_ty.blood_name(&ctx.helpers);
+            let snap_pred = ctx.snapshot_scope();
+            ctx.record_local_rebind(&cname);
+            ctx.var_types
+                .insert(cname.clone(), ValueType::Elem(elem_ty));
+            let pred_res = lower_expr(c_body, ctx, Some(ValueType::Elem(ElemType::Bool)));
+            ctx.restore_scope(snap_pred);
+            let pred_s = pred_res?;
+            let snap_then = ctx.snapshot_scope();
+            ctx.record_local_rebind(&bname);
+            ctx.deref_row_bindings
+                .insert(bname.clone(), (arr_s.clone(), idx_v.clone(), elem_ty));
+            ctx.mut_ref_aliases.insert(
+                bname.clone(),
+                (ValueType::Elem(elem_ty), format!("{arr_s}[{idx_v}]")),
+            );
+            ctx.var_types
+                .insert(bname.clone(), ValueType::Elem(elem_ty));
+            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 2, None);
+            ctx.restore_scope(snap_then);
+            let then_body = then_res?;
+            return Ok(format!(
+                "{{\n\
+                 {pad}    let {idx_v}: u64 = 0u64\n\
+                 {pad}    while {idx_v} < {arr_n}u64 {{\n\
+                 {pad}        let {cname}: {bt} = {arr_s}[{idx_v}]\n\
+                 {pad}        if {pred_s} {{\n\
+                 {then_body}\
+                 {pad}            break\n\
+                 {pad}        }}\n\
+                 {pad}        {idx_v} += 1u64\n\
+                 {pad}    }}\n\
                  {pad}}}"
             ));
         }
@@ -4125,25 +4521,36 @@ pub(super) fn lower_match_stmt(
                     "guarded `match` arm on `EventKind` is unsupported".into(),
                 ));
             }
-            if matches!(&arm.pat, Pat::Wild(_)) {
+            if matches!(&arm.pat, Pat::Wild(_))
+                || matches!(&arm.pat, Pat::Ident(pi) if pi.subpat.is_none())
+            {
                 saw_wild = true;
                 if is_first {
                     writeln!(s, "{pad}{{").unwrap();
                 } else {
                     writeln!(s, "{pad}}} else {{").unwrap();
                 }
-                let body_s = match &*arm.body {
-                    Expr::Block(eb) => lower_block(&eb.block, ctx, indent + 1, expected)?,
+                let snap = ctx.snapshot_scope();
+                if let Pat::Ident(pi) = &arm.pat {
+                    let bname = pi.ident.to_string();
+                    reject_reserved_ident(&bname, ctx, "EventKind catch-all binding")?;
+                    ctx.record_local_rebind(&bname);
+                    ctx.var_types
+                        .insert(bname.clone(), ValueType::Elem(ElemType::EventKind));
+                    writeln!(s, "{pad}    let {bname}: EventKind = {ev_tmp}").unwrap();
+                }
+                let body_res = match &*arm.body {
+                    Expr::Block(eb) => lower_block(&eb.block, ctx, indent + 1, expected),
                     other => {
                         if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, expected)? {
-                            st
+                            Ok(st)
                         } else {
-                            let e = lower_expr(other, ctx, expected)?;
-                            format!("{pad}    {e}\n")
+                            lower_expr(other, ctx, expected).map(|e| format!("{pad}    {e}\n"))
                         }
                     }
                 };
-                s.push_str(&body_s);
+                ctx.restore_scope(snap);
+                s.push_str(&body_res?);
                 writeln!(s, "{pad}}}").unwrap();
                 break;
             }

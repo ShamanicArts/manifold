@@ -71,7 +71,7 @@ pub(super) struct FnScope {
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     /// Mutable element deref binding into a fixed-size `[f32; N]` row (e.g. `as_chunks_mut` remainder):
     /// maps binding name -> `(row_blood_expr, index_var)`.
-    pub(super) deref_row_bindings: HashMap<String, (String, String)>,
+    pub(super) deref_row_bindings: HashMap<String, (String, String, ElemType)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
     /// Immutable prefix slice alias of a fixed array (e.g. `let stages = &self.stages[..count];`):
     /// maps alias name -> `(array_blood_expr, elem_ty, static_len, len_blood_var)`.
@@ -89,6 +89,9 @@ pub(super) struct FnScope {
     /// maps local name -> `(arr_var, len_var, ta, tb, tc, cap)`.
     pub(super) static_tuple3_slices:
         HashMap<String, (String, String, ElemType, ElemType, ElemType, usize)>,
+    /// Inside `dsp_drain_midi_output`: maps Rust `out: &mut [(usize, EventKind)]` param name
+    /// to `(words_ptr_name, max_events_var_name)`.
+    pub(super) midi_out_param: Option<(String, String, String)>,
     pub(super) active_opt_input_port: Option<(String, PortSlot)>,
     pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
     pub(super) opt_single_output_buf: HashMap<String, String>,

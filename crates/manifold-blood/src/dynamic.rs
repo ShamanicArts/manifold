@@ -469,6 +469,7 @@ unsafe fn resolve_vtable(handle: *mut std::ffi::c_void) -> Result<BloodNodeVtabl
         send_event: opt!(b"manifold_node_send_event\0"),
         drain_midi: opt!(b"manifold_node_drain_midi\0"),
         midi_out_ptr: opt!(b"manifold_node_midi_out_ptr\0"),
+        handle_midi_out_ptr: opt!(b"manifold_node_handle_midi_out_ptr\0"),
         reset: req!("manifold_node_reset", b"manifold_node_reset\0"),
         meter: opt!(b"manifold_node_meter\0"),
         latency: opt!(b"manifold_node_latency\0"),
