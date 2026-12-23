@@ -548,6 +548,19 @@ pub(super) fn lower_local(
                 None,
             ))
         } else if is_mut
+            && let Some(sname) = expr_ident_name(&mc.receiver)
+            && let Some((ptr, _, len_var)) = ctx.subslice_output_bindings.get(&sname).cloned()
+        {
+            Some((
+                Chunk4Source {
+                    is_mut: true,
+                    is_row: false,
+                    target: ptr,
+                    len: len_var,
+                },
+                None,
+            ))
+        } else if is_mut
             && let Some(aname) = expr_ident_name(&mc.receiver)
             && let Some((arr_s, len_s)) = ctx.mut_row_slice_aliases.get(&aname).cloned()
         {
@@ -626,9 +639,14 @@ pub(super) fn lower_local(
         && mc_gdm.args.len() == 1
         && let Expr::Array(idx_arr) = &mc_gdm.args[0]
         && idx_arr.elems.len() == pat_elems.len()
-        && let Some(ValueType::Array2D(elem_ty, _inner_m, outer_n)) =
+        && let Some(ValueType::Array2D(elem_ty, inner_m, outer_n)) =
             infer_expr_type(&mc_gdm.receiver, ctx)
     {
+        if outer_n == 0 {
+            return Err(LowerError::UnsupportedConstruct(
+                "`get_disjoint_mut` on an empty `Array2D` is unsupported".into(),
+            ));
+        }
         if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
             return Err(LowerError::UnsupportedConstruct(
                 "`get_disjoint_mut` over heap-owning rows is unsupported".into(),
@@ -658,7 +676,7 @@ pub(super) fn lower_local(
                 writeln!(
                     decls,
                     "{pad}let {iv}: u64 = min_u64({is}, {}u64)",
-                    outer_n.saturating_sub(1)
+                    outer_n - 1
                 )
                 .unwrap();
                 idx_vars.push(iv);
@@ -666,7 +684,8 @@ pub(super) fn lower_local(
             for (bname, iv) in names.into_iter().zip(idx_vars) {
                 ctx.record_local_rebind(&bname);
                 ctx.var_types.remove(&bname);
-                ctx.disjoint_row_aliases.insert(bname, (arr_s.clone(), iv));
+                ctx.disjoint_row_aliases
+                    .insert(bname, (arr_s.clone(), iv, elem_ty, inner_m));
             }
             return Ok(Some(decls));
         }
@@ -1924,10 +1943,11 @@ pub(super) fn lower_stmt_expr(
                 expr: arr, index, ..
             }) = &**left
                 && let Some(aname) = expr_ident_name(arr)
-                && let Some((arr_s, row_idx)) = ctx.disjoint_row_aliases.get(&aname).cloned()
+                && let Some((arr_s, row_idx, elem_ty, _)) =
+                    ctx.disjoint_row_aliases.get(&aname).cloned()
             {
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let val = lower_expr(right, ctx, Some(ValueType::Elem(elem_ty)))?;
                 return Ok(Some(format!("{pad}{arr_s}[{row_idx}][{idx}] = {val}\n")));
             }
             if ctx.current_fn_is_process_planar
@@ -2035,15 +2055,31 @@ pub(super) fn lower_stmt_expr(
                     )));
                 }
             }
-            if !matches!(op, BinOp::BitXorAssign(_))
-                && let Expr::Index(ExprIndex {
-                    expr: arr, index, ..
-                }) = &**left
+            if let Expr::Index(ExprIndex {
+                expr: arr, index, ..
+            }) = &**left
                 && let Some(aname) = expr_ident_name(arr)
-                && let Some((arr_s, row_idx)) = ctx.disjoint_row_aliases.get(&aname).cloned()
+                && let Some((arr_s, row_idx, elem_ty, _)) =
+                    ctx.disjoint_row_aliases.get(&aname).cloned()
             {
+                let is_int = matches!(
+                    elem_ty,
+                    ElemType::U8 | ElemType::U16 | ElemType::U32 | ElemType::I32 | ElemType::U64
+                );
+                if matches!(op, BinOp::BitXorAssign(_)) && !is_int {
+                    return Err(LowerError::UnsupportedConstruct(
+                        "`^=` on non-integer `get_disjoint_mut` row is unsupported".into(),
+                    ));
+                }
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                let val = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let val = lower_expr(right, ctx, Some(ValueType::Elem(elem_ty)))?;
+                if matches!(op, BinOp::BitXorAssign(_)) {
+                    let lid = ctx.alloc_loop_id();
+                    return Ok(Some(format!(
+                        "{pad}let __di_{lid}: u64 = {idx}\n\
+                         {pad}{arr_s}[{row_idx}][__di_{lid}] = ({arr_s}[{row_idx}][__di_{lid}] ^ {val})\n"
+                    )));
+                }
                 let op_s = match op {
                     BinOp::AddAssign(_) => "+=",
                     BinOp::SubAssign(_) => "-=",
@@ -2532,6 +2568,12 @@ pub(super) fn lower_stmt_expr(
                 if let Some((dst_base, dst_elem, dst_len)) =
                     extract_fixed_array_slice_any(&mc.receiver, ctx)
                 {
+                    if ValueType::Elem(dst_elem).contains_heap(&ctx.helpers) {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "`.copy_from_slice()` on an array of heap-owning buffers/helpers would leak and double-free"
+                                .into(),
+                        ));
+                    }
                     let src_inner = match &mc.args[0] {
                         Expr::Reference(r) => &*r.expr,
                         other => other,
@@ -2592,6 +2634,64 @@ pub(super) fn lower_stmt_expr(
         }
         _ => Ok(None),
     }
+}
+
+fn emit_else_clause(
+    else_branch: &Option<(syn::token::Else, Box<Expr>)>,
+    ctx: &mut EmitCtx,
+    indent: usize,
+    expected: Option<ValueType>,
+    pad: &str,
+) -> Result<String, LowerError> {
+    let Some((_, else_expr)) = else_branch else {
+        return Ok(String::new());
+    };
+    match &**else_expr {
+        Expr::Block(eb) => {
+            let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
+            Ok(format!(" else {{\n{eb_s}{pad}}}"))
+        }
+        Expr::If(ei) => Ok(format!(" else {}", lower_if(ei, ctx, indent, expected)?)),
+        other => {
+            let e = lower_expr(other, ctx, expected)?;
+            Ok(format!(" else {{ {e} }}"))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+// Shared builder for optional-port `if let` chains (guards, null checks, scoped body, else clause).
+fn finish_optional_port_if_let(
+    if_expr: &ExprIf,
+    pre_strs: &[String],
+    null_checks: &[String],
+    post_guards: &[&Expr],
+    ctx: &mut EmitCtx,
+    snap: Box<FnScope>,
+    indent: usize,
+    expected: Option<ValueType>,
+    pad: &str,
+) -> Result<String, LowerError> {
+    let saved_pcr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
+    let post_res: Result<Vec<String>, LowerError> = post_guards
+        .iter()
+        .map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))))
+        .collect();
+    ctx.in_ctor_return_expr = saved_pcr;
+    let then_res = match post_res {
+        Ok(post_strs) => {
+            lower_block(&if_expr.then_branch, ctx, indent + 1, expected).map(|tb| (post_strs, tb))
+        }
+        Err(e) => Err(e),
+    };
+    ctx.restore_scope(snap);
+    let (post_strs, then_body) = then_res?;
+    let mut cond_parts: Vec<String> = pre_strs.iter().map(|g| format!("({g})")).collect();
+    cond_parts.extend(null_checks.iter().cloned());
+    cond_parts.extend(post_strs.iter().map(|g| format!("({g})")));
+    let cond_check = cond_parts.join(" && ");
+    let else_str = emit_else_clause(&if_expr.else_branch, ctx, indent, expected, pad)?;
+    Ok(format!("if {cond_check} {{\n{then_body}{pad}}}{else_str}"))
 }
 
 pub(super) fn lower_if(
@@ -2879,9 +2979,12 @@ pub(super) fn lower_if(
             ctx.var_types.remove(&bname);
             ctx.subslice_output_bindings
                 .insert(bname, (ptr_tmp.clone(), st_tmp.clone(), len_tmp.clone()));
-            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
+            let then_res = lower_block(&if_expr.then_branch, ctx, indent + 2, expected);
             ctx.restore_scope(snap);
             let then_body = then_res?;
+            let else_pad = "    ".repeat(indent + 1);
+            let else_str =
+                emit_else_clause(&if_expr.else_branch, ctx, indent + 1, expected, &else_pad)?;
             return Ok(format!(
                 "{{\n\
                  {pad}    let {st_tmp}: u64 = {st_s}\n\
@@ -2890,7 +2993,7 @@ pub(super) fn lower_if(
                  {pad}        let {len_tmp}: u64 = {en_tmp} - {st_tmp}\n\
                  {pad}        let {ptr_tmp}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>({out_ptr}.raw() + {st_tmp} * 4u64)\n\
                  {then_body}\
-                 {pad}    }}\n\
+                 {pad}    }}{else_str}\n\
                  {pad}}}"
             ));
         }
@@ -2931,42 +3034,24 @@ pub(super) fn lower_if(
                 ctx.record_local_rebind(&oname);
                 ctx.var_types.remove(&oname);
                 ctx.output_buf_bindings.insert(oname, ptr.clone());
-                let saved_pcr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                let post_res: Result<Vec<String>, LowerError> = post_guards
-                    .iter()
-                    .map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))))
-                    .collect();
-                ctx.in_ctor_return_expr = saved_pcr;
-                let then_res = match post_res {
-                    Ok(post_strs) => lower_block(&if_expr.then_branch, ctx, indent + 1, expected)
-                        .map(|tb| (post_strs, tb)),
-                    Err(e) => Err(e),
-                };
-                ctx.restore_scope(snap);
-                let (post_strs, then_body) = then_res?;
-                let mut cond_parts: Vec<String> =
-                    pre_strs.iter().map(|g| format!("({g})")).collect();
-                cond_parts.push(format!("!{ptr}.is_null()"));
-                cond_parts.extend(post_strs.iter().map(|g| format!("({g})")));
-                let cond_check = cond_parts.join(" && ");
-                if let Some((_, else_expr)) = &if_expr.else_branch {
-                    let else_str = match &**else_expr {
-                        Expr::Block(eb) => {
-                            let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
-                            format!(" else {{\n{eb_s}{pad}}}")
-                        }
-                        Expr::If(ei) => format!(" else {}", lower_if(ei, ctx, indent, expected)?),
-                        _ => {
-                            return Err(LowerError::UnsupportedConstruct(
-                                "unsupported else branch in optional single output `if let`".into(),
-                            ));
-                        }
-                    };
-                    return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}{else_str}"));
-                }
-                return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}"));
+                return finish_optional_port_if_let(
+                    if_expr,
+                    &pre_strs,
+                    &[format!("!{ptr}.is_null()")],
+                    &post_guards,
+                    ctx,
+                    snap,
+                    indent,
+                    expected,
+                    &pad,
+                );
             }
             if let Some((is_input, slot)) = opt_slot {
+                let null_checks: Vec<String> = slot
+                    .blood_ptrs
+                    .iter()
+                    .map(|p| format!("!{p}.is_null()"))
+                    .collect();
                 // `if [pre &&] let Some(insert) = insert [&& post]` where `insert` is a 2-ch optional stereo input port
                 if is_input
                     && slot.chan_count == 2
@@ -2978,44 +3063,17 @@ pub(super) fn lower_if(
                     ctx.record_local_rebind(&iname);
                     ctx.var_types.remove(&iname);
                     ctx.active_opt_input_port = Some((iname, slot.clone()));
-                    let saved_pcr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                    let post_res: Result<Vec<String>, LowerError> = post_guards
-                        .iter()
-                        .map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))))
-                        .collect();
-                    ctx.in_ctor_return_expr = saved_pcr;
-                    let then_res = match post_res {
-                        Ok(post_strs) => {
-                            lower_block(&if_expr.then_branch, ctx, indent + 1, expected)
-                                .map(|tb| (post_strs, tb))
-                        }
-                        Err(e) => Err(e),
-                    };
-                    ctx.restore_scope(snap);
-                    let (post_strs, then_body) = then_res?;
-                    let mut cond_parts: Vec<String> =
-                        pre_strs.iter().map(|g| format!("({g})")).collect();
-                    cond_parts.extend(slot.blood_ptrs.iter().map(|p| format!("!{p}.is_null()")));
-                    cond_parts.extend(post_strs.iter().map(|g| format!("({g})")));
-                    let cond_check = cond_parts.join(" && ");
-                    if let Some((_, else_expr)) = &if_expr.else_branch {
-                        let else_str = match &**else_expr {
-                            Expr::Block(eb) => {
-                                let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
-                                format!(" else {{\n{eb_s}{pad}}}")
-                            }
-                            Expr::If(ei) => {
-                                format!(" else {}", lower_if(ei, ctx, indent, expected)?)
-                            }
-                            _ => {
-                                return Err(LowerError::UnsupportedConstruct(
-                                    "unsupported else branch in optional input `if let`".into(),
-                                ));
-                            }
-                        };
-                        return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}{else_str}"));
-                    }
-                    return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}"));
+                    return finish_optional_port_if_let(
+                        if_expr,
+                        &pre_strs,
+                        &null_checks,
+                        &post_guards,
+                        ctx,
+                        snap,
+                        indent,
+                        expected,
+                        &pad,
+                    );
                 }
                 // `if [pre &&] let Some(ref mut out) = low_out [&& post]` where `low_out` is a 2-ch stereo output port
                 if !is_input
@@ -3029,44 +3087,17 @@ pub(super) fn lower_if(
                     ctx.var_types.remove(&oname);
                     ctx.active_opt_output_ports
                         .insert(oname.clone(), slot.clone());
-                    let saved_pcr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                    let post_res: Result<Vec<String>, LowerError> = post_guards
-                        .iter()
-                        .map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))))
-                        .collect();
-                    ctx.in_ctor_return_expr = saved_pcr;
-                    let then_res = match post_res {
-                        Ok(post_strs) => {
-                            lower_block(&if_expr.then_branch, ctx, indent + 1, expected)
-                                .map(|tb| (post_strs, tb))
-                        }
-                        Err(e) => Err(e),
-                    };
-                    ctx.restore_scope(snap);
-                    let (post_strs, then_body) = then_res?;
-                    let mut cond_parts: Vec<String> =
-                        pre_strs.iter().map(|g| format!("({g})")).collect();
-                    cond_parts.extend(slot.blood_ptrs.iter().map(|p| format!("!{p}.is_null()")));
-                    cond_parts.extend(post_strs.iter().map(|g| format!("({g})")));
-                    let cond_check = cond_parts.join(" && ");
-                    if let Some((_, else_expr)) = &if_expr.else_branch {
-                        let else_str = match &**else_expr {
-                            Expr::Block(eb) => {
-                                let eb_s = lower_block(&eb.block, ctx, indent + 1, expected)?;
-                                format!(" else {{\n{eb_s}{pad}}}")
-                            }
-                            Expr::If(ei) => {
-                                format!(" else {}", lower_if(ei, ctx, indent, expected)?)
-                            }
-                            _ => {
-                                return Err(LowerError::UnsupportedConstruct(
-                                    "unsupported else branch in optional output `if let`".into(),
-                                ));
-                            }
-                        };
-                        return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}{else_str}"));
-                    }
-                    return Ok(format!("if {cond_check} {{\n{then_body}{pad}}}"));
+                    return finish_optional_port_if_let(
+                        if_expr,
+                        &pre_strs,
+                        &null_checks,
+                        &post_guards,
+                        ctx,
+                        snap,
+                        indent,
+                        expected,
+                        &pad,
+                    );
                 }
                 let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count) {
                     (Pat::Ident(cv_pat), 1) => {
@@ -3108,44 +3139,17 @@ pub(super) fn lower_if(
                             ctx.output_buf_bindings.insert(bname.clone(), ptr.clone());
                         }
                     }
-                    let saved_pcr = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
-                    let post_res: Result<Vec<String>, LowerError> = post_guards
-                        .iter()
-                        .map(|g| lower_expr(g, ctx, Some(ValueType::Elem(ElemType::Bool))))
-                        .collect();
-                    ctx.in_ctor_return_expr = saved_pcr;
-                    let then_res = match post_res {
-                        Ok(post_strs) => {
-                            lower_block(&if_expr.then_branch, ctx, indent + 1, expected)
-                                .map(|tb| (post_strs, tb))
-                        }
-                        Err(e) => Err(e),
-                    };
-                    ctx.restore_scope(snap);
-                    let (post_strs, then_body) = then_res?;
-                    let mut cond_parts: Vec<String> =
-                        pre_strs.iter().map(|g| format!("({g})")).collect();
-                    cond_parts.extend(slot.blood_ptrs.iter().map(|p| format!("!{p}.is_null()")));
-                    cond_parts.extend(post_strs.iter().map(|g| format!("({g})")));
-                    let cond_check = cond_parts.join(" && ");
-                    let mut s = format!("if {cond_check} {{\n{then_body}{pad}}}");
-                    if let Some((_, else_branch)) = &if_expr.else_branch {
-                        match &**else_branch {
-                            Expr::If(nested) => {
-                                let nested_s = lower_if(nested, ctx, indent, expected)?;
-                                write!(s, " else {nested_s}").unwrap();
-                            }
-                            Expr::Block(ExprBlock { block, .. }) => {
-                                let eb = lower_block(block, ctx, indent + 1, expected)?;
-                                write!(s, " else {{\n{eb}{pad}}}").unwrap();
-                            }
-                            other => {
-                                let e = lower_expr(other, ctx, expected)?;
-                                write!(s, " else {{ {e} }}").unwrap();
-                            }
-                        }
-                    }
-                    return Ok(s);
+                    return finish_optional_port_if_let(
+                        if_expr,
+                        &pre_strs,
+                        &null_checks,
+                        &post_guards,
+                        ctx,
+                        snap,
+                        indent,
+                        expected,
+                        &pad,
+                    );
                 }
             }
         }

@@ -638,7 +638,7 @@ pub(super) fn lower_expr(
                 }
             }
             if let Some(aname) = expr_ident_name(base)
-                && let Some((arr_s, row_idx)) = ctx.disjoint_row_aliases.get(&aname).cloned()
+                && let Some((arr_s, row_idx, _, _)) = ctx.disjoint_row_aliases.get(&aname).cloned()
             {
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 return Ok(format!("{arr_s}[{row_idx}][{idx}]"));
@@ -1646,6 +1646,11 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             ctx.mut_ref_aliases
                 .get(id)
                 .map(|(vt, _)| *vt)
+                .or_else(|| {
+                    ctx.disjoint_row_aliases
+                        .get(id)
+                        .map(|(_, _, elem_ty, inner_m)| ValueType::Array(*elem_ty, *inner_m))
+                })
                 .or_else(|| ctx.var_types.get(id).copied())
                 .or_else(|| ctx.const_types.get(id).copied())
         }

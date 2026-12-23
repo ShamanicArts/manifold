@@ -61,8 +61,8 @@ pub(super) struct FnScope {
     /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
     pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
     /// Disjoint mutable row bindings from `rows.get_disjoint_mut([i0, i1, ...]).unwrap()`:
-    /// maps binding name -> `(rows_blood_expr, index_temp_var)`.
-    pub(super) disjoint_row_aliases: HashMap<String, (String, String)>,
+    /// maps binding name -> `(rows_blood_expr, index_temp_var, elem_ty, inner_len)`.
+    pub(super) disjoint_row_aliases: HashMap<String, (String, String, ElemType, usize)>,
     pub(super) deref_out_bindings: HashMap<String, (String, String)>,
     /// Mutable element deref binding into a fixed-size `[f32; N]` row (e.g. `as_chunks_mut` remainder):
     /// maps binding name -> `(row_blood_expr, index_var)`.

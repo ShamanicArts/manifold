@@ -95,6 +95,12 @@ pub(super) fn lower_for_loop(
         if let Some(ta) = infer_expr_type(&mc_ima.receiver, ctx).and_then(arr_item_ty_2)
             && let Some(tb) = infer_expr_type(b_inner, ctx).and_then(arr_item_ty_2)
         {
+            if block_contains_loop_ctrl(&fl.body, true, true) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`break`/`continue` inside unrolled stereo triple-zip loop is not supported"
+                        .into(),
+                ));
+            }
             let aname = pa.ident.to_string();
             let bname = pb.ident.to_string();
             let cname = pc.ident.to_string();
@@ -299,6 +305,12 @@ pub(super) fn lower_for_loop(
             other => other,
         };
         if let Some(ValueType::Array2D(w_elem, w_m, 2)) = infer_expr_type(w_inner, ctx) {
+            if block_contains_loop_ctrl(&fl.body, true, true) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`break`/`continue` inside unrolled optional stereo output zip loop is not supported"
+                        .into(),
+                ));
+            }
             let sname = sp.ident.to_string();
             let wname = wp.ident.to_string();
             reject_reserved_ident(&sname, ctx, "zipped output side var")?;
