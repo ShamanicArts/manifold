@@ -455,3 +455,181 @@ fn refuse_missing_or_corrupt_spectral_source_before_activation() {
         "expected PackageError::Project on NaN PCM, got {nan_err:?}"
     );
 }
+
+fn diff_stats(a: &[f32], b: &[f32]) -> (f32, usize, &'static str, f64) {
+    assert_eq!(a.len(), b.len());
+    let mut max_diff = 0.0f32;
+    let mut peak_idx = 0usize;
+    let mut sq_sum = 0.0f64;
+    for (idx, (&x, &y)) in a.iter().zip(b).enumerate() {
+        let d = (x - y).abs();
+        sq_sum += f64::from(d) * f64::from(d);
+        if d > max_diff {
+            max_diff = d;
+            peak_idx = idx;
+        }
+    }
+    let rms_err = (sq_sum / a.len().max(1) as f64).sqrt();
+    let frame = peak_idx / 2;
+    let ch = if peak_idx.is_multiple_of(2) { "L" } else { "R" };
+    (max_diff, frame, ch, rms_err)
+}
+
+#[test]
+fn diagnose_irregular_partition_peak_delta_against_musical_offsets() {
+    let registry = full_registry();
+    let pkg = ProjectPackage::parse_with_registry(SPECTRAL_BYTES, &registry).expect("parse");
+
+    let render_with_phrase = |phrase: &[(usize, EventKind)], partition: &[usize]| -> Vec<f32> {
+        let (ctrl, mut audio) = pkg
+            .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+            .expect("prepare");
+        let midi = midi_input_node_id(ctrl.current_project());
+        render_partitioned(&mut audio, midi, phrase, 16_384, partition)
+    };
+
+    // 1. Reproduce canonical phrase (`NoteOn @ 64`, `NoteOff @ 9600`) across [128],
+    //    irregular [17, 64, 113, 29, 128], [64], [32], and sample-accurate [1].
+    let canonical_phrase = [
+        (
+            64usize,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 69,
+                velocity: 118,
+            },
+        ),
+        (
+            9_600usize,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 69,
+            },
+        ),
+    ];
+    let p_128 = render_with_phrase(&canonical_phrase, &[128]);
+    let p_irreg = render_with_phrase(&canonical_phrase, &[17, 64, 113, 29, 128]);
+    let p_64 = render_with_phrase(&canonical_phrase, &[64]);
+    let p_32 = render_with_phrase(&canonical_phrase, &[32]);
+    let p_1 = render_with_phrase(&canonical_phrase, &[1]);
+
+    // Verify sample-accurate onset boundary under ALL partitions: exact zero before frame 64,
+    // first non-zero sample at the exact same onset frame across [128], [17,64,113,29,128], and [1].
+    let first_nonzero_frame = |buf: &[f32]| -> usize {
+        buf.as_chunks::<2>()
+            .0
+            .iter()
+            .position(|lr| lr[0] != 0.0 || lr[1] != 0.0)
+            .expect("must produce non-zero audio")
+    };
+    let onset_128 = first_nonzero_frame(&p_128);
+    let onset_irreg = first_nonzero_frame(&p_irreg);
+    let onset_1 = first_nonzero_frame(&p_1);
+    assert!(
+        onset_128 >= 64 && onset_irreg == onset_128 && onset_1 == onset_128,
+        "event onset frame must be sample-accurate across all partitions (128={onset_128}, irreg={onset_irreg}, 1={onset_1})"
+    );
+
+    let (max_128_irreg, frame_128_irreg, ch_128_irreg, rms_128_irreg) =
+        diff_stats(&p_128, &p_irreg);
+    let (max_128_1, frame_128_1, ch_128_1, rms_128_1) = diff_stats(&p_128, &p_1);
+    let (max_64_1, frame_64_1, ch_64_1, rms_64_1) = diff_stats(&p_64, &p_1);
+    let (max_32_1, frame_32_1, ch_32_1, rms_32_1) = diff_stats(&p_32, &p_1);
+    let (max_irreg_1, frame_irreg_1, ch_irreg_1, rms_irreg_1) = diff_stats(&p_irreg, &p_1);
+
+    // 2. Compare fixed musical offsets: block-aligned (0, 128, 256) vs mid-block (64, 91).
+    let mut offset_lines = Vec::new();
+    for &(label, onset, note_off) in &[
+        ("aligned_0", 0usize, 9_600usize),
+        ("aligned_128", 128, 9_600),
+        ("aligned_256", 256, 9_600),
+        ("mid_64", 64, 9_600),
+        ("odd_91", 91, 9_643),
+    ] {
+        let ph = [
+            (
+                onset,
+                EventKind::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 118,
+                },
+            ),
+            (
+                note_off,
+                EventKind::NoteOff {
+                    channel: 0,
+                    note: 69,
+                },
+            ),
+        ];
+        let a128 = render_with_phrase(&ph, &[128]);
+        let airreg = render_with_phrase(&ph, &[17, 64, 113, 29, 128]);
+        assert_eq!(
+            first_nonzero_frame(&a128),
+            first_nonzero_frame(&airreg),
+            "{label}: onset sample must match between [128] and irregular partition"
+        );
+        let (mx, fr, ch, re) = diff_stats(&a128, &airreg);
+        assert!(
+            mx < 0.03 && re < 0.005,
+            "{label}: unexpected partition drift (max={mx:.6}@f{fr}({ch}), rms={re:.6})"
+        );
+        offset_lines.push(format!("{label}:max={mx:.6}@f{fr}({ch}),rms={re:.6}"));
+    }
+
+    // Monotonic convergence toward sample-accurate `[1]` as block size shrinks.
+    assert!(
+        rms_32_1 < rms_64_1 && rms_64_1 < rms_128_1 && max_32_1 < max_128_1,
+        "temporal block-boundary error must shrink monotonically toward [1] (rms: 32={rms_32_1:.6}, 64={rms_64_1:.6}, 128={rms_128_1:.6})"
+    );
+
+    // 3. Root-cause isolation: freeze `state.temporal[0].speed = 0.0` (eliminating per-block
+    //    `load_partials(target)` frame scanning) and re-compare [128] vs [17,64,113,29,128].
+    let mut frozen_doc: Value = serde_json::from_slice(SPECTRAL_BYTES).expect("valid fixture json");
+    let temporal = frozen_doc["state"]["temporal"]
+        .as_array_mut()
+        .expect("temporal array");
+    assert!(!temporal.is_empty(), "fixture must carry temporal entry");
+    temporal[0]["speed"] = serde_json::json!(0.0);
+    let frozen_bytes = serde_json::to_vec(&frozen_doc).unwrap();
+    let frozen_pkg =
+        ProjectPackage::parse_with_registry(&frozen_bytes, &registry).expect("parse frozen");
+    let render_frozen = |partition: &[usize]| -> Vec<f32> {
+        let (ctrl, mut audio) = frozen_pkg
+            .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+            .expect("prepare frozen");
+        let midi = midi_input_node_id(ctrl.current_project());
+        render_partitioned(&mut audio, midi, &canonical_phrase, 16_384, partition)
+    };
+    let frozen_128 = render_frozen(&[128]);
+    let frozen_irreg = render_frozen(&[17, 64, 113, 29, 128]);
+    assert!(
+        rms(&frozen_128) > 0.01,
+        "frozen temporalSpeed=0 control must render audible PCM, got rms={}",
+        rms(&frozen_128)
+    );
+    let (frozen_max, frozen_fr, frozen_ch, frozen_rms) = diff_stats(&frozen_128, &frozen_irreg);
+    let frozen_sha_match = pcm_sha256(&frozen_128) == pcm_sha256(&frozen_irreg);
+    assert_eq!(
+        frozen_max, 0.0,
+        "with temporalSpeed=0, [128] and irregular partitions must be bit-exact (got max={frozen_max})"
+    );
+    assert!(
+        frozen_sha_match,
+        "with temporalSpeed=0, PCM SHA-256 must be partition-invariant"
+    );
+
+    println!(
+        "[#64-DIAG] onset_frame={onset_128} (exact across 128/irreg/1) | 128_vs_irreg: max={max_128_irreg:.6}@f{frame_128_irreg}({ch_128_irreg}, {:.2}ms), rms={rms_128_irreg:.6}",
+        frame_128_irreg as f64 * 1000.0 / f64::from(SAMPLE_RATE),
+    );
+    println!(
+        "[#64-DIAG] vs [1] ref: [128]={max_128_1:.6}@f{frame_128_1}({ch_128_1}) rms={rms_128_1:.6} | [64]={max_64_1:.6}@f{frame_64_1}({ch_64_1}) rms={rms_64_1:.6} | [32]={max_32_1:.6}@f{frame_32_1}({ch_32_1}) rms={rms_32_1:.6} | [irreg]={max_irreg_1:.6}@f{frame_irreg_1}({ch_irreg_1}) rms={rms_irreg_1:.6}"
+    );
+    println!("[#64-DIAG] musical offsets: {}", offset_lines.join(" | "));
+    println!(
+        "[#64-DIAG] frozen temporalSpeed=0 control (128_vs_irreg): max={frozen_max:.6}@f{frozen_fr}({frozen_ch}), rms={frozen_rms:.6}, sha_match={frozen_sha_match}, audible_rms={:.4}",
+        rms(&frozen_128)
+    );
+}
