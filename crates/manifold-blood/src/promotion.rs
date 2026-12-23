@@ -292,6 +292,9 @@ pub struct PromotionEntry {
     pub worst_max_abs_diff: f32,
     pub worst_rms_diff: f64,
     pub speedup: Option<f64>,
+    /// Optional relative path (from the manifest directory) to the promoted native
+    /// shared library (`.so` / `.dylib` / `.dll`) loaded by [`crate::BloodPromotionPack`].
+    pub artifact: Option<String>,
 }
 
 impl PromotionEntry {
@@ -303,11 +306,19 @@ impl PromotionEntry {
             worst_max_abs_diff: report.worst_max_abs_diff,
             worst_rms_diff: report.worst_rms_diff,
             speedup: report.timing.map(|t| t.speedup),
+            artifact: None,
         }
     }
 
+    /// Attach a relative native shared-library artifact path (e.g. `"libfoo.so"` or
+    /// `"lowered_foo/liblowered_foo.so"`) for drop-in loading via [`crate::BloodPromotionPack`].
+    pub fn with_artifact(mut self, relative_path: impl Into<String>) -> Self {
+        self.artifact = Some(relative_path.into());
+        self
+    }
+
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "typeId": self.type_id,
             "target": self.target.as_str(),
             "backend": self.decision.backend_name(),
@@ -315,7 +326,13 @@ impl PromotionEntry {
             "worstMaxAbsDiff": self.worst_max_abs_diff,
             "worstRmsDiff": self.worst_rms_diff,
             "speedup": self.speedup,
-        })
+        });
+        if let Some(artifact) = &self.artifact
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("artifact".into(), Value::String(artifact.clone()));
+        }
+        obj
     }
 }
 

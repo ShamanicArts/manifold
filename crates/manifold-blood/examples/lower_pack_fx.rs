@@ -199,7 +199,13 @@ fn compile_and_verify(
             t.rust_ns_per_frame, t.blood_ns_per_frame, t.speedup
         );
     }
-    let host_entry = PromotionEntry::from_report(DeploymentTarget::current_host(), &report);
+    let mut host_entry = PromotionEntry::from_report(DeploymentTarget::current_host(), &report);
+    if host_entry.decision.is_blood() {
+        host_entry = host_entry.with_artifact(format!(
+            "{}/lib{}.so",
+            lowered.package_name, lowered.package_name
+        ));
+    }
     println!(
         "  [DECISION on {}] => `{}` ({})",
         host_entry.target.as_str(),

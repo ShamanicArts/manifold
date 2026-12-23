@@ -1088,6 +1088,23 @@ impl NodeRegistry {
         Ok(())
     }
 
+    /// Insert `factory` or replace an existing registration with the same `type_id`.
+    /// Returns `Ok(true)` if an existing factory was replaced, or `Ok(false)` if newly inserted.
+    pub fn replace<F: CustomNodeFactory>(&mut self, factory: F) -> Result<bool, GraphError> {
+        self.replace_arc(Arc::new(factory))
+    }
+
+    /// Insert `factory` or replace an existing registration with the same `type_id`.
+    /// Returns `Ok(true)` if an existing factory was replaced, or `Ok(false)` if newly inserted.
+    pub fn replace_arc(&mut self, factory: Arc<dyn CustomNodeFactory>) -> Result<bool, GraphError> {
+        let spec = factory.spec();
+        if !spec.valid() {
+            return Err(GraphError::InvalidPreparation);
+        }
+        let id = spec.type_id.clone();
+        Ok(self.factories.insert(id, factory).is_some())
+    }
+
     pub fn get(&self, type_id: &str) -> Option<&Arc<dyn CustomNodeFactory>> {
         self.factories.get(type_id)
     }
