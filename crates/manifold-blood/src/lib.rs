@@ -3485,6 +3485,115 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         assert!(fs_pkg.lib_blood.contains("quad_phasor_step("));
     }
 
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn lower_wave_c1b_split_fm_and_eq8_nodes() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. MultibandSplit: 3-band LR4 stereo crossover with 3 optional stereo outputs
+        let mbs_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multiband_split.rs"))
+                .expect("read multiband_split.rs");
+        let mbs_rust = manifold_pack_fx::pack::multiband_split_factory();
+        let mbs_pkg = lower_rust_dsp_to_blood(
+            &mbs_src,
+            &LowerConfig {
+                package_name: "lowered_multiband_split",
+                struct_name: Some("MultibandSplit"),
+                spec: mbs_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 2]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower multiband_split.rs");
+        assert!(mbs_pkg.lib_blood.contains("out2_r: std.ffi.MutPtr<f32>"));
+
+        // 2. HarmonicFmShifter: 12-pole Hilbert SSB + 4 optional Control CV inputs
+        let hfm_src = std::fs::read_to_string(
+            root.join("crates/manifold-pack-spectral/src/harmonic_fm_shifter.rs"),
+        )
+        .expect("read harmonic_fm_shifter.rs");
+        let hfm_rust = manifold_pack_spectral::pack::harmonic_fm_shifter_factory();
+        let hfm_pkg = lower_rust_dsp_to_blood(
+            &hfm_src,
+            &LowerConfig {
+                package_name: "lowered_harmonic_fm_shifter",
+                struct_name: Some("HarmonicFmShifter"),
+                spec: hfm_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 4]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower harmonic_fm_shifter.rs");
+        assert!(hfm_pkg.lib_blood.contains("cv_in_4: std.ffi.Ptr<f32>"));
+
+        // 3. FmOperator: TX81Z 8-waveform thru-zero PM/FM operator + 4x Decimator4x
+        let fmo_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/fm_operator.rs"))
+                .expect("read fm_operator.rs");
+        let fmo_rust = manifold_pack_synth::pack::fm_operator_factory();
+        let fmo_pkg = lower_rust_dsp_to_blood(
+            &fmo_src,
+            &LowerConfig {
+                package_name: "lowered_fm_operator",
+                struct_name: Some("FmOperator"),
+                spec: fmo_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 9]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: None,
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower fm_operator.rs");
+        assert!(fmo_pkg.lib_blood.contains("decimator4x_process("));
+
+        // 4. Eq8: 8-band Vicanek EQ with Simd4 cascade, as_chunks::<4>(), and 64-bin response meter
+        let eq8_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/eq8.rs"))
+                .expect("read eq8.rs");
+        let eq8_rust = manifold_pack_spectral::pack::eq8_factory();
+        let eq8_pkg = lower_rust_dsp_to_blood(
+            &eq8_src,
+            &LowerConfig {
+                package_name: "lowered_eq8",
+                struct_name: Some("Eq8"),
+                spec: eq8_rust.spec(),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "fn_defaults()".into(),
+                    blood_type: "[f32; 42]".into(),
+                    clamp_range: None,
+                }],
+                meter_method: Some("response_db_at"),
+                tail: LowerTailSpec::Zero,
+            },
+        )
+        .expect("lower eq8.rs");
+        assert!(eq8_pkg.lib_blood.contains("simd4_mul_add("));
+        assert!(eq8_pkg.lib_blood.contains("dsp_response_db_at("));
+    }
+
     #[test]
     fn promotion_pack_filters_targets_rejects_traversal_and_falls_back_cleanly() {
         let dir = std::env::temp_dir().join(format!(

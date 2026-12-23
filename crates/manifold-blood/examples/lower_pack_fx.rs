@@ -915,7 +915,111 @@ fn main() {
         &mut manifest,
     );
 
-    // 28. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 28. manifold/multiband-split (phase-coherent 3-band LR4 stereo crossover splitter -> 3 stereo outputs)
+    let mbs_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multiband_split.rs"))
+            .unwrap();
+    let mbs_rust = manifold_pack_fx::pack::multiband_split_factory();
+    compile_and_verify(
+        "crates/manifold-pack-fx/src/multiband_split.rs",
+        &mbs_src,
+        &LowerConfig {
+            package_name: "lowered_multiband_split",
+            struct_name: Some("MultibandSplit"),
+            spec: mbs_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 2]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &mbs_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 29. manifold/harmonic-fm-shifter (12-pole Hilbert SSB + pitch-tracked FM mangler with 4 CV inputs)
+    let hfm_src = std::fs::read_to_string(
+        root.join("crates/manifold-pack-spectral/src/harmonic_fm_shifter.rs"),
+    )
+    .unwrap();
+    let hfm_rust = manifold_pack_spectral::pack::harmonic_fm_shifter_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/harmonic_fm_shifter.rs",
+        &hfm_src,
+        &LowerConfig {
+            package_name: "lowered_harmonic_fm_shifter",
+            struct_name: Some("HarmonicFmShifter"),
+            spec: hfm_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 4]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &hfm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 30. manifold/fm-operator (TX81Z 8-waveform thru-zero PM/FM operator + 4x half-band Decimator4x)
+    let fmo_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/fm_operator.rs"))
+            .unwrap();
+    let fmo_rust = manifold_pack_synth::pack::fm_operator_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/fm_operator.rs",
+        &fmo_src,
+        &LowerConfig {
+            package_name: "lowered_fm_operator",
+            struct_name: Some("FmOperator"),
+            spec: fmo_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 9]".into(),
+                clamp_range: None,
+            }],
+            meter_method: None,
+            tail: LowerTailSpec::Zero,
+        },
+        &fmo_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 31. manifold/eq8 (8-band Vicanek matched peaking/shelf stereo EQ with Simd4 cascade)
+    let eq8_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/eq8.rs")).unwrap();
+    let eq8_rust = manifold_pack_spectral::pack::eq8_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/eq8.rs",
+        &eq8_src,
+        &LowerConfig {
+            package_name: "lowered_eq8",
+            struct_name: Some("Eq8"),
+            spec: eq8_rust.spec(),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "fn_defaults()".into(),
+                blood_type: "[f32; 42]".into(),
+                clamp_range: None,
+            }],
+            meter_method: Some("response_db_at"),
+            tail: LowerTailSpec::Zero,
+        },
+        &eq8_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 32. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
