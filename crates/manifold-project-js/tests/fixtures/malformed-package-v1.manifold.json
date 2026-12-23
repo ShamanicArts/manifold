@@ -1,0 +1,540 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.koto-harp",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "decay",
+        "type": "parameter",
+        "path": "/decay",
+        "label": "Decay",
+        "unit": "s",
+        "group": "String",
+        "scale": "log"
+      },
+      {
+        "id": "brightness",
+        "type": "parameter",
+        "path": "/brightness",
+        "label": "Brightness",
+        "group": "String"
+      },
+      {
+        "id": "pickPosition",
+        "type": "parameter",
+        "path": "/pickPosition",
+        "label": "Pick Position",
+        "group": "String"
+      },
+      {
+        "id": "stiffness",
+        "type": "parameter",
+        "path": "/stiffness",
+        "label": "Stiffness",
+        "group": "String"
+      },
+      {
+        "id": "bodyGeometry",
+        "type": "parameter",
+        "path": "/bodyGeometry",
+        "label": "Body Geometry",
+        "discrete": true,
+        "choices": [
+          "String",
+          "Bar",
+          "Bell",
+          "Membrane",
+          "Plate",
+          "Tube",
+          "Custom"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": [],
+        "group": "Resonator"
+      },
+      {
+        "id": "bodyStructure",
+        "type": "parameter",
+        "path": "/bodyStructure",
+        "label": "Body Structure",
+        "group": "Resonator"
+      },
+      {
+        "id": "bodyDamping",
+        "type": "parameter",
+        "path": "/bodyDamping",
+        "label": "Body Damping",
+        "unit": "s",
+        "group": "Resonator",
+        "scale": "log"
+      },
+      {
+        "id": "bodyMix",
+        "type": "parameter",
+        "path": "/bodyMix",
+        "label": "Body Mix",
+        "group": "Resonator"
+      },
+      {
+        "id": "toneCutoff",
+        "type": "parameter",
+        "path": "/toneCutoff",
+        "label": "Tone Cutoff",
+        "unit": "Hz",
+        "group": "Output",
+        "scale": "log"
+      },
+      {
+        "id": "release",
+        "type": "parameter",
+        "path": "/release",
+        "label": "Release",
+        "unit": "s",
+        "group": "Output",
+        "scale": "log"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Output Level",
+        "group": "Output"
+      },
+      {
+        "id": "keyboard",
+        "group": "Play",
+        "type": "keyboard"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "endpoints": [
+      {
+        "path": "/bodyDamping",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 0,
+        "min": 0.05,
+        "max": 15,
+        "default": 0.8
+      },
+      {
+        "path": "/bodyGeometry",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 0,
+        "min": 0,
+        "max": 6,
+        "default": 0
+      },
+      {
+        "path": "/bodyMix",
+        "kind": "parameter",
+        "nodeId": 8,
+        "id": 0,
+        "min": 0,
+        "max": 1,
+        "default": 0.22
+      },
+      {
+        "path": "/bodyStructure",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 0,
+        "min": -1,
+        "max": 1,
+        "default": 0
+      },
+      {
+        "path": "/brightness",
+        "kind": "parameter",
+        "nodeId": 10,
+        "id": 0,
+        "min": 0,
+        "max": 1,
+        "default": 0.86
+      },
+      {
+        "path": "/decay",
+        "kind": "parameter",
+        "nodeId": 11,
+        "id": 0,
+        "min": 0.05,
+        "max": 20,
+        "default": 1.6
+      },
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.85
+      },
+      {
+        "path": "/pickPosition",
+        "kind": "parameter",
+        "nodeId": 12,
+        "id": 0,
+        "min": 0.05,
+        "max": 0.95,
+        "default": 0.16
+      },
+      {
+        "path": "/release",
+        "kind": "parameter",
+        "nodeId": 13,
+        "id": 0,
+        "min": 0.01,
+        "max": 4,
+        "default": 0.14
+      },
+      {
+        "path": "/stiffness",
+        "kind": "parameter",
+        "nodeId": 14,
+        "id": 0,
+        "min": 0,
+        "max": 0.95,
+        "default": 0.08
+      },
+      {
+        "path": "/toneCutoff",
+        "kind": "parameter",
+        "nodeId": 15,
+        "id": 0,
+        "min": 200,
+        "max": 14000,
+        "default": 2600
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 6,
+        "id": 0
+      },
+      {
+        "slot": 1,
+        "nodeId": 7,
+        "id": 0
+      },
+      {
+        "slot": 2,
+        "nodeId": 8,
+        "id": 0
+      },
+      {
+        "slot": 3,
+        "nodeId": 9,
+        "id": 0
+      },
+      {
+        "slot": 4,
+        "nodeId": 10,
+        "id": 0
+      },
+      {
+        "slot": 5,
+        "nodeId": 11,
+        "id": 0
+      },
+      {
+        "slot": 6,
+        "nodeId": 5,
+        "id": 0
+      },
+      {
+        "slot": 7,
+        "nodeId": 12,
+        "id": 0
+      },
+      {
+        "slot": 8,
+        "nodeId": 13,
+        "id": 0
+      },
+      {
+        "slot": 9,
+        "nodeId": 14,
+        "id": 0
+      },
+      {
+        "slot": 10,
+        "nodeId": 15,
+        "id": 0
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/bodyDamping"
+      },
+      {
+        "slot": 1,
+        "path": "/bodyGeometry"
+      },
+      {
+        "slot": 2,
+        "path": "/bodyMix"
+      },
+      {
+        "slot": 3,
+        "path": "/bodyStructure"
+      },
+      {
+        "slot": 4,
+        "path": "/brightness"
+      },
+      {
+        "slot": 5,
+        "path": "/decay"
+      },
+      {
+        "slot": 6,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 7,
+        "path": "/pickPosition"
+      },
+      {
+        "slot": 8,
+        "path": "/release"
+      },
+      {
+        "slot": 9,
+        "path": "/stiffness"
+      },
+      {
+        "slot": 10,
+        "path": "/toneCutoff"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/koto-harp/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/koto-harp/processors/master",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_bodyDamping",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_bodyGeometry",
+        "nodeId": 7
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_bodyMix",
+        "nodeId": 8
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_bodyStructure",
+        "nodeId": 9
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_brightness",
+        "nodeId": 10
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_decay",
+        "nodeId": 11
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_pickPosition",
+        "nodeId": 12
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_release",
+        "nodeId": 13
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_stiffness",
+        "nodeId": 14
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/__poly_toneCutoff",
+        "nodeId": 15
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/allocator",
+        "nodeId": 16
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/mix",
+        "nodeId": 17
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_amp",
+        "nodeId": 18
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_body",
+        "nodeId": 19
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_expr_mix",
+        "nodeId": 20
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_fb",
+        "nodeId": 21
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_string",
+        "nodeId": 22
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_tone",
+        "nodeId": 23
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v1_vel_gain",
+        "nodeId": 24
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_amp",
+        "nodeId": 25
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_body",
+        "nodeId": 26
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_expr_mix",
+        "nodeId": 27
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_fb",
+        "nodeId": 28
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_string",
+        "nodeId": 29
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_tone",
+        "nodeId": 30
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v2_vel_gain",
+        "nodeId": 31
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_amp",
+        "nodeId": 32
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_body",
+        "nodeId": 33
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_expr_mix",
+        "nodeId": 34
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_fb",
+        "nodeId": 35
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_string",
+        "nodeId": 36
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_tone",
+        "nodeId": 37
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v3_vel_gain",
+        "nodeId": 38
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_amp",
+        "nodeId": 39
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_body",
+        "nodeId": 40
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_expr_mix",
+        "nodeId": 41
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_fb",
+        "nodeId": 42
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_string",
+        "nodeId": 43
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_tone",
+        "nodeId": 44
+      },
+      {
+        "path": "/device/koto-harp/processors/voices/processors/v4_vel_gain",
+        "nodeId": 45
+      }
+    ],
+    "presets": [
+      {
+        "name": "Silk Koto",
+        "values": {
+          "/decay": 1.6,
+          "/brightness": 0.86,
+          "/pickPosition": 0.16,
+          "/stiffness": 0.08,
+          "/bodyGeometry": 0,
+          "/bodyStructure": 0,
+          "/bodyDamping": 0.8,
+          "/bodyMix": 0.22,
+          "/toneCutoff": 5200,
+          "/release": 0.14,
+          "/outputLevel": 0.85
+        }
+      },
+      {
+        "name": "Bronze Temple Bell",
+        "values": {
+          "/decay": 4.5,
+          "/brightness": 0.34,
+          "/pickPosition": 0.44,
+          "/stiffness": 0.62,
+          "/bodyGeometry": 2,
+          "/bodyStructure": 0.42,
+          "/bodyDamping": 3.2,
+          "/bodyMix": 0.82,
+          "/toneCutoff": 1400,
+          "/release": 0.28,
+          "/outputLevel": 0.72
+        }
+      }
+    ]
+  }
+}
