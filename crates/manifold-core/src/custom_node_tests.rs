@@ -2322,4 +2322,632 @@ mod tests {
         assert!(l[..4].iter().all(|&s| (s - 0.5).abs() < 1e-6));
         assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
     }
+
+    struct ScriptedMidiSource {
+        note: u8,
+        on_process: bool,
+        reverse_retrigger: bool,
+        held: bool,
+        queue: Vec<(usize, EventKind)>,
+    }
+
+    impl CustomNode for ScriptedMidiSource {
+        fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {
+            if !self.on_process {
+                return;
+            }
+            if self.held {
+                let off = EventKind::NoteOff {
+                    channel: 0,
+                    note: self.note,
+                };
+                let on = EventKind::NoteOn {
+                    channel: 0,
+                    note: self.note,
+                    velocity: 110,
+                };
+                if self.reverse_retrigger {
+                    self.queue.push((0, on));
+                    self.queue.push((0, off));
+                } else {
+                    self.queue.push((0, off));
+                    self.queue.push((0, on));
+                }
+            } else {
+                self.held = true;
+                self.queue.push((
+                    0,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: self.note,
+                        velocity: 100,
+                    },
+                ));
+            }
+        }
+
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+
+        fn send_event(&mut self, event: EventKind) {
+            if self.on_process {
+                return;
+            }
+            match event {
+                EventKind::NoteOn { velocity, .. } if velocity > 0 => {
+                    if self.held {
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: self.note,
+                            },
+                        ));
+                    }
+                    self.held = true;
+                    self.queue.push((
+                        0,
+                        EventKind::NoteOn {
+                            channel: 0,
+                            note: self.note,
+                            velocity: 105,
+                        },
+                    ));
+                }
+                EventKind::ControlChange { .. } => {
+                    // Tag forwarded CC with this source's note as value so ordering is observable.
+                    self.queue.push((
+                        0,
+                        EventKind::ControlChange {
+                            channel: 0,
+                            controller: 64,
+                            value: self.note,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+            let n = self.queue.len().min(out.len());
+            out[..n].copy_from_slice(&self.queue[..n]);
+            self.queue.drain(..n);
+            n
+        }
+
+        fn reset(&mut self) {
+            self.held = false;
+            self.queue.clear();
+        }
+    }
+
+    struct ScriptedMidiSourceFactory {
+        spec: CustomNodeSpec,
+    }
+
+    impl ScriptedMidiSourceFactory {
+        fn new(type_id: &str, with_midi_input: bool) -> Self {
+            Self {
+                spec: CustomNodeSpec {
+                    type_id: type_id.into(),
+                    display_name: "Scripted MIDI Source".into(),
+                    version: "0.1.0".into(),
+                    inputs: if with_midi_input {
+                        vec![CustomPortSpec::midi("midi")]
+                    } else {
+                        vec![]
+                    },
+                    outputs: vec![CustomPortSpec::midi("midi")],
+                    parameters: vec![],
+                },
+            }
+        }
+    }
+
+    impl CustomNodeFactory for ScriptedMidiSourceFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+
+        fn prepare(
+            &self,
+            config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            let note = config.get_f32("note").unwrap_or(60.0) as u8;
+            let on_process = config.get_f32("on_process").unwrap_or(0.0) >= 0.5;
+            let reverse_retrigger = config.get_f32("reverse_retrigger").unwrap_or(0.0) >= 0.5;
+            Ok(Box::new(ScriptedMidiSource {
+                note,
+                on_process,
+                reverse_retrigger,
+                held: false,
+                queue: Vec::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn custom_midi_sibling_fan_out_order_preserves_pending_events_and_documents_stack_clear_safety()
+    {
+        // Why `self.midi_stack.clear()` in `execute.rs` (block-level custom MIDI dispatch)
+        // cannot discard pending sibling work:
+        // 1. Every `drain_midi_stack` call loops until `self.midi_stack.pop()` returns `None`
+        //    (so `midi_stack` is guaranteed empty whenever control returns to the top-level
+        //    node loop).
+        // 2. Inside `drain_midi_stack` (event-driven `Kernel::Custom` dispatch), sibling work
+        //    CAN be pending on `midi_stack` — and that site intentionally does NOT call
+        //    `midi_stack.clear()`; it pushes `.iter().rev()` on top so the current custom node's
+        //    burst drains FIFO before the pending sibling pops next.
+        let mut reg = NodeRegistry::new();
+        reg.register(ScriptedMidiSourceFactory::new("test/midi-responder", true))
+            .unwrap();
+        reg.register(ScriptedMidiSourceFactory::new("test/midi-generator", false))
+            .unwrap();
+
+        let resp_spec = Arc::new(reg.get("test/midi-responder").unwrap().spec().clone());
+        let gen_spec = Arc::new(reg.get("test/midi-generator").unwrap().spec().clone());
+
+        // --- Part 1: Event-driven sibling fan-out INSIDE `drain_midi_stack` ---
+        // MidiInput (1) -> sibling resp_a (2, note=60) & sibling resp_b (3, note=64)
+        //               -> MidiMerge (4, ports 0 & 1) -> MidiOutput (5).
+        let cfg_a = CustomNodeConfig::new().with("note", 60.0);
+        let cfg_b = CustomNodeConfig::new().with("note", 64.0);
+
+        let g1 = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: resp_spec.clone(),
+                        config: cfg_a,
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: resp_spec,
+                        config: cfg_b,
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::MidiMerge,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan1 = g1
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        let zeros = [0.0f32; 64];
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+
+        // Block 0: initial trigger at offset 0 -> both siblings emit NoteOn in order 60, 64.
+        plan1
+            .process_with_events(
+                [&zeros, &zeros],
+                [&mut l, &mut r],
+                &[TimedEvent {
+                    offset: 0,
+                    node: 1,
+                    kind: EventKind::NoteOn {
+                        channel: 0,
+                        note: 36,
+                        velocity: 100,
+                    },
+                }],
+            )
+            .unwrap();
+        let b0: Vec<(usize, EventKind)> = plan1
+            .midi_output_events()
+            .iter()
+            .map(|e| (e.offset, e.kind))
+            .collect();
+        assert_eq!(
+            b0,
+            vec![
+                (
+                    0,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 105
+                    }
+                ),
+                (
+                    0,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 64,
+                        velocity: 105
+                    }
+                ),
+            ]
+        );
+
+        // Block 1: retrigger + pending CC at the SAME mid-block offset 16.
+        // While resp_a drains [NoteOff(60), NoteOn(60)], resp_b is STILL pending on midi_stack.
+        // Both siblings must preserve strict NoteOff-before-NoteOn order AND the pending CC
+        // must fan out to both siblings in order afterward.
+        plan1
+            .process_with_events(
+                [&zeros, &zeros],
+                [&mut l, &mut r],
+                &[
+                    TimedEvent {
+                        offset: 16,
+                        node: 1,
+                        kind: EventKind::NoteOn {
+                            channel: 0,
+                            note: 36,
+                            velocity: 100,
+                        },
+                    },
+                    TimedEvent {
+                        offset: 16,
+                        node: 1,
+                        kind: EventKind::ControlChange {
+                            channel: 0,
+                            controller: 64,
+                            value: 127,
+                        },
+                    },
+                ],
+            )
+            .unwrap();
+        let b1: Vec<(usize, EventKind)> = plan1
+            .midi_output_events()
+            .iter()
+            .map(|e| (e.offset, e.kind))
+            .collect();
+        assert_eq!(
+            b1,
+            vec![
+                (
+                    16,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 60
+                    }
+                ),
+                (
+                    16,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 105
+                    }
+                ),
+                (
+                    16,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 64
+                    }
+                ),
+                (
+                    16,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 64,
+                        velocity: 105
+                    }
+                ),
+                (
+                    16,
+                    EventKind::ControlChange {
+                        channel: 0,
+                        controller: 64,
+                        value: 60
+                    }
+                ),
+                (
+                    16,
+                    EventKind::ControlChange {
+                        channel: 0,
+                        controller: 64,
+                        value: 64
+                    }
+                ),
+            ],
+            "sibling fan-out inside drain_midi_stack must preserve pending sibling work and FIFO bursts"
+        );
+
+        // --- Part 2: Two block-level custom MIDI generators + pending MidiInput events ---
+        // MidiInput (1) + gen_a (2, note=48) + gen_b (3, note=52) -> MidiMerge (4) -> MidiOutput (5).
+        let gcfg_a = CustomNodeConfig::new()
+            .with("note", 48.0)
+            .with("on_process", 1.0);
+        let gcfg_b = CustomNodeConfig::new()
+            .with("note", 52.0)
+            .with("on_process", 1.0);
+
+        let g2 = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: gen_spec.clone(),
+                        config: gcfg_a,
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: gen_spec.clone(),
+                        config: gcfg_b,
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::MidiMerge,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 2,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan2 = g2
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+
+        // Block 0: MidiInput offset 0 + gen_a(48) + gen_b(52).
+        plan2
+            .process_with_events(
+                [&zeros, &zeros],
+                [&mut l, &mut r],
+                &[TimedEvent {
+                    offset: 0,
+                    node: 1,
+                    kind: EventKind::NoteOn {
+                        channel: 0,
+                        note: 72,
+                        velocity: 90,
+                    },
+                }],
+            )
+            .unwrap();
+        // Block 1: MidiInput offset 0 release + pending CC, followed by gen_a retrigger
+        //          [Off(48), On(48)] and gen_b retrigger [Off(52), On(52)] during process().
+        // Note: all events stay at monotonic offset 0 (avoiding mid-block split where
+        // `render_audio_span`'s hardcoded `drain_midi_stack(0)` is tracked for separate core fix).
+        plan2
+            .process_with_events(
+                [&zeros, &zeros],
+                [&mut l, &mut r],
+                &[
+                    TimedEvent {
+                        offset: 0,
+                        node: 1,
+                        kind: EventKind::NoteOff {
+                            channel: 0,
+                            note: 72,
+                        },
+                    },
+                    TimedEvent {
+                        offset: 0,
+                        node: 1,
+                        kind: EventKind::ControlChange {
+                            channel: 0,
+                            controller: 1,
+                            value: 99,
+                        },
+                    },
+                ],
+            )
+            .unwrap();
+        let p2_b1: Vec<(usize, EventKind)> = plan2
+            .midi_output_events()
+            .iter()
+            .map(|e| (e.offset, e.kind))
+            .collect();
+        assert!(
+            p2_b1.windows(2).all(|w| w[0].0 <= w[1].0),
+            "MIDI output timestamps must stay monotonically non-decreasing"
+        );
+        // MidiInput offset-0 events finish draining `midi_stack` to empty before node processing;
+        // then gen_a and gen_b each call `midi_stack.clear()` + `.iter().rev()` + `drain_midi_stack(0)`
+        // strictly outside `drain_midi_stack`, preserving all events in exact FIFO sibling order.
+        assert_eq!(
+            p2_b1,
+            vec![
+                (
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 72
+                    }
+                ),
+                (
+                    0,
+                    EventKind::ControlChange {
+                        channel: 0,
+                        controller: 1,
+                        value: 99
+                    }
+                ),
+                (
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 48
+                    }
+                ),
+                (
+                    0,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 48,
+                        velocity: 110
+                    }
+                ),
+                (
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 52
+                    }
+                ),
+                (
+                    0,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 52,
+                        velocity: 110
+                    }
+                ),
+            ],
+            "block-level custom MIDI sources and pending offset-0 events must all survive in exact order"
+        );
+
+        // --- Part 3: Negative control reproducing the original pre-fix red case ---
+        // When a source emits reversed [NoteOn(48), NoteOff(48)] while note 48 is already held
+        // (matching the pre-fix LIFO reversal bug), MidiMerge suppresses the stacked NoteOn and
+        // emits only NoteOff(48), dropping the retrigger!
+        let bad_cfg = CustomNodeConfig::new()
+            .with("note", 48.0)
+            .with("on_process", 1.0)
+            .with("reverse_retrigger", 1.0);
+        let g_neg = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Custom {
+                        spec: gen_spec,
+                        config: bad_cfg,
+                    },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::MidiMerge,
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::MidiOutput,
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan_neg = g_neg
+            .compile_with_registry(48_000.0, 64, true, None, &reg)
+            .unwrap();
+        plan_neg.process([&[0.0; 64], &[0.0; 64]], [&mut l, &mut r]);
+        plan_neg.process([&[0.0; 64], &[0.0; 64]], [&mut l, &mut r]);
+        let neg_b1: Vec<EventKind> = plan_neg
+            .midi_output_events()
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            neg_b1,
+            vec![EventKind::NoteOff {
+                channel: 0,
+                note: 48
+            }],
+            "reversed [NoteOn, NoteOff] on held note reproduces the exact pre-fix dropped-retrigger failure"
+        );
+    }
 }
