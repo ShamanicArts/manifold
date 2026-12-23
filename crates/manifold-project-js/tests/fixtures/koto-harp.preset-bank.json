@@ -1,0 +1,61 @@
+{
+  "format": "manifold.preset-bank",
+  "schemaVersion": 1,
+  "bankId": "arts.shamanic.manifold.koto-harp.factory",
+  "bankVersion": "1.0.0",
+  "deviceId": "arts.shamanic.manifold.koto-harp",
+  "deviceVersionRange": "^1.0.0",
+  "controls": [
+    { "id": "/bodyDamping", "min": 0.05, "max": 15.0, "unit": "s", "discrete": false },
+    { "id": "/bodyGeometry", "min": 0.0, "max": 6.0, "unit": null, "discrete": true },
+    { "id": "/bodyMix", "min": 0.0, "max": 1.0, "unit": null, "discrete": false },
+    { "id": "/bodyStructure", "min": -1.0, "max": 1.0, "unit": null, "discrete": false },
+    { "id": "/brightness", "min": 0.0, "max": 1.0, "unit": null, "discrete": false },
+    { "id": "/decay", "min": 0.05, "max": 20.0, "unit": "s", "discrete": false },
+    { "id": "/outputLevel", "min": 0.0, "max": 1.5, "unit": null, "discrete": false },
+    { "id": "/pickPosition", "min": 0.05, "max": 0.95, "unit": null, "discrete": false },
+    { "id": "/release", "min": 0.01, "max": 4.0, "unit": "s", "discrete": false },
+    { "id": "/stiffness", "min": 0.0, "max": 0.95, "unit": null, "discrete": false },
+    { "id": "/toneCutoff", "min": 200.0, "max": 14000.0, "unit": "Hz", "discrete": false }
+  ],
+  "migrations": [
+    { "kind": "rename", "from": "/stringDecay", "to": "/decay" },
+    { "kind": "tombstone", "id": "/legacyWarmth" }
+  ],
+  "presets": [
+    {
+      "id": "silk-koto",
+      "name": "Silk Koto",
+      "values": {
+        "/bodyDamping": { "value": 0.8, "unit": "s" },
+        "/bodyGeometry": { "value": 0.0, "unit": null },
+        "/bodyMix": { "value": 0.22, "unit": null },
+        "/bodyStructure": { "value": 0.0, "unit": null },
+        "/brightness": { "value": 0.86, "unit": null },
+        "/decay": { "value": 1.6, "unit": "s" },
+        "/outputLevel": { "value": 0.85, "unit": null },
+        "/pickPosition": { "value": 0.16, "unit": null },
+        "/release": { "value": 0.14, "unit": "s" },
+        "/stiffness": { "value": 0.08, "unit": null },
+        "/toneCutoff": { "value": 5200.0, "unit": "Hz" }
+      }
+    },
+    {
+      "id": "bronze-temple-bell",
+      "name": "Bronze Temple Bell",
+      "values": {
+        "/bodyDamping": { "value": 3.2, "unit": "s" },
+        "/bodyGeometry": { "value": 2.0, "unit": null },
+        "/bodyMix": { "value": 0.82, "unit": null },
+        "/bodyStructure": { "value": 0.42, "unit": null },
+        "/brightness": { "value": 0.34, "unit": null },
+        "/decay": { "value": 4.5, "unit": "s" },
+        "/outputLevel": { "value": 0.72, "unit": null },
+        "/pickPosition": { "value": 0.44, "unit": null },
+        "/release": { "value": 0.28, "unit": "s" },
+        "/stiffness": { "value": 0.62, "unit": null },
+        "/toneCutoff": { "value": 1400.0, "unit": "Hz" }
+      }
+    }
+  ]
+}

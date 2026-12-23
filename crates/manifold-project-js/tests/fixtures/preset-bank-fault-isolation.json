@@ -1,0 +1,64 @@
+{
+  "format": "manifold.preset-bank",
+  "schemaVersion": 1,
+  "bankId": "arts.shamanic.manifold.koto-harp.fault-isolation",
+  "bankVersion": "1.0.0",
+  "deviceId": "arts.shamanic.manifold.koto-harp",
+  "deviceVersionRange": "^1.0.0",
+  "controls": [
+    { "id": "/decay", "min": 0.05, "max": 20.0, "unit": "s", "discrete": false },
+    { "id": "/outputLevel", "min": 0.0, "max": 1.5, "unit": null, "discrete": false },
+    { "id": "/toneCutoff", "min": 200.0, "max": 14000.0, "unit": "Hz", "discrete": false }
+  ],
+  "migrations": [
+    { "kind": "rename", "from": "/stringDecay", "to": "/decay" },
+    { "kind": "tombstone", "id": "/legacyWarmth" }
+  ],
+  "presets": [
+    {
+      "id": "valid-clean",
+      "name": "Valid Clean",
+      "values": {
+        "/decay": { "value": 2.0, "unit": "s" },
+        "/toneCutoff": { "value": 4200.0, "unit": "Hz" }
+      }
+    },
+    {
+      "id": "valid-migrated",
+      "name": "Valid Migrated Rename",
+      "values": {
+        "/stringDecay": { "value": 3.5, "unit": "s" },
+        "/toneCutoff": { "value": 3100.0, "unit": "Hz" }
+      }
+    },
+    {
+      "id": "dup-name-entry",
+      "name": "Valid Clean",
+      "values": {
+        "/decay": { "value": 1.2, "unit": "s" }
+      }
+    },
+    {
+      "id": "out-of-range-entry",
+      "name": "Out Of Range",
+      "values": {
+        "/decay": { "value": 99.0, "unit": "s" }
+      }
+    },
+    {
+      "id": "unit-mismatch-entry",
+      "name": "Wrong Unit",
+      "values": {
+        "/toneCutoff": { "value": 1200.0, "unit": "ms" }
+      }
+    },
+    {
+      "id": "unknown-and-tombstoned",
+      "name": "Unknown Endpoint & Tombstone",
+      "values": {
+        "/doesNotExist": { "value": 0.5, "unit": null },
+        "/legacyWarmth": { "value": 0.3, "unit": null }
+      }
+    }
+  ]
+}
