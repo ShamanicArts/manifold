@@ -11,66 +11,165 @@
 //! `dlopen()` lazily allocates that `.so`'s dynamic TLS block on its very first call
 //! into any Blood `@export` symbol.
 //!
-//! To prevent first-callback TLS allocation on real-time audio threads:
-//! 1. [`BloodDynamicPack::open`] automatically primes the opening thread.
-//! 2. Any separate audio thread MUST call [`BloodDynamicPack::prime_current_thread`]
-//!    (or [`crate::BloodNodeFactory::prime_current_thread`] /
-//!    [`crate::BloodNodeAdapter::prime_current_thread`]) off the real-time deadline
-//!    during thread setup or hot-reload activation.
-//! 3. [`crate::BloodNodeAdapter::process`] checks the lock-free primed-thread table
-//!    in O(1) before entering the `.so`; an unprimed thread never calls into the
-//!    dynamic library and cleanly outputs silence instead of triggering lazy TLS
-//!    allocation on the audio thread.
+//! To prevent first-callback TLS allocation on real-time audio threads without
+//! exhausting a fixed per-library thread table across short-lived worker threads:
+//! 1. Each loaded [`BloodLibraryHandle`] receives a strictly monotonic, never-reused
+//!    process-unique `handle_id: u64`.
+//! 2. Primed library IDs are tracked **per thread** in thread-local storage (an inline
+//!    16-slot array plus an off-RT overflow `Vec` for threads loading > 16 packs). When
+//!    a short-lived worker thread exits, its thread-local primed set is automatically
+//!    reclaimed by the OS — unlimited short-lived compilation workers never exhaust a pack.
+//! 3. [`BloodDynamicPack::open`] and [`crate::BloodNodeFactory::prepare`] automatically
+//!    prime their calling (off-RT) thread. Any pre-existing audio thread must call
+//!    [`BloodDynamicPack::prime_current_thread`] (or the factory/adapter equivalent) off
+//!    the real-time deadline before entering `process()`; unprimed threads cleanly emit
+//!    silence instead of triggering lazy TLS allocation inside `process()`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::{BloodLoadError, BloodNodeManifestEntry, BloodNodeVtable};
 use crate::adapter::BloodNodeFactory;
 
-const MAX_PRIMED_THREADS: usize = 64;
+const FAST_PRIMED_SLOTS: usize = 32;
 
-static NEXT_THREAD_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_LIBRARY_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Owns a thread's >32-pack overflow list and clears the `!needs_drop` TLS view
+/// before dropping the backing `Vec` on thread exit.
+struct OverflowOwner(Vec<u64>);
+
+impl Drop for OverflowOwner {
+    fn drop(&mut self) {
+        let _ = PRIMED_OVERFLOW_LEN.try_with(|c| c.set(0));
+        let _ = PRIMED_OVERFLOW_PTR.try_with(|c| c.set(std::ptr::null()));
+    }
+}
 
 thread_local! {
-    /// Monotonic, never-reused per-thread identifier stored in static executable `.tbss`
-    /// (zero heap allocation, zero destructor registration).
-    static CURRENT_THREAD_TOKEN: Cell<u64> = const { Cell::new(0) };
+    // All RT-read TLS cells are strictly `!needs_drop` const-initialized statics.
+    // In Rust's `std::thread::LocalKey`, const-initialized `!needs_drop` statics emit
+    // ZERO lazy destructor registration (`__cxa_thread_atexit_impl` / `destructors::register`),
+    // ZERO heap allocation, and ZERO locks on every read — including the very first touch
+    // on an unprimed pre-existing real-time audio thread.
+    static PRIMED_FAST_LEN: Cell<usize> = const { Cell::new(0) };
+    static PRIMED_FAST: [Cell<u64>; FAST_PRIMED_SLOTS] =
+        const { [const { Cell::new(0) }; FAST_PRIMED_SLOTS] };
+    static PRIMED_OVERFLOW_PTR: Cell<*const u64> = const { Cell::new(std::ptr::null()) };
+    static PRIMED_OVERFLOW_LEN: Cell<usize> = const { Cell::new(0) };
+
+    // Backing storage for threads priming > 32 packs. Touched ONLY off-RT inside
+    // `thread_primed_insert` (never referenced from `thread_primed_contains` / `process`).
+    static PRIMED_OVERFLOW: RefCell<OverflowOwner> =
+        const { RefCell::new(OverflowOwner(Vec::new())) };
 }
 
-/// Read the current thread's token without assigning one (zero atomics if unprimed).
+const _: () = {
+    assert!(!std::mem::needs_drop::<Cell<usize>>());
+    assert!(!std::mem::needs_drop::<[Cell<u64>; FAST_PRIMED_SLOTS]>());
+    assert!(!std::mem::needs_drop::<Cell<*const u64>>());
+};
+
 #[inline]
-pub(crate) fn peek_thread_token() -> u64 {
-    CURRENT_THREAD_TOKEN.with(Cell::get)
+fn thread_primed_contains(id: u64) -> bool {
+    if id == 0 {
+        return false;
+    }
+    let found_fast = PRIMED_FAST_LEN
+        .try_with(|len_cell| {
+            let len = len_cell.get().min(FAST_PRIMED_SLOTS);
+            if len == 0 {
+                return false;
+            }
+            PRIMED_FAST
+                .try_with(|slots| {
+                    for slot in &slots[..len] {
+                        if slot.get() == id {
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if found_fast {
+        return true;
+    }
+    let ov_len = PRIMED_OVERFLOW_LEN.try_with(Cell::get).unwrap_or(0);
+    if ov_len == 0 {
+        return false;
+    }
+    let ov_ptr = PRIMED_OVERFLOW_PTR
+        .try_with(Cell::get)
+        .unwrap_or(std::ptr::null());
+    if ov_ptr.is_null() {
+        return false;
+    }
+    // SAFETY: `ov_ptr`/`ov_len` are written solely by this same thread in `thread_primed_insert`
+    // and cleared in `OverflowOwner::drop` before the backing `Vec<u64>` is freed. Because this
+    // function runs on the same thread and never re-enters `thread_primed_insert`, the slice
+    // cannot be mutated or deallocated during this read.
+    let slice = unsafe { std::slice::from_raw_parts(ov_ptr, ov_len) };
+    slice.binary_search(&id).is_ok()
 }
 
-/// Obtain or lazily assign a unique non-zero token for the current thread.
-#[inline]
-pub(crate) fn current_thread_token() -> u64 {
-    CURRENT_THREAD_TOKEN.with(|cell| {
-        let cur = cell.get();
-        if cur != 0 {
-            cur
-        } else {
-            let id = NEXT_THREAD_TOKEN.fetch_add(1, Ordering::Relaxed);
-            cell.set(id);
-            id
-        }
-    })
+/// Off-RT insertion of `id` into the calling thread's primed set.
+fn thread_primed_insert(id: u64) -> bool {
+    if id == 0 {
+        return false;
+    }
+    if thread_primed_contains(id) {
+        return true;
+    }
+    let inserted_fast = PRIMED_FAST_LEN
+        .try_with(|len_cell| {
+            let len = len_cell.get();
+            if len < FAST_PRIMED_SLOTS {
+                PRIMED_FAST
+                    .try_with(|slots| {
+                        slots[len].set(id);
+                        len_cell.set(len + 1);
+                        true
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if inserted_fast {
+        return true;
+    }
+    PRIMED_OVERFLOW
+        .try_with(|cell| {
+            if let Ok(mut owner) = cell.try_borrow_mut() {
+                if let Err(pos) = owner.0.binary_search(&id) {
+                    owner.0.insert(pos, id);
+                }
+                let ptr = owner.0.as_ptr();
+                let len = owner.0.len();
+                let _ = PRIMED_OVERFLOW_PTR.try_with(|c| c.set(ptr));
+                let _ = PRIMED_OVERFLOW_LEN.try_with(|c| c.set(len));
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// Loaded Blood shared library (`.so` / `.dylib`) pinned in memory by `Arc`.
 ///
-/// Every [`BloodNodeFactory`] and live [`crate::BloodNodeAdapter`] created
-/// from this pack retains an `Arc<BloodLibraryHandle>` so the shared object can
-/// never be unloaded while DSP instances are alive.
+/// Every [`BloodNodeFactory`], live [`crate::BloodNodeAdapter`], and promoted
+/// [`crate::BackendDecision`] created from this pack retains an `Arc<BloodLibraryHandle>`
+/// so the shared object can never be unloaded or remapped while referenced.
 pub struct BloodLibraryHandle {
     #[cfg(unix)]
     raw: *mut std::ffi::c_void,
-    primed_threads: [AtomicU64; MAX_PRIMED_THREADS],
-    primed_count: AtomicUsize,
+    handle_id: u64,
 }
 
 unsafe impl Send for BloodLibraryHandle {}
@@ -81,79 +180,38 @@ impl BloodLibraryHandle {
     fn new(raw: *mut std::ffi::c_void) -> Self {
         Self {
             raw,
-            primed_threads: std::array::from_fn(|_| AtomicU64::new(0)),
-            primed_count: AtomicUsize::new(0),
+            handle_id: NEXT_LIBRARY_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 
-    /// Wait-free check whether `token` has already materialized this `.so`'s TLS block.
+    /// Strictly monotonic, process-unique identifier for this loaded library instance.
+    /// Never reused even if the OS remaps the same virtual address after `dlclose`.
     #[inline]
-    pub(crate) fn is_token_primed(&self, token: u64) -> bool {
-        if token == 0 {
-            return false;
-        }
-        let count = self
-            .primed_count
-            .load(Ordering::Acquire)
-            .min(MAX_PRIMED_THREADS);
-        for slot in &self.primed_threads[..count] {
-            if slot.load(Ordering::Acquire) == token {
-                return true;
-            }
-        }
-        false
+    pub fn handle_id(&self) -> u64 {
+        self.handle_id
     }
 
-    /// Wait-free check whether the calling thread is primed for this dynamic library.
+    /// Wait-free, zero-allocation check whether the calling thread has materialized
+    /// this dynamic library's TLS block.
     #[inline]
     pub(crate) fn is_current_thread_primed(&self) -> bool {
-        self.is_token_primed(peek_thread_token())
+        thread_primed_contains(self.handle_id)
     }
 
     /// Off-RT helper: materialize this `.so`'s TLS block on the calling thread and
-    /// register the thread in the lock-free primed table.
-    ///
-    /// Returns `true` if the thread is now recorded as primed (false only if more than
-    /// `MAX_PRIMED_THREADS` distinct threads have already primed this single handle).
+    /// record `self.handle_id` in the calling thread's local primed set.
     pub(crate) fn prime_current_thread_with(
         &self,
         abi_version: unsafe extern "C" fn() -> u32,
     ) -> bool {
-        let token = current_thread_token();
-        if self.is_token_primed(token) {
+        if self.is_current_thread_primed() {
             return true;
         }
         // Executing `manifold_node_abi_version()` touches the module's `R_X86_64_TLSDESC`
         // (dynamic TLS) entry once off the real-time deadline without registering a
-        // `pthread_key_create` destructor inside the `.so` (which would become a dangling
-        // code pointer after `dlclose()`).
+        // `pthread_key_create` destructor inside the `.so`.
         let _ = unsafe { abi_version() };
-
-        // Lock-free CAS insertion into the first zero slot.
-        for (idx, slot) in self.primed_threads.iter().enumerate() {
-            match slot.compare_exchange(0, token, Ordering::Release, Ordering::Acquire) {
-                Ok(_) => {
-                    // Publish high-water mark so readers see `idx + 1`.
-                    let want = idx + 1;
-                    let mut cur = self.primed_count.load(Ordering::Acquire);
-                    while cur < want {
-                        match self.primed_count.compare_exchange(
-                            cur,
-                            want,
-                            Ordering::Release,
-                            Ordering::Acquire,
-                        ) {
-                            Ok(_) => break,
-                            Err(actual) => cur = actual,
-                        }
-                    }
-                    return true;
-                }
-                Err(existing) if existing == token => return true,
-                Err(_) => continue,
-            }
-        }
-        false
+        thread_primed_insert(self.handle_id)
     }
 
     /// Diagnostic helper on Linux glibc: query `dlinfo(RTLD_DI_TLS_DATA)` to check whether
@@ -233,8 +291,6 @@ impl BloodDynamicPack {
         let library = Arc::new(BloodLibraryHandle::new(raw));
         let vtable = unsafe { resolve_vtable(raw)? };
         let entries = unsafe { vtable.read_manifest()? };
-        // `read_manifest()` already invoked `abi_version()` on the opening thread;
-        // record the opening thread in the primed table.
         library.prime_current_thread_with(vtable.abi_version);
         Ok(Self {
             library,
@@ -246,6 +302,11 @@ impl BloodDynamicPack {
     #[cfg(not(unix))]
     pub unsafe fn open(_path: impl AsRef<Path>) -> Result<Self, BloodLoadError> {
         Err(BloodLoadError::UnsupportedPlatform)
+    }
+
+    /// Process-unique monotonic identifier of the underlying loaded library handle.
+    pub fn library_id(&self) -> u64 {
+        self.library.handle_id()
     }
 
     /// Materialize this shared library's TLS block on the calling thread off the real-time

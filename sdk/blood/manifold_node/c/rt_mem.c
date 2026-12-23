@@ -50,27 +50,76 @@ static size_t normalize_align(size_t align) {
     return a;
 }
 
+typedef struct ScratchNode {
+    void *buf;
+    size_t cap;
+    struct ScratchNode *prev;
+    struct ScratchNode *next;
+} ScratchNode;
+
 #if defined(_WIN32)
 #include <malloc.h>
 #include <windows.h>
 
 static __declspec(thread) uint8_t g_inline_scratch[MANIFOLD_INLINE_SCRATCH_BYTES];
-static SRWLOCK g_large_scratch_lock = SRWLOCK_INIT;
-static void *g_large_scratch = NULL;
-static size_t g_large_scratch_cap = 0;
+static SRWLOCK g_scratch_lock = SRWLOCK_INIT;
+static ScratchNode *g_scratch_head = NULL;
+static DWORD g_scratch_tls = TLS_OUT_OF_INDEXES;
 
+static void unlink_and_free_node_locked(ScratchNode *node) {
+    if (node->prev) {
+        node->prev->next = node->next;
+    } else if (g_scratch_head == node) {
+        g_scratch_head = node->next;
+    }
+    if (node->next) {
+        node->next->prev = node->prev;
+    }
+    free(node->buf);
+    free(node);
+}
+
+static void cleanup_all_scratch_nodes_win32(void) {
+    AcquireSRWLockExclusive(&g_scratch_lock);
+    ScratchNode *cur = g_scratch_head;
+    g_scratch_head = NULL;
+    while (cur) {
+        ScratchNode *next = cur->next;
+        free(cur->buf);
+        free(cur);
+        cur = next;
+    }
+    ReleaseSRWLockExclusive(&g_scratch_lock);
+    if (g_scratch_tls != TLS_OUT_OF_INDEXES) {
+        TlsFree(g_scratch_tls);
+        g_scratch_tls = TLS_OUT_OF_INDEXES;
+    }
+}
+
+#ifdef _WINDLL
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     (void)hinst;
     (void)reserved;
-    if (reason == DLL_PROCESS_DETACH) {
-        AcquireSRWLockExclusive(&g_large_scratch_lock);
-        free(g_large_scratch);
-        g_large_scratch = NULL;
-        g_large_scratch_cap = 0;
-        ReleaseSRWLockExclusive(&g_large_scratch_lock);
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_scratch_tls = TlsAlloc();
+    } else if (reason == DLL_THREAD_DETACH) {
+        if (g_scratch_tls != TLS_OUT_OF_INDEXES) {
+            ScratchNode *node = (ScratchNode *)TlsGetValue(g_scratch_tls);
+            if (node) {
+                TlsSetValue(g_scratch_tls, NULL);
+                AcquireSRWLockExclusive(&g_scratch_lock);
+                unlink_and_free_node_locked(node);
+                ReleaseSRWLockExclusive(&g_scratch_lock);
+            }
+        }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        cleanup_all_scratch_nodes_win32();
     }
     return TRUE;
 }
+#else
+static int g_win32_atexit_registered = 0;
+#endif
 
 void *manifold_blood_alloc(size_t len, size_t align) {
     size_t n = len ? len : 16;
@@ -92,37 +141,124 @@ void *manifold_blood_scratch(size_t len) {
     if (want <= MANIFOLD_INLINE_SCRATCH_BYTES) {
         return g_inline_scratch;
     }
-    AcquireSRWLockExclusive(&g_large_scratch_lock);
-    if (want > g_large_scratch_cap) {
-        void *next = realloc(g_large_scratch, want);
-        if (!next) {
-            ReleaseSRWLockExclusive(&g_large_scratch_lock);
+    AcquireSRWLockExclusive(&g_scratch_lock);
+    if (g_scratch_tls == TLS_OUT_OF_INDEXES) {
+        g_scratch_tls = TlsAlloc();
+    }
+#ifndef _WINDLL
+    if (!g_win32_atexit_registered) {
+        atexit(cleanup_all_scratch_nodes_win32);
+        g_win32_atexit_registered = 1;
+    }
+#endif
+    DWORD tls_idx = g_scratch_tls;
+    ReleaseSRWLockExclusive(&g_scratch_lock);
+    if (tls_idx == TLS_OUT_OF_INDEXES) {
+        return NULL;
+    }
+    ScratchNode *node = (ScratchNode *)TlsGetValue(tls_idx);
+    if (!node) {
+        node = (ScratchNode *)calloc(1, sizeof(ScratchNode));
+        if (!node) {
             return NULL;
         }
-        g_large_scratch = next;
-        g_large_scratch_cap = want;
+        AcquireSRWLockExclusive(&g_scratch_lock);
+        node->next = g_scratch_head;
+        if (g_scratch_head) {
+            g_scratch_head->prev = node;
+        }
+        g_scratch_head = node;
+        ReleaseSRWLockExclusive(&g_scratch_lock);
+        if (!TlsSetValue(tls_idx, node)) {
+            AcquireSRWLockExclusive(&g_scratch_lock);
+            unlink_and_free_node_locked(node);
+            ReleaseSRWLockExclusive(&g_scratch_lock);
+            return NULL;
+        }
     }
-    void *out = g_large_scratch;
-    ReleaseSRWLockExclusive(&g_large_scratch_lock);
-    return out;
+    if (want > node->cap) {
+        void *next = realloc(node->buf, want);
+        if (!next) {
+            return NULL;
+        }
+        node->buf = next;
+        node->cap = want;
+    }
+    return node->buf;
 }
 #else
 #include <pthread.h>
 
-/* Fixed per-thread inline scratch covers normal manifests/configs with zero heap
- * allocation and zero retained memory when short-lived worker threads exit. */
+/* Fixed per-thread inline scratch covers normal manifests/configs (<= 4 KiB) with
+ * zero heap allocation, zero cross-thread aliasing, and zero retained worker state. */
 static _Thread_local uint8_t g_inline_scratch[MANIFOLD_INLINE_SCRATCH_BYTES];
-static pthread_mutex_t g_large_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
-static void *g_large_scratch = NULL;
-static size_t g_large_scratch_cap = 0;
+
+/* Requests > 4 KiB use strictly thread-private heap ScratchNodes linked into a
+ * doubly-linked library list:
+ * - Each thread owns its own `ScratchNode` (zero cross-thread aliasing or realloc races).
+ * - Exited worker threads immediately reclaim their node via `scratch_thread_dtor`.
+ * - Library unload (`__attribute__((destructor))`) calls `pthread_key_delete` BEFORE
+ *   unmapping code (preventing any post-dlclose destructor invocation) and frees any
+ *   remaining nodes belonging to still-live threads. */
+static pthread_mutex_t g_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
+static ScratchNode *g_scratch_head = NULL;
+static pthread_key_t g_scratch_key;
+static int g_scratch_key_ready = 0;
+static int g_scratch_torn_down = 0;
+
+static void unlink_and_free_node_locked(ScratchNode *node) {
+    ScratchNode *cur = g_scratch_head;
+    int found = 0;
+    while (cur) {
+        if (cur == node) {
+            found = 1;
+            break;
+        }
+        cur = cur->next;
+    }
+    if (!found) {
+        return;
+    }
+    if (node->prev) {
+        node->prev->next = node->next;
+    } else {
+        g_scratch_head = node->next;
+    }
+    if (node->next) {
+        node->next->prev = node->prev;
+    }
+    free(node->buf);
+    free(node);
+}
+
+static void scratch_thread_dtor(void *arg) {
+    ScratchNode *node = (ScratchNode *)arg;
+    if (!node) {
+        return;
+    }
+    pthread_mutex_lock(&g_scratch_mu);
+    unlink_and_free_node_locked(node);
+    pthread_mutex_unlock(&g_scratch_mu);
+}
 
 __attribute__((destructor))
 static void manifold_blood_scratch_cleanup(void) {
-    pthread_mutex_lock(&g_large_scratch_mu);
-    free(g_large_scratch);
-    g_large_scratch = NULL;
-    g_large_scratch_cap = 0;
-    pthread_mutex_unlock(&g_large_scratch_mu);
+    pthread_mutex_lock(&g_scratch_mu);
+    g_scratch_torn_down = 1;
+    if (g_scratch_key_ready) {
+        /* Disarm thread-exit callback before the shared object is unmapped. */
+        pthread_key_delete(g_scratch_key);
+        g_scratch_key_ready = 0;
+    }
+    ScratchNode *cur = g_scratch_head;
+    g_scratch_head = NULL;
+    pthread_mutex_unlock(&g_scratch_mu);
+    while (cur) {
+        ScratchNode *next = cur->next;
+        free(cur->buf);
+        free(cur);
+        cur = next;
+    }
 }
 
 void *manifold_blood_alloc(size_t len, size_t align) {
@@ -146,19 +282,50 @@ void *manifold_blood_scratch(size_t len) {
     if (want <= MANIFOLD_INLINE_SCRATCH_BYTES) {
         return g_inline_scratch;
     }
-    pthread_mutex_lock(&g_large_scratch_mu);
-    if (want > g_large_scratch_cap) {
-        void *next = realloc(g_large_scratch, want);
-        if (!next) {
-            pthread_mutex_unlock(&g_large_scratch_mu);
+    pthread_mutex_lock(&g_scratch_mu);
+    if (g_scratch_torn_down) {
+        pthread_mutex_unlock(&g_scratch_mu);
+        return NULL;
+    }
+    if (!g_scratch_key_ready) {
+        if (pthread_key_create(&g_scratch_key, scratch_thread_dtor) != 0) {
+            pthread_mutex_unlock(&g_scratch_mu);
             return NULL;
         }
-        g_large_scratch = next;
-        g_large_scratch_cap = want;
+        g_scratch_key_ready = 1;
     }
-    void *out = g_large_scratch;
-    pthread_mutex_unlock(&g_large_scratch_mu);
-    return out;
+    pthread_key_t key = g_scratch_key;
+    pthread_mutex_unlock(&g_scratch_mu);
+
+    ScratchNode *node = (ScratchNode *)pthread_getspecific(key);
+    if (!node) {
+        node = (ScratchNode *)calloc(1, sizeof(ScratchNode));
+        if (!node) {
+            return NULL;
+        }
+        pthread_mutex_lock(&g_scratch_mu);
+        node->next = g_scratch_head;
+        if (g_scratch_head) {
+            g_scratch_head->prev = node;
+        }
+        g_scratch_head = node;
+        pthread_mutex_unlock(&g_scratch_mu);
+        if (pthread_setspecific(key, node) != 0) {
+            pthread_mutex_lock(&g_scratch_mu);
+            unlink_and_free_node_locked(node);
+            pthread_mutex_unlock(&g_scratch_mu);
+            return NULL;
+        }
+    }
+    if (want > node->cap) {
+        void *next = realloc(node->buf, want);
+        if (!next) {
+            return NULL;
+        }
+        node->buf = next;
+        node->cap = want;
+    }
+    return node->buf;
 }
 #endif
 #endif

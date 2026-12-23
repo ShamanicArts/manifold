@@ -34,8 +34,9 @@ pub use oracle::{
     AbbaTiming, OracleReport, OracleThresholds, ScenarioResult, evaluate_equivalence,
 };
 pub use promotion::{
-    BackendDecision, CandidateBinding, DeploymentTarget, PromotionEntry, PromotionManifest,
-    decide_promotion, register_promoted_factory, spec_capabilities_fingerprint,
+    BackendDecision, DeploymentTarget, EvaluatedCandidate, PromotionEntry, PromotionManifest,
+    decide_promotion, evaluate_candidate, register_promoted_blood_factory,
+    spec_capabilities_fingerprint,
 };
 
 /// Register every node exported by a dynamically loaded [`BloodDynamicPack`] into `registry`.
@@ -365,33 +366,42 @@ mod tests {
         assert!(!decide_promotion(DeploymentTarget::Unknown, &host_report).is_blood());
         assert!(!DeploymentTarget::Unknown.blood_supported());
 
-        // Non-transferable decision binding (P1 #5): a passing `test/gain` decision MUST NOT
-        // register an unrelated node type or a different candidate factory type!
+        // Non-transferable decision binding (P1 #3):
+        // (a) Opaque `EvaluatedCandidate<B>` owns the exact evaluated candidate instance through
+        //     registration — impossible to substitute a drifted `RefGainFactory { buggy_gain_scale: 1.02 }`.
+        // (b) Tampering with public fields on `OracleReport` (`report.passed = true`) fails closed.
+        // (c) `register_promoted_blood_factory` rejects decisions lacking a verifiable BloodArtifactIdentity.
         if host_target.blood_supported() {
-            let ok_decision = decide_promotion(host_target, &host_report);
-            let mut reg = NodeRegistry::new();
-            let wrong_type = DualPortFactory::new(false, false);
-            assert!(
-                register_promoted_factory(
-                    &mut reg,
-                    RefGainFactory::clean(),
-                    wrong_type,
-                    &ok_decision
-                )
-                .is_err(),
-                "decision for test/gain must fail closed when paired with a different candidate"
+            let evaluated_clean =
+                evaluate_candidate(&reference, RefGainFactory::clean(), 48_000.0, thresholds);
+            assert!(evaluated_clean.decision().is_blood());
+            let mut reg_eval = NodeRegistry::new();
+            assert_eq!(
+                evaluated_clean
+                    .register_into(&mut reg_eval, RefGainFactory::clean())
+                    .expect("register owned clean candidate"),
+                "blood"
             );
-            // A foreign-target decision must also be rejected even if the type_ids match.
-            let foreign_decision = decide_promotion(other_target, &host_report);
+
+            let mut drifted_cand = RefGainFactory::clean();
+            drifted_cand.buggy_gain_scale = 1.02;
+            let evaluated_drifted =
+                evaluate_candidate(&reference, drifted_cand, 48_000.0, thresholds);
+            assert!(!evaluated_drifted.decision().is_blood());
+            // Tampering with `OracleReport.passed` after a failed evaluation MUST fail closed!
+            let mut tampered_report = evaluated_drifted.report().clone();
+            assert!(!tampered_report.passed);
+            tampered_report.passed = true;
             assert!(
-                register_promoted_factory(
-                    &mut reg,
-                    RefGainFactory::clean(),
-                    RefGainFactory::clean(),
-                    &foreign_decision,
-                )
-                .is_err(),
-                "foreign-target decision must fail closed on host registry"
+                !decide_promotion(host_target, &tampered_report).is_blood(),
+                "tampered OracleReport.passed must fail closed"
+            );
+            let mut reg_drift = NodeRegistry::new();
+            assert_eq!(
+                evaluated_drifted
+                    .register_into(&mut reg_drift, RefGainFactory::clean())
+                    .expect("drifted candidate falls back to rust"),
+                "rust"
             );
         }
 
@@ -418,12 +428,6 @@ mod tests {
         assert!(!drift_report.parity_passed);
         let decision = decide_promotion(host_target, &drift_report);
         assert!(!decision.is_blood());
-
-        let mut reg = NodeRegistry::new();
-        let winner =
-            register_promoted_factory(&mut reg, RefGainFactory::clean(), drifted, &decision)
-                .expect("register fallback");
-        assert_eq!(winner, "rust");
 
         // 4. Accepting NaN/out-of-range params fails invalid_param_rejection.
         let mut bad_params = RefGainFactory::clean();
@@ -1005,6 +1009,486 @@ mod tests {
             inf_factory.artifact_fingerprint(),
             fin_factory.artifact_fingerprint()
         );
+
+        // P1 #3: Non-transferable static BloodNodeFactory promotion binding:
+        // - A decision from a non-Blood factory (`RefGainFactory`) CANNOT register a `BloodNodeFactory`.
+        // - A decision from static `BloodNodeFactory` A CANNOT register a distinct static `BloodNodeFactory` B,
+        //   even when both share the exact same spec and vtable!
+        if DeploymentTarget::current_host().blood_supported() {
+            let thresholds = OracleThresholds {
+                abba_blocks: 0,
+                ..OracleThresholds::parity_only()
+            };
+            let ref_gain = RefGainFactory::clean();
+            let non_blood_report =
+                evaluate_equivalence(&ref_gain, &RefGainFactory::clean(), 48_000.0, thresholds);
+            assert!(non_blood_report.passed);
+            let non_blood_decision =
+                decide_promotion(DeploymentTarget::current_host(), &non_blood_report);
+            let fake_blood = unsafe {
+                BloodNodeFactory::from_static(
+                    ref_gain.spec().clone(),
+                    NodeCapabilities::default(),
+                    base_vtable,
+                )
+            };
+            let mut reg = NodeRegistry::new();
+            assert!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    RefGainFactory::clean(),
+                    fake_blood,
+                    &non_blood_decision
+                )
+                .is_err(),
+                "decision from non-Blood factory must not register a BloodNodeFactory"
+            );
+
+            // Two static factories with identical spec & vtable still get distinct instance IDs.
+            let static_a = unsafe {
+                BloodNodeFactory::from_static(
+                    fin_factory.spec().clone(),
+                    NodeCapabilities::default(),
+                    fin_vtable,
+                )
+            };
+            let static_b = unsafe {
+                BloodNodeFactory::from_static(
+                    fin_factory.spec().clone(),
+                    NodeCapabilities::default(),
+                    fin_vtable,
+                )
+            };
+            let static_report = evaluate_equivalence(&static_a, &static_a, 48_000.0, thresholds);
+            assert!(static_report.passed);
+            let static_decision =
+                decide_promotion(DeploymentTarget::current_host(), &static_report);
+            // Attempting to substitute `static_b` for `static_a` must fail closed!
+            assert!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    RefGainFactory::clean(),
+                    static_b,
+                    &static_decision
+                )
+                .is_err()
+            );
+            let static_b_same_spec = unsafe {
+                BloodNodeFactory::from_static(
+                    fin_factory.spec().clone(),
+                    NodeCapabilities::default(),
+                    fin_vtable,
+                )
+            };
+            let static_ref_same_spec = unsafe {
+                BloodNodeFactory::from_static(
+                    fin_factory.spec().clone(),
+                    NodeCapabilities::default(),
+                    fin_vtable,
+                )
+            };
+            assert!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    static_ref_same_spec,
+                    static_b_same_spec,
+                    &static_decision
+                )
+                .is_err(),
+                "distinct static BloodNodeFactory instance must not inherit another instance's decision"
+            );
+            // Registering the exact evaluated `static_a` succeeds.
+            let static_ref_ok = unsafe {
+                BloodNodeFactory::from_static(
+                    fin_factory.spec().clone(),
+                    NodeCapabilities::default(),
+                    fin_vtable,
+                )
+            };
+            assert_eq!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    static_ref_ok,
+                    static_a,
+                    &static_decision
+                )
+                .expect("exact evaluated static factory registers"),
+                "blood"
+            );
+        }
+    }
+
+    /// Always-on native Unix test compiling a tiny C `manifold-node-v1` shared library
+    /// directly against `crates/manifold-blood/src/lowerer/rt_mem.c` with the host `cc`.
+    /// Runs on every Linux & macOS CI run without needing the `blood` compiler installed!
+    ///
+    /// Verifies:
+    /// 1. P0 #1: Concurrent `manifold_node_buffer(8192)` across live threads returns distinct,
+    ///    non-aliasing pointers, and `realloc` to 16384 on thread B never disturbs thread A.
+    /// 2. Should-fix #1: Opening one pack and preparing on 80 consecutive short-lived worker
+    ///    threads never exhausts a fixed thread table and reclaims per-thread scratch on exit.
+    /// 3. P1 #3: Opening the same `.so`/`.dylib` twice yields distinct `library_id` handles,
+    ///    so a passing decision for pack A fails closed when registering pack B.
+    /// 4. Linux `dlinfo(RTLD_DI_TLS_DATA)`: pre-existing audio thread never allocates dynamic
+    ///    TLS inside `process()` and materializes it cleanly via `prime_current_thread()`.
+    #[cfg(unix)]
+    #[test]
+    fn native_rt_mem_scratch_and_worker_lifecycle_always_runs() {
+        use std::process::Command;
+        use std::sync::{Barrier, mpsc};
+
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-blood-rtmem-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir for C rt_mem test");
+        let _guard = TempDirGuard(dir.clone());
+
+        let c_src = dir.join("test_pack.c");
+        let rt_mem_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lowerer/rt_mem.c");
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let lib_path = dir.join(format!("libtest_rt_mem_pack.{ext}"));
+
+        let harness_c = r#"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern void *manifold_blood_alloc(size_t len, size_t align);
+extern void manifold_blood_free(void *ptr, size_t len);
+extern void *manifold_blood_scratch(size_t len);
+
+static _Thread_local uint32_t g_tls_probe = 1;
+
+static const char MANIFEST[] =
+    "{\"schemaVersion\":1,\"nodes\":[{\"schemaVersion\":1,"
+    "\"typeId\":\"test/c-rtmem\",\"displayName\":\"C RTMem\",\"version\":\"0.1.0\","
+    "\"inputs\":[{\"name\":\"in\",\"signal\":\"audio\"}],"
+    "\"outputs\":[{\"name\":\"out\",\"signal\":\"audio\"}],"
+    "\"parameters\":[{\"id\":0,\"name\":\"gain\",\"label\":\"Gain\",\"unit\":\"x\","
+    "\"min\":0.0,\"max\":2.0,\"default\":1.0,\"discrete\":false}]}]}";
+
+typedef struct {
+    float gain;
+    size_t max_frames;
+    float *in_l;
+    float *in_r;
+    float *out_l;
+    float *out_r;
+} Node;
+
+uint32_t manifold_node_abi_version(void) {
+    /* Touch PT_TLS on off-RT prime just like Blood's trap-fence prologue. */
+    g_tls_probe += 1;
+    return 1;
+}
+void *manifold_node_buffer(size_t len) { return manifold_blood_scratch(len); }
+size_t manifold_node_manifest_len(void) { return sizeof(MANIFEST) - 1; }
+size_t manifold_node_manifest_copy(uint8_t *dst, size_t cap) {
+    size_t n = sizeof(MANIFEST) - 1;
+    if (cap < n) return 0;
+    memcpy(dst, MANIFEST, n);
+    return n;
+}
+void *manifold_node_create(const uint8_t *tp, size_t tl, const uint8_t *cp, size_t cl, float sr, size_t mf) {
+    (void)tp; (void)tl; (void)cp; (void)cl; (void)sr;
+    if (mf == 0) return NULL;
+    Node *n = (Node *)manifold_blood_alloc(sizeof(Node), 16);
+    if (!n) return NULL;
+    n->gain = 1.0f;
+    n->max_frames = mf;
+    n->in_l = (float *)manifold_blood_alloc(mf * sizeof(float), 16);
+    n->in_r = (float *)manifold_blood_alloc(mf * sizeof(float), 16);
+    n->out_l = (float *)manifold_blood_alloc(mf * sizeof(float), 16);
+    n->out_r = (float *)manifold_blood_alloc(mf * sizeof(float), 16);
+    return n;
+}
+void manifold_node_destroy(void *h) {
+    Node *n = (Node *)h;
+    if (!n) return;
+    manifold_blood_free(n->in_l, n->max_frames * sizeof(float));
+    manifold_blood_free(n->in_r, n->max_frames * sizeof(float));
+    manifold_blood_free(n->out_l, n->max_frames * sizeof(float));
+    manifold_blood_free(n->out_r, n->max_frames * sizeof(float));
+    manifold_blood_free(n, sizeof(Node));
+}
+float *manifold_node_input_ptr(void *h, size_t port, size_t ch) {
+    Node *n = (Node *)h;
+    if (!n || port != 0) return NULL;
+    return ch == 0 ? n->in_l : (ch == 1 ? n->in_r : NULL);
+}
+const float *manifold_node_output_ptr(void *h, size_t port, size_t ch) {
+    Node *n = (Node *)h;
+    if (!n || port != 0) return NULL;
+    return ch == 0 ? n->out_l : (ch == 1 ? n->out_r : NULL);
+}
+uint32_t manifold_node_process(void *h, size_t frames) {
+    Node *n = (Node *)h;
+    if (!n) return 0;
+    size_t cnt = frames < n->max_frames ? frames : n->max_frames;
+    float g = n->gain;
+    for (size_t i = 0; i < cnt; ++i) {
+        n->out_l[i] = n->in_l[i] * g;
+        n->out_r[i] = n->in_r[i] * g;
+    }
+    return 1;
+}
+uint32_t manifold_node_set_parameter(void *h, uint32_t id, float v) {
+    Node *n = (Node *)h;
+    if (!n || id != 0 || !(v >= 0.0f && v <= 2.0f)) return 0;
+    n->gain = v;
+    return 1;
+}
+float manifold_node_parameter_target(void *h, uint32_t id) {
+    Node *n = (Node *)h;
+    if (!n || id != 0) return 0.0f / 0.0f;
+    return n->gain;
+}
+void manifold_node_reset(void *h) { (void)h; }
+uint32_t manifold_node_latency(void *h) { (void)h; return 7; }
+uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
+"#;
+        std::fs::write(&c_src, harness_c).expect("write C test pack");
+
+        let mut cmd = Command::new("cc");
+        if cfg!(target_os = "macos") {
+            cmd.arg("-dynamiclib");
+        } else {
+            cmd.arg("-shared");
+        }
+        cmd.arg("-fPIC")
+            .arg("-O2")
+            .arg("-pthread")
+            .arg("-o")
+            .arg(&lib_path)
+            .arg(&c_src)
+            .arg(&rt_mem_path);
+        let status = cmd
+            .status()
+            .expect("invoke host cc to build rt_mem test pack");
+        assert!(status.success(), "cc failed building rt_mem test pack");
+
+        let pack_a = Arc::new(
+            unsafe { BloodDynamicPack::open(&lib_path) }.expect("dlopen C rt_mem test pack"),
+        );
+
+        // 1. P0 #1: Two simultaneously live threads calling `manifold_node_buffer(8192)` MUST
+        //    receive distinct, non-aliasing pointers, and thread B growing its buffer to 16384
+        //    must NEVER corrupt or free thread A's 8192-byte buffer!
+        let buf_fn = pack_a.vtable().buffer.expect("manifold_node_buffer symbol");
+        let barrier_alloc = Arc::new(Barrier::new(2));
+        let barrier_filled = Arc::new(Barrier::new(2));
+        let barrier_grown = Arc::new(Barrier::new(2));
+
+        let ba1 = Arc::clone(&barrier_alloc);
+        let bf1 = Arc::clone(&barrier_filled);
+        let bg1 = Arc::clone(&barrier_grown);
+        let t_a = std::thread::spawn(move || {
+            let ptr = unsafe { buf_fn(8192) };
+            assert!(!ptr.is_null());
+            let addr = ptr as usize;
+            ba1.wait();
+            unsafe {
+                std::ptr::write_bytes(ptr, 0xA5, 8192);
+            }
+            bf1.wait();
+            // Wait while thread B reallocs its own scratch to 16384 and overwrites it with 0x5A.
+            bg1.wait();
+            let slice = unsafe { std::slice::from_raw_parts(ptr, 8192) };
+            assert!(
+                slice.iter().all(|&b| b == 0xA5),
+                "thread A 8192-byte scratch was corrupted by thread B!"
+            );
+            addr
+        });
+
+        let ba2 = Arc::clone(&barrier_alloc);
+        let bf2 = Arc::clone(&barrier_filled);
+        let bg2 = Arc::clone(&barrier_grown);
+        let t_b = std::thread::spawn(move || {
+            let ptr = unsafe { buf_fn(8192) };
+            assert!(!ptr.is_null());
+            let addr = ptr as usize;
+            ba2.wait();
+            unsafe {
+                std::ptr::write_bytes(ptr, 0x5A, 8192);
+            }
+            bf2.wait();
+            // Grow thread B's thread-private scratch via realloc while thread A still holds its ptr!
+            let ptr2 = unsafe { buf_fn(16384) };
+            assert!(!ptr2.is_null());
+            unsafe {
+                std::ptr::write_bytes(ptr2, 0x3C, 16384);
+            }
+            bg2.wait();
+            addr
+        });
+
+        let addr_a = t_a.join().expect("thread A scratch checks passed");
+        let addr_b = t_b.join().expect("thread B scratch checks passed");
+        assert_ne!(
+            addr_a, addr_b,
+            "concurrent 8192-byte scratch allocations MUST NOT alias across threads"
+        );
+
+        // 2. Should-fix #1: 80 consecutive short-lived worker threads preparing & processing on
+        //    the same opened pack must NEVER exhaust a fixed thread table!
+        for iter in 0..80usize {
+            let factory = pack_a.factory("test/c-rtmem").expect("factory from pack_a");
+            let handle = std::thread::spawn(move || {
+                // Also touch >4 KiB scratch on each short-lived worker to exercise pthread dtor.
+                let p = unsafe { buf_fn(8192) };
+                assert!(!p.is_null());
+                unsafe { std::ptr::write_bytes(p, (iter & 0xff) as u8, 8192) };
+
+                let node = factory
+                    .prepare(&CustomNodeConfig::new(), 48_000.0, 32)
+                    .expect("prepare on short-lived worker");
+                assert_eq!(node.latency_samples(), 7);
+                assert_eq!(node.tail_samples(), Some(64));
+                assert!((node.parameter_target(0).expect("gain") - 1.0).abs() < 1e-6);
+            });
+            handle
+                .join()
+                .unwrap_or_else(|_| panic!("worker thread {iter} panicked"));
+        }
+
+        // 3. P1 #3: Opening the exact same shared library twice yields distinct monotonic
+        //    `library_id` handles — a passing decision for pack A MUST fail closed for pack B!
+        if DeploymentTarget::current_host().blood_supported() {
+            let pack_b =
+                unsafe { BloodDynamicPack::open(&lib_path) }.expect("second dlopen of test pack");
+            assert_ne!(pack_a.library_id(), pack_b.library_id());
+
+            let fa_eval = pack_a.factory("test/c-rtmem").expect("fa_eval");
+            let fb_sub = pack_b.factory("test/c-rtmem").expect("fb_sub");
+            let thresholds = OracleThresholds {
+                abba_blocks: 0,
+                ..OracleThresholds::parity_only()
+            };
+            let report_a = evaluate_equivalence(&fa_eval, &fa_eval, 48_000.0, thresholds);
+            assert!(
+                report_a.passed,
+                "self-equivalence failed: {}",
+                report_a.summary_reason
+            );
+            let decision_a = decide_promotion(DeploymentTarget::current_host(), &report_a);
+            assert!(decision_a.is_blood());
+
+            let mut reg = NodeRegistry::new();
+            assert!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    pack_a.factory("test/c-rtmem").unwrap(),
+                    fb_sub,
+                    &decision_a,
+                )
+                .is_err(),
+                "decision bound to pack_a must fail closed when registering pack_b"
+            );
+            assert_eq!(
+                register_promoted_blood_factory(
+                    &mut reg,
+                    pack_a.factory("test/c-rtmem").unwrap(),
+                    fa_eval,
+                    &decision_a,
+                )
+                .expect("decision bound to pack_a registers pack_a"),
+                "blood"
+            );
+        }
+
+        // 4. Linux TLS non-allocation check on the always-on C test pack (pre-spawned thread).
+        #[cfg(target_os = "linux")]
+        {
+            let (ready_tx, ready_rx) = mpsc::channel::<()>();
+            let (work_tx, work_rx) =
+                mpsc::channel::<(Arc<BloodDynamicPack>, Box<dyn CustomNode>)>();
+            let audio_t = std::thread::spawn(move || {
+                ready_tx.send(()).unwrap();
+                let (pack, mut node) = work_rx.recv().unwrap();
+                assert_eq!(pack.current_thread_os_tls_allocated(), Some(false));
+                let in_l = [0.5_f32; 32];
+                let in_r = [-0.5_f32; 32];
+                let mut out_l = [1.0_f32; 32];
+                let mut out_r = [1.0_f32; 32];
+                let mut extra: Vec<Vec<f32>> = Vec::new();
+                let mut in_l_arr: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+                let mut in_r_arr: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+                in_l_arr[0] = &in_l;
+                in_r_arr[0] = &in_r;
+                {
+                    let mut ctx = CustomProcessCtx::new(
+                        32,
+                        48_000.0,
+                        32,
+                        1,
+                        [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                        in_l_arr,
+                        in_r_arr,
+                        1,
+                        [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                        &mut out_l,
+                        &mut out_r,
+                        &mut extra,
+                    );
+                    node.process(&mut ctx);
+                }
+                assert!(out_l.iter().all(|&v| v == 0.0));
+                assert_eq!(pack.current_thread_os_tls_allocated(), Some(false));
+                assert!(pack.prime_current_thread());
+                assert_eq!(pack.current_thread_os_tls_allocated(), Some(true));
+                {
+                    let mut ctx = CustomProcessCtx::new(
+                        32,
+                        48_000.0,
+                        32,
+                        1,
+                        [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                        in_l_arr,
+                        in_r_arr,
+                        1,
+                        [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                        &mut out_l,
+                        &mut out_r,
+                        &mut extra,
+                    );
+                    node.process(&mut ctx);
+                }
+                assert!((out_l[0] - 0.5).abs() < 1e-6);
+            });
+            ready_rx.recv().unwrap();
+            // Copy to a distinct filename so glibc loads a brand-new dynamic TLS module!
+            let lib_path_tls = dir.join("libtest_rt_mem_tls_fresh.so");
+            std::fs::copy(&lib_path, &lib_path_tls).expect("copy fresh so");
+            let pack_tls =
+                Arc::new(unsafe { BloodDynamicPack::open(&lib_path_tls) }.expect("open fresh so"));
+            let node = pack_tls
+                .factory("test/c-rtmem")
+                .unwrap()
+                .prepare(&CustomNodeConfig::new(), 48_000.0, 32)
+                .unwrap();
+            work_tx.send((pack_tls, node)).unwrap();
+            audio_t
+                .join()
+                .expect("pre-existing audio thread TLS check passed");
+        }
     }
 
     #[cfg(not(unix))]
@@ -1728,5 +2212,198 @@ mod tests {
             lower_rust_dsp_to_blood(bad_ring_loop_src, &cfg),
             Err(LowerError::UnsupportedConstruct(_))
         ));
+
+        // 5. P0 #2: Shadowing an output buffer binding with a local array MUST invalidate
+        //    the output buffer alias (never emit an out-of-bounds `out_r.write_at(31u64, ...)`!),
+        //    and nested `{ ... }` blocks must restore outer buffer aliases on scope exit!
+        let shadow_src = r#"
+            pub struct Synth { gain: f32, n: usize }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0, n: 4 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                fn advance(&mut self) -> usize { self.n = self.n + 1; 0 }
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [_in_l, in_r] = input;
+                    let [left, scratch] = output;
+                    scratch.fill(0.0);
+                    let mut acc: f32 = 0.0;
+                    for i in self.advance()..self.n {
+                        acc += i as f32;
+                    }
+                    {
+                        let mut scratch: [f32; 32] = [0.0; 32];
+                        scratch[31] = 1.0;
+                        left.fill(scratch[31] + acc * 0.0);
+                    }
+                    // Outer `scratch` -> `out_r` must be restored after the inner block exits!
+                    scratch.copy_from_slice(in_r);
+                    // Now shadow `scratch` in the outer scope as well:
+                    let mut scratch: [f32; 32] = [0.0; 32];
+                    scratch[31] = 0.5;
+                    left.fill(scratch[31]);
+                }
+            }
+        "#;
+        let shadow_pkg = lower_rust_dsp_to_blood(shadow_src, &cfg).expect("lower shadowed scratch");
+        assert!(
+            !shadow_pkg.lib_blood.contains("out_r.write_at(31"),
+            "shadowed local array `scratch[31] = ...` MUST NOT write to `out_r`!\n{}",
+            shadow_pkg.lib_blood
+        );
+        assert!(
+            shadow_pkg.lib_blood.contains("scratch[31u64] = 1.0f32")
+                && shadow_pkg.lib_blood.contains("scratch[31u64] = 0.5f32"),
+            "shadowed local array writes must target local `scratch`\n{}",
+            shadow_pkg.lib_blood
+        );
+        assert!(
+            shadow_pkg
+                .lib_blood
+                .contains("out_r.write_at(__ci, in_r.read_at(__ci))"),
+            "outer `scratch` binding must be restored after nested block exits\n{}",
+            shadow_pkg.lib_blood
+        );
+        // Should-fix #3: `for i in self.advance()..self.n` must evaluate start BEFORE end!
+        let pos_start = shadow_pkg
+            .lib_blood
+            .find("let i: u64 = dsp_advance(mut s)")
+            .expect("start bound lowered");
+        let pos_end = shadow_pkg
+            .lib_blood
+            .find("let __end_i: u64 = s.n")
+            .expect("end bound lowered");
+        assert!(
+            pos_start < pos_end,
+            "range start must be evaluated before range end in generated Blood"
+        );
+
+        // Shadowing reserved planar ABI names (`out_l`, `in_l`, `frames`, ...) must be rejected.
+        let shadow_reserved_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [left, _right] = output;
+                    let out_l: f32 = 1.0;
+                    left.fill(out_l);
+                }
+            }
+        "#;
+        assert!(matches!(
+            lower_rust_dsp_to_blood(shadow_reserved_src, &cfg),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
+
+        // Should-fix #4: Canonical `src/lowerer/rt_mem.c` inside the crate must stay byte-identical
+        // to `sdk/blood/manifold_node/c/rt_mem.c`.
+        let crate_rt_mem = include_str!("lowerer/rt_mem.c");
+        let sdk_rt_mem =
+            std::fs::read_to_string(workspace_root().join("sdk/blood/manifold_node/c/rt_mem.c"))
+                .expect("read sdk rt_mem.c");
+        assert_eq!(
+            crate_rt_mem, sdk_rt_mem,
+            "crate and SDK rt_mem.c must stay identical"
+        );
+
+        // Executable canary regression (P0 #2): when the `blood` compiler is available,
+        // compile `shadow_pkg` (which shadows `scratch` with `[f32; 32]` and writes `scratch[31]`)
+        // into a real native shared library and execute it with `max_frames = 16`, verifying
+        // zero out-of-bounds write and exact expected audio outputs (`out_l == 0.5`, `out_r == in_r`)!
+        #[cfg(unix)]
+        if let Ok(blood_bin) = std::process::Command::new("blood")
+            .arg("--version")
+            .output()
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok("blood")
+                } else {
+                    Err(std::io::Error::other("blood failed"))
+                }
+            })
+        {
+            struct DirGuard(PathBuf);
+            impl Drop for DirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "manifold-blood-shadow-canary-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).expect("create shadow canary dir");
+            let _guard = DirGuard(dir.clone());
+            shadow_pkg.write_to_dir(&dir).expect("write shadow_pkg");
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            let out_lib = dir.join(format!("libshadow_canary.{ext}"));
+            let status = std::process::Command::new(blood_bin)
+                .current_dir(&dir)
+                .args([
+                    "build",
+                    "lowered_synth.root",
+                    "--emit",
+                    "cdylib",
+                    "--opt",
+                    "3",
+                    "-o",
+                ])
+                .arg(&out_lib)
+                .status()
+                .expect("run blood build on shadow_pkg");
+            assert!(status.success(), "blood build failed on lowered shadow_pkg");
+
+            let pack = unsafe { BloodDynamicPack::open(&out_lib) }.expect("open shadow canary");
+            let factory = pack.factory("test/synthetic").expect("shadow factory");
+            let mut node = factory
+                .prepare(&CustomNodeConfig::new(), 48_000.0, 16)
+                .expect("prepare shadow canary at max_frames=16");
+            let in_l = [0.25_f32; 16];
+            let in_r = [0.75_f32; 16];
+            let mut out_l = [0.0_f32; 16];
+            let mut out_r = [0.0_f32; 16];
+            let mut extra: Vec<Vec<f32>> = Vec::new();
+            let mut in_l_arr: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+            let mut in_r_arr: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+            in_l_arr[0] = &in_l;
+            in_r_arr[0] = &in_r;
+            let mut ctx = CustomProcessCtx::new(
+                16,
+                48_000.0,
+                16,
+                1,
+                [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                in_l_arr,
+                in_r_arr,
+                1,
+                [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                &mut out_l,
+                &mut out_r,
+                &mut extra,
+            );
+            node.process(&mut ctx);
+            assert!(
+                out_l.iter().all(|&v| (v - 0.5).abs() < 1e-6),
+                "expected out_l == 0.5 from shadowed local scratch[31], got {:?}",
+                &out_l[..4]
+            );
+            assert!(
+                out_r.iter().all(|&v| (v - 0.75).abs() < 1e-6),
+                "expected restored outer scratch -> out_r == in_r (0.75), got {:?}",
+                &out_r[..4]
+            );
+        }
     }
 }

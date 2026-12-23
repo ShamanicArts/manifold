@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use manifold_blood::{
     BloodDynamicPack, DeploymentTarget, OracleThresholds, PromotionEntry, PromotionManifest,
-    decide_promotion, evaluate_equivalence, register_promoted_factory,
+    decide_promotion, evaluate_equivalence, register_promoted_blood_factory,
 };
 use manifold_node::GraphError;
 use manifold_node::custom_node::{
@@ -261,7 +261,7 @@ fn main() {
     let host_target = DeploymentTarget::current_host();
     let host_decision = decide_promotion(host_target, &speed_report);
     let mut registry = NodeRegistry::new();
-    let selected = register_promoted_factory(
+    let selected = register_promoted_blood_factory(
         &mut registry,
         RustTapeFactory::new(),
         pack.factory(&type_id).expect("factory for tape-saturator"),
