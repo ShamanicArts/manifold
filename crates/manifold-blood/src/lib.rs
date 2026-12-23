@@ -4024,9 +4024,37 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                 }
             }
         "#;
+        let ok_continue_in_place = lower_rust_dsp_to_blood(bad_continue_writeback_src, &base_cfg)
+            .expect("zero-copy in-place iter_mut supports continue safely");
         assert!(
-            lower_rust_dsp_to_blood(bad_continue_writeback_src, &base_cfg).is_err(),
-            "`continue` inside writeback iter_mut loop must be rejected"
+            ok_continue_in_place.lib_blood.contains("__self.arr[__cur_")
+                && !ok_continue_in_place.lib_blood.contains("let s: f32 ="),
+            "iter_mut must mutate in place with zero value-copy writeback so continue is sound:\n{}",
+            ok_continue_in_place.lib_blood
+        );
+        let bad_continue_flatten_src = r#"
+            pub struct AstNode { arr: [[f32; 2]; 2] }
+            impl AstNode {
+                pub fn new(_sr: f32) -> Self { Self { arr: [[0.0; 2]; 2] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [in_l, _] = input;
+                    let [out_l, out_r] = output;
+                    for s in self.arr.iter_mut().flatten() {
+                        *s += 1.0;
+                        if *s > 0.5 { continue; }
+                        *s *= 0.5;
+                    }
+                    let frames = in_l.len().min(out_l.len());
+                    for i in 0..frames { out_l[i] = self.arr[0][0]; out_r[i] = self.arr[1][0]; }
+                }
+            }
+        "#;
+        assert!(
+            lower_rust_dsp_to_blood(bad_continue_flatten_src, &base_cfg).is_err(),
+            "`continue` inside writeback iter_mut().flatten() loop must be rejected"
         );
 
         let bad_chain_break_src = r#"
@@ -5865,15 +5893,34 @@ impl BadDiscardCtor {
 "#,
             ),
             (
-                "mut value-copy loop over heap array",
+                "mut value-copy flatten loop over heap 2D array",
                 r#"
-pub struct BadMutHeapLoop { bufs: [Vec<f32>; 2] }
+pub struct BadMutHeapLoop { bufs: [[Vec<f32>; 2]; 2] }
 impl BadMutHeapLoop {
+    pub fn new(_sr: f32) -> Self { Self { bufs: [[vec![0.0; 4], vec![0.0; 4]], [vec![0.0; 4], vec![0.0; 4]]] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {
+        for b in self.bufs.iter_mut().flatten() { b.fill(0.0); }
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output;
+        let frames = il.len().min(ir.len()).min(ol.len()).min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#,
+            ),
+            (
+                "reassignment of heap element inside in-place &mut loop",
+                r#"
+pub struct BadMutHeapReassign { bufs: [Vec<f32>; 2] }
+impl BadMutHeapReassign {
     pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 4], vec![0.0; 4]] } }
     pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
     pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
     pub fn reset(&mut self) {
-        for b in &mut self.bufs { b.fill(0.0); }
+        for b in &mut self.bufs { *b = self.bufs[0]; }
     }
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         let [il, ir] = input; let [ol, or] = output;
@@ -6020,7 +6067,9 @@ impl Round7Valid {
             }],
         };
 
-        // Round 8 hygiene #1: sibling mutable writeback loops reject heap-owning elements.
+        // Zero-copy in-place `&mut self.bufs[..1]` and `self.bufs.iter_mut().enumerate()` over
+        // heap-owning elements lower via `mut_ref_aliases` with zero local copy or writeback,
+        // while reassigning `*b = ...` still fails closed.
         let mut_slice_heap = r#"
 pub struct HeapSliceLoop { bufs: [Vec<f32>; 2] }
 impl HeapSliceLoop {
@@ -6031,46 +6080,52 @@ impl HeapSliceLoop {
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
         let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
         for b in &mut self.bufs[..1] { b.fill(0.0); }
+        for (_i, b) in self.bufs.iter_mut().enumerate() { b.fill(0.0); }
         for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
     }
 }
 "#;
+        let ok_heap_loops = lower_rust_dsp_to_blood(
+            mut_slice_heap,
+            &LowerConfig {
+                struct_name: Some("HeapSliceLoop"),
+                ..LowerConfig::for_spec("lowered_wi_1", &stereo_spec)
+            },
+        )
+        .expect("in-place mut_ref_aliases loops over heap elements must lower cleanly");
         assert!(
-            lower_rust_dsp_to_blood(
-                mut_slice_heap,
-                &LowerConfig {
-                    struct_name: Some("HeapSliceLoop"),
-                    ..LowerConfig::for_spec("lowered_wi_1", &stereo_spec)
-                }
-            )
-            .is_err(),
-            "mut slice loop over heap-owning elements must fail closed"
+            ok_heap_loops
+                .lib_blood
+                .contains("f32_buf_fill(__self.bufs[__cur_")
+                && !ok_heap_loops.lib_blood.contains("let b: F32Buf"),
+            "in-place heap loops must never copy or write back F32Buf:\n{}",
+            ok_heap_loops.lib_blood
         );
 
-        let enum_heap = r#"
-pub struct HeapEnumLoop { bufs: [Vec<f32>; 2] }
-impl HeapEnumLoop {
+        let enum_heap_reassign = r#"
+pub struct HeapEnumReassign { bufs: [Vec<f32>; 2] }
+impl HeapEnumReassign {
     pub fn new(_sr: f32) -> Self { Self { bufs: [vec![0.0; 8], vec![0.0; 8]] } }
     pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
     pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
     pub fn reset(&mut self) {}
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _send: Option<[&mut [f32]; 2]>) {
         let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
-        for (_i, b) in self.bufs.iter_mut().enumerate() { b.fill(0.0); }
+        for (_i, b) in self.bufs.iter_mut().enumerate() { *b = self.bufs[0]; }
         for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
     }
 }
 "#;
         assert!(
             lower_rust_dsp_to_blood(
-                enum_heap,
+                enum_heap_reassign,
                 &LowerConfig {
-                    struct_name: Some("HeapEnumLoop"),
+                    struct_name: Some("HeapEnumReassign"),
                     ..LowerConfig::for_spec("lowered_wi_2", &stereo_spec)
                 }
             )
             .is_err(),
-            "iter_mut().enumerate() over heap-owning elements must fail closed"
+            "reassigning heap element inside iter_mut().enumerate() must fail closed"
         );
 
         // Round 8 hygiene #2: `in_ctor_return_expr` cleared in `if` cond, and `Expr::Let` scanned for `return`.
@@ -6445,6 +6500,212 @@ impl Round9Ok {
                 && ok_pkg.lib_blood.contains("__gmp_"),
             "Round 9 P0 #2/#3/#4 + P1 #6 lowering mismatch:\n{}",
             ok_pkg.lib_blood
+        );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn wave_j_fixed_vec_nested_heap_and_dynamic_tail_regressions() {
+        use crate::lowerer::{LowerConfig, LowerError, LowerTailSpec, lower_rust_dsp_to_blood};
+        use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/wave-j".into(),
+            display_name: "WaveJ".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![CustomParamSpec {
+                id: 0,
+                name: "decay".into(),
+                label: "Decay".into(),
+                min: 0.2,
+                max: 10.0,
+                default: 2.0,
+                unit: "s".into(),
+                discrete: false,
+            }],
+        };
+
+        // 1. Dynamic `Vec<Helper>` mutation (`.push()` outside ctor) MUST fail closed.
+        let dyn_push_src = r#"
+const N: usize = 4;
+struct Line { buf: Vec<f32> }
+impl Line {
+    fn new() -> Self { Self { buf: vec![0.0; 16] } }
+}
+pub struct DynVecNode { lines: Vec<Line> }
+impl DynVecNode {
+    pub fn new(_sr: f32) -> Self {
+        Self { lines: (0..N).map(|_| Line::new()).collect() }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+        self.lines.push(Line::new());
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(0.0) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(
+                    dyn_push_src,
+                    &LowerConfig {
+                        struct_name: Some("DynVecNode"),
+                        ..LowerConfig::for_spec("lowered_wj_dyn", &stereo_spec)
+                    }
+                ),
+                Err(LowerError::UnsupportedFieldType { .. })
+            ),
+            "Vec<Helper> mutated with .push() must fail closed"
+        );
+
+        // 2. Discarded heap-owning helper struct literal outside ctor field init MUST fail closed.
+        let leaked_helper_lit = r#"
+struct Ear { delay: Vec<f32> }
+impl Ear { fn new() -> Self { Self { delay: vec![0.0; 8] } } }
+struct Speaker { left: Ear }
+pub struct LeakLitNode { gain: f32 }
+impl LeakLitNode {
+    pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.gain) }
+    pub fn reset(&mut self) {
+        let _leaked = Speaker { left: Ear::new() };
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                leaked_helper_lit,
+                &LowerConfig {
+                    struct_name: Some("LeakLitNode"),
+                    ..LowerConfig::for_spec("lowered_wj_leak", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "heap-owning helper literal outside ctor field init must fail closed"
+        );
+
+        // 3. Struct destructuring on a heap-owning helper MUST fail closed.
+        let heap_destruct_src = r#"
+struct HeapHelper { buf: Vec<f32>, gain: f32 }
+impl HeapHelper { fn new() -> Self { Self { buf: vec![0.0; 8], gain: 1.0 } } }
+pub struct DestructHeapNode { h: HeapHelper }
+impl DestructHeapNode {
+    pub fn new(_sr: f32) -> Self { Self { h: HeapHelper::new() } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.h.gain) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let HeapHelper { gain, .. } = self.h;
+        for i in 0..frames { ol[i] = il[i] * gain; or[i] = ir[i] * gain; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                heap_destruct_src,
+                &LowerConfig {
+                    struct_name: Some("DestructHeapNode"),
+                    ..LowerConfig::for_spec("lowered_wj_destruct", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "struct destructuring on heap-owning helper must fail closed"
+        );
+
+        // 4. `break`/`continue` inside unrolled 2-tuple array literal loop MUST fail closed.
+        let tuple_ctrl_src = r#"
+pub struct TupleCtrlNode { g: f32 }
+impl TupleCtrlNode {
+    pub fn new(_sr: f32) -> Self { Self { g: 1.0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { true }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.g) }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        let mut s = 0.0f32;
+        for (a, b) in [(0, 1), (2, 3)] {
+            if a == 0 { continue; }
+            s += (a + b) as f32;
+        }
+        for i in 0..frames { ol[i] = il[i] + s; or[i] = ir[i] + s; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                tuple_ctrl_src,
+                &LowerConfig {
+                    struct_name: Some("TupleCtrlNode"),
+                    ..LowerConfig::for_spec("lowered_wj_tctrl", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "continue inside unrolled 2-tuple array loop must fail closed"
+        );
+
+        // 5. Dynamic `LowerTailSpec::Method` validates missing / wrong-signature tail methods
+        //    and emits live `dsp_tail_samples(dsp_ptr.read())` without redundant `.to_u32()` on `u32`.
+        let dyn_tail_src = r#"
+pub struct DynTailNode { sr: f32, decay: f32 }
+impl DynTailNode {
+    pub fn new(sr: f32) -> Self { Self { sr, decay: 2.0 } }
+    pub fn set_parameter(&mut self, id: u32, v: f32) -> bool {
+        if id == 0 && v.is_finite() { self.decay = v.clamp(0.2, 10.0); true } else { false }
+    }
+    pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 0 { Some(self.decay) } else { None }
+    }
+    pub fn reset(&mut self) {}
+    pub fn tail_samples(&self) -> u32 { (self.decay * self.sr) as u32 }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [il, ir] = input; let [ol, or] = output; let frames = ol.len().min(or.len());
+        for i in 0..frames { ol[i] = il[i]; or[i] = ir[i]; }
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                dyn_tail_src,
+                &LowerConfig {
+                    struct_name: Some("DynTailNode"),
+                    tail: LowerTailSpec::Method("missing_tail"),
+                    ..LowerConfig::for_spec("lowered_wj_tail_bad", &stereo_spec)
+                }
+            )
+            .is_err(),
+            "missing LowerTailSpec::Method must fail closed"
+        );
+        let tail_pkg = lower_rust_dsp_to_blood(
+            dyn_tail_src,
+            &LowerConfig {
+                struct_name: Some("DynTailNode"),
+                tail: LowerTailSpec::Method("tail_samples"),
+                ..LowerConfig::for_spec("lowered_wj_tail_ok", &stereo_spec)
+            },
+        )
+        .expect("valid LowerTailSpec::Method(tail_samples)");
+        assert!(
+            tail_pkg
+                .lib_blood
+                .contains("dsp_tail_samples(dsp_ptr.read())\n")
+                && !tail_pkg
+                    .lib_blood
+                    .contains("dsp_tail_samples(dsp_ptr.read()).to_u32()"),
+            "u32 tail method must not emit invalid .to_u32():\n{}",
+            tail_pkg.lib_blood
         );
     }
 }

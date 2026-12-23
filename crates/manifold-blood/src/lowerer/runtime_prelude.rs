@@ -230,6 +230,17 @@ fn sat_add_u64(a: u64, b: u64) -> u64 {
 }
 
 @inline @overflow(wrap)
+fn sat_add_u32(a: u32, b: u32) -> u32 {
+    let sum: u32 = a + b
+    if sum < a { 0xffff_ffffu32 } else { sum }
+}
+
+@inline @overflow(wrap)
+fn sat_sub_u32(a: u32, b: u32) -> u32 {
+    if a > b { a - b } else { 0u32 }
+}
+
+@inline @overflow(wrap)
 fn sat_sub_u64(a: u64, b: u64) -> u64 {
     if a > b { a - b } else { 0u64 }
 }

@@ -25,8 +25,8 @@ use std::path::Path;
 use manifold_node::custom_node::{CustomNodeFactory, CustomNodeSpec, NodeCapabilities};
 use serde_json::json;
 use syn::{
-    Field, Fields, FnArg, ImplItem, ImplItemFn, Item, ItemConst, ItemFn, ItemImpl, ItemStruct,
-    ItemUse, ReturnType, Type, UseTree,
+    Expr, Field, Fields, FnArg, ImplItem, ImplItemFn, Item, ItemConst, ItemFn, ItemImpl,
+    ItemStruct, ItemUse, Member, Pat, ReturnType, Type, UseTree,
 };
 
 use runtime_prelude::{
@@ -93,6 +93,8 @@ pub enum LowerTailSpec {
     /// Finite tail `(sample_rate.max(1.0) * seconds).ceil() as u32`
     /// matching `manifold_pack_fx::pack::tail_for_seconds`.
     Seconds(f64),
+    /// Dynamic tail method `fn(&self) -> u32` (or `usize`) queried live on `manifold_node_tail`.
+    Method(&'static str),
     /// Infinite tail (canonical `manifold-node-v1` `u32::MAX` sentinel -> `None`).
     Infinite,
 }
@@ -249,6 +251,546 @@ enum HeapFieldShape {
     Scalar,
     Arr1D(usize),
     Arr2D(usize, usize),
+}
+
+fn classify_heap_field(
+    owner: &str,
+    field: &str,
+    vt: ValueType,
+    helpers: &[HelperStructInfo],
+) -> Result<Option<(HeapFieldKind, HeapFieldShape)>, LowerError> {
+    if !vt.contains_heap(helpers) {
+        return Ok(None);
+    }
+    let elem_kind = |e: ElemType| -> Option<HeapFieldKind> {
+        match e {
+            ElemType::Ring => Some(HeapFieldKind::Ring),
+            ElemType::F32Buf => Some(HeapFieldKind::F32Buf),
+            ElemType::U64Buf => Some(HeapFieldKind::U64Buf),
+            ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
+            ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
+            ElemType::Helper(hidx) if helpers[hidx].owns_heap => Some(HeapFieldKind::Helper(hidx)),
+            _ => None,
+        }
+    };
+    let (kind_opt, shape) = match vt {
+        ValueType::Elem(e) => (elem_kind(e), HeapFieldShape::Scalar),
+        ValueType::Array(e, n) => (elem_kind(e), HeapFieldShape::Arr1D(n)),
+        ValueType::Array2D(e, m, n) => (elem_kind(e), HeapFieldShape::Arr2D(m, n)),
+        _ => {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "unsupported heap-owning field shape `{owner}.{field}` of type `{}`",
+                vt.blood_name(helpers)
+            )));
+        }
+    };
+    let Some(kind) = kind_opt else {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "unsupported heap-owning field `{owner}.{field}` of type `{}`",
+            vt.blood_name(helpers)
+        )));
+    };
+    Ok(Some((kind, shape)))
+}
+
+fn emit_heap_valid_and_drop(
+    fn_prefix: &str,
+    struct_blood_name: &str,
+    heap_fields: &[(String, HeapFieldKind, HeapFieldShape)],
+    helpers: &[HelperStructInfo],
+    out: &mut String,
+) {
+    writeln!(
+        out,
+        "fn {fn_prefix}_is_valid(s: {struct_blood_name}) -> bool {{"
+    )
+    .unwrap();
+    if heap_fields.is_empty() {
+        writeln!(out, "    let _ = s").unwrap();
+    } else {
+        for (fname, kind, shape) in heap_fields {
+            let check_fn: String = match kind {
+                HeapFieldKind::Ring => "ring_is_valid".to_string(),
+                HeapFieldKind::F32Buf => "f32_buf_is_valid".to_string(),
+                HeapFieldKind::U64Buf => "u64_buf_is_valid".to_string(),
+                HeapFieldKind::BlockAllpass => "block_allpass_is_valid".to_string(),
+                HeapFieldKind::DelayBank => "delay_bank_is_valid".to_string(),
+                HeapFieldKind::Helper(hidx) => format!("h_{}_is_valid", helpers[*hidx].name),
+            };
+            match shape {
+                HeapFieldShape::Scalar => {
+                    writeln!(out, "    if !{check_fn}(s.{fname}) {{ return false }}").unwrap();
+                }
+                HeapFieldShape::Arr1D(n) => {
+                    for i in 0..*n {
+                        writeln!(
+                            out,
+                            "    if !{check_fn}(s.{fname}[{i}u64]) {{ return false }}"
+                        )
+                        .unwrap();
+                    }
+                }
+                HeapFieldShape::Arr2D(m, n) => {
+                    for i in 0..*n {
+                        for j in 0..*m {
+                            writeln!(
+                                out,
+                                "    if !{check_fn}(s.{fname}[{i}u64][{j}u64]) {{ return false }}"
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    writeln!(out, "    true\n}}\n").unwrap();
+
+    writeln!(
+        out,
+        "fn {fn_prefix}_drop(mut s: {struct_blood_name}) needs {{ RtMem, std.Unsafe }} {{"
+    )
+    .unwrap();
+    if heap_fields.is_empty() {
+        writeln!(out, "    let _ = s").unwrap();
+    } else {
+        for (fname, kind, shape) in heap_fields {
+            let free_fn: String = match kind {
+                HeapFieldKind::Ring => "ring_free".to_string(),
+                HeapFieldKind::F32Buf => "f32_buf_free".to_string(),
+                HeapFieldKind::U64Buf => "u64_buf_free".to_string(),
+                HeapFieldKind::BlockAllpass => "block_allpass_free".to_string(),
+                HeapFieldKind::DelayBank => "delay_bank_free".to_string(),
+                HeapFieldKind::Helper(hidx) => format!("h_{}_drop", helpers[*hidx].name),
+            };
+            match shape {
+                HeapFieldShape::Scalar => {
+                    writeln!(out, "    {free_fn}(mut s.{fname})").unwrap();
+                }
+                HeapFieldShape::Arr1D(n) => {
+                    for i in 0..*n {
+                        writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64])").unwrap();
+                    }
+                }
+                HeapFieldShape::Arr2D(m, n) => {
+                    for i in 0..*n {
+                        for j in 0..*m {
+                            writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64][{j}u64])").unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    writeln!(out, "}}\n").unwrap();
+}
+
+/// Extract the element struct name from `Vec<HelperName>` (single-segment inner path).
+fn extract_vec_helper_elem_name(ty: &Type) -> Option<String> {
+    let Type::Path(tp) = ty else {
+        return None;
+    };
+    let seg = tp.path.segments.last()?;
+    if seg.ident != "Vec" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(ab) = &seg.arguments else {
+        return None;
+    };
+    if ab.args.len() != 1 {
+        return None;
+    }
+    let syn::GenericArgument::Type(Type::Path(inner)) = &ab.args[0] else {
+        return None;
+    };
+    inner.path.segments.last().map(|s| s.ident.to_string())
+}
+
+fn is_dynamic_vec_mutator(method: &str) -> bool {
+    matches!(
+        method,
+        "push"
+            | "pop"
+            | "resize"
+            | "resize_with"
+            | "clear"
+            | "truncate"
+            | "extend"
+            | "extend_from_slice"
+            | "retain"
+            | "drain"
+            | "insert"
+            | "remove"
+            | "append"
+            | "splice"
+            | "swap_remove"
+            | "split_off"
+            | "dedup"
+            | "shrink_to_fit"
+            | "reserve"
+            | "reserve_exact"
+    )
+}
+
+fn expr_mutates_self_field_vec(expr: &Expr, field: &str) -> bool {
+    match expr {
+        Expr::MethodCall(mc) => {
+            if is_dynamic_vec_mutator(&mc.method.to_string())
+                && let Expr::Field(ef) = &*mc.receiver
+                && expr_ident_name(&ef.base).as_deref() == Some("self")
+                && matches!(&ef.member, Member::Named(id) if id == field)
+            {
+                return true;
+            }
+            expr_mutates_self_field_vec(&mc.receiver, field)
+                || mc
+                    .args
+                    .iter()
+                    .any(|a| expr_mutates_self_field_vec(a, field))
+        }
+        Expr::Block(b) => b
+            .block
+            .stmts
+            .iter()
+            .any(|s| stmt_mutates_self_field_vec(s, field)),
+        Expr::If(ei) => {
+            expr_mutates_self_field_vec(&ei.cond, field)
+                || ei
+                    .then_branch
+                    .stmts
+                    .iter()
+                    .any(|s| stmt_mutates_self_field_vec(s, field))
+                || ei
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_mutates_self_field_vec(e, field))
+        }
+        Expr::Match(m) => {
+            expr_mutates_self_field_vec(&m.expr, field)
+                || m.arms.iter().any(|a| {
+                    a.guard
+                        .as_ref()
+                        .is_some_and(|(_, g)| expr_mutates_self_field_vec(g, field))
+                        || expr_mutates_self_field_vec(&a.body, field)
+                })
+        }
+        Expr::ForLoop(fl) => {
+            expr_mutates_self_field_vec(&fl.expr, field)
+                || fl
+                    .body
+                    .stmts
+                    .iter()
+                    .any(|s| stmt_mutates_self_field_vec(s, field))
+        }
+        Expr::While(ew) => {
+            expr_mutates_self_field_vec(&ew.cond, field)
+                || ew
+                    .body
+                    .stmts
+                    .iter()
+                    .any(|s| stmt_mutates_self_field_vec(s, field))
+        }
+        Expr::Loop(el) => el
+            .body
+            .stmts
+            .iter()
+            .any(|s| stmt_mutates_self_field_vec(s, field)),
+        Expr::Binary(b) => {
+            expr_mutates_self_field_vec(&b.left, field)
+                || expr_mutates_self_field_vec(&b.right, field)
+        }
+        Expr::Unary(u) => expr_mutates_self_field_vec(&u.expr, field),
+        Expr::Assign(a) => {
+            expr_mutates_self_field_vec(&a.left, field)
+                || expr_mutates_self_field_vec(&a.right, field)
+        }
+        Expr::Call(c) => {
+            expr_mutates_self_field_vec(&c.func, field)
+                || c.args.iter().any(|a| expr_mutates_self_field_vec(a, field))
+        }
+        Expr::Paren(p) => expr_mutates_self_field_vec(&p.expr, field),
+        Expr::Reference(r) => expr_mutates_self_field_vec(&r.expr, field),
+        Expr::Index(i) => {
+            expr_mutates_self_field_vec(&i.expr, field)
+                || expr_mutates_self_field_vec(&i.index, field)
+        }
+        Expr::Field(f) => expr_mutates_self_field_vec(&f.base, field),
+        Expr::Cast(c) => expr_mutates_self_field_vec(&c.expr, field),
+        Expr::Array(a) => a
+            .elems
+            .iter()
+            .any(|e| expr_mutates_self_field_vec(e, field)),
+        Expr::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| expr_mutates_self_field_vec(e, field)),
+        Expr::Struct(s) => s
+            .fields
+            .iter()
+            .any(|f| expr_mutates_self_field_vec(&f.expr, field)),
+        Expr::Closure(cl) => expr_mutates_self_field_vec(&cl.body, field),
+        Expr::Return(r) => r
+            .expr
+            .as_ref()
+            .is_some_and(|e| expr_mutates_self_field_vec(e, field)),
+        _ => false,
+    }
+}
+
+fn stmt_mutates_self_field_vec(stmt: &syn::Stmt, field: &str) -> bool {
+    match stmt {
+        syn::Stmt::Local(l) => l.init.as_ref().is_some_and(|i| {
+            expr_mutates_self_field_vec(&i.expr, field)
+                || i.diverge
+                    .as_ref()
+                    .is_some_and(|(_, d)| expr_mutates_self_field_vec(d, field))
+        }),
+        syn::Stmt::Expr(e, _) => expr_mutates_self_field_vec(e, field),
+        _ => false,
+    }
+}
+
+fn match_range_map_collect_len(expr: &Expr, int_consts: &HashMap<String, usize>) -> Option<usize> {
+    let Expr::MethodCall(mc_collect) = expr else {
+        return None;
+    };
+    if mc_collect.method != "collect" || !mc_collect.args.is_empty() {
+        return None;
+    }
+    let Expr::MethodCall(mc_map) = &*mc_collect.receiver else {
+        return None;
+    };
+    if mc_map.method != "map" || mc_map.args.len() != 1 {
+        return None;
+    }
+    let Expr::Closure(cl) = &mc_map.args[0] else {
+        return None;
+    };
+    if cl.inputs.len() != 1 {
+        return None;
+    }
+    let range_expr = match &*mc_map.receiver {
+        Expr::Paren(p) => &*p.expr,
+        other => other,
+    };
+    let Expr::Range(er) = range_expr else {
+        return None;
+    };
+    if !matches!(er.limits, syn::RangeLimits::HalfOpen(_)) {
+        return None;
+    }
+    let st = er.start.as_deref()?;
+    let en = er.end.as_deref()?;
+    if eval_const_usize(st, int_consts) != Some(0) {
+        return None;
+    }
+    let n = eval_const_usize(en, int_consts)?;
+    (1..=32).contains(&n).then_some(n)
+}
+
+/// Prove that a primary struct field `field: Vec<Helper>` is initialized in the constructor
+/// to a fixed compile-time length `1 <= N <= 32` and never dynamically resized anywhere in `impl`.
+fn infer_fixed_vec_helper_len(
+    field_name: &str,
+    imp: &ItemImpl,
+    ctor_method_name: &str,
+    int_consts: &HashMap<String, usize>,
+    consts: &[&ItemConst],
+    helper_map: &HashMap<String, usize>,
+    type_aliases: &HashMap<String, ValueType>,
+) -> Option<usize> {
+    // 1. Fail closed if ANY method on `impl Struct` dynamically resizes/mutates `self.<field>`.
+    let mut ctor_fn: Option<&ImplItemFn> = None;
+    for item in &imp.items {
+        if let ImplItem::Fn(func) = item {
+            if func.sig.ident == ctor_method_name {
+                ctor_fn = Some(func);
+            }
+            if func
+                .block
+                .stmts
+                .iter()
+                .any(|s| stmt_mutates_self_field_vec(s, field_name))
+            {
+                return None;
+            }
+        }
+    }
+    let ctor = ctor_fn?;
+    let stmts = &ctor.block.stmts;
+
+    // Locate the `Self { ... }` struct literal returned by the constructor.
+    let mut self_struct: Option<&syn::ExprStruct> = None;
+    for st in stmts {
+        match st {
+            syn::Stmt::Local(loc) => {
+                if let Some(init) = &loc.init
+                    && let Expr::Struct(es) = &*init.expr
+                    && es.path.segments.last().is_some_and(|s| s.ident == "Self")
+                {
+                    self_struct = Some(es);
+                }
+            }
+            syn::Stmt::Expr(Expr::Struct(es), _)
+                if es.path.segments.last().is_some_and(|s| s.ident == "Self") =>
+            {
+                self_struct = Some(es);
+            }
+            _ => {}
+        }
+    }
+    let self_struct = self_struct?;
+    let field_val = self_struct
+        .fields
+        .iter()
+        .find(|fv| matches!(&fv.member, Member::Named(id) if id == field_name))?;
+
+    // Pattern A1: direct field initializer `field: (0..N).map(|i| ...).collect()`
+    if let Some(n) = match_range_map_collect_len(&field_val.expr, int_consts) {
+        return Some(n);
+    }
+
+    // Pattern A2 or Pattern B: field initialized from a local variable `local_var`
+    let local_var = expr_ident_name(&field_val.expr)?;
+    let mut const_arr_lens: HashMap<String, usize> = HashMap::new();
+    for c in consts {
+        if let Some(
+            ValueType::Array(_, n) | ValueType::Array2D(_, _, n) | ValueType::ArrayTuple2(_, _, n),
+        ) = ValueType::from_syn(&c.ty, int_consts, helper_map, type_aliases)
+        {
+            const_arr_lens.insert(c.ident.to_string(), n);
+        }
+    }
+
+    for (idx, st) in stmts.iter().enumerate() {
+        let syn::Stmt::Local(loc) = st else {
+            continue;
+        };
+        let loc_name = match &loc.pat {
+            Pat::Ident(pi) => Some(pi.ident.to_string()),
+            Pat::Type(pt) => match &*pt.pat {
+                Pat::Ident(pi) => Some(pi.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if loc_name.as_deref() != Some(local_var.as_str()) {
+            continue;
+        }
+        let init = loc.init.as_ref()?;
+        // Pattern A2: `let lines: Vec<DelayLine> = (0..NUM_LINES).map(...).collect();`
+        if let Some(n) = match_range_map_collect_len(&init.expr, int_consts) {
+            return Some(n);
+        }
+        // Pattern B: `let mut speakers = Vec::with_capacity(N); for ... in &ARR { ... speakers.push(...); }`
+        if let Expr::Call(ec) = &*init.expr
+            && ec.args.len() == 1
+            && let Expr::Path(ep) = &*ec.func
+            && ep
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .as_slice()
+                == ["Vec", "with_capacity"]
+            && let Some(cap_n) = eval_const_usize(&ec.args[0], int_consts)
+            && (1..=32).contains(&cap_n)
+            && let Some(syn::Stmt::Expr(Expr::ForLoop(fl), _)) = stmts.get(idx + 1)
+            && !block_contains_loop_ctrl(&fl.body, true, true)
+        {
+            let arr_expr = match &*fl.expr {
+                Expr::Reference(r) => &*r.expr,
+                other => other,
+            };
+            let arr_matches = expr_ident_name(arr_expr)
+                .and_then(|n| const_arr_lens.get(&n).copied())
+                == Some(cap_n);
+            let last_is_push = fl.body.stmts.last().is_some_and(|last| {
+                matches!(
+                    last,
+                    syn::Stmt::Expr(Expr::MethodCall(mc), _)
+                        if mc.method == "push"
+                            && mc.args.len() == 1
+                            && expr_ident_name(&mc.receiver).as_deref() == Some(local_var.as_str())
+                )
+            });
+            // Ensure no other statement in `ctor` calls a mutating Vec method on `local_var`.
+            let extra_mut = stmts
+                .iter()
+                .enumerate()
+                .any(|(j, s)| j != idx + 1 && stmt_mentions_ident_call(s, &local_var))
+                || fl.body.stmts[..fl.body.stmts.len().saturating_sub(1)]
+                    .iter()
+                    .any(|s| stmt_mentions_ident_call(s, &local_var));
+            if arr_matches && last_is_push && !extra_mut {
+                return Some(cap_n);
+            }
+        }
+    }
+    None
+}
+
+fn stmt_mentions_ident_call(stmt: &syn::Stmt, var: &str) -> bool {
+    fn walk(e: &Expr, var: &str) -> bool {
+        match e {
+            Expr::MethodCall(mc) => {
+                if expr_ident_name(&mc.receiver).as_deref() == Some(var)
+                    && is_dynamic_vec_mutator(&mc.method.to_string())
+                {
+                    return true;
+                }
+                walk(&mc.receiver, var) || mc.args.iter().any(|a| walk(a, var))
+            }
+            Expr::Block(b) => b
+                .block
+                .stmts
+                .iter()
+                .any(|s| stmt_mentions_ident_call(s, var)),
+            Expr::If(ei) => {
+                walk(&ei.cond, var)
+                    || ei
+                        .then_branch
+                        .stmts
+                        .iter()
+                        .any(|s| stmt_mentions_ident_call(s, var))
+                    || ei.else_branch.as_ref().is_some_and(|(_, e)| walk(e, var))
+            }
+            Expr::ForLoop(fl) => {
+                walk(&fl.expr, var)
+                    || fl
+                        .body
+                        .stmts
+                        .iter()
+                        .any(|s| stmt_mentions_ident_call(s, var))
+            }
+            Expr::While(ew) => {
+                walk(&ew.cond, var)
+                    || ew
+                        .body
+                        .stmts
+                        .iter()
+                        .any(|s| stmt_mentions_ident_call(s, var))
+            }
+            Expr::Loop(el) => el
+                .body
+                .stmts
+                .iter()
+                .any(|s| stmt_mentions_ident_call(s, var)),
+            Expr::Binary(b) => walk(&b.left, var) || walk(&b.right, var),
+            Expr::Unary(u) => walk(&u.expr, var),
+            Expr::Assign(a) => walk(&a.left, var) || walk(&a.right, var),
+            Expr::Call(c) => walk(&c.func, var) || c.args.iter().any(|a| walk(a, var)),
+            Expr::Paren(p) => walk(&p.expr, var),
+            Expr::Reference(r) => walk(&r.expr, var),
+            _ => false,
+        }
+    }
+    match stmt {
+        syn::Stmt::Local(l) => l.init.as_ref().is_some_and(|i| walk(&i.expr, var)),
+        syn::Stmt::Expr(e, _) => walk(e, var),
+        _ => false,
+    }
 }
 
 fn detect_live_state_transfer<'a>(
@@ -521,66 +1063,70 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    // Collect same-file pure-value (`Copy`, zero-`Ring`) helper structs in declaration order.
-    // Non-primary structs containing `Vec`/FFT/generic fields are skipped; if the primary
-    // struct references them, primary field validation below declines cleanly.
+    // Collect same-file helper structs in topological fixed-point order (so a helper struct
+    // referencing another helper declared later still resolves cleanly).
     let mut helpers: Vec<HelperStructInfo> = Vec::new();
     let mut helper_map: HashMap<String, usize> = HashMap::new();
-    for hs in &all_structs {
-        if !hs.generics.params.is_empty() {
-            continue;
-        }
-        let Fields::Named(h_named) = &hs.fields else {
-            continue;
-        };
-        let mut h_fields = Vec::new();
-        let mut h_field_types = HashMap::new();
-        let mut ok = true;
-        for Field { ident, ty, .. } in &h_named.named {
-            let Some(id) = ident else {
-                ok = false;
-                break;
-            };
-            let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases) else {
-                ok = false;
-                break;
-            };
-            let allowed_heap = matches!(
-                vt,
-                ValueType::Elem(ElemType::F32Buf | ElemType::U64Buf)
-                    | ValueType::Elem(ElemType::Helper(_))
-            );
-            if vt.contains_heap(&helpers) && !allowed_heap {
-                ok = false;
-                break;
+    let mut accepted_mask = vec![false; all_structs.len()];
+    loop {
+        let mut progress = false;
+        for (si, hs) in all_structs.iter().enumerate() {
+            if accepted_mask[si] || !hs.generics.params.is_empty() {
+                continue;
             }
-            let fname = id.to_string();
-            h_field_types.insert(fname.clone(), vt);
-            h_fields.push((fname, vt));
+            let Fields::Named(h_named) = &hs.fields else {
+                continue;
+            };
+            let mut h_fields = Vec::new();
+            let mut h_field_types = HashMap::new();
+            let mut ok = true;
+            for Field { ident, ty, .. } in &h_named.named {
+                let Some(id) = ident else {
+                    ok = false;
+                    break;
+                };
+                let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                else {
+                    ok = false;
+                    break;
+                };
+                let fname = id.to_string();
+                if classify_heap_field(&hs.ident.to_string(), &fname, vt, &helpers).is_err() {
+                    ok = false;
+                    break;
+                }
+                h_field_types.insert(fname.clone(), vt);
+                h_fields.push((fname, vt));
+            }
+            if ok {
+                accepted_mask[si] = true;
+                progress = true;
+                let idx = helpers.len();
+                let hname = hs.ident.to_string();
+                let owns_heap = h_fields.iter().any(|(_, vt)| vt.contains_heap(&helpers));
+                let has_default = !owns_heap
+                    && struct_derives_default(hs)
+                    && h_fields
+                        .iter()
+                        .all(|(_, vt)| vt.default_zero_blood(&helpers).is_some());
+                helper_map.insert(hname.clone(), idx);
+                helpers.push(HelperStructInfo {
+                    name: hname,
+                    fields: h_fields,
+                    field_types: h_field_types,
+                    has_default,
+                    owns_heap,
+                    consts: HashMap::new(),
+                    method_mut_self: HashMap::new(),
+                    method_param_types: HashMap::new(),
+                    method_param_mut: HashMap::new(),
+                    method_has_slice_io: HashSet::new(),
+                    method_return_types: HashMap::new(),
+                });
+            }
         }
-        if ok {
-            let idx = helpers.len();
-            let hname = hs.ident.to_string();
-            let owns_heap = h_fields.iter().any(|(_, vt)| vt.contains_heap(&helpers));
-            let has_default = !owns_heap
-                && struct_derives_default(hs)
-                && h_fields
-                    .iter()
-                    .all(|(_, vt)| vt.default_zero_blood(&helpers).is_some());
-            helper_map.insert(hname.clone(), idx);
-            helpers.push(HelperStructInfo {
-                name: hname,
-                fields: h_fields,
-                field_types: h_field_types,
-                has_default,
-                owns_heap,
-                consts: HashMap::new(),
-                method_mut_self: HashMap::new(),
-                method_param_types: HashMap::new(),
-                method_param_mut: HashMap::new(),
-                method_has_slice_io: HashSet::new(),
-                method_return_types: HashMap::new(),
-            });
+        if !progress {
+            break;
         }
     }
 
@@ -673,77 +1219,8 @@ fn lower_rust_dsp_to_blood_inner(
         )));
     };
 
-    let mut fields: Vec<(String, ValueType)> = Vec::new();
-    let mut field_types: HashMap<String, ValueType> = HashMap::new();
-    let mut heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
-    for Field { ident, ty, .. } in &named_fields.named {
-        let name = ident
-            .as_ref()
-            .ok_or_else(|| LowerError::UnsupportedConstruct("unnamed field".into()))?
-            .to_string();
-        let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases) else {
-            return Err(LowerError::UnsupportedFieldType {
-                struct_name,
-                field: name,
-                ty: type_summary(ty),
-            });
-        };
-        if vt.contains_heap(&helpers) {
-            let push_heap = |e: ElemType| -> Option<HeapFieldKind> {
-                match e {
-                    ElemType::Ring => Some(HeapFieldKind::Ring),
-                    ElemType::F32Buf => Some(HeapFieldKind::F32Buf),
-                    ElemType::U64Buf => Some(HeapFieldKind::U64Buf),
-                    ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
-                    ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
-                    ElemType::Helper(hidx) if helpers[hidx].owns_heap => {
-                        Some(HeapFieldKind::Helper(hidx))
-                    }
-                    _ => None,
-                }
-            };
-            match vt {
-                ValueType::Elem(e) => {
-                    let Some(k) = push_heap(e) else {
-                        return Err(LowerError::UnsupportedConstruct(format!(
-                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
-                            vt.blood_name(&helpers)
-                        )));
-                    };
-                    heap_fields.push((name.clone(), k, HeapFieldShape::Scalar));
-                }
-                ValueType::Array(e, n) => {
-                    let Some(k) = push_heap(e) else {
-                        return Err(LowerError::UnsupportedConstruct(format!(
-                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
-                            vt.blood_name(&helpers)
-                        )));
-                    };
-                    heap_fields.push((name.clone(), k, HeapFieldShape::Arr1D(n)));
-                }
-                ValueType::Array2D(e, m, n) => {
-                    let Some(k) = push_heap(e) else {
-                        return Err(LowerError::UnsupportedConstruct(format!(
-                            "unsupported heap-owning field `{struct_name}.{name}` of type `{}`",
-                            vt.blood_name(&helpers)
-                        )));
-                    };
-                    heap_fields.push((name.clone(), k, HeapFieldShape::Arr2D(m, n)));
-                }
-                _ => {
-                    return Err(LowerError::UnsupportedConstruct(format!(
-                        "unsupported heap-owning field shape `{struct_name}.{name}` of type `{}`",
-                        vt.blood_name(&helpers)
-                    )));
-                }
-            }
-        }
-        field_types.insert(name.clone(), vt);
-        fields.push((name, vt));
-    }
-    let uses_ring = !heap_fields.is_empty();
-
-    // 2. Locate `impl <Struct>` block.
+    // 2. Locate `impl <Struct>` block early so primary `Vec<Helper>` fields can prove fixed
+    //    compile-time length and zero dynamic resizing across every method.
     let mut impl_block: Option<&ItemImpl> = None;
     for item in &file.items {
         if let Item::Impl(imp) = item
@@ -760,6 +1237,48 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
     let imp = impl_block.ok_or_else(|| LowerError::MissingImplBlock(struct_name.clone()))?;
+    let ctor_name_pre = config.ctor_method.unwrap_or("new");
+
+    let mut fields: Vec<(String, ValueType)> = Vec::new();
+    let mut field_types: HashMap<String, ValueType> = HashMap::new();
+    let mut heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
+    let mut fixed_vec_fields: HashMap<String, (usize, usize)> = HashMap::new();
+    for Field { ident, ty, .. } in &named_fields.named {
+        let name = ident
+            .as_ref()
+            .ok_or_else(|| LowerError::UnsupportedConstruct("unnamed field".into()))?
+            .to_string();
+        let vt = if let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+        {
+            vt
+        } else if let Some(elem_hname) = extract_vec_helper_elem_name(ty)
+            && let Some(&hidx) = helper_map.get(&elem_hname)
+            && let Some(fixed_len) = infer_fixed_vec_helper_len(
+                &name,
+                imp,
+                ctor_name_pre,
+                &int_consts,
+                &consts,
+                &helper_map,
+                &type_aliases,
+            )
+        {
+            fixed_vec_fields.insert(name.clone(), (hidx, fixed_len));
+            ValueType::Array(ElemType::Helper(hidx), fixed_len)
+        } else {
+            return Err(LowerError::UnsupportedFieldType {
+                struct_name,
+                field: name,
+                ty: type_summary(ty),
+            });
+        };
+        if let Some((kind, shape)) = classify_heap_field(&struct_name, &name, vt, &helpers)? {
+            heap_fields.push((name.clone(), kind, shape));
+        }
+        field_types.insert(name.clone(), vt);
+        fields.push((name, vt));
+    }
+    let uses_ring = !heap_fields.is_empty();
 
     let mut methods: HashMap<String, &ImplItemFn> = HashMap::new();
     let mut method_order: Vec<String> = Vec::new();
@@ -1076,6 +1595,7 @@ fn lower_rust_dsp_to_blood_inner(
     let mut ctx = EmitCtx {
         struct_name: struct_name.clone(),
         field_types,
+        fixed_vec_fields,
         helpers,
         helper_map,
         type_aliases,
@@ -1207,6 +1727,29 @@ fn lower_rust_dsp_to_blood_inner(
             // (e.g. `self.delay.copy_from_slice(&previous.delay[..])`) via
             // `manifold_node_transfer_state`, never alias owning pointers.
             _ => {}
+        }
+    }
+
+    if let LowerTailSpec::Method(tail_m) = config.tail {
+        let Some(func) = methods.get(tail_m) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "configured dynamic tail method `{tail_m}` not found on `{struct_name}`"
+            )));
+        };
+        let valid_sig = func.sig.inputs.len() == 1
+            && matches!(func.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_none())
+            && matches!(
+                &func.sig.output,
+                ReturnType::Type(_, ty)
+                    if matches!(
+                        ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases),
+                        Some(ValueType::Elem(ElemType::U32 | ElemType::U64))
+                    )
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "dynamic tail method `{tail_m}` on `{struct_name}` must have signature `(&self) -> u32 | usize`"
+            )));
         }
     }
 
@@ -1351,56 +1894,20 @@ fn lower_rust_dsp_to_blood_inner(
             .unwrap();
         }
         if ctx.helpers[hidx].owns_heap {
-            writeln!(out, "fn h_{hname}_is_valid(s: {hname}) -> bool {{").unwrap();
+            let mut h_heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
             for (fname, fty) in &hfields {
-                match *fty {
-                    ValueType::Elem(ElemType::F32Buf) => {
-                        writeln!(
-                            out,
-                            "    if !f32_buf_is_valid(s.{fname}) {{ return false }}"
-                        )
-                        .unwrap();
-                    }
-                    ValueType::Elem(ElemType::U64Buf) => {
-                        writeln!(
-                            out,
-                            "    if !u64_buf_is_valid(s.{fname}) {{ return false }}"
-                        )
-                        .unwrap();
-                    }
-                    ValueType::Elem(ElemType::Helper(sub)) if ctx.helpers[sub].owns_heap => {
-                        let sub_name = &ctx.helpers[sub].name;
-                        writeln!(
-                            out,
-                            "    if !h_{sub_name}_is_valid(s.{fname}) {{ return false }}"
-                        )
-                        .unwrap();
-                    }
-                    _ => {}
+                if let Some((kind, shape)) = classify_heap_field(&hname, fname, *fty, &ctx.helpers)?
+                {
+                    h_heap_fields.push((fname.clone(), kind, shape));
                 }
             }
-            writeln!(out, "    true\n}}\n").unwrap();
-            writeln!(
-                out,
-                "fn h_{hname}_drop(mut s: {hname}) needs {{ RtMem, std.Unsafe }} {{"
-            )
-            .unwrap();
-            for (fname, fty) in &hfields {
-                match *fty {
-                    ValueType::Elem(ElemType::F32Buf) => {
-                        writeln!(out, "    f32_buf_free(mut s.{fname})").unwrap();
-                    }
-                    ValueType::Elem(ElemType::U64Buf) => {
-                        writeln!(out, "    u64_buf_free(mut s.{fname})").unwrap();
-                    }
-                    ValueType::Elem(ElemType::Helper(sub)) if ctx.helpers[sub].owns_heap => {
-                        let sub_name = &ctx.helpers[sub].name;
-                        writeln!(out, "    h_{sub_name}_drop(mut s.{fname})").unwrap();
-                    }
-                    _ => {}
-                }
-            }
-            writeln!(out, "}}\n").unwrap();
+            emit_heap_valid_and_drop(
+                &format!("h_{hname}"),
+                &hname,
+                &h_heap_fields,
+                &ctx.helpers,
+                &mut out,
+            );
         }
         for (mname, func) in &helper_impl_fns[hidx] {
             if let Some(const_param) = single_const_usize_generic(func) {
@@ -1448,88 +1955,8 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "    os_latency: u32,").unwrap();
     writeln!(out, "}}\n").unwrap();
 
-    // Emit `dsp_is_valid` so `manifold_node_create` catches any failed heap buffer
-    // allocation (`Ring` / `BlockAllpass` / `DelayBank`) and unwinds cleanly.
-    writeln!(out, "fn dsp_is_valid(s: {struct_name}) -> bool {{").unwrap();
-    if heap_fields.is_empty() {
-        writeln!(out, "    let _ = s").unwrap();
-    } else {
-        for (fname, kind, shape) in &heap_fields {
-            let check_fn: String = match kind {
-                HeapFieldKind::Ring => "ring_is_valid".to_string(),
-                HeapFieldKind::F32Buf => "f32_buf_is_valid".to_string(),
-                HeapFieldKind::U64Buf => "u64_buf_is_valid".to_string(),
-                HeapFieldKind::BlockAllpass => "block_allpass_is_valid".to_string(),
-                HeapFieldKind::DelayBank => "delay_bank_is_valid".to_string(),
-                HeapFieldKind::Helper(hidx) => format!("h_{}_is_valid", ctx.helpers[*hidx].name),
-            };
-            match shape {
-                HeapFieldShape::Scalar => {
-                    writeln!(out, "    if !{check_fn}(s.{fname}) {{ return false }}").unwrap();
-                }
-                HeapFieldShape::Arr1D(n) => {
-                    for i in 0..*n {
-                        writeln!(
-                            out,
-                            "    if !{check_fn}(s.{fname}[{i}u64]) {{ return false }}"
-                        )
-                        .unwrap();
-                    }
-                }
-                HeapFieldShape::Arr2D(m, n) => {
-                    for i in 0..*n {
-                        for j in 0..*m {
-                            writeln!(
-                                out,
-                                "    if !{check_fn}(s.{fname}[{i}u64][{j}u64]) {{ return false }}"
-                            )
-                            .unwrap();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    writeln!(out, "    true\n}}\n").unwrap();
-
-    // Emit `dsp_drop` to free any owned heap buffers (`Ring` / `BlockAllpass` / `DelayBank`).
-    writeln!(
-        out,
-        "fn dsp_drop(mut s: {struct_name}) needs {{ RtMem, std.Unsafe }} {{"
-    )
-    .unwrap();
-    if heap_fields.is_empty() {
-        writeln!(out, "    let _ = s").unwrap();
-    } else {
-        for (fname, kind, shape) in &heap_fields {
-            let free_fn: String = match kind {
-                HeapFieldKind::Ring => "ring_free".to_string(),
-                HeapFieldKind::F32Buf => "f32_buf_free".to_string(),
-                HeapFieldKind::U64Buf => "u64_buf_free".to_string(),
-                HeapFieldKind::BlockAllpass => "block_allpass_free".to_string(),
-                HeapFieldKind::DelayBank => "delay_bank_free".to_string(),
-                HeapFieldKind::Helper(hidx) => format!("h_{}_drop", ctx.helpers[*hidx].name),
-            };
-            match shape {
-                HeapFieldShape::Scalar => {
-                    writeln!(out, "    {free_fn}(mut s.{fname})").unwrap();
-                }
-                HeapFieldShape::Arr1D(n) => {
-                    for i in 0..*n {
-                        writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64])").unwrap();
-                    }
-                }
-                HeapFieldShape::Arr2D(m, n) => {
-                    for i in 0..*n {
-                        for j in 0..*m {
-                            writeln!(out, "    {free_fn}(mut s.{fname}[{i}u64][{j}u64])").unwrap();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    writeln!(out, "}}\n").unwrap();
+    // Emit `dsp_is_valid` and `dsp_drop` to catch any failed heap buffer allocation and unwind cleanly.
+    emit_heap_valid_and_drop("dsp", &struct_name, &heap_fields, &ctx.helpers, &mut out);
 
     // Emit lowered methods in declaration order (skipping wrapper `process_planar` if
     // `process_planar_with_sidechain` is the canonical implementation, and skipping
@@ -1594,6 +2021,12 @@ fn lower_rust_dsp_to_blood_inner(
         LowerMeterSpec::None => false,
     };
     let has_latency_method = methods.contains_key("latency_samples");
+    let tail_method_is_u64 = match config.tail {
+        LowerTailSpec::Method(m) => {
+            ctx.method_return_types.get(m) == Some(&ValueType::Elem(ElemType::U64))
+        }
+        _ => false,
+    };
     emit_abi_exports(
         config,
         &struct_name,
@@ -1601,6 +2034,7 @@ fn lower_rust_dsp_to_blood_inner(
         resolved_meter,
         meter_returns_opt,
         has_latency_method,
+        tail_method_is_u64,
         has_send_event_method,
         uses_ring,
         ctor_sr_type,

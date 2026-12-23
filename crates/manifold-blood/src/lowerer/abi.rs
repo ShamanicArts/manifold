@@ -495,6 +495,7 @@ pub(super) fn emit_abi_exports(
     meter: LowerMeterSpec<'_>,
     meter_returns_opt: bool,
     has_latency_method: bool,
+    tail_method_is_u64: bool,
     has_send_event_method: bool,
     uses_ring: bool,
     ctor_sr_type: Option<ElemType>,
@@ -1326,7 +1327,25 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         LowerTailSpec::Seconds(sec) => {
             format!("std.f64.ceil(max_f32(sample_rate, 1.0f32).to_f64() * {sec:?}).to_u32()")
         }
+        LowerTailSpec::Method(_) => "0u32".to_string(),
         LowerTailSpec::Infinite => "0xffff_ffffu32".to_string(),
+    };
+    let tail_body = if let LowerTailSpec::Method(tail_m) = config.tail {
+        let conv = if tail_method_is_u64 { ".to_u32()" } else { "" };
+        format!(
+            "    if handle.is_null() {{ return 0u32 }}\n\
+             \x20   provide {{ std.Unsafe }} {{\n\
+             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+             \x20       dsp_{tail_m}(dsp_ptr.read()){conv}\n\
+             \x20   }}"
+        )
+    } else {
+        "    if handle.is_null() { return 0u32 }\n\
+         \x20   provide { std.Unsafe } {\n\
+         \x20       let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
+         \x20       meta_ptr.read().tail_samples\n\
+         \x20   }"
+        .to_string()
     };
     let body_write_lines = format!(
         "        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(raw_ptr.raw() + meta_bytes())\n\
@@ -1873,11 +1892,7 @@ pub fn manifold_node_latency(handle: std.ffi.MutPtr<u8>) -> u32 {{
 
 @export("manifold_node_tail")
 pub fn manifold_node_tail(handle: std.ffi.MutPtr<u8>) -> u32 {{
-    if handle.is_null() {{ return 0u32 }}
-    provide {{ std.Unsafe }} {{
-        let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
-        meta_ptr.read().tail_samples
-    }}
+{tail_body}
 }}
 {state_handoff_exports}{resource_exports}
 @export("manifold_node_root")
