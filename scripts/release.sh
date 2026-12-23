@@ -112,8 +112,16 @@ web_pkg["version"] = next_js
 web_pkg_path.write_text(json.dumps(web_pkg, indent=2) + "\n", encoding="utf-8")
 
 if not js_only:
-    cargo_files = [pathlib.Path("Cargo.toml"), *sorted(pathlib.Path("crates").glob("*/Cargo.toml"))]
+    cargo_files = [
+        pathlib.Path("Cargo.toml"),
+        *sorted(pathlib.Path("crates").glob("*/Cargo.toml")),
+        pathlib.Path("sdk/blood/manifold_node/package.blood"),
+        pathlib.Path("packages/manifold/runtime/blood-sdk/package.blood"),
+        pathlib.Path("verify/blood/package.blood"),
+    ]
     for p in cargo_files:
+        if not p.exists():
+            continue
         old = p.read_text("utf-8")
         new = old.replace(cur_crates, next_crates)
         if new != old:
@@ -122,7 +130,9 @@ PY
 
 npm --prefix web install --package-lock-only >/dev/null
 if [ "$JS_ONLY" -eq 0 ]; then
-  cargo metadata --format-version 1 >/dev/null 2>&1 || cargo +1.99.1 metadata --format-version 1 >/dev/null
+  cargo metadata --format-version 1 >/dev/null 2>&1 \
+    || cargo +1.100.1 metadata --format-version 1 >/dev/null 2>&1 \
+    || cargo +1.99.1 metadata --format-version 1 >/dev/null
 fi
 
 echo "==> Checking SKILL.md parity & formatting"
