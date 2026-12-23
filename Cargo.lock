@@ -2407,6 +2407,7 @@ dependencies = [
  "manifold-core",
  "manifold-node",
  "manifold-pack-fx",
+ "manifold-pack-synth",
  "serde_json",
  "syn 2.0.119",
 ]
