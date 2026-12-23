@@ -1,0 +1,661 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.turing-motif-midi",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "play",
+        "type": "parameter",
+        "path": "/play",
+        "label": "Play",
+        "discrete": true,
+        "choices": [
+          "Stop",
+          "Play"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Turing Motif"
+      },
+      {
+        "id": "lock",
+        "type": "parameter",
+        "path": "/lock",
+        "label": "Lock",
+        "group": "Turing Motif"
+      },
+      {
+        "id": "length",
+        "type": "parameter",
+        "path": "/length",
+        "label": "Loop Length",
+        "discrete": true,
+        "group": "Turing Motif"
+      },
+      {
+        "id": "root",
+        "type": "parameter",
+        "path": "/root",
+        "label": "Root",
+        "discrete": true,
+        "choices": [
+          "C",
+          "C#",
+          "D",
+          "D#",
+          "E",
+          "F",
+          "F#",
+          "G",
+          "G#",
+          "A",
+          "A#",
+          "B"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "disabledChoices": [],
+        "group": "Turing Motif"
+      },
+      {
+        "id": "scale",
+        "type": "parameter",
+        "path": "/scale",
+        "label": "Scale",
+        "discrete": true,
+        "choices": [
+          "Chromatic",
+          "Major",
+          "Minor",
+          "Dorian",
+          "Phrygian",
+          "PentatonicMinor",
+          "Hirajoshi",
+          "WholeTone"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "disabledChoices": [],
+        "group": "Turing Motif"
+      },
+      {
+        "id": "baseOctave",
+        "type": "parameter",
+        "path": "/baseOctave",
+        "label": "Base Octave",
+        "discrete": true,
+        "group": "Turing Motif"
+      },
+      {
+        "id": "rangeOct",
+        "type": "parameter",
+        "path": "/rangeOct",
+        "label": "Octave Range",
+        "discrete": true,
+        "unit": "oct",
+        "group": "Turing Motif"
+      },
+      {
+        "id": "division",
+        "type": "parameter",
+        "path": "/division",
+        "label": "Division",
+        "discrete": true,
+        "choices": [
+          "1/4",
+          "1/8",
+          "1/8T",
+          "1/16",
+          "1/16T",
+          "1/32"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "disabledChoices": [],
+        "group": "Turing Motif"
+      },
+      {
+        "id": "tempo",
+        "type": "parameter",
+        "path": "/tempo",
+        "label": "Tempo",
+        "unit": "BPM",
+        "group": "Turing Motif"
+      },
+      {
+        "id": "gate",
+        "type": "parameter",
+        "path": "/gate",
+        "label": "Gate",
+        "group": "Turing Motif"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Preview Level",
+        "group": "Turing Motif"
+      },
+      {
+        "id": "keyboard",
+        "type": "keyboard",
+        "firstNote": 48,
+        "noteCount": 25,
+        "group": "Play"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 0,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "midi-input"
+        },
+        {
+          "id": 5,
+          "type": "midi-output"
+        },
+        {
+          "id": 6,
+          "type": "midi-merge"
+        },
+        {
+          "id": 7,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 8,
+          "type": "bowed-string"
+        },
+        {
+          "id": 9,
+          "type": "turing-machine"
+        }
+      ],
+      "connections": [
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 9,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 1
+        },
+        {
+          "from": 8,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 8,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 0.65
+        },
+        {
+          "nodeId": 8,
+          "id": 0,
+          "value": 261.63
+        },
+        {
+          "nodeId": 8,
+          "id": 1,
+          "value": 2.4
+        },
+        {
+          "nodeId": 8,
+          "id": 2,
+          "value": 0.45
+        },
+        {
+          "nodeId": 8,
+          "id": 3,
+          "value": 0.2
+        },
+        {
+          "nodeId": 8,
+          "id": 4,
+          "value": 0.65
+        },
+        {
+          "nodeId": 8,
+          "id": 5,
+          "value": 0.35
+        },
+        {
+          "nodeId": 8,
+          "id": 6,
+          "value": 4
+        },
+        {
+          "nodeId": 8,
+          "id": 7,
+          "value": 0.05
+        },
+        {
+          "nodeId": 8,
+          "id": 8,
+          "value": 0.45
+        },
+        {
+          "nodeId": 9,
+          "id": 0,
+          "value": 1
+        },
+        {
+          "nodeId": 9,
+          "id": 1,
+          "value": 0.5
+        },
+        {
+          "nodeId": 9,
+          "id": 2,
+          "value": 8
+        },
+        {
+          "nodeId": 9,
+          "id": 3,
+          "value": 0
+        },
+        {
+          "nodeId": 9,
+          "id": 4,
+          "value": 5
+        },
+        {
+          "nodeId": 9,
+          "id": 5,
+          "value": 3
+        },
+        {
+          "nodeId": 9,
+          "id": 6,
+          "value": 2
+        },
+        {
+          "nodeId": 9,
+          "id": 7,
+          "value": 3
+        },
+        {
+          "nodeId": 9,
+          "id": 8,
+          "value": 120
+        },
+        {
+          "nodeId": 9,
+          "id": 9,
+          "value": 0.55
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/baseOctave",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 5,
+        "min": 2,
+        "max": 6,
+        "default": 3
+      },
+      {
+        "path": "/division",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 7,
+        "min": 0,
+        "max": 5,
+        "default": 3
+      },
+      {
+        "path": "/gate",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 9,
+        "min": 0.1,
+        "max": 0.95,
+        "default": 0.55
+      },
+      {
+        "path": "/length",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 2,
+        "min": 2,
+        "max": 16,
+        "default": 8
+      },
+      {
+        "path": "/lock",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 1,
+        "min": 0,
+        "max": 1,
+        "default": 0.5
+      },
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.65
+      },
+      {
+        "path": "/play",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 0,
+        "min": 0,
+        "max": 1,
+        "default": 1
+      },
+      {
+        "path": "/rangeOct",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 6,
+        "min": 1,
+        "max": 3,
+        "default": 2
+      },
+      {
+        "path": "/root",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 3,
+        "min": 0,
+        "max": 11,
+        "default": 0
+      },
+      {
+        "path": "/scale",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 4,
+        "min": 0,
+        "max": 7,
+        "default": 5
+      },
+      {
+        "path": "/tempo",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 8,
+        "min": 40,
+        "max": 240,
+        "default": 120
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 9,
+        "id": 5
+      },
+      {
+        "slot": 1,
+        "nodeId": 9,
+        "id": 7
+      },
+      {
+        "slot": 2,
+        "nodeId": 9,
+        "id": 9
+      },
+      {
+        "slot": 3,
+        "nodeId": 9,
+        "id": 2
+      },
+      {
+        "slot": 4,
+        "nodeId": 9,
+        "id": 1
+      },
+      {
+        "slot": 5,
+        "nodeId": 7,
+        "id": 0
+      },
+      {
+        "slot": 6,
+        "nodeId": 9,
+        "id": 0
+      },
+      {
+        "slot": 7,
+        "nodeId": 9,
+        "id": 6
+      },
+      {
+        "slot": 8,
+        "nodeId": 9,
+        "id": 3
+      },
+      {
+        "slot": 9,
+        "nodeId": 9,
+        "id": 4
+      },
+      {
+        "slot": 10,
+        "nodeId": 9,
+        "id": 8
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/baseOctave"
+      },
+      {
+        "slot": 1,
+        "path": "/division"
+      },
+      {
+        "slot": 2,
+        "path": "/gate"
+      },
+      {
+        "slot": 3,
+        "path": "/length"
+      },
+      {
+        "slot": 4,
+        "path": "/lock"
+      },
+      {
+        "slot": 5,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 6,
+        "path": "/play"
+      },
+      {
+        "slot": 7,
+        "path": "/rangeOct"
+      },
+      {
+        "slot": 8,
+        "path": "/root"
+      },
+      {
+        "slot": 9,
+        "path": "/scale"
+      },
+      {
+        "slot": 10,
+        "path": "/tempo"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/turing-motif-midi/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/turing-motif-midi/outputs/midi",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/turing-motif-midi/processors/merge",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/turing-motif-midi/processors/outGain",
+        "nodeId": 7
+      },
+      {
+        "path": "/device/turing-motif-midi/processors/preview",
+        "nodeId": 8
+      },
+      {
+        "path": "/device/turing-motif-midi/processors/tm",
+        "nodeId": 9
+      }
+    ],
+    "presets": [
+      {
+        "name": "Evolving Pentatonic",
+        "values": {
+          "/play": 1,
+          "/lock": 0.5,
+          "/length": 8,
+          "/root": 0,
+          "/scale": 5,
+          "/baseOctave": 3,
+          "/rangeOct": 2,
+          "/division": 3,
+          "/tempo": 120,
+          "/gate": 0.55,
+          "/outputLevel": 0.65
+        }
+      },
+      {
+        "name": "Locked 8-Step Loop",
+        "values": {
+          "/play": 1,
+          "/lock": 1,
+          "/length": 8,
+          "/root": 0,
+          "/scale": 5,
+          "/baseOctave": 3,
+          "/rangeOct": 2,
+          "/division": 3,
+          "/tempo": 120,
+          "/gate": 0.55,
+          "/outputLevel": 0.65
+        }
+      }
+    ]
+  }
+}
