@@ -14,14 +14,14 @@ default = ["lowerer"]
 lowerer = ["dep:syn"]
 
 [dependencies]
-manifold-node = { version = "0.2.43", path = "../manifold-node" }
+manifold-node = { version = "0.2.44", path = "../manifold-node" }
 serde_json = "1"
 syn = { version = "2", features = ["full"], optional = true }
 
 [dev-dependencies]
-manifold-core = { version = "0.2.43", path = "../manifold-core", default-features = false }
-manifold-pack-fx = { version = "0.2.43", path = "../manifold-pack-fx", default-features = false }
-manifold-pack-synth = { version = "0.2.43", path = "../manifold-pack-synth", default-features = false }
+manifold-core = { version = "0.2.44", path = "../manifold-core", default-features = false }
+manifold-pack-fx = { version = "0.2.44", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-synth = { version = "0.2.44", path = "../manifold-pack-synth", default-features = false }
 
 [[example]]
 name = "lower_pack_fx"
