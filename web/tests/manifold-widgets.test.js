@@ -177,6 +177,19 @@ function installMiniDom() {
       },
       focus() {},
       select() {},
+      get childNodes() {
+        return this.children;
+      },
+      insertBefore(node, ref) {
+        if (!node) return node;
+        const prev = this.children.indexOf(node);
+        if (prev >= 0) this.children.splice(prev, 1);
+        node.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        return node;
+      },
       contains(target) {
         return target === this || this.children.some((c) => c.contains?.(target));
       },
@@ -1132,4 +1145,86 @@ test('Device control description & valueFormatter lower cleanly into presentatio
   const ctrlNode = groupNode.children[0];
   assert.equal(ctrlNode.description, 'Output stage gain level');
   assert.equal(ctrlNode.valueFormatter(0.5), '50 percent');
+});
+
+test('ProjectView snaps discrete parameters from component.discrete to exact integers on drag and Shift+Arrow', async () => {
+  const { mountProjectView } = await import('../../packages/manifold/ui/project-view.js');
+  const dom = installMiniDom();
+  const prevRO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const sent = [];
+    const state = {
+      graph: {
+        signal: {
+          nodes: [],
+          connections: [],
+          initialParameters: [
+            { nodeId: 1, id: 1, value: 8 },
+            { nodeId: 1, id: 2, value: 0 },
+          ],
+        },
+        // lowerDevice() omits `discrete` on project.endpoints and sets it on view components
+        endpoints: [
+          { path: '/steps', nodeId: 1, id: 1, min: 1, max: 16, default: 8 },
+          { path: '/gate', nodeId: 1, id: 2, min: 0, max: 1, default: 0 },
+        ],
+      },
+      view: [
+        { id: 'steps', type: 'parameter', path: '/steps', label: 'Steps', discrete: true },
+        { id: 'gate', type: 'parameter', path: '/gate', label: 'Gate', discrete: true },
+      ],
+    };
+    const runtime = {
+      snapshot: () => state,
+      subscribe: () => () => {},
+    };
+    const root = dom.createElement('div');
+    const mounted = mountProjectView(root, runtime, {
+      undo: false,
+      request: async (cmd) => {
+        if (cmd.operation === 'parameter.set') sent.push({ path: cmd.path, value: cmd.value });
+        if (cmd.operation === 'parameter.batch') {
+          for (const e of cmd.edits ?? []) sent.push({ path: e.path, value: e.value });
+        }
+      },
+    });
+    const findByClass = (el, cls) => {
+      if (el.className?.split(/\s+/).includes(cls)) return el;
+      for (const child of el.children ?? []) {
+        const hit = findByClass(child, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const sliderRow = findByClass(root, 'manifold-slider');
+    const toggleRow = findByClass(root, 'manifold-toggle');
+    assert.ok(sliderRow, 'discrete multi-value parameter should mount a slider');
+    assert.ok(toggleRow, '0..1 discrete parameter without choices should auto-mount a toggle');
+
+    sliderRow.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 24 });
+    sliderRow.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 67 });
+    await new Promise((r) => setTimeout(r, 20));
+    sliderRow.dispatch('pointermove', { pointerId: 1, clientX: 113 });
+    await new Promise((r) => setTimeout(r, 20));
+    sliderRow.dispatch('pointerup', { pointerId: 1 });
+    sliderRow.dispatch('keydown', { key: 'ArrowRight', shiftKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const stepEdits = sent.filter((e) => e.path === '/steps');
+    assert.ok(stepEdits.length >= 2, 'expected discrete slider edits');
+    for (const edit of stepEdits) {
+      assert.ok(
+        Number.isInteger(edit.value),
+        `expected integer for discrete /steps, got ${edit.value}`,
+      );
+    }
+    mounted.destroy();
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    dom.restore();
+  }
 });

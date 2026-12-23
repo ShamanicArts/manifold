@@ -387,7 +387,7 @@ pub fn bowed_string_factory() -> BowedStringFactory {
         inputs: vec![CustomPortSpec::midi("midi")],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "freqHz", 32.0, 2_000.0, 220.0, false),
+            param(0, "freqHz", 32.0, 4_200.0, 220.0, false),
             param(1, "bowForce", 0.5, 8.0, 3.2, false),
             param(2, "bowVelocity", 0.0, 1.0, 0.55, false),
             param(3, "bowPosition", 0.05, 0.45, 0.14, false),
