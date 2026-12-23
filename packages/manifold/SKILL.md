@@ -61,10 +61,12 @@ manifold describe modulatedSvf --json
 manifold packs
 manifold packs manifold-fx --json   # or `packs core`
 
-# 2. Optional: scaffold a minimal runnable starter (--effect, --instrument, or --rack; add --web for a Manifold House UI shell):
+# 2. Optional: scaffold a minimal runnable starter (--effect, --instrument, --rack, or --blood; add --web for a Manifold House UI shell):
 manifold init my-fx --effect
 manifold init my-synth --instrument --web
 manifold init my-rack --rack
+manifold init my-blood-fx --blood
+manifold build my-blood-fx   # runs @budget(max_heap_allocs: 0) blood test + compiles Wasm (ABI-verified) & native cdylib
 
 # 3. Validate graph topology, I/O buses, controls, ranges, and catch unwired/silent nodes (accepts .js or erasable .ts; exits 2 on error):
 manifold inspect effect.js --json

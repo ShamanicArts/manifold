@@ -1,0 +1,10 @@
+{
+  "format": "manifold.plugin-export",
+  "version": 1,
+  "name": "web-synth",
+  "id": "arts.shamanic.manifold.web-synth",
+  "vendor": "Shamanic Arts",
+  "pluginVersion": "0.1.0",
+  "category": "Instrument",
+  "package": "project.package.json"
+}

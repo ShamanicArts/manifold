@@ -254,3 +254,77 @@ test('boolean CLI flags (--web, --rack, --standalone) work before positional arg
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('manifold init --blood and manifold build scaffold, compile, and render a Blood DSP node end-to-end', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { findBloodBinary } = await import('../../packages/manifold/cli/blood.js');
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+
+  // Bundled offline Blood SDK must remain byte-identical to sdk/blood/manifold_node/.
+  for (const rel of ['package.blood', 'src/lib.blood', 'c/rt_mem.c']) {
+    const canonical = readFileSync(join(repoRoot, 'sdk/blood/manifold_node', rel), 'utf8');
+    const bundled = readFileSync(join(repoRoot, 'packages/manifold/runtime/blood-sdk', rel), 'utf8');
+    assert.equal(bundled, canonical, `runtime/blood-sdk/${rel} drifted from sdk/blood/manifold_node/${rel}`);
+  }
+
+  const buildHelp = execFileSync('node', [CLI, 'build', '--help'], { encoding: 'utf8' });
+  assert.match(buildHelp, /Usage: manifold build/);
+
+  const scratch = mkdtempSync(join(TEST_DIR, '.tmp-blood-cli-'));
+  try {
+    const projDir = join(scratch, 'warm-drive');
+    execFileSync('node', [CLI, 'init', '--blood', '--web', projDir], { encoding: 'utf8' });
+    assert.equal(existsSync(join(projDir, 'workspace.blood')), true);
+    assert.equal(existsSync(join(projDir, 'sdk/manifold_node/src/lib.blood')), true);
+    assert.equal(existsSync(join(projDir, 'node/package.blood')), true);
+    assert.equal(existsSync(join(projDir, 'node/src/lib.blood')), true);
+    assert.equal(existsSync(join(projDir, 'effect.js')), true);
+    assert.equal(existsSync(join(projDir, 'index.html')), true);
+
+    const inspected = JSON.parse(
+      execFileSync('node', [CLI, 'inspect', join(projDir, 'effect.js'), '--json'], { encoding: 'utf8' }),
+    );
+    assert.equal(inspected.valid, true);
+    assert.ok(inspected.nodes.some((n) => n.type === 'custom/warm-drive'));
+    assert.ok(inspected.controls.some((c) => c.path === '/drive'));
+
+    if (findBloodBinary()) {
+      const built = JSON.parse(
+        execFileSync('node', [CLI, 'build', projDir, '--wasm', '--json'], { encoding: 'utf8' }),
+      );
+      assert.equal(built.ok, true);
+      assert.equal(built.tested, true);
+      assert.equal(built.package, 'warm_drive');
+      assert.equal(built.artifacts.length, 1);
+      assert.equal(built.artifacts[0].target, 'wasm32-unknown-unknown');
+      assert.deepEqual(built.artifacts[0].nodes, ['custom/warm-drive']);
+
+      const rendered = JSON.parse(
+        execFileSync(
+          'node',
+          [
+            CLI,
+            'render',
+            join(projDir, 'effect.js'),
+            '--module',
+            built.artifacts[0].path,
+            '--seconds',
+            '0.25',
+            '--input',
+            'sine',
+            '--compare',
+            'drive=0.6:10',
+            '--json',
+          ],
+          { encoding: 'utf8' },
+        ),
+      );
+      assert.equal(rendered.ok, true);
+      assert.equal(rendered.stats.nanCount, 0);
+      assert.equal(rendered.stats.silent, false);
+      assert.equal(rendered.compare.audibleDifference, true);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
