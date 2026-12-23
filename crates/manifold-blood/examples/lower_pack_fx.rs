@@ -43,10 +43,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerCommandSpec, LowerConfig,
-    LowerMeterSpec, LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor,
-    LowerResourceSpec, LowerTailSpec, OracleThresholds, PromotionEntry, PromotionManifest,
-    evaluate_equivalence, lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerBufferedOutputsSpec, LowerCommandSpec,
+    LowerConfig, LowerMeterSpec, LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor,
+    LowerResourceSpec, LowerStereoPcmResourceSpec, LowerTailSpec, OracleThresholds, PromotionEntry,
+    PromotionManifest, evaluate_equivalence, lower_rust_dsp_to_blood,
+    lower_rust_dsp_to_blood_oversampled,
 };
 use manifold_node::custom_node::CustomNodeFactory;
 
@@ -2165,7 +2166,56 @@ fn main() {
         &mut manifest,
     );
 
-    // 75. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 75. manifold/mod-matrix (8-source × 16-target sparse CV modulation matrix + cross-mod + 24 meters + live state + commands)
+    let mm_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/mod_matrix.rs")).unwrap();
+    let mm_rust = manifold_pack_synth::pack::mod_matrix_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/mod_matrix.rs",
+        &mm_src,
+        &LowerConfig {
+            struct_name: Some("ModMatrix"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "__max_frames_min_4096__".into(),
+                blood_type: "u64".into(),
+                clamp_range: None,
+            }],
+            meter_method: Some("meter_band"),
+            buffered_control_outputs: Some(LowerBufferedOutputsSpec {
+                buf_field: "out_bufs".into(),
+                stride_field: "buf_cap".into(),
+            }),
+            ..LowerConfig::for_factory("lowered_mod_matrix", &mm_rust)
+        },
+        &mm_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 76. manifold/clip-player (tempo-warped & host-PPQ quantized stereo PCM clip launcher + STEREO_PCM resource)
+    let cp_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/clip_player.rs")).unwrap();
+    let cp_rust = manifold_pack_daw::pack::clip_player_factory();
+    compile_and_verify(
+        "crates/manifold-pack-daw/src/clip_player.rs",
+        &cp_src,
+        &LowerConfig {
+            struct_name: Some("ClipPlayer"),
+            meter_method: Some("meter"),
+            tail: LowerTailSpec::Infinite,
+            stereo_pcm_resource: Some(LowerStereoPcmResourceSpec {
+                slots: vec![0, 1],
+                method: "load_stereo_interleaved".into(),
+            }),
+            ..LowerConfig::for_factory("lowered_clip_player", &cp_rust)
+        },
+        &cp_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 77. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
@@ -2177,6 +2227,57 @@ fn main() {
             ..LowerConfig::for_factory("lowered_convolver", &conv_rust)
         },
         &conv_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 78. manifold/wavetable-osc (OnceLock global mipmap table -> cleanly declined -> KeepRust!)
+    let wt_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/wavetable_osc.rs"))
+            .unwrap();
+    let wt_rust = manifold_pack_synth::pack::wavetable_osc_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/wavetable_osc.rs",
+        &wt_src,
+        &LowerConfig {
+            struct_name: Some("WavetableOsc"),
+            ..LowerConfig::for_factory("lowered_wavetable_osc", &wt_rust)
+        },
+        &wt_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 79. manifold/granulator (Arc<[f32]> shared stereo source -> cleanly declined -> KeepRust!)
+    let gr_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/granulator.rs"))
+            .unwrap();
+    let gr_rust = manifold_pack_spectral::pack::granulator_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/granulator.rs",
+        &gr_src,
+        &LowerConfig {
+            struct_name: Some("Granulator"),
+            ..LowerConfig::for_factory("lowered_granulator", &gr_rust)
+        },
+        &gr_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 80. manifold/phase-vocoder (dynamic fft_order StereoFft -> cleanly declined -> KeepRust!)
+    let pv_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/phase_vocoder.rs"))
+            .unwrap();
+    let pv_rust = manifold_pack_spectral::pack::phase_vocoder_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/phase_vocoder.rs",
+        &pv_src,
+        &LowerConfig {
+            struct_name: Some("PhaseVocoder"),
+            ..LowerConfig::for_factory("lowered_phase_vocoder", &pv_rust)
+        },
+        &pv_rust,
         &out_root,
         &mut manifest,
     );

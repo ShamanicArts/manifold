@@ -49,6 +49,9 @@ fn rem_euclid_f32(a: f32, b: f32) -> f32 {
 @inline fn max_f32(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 @inline fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
 @inline fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline fn min_u16(a: u16, b: u16) -> u16 { if a < b { a } else { b } }
+@inline fn max_u16(a: u16, b: u16) -> u16 { if a > b { a } else { b } }
+@inline fn clamp_u16(x: u16, lo: u16, hi: u16) -> u16 { if x < lo { lo } else if x > hi { hi } else { x } }
 @inline fn min_u32(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
 @inline fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 @inline fn min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
@@ -819,6 +822,39 @@ fn f32_buf_copy_from(dst: F32Buf, src: F32Buf) needs { std.Unsafe } {
         dst.ptr.write_at(i, src.ptr.read_at(i))
         i += 1u64
     }
+}
+
+fn f32_buf_deinterleave_stereo(
+    data: std.ffi.Ptr<f32>,
+    frames: u64,
+    mut dst_l: F32Buf,
+    mut dst_r: F32Buf
+) -> bool needs { RtMem, std.Unsafe } {
+    if frames == 0u64 || data.is_null() || frames > F32_BUF_MAX_LEN {
+        return false
+    }
+    let new_l: F32Buf = f32_buf_new(frames, 0.0f32)
+    if !f32_buf_is_valid(new_l) {
+        return false
+    }
+    let new_r: F32Buf = f32_buf_new(frames, 0.0f32)
+    if !f32_buf_is_valid(new_r) {
+        f32_buf_free(mut new_l)
+        return false
+    }
+    let i: u64 = 0u64
+    while i < frames {
+        let l: f32 = data.read_at(i * 2u64)
+        let r: f32 = data.read_at(i * 2u64 + 1u64)
+        new_l.ptr.write_at(i, if is_finite_f32(l) { l } else { 0.0f32 })
+        new_r.ptr.write_at(i, if is_finite_f32(r) { r } else { 0.0f32 })
+        i += 1u64
+    }
+    f32_buf_free(mut dst_l)
+    f32_buf_free(mut dst_r)
+    dst_l = new_l
+    dst_r = new_r
+    true
 }
 
 @repr(C) @derive(Copy)

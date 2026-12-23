@@ -827,6 +827,7 @@ impl PortPlan {
         struct_name: &str,
         planar_method_name: &str,
         partials_hook_port: Option<usize>,
+        buffered_control_outputs: bool,
     ) -> Result<Self, LowerError> {
         struct RustPortParam {
             name: String,
@@ -885,11 +886,14 @@ impl PortPlan {
             .enumerate()
             .filter(|(idx, p)| p.signal != SignalKind::Midi && partials_hook_port != Some(*idx))
             .count();
-        let non_midi_outputs = spec
-            .outputs
-            .iter()
-            .filter(|p| p.signal != SignalKind::Midi)
-            .count();
+        let non_midi_outputs = if buffered_control_outputs {
+            0
+        } else {
+            spec.outputs
+                .iter()
+                .filter(|p| p.signal != SignalKind::Midi)
+                .count()
+        };
         let bundled_inputs = non_midi_inputs > 0
             && non_midi_inputs == spec.inputs.len()
             && rust_params.len() == 1 + non_midi_outputs
@@ -1038,6 +1042,24 @@ impl PortPlan {
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         let mut rust_out_idx = 0usize;
         for (pidx, port) in spec.outputs.iter().enumerate() {
+            if buffered_control_outputs {
+                if port.signal != SignalKind::Control {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "`buffered_control_outputs` on `{struct_name}` requires all output ports to be `SignalKind::Control` (found `{:?}`)",
+                        port.signal
+                    )));
+                }
+                outputs.push(PortSlot {
+                    signal: SignalKind::Control,
+                    slot_offset: next_slot,
+                    chan_count: 1,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                next_slot += 1;
+                continue;
+            }
             if port.signal == SignalKind::Midi {
                 outputs.push(PortSlot {
                     signal: SignalKind::Midi,
@@ -1144,6 +1166,7 @@ pub(super) enum ValueType {
     Array2D(ElemType, usize, usize),
     Array3D(ElemType, usize, usize, usize),
     ArrayTuple2(ElemType, ElemType, usize),
+    ArrayTuple3(ElemType, ElemType, ElemType, usize),
     Tuple2(ElemType, ElemType),
     Tuple3(ElemType, ElemType, ElemType),
     Tuple4(ElemType, ElemType, ElemType, ElemType),
@@ -1249,6 +1272,7 @@ impl ValueType {
                     Self::Array(e, m) => return Some(Self::Array2D(e, m, n)),
                     Self::Array2D(e, k, m) => return Some(Self::Array3D(e, k, m, n)),
                     Self::Tuple2(a, b) => return Some(Self::ArrayTuple2(a, b, n)),
+                    Self::Tuple3(a, b, c) => return Some(Self::ArrayTuple3(a, b, c, n)),
                     Self::TupleArrArr2D(e, a, b, c) => {
                         return Some(Self::ArrayTupleArr2D(e, a, b, c, n));
                     }
@@ -1362,6 +1386,14 @@ impl ValueType {
                     b.blood_name(helpers)
                 )
             }
+            Self::ArrayTuple3(a, b, c, n) => {
+                format!(
+                    "[({}, {}, {}); {n}]",
+                    a.blood_name(helpers),
+                    b.blood_name(helpers),
+                    c.blood_name(helpers)
+                )
+            }
             Self::Tuple2(a, b) => format!("({}, {})", a.blood_name(helpers), b.blood_name(helpers)),
             Self::Tuple3(a, b, c) => format!(
                 "({}, {}, {})",
@@ -1433,6 +1465,12 @@ impl ValueType {
                 "[({}, {}); {n}]",
                 a.default_zero_blood(helpers)?,
                 b.default_zero_blood(helpers)?
+            )),
+            Self::ArrayTuple3(a, b, c, n) => Some(format!(
+                "[({}, {}, {}); {n}]",
+                a.default_zero_blood(helpers)?,
+                b.default_zero_blood(helpers)?,
+                c.default_zero_blood(helpers)?
             )),
             Self::Tuple2(a, b) => Some(format!(
                 "({}, {})",
@@ -1508,6 +1546,7 @@ impl ValueType {
             | Self::Array2D(_, _, _)
             | Self::Array3D(_, _, _, _)
             | Self::ArrayTuple2(_, _, _)
+            | Self::ArrayTuple3(_, _, _, _)
             | Self::Tuple2(_, _)
             | Self::Tuple3(_, _, _)
             | Self::Tuple4(_, _, _, _)
@@ -1579,7 +1618,9 @@ impl ValueType {
                 elem_is_heap(a) || elem_is_heap(b)
             }
             Self::TupleArrElem(a, _, b) => elem_is_heap(a) || elem_is_heap(b),
-            Self::Tuple3(a, b, c) | Self::TupleArrElem2(a, _, b, c) => {
+            Self::ArrayTuple3(a, b, c, _)
+            | Self::Tuple3(a, b, c)
+            | Self::TupleArrElem2(a, _, b, c) => {
                 elem_is_heap(a) || elem_is_heap(b) || elem_is_heap(c)
             }
             Self::Tuple4(a, b, c, d) | Self::Tuple2Pairs(a, b, c, d) => {

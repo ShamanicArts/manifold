@@ -1654,6 +1654,11 @@ fn try_lower_for_loop_p1(
         && let Some((param_name, port_count, _)) = ctx.port_plan.input_array_param.clone()
         && arr_name == param_name
     {
+        if block_contains_loop_ctrl(&fl.body, true, true) {
+            return Err(LowerError::UnsupportedConstruct(
+                "`break`/`continue` inside unrolled bundled input port loop is unsupported".into(),
+            ));
+        }
         let id_name = id_pat.ident.to_string();
         let bus_name = bus_pat.ident.to_string();
         reject_reserved_ident(&id_name, ctx, "bus index")?;
@@ -3073,6 +3078,143 @@ fn try_lower_for_loop_p2(
         }
         other => (other, None),
     };
+    // Pattern 1-t3: `for &(a, b, c) in &arr[..lim]` (or `&arr`) on non-heap `ArrayTuple3`
+    if let Pat::Tuple(PatTuple { elems: tup_e, .. }) = (match &*fl.pat {
+        Pat::Reference(PatReference { pat, .. }) => &**pat,
+        other => other,
+    }) && tup_e.len() == 3
+    {
+        let (arr_base_opt, lim_opt) = match &*fl.expr {
+            Expr::Reference(ExprReference { expr: inner, .. }) => match &**inner {
+                Expr::Index(ExprIndex { expr: b, index, .. }) => match &**index {
+                    Expr::Range(ExprRange {
+                        start: None,
+                        limits: RangeLimits::HalfOpen(_),
+                        end: Some(en_e),
+                        ..
+                    }) => (Some(&**b), Some(&**en_e)),
+                    _ => (None, None),
+                },
+                other => (Some(other), None),
+            },
+            _ => (None, None),
+        };
+        if let Some(arr_base) = arr_base_opt
+            && let Some(vt @ ValueType::ArrayTuple3(ta, tb, tc, arr_len)) =
+                infer_expr_type(arr_base, ctx)
+        {
+            if vt.contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`for &(a, b, c)` over heap-owning `ArrayTuple3` is unsupported".into(),
+                ));
+            }
+            let extract_opt = |p: &Pat| -> Result<Option<String>, LowerError> {
+                match p {
+                    Pat::Ident(pi) => Ok(Some(pi.ident.to_string())),
+                    Pat::Wild(_) => Ok(None),
+                    _ => Err(LowerError::UnsupportedConstruct(
+                        "complex tuple pattern in `ArrayTuple3` loop".into(),
+                    )),
+                }
+            };
+            let a_opt = extract_opt(&tup_e[0])?;
+            let b_opt = extract_opt(&tup_e[1])?;
+            let c_opt = extract_opt(&tup_e[2])?;
+            for name in a_opt.iter().chain(b_opt.iter()).chain(c_opt.iter()) {
+                reject_reserved_ident(name, ctx, "ArrayTuple3 loop binding")?;
+            }
+            let arr_s = lower_expr(arr_base, ctx, None)?;
+            let lim_s = match lim_opt {
+                Some(le) => {
+                    let ls = lower_expr(le, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({ls}, {arr_len}u64)")
+                }
+                None => format!("{arr_len}u64"),
+            };
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            let saved_writeback = ctx.loop_writeback.take();
+            for (nopt, ty) in [(&a_opt, ta), (&b_opt, tb), (&c_opt, tc)] {
+                if let Some(n) = nopt {
+                    ctx.record_local_rebind(n);
+                    ctx.var_types.insert(n.clone(), ValueType::Elem(ty));
+                }
+            }
+            let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+            ctx.loop_writeback = saved_writeback;
+            ctx.restore_scope(snap);
+            let inner = inner_res?;
+            let mut binds = format!("{pad}    let __t3v_{lid} = __t3a_{lid}[__t3c_{lid}]\n");
+            if let Some(ref an) = a_opt {
+                writeln!(
+                    binds,
+                    "{pad}    let {an}: {} = __t3v_{lid}.0",
+                    ta.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            }
+            if let Some(ref bn) = b_opt {
+                writeln!(
+                    binds,
+                    "{pad}    let {bn}: {} = __t3v_{lid}.1",
+                    tb.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            }
+            if let Some(ref cn) = c_opt {
+                writeln!(
+                    binds,
+                    "{pad}    let {cn}: {} = __t3v_{lid}.2",
+                    tc.blood_name(&ctx.helpers)
+                )
+                .unwrap();
+            }
+            return Ok(Some(format!(
+                "{pad}let __t3a_{lid} = {arr_s}\n\
+                 {pad}let __t3lim_{lid}: u64 = {lim_s}\n\
+                 {pad}let __t3i_{lid}: u64 = 0u64\n\
+                 {pad}while __t3i_{lid} < __t3lim_{lid} {{\n\
+                 {pad}    let __t3c_{lid}: u64 = __t3i_{lid}\n\
+                 {pad}    __t3i_{lid} += 1u64\n\
+                 {binds}\
+                 {inner}\
+                 {pad}}}\n"
+            )));
+        }
+    }
+
+    // Pattern 1-f32buf-mut: `for slot in out.iter_mut()` on `mut_f32buf_slice_aliases`
+    if let Pat::Ident(slot_pat) = &*fl.pat
+        && let Expr::MethodCall(mc_im) = &*fl.expr
+        && mc_im.method == "iter_mut"
+        && mc_im.args.is_empty()
+        && let Some(aname) = expr_ident_name(&mc_im.receiver)
+        && let Some((btmp, stmp, etmp)) = ctx.mut_f32buf_slice_aliases.get(&aname).cloned()
+    {
+        let sname = slot_pat.ident.to_string();
+        reject_reserved_ident(&sname, ctx, "F32Buf iter_mut binding")?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        let saved_writeback = ctx.loop_writeback.take();
+        ctx.record_local_rebind(&sname);
+        ctx.var_types
+            .insert(sname.clone(), ValueType::Elem(ElemType::F32));
+        ctx.deref_f32buf_bindings
+            .insert(sname.clone(), (btmp, format!("__mfc_{lid}")));
+        let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
+        ctx.loop_writeback = saved_writeback;
+        ctx.restore_scope(snap);
+        let inner = inner_res?;
+        return Ok(Some(format!(
+            "{pad}let __mfi_{lid}: u64 = {stmp}\n\
+             {pad}while __mfi_{lid} < {etmp} {{\n\
+             {pad}    let __mfc_{lid}: u64 = __mfi_{lid}\n\
+             {pad}    __mfi_{lid} += 1u64\n\
+             {inner}\
+             {pad}}}\n"
+        )));
+    }
+
     // Pattern 1b: `for (i, &(a, b)) in VSPEAKERS.iter().enumerate()` on `ArrayTuple2`
     if let Pat::Tuple(PatTuple { elems, .. }) = &*fl.pat
         && elems.len() == 2

@@ -65,6 +65,9 @@ pub(super) struct FnScope {
     /// Mutable prefix slice alias of an `Array2D` row (e.g. `let row = &mut diffused[side][..frames];`):
     /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
     pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
+    /// Mutable subslice alias of an `F32Buf` (e.g. `let out = &mut self.out_bufs[start..end];`):
+    /// maps alias name -> `(buf_tmp_var, start_tmp_var, end_tmp_var)`.
+    pub(super) mut_f32buf_slice_aliases: HashMap<String, (String, String, String)>,
     /// Disjoint mutable row bindings from `rows.get_disjoint_mut([i0, i1, ...]).unwrap()`:
     /// maps binding name -> `(rows_blood_expr, index_temp_var, elem_ty, inner_len)`.
     pub(super) disjoint_row_aliases: HashMap<String, (String, String, ElemType, usize)>,
@@ -72,6 +75,9 @@ pub(super) struct FnScope {
     /// Mutable element deref binding into a fixed-size `[f32; N]` row (e.g. `as_chunks_mut` remainder):
     /// maps binding name -> `(row_blood_expr, index_var)`.
     pub(super) deref_row_bindings: HashMap<String, (String, String, ElemType)>,
+    /// Mutable element deref binding into a preallocated `F32Buf` subslice (`for slot in out.iter_mut()`):
+    /// maps binding name -> `(buf_tmp_var, index_var)`.
+    pub(super) deref_f32buf_bindings: HashMap<String, (String, String)>,
     pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
     /// Immutable prefix slice alias of a fixed array (e.g. `let stages = &self.stages[..count];`):
     /// maps alias name -> `(array_blood_expr, elem_ty, static_len, len_blood_var)`.
@@ -109,6 +115,7 @@ pub(super) struct FnScope {
 
 pub(super) struct EmitCtx {
     pub(super) struct_name: String,
+    pub(super) field_names: Vec<String>,
     pub(super) field_types: HashMap<String, ValueType>,
     /// Primary struct `Vec<Helper>` fields proven to have a fixed compile-time length `N <= 32`
     /// and zero dynamic resizing: maps field name -> `(helper_idx, fixed_len)`.
@@ -158,6 +165,9 @@ pub(super) struct EmitCtx {
     pub(super) in_ctor: bool,
     pub(super) in_ctor_return_expr: bool,
     pub(super) in_primary_struct_field_init: bool,
+    /// True strictly when lowering an off-thread `RtMem`-enabled resource loader method
+    /// (e.g. `ClipPlayer::load_stereo_interleaved`); NEVER set on audio-thread methods.
+    pub(super) in_rtmem_method: bool,
     pub(super) port_plan: PortPlan,
     pub(super) uses_ring: bool,
     pub(super) pi_is_f64: bool,
@@ -230,6 +240,7 @@ impl EmitCtx {
         self.in_ctor = false;
         self.in_ctor_return_expr = false;
         self.in_primary_struct_field_init = false;
+        self.in_rtmem_method = false;
         self.loop_writeback = None;
     }
 
@@ -268,9 +279,11 @@ impl EmitCtx {
         self.scope.subslice_output_bindings.remove(name);
         self.scope.planar_subblock_pairs.remove(name);
         self.scope.mut_row_slice_aliases.remove(name);
+        self.scope.mut_f32buf_slice_aliases.remove(name);
         self.scope.disjoint_row_aliases.remove(name);
         self.scope.deref_out_bindings.remove(name);
         self.scope.deref_row_bindings.remove(name);
+        self.scope.deref_f32buf_bindings.remove(name);
         self.scope.mut_ref_aliases.remove(name);
         self.scope.arr_slice_aliases.remove(name);
         self.scope.slice_f32_params.remove(name);

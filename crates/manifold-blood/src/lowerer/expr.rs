@@ -13,6 +13,7 @@ pub(super) fn lower_expr(
     ctx: &mut EmitCtx,
     expected: Option<ValueType>,
 ) -> Result<String, LowerError> {
+    let is_direct_fn_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
     let exp_scalar = expected.and_then(ValueType::scalar);
     match expr {
         Expr::Lit(ExprLit { lit, .. }) => lower_lit(lit, exp_scalar),
@@ -150,6 +151,11 @@ pub(super) fn lower_expr(
                         return Ok(format!("{buf}.read_at({idx_s})"));
                     }
                     if segs.len() == 1
+                        && let Some((buf, idx_s)) = ctx.deref_f32buf_bindings.get(&segs[0])
+                    {
+                        return Ok(format!("f32_buf_get({buf}, {idx_s})"));
+                    }
+                    if segs.len() == 1
                         && let Some((_, place_expr)) = ctx.mut_ref_aliases.get(&segs[0])
                     {
                         return Ok(place_expr.clone());
@@ -178,7 +184,10 @@ pub(super) fn lower_expr(
             }
         }
         Expr::Paren(ExprParen { expr: inner, .. }) => {
-            Ok(format!("({})", lower_expr(inner, ctx, expected)?))
+            ctx.in_fn_tail_expr = is_direct_fn_tail;
+            let res = lower_expr(inner, ctx, expected);
+            ctx.in_fn_tail_expr = false;
+            Ok(format!("({})", res?))
         }
         Expr::Reference(ExprReference { expr: inner, .. }) => {
             if let Some(ValueType::StaticSlice(elem, cap)) = expected
@@ -218,6 +227,9 @@ pub(super) fn lower_expr(
                     }
                     if let Some((row_s, idx_s, _)) = ctx.deref_row_bindings.get(&ident).cloned() {
                         return Ok(format!("{row_s}[{idx_s}]"));
+                    }
+                    if let Some((buf, idx_s)) = ctx.deref_f32buf_bindings.get(&ident).cloned() {
+                        return Ok(format!("f32_buf_get({buf}, {idx_s})"));
                     }
                 }
                 lower_expr(inner, ctx, expected)
@@ -590,11 +602,18 @@ pub(super) fn lower_expr(
             };
             Ok(format!("({e}).{conv}()"))
         }
-        Expr::If(if_expr) => lower_if(if_expr, ctx, 1, expected),
-        Expr::Match(m) => Ok(format!(
-            "{{\n{}    }}",
-            lower_match_stmt(m, ctx, 2, expected)?
-        )),
+        Expr::If(if_expr) => {
+            ctx.in_fn_tail_expr = is_direct_fn_tail;
+            let res = lower_if(if_expr, ctx, 1, expected);
+            ctx.in_fn_tail_expr = false;
+            res
+        }
+        Expr::Match(m) => {
+            ctx.in_fn_tail_expr = is_direct_fn_tail;
+            let res = lower_match_stmt(m, ctx, 2, expected);
+            ctx.in_fn_tail_expr = false;
+            Ok(format!("{{\n{}    }}", res?))
+        }
         Expr::Struct(ExprStruct {
             path, fields, rest, ..
         }) => {
@@ -741,7 +760,7 @@ pub(super) fn lower_expr(
                         .map(|(n, _)| n.clone())
                         .collect()
                 } else {
-                    ctx.field_types.keys().cloned().collect()
+                    ctx.field_names.clone()
                 };
                 (
                     ctx.current_self_struct_name().to_string(),
@@ -752,7 +771,7 @@ pub(super) fn lower_expr(
                 (
                     ctx.struct_name.clone(),
                     ctx.field_types.clone(),
-                    ctx.field_types.keys().cloned().collect(),
+                    ctx.field_names.clone(),
                 )
             } else if let Some(&hidx) = ctx.helper_map.get(&target_seg) {
                 (
@@ -852,6 +871,11 @@ pub(super) fn lower_expr(
                         rest_parts.push(format!("{fname}: {rtmp}.{fname}"));
                     }
                 }
+                if let Some(unknown) = explicit_fields.keys().next() {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unknown field `{unknown}` in struct update `{target_name} {{ ..base }}`"
+                    )));
+                }
                 Ok(format!(
                     "{{ let {rtmp}: {target_name} = {rest_s}\n {target_name} {{ {} }} }}",
                     rest_parts.join(", ")
@@ -865,6 +889,7 @@ pub(super) fn lower_expr(
                 Some(ValueType::Array(e, _)) => Some(ValueType::Elem(e)),
                 Some(ValueType::Array2D(e, inner_n, _)) => Some(ValueType::Array(e, inner_n)),
                 Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+                Some(ValueType::ArrayTuple3(a, b, c, _)) => Some(ValueType::Tuple3(a, b, c)),
                 _ => arr
                     .elems
                     .first()
@@ -883,6 +908,7 @@ pub(super) fn lower_expr(
                 Some(ValueType::Array2D(e, inner_n, _)) => Some(ValueType::Array(e, inner_n)),
                 Some(ValueType::Array3D(e, k, m, _)) => Some(ValueType::Array2D(e, k, m)),
                 Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+                Some(ValueType::ArrayTuple3(a, b, c, _)) => Some(ValueType::Tuple3(a, b, c)),
                 Some(ValueType::ArrayTupleArr2D(e, a, b, c, _)) => {
                     Some(ValueType::TupleArrArr2D(e, a, b, c))
                 }
@@ -1026,7 +1052,12 @@ pub(super) fn lower_expr(
             Ok(format!("{b}[{idx}]"))
         }
         Expr::Call(ExprCall { func, args, .. }) => lower_call(func, args, ctx, expected),
-        Expr::MethodCall(mc) => lower_method_call(mc, ctx, expected),
+        Expr::MethodCall(mc) => {
+            ctx.in_fn_tail_expr = is_direct_fn_tail;
+            let res = lower_method_call(mc, ctx, expected);
+            ctx.in_fn_tail_expr = false;
+            res
+        }
         Expr::Macro(ExprMacro { mac, .. }) => {
             let mname = mac
                 .path
@@ -1119,7 +1150,10 @@ pub(super) fn lower_expr(
             }
         }
         Expr::Block(ExprBlock { block, .. }) => {
-            let body = lower_block(block, ctx, 2, expected)?;
+            ctx.in_fn_tail_expr = is_direct_fn_tail;
+            let res = lower_block(block, ctx, 2, expected);
+            ctx.in_fn_tail_expr = false;
+            let body = res?;
             Ok(format!("{{\n{body}    }}"))
         }
         other => Err(LowerError::UnsupportedConstruct(format!(
@@ -1480,12 +1514,15 @@ pub(super) fn lower_call(
                     )?;
                     let btmp = format!("__stf_{lid}");
                     writeln!(preamble, "let {btmp}: TemporalFrameBuf = {buf_s}").unwrap();
+                    let base_len_s = expr_ident_name(base_e)
+                        .and_then(|n| ctx.slice_tf_params.get(&n).cloned())
+                        .unwrap_or_else(|| format!("{btmp}.len"));
                     let len_s = match len_opt {
                         Some(le) => {
                             let ls = lower_expr(le, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                            format!("min_u64({ls}, {btmp}.len)")
+                            format!("min_u64({ls}, {base_len_s})")
                         }
-                        None => format!("{btmp}.len"),
+                        None => base_len_s,
                     };
                     spec_tags.push("tfbuf".to_string());
                     spec_params.push((pname, SliceParamKind::TemporalFrameBuf));
@@ -3007,6 +3044,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             if let Some(ValueType::Tuple2(a, b)) = infer_expr_type(&arr.elems[0], ctx) {
                 return Some(ValueType::ArrayTuple2(a, b, arr.elems.len()));
             }
+            if let Some(ValueType::Tuple3(a, b, c)) = infer_expr_type(&arr.elems[0], ctx) {
+                return Some(ValueType::ArrayTuple3(a, b, c, arr.elems.len()));
+            }
             if let Some(ValueType::Array(inner_e, inner_n)) = infer_expr_type(&arr.elems[0], ctx) {
                 return Some(ValueType::Array2D(inner_e, inner_n, arr.elems.len()));
             }
@@ -3326,6 +3366,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
             Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
             Some(ValueType::Array3D(elem, k, m, _)) => Some(ValueType::Array2D(elem, k, m)),
             Some(ValueType::ArrayTuple2(a, b, _)) => Some(ValueType::Tuple2(a, b)),
+            Some(ValueType::ArrayTuple3(a, b, c, _)) => Some(ValueType::Tuple3(a, b, c)),
             Some(ValueType::ArrayTupleArr2D(e, a, b, c, _)) => {
                 Some(ValueType::TupleArrArr2D(e, a, b, c))
             }
