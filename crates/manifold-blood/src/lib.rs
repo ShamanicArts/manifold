@@ -9308,7 +9308,17 @@ impl Minimal {
             },
         )
         .expect("lower ClipPlayer");
-        assert!(cp_pkg.lib_blood.contains("f32_buf_deinterleave_stereo("));
+        assert!(
+            cp_pkg
+                .lib_blood
+                .contains("f32_buf_deinterleave_stereo(data, __len_data / 2u64,")
+        );
+        assert!(
+            cp_pkg
+                .lib_blood
+                .contains("        dsp_ptr.write(dsp)\n        res")
+        );
+        assert!(mm_pkg.lib_blood.contains("if args.is_null() { 0u64 }"));
         assert!(cp_pkg.lib_blood.contains("fn dsp_load_stereo_interleaved("));
         // `dsp_process_planar` MUST NOT request `RtMem`!
         let proc_line = cp_pkg

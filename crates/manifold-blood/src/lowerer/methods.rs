@@ -1478,7 +1478,7 @@ fn try_lower_method_p2(
             let hit_val = if is_all { "false" } else { "true" };
             return Ok(Some(format!(
                 "{{ let __sa_ok_{lid}: bool = {init_val}\n\
-                 let __sa_lim_{lid}: u64 = {lim_s}\n\
+                 let __sa_lim_{lid}: u64 = if {sname}.is_null() {{ 0u64 }} else {{ {lim_s} }}\n\
                  let __sa_i_{lid}: u64 = 0u64\n\
                  while __sa_i_{lid} < __sa_lim_{lid} {{\n\
                      let {vname}: f32 = {sname}.read_at(__sa_i_{lid})\n\

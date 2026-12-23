@@ -2193,10 +2193,12 @@ pub fn manifold_node_import_state(
         String::new()
     };
     let rev_bump_block = if port_plan.is_partials_output_node {
-        "\n            let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
+        "\n        if res {\n\
+         \x20           let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
          \x20           let meta: InstanceMeta = meta_ptr.read()\n\
          \x20           meta.partials_rev = bump_partials_rev(meta.partials_rev)\n\
-         \x20           meta_ptr.write(meta)"
+         \x20           meta_ptr.write(meta)\n\
+         \x20       }"
     } else {
         ""
     };
@@ -2307,9 +2309,7 @@ pub fn manifold_node_receive_resource(
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = false
-{dispatch}        if res {{
-            dsp_ptr.write(dsp){rev_bump_block}
-        }}
+{dispatch}        dsp_ptr.write(dsp){rev_bump_block}
         res
     }}
     if ok {{ 1u32 }} else {{ 0u32 }}
@@ -2410,9 +2410,7 @@ pub fn manifold_node_apply_command(
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = false
-{dispatch}        if res {{
-            dsp_ptr.write(dsp){rev_bump_block}
-        }}
+{dispatch}        dsp_ptr.write(dsp){rev_bump_block}
         res
     }}
     if ok {{ 1u32 }} else {{ 0u32 }}
