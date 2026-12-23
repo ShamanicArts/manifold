@@ -1,0 +1,411 @@
+/// Exhaustive DPOR verification of Manifold's `PublishedRuntimeMeta`
+/// (`crates/manifold-plugin-host/src/lib.rs`).
+///
+/// Proves BOTH sides:
+///   1. Negative mutant 1 (Gimlet R1 P0): shared-seqlock concurrent writers
+///      -> `explore_dpor` automatically catches stuck-odd / torn sequence state.
+///   2. Negative mutant 2 (Gimlet R4 P1): two independent fallback atomics
+///      `(last_committed_stamp, last_committed_latency)`
+///      -> `explore_dpor` automatically catches torn `(stamp=3, lat=64)` beating `(2, 256)`.
+///   3. Positive proof (shipped v0.2.42): separate single-writer double-buffered
+///      `LatencyBank`s + dedicated `lat_seq` + single-atomic `last_completed_latency`
+///      fallback -> `explore_dpor` returns `ConcVerdict.Proved` across every schedule!
+namespace manifold_verify;
+
+// Shared object IDs for DPOR conflict tracking
+const OBJ_SHARED_SEQ: u64 = 1u64
+const OBJ_SHARED_VAL: u64 = 2u64
+const OBJ_STAMP_GEN: u64 = 3u64
+const OBJ_CTRL_SEQ: u64 = 4u64
+const OBJ_CTRL_BANK: u64 = 5u64
+const OBJ_AUDIO_SEQ: u64 = 6u64
+const OBJ_AUDIO_BANK: u64 = 7u64
+const OBJ_FALLBACK_STAMP: u64 = 8u64
+const OBJ_FALLBACK_LAT: u64 = 9u64
+
+fn pick_actor(choices: Vec<u16>, step: u64, enabled: Vec<u16>, last: u16) -> u16 {
+    if step < choices.len() {
+        let want: u16 = choices[step]
+        if enabled.contains(want) { return want }
+    }
+    if last != 65535u16 && enabled.contains(last) {
+        return last
+    }
+    enabled[0]
+}
+
+// ---------------------------------------------------------------------------
+// 1. NEGATIVE MUTANT: Concurrent writers sharing one seqlock (Gimlet R1 P0)
+// ---------------------------------------------------------------------------
+
+fn run_buggy_shared_seqlock(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Actors: 0 = Control writer (publishes 64), 1 = Audio writer (publishes 256)
+    let seq: u64 = 0u64
+    let lat: u64 = 0u64
+    let pc0: u32 = 0u32
+    let pc1: u32 = 0u32
+    let s0: u64 = 0u64
+    let s1: u64 = 0u64
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 64u64 {
+        let enabled: Vec<u16> = []
+        if pc0 < 4u32 { enabled.push(0u16) }
+        if pc1 < 4u32 { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if pc0 == 0u32 {
+                s0 = seq
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_SHARED_SEQ, access: .Read, site: 1u32, value: s0, progress: 1u64 })
+                pc0 = 1u32
+            } else if pc0 == 1u32 {
+                seq = s0 + 1u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_SHARED_SEQ, access: .Write, site: 2u32, value: seq, progress: 2u64 })
+                pc0 = 2u32
+            } else if pc0 == 2u32 {
+                lat = 64u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_SHARED_VAL, access: .Write, site: 3u32, value: lat, progress: 3u64 })
+                pc0 = 3u32
+            } else {
+                seq = s0 + 2u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_SHARED_SEQ, access: .Write, site: 4u32, value: seq, progress: 4u64 })
+                pc0 = 4u32
+            }
+        } else {
+            if pc1 == 0u32 {
+                s1 = seq
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_SHARED_SEQ, access: .Read, site: 11u32, value: s1, progress: 1u64 })
+                pc1 = 1u32
+            } else if pc1 == 1u32 {
+                seq = s1 + 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_SHARED_SEQ, access: .Write, site: 12u32, value: seq, progress: 2u64 })
+                pc1 = 2u32
+            } else if pc1 == 2u32 {
+                lat = 256u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_SHARED_VAL, access: .Write, site: 13u32, value: lat, progress: 3u64 })
+                pc1 = 3u32
+            } else {
+                seq = s1 + 2u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_SHARED_SEQ, access: .Write, site: 14u32, value: seq, progress: 4u64 })
+                pc1 = 4u32
+            }
+        }
+        step += 1u64
+    }
+
+    // Invariant: after both writers finish, seqlock counter MUST be even (not stuck odd!).
+    if (seq & 1u64) != 0u64 {
+        return verify.ConcRunResult {
+            events: events,
+            choices: choices,
+            enabled_at: enabled_at,
+            end: .Failed { tag: "stuck_odd_seqlock", message: "concurrent writers left seqlock stuck odd" },
+        }
+    }
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 2. NEGATIVE MUTANT: Torn 2-atomic fallback (Gimlet R4 P1)
+// ---------------------------------------------------------------------------
+
+fn run_buggy_two_atomic_fallback(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Initial state: control published (stamp=1, lat=64), audio published (stamp=2, lat=256).
+    // Actor 0 = Control publishing (stamp=3, lat=128) across two separate fallback atomics.
+    // Actor 1 = Reader hitting the fallback path and comparing against audio's (stamp=2, lat=256).
+    let ctrl_fb_stamp: u64 = 1u64
+    let ctrl_fb_lat: u64 = 64u64
+    let audio_stamp: u64 = 2u64
+    let audio_lat: u64 = 256u64
+
+    let pc0: u32 = 0u32
+    let pc1: u32 = 0u32
+    let r_stamp: u64 = 0u64
+    let r_lat: u64 = 0u64
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 32u64 {
+        let enabled: Vec<u16> = []
+        if pc0 < 2u32 { enabled.push(0u16) }
+        if pc1 < 2u32 { enabled.push(1u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if pc0 == 0u32 {
+                ctrl_fb_stamp = 3u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_STAMP, access: .Write, site: 21u32, value: 3u64, progress: 1u64 })
+                pc0 = 1u32
+            } else {
+                ctrl_fb_lat = 128u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 22u32, value: 128u64, progress: 2u64 })
+                pc0 = 2u32
+            }
+        } else {
+            if pc1 == 0u32 {
+                r_stamp = ctrl_fb_stamp
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_STAMP, access: .Read, site: 31u32, value: r_stamp, progress: 1u64 })
+                pc1 = 1u32
+            } else {
+                r_lat = ctrl_fb_lat
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_LAT, access: .Read, site: 32u32, value: r_lat, progress: 2u64 })
+                pc1 = 2u32
+            }
+        }
+        step += 1u64
+    }
+
+    let winner: u64 = if r_stamp >= audio_stamp { r_lat } else { audio_lat }
+    // Throughout the entire read, the true latest latency was either 256 (audio) or 128 (control's new write).
+    // Returning stale 64 proves the torn 2-atomic fallback bug!
+    if winner != 256u64 && winner != 128u64 {
+        return verify.ConcRunResult {
+            events: events,
+            choices: choices,
+            enabled_at: enabled_at,
+            end: .Failed { tag: "torn_fallback_pair", message: "reader combined new stamp 3 with stale latency 64" },
+        }
+    }
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+// ---------------------------------------------------------------------------
+// 3. POSITIVE EXHAUSTIVE PROOF: Shipped v0.2.42 `PublishedRuntimeMeta`
+// ---------------------------------------------------------------------------
+
+fn run_fixed_published_runtime_meta(prefix: Vec<u16>) -> verify.ConcRunResult {
+    // Exact v0.2.42 double-buffered per-writer LatencyBank + dedicated lat_seq + single-atomic fallback:
+    // - Actor 0: Control writer publishing latency=64
+    // - Actor 1: Audio writer publishing latency=256
+    // - Actor 2: Bounded reader (attempts bank read; if writer mid-write, falls back to single atomic `last_completed`)
+    let global_stamp: u64 = 0u64
+    let last_completed: u64 = 0u64
+
+    let ctrl_seq: u64 = 0u64
+    let ctrl_s0: u64 = 0u64
+    let ctrl_l0: u64 = 0u64
+    let ctrl_s1: u64 = 0u64
+    let ctrl_l1: u64 = 0u64
+
+    let audio_seq: u64 = 0u64
+    let audio_s0: u64 = 0u64
+    let audio_l0: u64 = 0u64
+    let audio_s1: u64 = 0u64
+    let audio_l1: u64 = 0u64
+
+    let pc0: u32 = 0u32
+    let pc1: u32 = 0u32
+    let pc2: u32 = 0u32
+    let c_stamp: u64 = 0u64
+    let a_stamp: u64 = 0u64
+    let c_seq_snap: u64 = 0u64
+    let a_seq_snap: u64 = 0u64
+
+    // Reader state (bounded single-shot read + single-atomic fallback)
+    let r_c_seq1: u64 = 0u64
+    let r_c_s: u64 = 0u64
+    let r_c_l: u64 = 0u64
+    let r_c_ok: bool = false
+    let r_a_seq1: u64 = 0u64
+    let r_a_s: u64 = 0u64
+    let r_a_l: u64 = 0u64
+    let r_a_ok: bool = false
+    let r_result: u64 = 0u64
+    let r_done: bool = false
+
+    let events: Vec<verify.ConcEvent> = []
+    let choices: Vec<u16> = []
+    let enabled_at: Vec<Vec<u16>> = []
+    let last: u16 = 65535u16
+    let step: u64 = 0u64
+
+    while step < 96u64 {
+        let enabled: Vec<u16> = []
+        if pc0 < 5u32 { enabled.push(0u16) }
+        if pc1 < 5u32 { enabled.push(1u16) }
+        if pc2 < 5u32 { enabled.push(2u16) }
+        if enabled.is_empty() { break }
+
+        let actor: u16 = pick_actor(prefix, step, enabled, last)
+        choices.push(actor)
+        enabled_at.push(enabled)
+        last = actor
+
+        if actor == 0u16 {
+            if pc0 == 0u32 {
+                global_stamp += 1u64
+                c_stamp = global_stamp
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 100u32, value: c_stamp, progress: 1u64 })
+                pc0 = 1u32
+            } else if pc0 == 1u32 {
+                c_seq_snap = ctrl_seq
+                ctrl_seq = c_seq_snap + 1u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_SEQ, access: .Write, site: 101u32, value: ctrl_seq, progress: 2u64 })
+                pc0 = 2u32
+            } else if pc0 == 2u32 {
+                let bank: u64 = ((c_seq_snap / 2u64) + 1u64) & 1u64
+                if bank == 0u64 { ctrl_s0 = c_stamp; ctrl_l0 = 64u64 } else { ctrl_s1 = c_stamp; ctrl_l1 = 64u64 }
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_BANK, access: .Write, site: 102u32, value: 64u64, progress: 3u64 })
+                pc0 = 3u32
+            } else if pc0 == 3u32 {
+                ctrl_seq = c_seq_snap + 2u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_CTRL_SEQ, access: .Write, site: 103u32, value: ctrl_seq, progress: 4u64 })
+                pc0 = 4u32
+            } else {
+                last_completed = 64u64
+                events.push(verify.ConcEvent { actor: 0u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 104u32, value: 64u64, progress: 5u64 })
+                pc0 = 5u32
+            }
+        } else if actor == 1u16 {
+            if pc1 == 0u32 {
+                global_stamp += 1u64
+                a_stamp = global_stamp
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_STAMP_GEN, access: .Rmw, site: 200u32, value: a_stamp, progress: 1u64 })
+                pc1 = 1u32
+            } else if pc1 == 1u32 {
+                a_seq_snap = audio_seq
+                audio_seq = a_seq_snap + 1u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_SEQ, access: .Write, site: 201u32, value: audio_seq, progress: 2u64 })
+                pc1 = 2u32
+            } else if pc1 == 2u32 {
+                let bank: u64 = ((a_seq_snap / 2u64) + 1u64) & 1u64
+                if bank == 0u64 { audio_s0 = a_stamp; audio_l0 = 256u64 } else { audio_s1 = a_stamp; audio_l1 = 256u64 }
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_BANK, access: .Write, site: 202u32, value: 256u64, progress: 3u64 })
+                pc1 = 3u32
+            } else if pc1 == 3u32 {
+                audio_seq = a_seq_snap + 2u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_AUDIO_SEQ, access: .Write, site: 203u32, value: audio_seq, progress: 4u64 })
+                pc1 = 4u32
+            } else {
+                last_completed = 256u64
+                events.push(verify.ConcEvent { actor: 1u16, obj: OBJ_FALLBACK_LAT, access: .Write, site: 204u32, value: 256u64, progress: 5u64 })
+                pc1 = 5u32
+            }
+        } else {
+            // Bounded reader: read control bank, read audio bank, validate seqs, fallback to single atomic if contended.
+            if pc2 == 0u32 {
+                r_c_seq1 = ctrl_seq
+                let bank: u64 = (r_c_seq1 / 2u64) & 1u64
+                if bank == 0u64 { r_c_s = ctrl_s0; r_c_l = ctrl_l0 } else { r_c_s = ctrl_s1; r_c_l = ctrl_l1 }
+                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_BANK, access: .Read, site: 300u32, value: r_c_l, progress: 1u64 })
+                pc2 = 1u32
+            } else if pc2 == 1u32 {
+                let seq2: u64 = ctrl_seq
+                r_c_ok = ((r_c_seq1 & 1u64) == 0u64) && (r_c_seq1 == seq2)
+                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_CTRL_SEQ, access: .Read, site: 301u32, value: seq2, progress: 2u64 })
+                pc2 = 2u32
+            } else if pc2 == 2u32 {
+                r_a_seq1 = audio_seq
+                let bank: u64 = (r_a_seq1 / 2u64) & 1u64
+                if bank == 0u64 { r_a_s = audio_s0; r_a_l = audio_l0 } else { r_a_s = audio_s1; r_a_l = audio_l1 }
+                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_BANK, access: .Read, site: 302u32, value: r_a_l, progress: 3u64 })
+                pc2 = 3u32
+            } else if pc2 == 3u32 {
+                let seq2: u64 = audio_seq
+                r_a_ok = ((r_a_seq1 & 1u64) == 0u64) && (r_a_seq1 == seq2)
+                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_AUDIO_SEQ, access: .Read, site: 303u32, value: seq2, progress: 4u64 })
+                pc2 = 4u32
+            } else {
+                if r_c_ok && r_a_ok {
+                    r_result = if r_c_s >= r_a_s { r_c_l } else { r_a_l }
+                } else {
+                    r_result = last_completed
+                }
+                r_done = true
+                events.push(verify.ConcEvent { actor: 2u16, obj: OBJ_FALLBACK_LAT, access: .Read, site: 304u32, value: r_result, progress: 5u64 })
+                pc2 = 5u32
+            }
+        }
+        step += 1u64
+    }
+
+    // Invariant 1: Both single-writer seqlocks MUST finish even (never stuck odd).
+    if (ctrl_seq & 1u64) != 0u64 || (audio_seq & 1u64) != 0u64 {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "odd_seq", message: "single-writer seqlock ended odd" },
+        }
+    }
+    // Invariant 2: Reader ALWAYS completed in bounded steps and observed ONLY a real published latency (0 | 64 | 256).
+    if !r_done || (r_result != 0u64 && r_result != 64u64 && r_result != 256u64) {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "invalid_latency", message: "reader observed impossible or incomplete latency" },
+        }
+    }
+    // Invariant 3: After writers quiesce, both scalar & snapshot resolve the exact same full-64-bit stamp winner.
+    let c_bank: u64 = (ctrl_seq / 2u64) & 1u64
+    let a_bank: u64 = (audio_seq / 2u64) & 1u64
+    let final_cs: u64 = if c_bank == 0u64 { ctrl_s0 } else { ctrl_s1 }
+    let final_cl: u64 = if c_bank == 0u64 { ctrl_l0 } else { ctrl_l1 }
+    let final_as: u64 = if a_bank == 0u64 { audio_s0 } else { audio_s1 }
+    let final_al: u64 = if a_bank == 0u64 { audio_l0 } else { audio_l1 }
+    let expected_winner: u64 = if c_stamp > a_stamp { 64u64 } else { 256u64 }
+    let actual_winner: u64 = if final_cs > final_as { final_cl } else { final_al }
+    if actual_winner != expected_winner {
+        return verify.ConcRunResult {
+            events: events, choices: choices, enabled_at: enabled_at,
+            end: .Failed { tag: "winner_mismatch", message: "post-quiescence winner disagreed with global stamp order" },
+        }
+    }
+
+    verify.ConcRunResult { events: events, choices: choices, enabled_at: enabled_at, end: .Ok }
+}
+
+test "DPOR catches buggy concurrent-writer shared seqlock (Gimlet R1 P0)" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 4u32, max_schedules: 2000u64, max_steps: 64u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_buggy_shared_seqlock(p) }
+    match verdict {
+        .Failed { failure } => {
+            let shrunk = verify.shrink_choices(failure) { p => run_buggy_shared_seqlock(p) }
+            assert shrunk.tag == "stuck_odd_seqlock"
+            assert shrunk.choices.len() > 0u64
+        },
+        _ => assert false,
+    }
+}
+
+test "DPOR catches torn two-atomic fallback pair (Gimlet R4 P1)" {
+    let cfg = verify.ConcConfig { max_actors: 2u16, max_preemptions: 4u32, max_schedules: 2000u64, max_steps: 32u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_buggy_two_atomic_fallback(p) }
+    match verdict {
+        .Failed { failure } => {
+            let shrunk = verify.shrink_choices(failure) { p => run_buggy_two_atomic_fallback(p) }
+            assert shrunk.tag == "torn_fallback_pair"
+            assert shrunk.choices.len() > 0u64
+        },
+        _ => assert false,
+    }
+}
+
+test "DPOR exhaustively PROVES shipped v0.2.42 PublishedRuntimeMeta lock-free invariants" {
+    let cfg = verify.ConcConfig { max_actors: 3u16, max_preemptions: 6u32, max_schedules: 50_000u64, max_steps: 96u64 }
+    let verdict = verify.explore_dpor(cfg) { p => run_fixed_published_runtime_meta(p) }
+    match verdict {
+        .Proved { schedules, steps } => {
+            assert schedules > 0u64
+            assert steps > 0u64
+        },
+        _ => assert false,
+    }
+}
