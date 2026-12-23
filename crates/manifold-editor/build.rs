@@ -13,28 +13,46 @@ const FILES: [(&str, &str); 4] = [
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=MANIFOLD_EDITOR_ASSETS_DIR");
+    println!("cargo:rerun-if-env-changed=MANIFOLD_EDITOR_REQUIRE_ASSETS");
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
+    let env_assets = env::var_os("MANIFOLD_EDITOR_ASSETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let local_assets = manifest_dir.join("assets");
     let workspace_assets = manifest_dir.join("../../web/dist/editor");
 
-    println!("cargo:rerun-if-changed={}", local_assets.display());
-    println!("cargo:rerun-if-changed={}", workspace_assets.display());
-    for (file, _) in FILES {
-        println!(
-            "cargo:rerun-if-changed={}",
-            local_assets.join(file).display()
-        );
-        println!(
-            "cargo:rerun-if-changed={}",
-            workspace_assets.join(file).display()
-        );
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(dir) = env_assets {
+        candidates.push(dir);
+    }
+    candidates.push(local_assets);
+    candidates.push(workspace_assets);
+
+    for dir in &candidates {
+        println!("cargo:rerun-if-changed={}", dir.display());
+        for (file, _) in FILES {
+            println!("cargo:rerun-if-changed={}", dir.join(file).display());
+        }
     }
 
-    let source_dir = [local_assets, workspace_assets]
+    let source_dir = candidates
         .into_iter()
         .find(|dir| FILES.iter().all(|(file, _)| dir.join(file).is_file()));
+
+    let require_assets = env::var("MANIFOLD_EDITOR_REQUIRE_ASSETS")
+        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false);
+    if require_assets && source_dir.is_none() {
+        panic!(
+            "MANIFOLD_EDITOR_REQUIRE_ASSETS is set, but none of MANIFOLD_EDITOR_ASSETS_DIR, \
+             crates/manifold-editor/assets/, or web/dist/editor/ contains all 4 required files \
+             (index.html, editor.js, editor.css, modules.json). Run `npm --prefix web run build:editor` \
+             or set MANIFOLD_EDITOR_ASSETS_DIR."
+        );
+    }
 
     let mut code = String::new();
     if let Some(dir) = source_dir {
