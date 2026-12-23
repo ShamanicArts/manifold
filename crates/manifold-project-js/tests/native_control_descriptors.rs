@@ -585,3 +585,169 @@ fn descriptor_ordering_changes_cannot_retarget_automation_and_duplicate_ids_fail
         sha256_hex(VIOLA_DESC_BYTES)
     );
 }
+
+#[test]
+fn removed_control_and_reused_display_label_reject_stale_automation_binding() {
+    use manifold_native::NativeError;
+    use manifold_native::parameters::AutomationError;
+    use manifold_project_js::automation_identity::{
+        AutomationLane, ControlIdentitySnapshot, IdentityMigrationSpec, LaneResolution,
+        OrphanReason, reconcile_automation_lanes,
+    };
+
+    let registry = full_registry();
+    let v1_pkg = ProjectPackage::parse_with_registry(AUTO_V1_BYTES, &registry).expect("parse v1");
+    let v1_desc = ControlDescriptorSet::from_package(&v1_pkg).expect("extract v1 desc");
+    let v1_res = v1_desc
+        .controls
+        .iter()
+        .find(|c| c.id == "resonance")
+        .expect("v1 resonance control");
+    assert_eq!(v1_res.label, "Resonance");
+    assert_eq!(v1_res.host_slot, Some(3));
+    let stale_res_auto_id = v1_res.automation_id.unwrap();
+    assert_eq!(stale_res_auto_id, u64::from(HOST_SLOT_BASE) + 3);
+
+    // 1. Construct `v2_reused`: `/resonance` (slot 3) is REMOVED and the newly added `/driveDb`
+    //    control (slot 5) reuses the exact display label `"Resonance"`.
+    let mut v2_doc: Value = serde_json::from_slice(AUTO_V2_BYTES).expect("parse v2 json");
+    let mut reused = false;
+    for item in v2_doc["presentation"]["view"].as_array_mut().unwrap() {
+        if item["path"].as_str() == Some("/driveDb") {
+            item["label"] = Value::String("Resonance".into());
+            reused = true;
+        }
+    }
+    assert!(
+        reused,
+        "must relabel /driveDb to reused display label 'Resonance'"
+    );
+    let v2_reused_bytes = serde_json::to_vec(&v2_doc).unwrap();
+    let v2_pkg =
+        ProjectPackage::parse_with_registry(&v2_reused_bytes, &registry).expect("parse v2 reused");
+    let v2_desc = ControlDescriptorSet::from_package(&v2_pkg).expect("extract v2 reused desc");
+
+    // Verify old `resonance` ID is gone and new control with reused label `"Resonance"` has
+    // distinct ID, path, hostSlot, and automationId.
+    assert!(
+        !v2_desc.controls.iter().any(|c| c.id == "resonance"),
+        "removed control 'resonance' must not appear in v2 descriptors"
+    );
+    let new_reused = v2_desc
+        .controls
+        .iter()
+        .find(|c| c.label == "Resonance")
+        .expect("reused display label 'Resonance' must exist on /driveDb");
+    assert_eq!(new_reused.id, "driveDb");
+    assert_eq!(new_reused.path.as_deref(), Some("/driveDb"));
+    assert_eq!(new_reused.host_slot, Some(5));
+    assert_ne!(new_reused.automation_id, v1_res.automation_id);
+
+    // 2. Stale v1 descriptor set MUST fail closed against v2_reused (`verify_against_package`).
+    assert!(
+        v1_desc.verify_against_package(&v2_pkg).is_err(),
+        "stale v1 descriptors referencing removed 'resonance' must fail verify_against_package on v2"
+    );
+
+    // 3. Reconciling a saved v1 automation lane for removed `/resonance` against v2_reused
+    //    MUST orphan the lane — NEVER bind it to `/driveDb` despite the reused display label!
+    let v1_snap = ControlIdentitySnapshot::from_package(&v1_pkg).expect("v1 snapshot");
+    let v2_snap = ControlIdentitySnapshot::from_package(&v2_pkg).expect("v2 snapshot");
+    let stale_lane = AutomationLane {
+        lane_id: "lane-resonance".into(),
+        saved_slot: 3,
+        saved_path: "/resonance".into(),
+        saved_unit: None,
+        saved_discrete: false,
+        points: vec![(0, 0.25), (1_024, 0.75)],
+    };
+    let migration = IdentityMigrationSpec {
+        renames: std::collections::BTreeMap::new(),
+        tombstones: vec!["/resonance".into()].into_iter().collect(),
+    };
+    let report = reconcile_automation_lanes(&v1_snap, &v2_snap, &migration, &[stale_lane])
+        .expect("reconcile stale lane");
+    assert_eq!(report.resolutions.len(), 1);
+    assert!(
+        matches!(
+            &report.resolutions[0],
+            LaneResolution::Orphaned {
+                lane,
+                reason: OrphanReason::ControlTombstoned | OrphanReason::SlotReservedUnbound,
+            } if lane.lane_id == "lane-resonance" && lane.saved_slot == 3
+        ),
+        "removed control must resolve to Orphaned even when another control reuses its label, got {:?}",
+        report.resolutions[0]
+    );
+
+    // 4. Driving live `NativeProcessor::process_io_planar_host_automated` with v1's stale
+    //    `automation_id` (`HOST_SLOT_BASE + 3`) MUST fail closed with `UnknownParameter`
+    //    (cannot silently retarget `/driveDb`), while `/driveDb`'s own `automation_id`
+    //    (`HOST_SLOT_BASE + 5`) and surviving `/cutoffHz` (`HOST_SLOT_BASE + 0`) work cleanly!
+    let v2_proj = NativeProject::parse_with_registry(v2_pkg.state(), &registry).unwrap();
+    let v2_slots = host_slots(&v2_proj, HostSurface::Exported);
+    let mut prep = v2_proj
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .unwrap();
+    let in_p = vec![0.25f32; BLOCK_FRAMES * 2];
+    let mut out_p = vec![0.0f32; BLOCK_FRAMES * 2];
+    let stale_auto = [TimedAutomation {
+        offset: 0,
+        id: stale_res_auto_id,
+        normalized: 0.75,
+    }];
+    let stale_err = prep
+        .processor
+        .process_io_planar_host_automated(
+            &in_p,
+            &mut out_p,
+            BLOCK_FRAMES,
+            BLOCK_FRAMES,
+            &[],
+            &stale_auto,
+        )
+        .expect_err("stale automation_id for removed slot 3 must fail closed on v2");
+    assert!(
+        matches!(
+            stale_err,
+            NativeError::Automation(AutomationError::UnknownParameter)
+        ),
+        "expected AutomationError::UnknownParameter for removed slot 3, got {stale_err:?}"
+    );
+
+    // Contrast: real `/driveDb` (`HOST_SLOT_BASE + 5`) and surviving `/cutoffHz` (`HOST_SLOT_BASE + 0`)
+    // both succeed and audibly move PCM.
+    let drive_norm = v2_slots[&(new_reused.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(18.0)
+        .unwrap();
+    let v2_cutoff = v2_desc
+        .controls
+        .iter()
+        .find(|c| c.path.as_deref() == Some("/cutoffHz"))
+        .unwrap();
+    let cutoff_norm = v2_slots[&(v2_cutoff.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(300.0)
+        .unwrap();
+    let sha_unauto = pcm_sha256(&render_automated_fx(&v2_pkg, &registry, &[]));
+    let sha_drive = pcm_sha256(&render_automated_fx(
+        &v2_pkg,
+        &registry,
+        &[(new_reused.automation_id.unwrap(), drive_norm)],
+    ));
+    let sha_cutoff = pcm_sha256(&render_automated_fx(
+        &v2_pkg,
+        &registry,
+        &[(v2_cutoff.automation_id.unwrap(), cutoff_norm)],
+    ));
+    assert_ne!(sha_unauto, sha_drive);
+    assert_ne!(sha_unauto, sha_cutoff);
+    assert_ne!(sha_drive, sha_cutoff);
+
+    println!(
+        "[#57-verify-removed-reused] PASS v1_sha={} v2_sha={} | stale_slot=3->Orphaned+UnknownParameter | reused_label='Resonance'->/driveDb(slot=5) distinct_audio=true",
+        sha256_hex(AUTO_V1_BYTES),
+        sha256_hex(AUTO_V2_BYTES)
+    );
+}
