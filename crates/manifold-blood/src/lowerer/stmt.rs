@@ -20,8 +20,17 @@ pub(super) fn lower_block(
     // of blocks (`if`, `else`, `match`, `for`, nested `{ ... }`).
     let snap = ctx.snapshot_scope();
     let saved_field_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
-    let res = lower_block_inner(block, ctx, indent, expected_tail, saved_field_init);
+    let saved_ctor_ret = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
+    let res = lower_block_inner(
+        block,
+        ctx,
+        indent,
+        expected_tail,
+        saved_field_init,
+        saved_ctor_ret,
+    );
     ctx.in_primary_struct_field_init = saved_field_init;
+    ctx.in_ctor_return_expr = saved_ctor_ret;
     ctx.restore_scope(snap);
     res
 }
@@ -243,12 +252,92 @@ pub(super) fn infer_unsuffixed_local_from_stmts(
     None
 }
 
+fn stmt_contains_return(stmt: &Stmt) -> bool {
+    fn walk_expr(e: &Expr) -> bool {
+        match e {
+            Expr::Return(_) => true,
+            Expr::Block(b) => b.block.stmts.iter().any(stmt_contains_return),
+            Expr::If(ei) => {
+                walk_expr(&ei.cond)
+                    || ei.then_branch.stmts.iter().any(stmt_contains_return)
+                    || ei.else_branch.as_ref().is_some_and(|(_, eb)| walk_expr(eb))
+            }
+            Expr::Match(m) => {
+                walk_expr(&m.expr)
+                    || m.arms.iter().any(|a| {
+                        a.guard.as_ref().is_some_and(|(_, g)| walk_expr(g)) || walk_expr(&a.body)
+                    })
+            }
+            Expr::ForLoop(fl) => {
+                walk_expr(&fl.expr) || fl.body.stmts.iter().any(stmt_contains_return)
+            }
+            Expr::While(ew) => {
+                walk_expr(&ew.cond) || ew.body.stmts.iter().any(stmt_contains_return)
+            }
+            Expr::Loop(el) => el.body.stmts.iter().any(stmt_contains_return),
+            Expr::Binary(b) => walk_expr(&b.left) || walk_expr(&b.right),
+            Expr::Unary(u) => walk_expr(&u.expr),
+            Expr::Assign(a) => walk_expr(&a.left) || walk_expr(&a.right),
+            Expr::Call(c) => walk_expr(&c.func) || c.args.iter().any(walk_expr),
+            Expr::MethodCall(m) => walk_expr(&m.receiver) || m.args.iter().any(walk_expr),
+            Expr::Paren(p) => walk_expr(&p.expr),
+            Expr::Reference(r) => walk_expr(&r.expr),
+            Expr::Index(i) => walk_expr(&i.expr) || walk_expr(&i.index),
+            Expr::Field(f) => walk_expr(&f.base),
+            Expr::Cast(c) => walk_expr(&c.expr),
+            Expr::Array(a) => a.elems.iter().any(walk_expr),
+            Expr::Repeat(r) => walk_expr(&r.expr) || walk_expr(&r.len),
+            Expr::Tuple(t) => t.elems.iter().any(walk_expr),
+            Expr::Struct(s) => s.fields.iter().any(|f| walk_expr(&f.expr)),
+            _ => false,
+        }
+    }
+    match stmt {
+        Stmt::Local(l) => l.init.as_ref().is_some_and(|i| {
+            walk_expr(&i.expr) || i.diverge.as_ref().is_some_and(|(_, d)| walk_expr(d))
+        }),
+        Stmt::Expr(e, _) => walk_expr(e),
+        _ => false,
+    }
+}
+
+fn local_is_sole_returned_self(local: &Local, remaining_stmts: &[Stmt]) -> bool {
+    let vname = match &local.pat {
+        Pat::Ident(pi) => pi.ident.to_string(),
+        Pat::Type(pt) => match &*pt.pat {
+            Pat::Ident(pi) => pi.ident.to_string(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let Some(Stmt::Expr(tail_expr, None)) = remaining_stmts.last() else {
+        return false;
+    };
+    if expr_ident_name(tail_expr).as_deref() != Some(vname.as_str()) {
+        return false;
+    }
+    for st in &remaining_stmts[..remaining_stmts.len() - 1] {
+        if stmt_contains_return(st) {
+            return false;
+        }
+        if let Stmt::Local(loc) = st {
+            let mut bound = HashSet::new();
+            collect_pat_idents(&loc.pat, &mut bound);
+            if bound.contains(&vname) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub(super) fn lower_block_inner(
     block: &Block,
     ctx: &mut EmitCtx,
     indent: usize,
     expected_tail: Option<ValueType>,
     tail_field_init: bool,
+    tail_ctor_ret: bool,
 ) -> Result<String, LowerError> {
     let mut s = String::new();
     let pad = "    ".repeat(indent);
@@ -257,7 +346,12 @@ pub(super) fn lower_block_inner(
         let is_last = idx + 1 == len;
         match stmt {
             Stmt::Local(local) => {
-                if let Some(line) = lower_local(local, &block.stmts[idx + 1..], ctx, indent)? {
+                let rem = &block.stmts[idx + 1..];
+                let allow_ctor_ret = tail_ctor_ret && local_is_sole_returned_self(local, rem);
+                let prev_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, allow_ctor_ret);
+                let line_res = lower_local(local, rem, ctx, indent);
+                ctx.in_ctor_return_expr = prev_cr;
+                if let Some(line) = line_res? {
                     s.push_str(&line);
                 }
             }
@@ -268,6 +362,8 @@ pub(super) fn lower_block_inner(
                     &mut ctx.in_primary_struct_field_init,
                     is_tail && tail_field_init,
                 );
+                let prev_cr =
+                    std::mem::replace(&mut ctx.in_ctor_return_expr, is_tail && tail_ctor_ret);
                 let stmt_res = lower_stmt_expr(expr, ctx, indent, tail_ty);
                 let expr_res = match stmt_res {
                     Ok(Some(stmt_code)) => {
@@ -284,6 +380,7 @@ pub(super) fn lower_block_inner(
                     Err(e) => Err(e),
                 };
                 ctx.in_primary_struct_field_init = prev_fi;
+                ctx.in_ctor_return_expr = prev_cr;
                 expr_res?;
             }
             Stmt::Macro(sm) => {
@@ -1439,6 +1536,26 @@ pub(super) fn lower_stmt_expr(
                     ] => Some(ValueType::Tuple4(*a, *b, *c, *d)),
                     _ => infer_expr_type(right, ctx),
                 };
+                for (lhs_e, lhs_t) in elems.iter().zip(&lhs_tys) {
+                    if matches!(lhs_e, Expr::Infer(_)) {
+                        continue;
+                    }
+                    if lhs_t.is_some_and(|vt| vt.contains_heap(&ctx.helpers)) {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "tuple destructuring assignment onto an owned heap buffer or heap-owning helper would leak/alias the buffer".into(),
+                        ));
+                    }
+                    if let Expr::Index(ExprIndex { expr: arr, .. }) = lhs_e
+                        && matches!(
+                            infer_expr_type(arr, ctx),
+                            Some(ValueType::Elem(ElemType::F32Buf | ElemType::U64Buf))
+                        )
+                    {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "tuple destructuring assignment into an indexed `F32Buf`/`U64Buf` is unsupported".into(),
+                        ));
+                    }
+                }
                 let rhs_s = lower_expr(right, ctx, exp_rhs)?;
                 let lid = ctx.alloc_loop_id();
                 let tmp = format!("__ta_{lid}");
@@ -1574,27 +1691,37 @@ pub(super) fn lower_stmt_expr(
                      {pad}{buf}.write_at(__oi_{lid}, {buf}.read_at(__oi_{lid}) {bin_op} ({val}))\n"
                 )));
             }
-            // Compound-assignment write into a preallocated `F32Buf` (`self.buf[i] += val;`).
+            // Compound-assignment write into a preallocated `F32Buf` / `U64Buf` (`self.buf[i] += val;`).
             if let Expr::Index(ExprIndex {
                 expr: arr, index, ..
             }) = &**left
-                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::F32Buf))
+                && let Some(buf_ty @ ValueType::Elem(ElemType::F32Buf | ElemType::U64Buf)) =
+                    infer_expr_type(arr, ctx)
             {
                 let buf_s = lower_expr(arr, ctx, None)?;
                 let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
-                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                let is_u64 = buf_ty == ValueType::Elem(ElemType::U64Buf);
+                let val_ty = if is_u64 { ElemType::U64 } else { ElemType::F32 };
+                let val_s = lower_expr(right, ctx, Some(ValueType::Elem(val_ty)))?;
                 let bin_op = match op {
                     BinOp::AddAssign(_) => "+",
                     BinOp::SubAssign(_) => "-",
                     BinOp::MulAssign(_) => "*",
                     BinOp::DivAssign(_) => "/",
+                    BinOp::BitXorAssign(_) if is_u64 => "^",
                     _ => {
                         return Err(LowerError::UnsupportedConstruct(
-                            "unsupported compound assignment on F32Buf".into(),
+                            "unsupported compound assignment on F32Buf/U64Buf".into(),
                         ));
                     }
                 };
                 let lid = ctx.alloc_loop_id();
+                if is_u64 {
+                    return Ok(Some(format!(
+                        "{pad}let __bi_{lid}: u64 = {idx_s}\n\
+                         {pad}u64_buf_set({buf_s}, __bi_{lid}, u64_buf_get({buf_s}, __bi_{lid}) {bin_op} ({val_s}))\n"
+                    )));
+                }
                 return Ok(Some(format!(
                     "{pad}let __bi_{lid}: u64 = {idx_s}\n\
                      {pad}f32_buf_set({buf_s}, __bi_{lid}, f32_buf_get({buf_s}, __bi_{lid}) {bin_op} ({val_s}))\n"
@@ -1650,7 +1777,10 @@ pub(super) fn lower_stmt_expr(
                 .map(|(dst, src)| format!("{pad}{dst} = {src}\n"))
                 .unwrap_or_default();
             if let Some(v) = val {
-                let e = lower_expr(v, ctx, ctx.current_fn_ret_ty)?;
+                let prev_cr = std::mem::replace(&mut ctx.in_ctor_return_expr, ctx.in_ctor);
+                let e_res = lower_expr(v, ctx, ctx.current_fn_ret_ty);
+                ctx.in_ctor_return_expr = prev_cr;
+                let e = e_res?;
                 Ok(Some(format!("{wb}{pad}return {e}\n")))
             } else {
                 Ok(Some(format!("{wb}{pad}return\n")))
@@ -1901,6 +2031,11 @@ pub(super) fn lower_stmt_expr(
                     return Ok(Some(format!("{pad}u64_buf_fill({recv}, {v})\n")));
                 }
                 if let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(&mc.receiver, ctx) {
+                    if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                        return Err(LowerError::UnsupportedConstruct(
+                            "`.fill()` on an array of heap-owning buffers/helpers would leak and double-free".into(),
+                        ));
+                    }
                     let recv = lower_expr(&mc.receiver, ctx, None)?;
                     let v = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(elem_ty)))?;
                     return Ok(Some(format!("{pad}{recv} = [{v}; {n}]\n")));
@@ -2085,21 +2220,29 @@ pub(super) fn lower_if(
     // Handle `if let Some(ref mut cv) = cv_out`, `if let Some([ref mut al, ref mut ar]) = aux_a`,
     // OR `if let Some([bl, br]) = bus` (bundled optional input port) inside `process_planar`.
     if let Expr::Let(ExprLet { pat, expr, .. }) = &*if_expr.cond {
-        // `if let Some(alpha) = air_alpha { ... }` on `OptF32`
+        // `if let Some(x) = opt { ... }` on `OptF32` or `OptU8`
         if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &**pat
             && path.segments.last().is_some_and(|s| s.ident == "Some")
             && elems.len() == 1
             && let Pat::Ident(bpat) = &elems[0]
-            && infer_expr_type(expr, ctx) == Some(ValueType::OptF32)
+            && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8)) =
+                infer_expr_type(expr, ctx)
         {
             let bname = bpat.ident.to_string();
-            reject_reserved_ident(&bname, ctx, "option f32 binding")?;
-            let opt_s = lower_expr(expr, ctx, Some(ValueType::OptF32))?;
+            reject_reserved_ident(&bname, ctx, "option scalar binding")?;
+            let opt_s = lower_expr(expr, ctx, Some(opt_ty))?;
+            let inner_elem = if opt_ty == ValueType::OptU8 {
+                ElemType::U8
+            } else {
+                ElemType::F32
+            };
+            let inner_ty_s = inner_elem.blood_name(&ctx.helpers);
+            let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
             let lid = ctx.alloc_loop_id();
             let snap = ctx.snapshot_scope();
             ctx.record_local_rebind(&bname);
             ctx.var_types
-                .insert(bname.clone(), ValueType::Elem(ElemType::F32));
+                .insert(bname.clone(), ValueType::Elem(inner_elem));
             let then_res = lower_block(&if_expr.then_branch, ctx, indent + 1, expected);
             ctx.restore_scope(snap);
             let then_body = then_res?;
@@ -2119,9 +2262,9 @@ pub(super) fn lower_if(
                 String::new()
             };
             return Ok(format!(
-                "{{ let __of_{lid}: (bool, f32) = {opt_s}\n\
+                "{{ let __of_{lid}: {opt_ty_s} = {opt_s}\n\
                  {pad}if __of_{lid}.0 {{\n\
-                 {pad}    let {bname}: f32 = __of_{lid}.1\n\
+                 {pad}    let {bname}: {inner_ty_s} = __of_{lid}.1\n\
                  {then_body}{pad}}}{else_str} }}"
             ));
         }

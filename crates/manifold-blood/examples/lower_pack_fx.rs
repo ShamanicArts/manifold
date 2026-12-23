@@ -212,37 +212,38 @@ fn compile_and_verify_with_os(
         OracleThresholds::default(),
     );
 
+    let run_stereo = |node: &mut dyn manifold_node::custom_node::CustomNode,
+                      in_l: &[f32],
+                      in_r: &[f32],
+                      out_l: &mut [f32],
+                      out_r: &mut [f32]| {
+        let mut in_left: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
+            [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
+        let mut in_right: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
+            [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
+        in_left[0] = in_l;
+        in_right[0] = in_r;
+        let mut extra: [Vec<f32>; 0] = [];
+        let mut ctx = manifold_node::custom_node::CustomProcessCtx::new(
+            in_l.len(),
+            48_000.0,
+            in_l.len(),
+            1,
+            [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
+            in_left,
+            in_right,
+            1,
+            [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
+            out_l,
+            out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+    };
+
     // For oversampled nodes, also verify all 4 explicit `oversample` configs `{1, 2, 4, 8}`
     // (latency, tail, live state handoff including 8x > 4096 B, and audio parity)!
     if oversample_default.is_some() {
-        let run_stereo = |node: &mut dyn manifold_node::custom_node::CustomNode,
-                          in_l: &[f32],
-                          in_r: &[f32],
-                          out_l: &mut [f32],
-                          out_r: &mut [f32]| {
-            let mut in_left: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
-                [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
-            let mut in_right: [&[f32]; manifold_node::custom_node::MAX_CUSTOM_PORTS] =
-                [&[]; manifold_node::custom_node::MAX_CUSTOM_PORTS];
-            in_left[0] = in_l;
-            in_right[0] = in_r;
-            let mut extra: [Vec<f32>; 0] = [];
-            let mut ctx = manifold_node::custom_node::CustomProcessCtx::new(
-                in_l.len(),
-                48_000.0,
-                in_l.len(),
-                1,
-                [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
-                in_left,
-                in_right,
-                1,
-                [manifold_node::SignalKind::Audio; manifold_node::custom_node::MAX_CUSTOM_PORTS],
-                out_l,
-                out_r,
-                &mut extra,
-            );
-            node.process(&mut ctx);
-        };
         let mut os_summary = Vec::new();
         for os_factor in [1u32, 2, 4, 8] {
             let os_cfg = manifold_node::custom_node::CustomNodeConfig::new()
@@ -324,6 +325,77 @@ fn compile_and_verify_with_os(
             ));
         }
         println!("  [OVERSAMPLE 1x/2x/4x/8x] {}", os_summary.join(" | "));
+    }
+
+    // Exercise zero-latency empty `F32Buf`/`U64Buf` sentinel + `truePeak` bool JSON config
+    // paths on compiled Blood (`{ lookaheadMs: 0, truePeak: 0 }` and `{ lookaheadMs: 0, truePeak: 1 }`).
+    if cfg.spec.type_id == "manifold/limiter" {
+        let mut cfg_summary = Vec::new();
+        for (label, la_ms, tp) in [
+            ("la=0,tp=0", 0.0_f64, 0.0_f64),
+            ("la=0,tp=1", 0.0_f64, 1.0_f64),
+            ("la=5,tp=0", 5.0_f64, 0.0_f64),
+        ] {
+            let lim_cfg = manifold_node::custom_node::CustomNodeConfig::new()
+                .with("lookaheadMs", la_ms)
+                .with("truePeak", tp);
+            let mut rn = rust_factory
+                .prepare(&lim_cfg, 48_000.0, 128)
+                .expect("prepare rust limiter config");
+            let mut bn = blood_factory
+                .prepare(&lim_cfg, 48_000.0, 128)
+                .expect("prepare blood limiter config");
+            assert_eq!(
+                rn.latency_samples(),
+                bn.latency_samples(),
+                "limiter {label} latency mismatch: rust={}, blood={}",
+                rn.latency_samples(),
+                bn.latency_samples()
+            );
+            assert_eq!(
+                rn.tail_samples(),
+                bn.tail_samples(),
+                "limiter {label} tail mismatch: rust={:?}, blood={:?}",
+                rn.tail_samples(),
+                bn.tail_samples()
+            );
+            assert!(rn.set_parameter(0, -6.0));
+            assert!(bn.set_parameter(0, -6.0));
+            let mut in_l = [0.0f32; 128];
+            let mut in_r = [0.0f32; 128];
+            let mut rl = [0.0f32; 128];
+            let mut rr = [0.0f32; 128];
+            let mut bl = [0.0f32; 128];
+            let mut br = [0.0f32; 128];
+            let mut max_d = 0.0f32;
+            for blk in 0..4 {
+                for i in 0..128 {
+                    let t = (blk * 128 + i) as f32 / 48_000.0;
+                    in_l[i] = 1.4 * (std::f32::consts::TAU * 440.0 * t).sin();
+                    in_r[i] = 1.2 * (std::f32::consts::TAU * 660.0 * t).cos();
+                }
+                run_stereo(&mut *rn, &in_l, &in_r, &mut rl, &mut rr);
+                run_stereo(&mut *bn, &in_l, &in_r, &mut bl, &mut br);
+                for i in 0..128 {
+                    max_d = max_d.max((rl[i] - bl[i]).abs()).max((rr[i] - br[i]).abs());
+                }
+            }
+            let r_gr = rn.meter(0).unwrap_or(f32::NAN);
+            let b_gr = bn.meter(0).unwrap_or(f32::NAN);
+            assert!(
+                (r_gr - b_gr).abs() <= 1e-4,
+                "limiter {label} meter mismatch: rust={r_gr}, blood={b_gr}"
+            );
+            assert!(
+                max_d <= 1e-4,
+                "limiter {label} audio mismatch: max_diff={max_d:.3e}"
+            );
+            cfg_summary.push(format!(
+                "{label}(lat={},gr={b_gr:.2}dB,max={max_d:.2e})",
+                bn.latency_samples()
+            ));
+        }
+        println!("  [LIMITER CONFIGS] {}", cfg_summary.join(" | "));
     }
 
     println!("  [ORACLE SCENARIOS vs real manifold-pack-fx Rust factory]");

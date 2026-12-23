@@ -173,6 +173,7 @@ pub(super) fn emit_helper_method(
             .is_none_or(|a| !matches!(a, FnArg::Receiver(_)));
     ctx.current_fn_ret_ty = ret_ty;
     ctx.in_ctor = is_helper_ctor;
+    ctx.in_ctor_return_expr = is_helper_ctor;
     let needs_clause = if helper_owns_heap && is_helper_ctor {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_io || helper_owns_heap {
@@ -369,6 +370,7 @@ pub(super) fn emit_method(
             .is_none_or(|a| !matches!(a, FnArg::Receiver(_)));
     ctx.current_fn_ret_ty = ret_ty;
     ctx.in_ctor = is_ctor_fn;
+    ctx.in_ctor_return_expr = is_ctor_fn;
     let needs_clause = if ctx.uses_ring && is_ctor_fn {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_f32_param

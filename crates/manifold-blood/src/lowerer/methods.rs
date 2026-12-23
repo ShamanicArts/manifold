@@ -103,10 +103,10 @@ pub(super) fn lower_method_call(
         ));
     }
 
-    // `opt.is_none()` / `opt.is_some()` on `OptHelper(hidx)` or `OptF32` -> `!(x).0` / `(x).0`
+    // `opt.is_none()` / `opt.is_some()` on `OptHelper(hidx)`, `OptF32`, or `OptU8` -> `!(x).0` / `(x).0`
     if matches!(method.as_str(), "is_none" | "is_some")
         && mc.args.is_empty()
-        && let Some(opt_ty @ (ValueType::OptHelper(_) | ValueType::OptF32)) =
+        && let Some(opt_ty @ (ValueType::OptHelper(_) | ValueType::OptF32 | ValueType::OptU8)) =
             infer_expr_type(&mc.receiver, ctx)
     {
         let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
@@ -117,16 +117,23 @@ pub(super) fn lower_method_call(
         };
     }
 
-    // `opt_f32.unwrap_or(default)` on `OptF32` -> `(bool, f32)` unwrap
+    // `opt.unwrap_or(default)` on `OptF32` or `OptU8` -> `(bool, T)` unwrap
     if method == "unwrap_or"
         && mc.args.len() == 1
-        && infer_expr_type(&mc.receiver, ctx) == Some(ValueType::OptF32)
+        && let Some(opt_ty @ (ValueType::OptF32 | ValueType::OptU8)) =
+            infer_expr_type(&mc.receiver, ctx)
     {
-        let recv_s = lower_expr(&mc.receiver, ctx, Some(ValueType::OptF32))?;
-        let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+        let inner_elem = if opt_ty == ValueType::OptU8 {
+            ElemType::U8
+        } else {
+            ElemType::F32
+        };
+        let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
+        let def_s = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(inner_elem)))?;
         let lid = ctx.alloc_loop_id();
+        let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
         return Ok(format!(
-            "{{ let __of_{lid}: (bool, f32) = {recv_s}\n if __of_{lid}.0 {{ __of_{lid}.1 }} else {{ {def_s} }} }}"
+            "{{ let __of_{lid}: {opt_ty_s} = {recv_s}\n if __of_{lid}.0 {{ __of_{lid}.1 }} else {{ {def_s} }} }}"
         ));
     }
 

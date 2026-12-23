@@ -1688,6 +1688,12 @@ pub(super) fn lower_for_loop(
             && let Some(ValueType::Array(elem_ty, n)) = infer_expr_type(inner, ctx)
             && !matches!(elem_ty, ElemType::Ring)
         {
+            if ValueType::Elem(elem_ty).contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "mutable value-copy writeback loop over heap-owning array elements is unsupported"
+                        .into(),
+                ));
+            }
             reject_reserved_ident(&loop_var, ctx, "mut-iter loop variable")?;
             let arr = lower_expr(inner, ctx, None)?;
             let ety_name = elem_ty.blood_name(&ctx.helpers);
@@ -1822,6 +1828,13 @@ pub(super) fn lower_for_loop(
         }) = &*fl.expr
             && let Some(ValueType::Array2D(elem_ty, inner_m, outer_n)) = infer_expr_type(inner, ctx)
         {
+            let row_ty = ValueType::Array(elem_ty, inner_m);
+            if mutability.is_some() && row_ty.contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "mutable value-copy writeback loop over heap-owning 2D array rows is unsupported"
+                        .into(),
+                ));
+            }
             if mutability.is_some() && block_contains_loop_ctrl(&fl.body, true, true) {
                 return Err(LowerError::UnsupportedConstruct(
                     "`break`/`continue` inside mutable 2D array writeback loop is not supported"
@@ -1830,7 +1843,6 @@ pub(super) fn lower_for_loop(
             }
             reject_reserved_ident(&loop_var, ctx, "2d-row loop variable")?;
             let arr = lower_expr(inner, ctx, None)?;
-            let row_ty = ValueType::Array(elem_ty, inner_m);
             let row_ty_s = row_ty.blood_name(&ctx.helpers);
             let lid = ctx.alloc_loop_id();
             let snap = ctx.snapshot_scope();
@@ -1838,14 +1850,12 @@ pub(super) fn lower_for_loop(
                 ctx.loop_writeback
                     .replace((format!("{arr}[__rc_{lid}]"), loop_var.clone()))
             } else {
-                None
+                ctx.loop_writeback.take()
             };
             ctx.record_local_rebind(&loop_var);
             ctx.var_types.insert(loop_var.clone(), row_ty);
             let inner_res = lower_block(&fl.body, ctx, indent + 1, None);
-            if mutability.is_some() {
-                ctx.loop_writeback = saved_writeback;
-            }
+            ctx.loop_writeback = saved_writeback;
             ctx.restore_scope(snap);
             let inner_body = inner_res?;
             let writeback_line = if mutability.is_some() {
