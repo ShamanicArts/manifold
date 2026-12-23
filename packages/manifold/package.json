@@ -1,7 +1,7 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.44",
-  "manifoldCratesVersion": "0.2.44",
+  "version": "0.2.45",
+  "manifoldCratesVersion": "0.2.45",
   "license": "MIT",
   "publishConfig": {
     "access": "public"

@@ -2358,7 +2358,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "manifold-audio"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-auv3",
  "manifold-clap",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-auv3"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "crossbeam-queue",
  "libc",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-blood"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-core",
  "manifold-node",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-clap"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "base64 0.22.1",
  "clap-sys",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-core"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
  "manifold-pack-compose",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-editor"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "gtk",
  "raw-window-handle",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-faust"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-core",
  "manifold-node",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-native"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "base64 0.23.1",
  "crossbeam-queue",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-native-gui"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "accesskit_macos",
  "accesskit_unix",
@@ -2506,14 +2506,14 @@ dependencies = [
 
 [[package]]
 name = "manifold-node"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "manifold-pack-analysis"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-pack-sampler",
  "manifold-pack-spectral",
@@ -2521,21 +2521,21 @@ dependencies = [
 
 [[package]]
 name = "manifold-pack-compose"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
 ]
 
 [[package]]
 name = "manifold-pack-daw"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
 ]
 
 [[package]]
 name = "manifold-pack-fx"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
  "serde_json",
@@ -2543,14 +2543,14 @@ dependencies = [
 
 [[package]]
 name = "manifold-pack-looper"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
 ]
 
 [[package]]
 name = "manifold-pack-main"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-core",
  "manifold-node",
@@ -2560,21 +2560,21 @@ dependencies = [
 
 [[package]]
 name = "manifold-pack-sampler"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
 ]
 
 [[package]]
 name = "manifold-pack-spatial"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
 ]
 
 [[package]]
 name = "manifold-pack-spectral"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
  "manifold-pack-sampler",
@@ -2583,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-pack-synth"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
  "serde_json",
@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-pack-tape"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-node",
  "manifold-pack-looper",
@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-plugin-host"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-queue",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-project-js"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "base64 0.23.1",
  "manifold-core",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-services"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "ablink",
  "rosc",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-ui"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "eframe",
  "egui",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-vst3"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "base64 0.23.1",
  "crossbeam-queue",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "manifold-web"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "manifold-core",
  "manifold-pack-compose",
