@@ -1,0 +1,6 @@
+Workspace {
+    members: [
+        "sdk/blood/manifold_node",
+        "examples/blood-tape-saturator",
+    ],
+}

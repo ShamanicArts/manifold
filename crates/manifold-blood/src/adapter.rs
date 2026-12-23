@@ -21,6 +21,9 @@ use manifold_node::{FOA_CHANNELS, GraphError, PARTIALS_BLOCK_FLOATS, SignalKind}
 use crate::abi::{BloodNodeHandle, BloodNodeVtable};
 use crate::dynamic::BloodLibraryHandle;
 
+/// Maximum inline stack buffer for zero-alloc live hot-reload state transfer.
+pub const MAX_HOT_RELOAD_STATE_BYTES: usize = 4096;
+
 /// Factory bridging a single node type inside a Blood `manifold-node-v1` pack into
 /// Manifold's [`manifold_node::custom_node::NodeRegistry`].
 pub struct BloodNodeFactory {
@@ -34,9 +37,12 @@ impl BloodNodeFactory {
     /// Construct a factory backed by statically linked Blood `manifold-node-v1` symbols.
     pub fn from_static(
         spec: CustomNodeSpec,
-        capabilities: NodeCapabilities,
+        mut capabilities: NodeCapabilities,
         vtable: BloodNodeVtable,
     ) -> Self {
+        if vtable.supports_state_handoff() {
+            capabilities.transfers_live_state = true;
+        }
         Self {
             spec,
             capabilities,
@@ -47,10 +53,13 @@ impl BloodNodeFactory {
 
     pub(crate) fn from_dynamic(
         spec: CustomNodeSpec,
-        capabilities: NodeCapabilities,
+        mut capabilities: NodeCapabilities,
         vtable: BloodNodeVtable,
         library: Arc<BloodLibraryHandle>,
     ) -> Self {
+        if vtable.supports_state_handoff() {
+            capabilities.transfers_live_state = true;
+        }
         Self {
             spec,
             capabilities,
@@ -289,6 +298,59 @@ impl CustomNode for BloodNodeAdapter {
 
     fn tail_samples(&self) -> Option<u32> {
         self.vtable.tail.map(|f| unsafe { f(self.handle) })
+    }
+
+    /// Zero-allocation, schema-checked live state transfer across sibling instances
+    /// — including across two independently compiled hot-reloaded Blood `.so`/`.dylib`
+    /// versions (`v1.so` → `v2.so`)!
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<Self>())
+        else {
+            return false;
+        };
+        if self.handle.is_null() || prev.handle.is_null() {
+            return false;
+        }
+        let (Some(prev_schema_fn), Some(prev_size_fn), Some(prev_export_fn)) = (
+            prev.vtable.state_schema,
+            prev.vtable.state_size,
+            prev.vtable.export_state,
+        ) else {
+            return false;
+        };
+        let (Some(cur_schema_fn), Some(cur_size_fn), Some(cur_import_fn)) = (
+            self.vtable.state_schema,
+            self.vtable.state_size,
+            self.vtable.import_state,
+        ) else {
+            return false;
+        };
+
+        let prev_schema = unsafe { prev_schema_fn(prev.handle) };
+        let cur_schema = unsafe { cur_schema_fn(self.handle) };
+        let prev_size = unsafe { prev_size_fn(prev.handle) };
+        let cur_size = unsafe { cur_size_fn(self.handle) };
+        if prev_schema == 0
+            || prev_schema != cur_schema
+            || prev_size == 0
+            || prev_size != cur_size
+            || prev_size > MAX_HOT_RELOAD_STATE_BYTES
+        {
+            return false;
+        }
+
+        let mut stack_buf = [0u8; MAX_HOT_RELOAD_STATE_BYTES];
+        let copied = unsafe { prev_export_fn(prev.handle, stack_buf.as_mut_ptr(), prev_size) };
+        if copied != prev_size {
+            return false;
+        }
+        unsafe { cur_import_fn(self.handle, prev_schema, stack_buf.as_ptr(), copied) != 0 }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 
