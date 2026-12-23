@@ -1588,7 +1588,24 @@ fn lower_rust_dsp_to_blood_inner(
             && matches!(
                 dm_fn.sig.inputs[1],
                 FnArg::Typed(ref pt)
-                    if matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some() && matches!(&*r.elem, Type::Slice(_)))
+                    if matches!(
+                        &*pt.ty,
+                        Type::Reference(r)
+                            if r.mutability.is_some()
+                                && matches!(
+                                    &*r.elem,
+                                    Type::Slice(sl)
+                                        if ValueType::from_syn(
+                                            &sl.elem,
+                                            &int_consts,
+                                            &helper_map,
+                                            &type_aliases,
+                                        ) == Some(ValueType::Tuple2(
+                                            ElemType::U64,
+                                            ElemType::EventKind,
+                                        ))
+                                )
+                    )
             )
             && matches!(
                 &dm_fn.sig.output,

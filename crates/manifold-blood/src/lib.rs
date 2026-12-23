@@ -7941,4 +7941,200 @@ impl CastsWild {
             );
         }
     }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round15_and_midi_clip_regressions() {
+        use manifold_node::{CustomNodeSpec, CustomPortSpec};
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/r15-stereo".into(),
+            display_name: "R15 Stereo".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+        let midi_spec = CustomNodeSpec {
+            type_id: "test/r15-midi".into(),
+            display_name: "R15 MIDI".into(),
+            version: "0.1.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::midi("midi")],
+            parameters: vec![],
+        };
+
+        // 1. Round 15 P0 #1: `if let Some(slot) = arr.iter_mut().find(...)` MUST place `then_body`
+        //    OUTSIDE the search `while` loop so `continue`/`break` target any enclosing loop.
+        let find_ctrl_src = r#"
+#[derive(Clone, Copy, Default)]
+struct Slot { active: bool, val: f32 }
+pub struct FindCtrl { slots: [Slot; 4] }
+impl FindCtrl {
+    pub fn new(_sr: f32) -> Self { Self { slots: [Slot::default(); 4] } }
+    pub fn set_parameter(&mut self, _id: u32, v: f32) -> bool {
+        for _ in 0..4usize {
+            if let Some(slot) = self.slots.iter_mut().find(|s| !s.active) {
+                slot.active = true;
+                slot.val = v;
+                continue;
+            }
+        }
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { Some(self.slots[0].val) }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        let fc_pkg = lower_rust_dsp_to_blood(
+            find_ctrl_src,
+            &LowerConfig::for_spec("r15_find_ctrl", &stereo_spec),
+        )
+        .expect("if let Some(slot) = iter_mut().find(...) with continue must lower");
+        let find_while = fc_pkg
+            .lib_blood
+            .find("if !(s.active) { break }")
+            .expect("expected 2-phase search break");
+        let after_if = fc_pkg
+            .lib_blood
+            .find("if __fmi_")
+            .expect("expected post-search `if __fmi_ < 4u64`");
+        assert!(
+            find_while < after_if,
+            "then_body must appear after the search loop exits"
+        );
+
+        // 2. Round 15 P0 #2: `for (dst, &v) in self.w.iter_mut().zip(args)` must alias bare `dst`
+        //    via `mut_ref_aliases` so an outer `let dst` is never silently captured.
+        let zip_alias_src = r#"
+pub struct ZipAlias { w: [f32; 4] }
+impl ZipAlias {
+    pub fn new(_sr: f32) -> Self { Self { w: [0.0; 4] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn apply_command(&mut self, _op: u32, args: &[f32]) -> bool {
+        let dst = 999.0f32;
+        for (dst, &v) in self.w.iter_mut().zip(args) {
+            *dst = dst.max(v);
+        }
+        let _ = dst;
+        true
+    }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        let za_pkg = lower_rust_dsp_to_blood(
+            zip_alias_src,
+            &LowerConfig::for_spec("r15_zip_alias", &stereo_spec),
+        )
+        .expect("zip slice param with bare auto-deref `dst.max(v)` must lower");
+        assert!(
+            za_pkg.lib_blood.contains("max_f32(__self.w[__azc_"),
+            "bare `dst.max(v)` must read `__self.w[__azc_...]`, not outer `dst`:\n{}",
+            za_pkg.lib_blood
+        );
+
+        // 3. Round 15 P1 #3: `opt.take()` must reject side-effecting base expressions.
+        let bad_take_src = r#"
+#[derive(Clone, Copy, Default)]
+struct Item { opt: Option<u8> }
+pub struct BadTake { items: [Item; 4], cursor: usize }
+impl BadTake {
+    pub fn new(_sr: f32) -> Self { Self { items: [Item::default(); 4], cursor: 0 } }
+    fn next_idx(&mut self) -> usize { let i = self.cursor; self.cursor = (self.cursor + 1) % 4; i }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool {
+        let _ = self.items[self.next_idx()].opt.take();
+        true
+    }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        output[0].copy_from_slice(input[0]);
+        output[1].copy_from_slice(input[1]);
+    }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_take_src,
+                &LowerConfig::for_spec("r15_bad_take", &stereo_spec)
+            )
+            .is_err(),
+            "side-effecting `.take()` receiver must fail closed"
+        );
+
+        // 4. Round 15 P1 #4: `drain_midi_output` rejects non-`(usize, EventKind)` slices and casts `usize` ports.
+        let bad_drain_sig = r#"
+pub struct BadDrain { q: [u32; 4] }
+impl BadDrain {
+    pub fn new(_sr: f32) -> Self { Self { q: [0; 4] } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn drain_midi_output(&mut self, _out: &mut [u32]) -> usize { 0 }
+}
+"#;
+        assert!(
+            lower_rust_dsp_to_blood(
+                bad_drain_sig,
+                &LowerConfig::for_spec("r15_bad_drain", &midi_spec)
+            )
+            .is_err(),
+            "drain_midi_output with wrong slice element type must fail closed"
+        );
+
+        let usize_port_drain = r#"
+use manifold_node::EventKind;
+pub struct UsizePort { queue: [EventKind; 8], q_len: usize }
+impl UsizePort {
+    pub fn new(_sr: f32) -> Self { Self { queue: [EventKind::AllNotesOff; 8], q_len: 0 } }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let port: usize = 0;
+        let n = self.q_len.min(out.len());
+        for (dst, &ev) in out.iter_mut().zip(&self.queue[..n]) {
+            *dst = (port, ev);
+        }
+        self.q_len = 0;
+        n
+    }
+}
+"#;
+        let up_pkg = lower_rust_dsp_to_blood(
+            usize_port_drain,
+            &LowerConfig::for_spec("r15_usize_port", &midi_spec),
+        )
+        .expect("drain_midi_output with usize port variable must lower");
+        assert!(
+            up_pkg.lib_blood.contains("(port).to_u32()"),
+            "usize port expression must cast with `.to_u32()`"
+        );
+
+        // 5. Wave O1: real `midi_clip.rs` lowers cleanly with 4-tuple static slice + empty arm.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mc_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-daw/src/midi_clip.rs"))
+                .unwrap();
+        let mc_rust = manifold_pack_daw::pack::midi_clip_factory();
+        let mc_pkg = lower_rust_dsp_to_blood(
+            &mc_src,
+            &LowerConfig {
+                struct_name: Some("MidiClip"),
+                tail: crate::lowerer::LowerTailSpec::Infinite,
+                ..LowerConfig::for_factory("lowered_r15_mc", &mc_rust)
+            },
+        )
+        .expect("lower MidiClip");
+        assert!(
+            mc_pkg
+                .lib_blood
+                .contains("@export(\"manifold_node_handle_midi_out_ptr\")")
+        );
+        assert!(mc_pkg.lib_blood.contains("if !(s.active) { break }"));
+    }
 }
