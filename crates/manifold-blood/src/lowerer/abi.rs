@@ -26,7 +26,9 @@ pub(super) fn emit_free_fn(
         let pname = pi.ident.to_string();
         reject_reserved_ident(&pname, ctx, "parameter")?;
         let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
-        let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map) else {
+        let Some(vt) =
+            ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+        else {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "param `{pname}` in `{name}` has unsupported type `{}`",
                 type_summary(&pt.ty)
@@ -45,7 +47,9 @@ pub(super) fn emit_free_fn(
         ReturnType::Type(_, ty) => {
             if is_option_f32(ty) {
                 (" -> f32".to_string(), Some(ValueType::Elem(ElemType::F32)))
-            } else if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
+            } else if let Some(vt) =
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+            {
                 (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -113,8 +117,12 @@ pub(super) fn emit_helper_method(
                 let vt = if is_self_type(inner_ty, &hname) {
                     ValueType::Elem(ElemType::Helper(hidx))
                 } else {
-                    let Some(v) = ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map)
-                    else {
+                    let Some(v) = ValueType::from_syn(
+                        &pt.ty,
+                        &ctx.int_consts,
+                        &ctx.helper_map,
+                        &ctx.type_aliases,
+                    ) else {
                         return Err(LowerError::UnsupportedConstruct(format!(
                             "unsupported param type `{}` in `{hname}::{name}`",
                             type_summary(&pt.ty)
@@ -144,7 +152,9 @@ pub(super) fn emit_helper_method(
                     format!(" -> {hname}"),
                     Some(ValueType::Elem(ElemType::Helper(hidx))),
                 )
-            } else if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
+            } else if let Some(vt) =
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+            {
                 (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -186,11 +196,15 @@ pub(super) fn emit_method(
 ) -> Result<(), LowerError> {
     ctx.reset_fn_scope(None);
 
-    if let Some(sig) = detect_planar_helper_sig(func, &ctx.int_consts, &ctx.helper_map) {
+    if let Some(sig) =
+        detect_planar_helper_sig(func, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+    {
         let (ret_clause, ret_ty) = match &func.sig.output {
             ReturnType::Default => (String::new(), None),
             ReturnType::Type(_, ty) => {
-                if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
+                if let Some(vt) =
+                    ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+                {
                     (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
                 } else {
                     return Err(LowerError::UnsupportedConstruct(format!(
@@ -298,7 +312,7 @@ pub(super) fn emit_method(
                     params.push(format!("{len_name}: u64"));
                     has_slice_f32_param = true;
                 } else if let Some(vt) =
-                    ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map)
+                    ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
                 {
                     ctx.var_types.insert(pname.clone(), vt);
                     if is_mut_param {
@@ -321,10 +335,12 @@ pub(super) fn emit_method(
         ReturnType::Type(_, ty) => {
             if is_self_type(ty, &ctx.struct_name) {
                 (format!(" -> {}", ctx.struct_name), None)
-            } else if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
-                (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else if is_option_f32(ty) {
                 (" -> f32".to_string(), Some(ValueType::Elem(ElemType::F32)))
+            } else if let Some(vt) =
+                ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map, &ctx.type_aliases)
+            {
+                (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
                     "unsupported return type `{}` in `{name}`",
@@ -368,14 +384,26 @@ pub(super) fn emit_process_planar(
 ) -> Result<(), LowerError> {
     ctx.reset_fn_scope(None);
     for inp in &ctx.port_plan.inputs {
+        if !inp.is_optional && inp.chan_count == 1 && !inp.rust_param.is_empty() {
+            ctx.scope
+                .input_buf_bindings
+                .insert(inp.rust_param.clone(), inp.blood_ptrs[0].clone());
+        }
         for ptr_name in &inp.blood_ptrs {
-            ctx.input_buf_bindings
+            ctx.scope
+                .input_buf_bindings
                 .insert(ptr_name.clone(), ptr_name.clone());
         }
     }
     for outp in &ctx.port_plan.outputs {
+        if !outp.is_optional && outp.chan_count == 1 && !outp.rust_param.is_empty() {
+            ctx.scope
+                .output_buf_bindings
+                .insert(outp.rust_param.clone(), outp.blood_ptrs[0].clone());
+        }
         for ptr_name in &outp.blood_ptrs {
-            ctx.output_buf_bindings
+            ctx.scope
+                .output_buf_bindings
                 .insert(ptr_name.clone(), ptr_name.clone());
         }
     }
@@ -419,6 +447,7 @@ pub(super) fn emit_abi_exports(
     meter: LowerMeterSpec<'_>,
     has_latency_method: bool,
     uses_ring: bool,
+    ctor_takes_sample_rate: bool,
     oversample_wrap: Option<OversampleWrapSpec>,
     live_state_transfer: Option<LiveStateTransferSpec<'_>>,
     out: &mut String,
@@ -726,8 +755,10 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         )
         .unwrap();
         vec!["eff_sr".to_string()]
-    } else {
+    } else if ctor_takes_sample_rate {
         vec!["sample_rate".to_string()]
+    } else {
+        Vec::new()
     };
     for (idx, binding) in config.ctor_args.iter().enumerate() {
         let vname = format!("arg_{idx}");
@@ -1141,10 +1172,19 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     } else {
         "48000.0f32".to_string()
     };
-    let test_ctor_args = std::iter::once(test_sr_expr)
-        .chain(config.ctor_args.iter().map(|b| b.default_blood.clone()))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let test_ctor_args = if ctor_takes_sample_rate || oversample_wrap.is_some() {
+        std::iter::once(test_sr_expr)
+            .chain(config.ctor_args.iter().map(|b| b.default_blood.clone()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        config
+            .ctor_args
+            .iter()
+            .map(|b| b.default_blood.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
 
     let os_init_and_write = if oversample_wrap.is_some() {
         "        let os_base: u64 = raw_ptr.raw() + meta_bytes() + dsp_bytes_aligned()\n\

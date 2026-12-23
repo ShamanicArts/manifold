@@ -28,6 +28,7 @@ pub(super) enum ElemType {
     F32,
     F64,
     U8,
+    U16,
     U32,
     I32,
     U64,
@@ -36,6 +37,7 @@ pub(super) enum ElemType {
     SleepGate,
     DcBlocker,
     Ring,
+    F32Buf,
     FixedTap,
     BlockAllpass,
     DelayBank,
@@ -61,6 +63,15 @@ impl ElemType {
             return None;
         }
         let seg = &tp.path.segments[0];
+        if seg.ident == "Vec"
+            && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+            && ab.args.len() == 1
+            && let syn::GenericArgument::Type(Type::Path(inner_tp)) = &ab.args[0]
+            && inner_tp.qself.is_none()
+            && inner_tp.path.is_ident("f32")
+        {
+            return Some(Self::F32Buf);
+        }
         if !matches!(seg.arguments, syn::PathArguments::None) {
             return None;
         }
@@ -68,6 +79,7 @@ impl ElemType {
             "f32" => Some(Self::F32),
             "f64" => Some(Self::F64),
             "u8" => Some(Self::U8),
+            "u16" => Some(Self::U16),
             "u32" => Some(Self::U32),
             "i32" => Some(Self::I32),
             "usize" | "u64" => Some(Self::U64),
@@ -98,6 +110,7 @@ impl ElemType {
             Self::F32 => "f32".to_string(),
             Self::F64 => "f64".to_string(),
             Self::U8 => "u8".to_string(),
+            Self::U16 => "u16".to_string(),
             Self::U32 => "u32".to_string(),
             Self::I32 => "i32".to_string(),
             Self::U64 => "u64".to_string(),
@@ -106,6 +119,7 @@ impl ElemType {
             Self::SleepGate => "SleepGate".to_string(),
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
+            Self::F32Buf => "F32Buf".to_string(),
             Self::FixedTap => "FixedTap".to_string(),
             Self::BlockAllpass => "BlockAllpass".to_string(),
             Self::DelayBank => "DelayBank".to_string(),
@@ -128,6 +142,7 @@ impl ElemType {
             Self::F32 => Some("0.0f32".to_string()),
             Self::F64 => Some("0.0".to_string()),
             Self::U8 => Some("0u8".to_string()),
+            Self::U16 => Some("0u16".to_string()),
             Self::U32 => Some("0u32".to_string()),
             Self::I32 => Some("0i32".to_string()),
             Self::U64 => Some("0u64".to_string()),
@@ -144,6 +159,7 @@ impl ElemType {
             Self::FixedTap => Some("FixedTap { whole: 0u64, weights: [0.0f32; 4] }".to_string()),
             Self::DcBlocker
             | Self::Ring
+            | Self::F32Buf
             | Self::BlockAllpass
             | Self::DelayBank
             | Self::Wander
@@ -386,6 +402,7 @@ pub(super) fn detect_planar_helper_sig(
     func: &ImplItemFn,
     int_consts: &HashMap<String, usize>,
     helper_map: &HashMap<String, usize>,
+    type_aliases: &HashMap<String, ValueType>,
 ) -> Option<PlanarHelperSig> {
     let is_slice_pair = |ty: &Type, want_mut: bool| -> bool {
         let Type::Array(arr) = ty else {
@@ -434,7 +451,7 @@ pub(super) fn detect_planar_helper_sig(
                         kind: PlanarHelperParamKind::OutputStereo,
                     });
                 } else {
-                    let vt = ValueType::from_syn(&pt.ty, int_consts, helper_map)?;
+                    let vt = ValueType::from_syn(&pt.ty, int_consts, helper_map, type_aliases)?;
                     let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
                     params.push(PlanarHelperParam {
                         name: pname,
@@ -797,6 +814,7 @@ pub(super) enum ValueType {
     Tuple2Arr(ElemType, usize, ElemType, usize),
     TupleArrElem(ElemType, usize, ElemType),
     OptHelper(usize),
+    OptF32,
 }
 
 impl ValueType {
@@ -804,7 +822,13 @@ impl ValueType {
         ty: &Type,
         int_consts: &HashMap<String, usize>,
         helper_map: &HashMap<String, usize>,
+        type_aliases: &HashMap<String, ValueType>,
     ) -> Option<Self> {
+        // Resolve concrete primitives & same-file helper structs FIRST so type aliases
+        // (including imported `crate::tank::{Row, Rows}`) can never hijack a local struct!
+        if let Some(e) = ElemType::from_syn(ty, helper_map) {
+            return Some(Self::Elem(e));
+        }
         if let Type::Path(tp) = ty
             && tp.qself.is_none()
             && tp.path.segments.len() == 1
@@ -814,55 +838,34 @@ impl ValueType {
                 && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
                 && ab.args.len() == 1
                 && let syn::GenericArgument::Type(inner_ty) = &ab.args[0]
-                && let Some(ElemType::Helper(hidx)) = ElemType::from_syn(inner_ty, helper_map)
             {
-                return Some(Self::OptHelper(hidx));
-            }
-            if matches!(seg.arguments, syn::PathArguments::None) {
-                match seg.ident.to_string().as_str() {
-                    "Row" => return Some(Self::Array(ElemType::F32, 32)),
-                    "Rows" => return Some(Self::Array2D(ElemType::F32, 32, 8)),
-                    _ => {}
+                if let Some(ElemType::Helper(hidx)) = ElemType::from_syn(inner_ty, helper_map) {
+                    return Some(Self::OptHelper(hidx));
+                }
+                if ElemType::from_syn(inner_ty, helper_map) == Some(ElemType::F32) {
+                    return Some(Self::OptF32);
                 }
             }
-        }
-        if let Some(e) = ElemType::from_syn(ty, helper_map) {
-            return Some(Self::Elem(e));
+            if matches!(seg.arguments, syn::PathArguments::None)
+                && let Some(&aliased) = type_aliases.get(&seg.ident.to_string())
+            {
+                return Some(aliased);
+            }
         }
         if let Type::Array(arr) = ty
             && let Some(n) = eval_const_usize(&arr.len, int_consts)
         {
-            if let Type::Path(tp) = &*arr.elem
-                && tp.qself.is_none()
-                && tp.path.segments.len() == 1
-                && tp.path.segments[0].ident == "Row"
-            {
-                return Some(Self::Array2D(ElemType::F32, 32, n));
-            }
             if let Some(e) = ElemType::from_syn(&arr.elem, helper_map) {
                 return Some(Self::Array(e, n));
             }
-            if let Type::Array(inner) = &*arr.elem
-                && let Some(m) = eval_const_usize(&inner.len, int_consts)
+            if let Some(inner_vt) = Self::from_syn(&arr.elem, int_consts, helper_map, type_aliases)
             {
-                if let Some(e) = ElemType::from_syn(&inner.elem, helper_map) {
-                    return Some(Self::Array2D(e, m, n));
+                match inner_vt {
+                    Self::Array(e, m) => return Some(Self::Array2D(e, m, n)),
+                    Self::Array2D(e, k, m) => return Some(Self::Array3D(e, k, m, n)),
+                    Self::Tuple2(a, b) => return Some(Self::ArrayTuple2(a, b, n)),
+                    _ => {}
                 }
-                if let Type::Array(inner2) = &*inner.elem
-                    && let Some(k) = eval_const_usize(&inner2.len, int_consts)
-                    && let Some(e) = ElemType::from_syn(&inner2.elem, helper_map)
-                {
-                    return Some(Self::Array3D(e, k, m, n));
-                }
-            }
-            if let Type::Tuple(tup) = &*arr.elem
-                && tup.elems.len() == 2
-                && let (Some(a), Some(b)) = (
-                    ElemType::from_syn(&tup.elems[0], helper_map),
-                    ElemType::from_syn(&tup.elems[1], helper_map),
-                )
-            {
-                return Some(Self::ArrayTuple2(a, b, n));
             }
         }
         if let Type::Tuple(tup) = ty {
@@ -931,7 +934,7 @@ impl ValueType {
             }
         }
         if let Type::Reference(r) = ty {
-            return Self::from_syn(&r.elem, int_consts, helper_map);
+            return Self::from_syn(&r.elem, int_consts, helper_map, type_aliases);
         }
         None
     }
@@ -983,6 +986,7 @@ impl ValueType {
                 b.blood_name(helpers)
             ),
             Self::OptHelper(hidx) => format!("(bool, {})", helpers[hidx].name),
+            Self::OptF32 => "(bool, f32)".to_string(),
         }
     }
 
@@ -1040,6 +1044,7 @@ impl ValueType {
             Self::OptHelper(hidx) => {
                 Some(format!("(false, {})", helper_zero_literal(hidx, helpers)?))
             }
+            Self::OptF32 => Some("(false, 0.0f32)".to_string()),
         }
     }
 
@@ -1056,23 +1061,24 @@ impl ValueType {
             | Self::Tuple2Pairs(_, _, _, _)
             | Self::Tuple2Arr(_, _, _, _)
             | Self::TupleArrElem(_, _, _)
-            | Self::OptHelper(_) => None,
+            | Self::OptHelper(_)
+            | Self::OptF32 => None,
         }
     }
 
     pub(super) fn contains_ring(self) -> bool {
         matches!(
             self,
-            Self::Elem(ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank)
-                | Self::Array(
-                    ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank,
-                    _
-                )
-                | Self::Array2D(
-                    ElemType::Ring | ElemType::BlockAllpass | ElemType::DelayBank,
-                    _,
-                    _
-                )
+            Self::Elem(
+                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank
+            ) | Self::Array(
+                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank,
+                _
+            ) | Self::Array2D(
+                ElemType::Ring | ElemType::F32Buf | ElemType::BlockAllpass | ElemType::DelayBank,
+                _,
+                _
+            )
         )
     }
 }

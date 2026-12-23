@@ -27,24 +27,11 @@ pub(super) struct PlanarSubblockPair {
     pub(super) len_var: String,
 }
 
-pub(super) struct EmitCtx {
-    pub(super) struct_name: String,
-    pub(super) field_types: HashMap<String, ValueType>,
-    pub(super) helpers: Vec<HelperStructInfo>,
-    pub(super) helper_map: HashMap<String, usize>,
-    pub(super) active_helper_struct: Option<usize>,
-    pub(super) const_types: HashMap<String, ValueType>,
-    pub(super) int_consts: HashMap<String, usize>,
-    pub(super) method_mut_self: HashMap<String, bool>,
-    pub(super) method_mut_params: HashMap<String, Vec<bool>>,
-    pub(super) method_param_types: HashMap<String, Vec<Option<ValueType>>>,
-    pub(super) method_return_types: HashMap<String, ValueType>,
-    pub(super) known_methods: HashSet<String>,
-    pub(super) planar_helpers: HashMap<String, PlanarHelperSig>,
-    pub(super) free_fn_names: HashSet<String>,
-    pub(super) free_fn_mut_params: HashMap<String, Vec<bool>>,
-    pub(super) free_fn_param_types: HashMap<String, Vec<Option<ValueType>>>,
-    pub(super) free_fn_return_types: HashMap<String, ValueType>,
+/// All per-function lexical scope maps bundled into a single `Clone + Default` struct
+/// so `reset_fn_scope`, `snapshot_scope`, `restore_scope`, and closure isolation can
+/// never drift or forget a map when new lowering constructs are added.
+#[derive(Clone, Default)]
+pub(super) struct FnScope {
     pub(super) var_types: HashMap<String, ValueType>,
     pub(super) local_closures: HashMap<String, LocalClosure>,
     pub(super) input_buf_bindings: HashMap<String, String>,
@@ -71,6 +58,29 @@ pub(super) struct EmitCtx {
     pub(super) shadowed_planar_args: HashSet<String>,
     pub(super) key_planar_active: bool,
     pub(super) binding_epochs: HashMap<String, u64>,
+}
+
+pub(super) struct EmitCtx {
+    pub(super) struct_name: String,
+    pub(super) field_types: HashMap<String, ValueType>,
+    pub(super) helpers: Vec<HelperStructInfo>,
+    pub(super) helper_map: HashMap<String, usize>,
+    pub(super) type_aliases: HashMap<String, ValueType>,
+    pub(super) active_helper_struct: Option<usize>,
+    pub(super) const_types: HashMap<String, ValueType>,
+    pub(super) int_consts: HashMap<String, usize>,
+    pub(super) method_mut_self: HashMap<String, bool>,
+    pub(super) method_mut_params: HashMap<String, Vec<bool>>,
+    pub(super) method_param_types: HashMap<String, Vec<Option<ValueType>>>,
+    pub(super) method_slice_f32_params: HashMap<String, Vec<bool>>,
+    pub(super) method_return_types: HashMap<String, ValueType>,
+    pub(super) known_methods: HashSet<String>,
+    pub(super) planar_helpers: HashMap<String, PlanarHelperSig>,
+    pub(super) free_fn_names: HashSet<String>,
+    pub(super) free_fn_mut_params: HashMap<String, Vec<bool>>,
+    pub(super) free_fn_param_types: HashMap<String, Vec<Option<ValueType>>>,
+    pub(super) free_fn_return_types: HashMap<String, ValueType>,
+    pub(super) scope: FnScope,
     pub(super) next_binding_epoch: u64,
     pub(super) next_loop_id: usize,
     pub(super) in_closure_expansion: bool,
@@ -81,6 +91,20 @@ pub(super) struct EmitCtx {
     pub(super) tau_is_f64: bool,
     pub(super) sqrt_2_is_f32: bool,
     pub(super) loop_writeback: Option<(String, String)>,
+}
+
+impl std::ops::Deref for EmitCtx {
+    type Target = FnScope;
+
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+
+impl std::ops::DerefMut for EmitCtx {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.scope
+    }
 }
 
 pub(super) fn reject_reserved_ident(
@@ -106,28 +130,7 @@ pub(super) fn reject_reserved_ident(
 impl EmitCtx {
     pub(super) fn reset_fn_scope(&mut self, active_helper: Option<usize>) {
         self.active_helper_struct = active_helper;
-        self.var_types.clear();
-        self.local_closures.clear();
-        self.input_buf_bindings.clear();
-        self.output_buf_bindings.clear();
-        self.subslice_input_bindings.clear();
-        self.subslice_output_bindings.clear();
-        self.planar_subblock_pairs.clear();
-        self.mut_row_slice_aliases.clear();
-        self.deref_out_bindings.clear();
-        self.mut_ref_aliases.clear();
-        self.slice_f32_params.clear();
-        self.active_opt_input_port = None;
-        self.active_opt_output_ports.clear();
-        self.opt_single_output_buf.clear();
-        self.zero_band_closures.clear();
-        self.chunk4_bufs.clear();
-        self.rem4_bufs.clear();
-        self.chunk4_cursor.clear();
-        self.local_self_vars.clear();
-        self.shadowed_planar_args.clear();
-        self.key_planar_active = false;
-        self.binding_epochs.clear();
+        self.scope = FnScope::default();
         self.in_closure_expansion = false;
         self.current_fn_is_process_planar = false;
         self.loop_writeback = None;
@@ -136,7 +139,7 @@ impl EmitCtx {
     pub(super) fn bump_binding_epoch(&mut self, name: &str) {
         let ep = self.next_binding_epoch;
         self.next_binding_epoch += 1;
-        self.binding_epochs.insert(name.to_string(), ep);
+        self.scope.binding_epochs.insert(name.to_string(), ep);
     }
 
     pub(super) fn alloc_loop_id(&mut self) -> usize {
@@ -146,30 +149,31 @@ impl EmitCtx {
     }
 
     pub(super) fn record_local_rebind(&mut self, name: &str) {
-        self.input_buf_bindings.remove(name);
-        self.output_buf_bindings.remove(name);
-        self.subslice_input_bindings.remove(name);
-        self.subslice_output_bindings.remove(name);
-        self.planar_subblock_pairs.remove(name);
-        self.mut_row_slice_aliases.remove(name);
-        self.deref_out_bindings.remove(name);
-        self.mut_ref_aliases.remove(name);
-        self.slice_f32_params.remove(name);
-        self.active_opt_output_ports.remove(name);
-        self.opt_single_output_buf.remove(name);
-        self.zero_band_closures.remove(name);
-        self.chunk4_bufs.remove(name);
-        self.rem4_bufs.remove(name);
-        self.chunk4_cursor.remove(name);
-        self.local_self_vars.remove(name);
+        self.scope.input_buf_bindings.remove(name);
+        self.scope.output_buf_bindings.remove(name);
+        self.scope.subslice_input_bindings.remove(name);
+        self.scope.subslice_output_bindings.remove(name);
+        self.scope.planar_subblock_pairs.remove(name);
+        self.scope.mut_row_slice_aliases.remove(name);
+        self.scope.deref_out_bindings.remove(name);
+        self.scope.mut_ref_aliases.remove(name);
+        self.scope.slice_f32_params.remove(name);
+        self.scope.active_opt_output_ports.remove(name);
+        self.scope.opt_single_output_buf.remove(name);
+        self.scope.zero_band_closures.remove(name);
+        self.scope.chunk4_bufs.remove(name);
+        self.scope.rem4_bufs.remove(name);
+        self.scope.chunk4_cursor.remove(name);
+        self.scope.local_self_vars.remove(name);
         if self
+            .scope
             .active_opt_input_port
             .as_ref()
             .is_some_and(|(n, _)| n == name)
         {
-            self.active_opt_input_port = None;
+            self.scope.active_opt_input_port = None;
         }
-        self.local_closures.remove(name);
+        self.scope.local_closures.remove(name);
         let is_port_arg = self.port_plan.find_input_by_param(name).is_some()
             || self.port_plan.find_output_by_param(name).is_some()
             || self
@@ -183,64 +187,20 @@ impl EmitCtx {
                 "input" | "output" | "sidechain" | "bus_b" | "key" | "cv_out" | "fm"
             )
         {
-            self.shadowed_planar_args.insert(name.to_string());
+            self.scope.shadowed_planar_args.insert(name.to_string());
         }
         if name == "key" {
-            self.key_planar_active = false;
+            self.scope.key_planar_active = false;
         }
         self.bump_binding_epoch(name);
     }
 
-    pub(super) fn snapshot_scope(&self) -> LexicalScopeSnapshot {
-        LexicalScopeSnapshot {
-            var_types: self.var_types.clone(),
-            local_closures: self.local_closures.clone(),
-            input_buf_bindings: self.input_buf_bindings.clone(),
-            output_buf_bindings: self.output_buf_bindings.clone(),
-            subslice_input_bindings: self.subslice_input_bindings.clone(),
-            subslice_output_bindings: self.subslice_output_bindings.clone(),
-            planar_subblock_pairs: self.planar_subblock_pairs.clone(),
-            mut_row_slice_aliases: self.mut_row_slice_aliases.clone(),
-            deref_out_bindings: self.deref_out_bindings.clone(),
-            mut_ref_aliases: self.mut_ref_aliases.clone(),
-            slice_f32_params: self.slice_f32_params.clone(),
-            active_opt_input_port: self.active_opt_input_port.clone(),
-            active_opt_output_ports: self.active_opt_output_ports.clone(),
-            opt_single_output_buf: self.opt_single_output_buf.clone(),
-            zero_band_closures: self.zero_band_closures.clone(),
-            chunk4_bufs: self.chunk4_bufs.clone(),
-            rem4_bufs: self.rem4_bufs.clone(),
-            chunk4_cursor: self.chunk4_cursor.clone(),
-            local_self_vars: self.local_self_vars.clone(),
-            shadowed_planar_args: self.shadowed_planar_args.clone(),
-            key_planar_active: self.key_planar_active,
-            binding_epochs: self.binding_epochs.clone(),
-        }
+    pub(super) fn snapshot_scope(&self) -> FnScope {
+        self.scope.clone()
     }
 
-    pub(super) fn restore_scope(&mut self, snap: LexicalScopeSnapshot) {
-        self.var_types = snap.var_types;
-        self.local_closures = snap.local_closures;
-        self.input_buf_bindings = snap.input_buf_bindings;
-        self.output_buf_bindings = snap.output_buf_bindings;
-        self.subslice_input_bindings = snap.subslice_input_bindings;
-        self.subslice_output_bindings = snap.subslice_output_bindings;
-        self.planar_subblock_pairs = snap.planar_subblock_pairs;
-        self.mut_row_slice_aliases = snap.mut_row_slice_aliases;
-        self.deref_out_bindings = snap.deref_out_bindings;
-        self.mut_ref_aliases = snap.mut_ref_aliases;
-        self.slice_f32_params = snap.slice_f32_params;
-        self.active_opt_input_port = snap.active_opt_input_port;
-        self.active_opt_output_ports = snap.active_opt_output_ports;
-        self.opt_single_output_buf = snap.opt_single_output_buf;
-        self.zero_band_closures = snap.zero_band_closures;
-        self.chunk4_bufs = snap.chunk4_bufs;
-        self.rem4_bufs = snap.rem4_bufs;
-        self.chunk4_cursor = snap.chunk4_cursor;
-        self.local_self_vars = snap.local_self_vars;
-        self.shadowed_planar_args = snap.shadowed_planar_args;
-        self.key_planar_active = snap.key_planar_active;
-        self.binding_epochs = snap.binding_epochs;
+    pub(super) fn restore_scope(&mut self, snap: FnScope) {
+        self.scope = snap;
     }
 
     pub(super) fn current_self_field_types(&self) -> &HashMap<String, ValueType> {
@@ -258,35 +218,6 @@ impl EmitCtx {
             &self.struct_name
         }
     }
-}
-
-pub(super) struct LexicalScopeSnapshot {
-    pub(super) var_types: HashMap<String, ValueType>,
-    pub(super) local_closures: HashMap<String, LocalClosure>,
-    pub(super) input_buf_bindings: HashMap<String, String>,
-    pub(super) output_buf_bindings: HashMap<String, String>,
-    pub(super) subslice_input_bindings: HashMap<String, (String, String, String)>,
-    pub(super) subslice_output_bindings: HashMap<String, (String, String, String)>,
-    pub(super) planar_subblock_pairs: HashMap<String, PlanarSubblockPair>,
-    /// Mutable prefix slice alias of an `Array2D` row (e.g. `let row = &mut diffused[side][..frames];`):
-    /// maps alias name -> `(array_row_blood_expr, len_blood_expr)`.
-    pub(super) mut_row_slice_aliases: HashMap<String, (String, String)>,
-    pub(super) deref_out_bindings: HashMap<String, (String, String)>,
-    pub(super) mut_ref_aliases: HashMap<String, (ValueType, String)>,
-    /// Immutable `&[f32]` slice parameters (e.g. `packed: &[f32]` in `receive_resource` methods):
-    /// maps param name -> Blood length variable name (`__len_<param>`).
-    pub(super) slice_f32_params: HashMap<String, String>,
-    pub(super) active_opt_input_port: Option<(String, PortSlot)>,
-    pub(super) active_opt_output_ports: HashMap<String, PortSlot>,
-    pub(super) opt_single_output_buf: HashMap<String, String>,
-    pub(super) zero_band_closures: HashSet<String>,
-    pub(super) chunk4_bufs: HashMap<String, (bool, String)>,
-    pub(super) rem4_bufs: HashMap<String, (bool, String)>,
-    pub(super) chunk4_cursor: HashMap<String, (bool, String, String)>,
-    pub(super) local_self_vars: HashSet<String>,
-    pub(super) shadowed_planar_args: HashSet<String>,
-    pub(super) key_planar_active: bool,
-    pub(super) binding_epochs: HashMap<String, u64>,
 }
 
 pub(super) fn block_contains_loop_ctrl(

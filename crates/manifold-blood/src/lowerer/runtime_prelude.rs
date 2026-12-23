@@ -404,6 +404,91 @@ fn next_pow2_min64(v: u64) -> u64 {
     p
 }
 
+@overflow(wrap)
+fn next_pow2_u64(v: u64) -> u64 {
+    if v <= 1u64 { return 1u64 }
+    let p: u64 = 1u64
+    while p < v && p < 0x4000_0000u64 {
+        p = p * 2u64
+    }
+    p
+}
+
+@inline @overflow(wrap)
+fn rem_euclid_i32(x: i32, rhs: i32) -> i32 {
+    if rhs == 0i32 { return 0i32 }
+    if rhs == -1i32 { return 0i32 }
+    let r: i32 = x % rhs
+    let abs_rhs: i32 = if rhs < 0i32 { 0i32 - rhs } else { rhs }
+    if r < 0i32 { r + abs_rhs } else { r }
+}
+
+const F32_BUF_MAX_LEN: u64 = 16_777_216u64
+
+@repr(C) @derive(Copy)
+pub struct F32Buf {
+    ptr: std.ffi.MutPtr<f32>,
+    len: u64,
+}
+
+fn f32_buf_new(len: u64, fill: f32) -> F32Buf needs { RtMem, std.Unsafe } {
+    if len == 0u64 || len > F32_BUF_MAX_LEN {
+        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 0u64 }
+    }
+    let bytes: u64 = len * 4u64
+    let raw: std.ffi.MutPtr<u8> = RtMem.alloc(std.ffi.CSize.from_u64(bytes), std.ffi.CSize.from_u64(16u64))
+    if raw.is_null() {
+        return F32Buf { ptr: std.ffi.MutPtr.null<f32>(), len: 0u64 }
+    }
+    let ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw.raw())
+    let i: u64 = 0u64
+    while i < len {
+        ptr.write_at(i, fill)
+        i += 1u64
+    }
+    F32Buf { ptr: ptr, len: len }
+}
+
+@inline
+fn f32_buf_is_valid(b: F32Buf) -> bool {
+    !b.ptr.is_null() && b.len > 0u64
+}
+
+fn f32_buf_free(mut b: F32Buf) needs { RtMem, std.Unsafe } {
+    if !b.ptr.is_null() && b.len > 0u64 {
+        let raw: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(b.ptr.raw())
+        RtMem.free(raw, std.ffi.CSize.from_u64(b.len * 4u64))
+        b.ptr = std.ffi.MutPtr.null<f32>()
+        b.len = 0u64
+    }
+}
+
+@inline
+fn f32_buf_fill(b: F32Buf, val: f32) needs { std.Unsafe } {
+    if b.ptr.is_null() { return }
+    let i: u64 = 0u64
+    while i < b.len {
+        b.ptr.write_at(i, val)
+        i += 1u64
+    }
+}
+
+@inline
+fn f32_buf_get(b: F32Buf, idx: u64) -> f32 needs { std.Unsafe } {
+    if !b.ptr.is_null() && idx < b.len {
+        b.ptr.read_at(idx)
+    } else {
+        0.0f32
+    }
+}
+
+@inline
+fn f32_buf_set(b: F32Buf, idx: u64, val: f32) needs { std.Unsafe } {
+    if !b.ptr.is_null() && idx < b.len {
+        b.ptr.write_at(idx, val)
+    }
+}
+
 fn ring_new(max_delay: u64) -> Ring needs { RtMem, std.Unsafe } {
     if max_delay > RING_MAX_DELAY_CAP {
         return Ring { buf: std.ffi.MutPtr.null<f32>(), mask: 0u64 }
@@ -523,7 +608,7 @@ fn ring_read(r: Ring, clock: Clock, delay_in: f32) -> f32 needs { std.Unsafe } {
 
 @inline @overflow(wrap)
 fn ring_put_ptr(r: Ring, clock: Clock, ptr: std.ffi.Ptr<f32>, start_in: u64, frames_in: u64) needs { std.Unsafe } {
-    if r.buf.is_null() || r.mask < 63u64 { return }
+    if r.buf.is_null() || r.mask < 63u64 || ptr.is_null() { return }
     let start: u64 = clock.write & r.mask
     let end: u64 = start + frames_in
     if start >= RING_GUARD && end <= r.mask + 1u64 {
@@ -1611,7 +1696,9 @@ fn delay_bank_new(longest: [f32; 8]) -> DelayBank needs { RtMem, std.Unsafe } {
     let failed: bool = false
     let i: u64 = 0u64
     while i < 8u64 {
-        let cap: u64 = std.f32.ceil(longest[i]).to_u64() + 32u64
+        let raw_len: f32 = longest[i]
+        let clamped_len: f32 = if is_finite_f32(raw_len) { max_f32(raw_len, 0.0f32) } else { 0.0f32 }
+        let cap: u64 = std.f32.ceil(clamped_len).to_u64() + 32u64
         let r: Ring = ring_new(cap)
         if !ring_is_valid(r) {
             failed = true

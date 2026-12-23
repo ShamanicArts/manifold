@@ -1281,7 +1281,47 @@ fn main() {
         &mut manifest,
     );
 
-    // 40. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 40. manifold/cv-quantizer (musical scale CV quantizer: u16 bitmasks, i32::rem_euclid, optional Control input)
+    let cvq_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-synth/src/cv_quantizer.rs"))
+            .unwrap();
+    let cvq_rust = manifold_pack_synth::pack::cv_quantizer_factory();
+    compile_and_verify(
+        "crates/manifold-pack-synth/src/cv_quantizer.rs",
+        &cvq_src,
+        &LowerConfig {
+            struct_name: Some("CvQuantizer"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            ..LowerConfig::for_factory("lowered_cv_quantizer", &cvq_rust)
+        },
+        &cvq_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 41. manifold/foa-encoder (First-Order Ambisonics 3D encoder with Doppler F32Buf delay lines + air absorption)
+    let fe_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spatial/src/foa_encoder.rs"))
+            .unwrap();
+    let fe_rust = manifold_pack_spatial::pack::foa_encoder_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spatial/src/foa_encoder.rs",
+        &fe_src,
+        &LowerConfig {
+            struct_name: Some("FoaEncoder"),
+            ..LowerConfig::for_factory("lowered_foa_encoder", &fe_rust)
+        },
+        &fe_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 42. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
