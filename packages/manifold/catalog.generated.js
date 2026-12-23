@@ -811,7 +811,7 @@ export const PORT_CATALOG = {
         "default": 220.0,
         "discrete": false,
         "id": 0,
-        "max": 2000.0,
+        "max": 4200.0,
         "min": 32.0
       },
       {

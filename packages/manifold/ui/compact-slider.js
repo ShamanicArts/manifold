@@ -348,7 +348,7 @@ export function mountCompactSlider(element, spec = {}) {
   });
   element.addEventListener('dblclick', () => setValue(defaultValue, true));
   element.addEventListener('keydown', (event) => {
-    const increment = (step || (max - min) / 100) / (event.shiftKey ? 10 : 1);
+    const increment = step >= 1 ? step : (step || (max - min) / 100) / (event.shiftKey ? 10 : 1);
     const delta =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
         ? increment

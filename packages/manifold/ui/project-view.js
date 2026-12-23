@@ -378,12 +378,15 @@ export function mountProjectView(
         missing.textContent = component.label ?? component.path;
         return missing;
       }
+      const isDiscrete = Boolean(endpoint.discrete || component.discrete);
+      const emitValue = (next) =>
+        send(component.path, isDiscrete ? Math.round(next) : next, operation);
 
       if (
         component.widget === 'toggle' ||
         (!component.widget &&
           !component.choices?.length &&
-          endpoint.discrete &&
+          isDiscrete &&
           endpoint.min === 0 &&
           endpoint.max === 1)
       ) {
@@ -542,20 +545,20 @@ export function mountProjectView(
           min: endpoint.min,
           max: endpoint.max,
           value: endpoint.default,
-          step: endpoint.discrete ? 1 : 0.1,
+          step: isDiscrete ? 1 : 0.1,
           unit: component.unit ?? '',
           format: (v) =>
             formatControlValue(v, {
               min: endpoint.min,
               max: endpoint.max,
-              discrete: endpoint.discrete,
+              discrete: isDiscrete,
               unit: component.unit ?? '',
             }),
           palette: component.style?.accent ? undefined : palKey,
           ...(component.style?.accent
             ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
             : {}),
-          onChange: (next) => send(component.path, next, operation),
+          onChange: emitValue,
         });
         outBindings.push({
           paint: num.paint,
@@ -590,7 +593,7 @@ export function mountProjectView(
                   formatControlValue(v, {
                     min: endpoint.min,
                     max: endpoint.max,
-                    discrete: endpoint.discrete,
+                    discrete: isDiscrete,
                     unit,
                   });
         const fader = mountFader(row, {
@@ -599,12 +602,12 @@ export function mountProjectView(
             ? { minDb: endpoint.min, maxDb: endpoint.max }
             : { min: endpoint.min, max: endpoint.max, scale: component.scale ?? 'linear' }),
           value: endpoint.default,
-          step: endpoint.discrete ? 1 : 0,
+          step: isDiscrete ? 1 : 0,
           format: formatFaderVal,
           height: component.height ?? UI_METRICS.faderHeight,
           showMeter: component.showMeter !== false,
           palette: palKey,
-          onChange: (next) => send(component.path, next, operation),
+          onChange: emitValue,
         });
         outBindings.push({
           paint: fader.paint,
@@ -637,7 +640,7 @@ export function mountProjectView(
           formatControlValue(v, {
             min: endpoint.min,
             max: endpoint.max,
-            discrete: endpoint.discrete,
+            discrete: isDiscrete,
             unit: component.unit ?? '',
           });
         const donut = mountDonut(row, {
@@ -646,7 +649,7 @@ export function mountProjectView(
           valueText: fmt(endpoint.default),
           palette: component.style?.accent ? undefined : palKey,
           ...(component.style?.accent ? { ringColour: component.style.accent } : {}),
-          onSeek: (unit) => send(component.path, fromUnit(unit), operation),
+          onSeek: (unit) => emitValue(fromUnit(unit)),
         });
         outBindings.push({
           paint: donut.paint,
@@ -672,7 +675,7 @@ export function mountProjectView(
                 formatControlValue(v, {
                   min: endpoint.min,
                   max: endpoint.max,
-                  discrete: endpoint.discrete,
+                  discrete: isDiscrete,
                   unit: component.unit ?? '',
                 });
         const knob = mountKnob(row, {
@@ -680,7 +683,7 @@ export function mountProjectView(
           min: endpoint.min,
           max: endpoint.max,
           value: endpoint.default,
-          step: endpoint.discrete ? 1 : 0,
+          step: isDiscrete ? 1 : 0,
           scale: component.scale ?? 'linear',
           unit: component.unit ?? '',
           format: formatVal,
@@ -688,7 +691,7 @@ export function mountProjectView(
           ...(component.style?.accent
             ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
             : {}),
-          onChange: (next) => send(component.path, next, operation),
+          onChange: emitValue,
         });
         outBindings.push({
           paint: knob.paint,
@@ -714,7 +717,7 @@ export function mountProjectView(
               formatControlValue(v, {
                 min: endpoint.min,
                 max: endpoint.max,
-                discrete: endpoint.discrete,
+                discrete: isDiscrete,
                 unit: component.unit ?? '',
               });
       const slider = mountCompactSlider(row, {
@@ -722,7 +725,7 @@ export function mountProjectView(
         min: endpoint.min,
         max: endpoint.max,
         value: endpoint.default,
-        step: endpoint.discrete ? 1 : 0,
+        step: isDiscrete ? 1 : 0,
         scale: component.scale ?? 'linear',
         format: formatSliderVal,
         palette: component.style?.accent ? undefined : palKey,
@@ -736,7 +739,7 @@ export function mountProjectView(
             }
           : {}),
       });
-      slider.onChange((next) => send(component.path, next, operation));
+      slider.onChange(emitValue);
       outBindings.push({
         paint: slider.paint,
         sync: (st) => {
