@@ -21,6 +21,7 @@ pub(super) fn lower_block(
     let snap = ctx.snapshot_scope();
     let saved_field_init = std::mem::replace(&mut ctx.in_primary_struct_field_init, false);
     let saved_ctor_ret = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
+    let saved_fn_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
     let res = lower_block_inner(
         block,
         ctx,
@@ -28,7 +29,9 @@ pub(super) fn lower_block(
         expected_tail,
         saved_field_init,
         saved_ctor_ret,
+        saved_fn_tail,
     );
+    ctx.in_fn_tail_expr = saved_fn_tail;
     ctx.in_primary_struct_field_init = saved_field_init;
     ctx.in_ctor_return_expr = saved_ctor_ret;
     ctx.restore_scope(snap);
@@ -172,6 +175,14 @@ pub(super) fn infer_unsuffixed_local_from_stmts(
             Expr::Paren(ep) => {
                 return scan_expr(vname, is_float, &ep.expr, ctx);
             }
+            Expr::Field(ef) => {
+                return scan_expr(vname, is_float, &ef.base, ctx);
+            }
+            Expr::Return(er) => {
+                if let Some(e) = &er.expr {
+                    return scan_expr(vname, is_float, e, ctx);
+                }
+            }
             Expr::MethodCall(mc) => {
                 if let Some(vt) = scan_expr(vname, is_float, &mc.receiver, ctx) {
                     return Some(vt);
@@ -277,6 +288,10 @@ fn infer_none_local_opt_type(vname: &str, stmts: &[Stmt], ctx: &EmitCtx) -> Opti
                         Some(ValueType::Elem(ElemType::U64)) => return Some(ValueType::OptU64),
                         Some(ValueType::Elem(ElemType::U8)) => return Some(ValueType::OptU8),
                         Some(ValueType::Elem(ElemType::F32)) => return Some(ValueType::OptF32),
+                        Some(ValueType::Elem(ElemType::F64)) => return Some(ValueType::OptF64),
+                        Some(ValueType::Elem(ElemType::PartialSet)) => {
+                            return Some(ValueType::OptPartialSet);
+                        }
                         Some(ValueType::Elem(ElemType::Helper(hidx))) => {
                             return Some(ValueType::OptHelper(hidx));
                         }
@@ -940,6 +955,7 @@ pub(super) fn lower_block_inner(
     expected_tail: Option<ValueType>,
     tail_field_init: bool,
     tail_ctor_ret: bool,
+    tail_fn_body: bool,
 ) -> Result<String, LowerError> {
     let mut s = String::new();
     let pad = "    ".repeat(indent);
@@ -991,6 +1007,8 @@ pub(super) fn lower_block_inner(
                 );
                 let prev_cr =
                     std::mem::replace(&mut ctx.in_ctor_return_expr, is_tail && tail_ctor_ret);
+                let prev_fn_tail =
+                    std::mem::replace(&mut ctx.in_fn_tail_expr, is_tail && tail_fn_body);
                 let stmt_res = lower_stmt_expr(expr, ctx, indent, tail_ty);
                 let expr_res = match stmt_res {
                     Ok(Some(stmt_code)) => {
@@ -1006,6 +1024,7 @@ pub(super) fn lower_block_inner(
                     },
                     Err(e) => Err(e),
                 };
+                ctx.in_fn_tail_expr = prev_fn_tail;
                 ctx.in_primary_struct_field_init = prev_fi;
                 ctx.in_ctor_return_expr = prev_cr;
                 expr_res?;
@@ -2528,6 +2547,104 @@ pub(super) fn lower_local(
                  {pad}}}\n"
             )));
         }
+        // Handle `let Some(x) = opt_val else { ... };` for `OptPartialSet` / `OptF32` / `OptF64` / `OptU8` / `OptU64` / `OptHelper`.
+        if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &local.pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Some(
+                opt_ty @ (ValueType::OptPartialSet
+                | ValueType::OptF32
+                | ValueType::OptF64
+                | ValueType::OptU8
+                | ValueType::OptU64
+                | ValueType::OptHelper(_)),
+            ) = infer_expr_type(&init.expr, ctx)
+        {
+            let inner_vt = match opt_ty {
+                ValueType::OptPartialSet => ValueType::Elem(ElemType::PartialSet),
+                ValueType::OptF32 => ValueType::Elem(ElemType::F32),
+                ValueType::OptF64 => ValueType::Elem(ElemType::F64),
+                ValueType::OptU8 => ValueType::Elem(ElemType::U8),
+                ValueType::OptU64 => ValueType::Elem(ElemType::U64),
+                ValueType::OptHelper(h) => ValueType::Elem(ElemType::Helper(h)),
+                _ => unreachable!(),
+            };
+            if inner_vt.contains_heap(&ctx.helpers) {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`let Some(...) = ... else` over heap-owning Option is unsupported".into(),
+                ));
+            }
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "let-else option binding")?;
+            let opt_s = lower_expr(&init.expr, ctx, Some(opt_ty))?;
+            let snap = ctx.snapshot_scope();
+            let diverge_res = match &**diverge_expr {
+                Expr::Block(ExprBlock { block, .. }) => lower_block(block, ctx, indent + 1, None),
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, None)? {
+                        Ok(st)
+                    } else {
+                        let e = lower_expr(other, ctx, None)?;
+                        Ok(format!("{pad}    {e}\n"))
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            let diverge_body = diverge_res?;
+            let lid = ctx.alloc_loop_id();
+            let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
+            let inner_ty_s = inner_vt.blood_name(&ctx.helpers);
+            ctx.record_local_rebind(&bname);
+            let blood_bname = bind_blood_local_name(&bname, ctx, "let-else option binding")?;
+            ctx.var_types.insert(bname, inner_vt);
+            return Ok(Some(format!(
+                "{pad}let __leo_{lid}: {opt_ty_s} = {opt_s}\n\
+                 {pad}if !__leo_{lid}.0 {{\n\
+                 {diverge_body}\
+                 {pad}}}\n\
+                 {pad}let {blood_bname}: {inner_ty_s} = __leo_{lid}.1\n"
+            )));
+        }
+        // Handle `let Some(first) = frames.first() else { ... };` for `&[TemporalFrame]` slice param.
+        if let Pat::TupleStruct(PatTupleStruct { path, elems, .. }) = &local.pat
+            && path.segments.last().is_some_and(|s| s.ident == "Some")
+            && elems.len() == 1
+            && let Pat::Ident(bpat) = &elems[0]
+            && let Expr::MethodCall(mc_f) = &*init.expr
+            && mc_f.method == "first"
+            && mc_f.args.is_empty()
+            && let Some(sname) = expr_ident_name(&mc_f.receiver)
+            && let Some(len_var) = ctx.slice_tf_params.get(&sname).cloned()
+        {
+            let bname = bpat.ident.to_string();
+            reject_reserved_ident(&bname, ctx, "let-else temporal first binding")?;
+            let snap = ctx.snapshot_scope();
+            let diverge_res = match &**diverge_expr {
+                Expr::Block(ExprBlock { block, .. }) => lower_block(block, ctx, indent + 1, None),
+                other => {
+                    if let Some(st) = lower_stmt_expr(other, ctx, indent + 1, None)? {
+                        Ok(st)
+                    } else {
+                        let e = lower_expr(other, ctx, None)?;
+                        Ok(format!("{pad}    {e}\n"))
+                    }
+                }
+            };
+            ctx.restore_scope(snap);
+            let diverge_body = diverge_res?;
+            ctx.record_local_rebind(&bname);
+            let blood_bname =
+                bind_blood_local_name(&bname, ctx, "let-else temporal first binding")?;
+            ctx.var_types
+                .insert(bname, ValueType::Elem(ElemType::TemporalFrame));
+            return Ok(Some(format!(
+                "{pad}if {len_var} == 0u64 {{\n\
+                 {diverge_body}\
+                 {pad}}}\n\
+                 {pad}let {blood_bname}: TemporalFrame = temporal_frame_buf_get({sname}, 0u64)\n"
+            )));
+        }
         return Err(LowerError::UnsupportedConstruct(
             "unsupported `let ... else` pattern".into(),
         ));
@@ -3088,6 +3205,29 @@ pub(super) fn lower_stmt_expr(
                          {pad}if __oc_{lid} == 0u64 {{ {p0}.write_at({fr_s}, {val_s}) }} else {{ {p1}.write_at({fr_s}, {val_s}) }}\n"
                     )));
                 }
+            }
+            // Field assignment into a preallocated `TemporalFrameBuf` (`self.frames[idx].partials = set;`).
+            if let Expr::Field(syn::ExprField {
+                base,
+                member: Member::Named(fid),
+                ..
+            }) = &**left
+                && let Expr::Index(ExprIndex {
+                    expr: arr, index, ..
+                }) = &**base
+                && infer_expr_type(arr, ctx) == Some(ValueType::Elem(ElemType::TemporalFrameBuf))
+            {
+                let buf_s = lower_expr(arr, ctx, None)?;
+                let idx_s = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                let target_ty = infer_expr_type(left, ctx);
+                let val_s = lower_expr(right, ctx, target_ty)?;
+                let lid = ctx.alloc_loop_id();
+                return Ok(Some(format!(
+                    "{pad}let __tfi_{lid}: u64 = {idx_s}\n\
+                     {pad}let __tfv_{lid}: TemporalFrame = temporal_frame_buf_get({buf_s}, __tfi_{lid})\n\
+                     {pad}__tfv_{lid}.{fid} = {val_s}\n\
+                     {pad}temporal_frame_buf_set(mut {buf_s}, __tfi_{lid}, __tfv_{lid})\n"
+                )));
             }
             // Indexed write into a preallocated `F32Buf` / `U64Buf` (`self.delay_l[wp] = val;`).
             if let Expr::Index(ExprIndex {
@@ -4676,7 +4816,7 @@ pub(super) fn lower_if(
                     .collect();
                 // `if [pre &&] let Some(insert) = insert [&& post]` where `insert` is a 2-ch optional stereo input port
                 if is_input
-                    && slot.chan_count == 2
+                    && slot.blood_ptrs.len() == 2
                     && let Pat::Ident(in_pat) = &elems[0]
                 {
                     let iname = in_pat.ident.to_string();
@@ -4721,32 +4861,33 @@ pub(super) fn lower_if(
                         &pad,
                     );
                 }
-                let bindings: Option<Vec<(String, String)>> = match (&elems[0], slot.chan_count) {
-                    (Pat::Ident(cv_pat), 1) => {
-                        Some(vec![(cv_pat.ident.to_string(), slot.blood_ptrs[0].clone())])
-                    }
-                    (
-                        Pat::Slice(PatSlice {
-                            elems: slice_elems, ..
-                        }),
-                        n,
-                    ) if slice_elems.len() == n => {
-                        let mut out = Vec::with_capacity(n);
-                        let mut ok = true;
-                        for (sp, ptr) in slice_elems.iter().zip(&slot.blood_ptrs) {
-                            match sp {
-                                Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
-                                Pat::Wild(_) => {}
-                                _ => {
-                                    ok = false;
-                                    break;
+                let bindings: Option<Vec<(String, String)>> =
+                    match (&elems[0], slot.blood_ptrs.len()) {
+                        (Pat::Ident(cv_pat), 1) => {
+                            Some(vec![(cv_pat.ident.to_string(), slot.blood_ptrs[0].clone())])
+                        }
+                        (
+                            Pat::Slice(PatSlice {
+                                elems: slice_elems, ..
+                            }),
+                            n,
+                        ) if slice_elems.len() == n => {
+                            let mut out = Vec::with_capacity(n);
+                            let mut ok = true;
+                            for (sp, ptr) in slice_elems.iter().zip(&slot.blood_ptrs) {
+                                match sp {
+                                    Pat::Ident(pi) => out.push((pi.ident.to_string(), ptr.clone())),
+                                    Pat::Wild(_) => {}
+                                    _ => {
+                                        ok = false;
+                                        break;
+                                    }
                                 }
                             }
+                            ok.then_some(out)
                         }
-                        ok.then_some(out)
-                    }
-                    _ => None,
-                };
+                        _ => None,
+                    };
                 if let Some(bindings) = bindings {
                     for (bname, _) in &bindings {
                         reject_reserved_ident(bname, ctx, "optional port binding")?;

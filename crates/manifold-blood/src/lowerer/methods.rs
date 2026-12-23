@@ -381,17 +381,22 @@ fn try_lower_method_p1(
         )));
     }
 
-    // `opt.unwrap_or(default)` on `OptF32`, `OptF64`, `OptU8`, or `OptU64` -> `(bool, T)` unwrap
+    // `opt.unwrap_or(default)` on `OptF32`, `OptF64`, `OptU8`, `OptU64`, or `OptPartialSet` -> `(bool, T)` unwrap
     if method == "unwrap_or"
         && mc.args.len() == 1
         && let Some(
-            opt_ty @ (ValueType::OptF32 | ValueType::OptF64 | ValueType::OptU8 | ValueType::OptU64),
+            opt_ty @ (ValueType::OptF32
+            | ValueType::OptF64
+            | ValueType::OptU8
+            | ValueType::OptU64
+            | ValueType::OptPartialSet),
         ) = infer_expr_type(&mc.receiver, ctx)
     {
         let inner_elem = match opt_ty {
             ValueType::OptU8 => ElemType::U8,
             ValueType::OptU64 => ElemType::U64,
             ValueType::OptF64 => ElemType::F64,
+            ValueType::OptPartialSet => ElemType::PartialSet,
             _ => ElemType::F32,
         };
         let recv_s = lower_expr(&mc.receiver, ctx, Some(opt_ty))?;
@@ -400,6 +405,76 @@ fn try_lower_method_p1(
         let opt_ty_s = opt_ty.blood_name(&ctx.helpers);
         return Ok(Some(format!(
             "{{ let __of_{lid}: {opt_ty_s} = {recv_s}\n if __of_{lid}.0 {{ __of_{lid}.1 }} else {{ {def_s} }} }}"
+        )));
+    }
+
+    // `arr.get_mut(idx).map(|slot| body).unwrap_or(default)` on non-heap fixed `[T; N]`.
+    // Early `return` inside `body` is permitted strictly when this expression is the function's
+    // top-level tail expression (where `Some(v).unwrap_or(def) == v` matches enclosing `return v`).
+    if method == "unwrap_or"
+        && mc.args.len() == 1
+        && let Expr::MethodCall(mc_map) = &*mc.receiver
+        && mc_map.method == "map"
+        && mc_map.args.len() == 1
+        && let Expr::MethodCall(mc_gm) = &*mc_map.receiver
+        && mc_gm.method == "get_mut"
+        && mc_gm.args.len() == 1
+        && let Some(ValueType::Array(elem_ty, arr_n)) = infer_expr_type(&mc_gm.receiver, ctx)
+        && !ValueType::Elem(elem_ty).contains_heap(&ctx.helpers)
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
+        && inputs.len() == 1
+        && let Pat::Ident(slot_pat) = &inputs[0]
+    {
+        if expr_contains_return(body) && !ctx.in_fn_tail_expr {
+            return Err(LowerError::UnsupportedConstruct(
+                "`return` inside `get_mut().map().unwrap_or()` is only supported at function tail"
+                    .into(),
+            ));
+        }
+        let slot_name = slot_pat.ident.to_string();
+        reject_reserved_ident(&slot_name, ctx, "get_mut map param")?;
+        if let Some(root) = expr_place_root_ident(&mc_gm.receiver)
+            && !root.starts_with("__")
+            && root != "self"
+        {
+            let mut inner_bound = std::collections::HashSet::new();
+            collect_bound_idents_expr(body, &mut inner_bound);
+            if slot_name == root || inner_bound.contains(&root) {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "`get_mut().map()` closure shadows receiver `{root}`"
+                )));
+            }
+        }
+        let arr_s = lower_expr(&mc_gm.receiver, ctx, None)?;
+        let idx_s = lower_expr(&mc_gm.args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+        let def_ty = expected
+            .or_else(|| infer_expr_type(&mc.args[0], ctx))
+            .or(Some(ValueType::Elem(ElemType::Bool)));
+        let def_s = lower_expr(&mc.args[0], ctx, def_ty)?;
+        let lid = ctx.alloc_loop_id();
+        let snap = ctx.snapshot_scope();
+        let saved_tail = std::mem::replace(&mut ctx.in_fn_tail_expr, false);
+        ctx.record_local_rebind(&slot_name);
+        ctx.var_types
+            .insert(slot_name.clone(), ValueType::Elem(elem_ty));
+        ctx.mut_ref_aliases.insert(
+            slot_name,
+            (ValueType::Elem(elem_ty), format!("{arr_s}[__gmu_{lid}]")),
+        );
+        let body_res = match &**body {
+            Expr::Block(eb) => lower_block(&eb.block, ctx, 2, def_ty),
+            other => lower_expr(other, ctx, def_ty).map(|s| format!("        {s}\n")),
+        };
+        ctx.in_fn_tail_expr = saved_tail;
+        ctx.restore_scope(snap);
+        let body_s = body_res?;
+        return Ok(Some(format!(
+            "{{ let __gmu_{lid}: u64 = {idx_s}\n\
+             if __gmu_{lid} < {arr_n}u64 {{\n\
+             {body_s}\
+             }} else {{\n\
+                 {def_s}\n\
+             }} }}"
         )));
     }
 
@@ -1237,7 +1312,7 @@ fn try_lower_method_p2(
         )));
     }
 
-    // `ARR.iter().map(|x| body).sum()` on fixed-size array
+    // `ARR[..lim].iter().map(|x| body).sum()` and `ARR.iter().map(|x| body).sum()` on fixed-size array
     if method == "sum"
         && mc.args.is_empty()
         && let Expr::MethodCall(mc_map) = &*mc.receiver
@@ -1246,7 +1321,6 @@ fn try_lower_method_p2(
         && let Expr::MethodCall(mc_iter) = &*mc_map.receiver
         && mc_iter.method == "iter"
         && mc_iter.args.is_empty()
-        && let Some(ValueType::Array(el, n)) = infer_expr_type(&mc_iter.receiver, ctx)
         && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc_map.args[0]
         && inputs.len() == 1
         && let Some(xname) = match &inputs[0] {
@@ -1258,34 +1332,124 @@ fn try_lower_method_p2(
             _ => None,
         }
     {
-        reject_reserved_ident(&xname, ctx, "array map sum param")?;
-        let arr_s = lower_expr(&mc_iter.receiver, ctx, None)?;
-        let acc_elem = expected.and_then(ValueType::scalar).unwrap_or(el);
-        let acc_ty = ValueType::Elem(acc_elem);
+        let arr_and_lim =
+            if let Some(ValueType::Array(el, n)) = infer_expr_type(&mc_iter.receiver, ctx) {
+                Some((&*mc_iter.receiver, el, n, None))
+            } else if let Expr::Index(ExprIndex {
+                expr: arr_e, index, ..
+            }) = &*mc_iter.receiver
+                && let Expr::Range(ExprRange {
+                    start: None,
+                    limits: RangeLimits::HalfOpen(_),
+                    end: Some(end_e),
+                    ..
+                }) = &**index
+                && let Some(ValueType::Array(el, n)) = infer_expr_type(arr_e, ctx)
+            {
+                Some((&**arr_e, el, n, Some(&**end_e)))
+            } else {
+                None
+            };
+        if let Some((arr_e, el, n, lim_opt)) = arr_and_lim {
+            reject_reserved_ident(&xname, ctx, "array map sum param")?;
+            let arr_s = lower_expr(arr_e, ctx, None)?;
+            let lim_s = match lim_opt {
+                Some(le) => {
+                    let ls = lower_expr(le, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    format!("min_u64({ls}, {n}u64)")
+                }
+                None => format!("{n}u64"),
+            };
+            let acc_elem = expected.and_then(ValueType::scalar).unwrap_or(el);
+            let acc_ty = ValueType::Elem(acc_elem);
+            let lid = ctx.alloc_loop_id();
+            let snap = ctx.snapshot_scope();
+            ctx.record_local_rebind(&xname);
+            ctx.var_types.insert(xname.clone(), ValueType::Elem(el));
+            let body_res = lower_expr(body, ctx, Some(acc_ty));
+            ctx.restore_scope(snap);
+            let body_s = body_res?;
+            let zero = if acc_elem == ElemType::F64 {
+                "0.0"
+            } else {
+                "0.0f32"
+            };
+            return Ok(Some(format!(
+                "{{ let __asa_{lid} = {arr_s}\n\
+                 let __asn_{lid}: u64 = {lim_s}\n\
+                 let __asum_{lid}: {} = {zero}\n\
+                 let __asi_{lid}: u64 = 0u64\n\
+                 while __asi_{lid} < __asn_{lid} {{\n\
+                     let {xname}: {} = __asa_{lid}[__asi_{lid}]\n\
+                     __asum_{lid} = __asum_{lid} + ({body_s})\n\
+                     __asi_{lid} += 1u64\n\
+                 }}\n\
+                 __asum_{lid} }}",
+                acc_elem.blood_name(&ctx.helpers),
+                el.blood_name(&ctx.helpers),
+            )));
+        }
+    }
+
+    // `(lo..hi).all(|v| pred)` / `(lo..hi).any(|v| pred)` on integer ranges
+    if matches!(method, "all" | "any")
+        && mc.args.len() == 1
+        && let Expr::Paren(ExprParen { expr: inner, .. }) = &*mc.receiver
+        && let Expr::Range(ExprRange {
+            start: Some(lo),
+            limits,
+            end: Some(hi),
+            ..
+        }) = &**inner
+        && let Expr::Closure(ExprClosure { inputs, body, .. }) = &mc.args[0]
+        && inputs.len() == 1
+        && let Pat::Ident(PatIdent { ident: k_ident, .. }) = &inputs[0]
+    {
+        let kname = k_ident.to_string();
+        reject_reserved_ident(&kname, ctx, "range all/any param")?;
+        let idx_elem = infer_expr_type(lo, ctx)
+            .or_else(|| infer_expr_type(hi, ctx))
+            .and_then(ValueType::scalar)
+            .unwrap_or(ElemType::U64);
+        let idx_ty = ValueType::Elem(idx_elem);
+        let lo_s = lower_expr(lo, ctx, Some(idx_ty))?;
+        let hi_s = lower_expr(hi, ctx, Some(idx_ty))?;
         let lid = ctx.alloc_loop_id();
         let snap = ctx.snapshot_scope();
-        ctx.record_local_rebind(&xname);
-        ctx.var_types.insert(xname.clone(), ValueType::Elem(el));
-        let body_res = lower_expr(body, ctx, Some(acc_ty));
+        ctx.record_local_rebind(&kname);
+        ctx.var_types.insert(kname.clone(), idx_ty);
+        let pred_res = lower_expr(body, ctx, Some(ValueType::Elem(ElemType::Bool)));
         ctx.restore_scope(snap);
-        let body_s = body_res?;
-        let zero = if acc_elem == ElemType::F64 {
-            "0.0"
-        } else {
-            "0.0f32"
+        let pred_s = pred_res?;
+        let cmp = match limits {
+            RangeLimits::HalfOpen(_) => "<",
+            RangeLimits::Closed(_) => "<=",
         };
+        let one = match idx_elem {
+            ElemType::I32 => "1i32",
+            ElemType::I64 => "1i64",
+            ElemType::U32 => "1u32",
+            _ => "1u64",
+        };
+        let idx_bt = idx_elem.blood_name(&ctx.helpers);
+        let is_all = method == "all";
+        let init_val = if is_all { "true" } else { "false" };
+        let short_cond = if is_all {
+            format!("!({pred_s})")
+        } else {
+            pred_s
+        };
+        let hit_val = if is_all { "false" } else { "true" };
         return Ok(Some(format!(
-            "{{ let __asa_{lid} = {arr_s}\n\
-             let __asum_{lid}: {} = {zero}\n\
-             let __asi_{lid}: u64 = 0u64\n\
-             while __asi_{lid} < {n}u64 {{\n\
-                 let {xname}: {} = __asa_{lid}[__asi_{lid}]\n\
-                 __asum_{lid} = __asum_{lid} + ({body_s})\n\
-                 __asi_{lid} += 1u64\n\
+            "{{ let __ra_ok_{lid}: bool = {init_val}\n\
+             let __ra_end_{lid}: {idx_bt} = {hi_s}\n\
+             let __ra_i_{lid}: {idx_bt} = {lo_s}\n\
+             while __ra_i_{lid} {cmp} __ra_end_{lid} {{\n\
+                 let {kname}: {idx_bt} = __ra_i_{lid}\n\
+                 if {short_cond} {{ __ra_ok_{lid} = {hit_val}; break }}\n\
+                 __ra_i_{lid} += {one}\n\
              }}\n\
-             __asum_{lid} }}",
-            acc_elem.blood_name(&ctx.helpers),
-            el.blood_name(&ctx.helpers),
+             __ra_ok_{lid} }}"
         )));
     }
 
@@ -3002,6 +3166,17 @@ fn lower_method_call_tail(
             }
             (ElemType::QuadraturePhasor, "step") => {
                 return Ok(format!("quad_phasor_step(mut {recv})"));
+            }
+            (ElemType::PartialSet, "validate") if mc.args.is_empty() => {
+                return Ok(format!("partial_set_validate({recv})"));
+            }
+            (ElemType::TemporalFrameBuf, "len") if mc.args.is_empty() => {
+                if let Some(aname) = expr_ident_name(&mc.receiver)
+                    && let Some(len_var) = ctx.slice_tf_params.get(&aname)
+                {
+                    return Ok(len_var.clone());
+                }
+                return Ok(format!("{recv}.len"));
             }
             (ElemType::Decimator2x, "reset") => {
                 return Ok(format!("decimator2x_reset(mut {recv})"));

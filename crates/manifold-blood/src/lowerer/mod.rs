@@ -30,8 +30,8 @@ use syn::{
 };
 
 use runtime_prelude::{
-    BLOOD_ADAA_HELPERS, BLOOD_OVERSAMPLE_HELPERS, BLOOD_RUNTIME_HELPERS, BLOOD_SIMD4_HELPERS,
-    BLOOD_TANK_HELPERS, RT_MEM_C,
+    BLOOD_ADAA_HELPERS, BLOOD_OVERSAMPLE_HELPERS, BLOOD_PARTIALS_HELPERS, BLOOD_RUNTIME_HELPERS,
+    BLOOD_SIMD4_HELPERS, BLOOD_TANK_HELPERS, RT_MEM_C,
 };
 
 /// Reason the lowerer declined to lower a Rust DSP source file (keep on Rust).
@@ -128,6 +128,40 @@ pub struct LowerResourceSpec {
     pub method: String,
 }
 
+/// Input `SignalKind::Partials` hook executed before `process_planar` whenever a new revision
+/// arrives on `port_idx` (e.g. `SineBank::load_partials`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerPartialsInputHook {
+    pub port_idx: usize,
+    pub method: String,
+}
+
+/// `resource::PARTIAL_SET` receiver parsed via `parse_partial_resource(meta, data)` and
+/// forwarded to an `impl Struct` method (`fn(&mut self, set: PartialSet) -> bool` when
+/// `slot` is `Some(s)`, or `fn(&mut self, index: usize, set: PartialSet) -> bool` when `None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerPartialResourceSpec {
+    pub slot: Option<u32>,
+    pub method: String,
+}
+
+/// Post-constructor initialization hook emitted inside `manifold_node_create` (and `@budget` test).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LowerPostCtor<'a> {
+    #[default]
+    None,
+    /// Preload the canonical 440 Hz single-sine `PartialSet` via `dsp_{method}(mut dsp, set)`
+    /// (matching `SineBankFactory::prepare`).
+    PreloadSingleSine(&'a str),
+}
+
+/// Zero-argument `apply_command` dispatch binding (`opcode == op && args.is_empty()` -> `dsp_{method}(mut dsp)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LowerCommandSpec {
+    pub opcode: u32,
+    pub method: String,
+}
+
 /// Configuration for lowering one Rust DSP source file into a Blood `manifold-node-v1` package.
 #[derive(Clone, Debug)]
 pub struct LowerConfig<'a> {
@@ -151,6 +185,14 @@ pub struct LowerConfig<'a> {
     pub always_active: bool,
     /// Optional `manifold_node_receive_resource` bindings (e.g. `TAP_TABLE`, `MODAL_TABLE`).
     pub resource_receivers: Vec<LowerResourceSpec>,
+    /// Optional `resource::PARTIAL_SET` receiver parsed into a `PartialSet`.
+    pub partial_resource: Option<LowerPartialResourceSpec>,
+    /// Optional input `SignalKind::Partials` hook executed before `process_planar`.
+    pub partials_input_hook: Option<LowerPartialsInputHook>,
+    /// Optional post-constructor hook (e.g. preloading a single 440 Hz sine partial).
+    pub post_ctor: LowerPostCtor<'a>,
+    /// Optional zero-arg `apply_command` bindings (e.g. `TemporalResynth::clear`).
+    pub commands: Vec<LowerCommandSpec>,
     /// Optional companion Rust helper modules in the same crate (e.g. `splicer.rs` for `pitch-shifter`/`shimmer`).
     /// Duplicate struct, const, or free-function names across files fail closed.
     pub extra_sources: Vec<&'a str>,
@@ -172,6 +214,10 @@ impl<'a> LowerConfig<'a> {
             capabilities: factory.capabilities(),
             always_active: factory.always_active(),
             resource_receivers: Vec::new(),
+            partial_resource: None,
+            partials_input_hook: None,
+            post_ctor: LowerPostCtor::None,
+            commands: Vec::new(),
             extra_sources: Vec::new(),
         }
     }
@@ -190,6 +236,10 @@ impl<'a> LowerConfig<'a> {
             capabilities: NodeCapabilities::NONE,
             always_active: false,
             resource_receivers: Vec::new(),
+            partial_resource: None,
+            partials_input_hook: None,
+            post_ctor: LowerPostCtor::None,
+            commands: Vec::new(),
             extra_sources: Vec::new(),
         }
     }
@@ -246,6 +296,7 @@ enum HeapFieldKind {
     Ring,
     F32Buf,
     U64Buf,
+    TemporalFrameBuf,
     BlockAllpass,
     DelayBank,
     Helper(usize),
@@ -272,6 +323,7 @@ fn classify_heap_field(
             ElemType::Ring => Some(HeapFieldKind::Ring),
             ElemType::F32Buf => Some(HeapFieldKind::F32Buf),
             ElemType::U64Buf => Some(HeapFieldKind::U64Buf),
+            ElemType::TemporalFrameBuf => Some(HeapFieldKind::TemporalFrameBuf),
             ElemType::BlockAllpass => Some(HeapFieldKind::BlockAllpass),
             ElemType::DelayBank => Some(HeapFieldKind::DelayBank),
             ElemType::Helper(hidx) if helpers[hidx].owns_heap => Some(HeapFieldKind::Helper(hidx)),
@@ -318,6 +370,7 @@ fn emit_heap_valid_and_drop(
                 HeapFieldKind::Ring => "ring_is_valid".to_string(),
                 HeapFieldKind::F32Buf => "f32_buf_is_valid".to_string(),
                 HeapFieldKind::U64Buf => "u64_buf_is_valid".to_string(),
+                HeapFieldKind::TemporalFrameBuf => "temporal_frame_buf_is_valid".to_string(),
                 HeapFieldKind::BlockAllpass => "block_allpass_is_valid".to_string(),
                 HeapFieldKind::DelayBank => "delay_bank_is_valid".to_string(),
                 HeapFieldKind::Helper(hidx) => format!("h_{}_is_valid", helpers[*hidx].name),
@@ -364,6 +417,7 @@ fn emit_heap_valid_and_drop(
                 HeapFieldKind::Ring => "ring_free".to_string(),
                 HeapFieldKind::F32Buf => "f32_buf_free".to_string(),
                 HeapFieldKind::U64Buf => "u64_buf_free".to_string(),
+                HeapFieldKind::TemporalFrameBuf => "temporal_frame_buf_drop".to_string(),
                 HeapFieldKind::BlockAllpass => "block_allpass_free".to_string(),
                 HeapFieldKind::DelayBank => "delay_bank_free".to_string(),
                 HeapFieldKind::Helper(hidx) => format!("h_{}_drop", helpers[*hidx].name),
@@ -941,6 +995,12 @@ fn collect_imported_ring_consts(
                 int_consts.insert("CHUNK".into(), 32);
                 aliased_chunks.push("CHUNK".into());
             }
+            "MAX_PARTIALS" => {
+                int_consts.insert("MAX_PARTIALS".into(), 32);
+            }
+            "MAX_TEMPORAL_FRAMES" => {
+                int_consts.insert("MAX_TEMPORAL_FRAMES".into(), 128);
+            }
             "LINES" if in_tank_mod => {
                 int_consts.insert("LINES".into(), 8);
                 imported_tank_consts.insert("LINES".into());
@@ -1059,7 +1119,9 @@ fn lower_rust_dsp_to_blood_inner(
     //    `use` imports (for `std::f64::consts::PI`), free helper functions, the primary DSP
     //    struct, and any same-file / companion-file helper structs.
     let mut consts: Vec<&ItemConst> = Vec::new();
+    let mut extra_const_names: HashSet<String> = HashSet::new();
     let mut free_fns: Vec<&ItemFn> = Vec::new();
+    let mut extra_free_fn_names: HashSet<String> = HashSet::new();
     let mut slice_free_fns: HashMap<String, syn::ItemFn> = HashMap::new();
     let mut int_consts: HashMap<String, usize> = HashMap::new();
     let mut aliased_chunks: Vec<String> = Vec::new();
@@ -1172,6 +1234,9 @@ fn lower_rust_dsp_to_blood_inner(
                         continue;
                     }
                     consts.push(c);
+                    if !is_primary_file {
+                        extra_const_names.insert(cname);
+                    }
                 }
                 Item::Enum(en) => {
                     let ename = en.ident.to_string();
@@ -1188,8 +1253,8 @@ fn lower_rust_dsp_to_blood_inner(
                         matches!(
                             arg,
                             FnArg::Typed(pt)
-                                if is_f32_slice_ref(&pt.ty, false)
-                                    || is_f32_slice_ref(&pt.ty, true)
+                                if typed_slice_ref_elem(&pt.ty, false).is_some()
+                                    || typed_slice_ref_elem(&pt.ty, true).is_some()
                         )
                     });
                     if !seen_fn_names.insert(fname.clone()) {
@@ -1219,6 +1284,9 @@ fn lower_rust_dsp_to_blood_inner(
                     if has_any_slice_param {
                         slice_free_fns.insert(fname, f.clone());
                     } else {
+                        if !is_primary_file {
+                            extra_free_fn_names.insert(fname);
+                        }
                         free_fns.push(f);
                     }
                 }
@@ -1328,6 +1396,93 @@ fn lower_rust_dsp_to_blood_inner(
             type_aliases.insert(it.ident.to_string(), vt);
         }
     }
+
+    // Prune dead sibling structs and unreferenced `extra_sources` free functions/consts
+    // (collision checks already ran above across all files). This lets multi-node files
+    // like `partial_nodes.rs` and off-thread analysis companion files like `temporal_partials.rs`
+    // lower cleanly without pulling in unrelated structs or off-thread `Vec` functions.
+    let mut reachable_idents: HashSet<String> = HashSet::new();
+    collect_idents_in_struct(item_struct, &mut reachable_idents);
+    for item in &file.items {
+        if let Item::Impl(imp) = item
+            && imp.trait_.is_none()
+            && matches!(
+                &*imp.self_ty,
+                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == struct_name)
+            )
+        {
+            collect_idents_in_impl(imp, &mut reachable_idents);
+        }
+    }
+    for b in &config.ctor_args {
+        for tok in b
+            .default_blood
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+        {
+            if !tok.is_empty() {
+                reachable_idents.insert(tok.to_string());
+            }
+        }
+    }
+    for f in &free_fns {
+        if !extra_free_fn_names.contains(&f.sig.ident.to_string()) {
+            collect_idents_in_fn(f, &mut reachable_idents);
+        }
+    }
+    for c in &consts {
+        if !extra_const_names.contains(&c.ident.to_string()) {
+            collect_idents_in_const(c, &mut reachable_idents);
+        }
+    }
+    loop {
+        let before = reachable_idents.len();
+        for c in &consts {
+            if reachable_idents.contains(&c.ident.to_string()) {
+                collect_idents_in_const(c, &mut reachable_idents);
+            }
+        }
+        for f in &free_fns {
+            if reachable_idents.contains(&f.sig.ident.to_string()) {
+                collect_idents_in_fn(f, &mut reachable_idents);
+            }
+        }
+        for (fname, f) in &slice_free_fns {
+            if reachable_idents.contains(fname) {
+                collect_idents_in_fn(f, &mut reachable_idents);
+            }
+        }
+        for hs in &all_structs {
+            let hname = hs.ident.to_string();
+            if reachable_idents.contains(&hname) {
+                collect_idents_in_struct(hs, &mut reachable_idents);
+                for sf in std::iter::once(&file).chain(extra_files.iter()) {
+                    for it in &sf.items {
+                        if let Item::Impl(imp) = it
+                            && imp.trait_.is_none()
+                            && matches!(
+                                &*imp.self_ty,
+                                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == hname)
+                            )
+                        {
+                            collect_idents_in_impl(imp, &mut reachable_idents);
+                        }
+                    }
+                }
+            }
+        }
+        if reachable_idents.len() == before {
+            break;
+        }
+    }
+    all_structs.retain(|hs| reachable_idents.contains(&hs.ident.to_string()));
+    free_fns.retain(|f| {
+        let n = f.sig.ident.to_string();
+        !extra_free_fn_names.contains(&n) || reachable_idents.contains(&n)
+    });
+    consts.retain(|c| {
+        let n = c.ident.to_string();
+        !extra_const_names.contains(&n) || reachable_idents.contains(&n)
+    });
 
     // Collect same-file helper structs in topological fixed-point order (so a helper struct
     // referencing another helper declared later still resolves cleanly).
@@ -1620,6 +1775,7 @@ fn lower_rust_dsp_to_blood_inner(
     let mut heap_fields: Vec<(String, HeapFieldKind, HeapFieldShape)> = Vec::new();
     let mut fixed_vec_fields: HashMap<String, (usize, usize)> = HashMap::new();
     let mut fixed_vec_pair_fields: HashMap<String, usize> = HashMap::new();
+    let mut fixed_box_tf_fields: HashMap<String, usize> = HashMap::new();
     for Field { ident, ty, .. } in &named_fields.named {
         let name = ident
             .as_ref()
@@ -1627,6 +1783,16 @@ fn lower_rust_dsp_to_blood_inner(
             .to_string();
         let vt = if let Some(vt) = ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
         {
+            if vt == ValueType::Elem(ElemType::TemporalFrameBuf)
+                && let Type::Path(tp) = ty
+                && let Some(seg) = tp.path.segments.last()
+                && seg.ident == "Box"
+                && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+                && let Some(syn::GenericArgument::Type(Type::Array(arr))) = ab.args.first()
+                && let Some(n) = eval_const_usize(&arr.len, &int_consts)
+            {
+                fixed_box_tf_fields.insert(name.clone(), n);
+            }
             vt
         } else if let Some(elem_hname) = extract_vec_helper_elem_name(ty)
             && let Some(&hidx) = helper_map.get(&elem_hname)
@@ -1686,24 +1852,39 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    let planar_method_name_opt: Option<&str> =
-        if methods.contains_key("process_planar_with_sidechain") {
-            Some("process_planar_with_sidechain")
-        } else if methods.contains_key("process_planar") {
-            Some("process_planar")
-        } else if methods.contains_key("process_block_with_phase") {
-            Some("process_block_with_phase")
-        } else if methods.contains_key("process_control") {
-            Some("process_control")
-        } else if methods.contains_key("process_split") {
-            Some("process_split")
-        } else if methods.contains_key("process_block") {
-            Some("process_block")
-        } else if methods.contains_key("process_cv") {
-            Some("process_cv")
+    let is_partials_output_spec = config.spec.outputs.len() == 1
+        && config.spec.outputs[0].signal == manifold_node::SignalKind::Partials
+        && config.spec.inputs.iter().all(|p| {
+            matches!(
+                p.signal,
+                manifold_node::SignalKind::Partials | manifold_node::SignalKind::Control
+            )
+        });
+    let planar_method_name_opt: Option<&str> = if is_partials_output_spec {
+        if methods.contains_key("process") {
+            Some("process")
+        } else if methods.contains_key("output") {
+            Some("output")
         } else {
             None
-        };
+        }
+    } else if methods.contains_key("process_planar_with_sidechain") {
+        Some("process_planar_with_sidechain")
+    } else if methods.contains_key("process_planar") {
+        Some("process_planar")
+    } else if methods.contains_key("process_block_with_phase") {
+        Some("process_block_with_phase")
+    } else if methods.contains_key("process_control") {
+        Some("process_control")
+    } else if methods.contains_key("process_split") {
+        Some("process_split")
+    } else if methods.contains_key("process_block") {
+        Some("process_block")
+    } else if methods.contains_key("process_cv") {
+        Some("process_cv")
+    } else {
+        None
+    };
 
     let oversample_wrap: Option<OversampleWrapSpec> = if let Some(def_factor) = oversample_default {
         let kernel = if methods.contains_key("process_sample") {
@@ -1753,12 +1934,16 @@ fn lower_rust_dsp_to_blood_inner(
         }
     };
     let ctor_method_name = config.ctor_method.unwrap_or("new");
-    for req in [ctor_method_name, "set_parameter"] {
-        if !methods.contains_key(req) {
-            return Err(LowerError::UnsupportedConstruct(format!(
-                "`impl {struct_name}` missing required method `{req}`"
-            )));
-        }
+    if !methods.contains_key(ctor_method_name) {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "`impl {struct_name}` missing required method `{ctor_method_name}`"
+        )));
+    }
+    let has_set_parameter_method = methods.contains_key("set_parameter");
+    if !has_set_parameter_method && !config.spec.parameters.is_empty() {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "`impl {struct_name}` missing required method `set_parameter`"
+        )));
     }
     let has_reset_method = methods.contains_key("reset");
     let has_send_event_method = if let Some(se_fn) = methods.get("send_event") {
@@ -1897,12 +2082,135 @@ fn lower_rust_dsp_to_blood_inner(
     };
     let synth_target_from_snapshot =
         !methods.contains_key("target_parameter") && methods.contains_key("control_snapshot");
-    if !methods.contains_key("target_parameter") && !synth_target_from_snapshot {
+    let has_target_parameter_method = methods.contains_key("target_parameter");
+    if !has_target_parameter_method
+        && !synth_target_from_snapshot
+        && !config.spec.parameters.is_empty()
+    {
         return Err(LowerError::UnsupportedConstruct(format!(
             "`impl {struct_name}` missing required method `target_parameter`"
         )));
     }
 
+    if let Some(hook) = &config.partials_input_hook {
+        if config.spec.inputs.get(hook.port_idx).map(|p| p.signal)
+            != Some(manifold_node::SignalKind::Partials)
+        {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`partials_input_hook` port {} on `{struct_name}` is not `SignalKind::Partials`",
+                hook.port_idx
+            )));
+        }
+        let Some(hm) = methods.get(&hook.method) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`partials_input_hook` method `{}` not found on `{struct_name}`",
+                hook.method
+            )));
+        };
+        let valid_sig = hm.sig.inputs.len() == 2
+            && matches!(hm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                hm.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                        == Some(ValueType::Elem(ElemType::PartialSet))
+            )
+            && matches!(
+                &hm.sig.output,
+                ReturnType::Type(_, ty)
+                    if ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                        == Some(ValueType::Elem(ElemType::Bool))
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::{}` must have signature `(&mut self, set: PartialSet) -> bool`",
+                hook.method
+            )));
+        }
+    }
+    if let Some(pr) = &config.partial_resource {
+        let Some(pm) = methods.get(&pr.method) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`partial_resource` method `{}` not found on `{struct_name}`",
+                pr.method
+            )));
+        };
+        let valid_sig = if pr.slot.is_some() {
+            pm.sig.inputs.len() == 2
+                && matches!(pm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+                && matches!(
+                    pm.sig.inputs[1],
+                    FnArg::Typed(ref pt)
+                        if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                            == Some(ValueType::Elem(ElemType::PartialSet))
+                )
+        } else {
+            pm.sig.inputs.len() == 3
+                && matches!(pm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+                && matches!(
+                    pm.sig.inputs[1],
+                    FnArg::Typed(ref pt)
+                        if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                            == Some(ValueType::Elem(ElemType::U64))
+                )
+                && matches!(
+                    pm.sig.inputs[2],
+                    FnArg::Typed(ref pt)
+                        if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                            == Some(ValueType::Elem(ElemType::PartialSet))
+                )
+        } && matches!(
+            &pm.sig.output,
+            ReturnType::Type(_, ty)
+                if ValueType::from_syn(ty, &int_consts, &helper_map, &type_aliases)
+                    == Some(ValueType::Elem(ElemType::Bool))
+        );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`{struct_name}::{}` has invalid `partial_resource` signature",
+                pr.method
+            )));
+        }
+    }
+    if let LowerPostCtor::PreloadSingleSine(mname) = config.post_ctor {
+        let Some(pm) = methods.get(mname) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`post_ctor` method `{mname}` not found on `{struct_name}`"
+            )));
+        };
+        let valid_sig = pm.sig.inputs.len() == 2
+            && matches!(pm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(
+                pm.sig.inputs[1],
+                FnArg::Typed(ref pt)
+                    if ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases)
+                        == Some(ValueType::Elem(ElemType::PartialSet))
+            );
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`post_ctor` method `{struct_name}::{mname}` must take `(&mut self, PartialSet)`"
+            )));
+        }
+    }
+    for cmd in &config.commands {
+        let Some(cm) = methods.get(&cmd.method) else {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`commands` method `{}` not found on `{struct_name}`",
+                cmd.method
+            )));
+        };
+        let valid_sig = cm.sig.inputs.len() == 1
+            && matches!(cm.sig.inputs[0], FnArg::Receiver(ref r) if r.mutability.is_some())
+            && matches!(cm.sig.output, ReturnType::Default);
+        if !valid_sig {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "`commands` method `{struct_name}::{}` must have signature `(&mut self)`",
+                cmd.method
+            )));
+        }
+    }
+
+    let partials_hook_port = config.partials_input_hook.as_ref().map(|h| h.port_idx);
     let port_plan = if let Some(os_spec) = oversample_wrap {
         if os_spec.has_planar {
             let pp = PortPlan::build(
@@ -1911,12 +2219,23 @@ fn lower_rust_dsp_to_blood_inner(
                 &int_consts,
                 &struct_name,
                 planar_method_name,
+                partials_hook_port,
             )?;
             let _ = PortPlan::stereo_audio_default(config.spec, &struct_name)?;
             pp
         } else {
             PortPlan::stereo_audio_default(config.spec, &struct_name)?
         }
+    } else if is_partials_output_spec {
+        PortPlan::build_partials_output(
+            config.spec,
+            methods[planar_method_name],
+            &int_consts,
+            &helper_map,
+            &type_aliases,
+            &struct_name,
+            planar_method_name,
+        )?
     } else if planar_method_name.is_empty() && is_pure_midi_spec {
         PortPlan {
             inputs: Vec::new(),
@@ -1925,6 +2244,8 @@ fn lower_rust_dsp_to_blood_inner(
             input_array_param: None,
             transport_param: None,
             frames_param: None,
+            is_partials_output_node: false,
+            partials_process_mut_self: false,
         }
     } else {
         let process_planar_fn = methods[planar_method_name];
@@ -1934,6 +2255,7 @@ fn lower_rust_dsp_to_blood_inner(
             &int_consts,
             &struct_name,
             planar_method_name,
+            partials_hook_port,
         )?
     };
     let new_fn = methods[ctor_method_name];
@@ -1986,11 +2308,18 @@ fn lower_rust_dsp_to_blood_inner(
 
     // Validate requested capabilities against what the lowered Blood module actually implements.
     let caps = config.capabilities;
+    let partial_slots_valid = match (caps.partial_target_slots, &config.partial_resource) {
+        (0, _) => true,
+        (1, Some(pr)) if pr.slot == Some(0) => true,
+        (128, Some(pr)) if pr.slot.is_none() => true,
+        _ => false,
+    };
+    let transfers_state_valid = !caps.transfers_state || caps.partial_target_slots != 0;
     if caps.accepts_pcm_asset
-        || caps.partial_target_slots != 0
+        || !partial_slots_valid
         || caps.capture_ring
         || caps.loop_layer
-        || caps.transfers_state
+        || !transfers_state_valid
         || caps.supports_sample_sharing
         || caps.supports_note_occurrence_id
         || caps.supports_panic
@@ -2089,6 +2418,12 @@ fn lower_rust_dsp_to_blood_inner(
     for alias in &aliased_chunks {
         const_types.insert(alias.clone(), ValueType::Elem(ElemType::U64));
     }
+    if int_consts.contains_key("MAX_PARTIALS") {
+        const_types.insert("MAX_PARTIALS".into(), ValueType::Elem(ElemType::U64));
+    }
+    if int_consts.contains_key("MAX_TEMPORAL_FRAMES") {
+        const_types.insert("MAX_TEMPORAL_FRAMES".into(), ValueType::Elem(ElemType::U64));
+    }
     for tc in &imported_tank_consts {
         match tc.as_str() {
             "LINES" => {
@@ -2143,6 +2478,9 @@ fn lower_rust_dsp_to_blood_inner(
         field_types,
         fixed_vec_fields,
         fixed_vec_pair_fields,
+        fixed_box_tf_fields,
+        active_box_tf_len: None,
+        in_fn_tail_expr: false,
         helpers,
         helper_map,
         type_aliases,
@@ -2554,6 +2892,12 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "    connected_out_mask: u32,").unwrap();
     writeln!(out, "    os_factor: u32,").unwrap();
     writeln!(out, "    os_latency: u32,").unwrap();
+    if config.partials_input_hook.is_some() {
+        writeln!(out, "    seen_partials_rev: u32,").unwrap();
+    }
+    if port_plan.is_partials_output_node {
+        writeln!(out, "    partials_rev: u32,").unwrap();
+    }
     if uses_transport {
         writeln!(out, "    transport: TransportState,").unwrap();
     }
@@ -2587,13 +2931,27 @@ fn lower_rust_dsp_to_blood_inner(
             continue;
         }
         let func = methods[name];
-        if name == planar_method_name {
+        if name == planar_method_name && !port_plan.is_partials_output_node {
             emit_process_planar(func, &mut ctx, &mut out)?;
         } else if name == "drain_midi_output" && has_drain_midi {
             emit_drain_midi_method(func, &mut ctx, &mut out)?;
         } else {
             emit_method(name, func, &mut ctx, &mut out)?;
         }
+    }
+    if !has_set_parameter_method {
+        writeln!(
+            out,
+            "fn dsp_set_parameter(mut __self: {struct_name}, _id: u32, _v: f32) -> bool {{\n    let _ = __self\n    false\n}}\n"
+        )
+        .unwrap();
+    }
+    if !has_target_parameter_method && !synth_target_from_snapshot {
+        writeln!(
+            out,
+            "fn dsp_target_parameter(__self: {struct_name}, _id: u32) -> (bool, f32) {{\n    let _ = __self\n    (false, 0.0f32)\n}}\n"
+        )
+        .unwrap();
     }
     if planar_method_name.is_empty() && oversample_wrap.is_none() && is_pure_midi_spec {
         writeln!(
@@ -2651,6 +3009,7 @@ fn lower_rust_dsp_to_blood_inner(
     emit_abi_exports(
         config,
         &struct_name,
+        planar_method_name,
         &port_plan,
         resolved_meter,
         meter_returns_opt,
@@ -2670,7 +3029,7 @@ fn lower_rust_dsp_to_blood_inner(
     );
 
     // Splice optional runtime prelude sections strictly from emitted Blood usage.
-    let (uses_simd4, uses_oversample, uses_adaa, uses_tank) =
+    let (uses_simd4, uses_oversample, uses_adaa, uses_tank, uses_partials) =
         detect_emitted_prelude_usage(&out, oversample_wrap.is_some());
     if uses_simd4 {
         header.push_str(BLOOD_SIMD4_HELPERS);
@@ -2683,6 +3042,9 @@ fn lower_rust_dsp_to_blood_inner(
     }
     if uses_tank {
         header.push_str(BLOOD_TANK_HELPERS);
+    }
+    if uses_partials {
+        header.push_str(BLOOD_PARTIALS_HELPERS);
     }
     header.push_str(&out);
     let out = header;
@@ -2765,7 +3127,7 @@ fn compute_pod_state_schema(
 fn detect_emitted_prelude_usage(
     emitted: &str,
     has_oversample_wrap: bool,
-) -> (bool, bool, bool, bool) {
+) -> (bool, bool, bool, bool, bool) {
     let uses_simd4 = emitted.contains("Simd4") || emitted.contains("simd4_");
     let uses_oversample = has_oversample_wrap
         || emitted.contains("Decimator2x")
@@ -2798,7 +3160,305 @@ fn detect_emitted_prelude_usage(
         || emitted.contains("RIGHT_SIGNS")
         || emitted.contains("SILENT_ROWS")
         || emitted.contains("MIN_DELAY");
-    (uses_simd4, uses_oversample, uses_adaa, uses_tank)
+    let uses_partials = emitted.contains("PartialSet")
+        || emitted.contains("TemporalFrame")
+        || emitted.contains("SpectralShape")
+        || emitted.contains("MorphRecipe")
+        || emitted.contains("MAX_PARTIALS")
+        || emitted.contains("MAX_TEMPORAL_FRAMES")
+        || emitted.contains("pack_partial_set")
+        || emitted.contains("unpack_partial_set")
+        || emitted.contains("parse_partial_resource")
+        || emitted.contains("bump_partials_rev");
+    (
+        uses_simd4,
+        uses_oversample,
+        uses_adaa,
+        uses_tank,
+        uses_partials,
+    )
+}
+
+fn collect_idents_in_type(ty: &Type, out: &mut HashSet<String>) {
+    match ty {
+        Type::Path(tp) => {
+            for seg in &tp.path.segments {
+                out.insert(seg.ident.to_string());
+                if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    for arg in &ab.args {
+                        match arg {
+                            syn::GenericArgument::Type(t) => collect_idents_in_type(t, out),
+                            syn::GenericArgument::Const(e) => collect_idents_in_expr(e, out),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        Type::Array(a) => {
+            collect_idents_in_type(&a.elem, out);
+            collect_idents_in_expr(&a.len, out);
+        }
+        Type::Reference(r) => collect_idents_in_type(&r.elem, out),
+        Type::Slice(s) => collect_idents_in_type(&s.elem, out),
+        Type::Tuple(t) => {
+            for e in &t.elems {
+                collect_idents_in_type(e, out);
+            }
+        }
+        Type::Paren(p) => collect_idents_in_type(&p.elem, out),
+        _ => {}
+    }
+}
+
+fn collect_idents_in_pat(pat: &Pat, out: &mut HashSet<String>) {
+    match pat {
+        Pat::Path(p) => {
+            for seg in &p.path.segments {
+                out.insert(seg.ident.to_string());
+            }
+        }
+        Pat::Struct(ps) => {
+            for seg in &ps.path.segments {
+                out.insert(seg.ident.to_string());
+            }
+            for f in &ps.fields {
+                collect_idents_in_pat(&f.pat, out);
+            }
+        }
+        Pat::TupleStruct(pt) => {
+            for seg in &pt.path.segments {
+                out.insert(seg.ident.to_string());
+            }
+            for p in &pt.elems {
+                collect_idents_in_pat(p, out);
+            }
+        }
+        Pat::Tuple(t) => {
+            for p in &t.elems {
+                collect_idents_in_pat(p, out);
+            }
+        }
+        Pat::Slice(s) => {
+            for p in &s.elems {
+                collect_idents_in_pat(p, out);
+            }
+        }
+        Pat::Or(o) => {
+            for p in &o.cases {
+                collect_idents_in_pat(p, out);
+            }
+        }
+        Pat::Reference(r) => collect_idents_in_pat(&r.pat, out),
+        Pat::Type(pt) => {
+            collect_idents_in_pat(&pt.pat, out);
+            collect_idents_in_type(&pt.ty, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_idents_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Path(ep) => {
+            for seg in &ep.path.segments {
+                out.insert(seg.ident.to_string());
+            }
+        }
+        Expr::Call(ec) => {
+            collect_idents_in_expr(&ec.func, out);
+            for a in &ec.args {
+                collect_idents_in_expr(a, out);
+            }
+        }
+        Expr::MethodCall(mc) => {
+            collect_idents_in_expr(&mc.receiver, out);
+            out.insert(mc.method.to_string());
+            for a in &mc.args {
+                collect_idents_in_expr(a, out);
+            }
+        }
+        Expr::Field(ef) => collect_idents_in_expr(&ef.base, out),
+        Expr::Index(ei) => {
+            collect_idents_in_expr(&ei.expr, out);
+            collect_idents_in_expr(&ei.index, out);
+        }
+        Expr::Binary(eb) => {
+            collect_idents_in_expr(&eb.left, out);
+            collect_idents_in_expr(&eb.right, out);
+        }
+        Expr::Unary(eu) => collect_idents_in_expr(&eu.expr, out),
+        Expr::Cast(ec) => {
+            collect_idents_in_expr(&ec.expr, out);
+            collect_idents_in_type(&ec.ty, out);
+        }
+        Expr::Paren(ep) => collect_idents_in_expr(&ep.expr, out),
+        Expr::Reference(er) => collect_idents_in_expr(&er.expr, out),
+        Expr::Assign(ea) => {
+            collect_idents_in_expr(&ea.left, out);
+            collect_idents_in_expr(&ea.right, out);
+        }
+        Expr::Array(ea) => {
+            for e in &ea.elems {
+                collect_idents_in_expr(e, out);
+            }
+        }
+        Expr::Repeat(er) => {
+            collect_idents_in_expr(&er.expr, out);
+            collect_idents_in_expr(&er.len, out);
+        }
+        Expr::Tuple(et) => {
+            for e in &et.elems {
+                collect_idents_in_expr(e, out);
+            }
+        }
+        Expr::Struct(es) => {
+            for seg in &es.path.segments {
+                out.insert(seg.ident.to_string());
+            }
+            for f in &es.fields {
+                collect_idents_in_expr(&f.expr, out);
+            }
+            if let Some(rest) = &es.rest {
+                collect_idents_in_expr(rest, out);
+            }
+        }
+        Expr::Block(eb) => collect_idents_in_block(&eb.block, out),
+        Expr::If(ei) => {
+            collect_idents_in_expr(&ei.cond, out);
+            collect_idents_in_block(&ei.then_branch, out);
+            if let Some((_, eb)) = &ei.else_branch {
+                collect_idents_in_expr(eb, out);
+            }
+        }
+        Expr::Let(el) => {
+            collect_idents_in_pat(&el.pat, out);
+            collect_idents_in_expr(&el.expr, out);
+        }
+        Expr::Match(em) => {
+            collect_idents_in_expr(&em.expr, out);
+            for arm in &em.arms {
+                collect_idents_in_pat(&arm.pat, out);
+                if let Some((_, g)) = &arm.guard {
+                    collect_idents_in_expr(g, out);
+                }
+                collect_idents_in_expr(&arm.body, out);
+            }
+        }
+        Expr::While(ew) => {
+            collect_idents_in_expr(&ew.cond, out);
+            collect_idents_in_block(&ew.body, out);
+        }
+        Expr::ForLoop(fl) => {
+            collect_idents_in_pat(&fl.pat, out);
+            collect_idents_in_expr(&fl.expr, out);
+            collect_idents_in_block(&fl.body, out);
+        }
+        Expr::Loop(el) => collect_idents_in_block(&el.body, out),
+        Expr::Closure(ec) => {
+            for p in &ec.inputs {
+                collect_idents_in_pat(p, out);
+            }
+            collect_idents_in_expr(&ec.body, out);
+        }
+        Expr::Range(er) => {
+            if let Some(s) = &er.start {
+                collect_idents_in_expr(s, out);
+            }
+            if let Some(e) = &er.end {
+                collect_idents_in_expr(e, out);
+            }
+        }
+        Expr::Return(er) => {
+            if let Some(e) = &er.expr {
+                collect_idents_in_expr(e, out);
+            }
+        }
+        Expr::Break(eb) => {
+            if let Some(e) = &eb.expr {
+                collect_idents_in_expr(e, out);
+            }
+        }
+        Expr::Macro(em) => {
+            for tok in em
+                .mac
+                .tokens
+                .to_string()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+            {
+                if !tok.is_empty() {
+                    out.insert(tok.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_idents_in_block(block: &syn::Block, out: &mut HashSet<String>) {
+    for stmt in &block.stmts {
+        match stmt {
+            syn::Stmt::Local(loc) => {
+                collect_idents_in_pat(&loc.pat, out);
+                if let Some(init) = &loc.init {
+                    collect_idents_in_expr(&init.expr, out);
+                    if let Some((_, div)) = &init.diverge {
+                        collect_idents_in_expr(div, out);
+                    }
+                }
+            }
+            syn::Stmt::Expr(e, _) => collect_idents_in_expr(e, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_idents_in_const(c: &ItemConst, out: &mut HashSet<String>) {
+    collect_idents_in_type(&c.ty, out);
+    collect_idents_in_expr(&c.expr, out);
+}
+
+fn collect_idents_in_fn(f: &ItemFn, out: &mut HashSet<String>) {
+    for arg in &f.sig.inputs {
+        if let FnArg::Typed(pt) = arg {
+            collect_idents_in_type(&pt.ty, out);
+        }
+    }
+    if let ReturnType::Type(_, ty) = &f.sig.output {
+        collect_idents_in_type(ty, out);
+    }
+    collect_idents_in_block(&f.block, out);
+}
+
+fn collect_idents_in_struct(s: &ItemStruct, out: &mut HashSet<String>) {
+    if let Fields::Named(nf) = &s.fields {
+        for f in &nf.named {
+            collect_idents_in_type(&f.ty, out);
+        }
+    }
+}
+
+fn collect_idents_in_impl(imp: &ItemImpl, out: &mut HashSet<String>) {
+    for item in &imp.items {
+        match item {
+            ImplItem::Fn(func) => {
+                for arg in &func.sig.inputs {
+                    if let FnArg::Typed(pt) = arg {
+                        collect_idents_in_type(&pt.ty, out);
+                    }
+                }
+                if let ReturnType::Type(_, ty) = &func.sig.output {
+                    collect_idents_in_type(ty, out);
+                }
+                collect_idents_in_block(&func.block, out);
+            }
+            ImplItem::Const(ic) => {
+                collect_idents_in_type(&ic.ty, out);
+                collect_idents_in_expr(&ic.expr, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Extract the exact float threshold from a canonical `fn flush_denormal(x: f32) -> f32`

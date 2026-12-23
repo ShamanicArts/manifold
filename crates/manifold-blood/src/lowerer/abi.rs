@@ -13,6 +13,7 @@ pub(super) fn emit_free_fn(
     let name = func.sig.ident.to_string();
 
     let mut params = Vec::new();
+    let mut mut_val_copies = String::new();
     for arg in &func.sig.inputs {
         let FnArg::Typed(pt) = arg else {
             return Err(LowerError::UnsupportedConstruct(format!(
@@ -27,6 +28,7 @@ pub(super) fn emit_free_fn(
         let pname = pi.ident.to_string();
         reject_reserved_ident(&pname, ctx, "parameter")?;
         let is_mut = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
+        let is_mut_binding = pi.mutability.is_some() && !is_mut;
         let inner_ty = match &*pt.ty {
             Type::Reference(r) => &*r.elem,
             other => other,
@@ -42,11 +44,22 @@ pub(super) fn emit_free_fn(
                 type_summary(&pt.ty)
             )));
         };
+        if is_mut_binding && vt.contains_heap(&ctx.helpers) {
+            return Err(LowerError::UnsupportedConstruct(format!(
+                "by-value `mut` heap-owning param `{pname}` in `{name}` is unsupported"
+            )));
+        }
         ctx.var_types.insert(pname.clone(), vt);
+        let bty = vt.blood_name(&ctx.helpers);
         if is_mut {
-            params.push(format!("mut {pname}: {}", vt.blood_name(&ctx.helpers)));
+            params.push(format!("mut {pname}: {bty}"));
         } else {
-            params.push(format!("{pname}: {}", vt.blood_name(&ctx.helpers)));
+            params.push(format!("{pname}: {bty}"));
+            if is_mut_binding {
+                let copy_name = format!("__mv_{pname}");
+                ctx.local_renames.insert(pname.clone(), copy_name.clone());
+                writeln!(mut_val_copies, "    let {copy_name}: {bty} = {pname}").unwrap();
+            }
         }
     }
 
@@ -75,9 +88,13 @@ pub(super) fn emit_free_fn(
     };
 
     ctx.current_fn_ret_ty = ret_ty;
+    ctx.in_fn_tail_expr = true;
     writeln!(out, "@overflow(wrap)").unwrap();
     writeln!(out, "fn fn_{name}({}){ret_clause} {{", params.join(", ")).unwrap();
-    let body = lower_block(&func.block, ctx, 1, ret_ty)?;
+    out.push_str(&mut_val_copies);
+    let body_res = lower_block(&func.block, ctx, 1, ret_ty);
+    ctx.in_fn_tail_expr = false;
+    let body = body_res?;
     out.push_str(&body);
     writeln!(out, "}}\n").unwrap();
     Ok(())
@@ -501,6 +518,7 @@ pub(super) fn emit_method(
     ctx.current_fn_ret_ty = ret_ty;
     ctx.in_ctor = is_ctor_fn;
     ctx.in_ctor_return_expr = is_ctor_fn;
+    ctx.in_fn_tail_expr = true;
     let needs_clause = if ctx.uses_ring && is_ctor_fn {
         " needs { RtMem, std.Unsafe }"
     } else if has_slice_f32_param || ctx.uses_ring {
@@ -520,7 +538,9 @@ pub(super) fn emit_method(
         params.join(", ")
     )
     .unwrap();
-    let body = lower_block(&func.block, ctx, 1, ret_ty)?;
+    let body_res = lower_block(&func.block, ctx, 1, ret_ty);
+    ctx.in_fn_tail_expr = false;
+    let body = body_res?;
     out.push_str(&body);
     writeln!(out, "}}\n").unwrap();
     Ok(())
@@ -574,7 +594,7 @@ pub(super) fn emit_process_planar(
 ) -> Result<(), LowerError> {
     ctx.reset_fn_scope(None);
     for inp in &ctx.port_plan.inputs {
-        if !inp.is_optional && inp.chan_count == 1 && !inp.rust_param.is_empty() {
+        if !inp.is_optional && inp.blood_ptrs.len() == 1 && !inp.rust_param.is_empty() {
             ctx.scope
                 .input_buf_bindings
                 .insert(inp.rust_param.clone(), inp.blood_ptrs[0].clone());
@@ -586,7 +606,7 @@ pub(super) fn emit_process_planar(
         }
     }
     for outp in &ctx.port_plan.outputs {
-        if !outp.is_optional && outp.chan_count == 1 && !outp.rust_param.is_empty() {
+        if !outp.is_optional && outp.blood_ptrs.len() == 1 && !outp.rust_param.is_empty() {
             ctx.scope
                 .output_buf_bindings
                 .insert(outp.rust_param.clone(), outp.blood_ptrs[0].clone());
@@ -654,6 +674,7 @@ pub(super) fn emit_process_planar(
 pub(super) fn emit_abi_exports(
     config: &LowerConfig<'_>,
     struct_name: &str,
+    planar_method_name: &str,
     port_plan: &PortPlan,
     meter: LowerMeterSpec<'_>,
     meter_returns_opt: bool,
@@ -672,6 +693,19 @@ pub(super) fn emit_abi_exports(
     out: &mut String,
 ) {
     let total_chans = port_plan.total_chans.max(1);
+    let has_partials_port = port_plan
+        .inputs
+        .iter()
+        .any(|i| i.signal == SignalKind::Partials)
+        || port_plan
+            .outputs
+            .iter()
+            .any(|o| o.signal == SignalKind::Partials);
+    let plane_floats_fn = if has_partials_port {
+        "\nfn plane_floats(mf: u64) -> u64 {\n    if mf < 131u64 { 131u64 } else { mf }\n}"
+    } else {
+        "\nfn plane_floats(mf: u64) -> u64 {\n    mf\n}"
+    };
 
     // Emit active-only oversampled block runners when wrapped in Manifold's `OversampleStage`.
     // Each factor (`1x`, `2x`, `4x`, `8x`) operates ONLY on `dsp` and its own single active
@@ -923,7 +957,7 @@ fn header_bytes_for(_f: u32) -> u64 {{
 
     writeln!(
         out,
-        r#"{layout_fns}
+        r#"{layout_fns}{plane_floats_fn}
 
 @export("manifold_node_abi_version")
 pub fn manifold_node_abi_version() -> u32 {{ 1u32 }}
@@ -1064,9 +1098,9 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              \x20       let dsp: {struct_name} = dsp_ptr.read()\n\
              {os_transport_call}\
              \x20       let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base)\n\
-             \x20       let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 1u64 * mf * 4u64)\n\
-             \x20       let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n\
-             \x20       let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 3u64 * mf * 4u64)\n\
+             \x20       let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 1u64 * pf * 4u64)\n\
+             \x20       let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 2u64 * pf * 4u64)\n\
+             \x20       let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 3u64 * pf * 4u64)\n\
              \x20       let os_base: u64 = handle.raw() + meta_bytes() + dsp_bytes_aligned()\n\
              \x20       if meta.os_factor == 1u32 {{\n\
              \x20           os_process_1x(mut dsp, in_l, in_r, out_l, out_r, n)\n\
@@ -1088,6 +1122,65 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              \x20       }}\n\
              \x20       dsp_ptr.write(dsp)"
         )
+    } else if port_plan.is_partials_output_node {
+        let mut lines = String::new();
+        writeln!(
+            lines,
+            "        if (meta.connected_out_mask & 1u32) == 0u32 {{ return 0u32 }}\n\
+             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+             \x20       let dsp: {struct_name} = dsp_ptr.read()"
+        )
+        .unwrap();
+        let mut call_args = vec![if port_plan.partials_process_mut_self {
+            "mut dsp".to_string()
+        } else {
+            "dsp".to_string()
+        }];
+        for (pidx, inp) in port_plan.inputs.iter().enumerate() {
+            let bit = 1u32 << pidx;
+            let slot = inp.slot_offset;
+            match inp.signal {
+                SignalKind::Partials => {
+                    writeln!(
+                        lines,
+                        "        let __pin_{pidx}: (bool, PartialSet) = if (meta.connected_in_mask & {bit}u32) != 0u32 {{\n\
+                         \x20           let __up_{pidx}: (bool, u32, PartialSet) = unpack_partial_set(std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64))\n\
+                         \x20           (__up_{pidx}.0, __up_{pidx}.2)\n\
+                         \x20       }} else {{\n\
+                         \x20           (false, partial_set_default())\n\
+                         \x20       }}"
+                    )
+                    .unwrap();
+                    call_args.push(format!("__pin_{pidx}"));
+                }
+                SignalKind::Control => {
+                    writeln!(
+                        lines,
+                        "        let __cin_{pidx}: f32 = if (meta.connected_in_mask & {bit}u32) != 0u32 && n > 0u64 {{\n\
+                         \x20           std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64).read_at(0u64)\n\
+                         \x20       }} else {{\n\
+                         \x20           0.0f32\n\
+                         \x20       }}"
+                    )
+                    .unwrap();
+                    call_args.push(format!("__cin_{pidx}"));
+                }
+                _ => {}
+            }
+        }
+        let out_slot = port_plan.outputs[0].slot_offset;
+        writeln!(
+            lines,
+            "        let __pout: PartialSet = dsp_{planar_method_name}({})\n\
+             \x20       let __pout_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + {out_slot}u64 * pf * 4u64)\n\
+             \x20       pack_partial_set(__pout, meta.partials_rev, __pout_ptr)",
+            call_args.join(", ")
+        )
+        .unwrap();
+        if port_plan.partials_process_mut_self {
+            write!(lines, "        dsp_ptr.write(dsp)").unwrap();
+        }
+        lines
     } else {
         let mut lines = String::new();
         for (pidx, inp) in port_plan.inputs.iter().enumerate() {
@@ -1116,6 +1209,24 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              \x20       let dsp: {struct_name} = dsp_ptr.read()"
         )
         .unwrap();
+        if let Some(hook) = &config.partials_input_hook {
+            let pidx = hook.port_idx;
+            let bit = 1u32 << pidx;
+            let slot = port_plan.inputs[pidx].slot_offset;
+            writeln!(
+                lines,
+                "        if (meta.connected_in_mask & {bit}u32) != 0u32 {{\n\
+                 \x20           let __up: (bool, u32, PartialSet) = unpack_partial_set(std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64))\n\
+                 \x20           if __up.0 && __up.1 != meta.seen_partials_rev {{\n\
+                 \x20               meta.seen_partials_rev = __up.1\n\
+                 \x20               meta_ptr.write(meta)\n\
+                 \x20               let _ = dsp_{}(mut dsp, __up.2)\n\
+                 \x20           }}\n\
+                 \x20       }}",
+                hook.method
+            )
+            .unwrap();
+        }
         if has_apply_host_transport {
             writeln!(
                 lines,
@@ -1132,14 +1243,14 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
                 let ptr_expr = if inp.signal == SignalKind::Ambisonics {
                     // Canonical `manifold-node-v1` FOA layout: 4 contiguous planes `[W, Y, Z, X]`
-                    // of stride `n` (current block `frames`) starting at `slot_offset * mf`.
+                    // of stride `n` (current block `frames`) starting at `slot_offset * pf`.
                     let base_slot = inp.slot_offset;
                     format!(
-                        "std.ffi.Ptr.from_raw<f32>(buf_base + {base_slot}u64 * mf * 4u64 + {c}u64 * n * 4u64)"
+                        "std.ffi.Ptr.from_raw<f32>(buf_base + {base_slot}u64 * pf * 4u64 + {c}u64 * n * 4u64)"
                     )
                 } else {
                     let slot = inp.slot_offset + c;
-                    format!("std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * mf * 4u64)")
+                    format!("std.ffi.Ptr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64)")
                 };
                 if inp.is_optional {
                     writeln!(
@@ -1163,11 +1274,11 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                 let ptr_expr = if outp.signal == SignalKind::Ambisonics {
                     let base_slot = outp.slot_offset;
                     format!(
-                        "std.ffi.MutPtr.from_raw<f32>(buf_base + {base_slot}u64 * mf * 4u64 + {c}u64 * n * 4u64)"
+                        "std.ffi.MutPtr.from_raw<f32>(buf_base + {base_slot}u64 * pf * 4u64 + {c}u64 * n * 4u64)"
                     )
                 } else {
                     let slot = outp.slot_offset + c;
-                    format!("std.ffi.MutPtr.from_raw<f32>(buf_base + {slot}u64 * mf * 4u64)")
+                    format!("std.ffi.MutPtr.from_raw<f32>(buf_base + {slot}u64 * pf * 4u64)")
                 };
                 if outp.is_optional {
                     writeln!(
@@ -1303,7 +1414,7 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                     )
                     .unwrap();
                 }
-                SignalKind::Ambisonics | SignalKind::Control => {
+                SignalKind::Ambisonics | SignalKind::Control | SignalKind::Partials => {
                     writeln!(
                         conds,
                         "    {kw} p == {pidx}u64 && ch == 0u64 {{\n        {off}u64"
@@ -1325,8 +1436,8 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              provide {{ std.Unsafe }} {{\n\
                  let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
                  let meta: InstanceMeta = meta_ptr.read()\n\
-                 let mf: u64 = meta.max_frames\n\
-                 std.ffi.MutPtr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * mf * 4u64)\n\
+                 let pf: u64 = plane_floats(meta.max_frames)\n\
+                 std.ffi.MutPtr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * pf * 4u64)\n\
              }}"
         )
     };
@@ -1357,7 +1468,7 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                     )
                     .unwrap();
                 }
-                SignalKind::Ambisonics | SignalKind::Control => {
+                SignalKind::Ambisonics | SignalKind::Control | SignalKind::Partials => {
                     writeln!(
                         conds,
                         "    {kw} p == {pidx}u64 && ch == 0u64 {{\n        {off}u64"
@@ -1379,13 +1490,14 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              provide {{ std.Unsafe }} {{\n\
                  let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
                  let meta: InstanceMeta = meta_ptr.read()\n\
-                 let mf: u64 = meta.max_frames\n\
-                 std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * mf * 4u64)\n\
+                 let pf: u64 = plane_floats(meta.max_frames)\n\
+                 std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * pf * 4u64)\n\
              }}"
         )
     };
 
     // Generalized zero-allocation `@budget` test over all declared input/output planes.
+    let budget_plane: u64 = if has_partials_port { 131u64 } else { 128u64 };
     let mut budget_fn_params = if let Some(os_spec) = oversample_wrap {
         let mut p = vec![format!("    mut dsp: {struct_name}")];
         match os_spec.default_factor {
@@ -1395,6 +1507,8 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             _ => {}
         }
         p
+    } else if port_plan.is_partials_output_node && !port_plan.partials_process_mut_self {
+        vec![format!("    dsp: {struct_name}")]
     } else {
         vec![format!("    mut dsp: {struct_name}")]
     };
@@ -1404,35 +1518,80 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             a.push("mut os".to_string());
         }
         a
+    } else if port_plan.is_partials_output_node && !port_plan.partials_process_mut_self {
+        vec!["dsp".to_string()]
     } else {
         vec!["mut dsp".to_string()]
     };
     let mut budget_test_args = budget_call_args.clone();
-    if oversample_wrap.is_none() && port_plan.transport_param.is_some() {
+    if oversample_wrap.is_none()
+        && !port_plan.is_partials_output_node
+        && port_plan.transport_param.is_some()
+    {
         budget_call_args.push("transport_default()".to_string());
     }
     let mut budget_ptr_decls = String::new();
     let mut budget_init_loop = String::new();
+    let mut budget_post_init = String::new();
     let mut budget_const_casts = String::new();
     let mut budget_asserts = String::new();
 
-    for inp in &port_plan.inputs {
-        for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
-            let slot = inp.slot_offset + c;
+    for (pidx, inp) in port_plan.inputs.iter().enumerate() {
+        if inp.signal == SignalKind::Partials && inp.blood_ptrs.is_empty() {
+            // `partials_input_hook` port: exercise `unpack_partial_set` + hook under `@budget`.
+            let ptr_name = format!("partials_hook_in_{pidx}");
+            let slot = inp.slot_offset;
             budget_fn_params.push(format!("    {ptr_name}: std.ffi.Ptr<f32>"));
-            budget_call_args.push(ptr_name.clone());
             budget_test_args.push(ptr_name.clone());
             writeln!(
                 budget_ptr_decls,
-                "        let {ptr_name}_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * 128u64 * 4u64)"
+                "        let {ptr_name}_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * {budget_plane}u64 * 4u64)"
             )
             .unwrap();
-            let freq = 0.1f32 + 0.03f32 * (slot as f32);
             writeln!(
-                budget_init_loop,
-                "            {ptr_name}_m.write_at(i, std.f32.sin(i.to_f32() * {freq:?}f32) * 0.6f32)"
+                budget_post_init,
+                "        let __bp_{pidx}: PartialSet = partial_set_default()\n\
+                 \x20       __bp_{pidx}.count = 1u64\n\
+                 \x20       __bp_{pidx}.partials[0u64] = Partial {{ frequency: 440.0f32, amplitude: 1.0f32, phase: 0.0f32, decay_rate: 0.0f32 }}\n\
+                 \x20       pack_partial_set(__bp_{pidx}, 1u32, {ptr_name}_m)"
             )
             .unwrap();
+            writeln!(
+                budget_const_casts,
+                "        let {ptr_name}: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>({ptr_name}_m)"
+            )
+            .unwrap();
+            continue;
+        }
+        for (c, ptr_name) in inp.blood_ptrs.iter().enumerate() {
+            let slot = inp.slot_offset + c;
+            budget_fn_params.push(format!("    {ptr_name}: std.ffi.Ptr<f32>"));
+            if !port_plan.is_partials_output_node {
+                budget_call_args.push(ptr_name.clone());
+            }
+            budget_test_args.push(ptr_name.clone());
+            writeln!(
+                budget_ptr_decls,
+                "        let {ptr_name}_m: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * {budget_plane}u64 * 4u64)"
+            )
+            .unwrap();
+            if inp.signal == SignalKind::Partials {
+                writeln!(
+                    budget_post_init,
+                    "        let __bp_{pidx}: PartialSet = partial_set_default()\n\
+                     \x20       __bp_{pidx}.count = 1u64\n\
+                     \x20       __bp_{pidx}.partials[0u64] = Partial {{ frequency: 440.0f32, amplitude: 1.0f32, phase: 0.0f32, decay_rate: 0.0f32 }}\n\
+                     \x20       pack_partial_set(__bp_{pidx}, 1u32, {ptr_name}_m)"
+                )
+                .unwrap();
+            } else {
+                let freq = 0.1f32 + 0.03f32 * (slot as f32);
+                writeln!(
+                    budget_init_loop,
+                    "            {ptr_name}_m.write_at(i, std.f32.sin(i.to_f32() * {freq:?}f32) * 0.6f32)"
+                )
+                .unwrap();
+            }
             writeln!(
                 budget_const_casts,
                 "        let {ptr_name}: std.ffi.Ptr<f32> = std.ffi.Ptr.as_const<f32>({ptr_name}_m)"
@@ -1444,11 +1603,13 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         for (c, ptr_name) in outp.blood_ptrs.iter().enumerate() {
             let slot = outp.slot_offset + c;
             budget_fn_params.push(format!("    {ptr_name}: std.ffi.MutPtr<f32>"));
-            budget_call_args.push(ptr_name.clone());
+            if !port_plan.is_partials_output_node {
+                budget_call_args.push(ptr_name.clone());
+            }
             budget_test_args.push(ptr_name.clone());
             writeln!(
                 budget_ptr_decls,
-                "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * 128u64 * 4u64)"
+                "        let {ptr_name}: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(base + {slot}u64 * {budget_plane}u64 * 4u64)"
             )
             .unwrap();
             writeln!(
@@ -1456,9 +1617,14 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
                 "            {ptr_name}.write_at(i, 0.0f32)"
             )
             .unwrap();
+            let assert_idx = if outp.signal == SignalKind::Partials {
+                "0u64"
+            } else {
+                "64u64"
+            };
             writeln!(
                 budget_asserts,
-                "        assert is_finite_f32({ptr_name}.read_at(64u64))"
+                "        assert is_finite_f32({ptr_name}.read_at({assert_idx}))"
             )
             .unwrap();
         }
@@ -1468,13 +1634,25 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         budget_test_args.push("midi_words".to_string());
         writeln!(
             budget_ptr_decls,
-            "        let midi_words: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + {total_chans}u64 * 128u64 * 4u64)"
+            "        let midi_words: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + {total_chans}u64 * {budget_plane}u64 * 4u64)"
         )
         .unwrap();
     }
-    budget_call_args.push("128u64".to_string());
+    if !port_plan.is_partials_output_node {
+        budget_call_args.push("128u64".to_string());
+    }
     let budget_fn_params_s = budget_fn_params.join(",\n");
     let mut test_call = String::new();
+    if let Some(hook) = &config.partials_input_hook {
+        let pidx = hook.port_idx;
+        writeln!(
+            test_call,
+            "let __up: (bool, u32, PartialSet) = unpack_partial_set(partials_hook_in_{pidx})\n    if __up.0 {{ let _ = dsp_{}(mut dsp, __up.2) }}",
+            hook.method
+        )
+        .unwrap();
+        test_call.push_str("    ");
+    }
     if has_apply_host_transport {
         test_call.push_str("dsp_apply_host_transport(mut dsp, transport_default())\n    ");
     }
@@ -1486,6 +1664,38 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
             _ => "os_process_1x",
         };
         write!(test_call, "{runner}({})", budget_call_args.join(", ")).unwrap();
+    } else if port_plan.is_partials_output_node {
+        for (pidx, inp) in port_plan.inputs.iter().enumerate() {
+            let ptr_name = &inp.blood_ptrs[0];
+            match inp.signal {
+                SignalKind::Partials => {
+                    writeln!(
+                        test_call,
+                        "let __up_{pidx}: (bool, u32, PartialSet) = unpack_partial_set({ptr_name})\n    let __pin_{pidx}: (bool, PartialSet) = (__up_{pidx}.0, __up_{pidx}.2)"
+                    )
+                    .unwrap();
+                    test_call.push_str("    ");
+                    budget_call_args.push(format!("__pin_{pidx}"));
+                }
+                SignalKind::Control => {
+                    writeln!(
+                        test_call,
+                        "let __cin_{pidx}: f32 = {ptr_name}.read_at(0u64)"
+                    )
+                    .unwrap();
+                    test_call.push_str("    ");
+                    budget_call_args.push(format!("__cin_{pidx}"));
+                }
+                _ => {}
+            }
+        }
+        let pout_ptr = &port_plan.outputs[0].blood_ptrs[0];
+        write!(
+            test_call,
+            "let __pout: PartialSet = dsp_{planar_method_name}({})\n    pack_partial_set(__pout, 1u32, {pout_ptr})",
+            budget_call_args.join(", ")
+        )
+        .unwrap();
     } else {
         write!(
             test_call,
@@ -1498,7 +1708,7 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         test_call.push_str("\n    let _ = dsp_drain_midi_output(mut dsp, midi_words, 64u64)");
     }
     let budget_test_call_s = budget_test_args.join(", ");
-    let budget_arena_bytes: u64 = (128u64 * (total_chans as u64) * 4u64
+    let budget_arena_bytes: u64 = (budget_plane * (total_chans as u64) * 4u64
         + if has_drain_midi { 64 * 6 * 4 } else { 0 })
     .max(16);
 
@@ -1635,15 +1845,24 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              \x20       dsp_ptr.write(dsp)"
         )
     };
+    let post_ctor_lines = match config.post_ctor {
+        LowerPostCtor::None => String::new(),
+        LowerPostCtor::PreloadSingleSine(method) => format!(
+            "        let __init_ps: PartialSet = partial_set_default()\n\
+             \x20       __init_ps.count = 1u64\n\
+             \x20       __init_ps.partials[0u64] = Partial {{ frequency: 440.0f32, amplitude: 1.0f32, phase: 0.0f32, decay_rate: 0.0f32 }}\n\
+             \x20       let _ = dsp_{method}(mut dsp, __init_ps)\n"
+        ),
+    };
     let budget_inst_setup = if let Some(os_spec) = oversample_wrap {
         match os_spec.default_factor {
-            2 => "        let os: Oversampler2x = oversampler2x_new()\n".to_string(),
-            4 => "        let os: Oversampler4x = oversampler4x_new()\n".to_string(),
-            8 => "        let os: Oversampler8x = oversampler8x_new()\n".to_string(),
-            _ => String::new(),
+            2 => format!("{post_ctor_lines}        let os: Oversampler2x = oversampler2x_new()\n"),
+            4 => format!("{post_ctor_lines}        let os: Oversampler4x = oversampler4x_new()\n"),
+            8 => format!("{post_ctor_lines}        let os: Oversampler8x = oversampler8x_new()\n"),
+            _ => post_ctor_lines.clone(),
         }
     } else {
-        String::new()
+        post_ctor_lines.clone()
     };
     let budget_drop_line = "        dsp_drop(mut dsp)";
 
@@ -1892,16 +2111,29 @@ pub fn manifold_node_import_state(
     } else {
         String::new()
     };
-    let resource_exports = if !config.resource_receivers.is_empty() {
-        let any_takes_meta = resource_takes_meta.iter().any(|&b| b);
+    let rev_bump_block = if port_plan.is_partials_output_node {
+        "\n            let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
+         \x20           let meta: InstanceMeta = meta_ptr.read()\n\
+         \x20           meta.partials_rev = bump_partials_rev(meta.partials_rev)\n\
+         \x20           meta_ptr.write(meta)"
+    } else {
+        ""
+    };
+    let has_any_resource_receiver =
+        !config.resource_receivers.is_empty() || config.partial_resource.is_some();
+    let resource_exports = if has_any_resource_receiver {
+        let any_takes_meta =
+            resource_takes_meta.iter().any(|&b| b) || config.partial_resource.is_some();
         let meta_null_check = if any_takes_meta {
             "    if mlen > 0u64 && meta_ptr.is_null() { return 0u32 }\n"
         } else {
             ""
         };
         let mut dispatch = String::new();
+        let mut branch_idx = 0usize;
         for (idx, rr) in config.resource_receivers.iter().enumerate() {
-            let kw = if idx == 0 { "if" } else { "else if" };
+            let kw = if branch_idx == 0 { "if" } else { "else if" };
+            branch_idx += 1;
             let takes_meta = resource_takes_meta.get(idx).copied().unwrap_or(false);
             if takes_meta {
                 writeln!(
@@ -1922,6 +2154,29 @@ pub fn manifold_node_import_state(
                 )
                 .unwrap();
             }
+        }
+        if let Some(pr) = &config.partial_resource {
+            let kw = if branch_idx == 0 { "if" } else { "else if" };
+            let ps_kind = manifold_node::resource::PARTIAL_SET;
+            let cond = match pr.slot {
+                Some(s) => format!("slot == {s}u32 && kind == {ps_kind}u32"),
+                None => format!("kind == {ps_kind}u32"),
+            };
+            let call = if pr.slot.is_some() {
+                format!("dsp_{}(mut dsp, __pr.1)", pr.method)
+            } else {
+                format!("dsp_{}(mut dsp, slot.to_u64(), __pr.1)", pr.method)
+            };
+            writeln!(
+                dispatch,
+                "        {kw} {cond} {{\n\
+                 \x20           let __pr: (bool, PartialSet) = parse_partial_resource(meta_ptr, mlen, data_ptr, dlen)\n\
+                 \x20           if __pr.0 {{\n\
+                 \x20               res = {call}\n\
+                 \x20           }}\n\
+                 \x20       }}"
+            )
+            .unwrap();
         }
         format!(
             r#"
@@ -1946,7 +2201,7 @@ pub fn manifold_node_receive_resource(
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = false
 {dispatch}        if res {{
-            dsp_ptr.write(dsp)
+            dsp_ptr.write(dsp){rev_bump_block}
         }}
         res
     }}
@@ -1991,6 +2246,7 @@ pub fn manifold_node_set_handle_transport(
     } else {
         String::new()
     };
+    let has_any_command = has_apply_command || !config.commands.is_empty();
     let command_export = if has_apply_command {
         format!(
             r#"
@@ -2009,6 +2265,47 @@ pub fn manifold_node_apply_command(
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = dsp_apply_command(mut dsp, opcode, args_ptr, alen)
         dsp_ptr.write(dsp)
+        if res {{{rev_bump_block}
+        }}
+        res
+    }}
+    if ok {{ 1u32 }} else {{ 0u32 }}
+}}
+"#
+        )
+    } else if !config.commands.is_empty() {
+        let mut dispatch = String::new();
+        for (idx, cmd) in config.commands.iter().enumerate() {
+            let kw = if idx == 0 { "if" } else { "else if" };
+            writeln!(
+                dispatch,
+                "        {kw} opcode == {}u32 && alen == 0u64 {{\n\
+                 \x20           dsp_{}(mut dsp)\n\
+                 \x20           res = true\n\
+                 \x20       }}",
+                cmd.opcode, cmd.method
+            )
+            .unwrap();
+        }
+        format!(
+            r#"
+@export("manifold_node_apply_command")
+pub fn manifold_node_apply_command(
+    handle: std.ffi.MutPtr<u8>,
+    opcode: u32,
+    args_ptr: std.ffi.Ptr<f32>,
+    args_len: std.ffi.CSize
+) -> u32 {{
+    if handle.is_null() {{ return 0u32 }}
+    let alen: u64 = args_len.to_u64()
+    if alen > 0u64 && args_ptr.is_null() {{ return 0u32 }}
+    let ok: bool = provide {{ std.Unsafe }} {{
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        let res: bool = false
+{dispatch}        if res {{
+            dsp_ptr.write(dsp){rev_bump_block}
+        }}
         res
     }}
     if ok {{ 1u32 }} else {{ 0u32 }}
@@ -2017,6 +2314,16 @@ pub fn manifold_node_apply_command(
         )
     } else {
         String::new()
+    };
+    let meta_partials_init = {
+        let mut s = String::new();
+        if config.partials_input_hook.is_some() {
+            s.push_str("\n            seen_partials_rev: 0u32,");
+        }
+        if port_plan.is_partials_output_node {
+            s.push_str("\n            partials_rev: 1u32,");
+        }
+        s
     };
     let meta_transport_init = if uses_transport {
         "\n            transport: transport_default(),"
@@ -2072,7 +2379,7 @@ pub fn manifold_node_handle_midi_out_ptr(handle: std.ffi.MutPtr<u8>) -> std.ffi.
     } else {
         ""
     };
-    let root_command_call = if has_apply_command {
+    let root_command_call = if has_any_command {
         "        let _ = manifold_node_apply_command(h, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
     } else {
         ""
@@ -2111,7 +2418,7 @@ pub fn manifold_node_send_event(
 ) -> u32 { 0u32 }"#
             .to_string()
     };
-    let root_resource_call = if !config.resource_receivers.is_empty() {
+    let root_resource_call = if has_any_resource_receiver {
         "        let _ = manifold_node_receive_resource(h, 0u32, 0u32, std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64), std.ffi.Ptr.null<f32>(), std.ffi.CSize.from_u64(0u64))\n"
     } else {
         ""
@@ -2152,8 +2459,9 @@ pub fn manifold_node_create(
     if !ok_type {{
         return std.ffi.MutPtr.null<u8>()
     }}
-{os_factor_pre_alloc}    let hdr_bytes: u64 = header_bytes_for(os_factor)
-    let total_bytes: u64 = hdr_bytes + mf * {total_chans}u64 * 4u64
+{os_factor_pre_alloc}    let pf: u64 = plane_floats(mf)
+    let hdr_bytes: u64 = header_bytes_for(os_factor)
+    let total_bytes: u64 = hdr_bytes + pf * {total_chans}u64 * 4u64
     let raw_ptr: std.ffi.MutPtr<u8> = provide {{ RtMem }} {{
         RtMem.alloc(std.ffi.CSize.from_u64(total_bytes), std.ffi.CSize.from_u64(16u64))
     }}
@@ -2168,20 +2476,20 @@ pub fn manifold_node_create(
             RtMem.free(raw_ptr, std.ffi.CSize.from_u64(total_bytes))
             return std.ffi.MutPtr.null<u8>()
         }}
-{os_init_and_write}        let tail_samples: u32 = {tail_init_expr}
+{post_ctor_lines}{os_init_and_write}        let tail_samples: u32 = {tail_init_expr}
         let meta: InstanceMeta = InstanceMeta {{
             max_frames: mf,
             tail_samples: tail_samples,
             connected_in_mask: 0xffff_ffffu32,
             connected_out_mask: 0xffff_ffffu32,
             os_factor: os_factor,
-            os_latency: os_lat,{meta_transport_init}
+            os_latency: os_lat,{meta_partials_init}{meta_transport_init}
         }}
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(raw_ptr.raw())
         meta_ptr.write(meta)
 {body_write_lines}
         let buf_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw_ptr.raw() + hdr_bytes)
-        fill_buf(buf_ptr, mf * {total_chans}u64, 0.0f32)
+        fill_buf(buf_ptr, pf * {total_chans}u64, 0.0f32)
     }}
     raw_ptr
 }}
@@ -2192,11 +2500,11 @@ pub fn manifold_node_destroy(handle: std.ffi.MutPtr<u8>) {{
     let total_bytes: u64 = provide {{ RtMem, std.Unsafe }} {{
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
         let meta: InstanceMeta = meta_ptr.read()
-        let mf: u64 = meta.max_frames
+        let pf: u64 = plane_floats(meta.max_frames)
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
         let dsp: {struct_name} = dsp_ptr.read()
         dsp_drop(mut dsp)
-        header_bytes_for(meta.os_factor) + mf * {total_chans}u64 * 4u64
+        header_bytes_for(meta.os_factor) + pf * {total_chans}u64 * 4u64
     }}
     provide {{ RtMem }} {{
         RtMem.free(handle, std.ffi.CSize.from_u64(total_bytes))
@@ -2228,6 +2536,7 @@ pub fn manifold_node_process(handle: std.ffi.MutPtr<u8>, frames: std.ffi.CSize) 
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
         let meta: InstanceMeta = meta_ptr.read()
         let mf: u64 = meta.max_frames
+        let pf: u64 = plane_floats(mf)
         let req: u64 = frames.to_u64()
         let n: u64 = if req < mf {{ req }} else {{ mf }}
         let buf_base: u64 = handle.raw() + header_bytes_for(meta.os_factor)
@@ -2244,6 +2553,8 @@ pub fn manifold_node_set_parameter(handle: std.ffi.MutPtr<u8>, id: u32, value: f
         let dsp: {struct_name} = dsp_ptr.read()
         let res: bool = dsp_set_parameter(mut dsp, id, value)
         dsp_ptr.write(dsp)
+        if res {{{rev_bump_block}
+        }}
         res
     }}
     if ok {{ 1u32 }} else {{ 0u32 }}
@@ -2331,7 +2642,7 @@ test "auto-lowered {struct_name} enforces @budget(max_heap_allocs: 0, max_buffer
         while i < 128u64 {{
 {budget_init_loop}            i += 1u64
         }}
-        let dsp: {struct_name} = {ctor_fn_name}({test_ctor_args})
+{budget_post_init}        let dsp: {struct_name} = {ctor_fn_name}({test_ctor_args})
 {budget_inst_setup}{budget_const_casts}        zero_alloc_budget_check({budget_test_call_s})
 {budget_asserts}{budget_drop_line}
     }}

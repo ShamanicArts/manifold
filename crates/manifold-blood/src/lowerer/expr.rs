@@ -595,7 +595,9 @@ pub(super) fn lower_expr(
             "{{\n{}    }}",
             lower_match_stmt(m, ctx, 2, expected)?
         )),
-        Expr::Struct(ExprStruct { path, fields, .. }) => {
+        Expr::Struct(ExprStruct {
+            path, fields, rest, ..
+        }) => {
             let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             if segs.len() == 2 && segs[0] == "EventKind" {
                 let mut f_map: HashMap<String, &Expr> = HashMap::new();
@@ -675,17 +677,92 @@ pub(super) fn lower_expr(
                 .last()
                 .map(|s| s.ident.to_string())
                 .unwrap_or_default();
-            let (target_name, target_fields) = if target_seg == "Self" {
+            let builtin_fields: Option<(&str, Vec<(&str, ValueType)>)> = match target_seg.as_str() {
+                "Partial" => Some((
+                    "Partial",
+                    vec![
+                        ("frequency", ValueType::Elem(ElemType::F32)),
+                        ("amplitude", ValueType::Elem(ElemType::F32)),
+                        ("phase", ValueType::Elem(ElemType::F32)),
+                        ("decay_rate", ValueType::Elem(ElemType::F32)),
+                    ],
+                )),
+                "PartialSet" => Some((
+                    "PartialSet",
+                    vec![
+                        ("fundamental", ValueType::Elem(ElemType::F32)),
+                        ("count", ValueType::Elem(ElemType::U64)),
+                        ("partials", ValueType::Array(ElemType::Partial, 32)),
+                    ],
+                )),
+                "TemporalFrame" => Some((
+                    "TemporalFrame",
+                    vec![
+                        ("position", ValueType::Elem(ElemType::F32)),
+                        ("source_start", ValueType::Elem(ElemType::U64)),
+                        ("rms", ValueType::Elem(ElemType::F32)),
+                        ("brightness", ValueType::Elem(ElemType::F32)),
+                        ("partials", ValueType::Elem(ElemType::PartialSet)),
+                    ],
+                )),
+                "SpectralShape" => Some((
+                    "SpectralShape",
+                    vec![
+                        ("stretch", ValueType::Elem(ElemType::F32)),
+                        ("tilt_mode", ValueType::Elem(ElemType::U8)),
+                    ],
+                )),
+                "MorphRecipe" => Some((
+                    "MorphRecipe",
+                    vec![
+                        ("position", ValueType::Elem(ElemType::F32)),
+                        ("depth", ValueType::Elem(ElemType::F32)),
+                        ("curve", ValueType::Elem(ElemType::U8)),
+                    ],
+                )),
+                _ => None,
+            };
+            let (target_name, target_fields, ordered_field_names): (
+                String,
+                HashMap<String, ValueType>,
+                Vec<String>,
+            ) = if let Some((bname, bfields)) = builtin_fields {
+                let ord = bfields.iter().map(|(n, _)| (*n).to_string()).collect();
+                let map = bfields
+                    .into_iter()
+                    .map(|(n, t)| (n.to_string(), t))
+                    .collect();
+                (bname.to_string(), map, ord)
+            } else if target_seg == "Self" {
+                let ord = if let Some(hidx) = ctx.active_helper_struct {
+                    ctx.helpers[hidx]
+                        .fields
+                        .iter()
+                        .map(|(n, _)| n.clone())
+                        .collect()
+                } else {
+                    ctx.field_types.keys().cloned().collect()
+                };
                 (
                     ctx.current_self_struct_name().to_string(),
                     ctx.current_self_field_types().clone(),
+                    ord,
                 )
             } else if target_seg == ctx.struct_name {
-                (ctx.struct_name.clone(), ctx.field_types.clone())
+                (
+                    ctx.struct_name.clone(),
+                    ctx.field_types.clone(),
+                    ctx.field_types.keys().cloned().collect(),
+                )
             } else if let Some(&hidx) = ctx.helper_map.get(&target_seg) {
                 (
                     ctx.helpers[hidx].name.clone(),
                     ctx.helpers[hidx].field_types.clone(),
+                    ctx.helpers[hidx]
+                        .fields
+                        .iter()
+                        .map(|(n, _)| n.clone())
+                        .collect(),
                 )
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -700,6 +777,11 @@ pub(super) fn lower_expr(
                     .get(&target_name)
                     .is_some_and(|&hidx| ctx.helpers[hidx].owns_heap)
             };
+            if rest.is_some() && target_owns_heap {
+                return Err(LowerError::UnsupportedConstruct(format!(
+                    "struct update `..base` on heap-owning `{target_name}` is unsupported"
+                )));
+            }
             if is_ctor_self_struct && target_owns_heap && (!ctx.in_ctor || !ctx.in_ctor_return_expr)
             {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -716,6 +798,7 @@ pub(super) fn lower_expr(
             }
             let saved_ctor_ret = std::mem::replace(&mut ctx.in_ctor_return_expr, false);
             let saved_outer_field_init = ctx.in_primary_struct_field_init;
+            let mut explicit_fields: HashMap<String, String> = HashMap::new();
             let mut parts = Vec::new();
             for fv in fields {
                 let Member::Named(id) = &fv.member else {
@@ -734,7 +817,14 @@ pub(super) fn lower_expr(
                     &mut ctx.in_primary_struct_field_init,
                     field_allows_heap_init,
                 );
+                let box_tf_len = if is_ctor_self_struct && ctx.active_helper_struct.is_none() {
+                    ctx.fixed_box_tf_fields.get(&fname).copied()
+                } else {
+                    None
+                };
+                let saved_btf = std::mem::replace(&mut ctx.active_box_tf_len, box_tf_len);
                 let val_res = lower_expr(&fv.expr, ctx, fty);
+                ctx.active_box_tf_len = saved_btf;
                 ctx.in_primary_struct_field_init = saved_init;
                 let val = match val_res {
                     Ok(v) => v,
@@ -743,10 +833,32 @@ pub(super) fn lower_expr(
                         return Err(e);
                     }
                 };
-                parts.push(format!("{fname}: {val}"));
+                if rest.is_some() {
+                    explicit_fields.insert(fname, val);
+                } else {
+                    parts.push(format!("{fname}: {val}"));
+                }
             }
             ctx.in_ctor_return_expr = saved_ctor_ret;
-            Ok(format!("{target_name} {{ {} }}", parts.join(", ")))
+            if let Some(rest_expr) = rest {
+                let rest_s = lower_expr(rest_expr, ctx, None)?;
+                let lid = ctx.alloc_loop_id();
+                let rtmp = format!("__sr_{lid}");
+                let mut rest_parts = Vec::with_capacity(ordered_field_names.len());
+                for fname in &ordered_field_names {
+                    if let Some(v) = explicit_fields.remove(fname) {
+                        rest_parts.push(format!("{fname}: {v}"));
+                    } else {
+                        rest_parts.push(format!("{fname}: {rtmp}.{fname}"));
+                    }
+                }
+                Ok(format!(
+                    "{{ let {rtmp}: {target_name} = {rest_s}\n {target_name} {{ {} }} }}",
+                    rest_parts.join(", ")
+                ))
+            } else {
+                Ok(format!("{target_name} {{ {} }}", parts.join(", ")))
+            }
         }
         Expr::Array(arr) => {
             let elem_ty = match expected {
@@ -858,6 +970,18 @@ pub(super) fn lower_expr(
                 let b = lower_expr(base, ctx, None)?;
                 let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
                 return Ok(format!("f32_buf_get({b}, {idx})"));
+            }
+            if infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::TemporalFrameBuf)) {
+                let b = lower_expr(base, ctx, None)?;
+                let idx = lower_expr(index, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                if let Some(sname) = expr_ident_name(base)
+                    && let Some(len_var) = ctx.slice_tf_params.get(&sname)
+                {
+                    return Ok(format!(
+                        "temporal_frame_buf_get_bounded({b}, {idx}, {len_var})"
+                    ));
+                }
+                return Ok(format!("temporal_frame_buf_get({b}, {idx})"));
             }
             if infer_expr_type(base, ctx) == Some(ValueType::Elem(ElemType::U64Buf)) {
                 let b = lower_expr(base, ctx, None)?;
@@ -1212,7 +1336,11 @@ pub(super) fn lower_call(
                 })) = &ab.args[0]
             {
                 let cname = cp.ident.to_string();
-                reject_reserved_ident(&cname, ctx, "const bool generic param")?;
+                if cname.starts_with("__") {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "slice free fn const bool generic param `{cname}` uses reserved `__` compiler temporary prefix"
+                    )));
+                }
                 const_bool_bind = Some((cname, lb.value));
             } else {
                 return Err(LowerError::UnsupportedConstruct(format!(
@@ -1225,6 +1353,7 @@ pub(super) fn lower_call(
             F32Buf,
             MutF32Buf,
             U64Buf,
+            TemporalFrameBuf,
             F32PairArray(usize),
             Value(ValueType),
         }
@@ -1317,6 +1446,52 @@ pub(super) fn lower_call(
                     spec_tags.push(format!("p{cap}"));
                     spec_params.push((pname, SliceParamKind::F32PairArray(cap)));
                     call_args.push(arr_s);
+                    continue;
+                }
+                if type_summary(elem_ty) == "TemporalFrame" {
+                    let (base_e, len_opt) = match inner {
+                        Expr::Index(ExprIndex { expr: b, index, .. }) => match &**index {
+                            Expr::Range(syn::ExprRange {
+                                start: None,
+                                limits: syn::RangeLimits::HalfOpen(_),
+                                end: Some(en_e),
+                                ..
+                            }) => (&**b, Some(&**en_e)),
+                            _ => {
+                                return Err(LowerError::UnsupportedConstruct(format!(
+                                    "unsupported `&[TemporalFrame]` slice range arg to `{fname}`"
+                                )));
+                            }
+                        },
+                        other => (other, None),
+                    };
+                    if infer_expr_type(base_e, ctx)
+                        != Some(ValueType::Elem(ElemType::TemporalFrameBuf))
+                    {
+                        return Err(LowerError::UnsupportedConstruct(format!(
+                            "`&[TemporalFrame]` arg to `{fname}` must be a `TemporalFrameBuf` or prefix slice"
+                        )));
+                    }
+                    let lid = ctx.alloc_loop_id();
+                    let buf_s = lower_expr(
+                        base_e,
+                        ctx,
+                        Some(ValueType::Elem(ElemType::TemporalFrameBuf)),
+                    )?;
+                    let btmp = format!("__stf_{lid}");
+                    writeln!(preamble, "let {btmp}: TemporalFrameBuf = {buf_s}").unwrap();
+                    let len_s = match len_opt {
+                        Some(le) => {
+                            let ls = lower_expr(le, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                            format!("min_u64({ls}, {btmp}.len)")
+                        }
+                        None => format!("{btmp}.len"),
+                    };
+                    spec_tags.push("tfbuf".to_string());
+                    spec_params.push((pname, SliceParamKind::TemporalFrameBuf));
+                    call_args.push(btmp);
+                    call_args.push(len_s);
+                    uses_unsafe_ptr = true;
                     continue;
                 }
                 if type_summary(elem_ty) != "f32" {
@@ -1519,6 +1694,14 @@ pub(super) fn lower_call(
                         blood_params.push(format!("{pname}: U64Buf"));
                         ctx.var_types
                             .insert(pname.clone(), ValueType::Elem(ElemType::U64Buf));
+                    }
+                    SliceParamKind::TemporalFrameBuf => {
+                        let p_len = format!("__len_{pname}");
+                        blood_params.push(format!("{pname}: TemporalFrameBuf"));
+                        blood_params.push(format!("{p_len}: u64"));
+                        ctx.slice_tf_params.insert(pname.clone(), p_len);
+                        ctx.var_types
+                            .insert(pname.clone(), ValueType::Elem(ElemType::TemporalFrameBuf));
                     }
                     SliceParamKind::F32PairArray(cap) => {
                         blood_params.push(format!("{pname}: [(f32, f32); {cap}]"));
@@ -1982,7 +2165,7 @@ pub(super) fn lower_call(
             let rows = lower_expr(inner, ctx, Some(ValueType::Array2D(ElemType::F32, 32, 8)))?;
             Ok(format!("tank_collect({rows})"))
         }
-        [ty, method] if ty == "QuadraturePhasor" && method == "new" && args.len() == 2 => {
+        [.., ty, method] if ty == "QuadraturePhasor" && method == "new" && args.len() == 2 => {
             let p = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::F64)))?;
             let inc = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F64)))?;
             Ok(format!("quad_phasor_new({p}, {inc})"))
@@ -2228,10 +2411,47 @@ pub(super) fn lower_call(
             Ok(format!("ring_new({})", n?))
         }
         [ty, method] if ty == "Box" && method == "new" && args.len() == 1 => {
-            if !ctx.in_ctor
-                || !ctx.in_primary_struct_field_init
-                || expected != Some(ValueType::Elem(ElemType::F32Buf))
-            {
+            if !ctx.in_ctor || !ctx.in_primary_struct_field_init {
+                return Err(LowerError::UnsupportedConstruct(
+                    "`Box::new(...)` is only allowed directly in a fixed `Box<[T; N]>` struct field initializer inside a constructor"
+                        .into(),
+                ));
+            }
+            if expected == Some(ValueType::Elem(ElemType::TemporalFrameBuf)) {
+                if let Some(n) = ctx.active_box_tf_len
+                    && let Expr::Call(ec_fn) = &args[0]
+                    && let Expr::Path(ep_fn) = &*ec_fn.func
+                    && ep_fn
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect::<Vec<_>>()
+                        .ends_with(&["array".to_string(), "from_fn".to_string()])
+                    && ec_fn.args.len() == 1
+                    && let Expr::Closure(ExprClosure { inputs, body, .. }) = &ec_fn.args[0]
+                    && inputs.len() == 1
+                    && matches!(inputs[0], Pat::Wild(_))
+                    && let Expr::Call(ec_def) = &**body
+                    && let Expr::Path(ep_def) = &*ec_def.func
+                    && ec_def.args.is_empty()
+                    && ep_def
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect::<Vec<_>>()
+                        .as_slice()
+                        == ["TemporalFrame", "default"]
+                {
+                    return Ok(format!("temporal_frame_buf_new({n}u64)"));
+                }
+                return Err(LowerError::UnsupportedConstruct(
+                    "`Box::new(...)` for `TemporalFrameBuf` only supports `std::array::from_fn(|_| TemporalFrame::default())`"
+                        .into(),
+                ));
+            }
+            if expected != Some(ValueType::Elem(ElemType::F32Buf)) {
                 return Err(LowerError::UnsupportedConstruct(
                     "`Box::new([val; N])` is only allowed directly in a fixed `Box<[f32; N]>` struct field initializer inside a constructor"
                         .into(),
@@ -2251,6 +2471,25 @@ pub(super) fn lower_call(
             Err(LowerError::UnsupportedConstruct(
                 "`Box::new(...)` only supports `[f32; N]` repeat initializers".into(),
             ))
+        }
+        [ty, method] if ty == "Partial" && method == "default" && args.is_empty() => {
+            Ok("partial_default()".to_string())
+        }
+        [ty, method] if ty == "PartialSet" && method == "default" && args.is_empty() => {
+            Ok("partial_set_default()".to_string())
+        }
+        [ty, method] if ty == "TemporalFrame" && method == "default" && args.is_empty() => {
+            Ok("temporal_frame_default()".to_string())
+        }
+        [ty, method] if ty == "SpectralShape" && method == "default" && args.is_empty() => {
+            Ok("spectral_shape_default()".to_string())
+        }
+        [ty, method] if ty == "MorphRecipe" && method == "default" && args.is_empty() => {
+            Ok("morph_recipe_default()".to_string())
+        }
+        [ty, method] if ty == "f32" && method == "from" && args.len() == 1 => {
+            let a = lower_expr(&args[0], ctx, infer_expr_type(&args[0], ctx))?;
+            Ok(format!("({a}).to_f32()"))
         }
         [ty, method] if ty == "Clock" && method == "default" => Ok("clock_default()".to_string()),
         [ty, method] if ty == "SleepGate" && method == "new" => Ok("sleep_gate_new()".to_string()),
@@ -2569,6 +2808,51 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     _ => None,
                 };
             }
+            if let Member::Named(id) = member {
+                match infer_expr_type(base, ctx) {
+                    Some(ValueType::Elem(ElemType::Partial)) => {
+                        return match id.to_string().as_str() {
+                            "frequency" | "amplitude" | "phase" | "decay_rate" => {
+                                Some(ValueType::Elem(ElemType::F32))
+                            }
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Elem(ElemType::PartialSet)) => {
+                        return match id.to_string().as_str() {
+                            "fundamental" => Some(ValueType::Elem(ElemType::F32)),
+                            "count" => Some(ValueType::Elem(ElemType::U64)),
+                            "partials" => Some(ValueType::Array(ElemType::Partial, 32)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Elem(ElemType::TemporalFrame)) => {
+                        return match id.to_string().as_str() {
+                            "position" | "rms" | "brightness" => {
+                                Some(ValueType::Elem(ElemType::F32))
+                            }
+                            "source_start" => Some(ValueType::Elem(ElemType::U64)),
+                            "partials" => Some(ValueType::Elem(ElemType::PartialSet)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Elem(ElemType::SpectralShape)) => {
+                        return match id.to_string().as_str() {
+                            "stretch" => Some(ValueType::Elem(ElemType::F32)),
+                            "tilt_mode" => Some(ValueType::Elem(ElemType::U8)),
+                            _ => None,
+                        };
+                    }
+                    Some(ValueType::Elem(ElemType::MorphRecipe)) => {
+                        return match id.to_string().as_str() {
+                            "position" | "depth" => Some(ValueType::Elem(ElemType::F32)),
+                            "curve" => Some(ValueType::Elem(ElemType::U8)),
+                            _ => None,
+                        };
+                    }
+                    _ => {}
+                }
+            }
             if let Member::Unnamed(idx) = member {
                 match infer_expr_type(base, ctx) {
                     Some(ValueType::Tuple2(a, b)) => {
@@ -2703,14 +2987,20 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 return Some(ValueType::Elem(ElemType::EventKind));
             }
             let target_seg = path.segments.last()?.ident.to_string();
-            if target_seg == "Self" {
-                ctx.active_helper_struct
-                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx)))
-            } else {
-                ctx.helper_map
-                    .get(&target_seg)
+            match target_seg.as_str() {
+                "Self" => ctx
+                    .active_helper_struct
+                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx))),
+                "Partial" => Some(ValueType::Elem(ElemType::Partial)),
+                "PartialSet" => Some(ValueType::Elem(ElemType::PartialSet)),
+                "TemporalFrame" => Some(ValueType::Elem(ElemType::TemporalFrame)),
+                "SpectralShape" => Some(ValueType::Elem(ElemType::SpectralShape)),
+                "MorphRecipe" => Some(ValueType::Elem(ElemType::MorphRecipe)),
+                other => ctx
+                    .helper_map
+                    .get(other)
                     .copied()
-                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx)))
+                    .map(|hidx| ValueType::Elem(ElemType::Helper(hidx))),
             }
         }
         Expr::Array(arr) if !arr.elems.is_empty() => {
@@ -2962,7 +3252,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     None
                 }
                 "latency_samples" => Some(ValueType::Elem(ElemType::U64)),
-                "is_none" => Some(ValueType::Elem(ElemType::Bool)),
+                "is_none" | "validate" => Some(ValueType::Elem(ElemType::Bool)),
                 "div_euclid" => infer_expr_type(&mc.receiver, ctx),
                 "step" => {
                     if infer_expr_type(&mc.receiver, ctx)
@@ -3028,6 +3318,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
         Expr::Index(ExprIndex { expr: base, .. }) => match infer_expr_type(base, ctx) {
             Some(ValueType::Elem(ElemType::U64Buf)) => Some(ValueType::Elem(ElemType::U64)),
             Some(ValueType::Elem(ElemType::F32Buf)) => Some(ValueType::Elem(ElemType::F32)),
+            Some(ValueType::Elem(ElemType::TemporalFrameBuf)) => {
+                Some(ValueType::Elem(ElemType::TemporalFrame))
+            }
             Some(ValueType::Array(elem, _)) => Some(ValueType::Elem(elem)),
             Some(ValueType::StaticSlice(elem, _)) => Some(ValueType::Elem(elem)),
             Some(ValueType::Array2D(elem, inner_n, _)) => Some(ValueType::Array(elem, inner_n)),
@@ -3109,7 +3402,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 if segs.as_slice() == ["collect"] {
                     return Some(ValueType::Array2D(ElemType::F32, 32, 2));
                 }
-                if segs.as_slice() == ["QuadraturePhasor", "new"] {
+                if segs.ends_with(&["QuadraturePhasor".to_string(), "new".to_string()]) {
                     return Some(ValueType::Elem(ElemType::QuadraturePhasor));
                 }
                 if segs.as_slice() == ["Decimator2x", "new"] {
@@ -3153,6 +3446,35 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 }
                 if segs.len() == 2 && segs[0] == "f64" && segs[1] == "from" {
                     return Some(ValueType::Elem(ElemType::F64));
+                }
+                if segs.len() == 2 && segs[0] == "f32" && segs[1] == "from" {
+                    return Some(ValueType::Elem(ElemType::F32));
+                }
+                if segs.as_slice() == ["Partial", "default"] {
+                    return Some(ValueType::Elem(ElemType::Partial));
+                }
+                if segs.as_slice() == ["PartialSet", "default"] {
+                    return Some(ValueType::Elem(ElemType::PartialSet));
+                }
+                if segs.as_slice() == ["TemporalFrame", "default"] {
+                    return Some(ValueType::Elem(ElemType::TemporalFrame));
+                }
+                if segs.as_slice() == ["SpectralShape", "default"] {
+                    return Some(ValueType::Elem(ElemType::SpectralShape));
+                }
+                if segs.as_slice() == ["MorphRecipe", "default"] {
+                    return Some(ValueType::Elem(ElemType::MorphRecipe));
+                }
+                if segs.len() == 1
+                    && let Some(sf) = ctx.slice_free_fns.get(&segs[0])
+                    && let ReturnType::Type(_, rty) = &sf.sig.output
+                {
+                    return ValueType::from_syn(
+                        rty,
+                        &ctx.int_consts,
+                        &ctx.helper_map,
+                        &ctx.type_aliases,
+                    );
                 }
                 if segs.len() == 2 && segs[0] == "f32" && segs[1] == "from" {
                     return Some(ValueType::Elem(ElemType::F32));
@@ -3388,7 +3710,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
 }
 
 /// Extract the root variable identifier of a mutable place expression (`buf`, `buf[i]`, `s.field`, `*p`).
-fn expr_place_root_ident(expr: &Expr) -> Option<String> {
+pub(super) fn expr_place_root_ident(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Path(_) => expr_ident_name(expr),
         Expr::Field(ExprField { base, .. })
@@ -3402,7 +3724,7 @@ fn expr_place_root_ident(expr: &Expr) -> Option<String> {
 
 /// Collect every pattern-bound local identifier introduced anywhere inside `expr`
 /// (including `let`, `for`, `if let`, `while let`, `match` arms, and inner closures).
-fn collect_bound_idents_expr(expr: &Expr, out: &mut HashSet<String>) {
+pub(super) fn collect_bound_idents_expr(expr: &Expr, out: &mut HashSet<String>) {
     match expr {
         Expr::Block(ExprBlock { block, .. }) => collect_bound_idents_block(block, out),
         Expr::If(ei) => {
@@ -3510,7 +3832,7 @@ fn collect_bound_idents_expr(expr: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_bound_idents_block(block: &syn::Block, out: &mut HashSet<String>) {
+pub(super) fn collect_bound_idents_block(block: &syn::Block, out: &mut HashSet<String>) {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(loc) => {

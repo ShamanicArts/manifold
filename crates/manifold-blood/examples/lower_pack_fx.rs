@@ -43,7 +43,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use manifold_blood::{
-    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerConfig, LowerMeterSpec,
+    BloodDynamicPack, CtorArgBinding, DeploymentTarget, LowerCommandSpec, LowerConfig,
+    LowerMeterSpec, LowerPartialResourceSpec, LowerPartialsInputHook, LowerPostCtor,
     LowerResourceSpec, LowerTailSpec, OracleThresholds, PromotionEntry, PromotionManifest,
     evaluate_equivalence, lower_rust_dsp_to_blood, lower_rust_dsp_to_blood_oversampled,
 };
@@ -2013,7 +2014,158 @@ fn main() {
         &mut manifest,
     );
 
-    // 69. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
+    // 69. manifold/sine-bank (32-partial x 8-unison additive QuadraturePhasor bank with Partials input + resource)
+    let sb_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/sine_bank.rs"))
+            .unwrap();
+    let sb_rust = manifold_pack_spectral::pack::sine_bank_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/sine_bank.rs",
+        &sb_src,
+        &LowerConfig {
+            struct_name: Some("SineBank"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DEFAULTS".into(),
+                blood_type: "[f32; 11]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Infinite,
+            partials_input_hook: Some(LowerPartialsInputHook {
+                port_idx: 1,
+                method: "load_partials".into(),
+            }),
+            partial_resource: Some(LowerPartialResourceSpec {
+                slot: Some(0),
+                method: "load_partials".into(),
+            }),
+            post_ctor: LowerPostCtor::PreloadSingleSine("load_partials"),
+            ..LowerConfig::for_factory("lowered_sine_bank", &sb_rust)
+        },
+        &sb_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 70–74. Partial-graph additive nodes (`partial_nodes.rs` + `spectral_targets.rs` + `temporal_partials.rs`)
+    let pn_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/partial_nodes.rs"))
+            .unwrap();
+    let st_src =
+        std::fs::read_to_string(root.join("crates/manifold-pack-spectral/src/spectral_targets.rs"))
+            .unwrap();
+    let tp_src = std::fs::read_to_string(
+        root.join("crates/manifold-pack-spectral/src/temporal_partials.rs"),
+    )
+    .unwrap();
+
+    let pset_rust = manifold_pack_spectral::pack::partial_set_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/partial_nodes.rs",
+        &pn_src,
+        &LowerConfig {
+            struct_name: Some("PartialSource"),
+            partial_resource: Some(LowerPartialResourceSpec {
+                slot: Some(0),
+                method: "load".into(),
+            }),
+            ..LowerConfig::for_factory("lowered_partial_set", &pset_rust)
+        },
+        &pset_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    let pshape_rust = manifold_pack_spectral::pack::partial_shape_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/partial_nodes.rs",
+        &pn_src,
+        &LowerConfig {
+            struct_name: Some("PartialShape"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "SHAPE_DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            extra_sources: vec![&st_src],
+            ..LowerConfig::for_factory("lowered_partial_shape", &pshape_rust)
+        },
+        &pshape_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    let pdrive_rust = manifold_pack_spectral::pack::partial_drive_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/partial_nodes.rs",
+        &pn_src,
+        &LowerConfig {
+            struct_name: Some("PartialDrive"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "DRIVE_DEFAULTS".into(),
+                blood_type: "[f32; 2]".into(),
+                clamp_range: None,
+            }],
+            extra_sources: vec![&st_src],
+            ..LowerConfig::for_factory("lowered_partial_drive", &pdrive_rust)
+        },
+        &pdrive_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    let pmorph_rust = manifold_pack_spectral::pack::partial_morph_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/partial_nodes.rs",
+        &pn_src,
+        &LowerConfig {
+            struct_name: Some("PartialMorph"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "MORPH_DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            extra_sources: vec![&st_src],
+            ..LowerConfig::for_factory("lowered_partial_morph", &pmorph_rust)
+        },
+        &pmorph_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    let tres_rust = manifold_pack_spectral::pack::temporal_resynth_factory();
+    compile_and_verify(
+        "crates/manifold-pack-spectral/src/partial_nodes.rs",
+        &pn_src,
+        &LowerConfig {
+            struct_name: Some("TemporalResynth"),
+            ctor_args: vec![CtorArgBinding {
+                config_key: None,
+                default_blood: "TEMPORAL_DEFAULTS".into(),
+                blood_type: "[f32; 3]".into(),
+                clamp_range: None,
+            }],
+            tail: LowerTailSpec::Infinite,
+            partial_resource: Some(LowerPartialResourceSpec {
+                slot: None,
+                method: "load_frame".into(),
+            }),
+            commands: vec![LowerCommandSpec {
+                opcode: 1,
+                method: "clear".into(),
+            }],
+            extra_sources: vec![&tp_src],
+            ..LowerConfig::for_factory("lowered_temporal_resynth", &tres_rust)
+        },
+        &tres_rust,
+        &out_root,
+        &mut manifest,
+    );
+
+    // 75. manifold/convolver (partitioned FFT convolution -> cleanly declined -> KeepRust!)
     let conv_src =
         std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/convolver.rs")).unwrap();
     let conv_rust = manifold_pack_fx::pack::convolver_factory();
