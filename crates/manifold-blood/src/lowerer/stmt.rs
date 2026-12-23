@@ -702,6 +702,108 @@ pub(super) fn lower_local(
             {
                 return Ok(None);
             }
+            // Sub-block stereo planar pair:
+            // `let dry = [&in_l[start..end], &in_r[start..end]];`
+            // `let wet = [&mut out_l[start..end], &mut out_r[start..end]];`
+            if let Expr::Array(arr) = &*init.expr
+                && arr.elems.len() == 2
+                && let (
+                    Expr::Reference(ExprReference {
+                        mutability: mut0,
+                        expr: inner0,
+                        ..
+                    }),
+                    Expr::Reference(ExprReference {
+                        mutability: mut1,
+                        expr: inner1,
+                        ..
+                    }),
+                ) = (&arr.elems[0], &arr.elems[1])
+                && mut0.is_some() == mut1.is_some()
+                && let (
+                    Expr::Index(ExprIndex {
+                        expr: base0,
+                        index: idx0,
+                        ..
+                    }),
+                    Expr::Index(ExprIndex {
+                        expr: base1,
+                        index: idx1,
+                        ..
+                    }),
+                ) = (&**inner0, &**inner1)
+                && let (
+                    Expr::Range(ExprRange {
+                        start: Some(st0_e),
+                        limits: RangeLimits::HalfOpen(_),
+                        end: Some(en0_e),
+                        ..
+                    }),
+                    Expr::Range(ExprRange {
+                        start: Some(st1_e),
+                        limits: RangeLimits::HalfOpen(_),
+                        end: Some(en1_e),
+                        ..
+                    }),
+                ) = (&**idx0, &**idx1)
+            {
+                let is_out = mut0.is_some();
+                let resolved_pair = if is_out {
+                    match (map_output_buf(base0, ctx), map_output_buf(base1, ctx)) {
+                        (Some(p0), Some(p1)) => Some((p0, p1)),
+                        _ => None,
+                    }
+                } else {
+                    match (map_input_buf(base0, ctx), map_input_buf(base1, ctx)) {
+                        (Some(p0), Some(p1)) => Some((p0, p1)),
+                        _ => None,
+                    }
+                };
+                if let Some((p0, p1)) = resolved_pair {
+                    reject_reserved_ident(&vname, ctx, "planar subblock")?;
+                    let st0_s = lower_expr(st0_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let en0_s = lower_expr(en0_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let st1_s = lower_expr(st1_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let en1_s = lower_expr(en1_e, ctx, Some(ValueType::Elem(ElemType::U64)))?;
+                    let lid = ctx.alloc_loop_id();
+                    let ptr_l = format!("__sbl_{lid}");
+                    let ptr_r = format!("__sbr_{lid}");
+                    let len_var = format!("__sbn_{lid}");
+                    ctx.record_local_rebind(&vname);
+                    ctx.var_types.remove(&vname);
+                    ctx.planar_subblock_pairs.insert(
+                        vname,
+                        PlanarSubblockPair {
+                            is_out,
+                            ptr_l: ptr_l.clone(),
+                            ptr_r: ptr_r.clone(),
+                            len_var: len_var.clone(),
+                        },
+                    );
+                    let (ptr_ty, ctor, null_ctor) = if is_out {
+                        (
+                            "std.ffi.MutPtr<f32>",
+                            "std.ffi.MutPtr.from_raw<f32>",
+                            "std.ffi.MutPtr.null<f32>()",
+                        )
+                    } else {
+                        (
+                            "std.ffi.Ptr<f32>",
+                            "std.ffi.Ptr.from_raw<f32>",
+                            "std.ffi.Ptr.null<f32>()",
+                        )
+                    };
+                    return Ok(Some(format!(
+                        "{pad}let __sbst0_{lid}: u64 = min_u64({st0_s}, frames)\n\
+                         {pad}let __sben0_{lid}: u64 = min_u64({en0_s}, frames)\n\
+                         {pad}let __sbst1_{lid}: u64 = min_u64({st1_s}, frames)\n\
+                         {pad}let __sben1_{lid}: u64 = min_u64({en1_s}, frames)\n\
+                         {pad}let {ptr_l}: {ptr_ty} = if {p0}.is_null() {{ {null_ctor} }} else {{ {ctor}({p0}.raw() + __sbst0_{lid} * 4u64) }}\n\
+                         {pad}let {ptr_r}: {ptr_ty} = if {p1}.is_null() {{ {null_ctor} }} else {{ {ctor}({p1}.raw() + __sbst1_{lid} * 4u64) }}\n\
+                         {pad}let {len_var}: u64 = min_u64(sat_sub_u64(__sben0_{lid}, __sbst0_{lid}), sat_sub_u64(__sben1_{lid}, __sbst1_{lid}))\n"
+                    )));
+                }
+            }
             // Sub-block slice of a planar audio buffer:
             // `let input = &input[channel][start..end];` or `let output = &mut output[start..end];`
             if let Expr::Reference(ExprReference {
@@ -1905,13 +2007,16 @@ pub(super) fn lower_match_stmt(
         };
 
         // When a catch-all `Pat::Ident` arm has a guard (`v if v > 0 => ...`), emit the
-        // binding BEFORE evaluating the guard by opening a nested block inside `else { ... }`!
+        // binding BEFORE evaluating the guard inside a dedicated block (`{ ... }` for the
+        // first arm, `} else { ... }` for subsequent arms) so `bname` never leaks!
         if let (Some(bname), Some(gcond)) = (&catch_all_bind, &guard_cond) {
-            if !is_branch_start {
+            if is_branch_start {
+                writeln!(s, "{cur_pad}{{").unwrap();
+            } else {
                 writeln!(s, "{cur_pad}}} else {{").unwrap();
-                extra_closing_braces += 1;
-                cur_indent += 1;
             }
+            extra_closing_braces += 1;
+            cur_indent += 1;
             let inner_pad = "    ".repeat(cur_indent);
             if let Some(st) = scr_ty {
                 writeln!(

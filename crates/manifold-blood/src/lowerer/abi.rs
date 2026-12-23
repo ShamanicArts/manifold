@@ -187,6 +187,19 @@ pub(super) fn emit_method(
     ctx.reset_fn_scope(None);
 
     if let Some((in_param, out_param)) = is_planar_stereo_helper_sig(func, &ctx.int_consts) {
+        let (ret_clause, ret_ty) = match &func.sig.output {
+            ReturnType::Default => (String::new(), None),
+            ReturnType::Type(_, ty) => {
+                if let Some(vt) = ValueType::from_syn(ty, &ctx.int_consts, &ctx.helper_map) {
+                    (format!(" -> {}", vt.blood_name(&ctx.helpers)), Some(vt))
+                } else {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported return type `{}` in stereo planar method `{name}`",
+                        type_summary(ty)
+                    )));
+                }
+            }
+        };
         let saved_port_plan = ctx.port_plan.clone();
         if let Some(inp) = ctx.port_plan.inputs.first_mut() {
             inp.rust_param = in_param;
@@ -200,11 +213,11 @@ pub(super) fn emit_method(
         writeln!(out, "@overflow(wrap)").unwrap();
         writeln!(
             out,
-            "fn dsp_{name}(mut __self: {}, in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, frames: u64) needs {{ std.Unsafe }} {{",
+            "fn dsp_{name}(mut __self: {}, in_l: std.ffi.Ptr<f32>, in_r: std.ffi.Ptr<f32>, out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, frames: u64){ret_clause} needs {{ std.Unsafe }} {{",
             ctx.struct_name
         )
         .unwrap();
-        let body_res = lower_block(&func.block, ctx, 1, None);
+        let body_res = lower_block(&func.block, ctx, 1, ret_ty);
         ctx.current_fn_is_process_planar = false;
         ctx.port_plan = saved_port_plan;
         let body = body_res?;
@@ -271,7 +284,20 @@ pub(super) fn emit_method(
                 };
                 reject_reserved_ident(&pname, ctx, "parameter")?;
                 let is_mut_param = matches!(&*pt.ty, Type::Reference(r) if r.mutability.is_some());
-                if let Some(vt) = ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map) {
+                let inner_ty = match &*pt.ty {
+                    Type::Reference(r) => &*r.elem,
+                    other => other,
+                };
+                if is_self_type(inner_ty, &ctx.struct_name) {
+                    ctx.local_self_vars.insert(pname.clone());
+                    if is_mut_param {
+                        params.push(format!("mut {pname}: {}", ctx.struct_name));
+                    } else {
+                        params.push(format!("{pname}: {}", ctx.struct_name));
+                    }
+                } else if let Some(vt) =
+                    ValueType::from_syn(&pt.ty, &ctx.int_consts, &ctx.helper_map)
+                {
                     ctx.var_types.insert(pname.clone(), vt);
                     if is_mut_param {
                         params.push(format!("mut {pname}: {}", vt.blood_name(&ctx.helpers)));
@@ -390,142 +416,194 @@ pub(super) fn emit_abi_exports(
     has_latency_method: bool,
     uses_ring: bool,
     oversample_wrap: Option<OversampleWrapSpec>,
+    live_state_transfer: Option<LiveStateTransferSpec<'_>>,
     out: &mut String,
 ) {
     let total_chans = port_plan.total_chans.max(1);
-    let body_ty = if oversample_wrap.is_some() {
-        "Instance"
-    } else {
-        struct_name
-    };
 
-    // Emit oversampled block runner when wrapped in Manifold's `OversampleStage`.
+    // Emit active-only oversampled block runners when wrapped in Manifold's `OversampleStage`.
+    // Each factor (`1x`, `2x`, `4x`, `8x`) operates ONLY on `dsp` and its own single active
+    // oversampler — zero 11 KB `Instance` struct, zero unused filter initializations/copies!
     if let Some(os_spec) = oversample_wrap {
         let kernel_call = match os_spec.kernel {
             OversampleKernelKind::SampleArray2 => {
-                "dsp_process_sample(mut inst.dsp, sample)".to_string()
+                "dsp_process_sample(mut dsp, sample)".to_string()
             }
             OversampleKernelKind::FrameTuple2 => {
-                "{ let __kf: (f32, f32) = dsp_process_frame(mut inst.dsp, sample[0u64], sample[1u64])\n [__kf.0, __kf.1] }".to_string()
+                "{ let __kf: (f32, f32) = dsp_process_frame(mut dsp, sample[0u64], sample[1u64])\n [__kf.0, __kf.1] }".to_string()
             }
         };
-        let skip_block = if os_spec.has_skip {
-            "    if dsp_skip(mut inst.dsp, in_l, in_r, frames) {\n\
+        let skip_1x = if os_spec.has_skip {
+            "    if dsp_skip(mut dsp, in_l, in_r, frames) {\n\
              \x20       fill_buf(out_l, frames, 0.0f32)\n\
              \x20       fill_buf(out_r, frames, 0.0f32)\n\
-             \x20       dsp_reset(mut inst.dsp)\n\
-             \x20       oversampler2x_reset(mut inst.os_x2)\n\
-             \x20       oversampler4x_reset(mut inst.os_x4)\n\
-             \x20       oversampler8x_reset(mut inst.os_x8)\n\
+             \x20       dsp_reset(mut dsp)\n\
+             \x20       return\n\
+             \x20   }\n"
+        } else {
+            ""
+        };
+        let skip_2x = if os_spec.has_skip {
+            "    if dsp_skip(mut dsp, in_l, in_r, frames) {\n\
+             \x20       fill_buf(out_l, frames, 0.0f32)\n\
+             \x20       fill_buf(out_r, frames, 0.0f32)\n\
+             \x20       dsp_reset(mut dsp)\n\
+             \x20       oversampler2x_reset(mut os)\n\
+             \x20       return\n\
+             \x20   }\n"
+        } else {
+            ""
+        };
+        let skip_4x = if os_spec.has_skip {
+            "    if dsp_skip(mut dsp, in_l, in_r, frames) {\n\
+             \x20       fill_buf(out_l, frames, 0.0f32)\n\
+             \x20       fill_buf(out_r, frames, 0.0f32)\n\
+             \x20       dsp_reset(mut dsp)\n\
+             \x20       oversampler4x_reset(mut os)\n\
+             \x20       return\n\
+             \x20   }\n"
+        } else {
+            ""
+        };
+        let skip_8x = if os_spec.has_skip {
+            "    if dsp_skip(mut dsp, in_l, in_r, frames) {\n\
+             \x20       fill_buf(out_l, frames, 0.0f32)\n\
+             \x20       fill_buf(out_r, frames, 0.0f32)\n\
+             \x20       dsp_reset(mut dsp)\n\
+             \x20       oversampler8x_reset(mut os)\n\
              \x20       return\n\
              \x20   }\n"
         } else {
             ""
         };
         let settle_block = if os_spec.has_settle {
-            "    dsp_settle(mut inst.dsp, in_l, in_r, frames)\n"
+            "    dsp_settle(mut dsp, in_l, in_r, frames)\n"
         } else {
             ""
         };
-        let off_branch = if os_spec.has_planar {
-            "    if inst.os_factor == 1u32 {\n\
-             \x20       dsp_process_planar(mut inst.dsp, in_l, in_r, out_l, out_r, frames)\n\
-             \x20       return\n\
-             \x20   }\n"
-                .to_string()
+        let fn_1x_body = if os_spec.has_planar {
+            "    dsp_process_planar(mut dsp, in_l, in_r, out_l, out_r, frames)\n".to_string()
         } else {
             format!(
-                "    if inst.os_factor == 1u32 {{\n\
-                 {skip_block}\
-                 \x20       let i: u64 = 0u64\n\
-                 \x20       while i < frames {{\n\
-                 \x20           let y: [f32; 2] = os_run_kernel(mut inst, [in_l.read_at(i), in_r.read_at(i)])\n\
-                 \x20           out_l.write_at(i, y[0u64])\n\
-                 \x20           out_r.write_at(i, y[1u64])\n\
-                 \x20           i += 1u64\n\
-                 \x20       }}\n\
-                 {settle_block}\
-                 \x20       return\n\
-                 \x20   }}\n"
+                "{skip_1x}    let i: u64 = 0u64\n\
+                 \x20   while i < frames {{\n\
+                 \x20       let y: [f32; 2] = os_run_kernel(mut dsp, [in_l.read_at(i), in_r.read_at(i)])\n\
+                 \x20       out_l.write_at(i, y[0u64])\n\
+                 \x20       out_r.write_at(i, y[1u64])\n\
+                 \x20       i += 1u64\n\
+                 \x20   }}\n\
+                 {settle_block}"
             )
         };
         writeln!(
             out,
             r#"@inline @overflow(wrap)
-fn os_run_kernel(mut inst: Instance, sample: [f32; 2]) -> [f32; 2] {{
+fn os_run_kernel(mut dsp: {struct_name}, sample: [f32; 2]) -> [f32; 2] {{
     {kernel_call}
 }}
 
 @inline @overflow(wrap)
-fn os_x4_process_2x(mut inst: Instance, sample: [f32; 2]) -> [f32; 2] {{
-    let delayed: [f32; 2] = inst.os_x4.align
-    inst.os_x4.align = sample
-    let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x4.up2, delayed)
-    let first: [f32; 2] = os_run_kernel(mut inst, up[0u64])
-    let second: [f32; 2] = os_run_kernel(mut inst, up[1u64])
-    os_decim_process(mut inst.os_x4.down2, first, second)
+fn os_x4_process_2x(mut dsp: {struct_name}, mut os: Oversampler4x, sample: [f32; 2]) -> [f32; 2] {{
+    let delayed: [f32; 2] = os.align
+    os.align = sample
+    let up: [[f32; 2]; 2] = os_interp_process(mut os.up2, delayed)
+    let first: [f32; 2] = os_run_kernel(mut dsp, up[0u64])
+    let second: [f32; 2] = os_run_kernel(mut dsp, up[1u64])
+    os_decim_process(mut os.down2, first, second)
 }}
 
 @inline @overflow(wrap)
-fn os_x8_process_4x(mut inst: Instance, sample: [f32; 2]) -> [f32; 2] {{
-    let delayed: [f32; 2] = inst.os_x8.align4
-    inst.os_x8.align4 = sample
-    let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x8.up3, delayed)
-    let first: [f32; 2] = os_run_kernel(mut inst, up[0u64])
-    let second: [f32; 2] = os_run_kernel(mut inst, up[1u64])
-    os_decim_process(mut inst.os_x8.down3, first, second)
+fn os_x8_process_4x(mut dsp: {struct_name}, mut os: Oversampler8x, sample: [f32; 2]) -> [f32; 2] {{
+    let delayed: [f32; 2] = os.align4
+    os.align4 = sample
+    let up: [[f32; 2]; 2] = os_interp_process(mut os.up3, delayed)
+    let first: [f32; 2] = os_run_kernel(mut dsp, up[0u64])
+    let second: [f32; 2] = os_run_kernel(mut dsp, up[1u64])
+    os_decim_process(mut os.down3, first, second)
 }}
 
 @inline @overflow(wrap)
-fn os_x8_process_2x(mut inst: Instance, sample: [f32; 2]) -> [f32; 2] {{
-    let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x8.up2, sample)
-    let first: [f32; 2] = os_x8_process_4x(mut inst, up[0u64])
-    let second: [f32; 2] = os_x8_process_4x(mut inst, up[1u64])
-    os_decim_process(mut inst.os_x8.down2, first, second)
+fn os_x8_process_2x(mut dsp: {struct_name}, mut os: Oversampler8x, sample: [f32; 2]) -> [f32; 2] {{
+    let up: [[f32; 2]; 2] = os_interp_process(mut os.up2, sample)
+    let first: [f32; 2] = os_x8_process_4x(mut dsp, mut os, up[0u64])
+    let second: [f32; 2] = os_x8_process_4x(mut dsp, mut os, up[1u64])
+    os_decim_process(mut os.down2, first, second)
 }}
 
 @overflow(wrap)
-fn os_process_planar(
-    mut inst: Instance,
+fn os_process_1x(
+    mut dsp: {struct_name},
     in_l: std.ffi.Ptr<f32>,
     in_r: std.ffi.Ptr<f32>,
     out_l: std.ffi.MutPtr<f32>,
     out_r: std.ffi.MutPtr<f32>,
     frames: u64
 ) needs {{ std.Unsafe }} {{
-{off_branch}{skip_block}    if inst.os_factor == 2u32 {{
-        let i: u64 = 0u64
-        while i < frames {{
-            let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x2.up, [in_l.read_at(i), in_r.read_at(i)])
-            let first: [f32; 2] = os_run_kernel(mut inst, up[0u64])
-            let second: [f32; 2] = os_run_kernel(mut inst, up[1u64])
-            let y: [f32; 2] = os_decim_process(mut inst.os_x2.down, first, second)
-            out_l.write_at(i, y[0u64])
-            out_r.write_at(i, y[1u64])
-            i += 1u64
-        }}
-    }} else if inst.os_factor == 4u32 {{
-        let i: u64 = 0u64
-        while i < frames {{
-            let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x4.up1, [in_l.read_at(i), in_r.read_at(i)])
-            let first: [f32; 2] = os_x4_process_2x(mut inst, up[0u64])
-            let second: [f32; 2] = os_x4_process_2x(mut inst, up[1u64])
-            let y: [f32; 2] = os_decim_process(mut inst.os_x4.down1, first, second)
-            out_l.write_at(i, y[0u64])
-            out_r.write_at(i, y[1u64])
-            i += 1u64
-        }}
-    }} else {{
-        let i: u64 = 0u64
-        while i < frames {{
-            let up: [[f32; 2]; 2] = os_interp_process(mut inst.os_x8.up1, [in_l.read_at(i), in_r.read_at(i)])
-            let first: [f32; 2] = os_x8_process_2x(mut inst, up[0u64])
-            let second: [f32; 2] = os_x8_process_2x(mut inst, up[1u64])
-            let y: [f32; 2] = os_decim_process(mut inst.os_x8.down1, first, second)
-            out_l.write_at(i, y[0u64])
-            out_r.write_at(i, y[1u64])
-            i += 1u64
-        }}
+{fn_1x_body}}}
+
+@overflow(wrap)
+fn os_process_2x(
+    mut dsp: {struct_name},
+    mut os: Oversampler2x,
+    in_l: std.ffi.Ptr<f32>,
+    in_r: std.ffi.Ptr<f32>,
+    out_l: std.ffi.MutPtr<f32>,
+    out_r: std.ffi.MutPtr<f32>,
+    frames: u64
+) needs {{ std.Unsafe }} {{
+{skip_2x}    let i: u64 = 0u64
+    while i < frames {{
+        let up: [[f32; 2]; 2] = os_interp_process(mut os.up, [in_l.read_at(i), in_r.read_at(i)])
+        let first: [f32; 2] = os_run_kernel(mut dsp, up[0u64])
+        let second: [f32; 2] = os_run_kernel(mut dsp, up[1u64])
+        let y: [f32; 2] = os_decim_process(mut os.down, first, second)
+        out_l.write_at(i, y[0u64])
+        out_r.write_at(i, y[1u64])
+        i += 1u64
+    }}
+{settle_block}}}
+
+@overflow(wrap)
+fn os_process_4x(
+    mut dsp: {struct_name},
+    mut os: Oversampler4x,
+    in_l: std.ffi.Ptr<f32>,
+    in_r: std.ffi.Ptr<f32>,
+    out_l: std.ffi.MutPtr<f32>,
+    out_r: std.ffi.MutPtr<f32>,
+    frames: u64
+) needs {{ std.Unsafe }} {{
+{skip_4x}    let i: u64 = 0u64
+    while i < frames {{
+        let up: [[f32; 2]; 2] = os_interp_process(mut os.up1, [in_l.read_at(i), in_r.read_at(i)])
+        let first: [f32; 2] = os_x4_process_2x(mut dsp, mut os, up[0u64])
+        let second: [f32; 2] = os_x4_process_2x(mut dsp, mut os, up[1u64])
+        let y: [f32; 2] = os_decim_process(mut os.down1, first, second)
+        out_l.write_at(i, y[0u64])
+        out_r.write_at(i, y[1u64])
+        i += 1u64
+    }}
+{settle_block}}}
+
+@overflow(wrap)
+fn os_process_8x(
+    mut dsp: {struct_name},
+    mut os: Oversampler8x,
+    in_l: std.ffi.Ptr<f32>,
+    in_r: std.ffi.Ptr<f32>,
+    out_l: std.ffi.MutPtr<f32>,
+    out_r: std.ffi.MutPtr<f32>,
+    frames: u64
+) needs {{ std.Unsafe }} {{
+{skip_8x}    let i: u64 = 0u64
+    while i < frames {{
+        let up: [[f32; 2]; 2] = os_interp_process(mut os.up1, [in_l.read_at(i), in_r.read_at(i)])
+        let first: [f32; 2] = os_x8_process_2x(mut dsp, mut os, up[0u64])
+        let second: [f32; 2] = os_x8_process_2x(mut dsp, mut os, up[1u64])
+        let y: [f32; 2] = os_decim_process(mut os.down1, first, second)
+        out_l.write_at(i, y[0u64])
+        out_r.write_at(i, y[1u64])
+        i += 1u64
     }}
 {settle_block}}}
 "#
@@ -533,17 +611,54 @@ fn os_process_planar(
         .unwrap();
     }
 
-    writeln!(
-        out,
-        r#"fn meta_bytes() -> u64 {{
-    let sz: u64 = std.mem.size_of<InstanceMeta>()
+    let layout_fns = if oversample_wrap.is_some() {
+        format!(
+            r#"fn align16(sz: u64) -> u64 {{
     ((sz + 15u64) / 16u64) * 16u64
 }}
 
-fn header_bytes() -> u64 {{
-    let sz: u64 = std.mem.size_of<{body_ty}>()
-    meta_bytes() + ((sz + 15u64) / 16u64) * 16u64
+fn meta_bytes() -> u64 {{
+    align16(std.mem.size_of<InstanceMeta>())
 }}
+
+fn dsp_bytes_aligned() -> u64 {{
+    align16(std.mem.size_of<{struct_name}>())
+}}
+
+fn os_raw_size_for(f: u32) -> u64 {{
+    if f == 2u32 {{ std.mem.size_of<Oversampler2x>() }}
+    else if f == 4u32 {{ std.mem.size_of<Oversampler4x>() }}
+    else if f == 8u32 {{ std.mem.size_of<Oversampler8x>() }}
+    else {{ 0u64 }}
+}}
+
+fn header_bytes_for(f: u32) -> u64 {{
+    meta_bytes() + dsp_bytes_aligned() + align16(os_raw_size_for(f))
+}}"#
+        )
+    } else {
+        format!(
+            r#"fn align16(sz: u64) -> u64 {{
+    ((sz + 15u64) / 16u64) * 16u64
+}}
+
+fn meta_bytes() -> u64 {{
+    align16(std.mem.size_of<InstanceMeta>())
+}}
+
+fn dsp_bytes_aligned() -> u64 {{
+    align16(std.mem.size_of<{struct_name}>())
+}}
+
+fn header_bytes_for(_f: u32) -> u64 {{
+    meta_bytes() + dsp_bytes_aligned()
+}}"#
+        )
+    };
+
+    writeln!(
+        out,
+        r#"{layout_fns}
 
 @export("manifold_node_abi_version")
 pub fn manifold_node_abi_version() -> u32 {{ 1u32 }}
@@ -589,13 +704,21 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     .unwrap();
 
     let mut ctor_setup = String::new();
-    let mut ctor_call_args = if let Some(os_spec) = oversample_wrap {
+    let os_factor_pre_alloc = if let Some(os_spec) = oversample_wrap {
         let def = os_spec.default_factor;
+        format!(
+            "    let os_factor: u32 = provide {{ std.Unsafe }} {{\n\
+             \x20       let os_raw: i32 = std.f32.round(parse_json_f32(cfg_ptr, cfg_len.to_u64(), \"oversample\", {def}.0f32)).to_i32()\n\
+             \x20       if os_raw == 8i32 {{ 8u32 }} else if os_raw == 4i32 {{ 4u32 }} else if os_raw == 2i32 {{ 2u32 }} else if os_raw == 1i32 {{ 1u32 }} else {{ {def}u32 }}\n\
+             \x20   }}\n"
+        )
+    } else {
+        "    let os_factor: u32 = 0u32\n".to_string()
+    };
+    let mut ctor_call_args = if oversample_wrap.is_some() {
         writeln!(
             ctor_setup,
-            "        let os_raw: i32 = std.f32.round(parse_json_f32(cfg_ptr, clen, \"oversample\", {def}.0f32)).to_i32()\n\
-             \x20       let os_factor: u32 = if os_raw == 8i32 {{ 8u32 }} else if os_raw == 4i32 {{ 4u32 }} else if os_raw == 2i32 {{ 2u32 }} else if os_raw == 1i32 {{ 1u32 }} else {{ {def}u32 }}\n\
-             \x20       let eff_sr: f32 = sample_rate * os_factor.to_f32()"
+            "        let eff_sr: f32 = sample_rate * os_factor.to_f32()"
         )
         .unwrap();
         vec!["eff_sr".to_string()]
@@ -642,16 +765,35 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     let create_provide = "provide { RtMem, std.Unsafe }";
 
     let process_call = if oversample_wrap.is_some() {
-        "        if (meta.connected_in_mask & 1u32) == 0u32 || (meta.connected_out_mask & 1u32) == 0u32 { return 0u32 }\n\
-         \x20       let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw() + meta_bytes())\n\
-         \x20       let inst: Instance = inst_ptr.read()\n\
-         \x20       let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base)\n\
-         \x20       let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 1u64 * mf * 4u64)\n\
-         \x20       let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n\
-         \x20       let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 3u64 * mf * 4u64)\n\
-         \x20       os_process_planar(mut inst, in_l, in_r, out_l, out_r, n)\n\
-         \x20       inst_ptr.write(inst)"
-            .to_string()
+        format!(
+            "        if (meta.connected_in_mask & 1u32) == 0u32 || (meta.connected_out_mask & 1u32) == 0u32 {{ return 0u32 }}\n\
+             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+             \x20       let dsp: {struct_name} = dsp_ptr.read()\n\
+             \x20       let in_l: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base)\n\
+             \x20       let in_r: std.ffi.Ptr<f32> = std.ffi.Ptr.from_raw<f32>(buf_base + 1u64 * mf * 4u64)\n\
+             \x20       let out_l: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 2u64 * mf * 4u64)\n\
+             \x20       let out_r: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(buf_base + 3u64 * mf * 4u64)\n\
+             \x20       let os_base: u64 = handle.raw() + meta_bytes() + dsp_bytes_aligned()\n\
+             \x20       if meta.os_factor == 1u32 {{\n\
+             \x20           os_process_1x(mut dsp, in_l, in_r, out_l, out_r, n)\n\
+             \x20       }} else if meta.os_factor == 2u32 {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler2x> = std.ffi.MutPtr.from_raw<Oversampler2x>(os_base)\n\
+             \x20           let os: Oversampler2x = os_ptr.read()\n\
+             \x20           os_process_2x(mut dsp, mut os, in_l, in_r, out_l, out_r, n)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }} else if meta.os_factor == 4u32 {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler4x> = std.ffi.MutPtr.from_raw<Oversampler4x>(os_base)\n\
+             \x20           let os: Oversampler4x = os_ptr.read()\n\
+             \x20           os_process_4x(mut dsp, mut os, in_l, in_r, out_l, out_r, n)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }} else {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler8x> = std.ffi.MutPtr.from_raw<Oversampler8x>(os_base)\n\
+             \x20           let os: Oversampler8x = os_ptr.read()\n\
+             \x20           os_process_8x(mut dsp, mut os, in_l, in_r, out_l, out_r, n)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }}\n\
+             \x20       dsp_ptr.write(dsp)"
+        )
     } else {
         let mut lines = String::new();
         for (pidx, inp) in port_plan.inputs.iter().enumerate() {
@@ -785,17 +927,18 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
 
     let latency_body = if oversample_wrap.is_some() {
         let extra = if has_latency_method {
-            " + dsp_latency_samples(inst.dsp).to_u32()"
+            format!(
+                "\n        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+                 \x20       os_lat + dsp_latency_samples(dsp_ptr.read()).to_u32()"
+            )
         } else {
-            ""
+            "\n        os_lat".to_string()
         };
         format!(
             "    if handle.is_null() {{ return 0u32 }}\n\
              \x20   provide {{ std.Unsafe }} {{\n\
-             \x20       let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw() + meta_bytes())\n\
-             \x20       let inst: Instance = inst_ptr.read()\n\
-             \x20       let os_lat: u32 = if inst.os_factor == 2u32 {{ oversampler2x_latency(inst.os_x2).to_u32() }} else if inst.os_factor == 4u32 {{ oversampler4x_latency(inst.os_x4).to_u32() }} else if inst.os_factor == 8u32 {{ oversampler8x_latency(inst.os_x8).to_u32() }} else {{ 0u32 }}\n\
-             \x20       os_lat{extra}\n\
+             \x20       let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
+             \x20       let os_lat: u32 = meta_ptr.read().os_latency{extra}\n\
              \x20   }}"
         )
     } else if has_latency_method {
@@ -851,8 +994,9 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              }}\n\
              provide {{ std.Unsafe }} {{\n\
                  let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
-                 let mf: u64 = meta_ptr.read().max_frames\n\
-                 std.ffi.MutPtr.from_raw<f32>(handle.raw() + header_bytes() + slot * mf * 4u64)\n\
+                 let meta: InstanceMeta = meta_ptr.read()\n\
+                 let mf: u64 = meta.max_frames\n\
+                 std.ffi.MutPtr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * mf * 4u64)\n\
              }}"
         )
     };
@@ -891,28 +1035,36 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
              }}\n\
              provide {{ std.Unsafe }} {{\n\
                  let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
-                 let mf: u64 = meta_ptr.read().max_frames\n\
-                 std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes() + slot * mf * 4u64)\n\
+                 let meta: InstanceMeta = meta_ptr.read()\n\
+                 let mf: u64 = meta.max_frames\n\
+                 std.ffi.Ptr.from_raw<f32>(handle.raw() + header_bytes_for(meta.os_factor) + slot * mf * 4u64)\n\
              }}"
         )
     };
 
     // Generalized zero-allocation `@budget` test over all declared input/output planes.
-    let mut budget_fn_params = if oversample_wrap.is_some() {
-        vec!["    mut inst: Instance".to_string()]
+    let mut budget_fn_params = if let Some(os_spec) = oversample_wrap {
+        let mut p = vec![format!("    mut dsp: {struct_name}")];
+        match os_spec.default_factor {
+            2 => p.push("    mut os: Oversampler2x".to_string()),
+            4 => p.push("    mut os: Oversampler4x".to_string()),
+            8 => p.push("    mut os: Oversampler8x".to_string()),
+            _ => {}
+        }
+        p
     } else {
         vec![format!("    mut dsp: {struct_name}")]
     };
-    let mut budget_call_args = if oversample_wrap.is_some() {
-        vec!["mut inst".to_string()]
+    let mut budget_call_args = if let Some(os_spec) = oversample_wrap {
+        let mut a = vec!["mut dsp".to_string()];
+        if matches!(os_spec.default_factor, 2 | 4 | 8) {
+            a.push("mut os".to_string());
+        }
+        a
     } else {
         vec!["mut dsp".to_string()]
     };
-    let mut budget_test_args = if oversample_wrap.is_some() {
-        vec!["mut inst".to_string()]
-    } else {
-        vec!["mut dsp".to_string()]
-    };
+    let mut budget_test_args = budget_call_args.clone();
     let mut budget_ptr_decls = String::new();
     let mut budget_init_loop = String::new();
     let mut budget_const_casts = String::new();
@@ -967,8 +1119,14 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
     }
     budget_call_args.push("128u64".to_string());
     let budget_fn_params_s = budget_fn_params.join(",\n");
-    let test_call = if oversample_wrap.is_some() {
-        format!("os_process_planar({})", budget_call_args.join(", "))
+    let test_call = if let Some(os_spec) = oversample_wrap {
+        let runner = match os_spec.default_factor {
+            2 => "os_process_2x",
+            4 => "os_process_4x",
+            8 => "os_process_8x",
+            _ => "os_process_1x",
+        };
+        format!("{runner}({})", budget_call_args.join(", "))
     } else {
         format!("dsp_process_planar({})", budget_call_args.join(", "))
     };
@@ -984,16 +1142,40 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         .collect::<Vec<_>>()
         .join(", ");
 
+    let os_init_and_write = if oversample_wrap.is_some() {
+        "        let os_base: u64 = raw_ptr.raw() + meta_bytes() + dsp_bytes_aligned()\n\
+         \x20       let os_lat: u32 = if os_factor == 2u32 {\n\
+         \x20           let os: Oversampler2x = oversampler2x_new()\n\
+         \x20           let lat: u32 = oversampler2x_latency(os).to_u32()\n\
+         \x20           let os_ptr: std.ffi.MutPtr<Oversampler2x> = std.ffi.MutPtr.from_raw<Oversampler2x>(os_base)\n\
+         \x20           os_ptr.write(os)\n\
+         \x20           lat\n\
+         \x20       } else if os_factor == 4u32 {\n\
+         \x20           let os: Oversampler4x = oversampler4x_new()\n\
+         \x20           let lat: u32 = oversampler4x_latency(os).to_u32()\n\
+         \x20           let os_ptr: std.ffi.MutPtr<Oversampler4x> = std.ffi.MutPtr.from_raw<Oversampler4x>(os_base)\n\
+         \x20           os_ptr.write(os)\n\
+         \x20           lat\n\
+         \x20       } else if os_factor == 8u32 {\n\
+         \x20           let os: Oversampler8x = oversampler8x_new()\n\
+         \x20           let lat: u32 = oversampler8x_latency(os).to_u32()\n\
+         \x20           let os_ptr: std.ffi.MutPtr<Oversampler8x> = std.ffi.MutPtr.from_raw<Oversampler8x>(os_base)\n\
+         \x20           os_ptr.write(os)\n\
+         \x20           lat\n\
+         \x20       } else {\n\
+         \x20           0u32\n\
+         \x20       }\n"
+    } else {
+        "        let os_lat: u32 = 0u32\n"
+    };
     let tail_init_expr = match config.tail {
         LowerTailSpec::Zero => {
             if oversample_wrap.is_some() {
-                let os_lat = "if os_factor == 2u32 { oversampler2x_latency(os_x2_init).to_u32() } else if os_factor == 4u32 { oversampler4x_latency(os_x4_init).to_u32() } else if os_factor == 8u32 { oversampler8x_latency(os_x8_init).to_u32() } else { 0u32 }";
                 if has_latency_method {
-                    format!(
-                        "({os_lat}) + min_u64(dsp_latency_samples(dsp), 0xffff_fffeu64).to_u32()"
-                    )
+                    "os_lat + min_u64(dsp_latency_samples(dsp), 0xffff_fffeu64).to_u32()"
+                        .to_string()
                 } else {
-                    os_lat.to_string()
+                    "os_lat".to_string()
                 }
             } else if has_latency_method {
                 "min_u64(dsp_latency_samples(dsp), 0xffff_fffeu64).to_u32()".to_string()
@@ -1006,41 +1188,36 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         }
         LowerTailSpec::Infinite => "0xffff_ffffu32".to_string(),
     };
-
-    let os_init_locals = if oversample_wrap.is_some() {
-        "        let os_x2_init: Oversampler2x = oversampler2x_new()\n\
-         \x20       let os_x4_init: Oversampler4x = oversampler4x_new()\n\
-         \x20       let os_x8_init: Oversampler8x = oversampler8x_new()\n"
-    } else {
-        ""
-    };
-    let meta_os_factor = if oversample_wrap.is_some() {
-        "os_factor"
-    } else {
-        "0u32"
-    };
-    let body_write_lines = if oversample_wrap.is_some() {
-        "        let inst: Instance = Instance { dsp: dsp, os_factor: os_factor, os_x2: os_x2_init, os_x4: os_x4_init, os_x8: os_x8_init }\n\
-         \x20       let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(raw_ptr.raw() + meta_bytes())\n\
-         \x20       inst_ptr.write(inst)"
-            .to_string()
-    } else {
-        format!(
-            "        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(raw_ptr.raw() + meta_bytes())\n\
-             \x20       dsp_ptr.write(dsp)"
-        )
-    };
+    let body_write_lines = format!(
+        "        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(raw_ptr.raw() + meta_bytes())\n\
+         \x20       dsp_ptr.write(dsp)"
+    );
     let reset_body = if oversample_wrap.is_some() {
-        "        let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw() + meta_bytes())\n\
-         \x20       let inst: Instance = inst_ptr.read()\n\
-         \x20       let dsp: {struct_name} = inst.dsp\n\
-         \x20       dsp_reset(mut dsp)\n\
-         \x20       inst.dsp = dsp\n\
-         \x20       oversampler2x_reset(mut inst.os_x2)\n\
-         \x20       oversampler4x_reset(mut inst.os_x4)\n\
-         \x20       oversampler8x_reset(mut inst.os_x8)\n\
-         \x20       inst_ptr.write(inst)"
-            .replace("{struct_name}", struct_name)
+        format!(
+            "        let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())\n\
+             \x20       let f: u32 = meta_ptr.read().os_factor\n\
+             \x20       let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
+             \x20       let dsp: {struct_name} = dsp_ptr.read()\n\
+             \x20       dsp_reset(mut dsp)\n\
+             \x20       dsp_ptr.write(dsp)\n\
+             \x20       let os_base: u64 = handle.raw() + meta_bytes() + dsp_bytes_aligned()\n\
+             \x20       if f == 2u32 {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler2x> = std.ffi.MutPtr.from_raw<Oversampler2x>(os_base)\n\
+             \x20           let os: Oversampler2x = os_ptr.read()\n\
+             \x20           oversampler2x_reset(mut os)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }} else if f == 4u32 {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler4x> = std.ffi.MutPtr.from_raw<Oversampler4x>(os_base)\n\
+             \x20           let os: Oversampler4x = os_ptr.read()\n\
+             \x20           oversampler4x_reset(mut os)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }} else if f == 8u32 {{\n\
+             \x20           let os_ptr: std.ffi.MutPtr<Oversampler8x> = std.ffi.MutPtr.from_raw<Oversampler8x>(os_base)\n\
+             \x20           let os: Oversampler8x = os_ptr.read()\n\
+             \x20           oversampler8x_reset(mut os)\n\
+             \x20           os_ptr.write(os)\n\
+             \x20       }}"
+        )
     } else {
         format!(
             "        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())\n\
@@ -1050,29 +1227,39 @@ pub fn manifold_node_set_port_masks(handle: std.ffi.MutPtr<u8>, in_mask: u32, ou
         )
     };
     let budget_inst_setup = if let Some(os_spec) = oversample_wrap {
-        format!(
-            "        let inst: Instance = Instance {{ dsp: dsp, os_factor: {}u32, os_x2: oversampler2x_new(), os_x4: oversampler4x_new(), os_x8: oversampler8x_new() }}\n",
-            os_spec.default_factor
-        )
+        match os_spec.default_factor {
+            2 => "        let os: Oversampler2x = oversampler2x_new()\n".to_string(),
+            4 => "        let os: Oversampler4x = oversampler4x_new()\n".to_string(),
+            8 => "        let os: Oversampler8x = oversampler8x_new()\n".to_string(),
+            _ => String::new(),
+        }
     } else {
         String::new()
     };
-    let budget_drop_line = if oversample_wrap.is_some() {
-        "        dsp_drop(mut inst.dsp)"
-    } else {
-        "        dsp_drop(mut dsp)"
-    };
+    let budget_drop_line = "        dsp_drop(mut dsp)";
 
     let state_handoff_exports = if config.capabilities.transfers_live_state {
+        let ls = live_state_transfer.expect("validated before emit_abi_exports");
+        let transfer_call = if ls.returns_bool {
+            format!("let ok: bool = dsp_{}(mut dsp, prev)", ls.method_name)
+        } else {
+            format!(
+                "dsp_{}(mut dsp, prev)\n\
+                 \x20       let ok: bool = true",
+                ls.method_name
+            )
+        };
         if oversample_wrap.is_some() {
             format!(
                 r#"
 @export("manifold_node_state_schema")
+@overflow(wrap)
 pub fn manifold_node_state_schema(handle: std.ffi.MutPtr<u8>) -> u64 {{
     if handle.is_null() {{ return 0u64 }}
     provide {{ std.Unsafe }} {{
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
-        STATE_SCHEMA ^ (meta_ptr.read().os_factor.to_u64() * 0x9e37_79b9_7f4a_7c15u64)
+        let h: u64 = STATE_SCHEMA ^ (meta_ptr.read().os_factor.to_u64() * 0x9e37_79b9_7f4a_7c15u64)
+        if h == 0u64 {{ 1u64 }} else {{ h }}
     }}
 }}
 
@@ -1082,11 +1269,7 @@ pub fn manifold_node_state_size(handle: std.ffi.MutPtr<u8>) -> std.ffi.CSize {{
     let sz: u64 = provide {{ std.Unsafe }} {{
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
         let f: u32 = meta_ptr.read().os_factor
-        let dsp_sz: u64 = std.mem.size_of<{struct_name}>()
-        if f == 2u32 {{ dsp_sz + std.mem.size_of<Oversampler2x>() }}
-        else if f == 4u32 {{ dsp_sz + std.mem.size_of<Oversampler4x>() }}
-        else if f == 8u32 {{ dsp_sz + std.mem.size_of<Oversampler8x>() }}
-        else {{ dsp_sz }}
+        dsp_bytes_aligned() + os_raw_size_for(f)
     }}
     std.ffi.CSize.from_u64(sz)
 }}
@@ -1104,23 +1287,25 @@ pub fn manifold_node_export_state(
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
         let f: u32 = meta_ptr.read().os_factor
         let dsp_sz: u64 = std.mem.size_of<{struct_name}>()
+        let dsp_al: u64 = dsp_bytes_aligned()
         let dsp_src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(handle.raw() + meta_bytes())
         let i: u64 = 0u64
         while i < dsp_sz {{
             dst.write_at(i, dsp_src.read_at(i))
             i += 1u64
         }}
-        let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw() + meta_bytes())
-        let inst: Instance = inst_ptr.read()
-        if f == 2u32 {{
-            let os_dst: std.ffi.MutPtr<Oversampler2x> = std.ffi.MutPtr.from_raw<Oversampler2x>(dst.raw() + dsp_sz)
-            os_dst.write(inst.os_x2)
-        }} else if f == 4u32 {{
-            let os_dst: std.ffi.MutPtr<Oversampler4x> = std.ffi.MutPtr.from_raw<Oversampler4x>(dst.raw() + dsp_sz)
-            os_dst.write(inst.os_x4)
-        }} else if f == 8u32 {{
-            let os_dst: std.ffi.MutPtr<Oversampler8x> = std.ffi.MutPtr.from_raw<Oversampler8x>(dst.raw() + dsp_sz)
-            os_dst.write(inst.os_x8)
+        while i < dsp_al {{
+            dst.write_at(i, 0u8)
+            i += 1u64
+        }}
+        let os_sz: u64 = os_raw_size_for(f)
+        if os_sz > 0u64 {{
+            let os_src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(handle.raw() + meta_bytes() + dsp_al)
+            let j: u64 = 0u64
+            while j < os_sz {{
+                dst.write_at(dsp_al + j, os_src.read_at(j))
+                j += 1u64
+            }}
         }}
     }}
     std.ffi.CSize.from_u64(sz)
@@ -1137,33 +1322,41 @@ pub fn manifold_node_import_state(
     if schema != manifold_node_state_schema(handle) {{ return 0u32 }}
     let sz: u64 = manifold_node_state_size(handle).to_u64()
     if sz == 0u64 || len.to_u64() != sz {{ return 0u32 }}
-    provide {{ std.Unsafe }} {{
+    let ok: bool = provide {{ RtMem, std.Unsafe }} {{
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
         let f: u32 = meta_ptr.read().os_factor
         let dsp_sz: u64 = std.mem.size_of<{struct_name}>()
-        let dsp_dst: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(handle.raw() + meta_bytes())
-        let i: u64 = 0u64
-        while i < dsp_sz {{
-            dsp_dst.write_at(i, src.read_at(i))
-            i += 1u64
+        let dsp_al: u64 = dsp_bytes_aligned()
+        let prev_addr: u64 = if (src.raw() & 15u64) == 0u64 {{
+            src.raw()
+        }} else {{
+            let tmp: std.ffi.MutPtr<u8> = RtMem.scratch(std.ffi.CSize.from_u64(dsp_sz))
+            if tmp.is_null() || (tmp.raw() & 15u64) != 0u64 {{ return 0u32 }}
+            let k: u64 = 0u64
+            while k < dsp_sz {{
+                tmp.write_at(k, src.read_at(k))
+                k += 1u64
+            }}
+            tmp.raw()
         }}
-        let inst_ptr: std.ffi.MutPtr<Instance> = std.ffi.MutPtr.from_raw<Instance>(handle.raw() + meta_bytes())
-        let inst: Instance = inst_ptr.read()
-        if f == 2u32 {{
-            let os_src: std.ffi.Ptr<Oversampler2x> = std.ffi.Ptr.from_raw<Oversampler2x>(src.raw() + dsp_sz)
-            inst.os_x2 = os_src.read()
-            inst_ptr.write(inst)
-        }} else if f == 4u32 {{
-            let os_src: std.ffi.Ptr<Oversampler4x> = std.ffi.Ptr.from_raw<Oversampler4x>(src.raw() + dsp_sz)
-            inst.os_x4 = os_src.read()
-            inst_ptr.write(inst)
-        }} else if f == 8u32 {{
-            let os_src: std.ffi.Ptr<Oversampler8x> = std.ffi.Ptr.from_raw<Oversampler8x>(src.raw() + dsp_sz)
-            inst.os_x8 = os_src.read()
-            inst_ptr.write(inst)
+        let prev: {struct_name} = std.ffi.Ptr.from_raw<{struct_name}>(prev_addr).read()
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        {transfer_call}
+        if !ok {{ return 0u32 }}
+        dsp_ptr.write(dsp)
+        let os_sz: u64 = os_raw_size_for(f)
+        if os_sz > 0u64 {{
+            let os_dst: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(handle.raw() + meta_bytes() + dsp_al)
+            let j: u64 = 0u64
+            while j < os_sz {{
+                os_dst.write_at(j, src.read_at(dsp_al + j))
+                j += 1u64
+            }}
         }}
+        true
     }}
-    1u32
+    if ok {{ 1u32 }} else {{ 0u32 }}
 }}
 "#
             )
@@ -1213,15 +1406,28 @@ pub fn manifold_node_import_state(
     if schema != STATE_SCHEMA {{ return 0u32 }}
     let sz: u64 = std.mem.size_of<{struct_name}>()
     if len.to_u64() != sz {{ return 0u32 }}
-    provide {{ std.Unsafe }} {{
-        let dst: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(handle.raw() + meta_bytes())
-        let i: u64 = 0u64
-        while i < sz {{
-            dst.write_at(i, src.read_at(i))
-            i += 1u64
+    let ok: bool = provide {{ RtMem, std.Unsafe }} {{
+        let prev_addr: u64 = if (src.raw() & 15u64) == 0u64 {{
+            src.raw()
+        }} else {{
+            let tmp: std.ffi.MutPtr<u8> = RtMem.scratch(std.ffi.CSize.from_u64(sz))
+            if tmp.is_null() || (tmp.raw() & 15u64) != 0u64 {{ return 0u32 }}
+            let k: u64 = 0u64
+            while k < sz {{
+                tmp.write_at(k, src.read_at(k))
+                k += 1u64
+            }}
+            tmp.raw()
         }}
+        let prev: {struct_name} = std.ffi.Ptr.from_raw<{struct_name}>(prev_addr).read()
+        let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
+        let dsp: {struct_name} = dsp_ptr.read()
+        {transfer_call}
+        if !ok {{ return 0u32 }}
+        dsp_ptr.write(dsp)
+        true
     }}
-    1u32
+    if ok {{ 1u32 }} else {{ 0u32 }}
 }}
 "#
             )
@@ -1261,7 +1467,8 @@ pub fn manifold_node_create(
     if !ok_type {{
         return std.ffi.MutPtr.null<u8>()
     }}
-    let total_bytes: u64 = header_bytes() + mf * {total_chans}u64 * 4u64
+{os_factor_pre_alloc}    let hdr_bytes: u64 = header_bytes_for(os_factor)
+    let total_bytes: u64 = hdr_bytes + mf * {total_chans}u64 * 4u64
     let raw_ptr: std.ffi.MutPtr<u8> = provide {{ RtMem }} {{
         RtMem.alloc(std.ffi.CSize.from_u64(total_bytes), std.ffi.CSize.from_u64(16u64))
     }}
@@ -1276,18 +1483,19 @@ pub fn manifold_node_create(
             RtMem.free(raw_ptr, std.ffi.CSize.from_u64(total_bytes))
             return std.ffi.MutPtr.null<u8>()
         }}
-{os_init_locals}        let tail_samples: u32 = {tail_init_expr}
+{os_init_and_write}        let tail_samples: u32 = {tail_init_expr}
         let meta: InstanceMeta = InstanceMeta {{
             max_frames: mf,
             tail_samples: tail_samples,
             connected_in_mask: 0xffff_ffffu32,
             connected_out_mask: 0xffff_ffffu32,
-            os_factor: {meta_os_factor},
+            os_factor: os_factor,
+            os_latency: os_lat,
         }}
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(raw_ptr.raw())
         meta_ptr.write(meta)
 {body_write_lines}
-        let buf_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw_ptr.raw() + header_bytes())
+        let buf_ptr: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(raw_ptr.raw() + hdr_bytes)
         fill_buf(buf_ptr, mf * {total_chans}u64, 0.0f32)
     }}
     raw_ptr
@@ -1298,11 +1506,12 @@ pub fn manifold_node_destroy(handle: std.ffi.MutPtr<u8>) {{
     if handle.is_null() {{ return }}
     let total_bytes: u64 = provide {{ RtMem, std.Unsafe }} {{
         let meta_ptr: std.ffi.MutPtr<InstanceMeta> = std.ffi.MutPtr.from_raw<InstanceMeta>(handle.raw())
-        let mf: u64 = meta_ptr.read().max_frames
+        let meta: InstanceMeta = meta_ptr.read()
+        let mf: u64 = meta.max_frames
         let dsp_ptr: std.ffi.MutPtr<{struct_name}> = std.ffi.MutPtr.from_raw<{struct_name}>(handle.raw() + meta_bytes())
         let dsp: {struct_name} = dsp_ptr.read()
         dsp_drop(mut dsp)
-        header_bytes() + mf * {total_chans}u64 * 4u64
+        header_bytes_for(meta.os_factor) + mf * {total_chans}u64 * 4u64
     }}
     provide {{ RtMem }} {{
         RtMem.free(handle, std.ffi.CSize.from_u64(total_bytes))
@@ -1336,7 +1545,7 @@ pub fn manifold_node_process(handle: std.ffi.MutPtr<u8>, frames: std.ffi.CSize) 
         let mf: u64 = meta.max_frames
         let req: u64 = frames.to_u64()
         let n: u64 = if req < mf {{ req }} else {{ mf }}
-        let buf_base: u64 = handle.raw() + header_bytes()
+        let buf_base: u64 = handle.raw() + header_bytes_for(meta.os_factor)
 {process_call}
     }}
     1u32

@@ -4195,5 +4195,197 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         .expect("lower wavefolder.rs oversampled");
         assert!(wf_pkg.lib_blood.contains("Oversampler2x"));
         assert!(wf_pkg.lib_blood.contains("manifold_node_export_state"));
+        assert!(!wf_pkg.lib_blood.contains("pub struct Instance {"));
+        assert!(
+            wf_pkg
+                .lib_blood
+                .contains("dsp_transfer_state_from(mut dsp, prev)")
+        );
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
+    fn round2_audit_regressions_and_wave_d_nodes() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        // 1. All 3 canonical rt_mem.c copies must remain byte-identical and 16-byte aligned.
+        let rt_lowerer = std::fs::read(root.join("crates/manifold-blood/src/lowerer/rt_mem.c"))
+            .expect("read lowerer rt_mem.c");
+        let rt_sdk = std::fs::read(root.join("sdk/blood/manifold_node/c/rt_mem.c"))
+            .expect("read sdk rt_mem.c");
+        let rt_pkg = std::fs::read(root.join("packages/manifold/runtime/blood-sdk/c/rt_mem.c"))
+            .expect("read pkg rt_mem.c");
+        assert_eq!(rt_lowerer, rt_sdk, "lowerer and sdk rt_mem.c drifted");
+        assert_eq!(rt_lowerer, rt_pkg, "lowerer and package rt_mem.c drifted");
+
+        let stereo_spec = CustomNodeSpec {
+            type_id: "test/round2-reg".into(),
+            display_name: "Round2".into(),
+            version: "0.1.0".into(),
+            inputs: vec![CustomPortSpec::audio("audio")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        };
+
+        // 2. First-arm guarded `Pat::Ident` catch-all match opens a block scope so `v` never leaks
+        //    into the enclosing scope, AND range `for` loop scoping does not leak subslice aliases.
+        let scoped_src = r#"
+pub struct ScopedTest {
+    mode: usize,
+}
+impl ScopedTest {
+    pub fn new(_sample_rate: f32) -> Self {
+        Self { mode: 1 }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) {}
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let mut scale = 0.0f32;
+        match self.mode {
+            v if v > 0 => { scale = v as f32; }
+            _ => { scale = 0.5; }
+        }
+        let v: f32 = 2.0;
+        for _ in 0..1 {
+            let sub = &in_l[0..frames];
+            for i in 0..frames {
+                out_l[i] = sub[i] * scale;
+            }
+        }
+        let sub: f32 = v * 0.25;
+        for i in 0..frames {
+            out_r[i] = in_r[i] * sub;
+        }
+    }
+}
+"#;
+        let scoped_pkg = lower_rust_dsp_to_blood(
+            scoped_src,
+            &LowerConfig {
+                struct_name: Some("ScopedTest"),
+                ..LowerConfig::for_spec("lowered_scoped_test", &stereo_spec)
+            },
+        )
+        .expect("lower guarded-match and range-scope test");
+        assert!(
+            scoped_pkg.lib_blood.contains("let sub: f32 ="),
+            "outer `let sub: f32` must not be corrupted by inner loop subslice alias"
+        );
+        // The first-arm guarded `v if v > 0` must be enclosed in its own `{ let v: u64 = ... }`.
+        assert!(
+            scoped_pkg.lib_blood.contains("{\n        let v: u64 =")
+                || scoped_pkg.lib_blood.contains("{\n            let v: u64 ="),
+            "first-arm guarded Pat::Ident match arm must open a block scope"
+        );
+
+        // 3. `transfers_live_state: true` MUST fail closed when the DSP struct lacks a
+        //    `transfer_state_from` / `transfer_processing_state_from` method.
+        let mut live_cfg = LowerConfig {
+            struct_name: Some("ScopedTest"),
+            ..LowerConfig::for_spec("lowered_missing_transfer", &stereo_spec)
+        };
+        live_cfg.capabilities = manifold_node::NodeCapabilities {
+            transfers_live_state: true,
+            ..manifold_node::NodeCapabilities::NONE
+        };
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(scoped_src, &live_cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "transfers_live_state without transfer_*state_from must fail closed"
+        );
+
+        // 4. Post-lowering prelude usage detection catches glob-imported ADAA helpers without
+        //    relying on explicit item names in `use` statements.
+        let glob_adaa_src = r#"
+use crate::adaa::*;
+pub struct GlobAdaa {
+    shaper: Shaper,
+}
+impl GlobAdaa {
+    pub fn new(_sample_rate: f32) -> Self {
+        Self { shaper: Shaper::new() }
+    }
+    pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+    pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+    pub fn reset(&mut self) { self.shaper.reset(); }
+    pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        for i in 0..frames {
+            out_l[i] = self.shaper.process(Curve::Soft, in_l[i], 1.0, 0.0);
+            out_r[i] = in_r[i];
+        }
+    }
+}
+"#;
+        let glob_pkg = lower_rust_dsp_to_blood(
+            glob_adaa_src,
+            &LowerConfig {
+                struct_name: Some("GlobAdaa"),
+                ..LowerConfig::for_spec("lowered_glob_adaa", &stereo_spec)
+            },
+        )
+        .expect("lower glob-imported ADAA");
+        assert!(
+            glob_pkg.lib_blood.contains("pub struct Shaper"),
+            "post-lowering prelude detection must include BLOOD_ADAA_HELPERS under glob imports"
+        );
+
+        // 5. Wave D: `chorus` (sub-block stereo planar helper + Ring::read_glide/put_block)
+        //    and `multitap-delay` (FixedTap + Ring::accumulate_tap + .map() element inference).
+        let ch_src = std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/chorus.rs"))
+            .expect("read chorus.rs");
+        let ch_rust = manifold_pack_fx::pack::chorus_factory();
+        let ch_pkg = lower_rust_dsp_to_blood(
+            &ch_src,
+            &LowerConfig {
+                struct_name: Some("Chorus"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 7]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(1.0),
+                ..LowerConfig::for_factory("lowered_chorus", &ch_rust)
+            },
+        )
+        .expect("lower chorus.rs");
+        assert!(ch_pkg.lib_blood.contains("fn dsp_process_chunk("));
+        assert!(ch_pkg.lib_blood.contains("ring_read_glide_32("));
+
+        let mt_src =
+            std::fs::read_to_string(root.join("crates/manifold-pack-fx/src/multitap_delay.rs"))
+                .expect("read multitap_delay.rs");
+        let mt_rust = manifold_pack_fx::pack::multitap_delay_factory();
+        let mt_pkg = lower_rust_dsp_to_blood(
+            &mt_src,
+            &LowerConfig {
+                struct_name: Some("MultitapDelay"),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: "[f32; 27]".into(),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(4.0),
+                ..LowerConfig::for_factory("lowered_multitap_delay", &mt_rust)
+            },
+        )
+        .expect("lower multitap_delay.rs");
+        assert!(mt_pkg.lib_blood.contains("pub struct FixedTap"));
+        assert!(mt_pkg.lib_blood.contains("ring_accumulate_tap_32("));
     }
 }

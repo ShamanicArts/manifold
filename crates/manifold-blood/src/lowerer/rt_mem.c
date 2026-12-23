@@ -61,7 +61,7 @@ static size_t normalize_align(size_t align) {
 #if defined(_WIN32)
 #include <malloc.h>
 
-static __declspec(thread) uint8_t g_native_scratch[MANIFOLD_NATIVE_SCRATCH_BYTES];
+static __declspec(thread) __declspec(align(16)) uint8_t g_native_scratch[MANIFOLD_NATIVE_SCRATCH_BYTES];
 
 void *manifold_blood_alloc(size_t len, size_t align) {
     size_t n = len ? len : 16;
@@ -78,7 +78,7 @@ void manifold_blood_free(void *ptr, size_t len) {
     _aligned_free(ptr);
 }
 #else
-static _Thread_local uint8_t g_native_scratch[MANIFOLD_NATIVE_SCRATCH_BYTES];
+static _Thread_local _Alignas(16) uint8_t g_native_scratch[MANIFOLD_NATIVE_SCRATCH_BYTES];
 
 void *manifold_blood_alloc(size_t len, size_t align) {
     size_t n = len ? len : 16;

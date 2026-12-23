@@ -220,10 +220,12 @@ impl CustomNode for AnalogFilterNode {
         let Some(prev) = sibling::<Self>(previous) else {
             return false;
         };
-        if !self.oversample.transfer_state_from(&prev.oversample) {
+        if !self.oversample.is_compatible(&prev.oversample)
+            || !self.inner.transfer_state_from(&prev.inner)
+        {
             return false;
         }
-        self.inner.transfer_state_from(&prev.inner)
+        self.oversample.transfer_state_from(&prev.oversample)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)

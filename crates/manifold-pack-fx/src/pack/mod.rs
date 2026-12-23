@@ -60,6 +60,20 @@ impl OversampleStage {
         }
     }
 
+    /// Pure check for whether `previous` uses the same oversampling factor,
+    /// without mutating either side. Call before transferring inner state so a
+    /// rejected handoff (e.g. sample-rate mismatch) never partially mutates the
+    /// oversampler FIR history.
+    pub(super) fn is_compatible(&self, previous: &Self) -> bool {
+        matches!(
+            (self, previous),
+            (Self::Off, Self::Off)
+                | (Self::X2(_), Self::X2(_))
+                | (Self::X4(_), Self::X4(_))
+                | (Self::X8(_), Self::X8(_))
+        )
+    }
+
     /// Zero-allocation FIR history transfer when the oversampling factor matches.
     pub(super) fn transfer_state_from(&mut self, previous: &Self) -> bool {
         match (self, previous) {
@@ -393,5 +407,79 @@ mod oversample_fx_tests {
             .unwrap();
         assert_eq!(af2.latency_samples(), 29);
         assert_eq!(af4.latency_samples(), 36);
+    }
+
+    #[test]
+    fn rejected_oversampled_transfer_state_does_not_mutate_fir_history() {
+        let factories: Vec<Box<dyn CustomNodeFactory>> = vec![
+            Box::new(wave_shaper_factory()),
+            Box::new(wavefolder_factory()),
+            Box::new(analog_filter_factory()),
+        ];
+        let cfg = CustomNodeConfig::new().with("oversample", 2.0);
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        for factory in factories {
+            let mut prev = factory.prepare(&cfg, 48_000.0, 128).unwrap();
+            let hot_l = [0.75_f32; 128];
+            let hot_r = [-0.65_f32; 128];
+            let mut out_l = [0.0_f32; 128];
+            let mut out_r = [0.0_f32; 128];
+            let mut extra = Vec::new();
+            for _ in 0..4 {
+                let mut ctx = CustomProcessCtx::new(
+                    128,
+                    48_000.0,
+                    128,
+                    1,
+                    in_sigs,
+                    [&hot_l[..]; MAX_CUSTOM_PORTS],
+                    [&hot_r[..]; MAX_CUSTOM_PORTS],
+                    1,
+                    out_sigs,
+                    &mut out_l,
+                    &mut out_r,
+                    &mut extra,
+                );
+                prev.process(&mut ctx);
+            }
+
+            // Prepare target at a mismatched sample rate so transfer_state_from MUST return false
+            // AND leave the target's oversampler FIR history completely clean (zeroed).
+            let mut next = factory.prepare(&cfg, 44_100.0, 128).unwrap();
+            assert!(
+                !next.transfer_state_from(&mut *prev, &[]),
+                "{} must reject sample-rate mismatch handoff",
+                factory.spec().type_id
+            );
+
+            let zero = [0.0_f32; 128];
+            let mut next_l = [0.0_f32; 128];
+            let mut next_r = [0.0_f32; 128];
+            let mut ctx = CustomProcessCtx::new(
+                128,
+                44_100.0,
+                128,
+                1,
+                in_sigs,
+                [&zero[..]; MAX_CUSTOM_PORTS],
+                [&zero[..]; MAX_CUSTOM_PORTS],
+                1,
+                out_sigs,
+                &mut next_l,
+                &mut next_r,
+                &mut extra,
+            );
+            next.process(&mut ctx);
+            let max_leak = next_l
+                .iter()
+                .chain(&next_r)
+                .fold(0.0_f32, |m, &x| m.max(x.abs()));
+            assert!(
+                max_leak < 1e-6,
+                "{} leaked stale oversampler FIR audio ({max_leak}) after rejected transfer_state_from",
+                factory.spec().type_id
+            );
+        }
     }
 }

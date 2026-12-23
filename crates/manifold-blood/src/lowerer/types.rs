@@ -4,7 +4,7 @@ use manifold_node::SignalKind;
 use manifold_node::custom_node::CustomNodeSpec;
 use syn::{
     BinOp, Block, Expr, ExprBinary, ExprLit, ExprMethodCall, ExprParen, ExprPath, FnArg, ImplItem,
-    ImplItemFn, Item, Lit, Pat, ReturnType, Stmt, Type,
+    ImplItemFn, Item, Lit, Pat, Stmt, Type,
 };
 
 use super::*;
@@ -36,6 +36,7 @@ pub(super) enum ElemType {
     SleepGate,
     DcBlocker,
     Ring,
+    FixedTap,
     QuadraturePhasor,
     Simd4,
     Decimator2x,
@@ -72,6 +73,7 @@ impl ElemType {
             "SleepGate" => Some(Self::SleepGate),
             "DcBlocker" => Some(Self::DcBlocker),
             "Ring" => Some(Self::Ring),
+            "FixedTap" => Some(Self::FixedTap),
             "QuadraturePhasor" => Some(Self::QuadraturePhasor),
             "Simd4" => Some(Self::Simd4),
             "Decimator2x" => Some(Self::Decimator2x),
@@ -98,6 +100,7 @@ impl ElemType {
             Self::SleepGate => "SleepGate".to_string(),
             Self::DcBlocker => "DcBlocker".to_string(),
             Self::Ring => "Ring".to_string(),
+            Self::FixedTap => "FixedTap".to_string(),
             Self::QuadraturePhasor => "QuadraturePhasor".to_string(),
             Self::Simd4 => "Simd4".to_string(),
             Self::Decimator2x => "Decimator2x".to_string(),
@@ -131,6 +134,7 @@ impl ElemType {
             Self::Shaper => Some("shaper_new()".to_string()),
             Self::DcBlocker
             | Self::Ring
+            | Self::FixedTap
             | Self::QuadraturePhasor
             | Self::Decimator2x
             | Self::Decimator4x
@@ -138,20 +142,6 @@ impl ElemType {
             | Self::Oversampler4x
             | Self::Helper(_) => None,
         }
-    }
-    pub(super) fn uses_simd4(self) -> bool {
-        matches!(self, Self::Simd4)
-    }
-
-    pub(super) fn uses_oversample(self) -> bool {
-        matches!(
-            self,
-            Self::Decimator2x | Self::Decimator4x | Self::Oversampler2x | Self::Oversampler4x
-        )
-    }
-
-    pub(super) fn uses_adaa(self) -> bool {
-        matches!(self, Self::Curve | Self::Emphasis | Self::Shaper)
     }
 }
 
@@ -357,7 +347,8 @@ pub(super) fn collect_method_turbofish_usizes(
     }
 }
 
-/// Detect a private stereo planar helper `fn helper(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2])`.
+/// Detect a private stereo planar helper
+/// `fn helper(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) [-> T]`.
 pub(super) fn is_planar_stereo_helper_sig(
     func: &ImplItemFn,
     int_consts: &HashMap<String, usize>,
@@ -371,7 +362,7 @@ pub(super) fn is_planar_stereo_helper_sig(
             typed.push((pi.ident.to_string(), &*pt.ty));
         }
     }
-    if typed.len() != 2 || !matches!(func.sig.output, ReturnType::Default) {
+    if typed.len() != 2 {
         return None;
     }
     let is_slice_pair = |ty: &Type, want_mut: bool| -> bool {

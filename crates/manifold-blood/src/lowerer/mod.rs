@@ -210,6 +210,80 @@ use scope::*;
 use stmt::*;
 use types::*;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LiveStateTransferSpec<'a> {
+    pub(super) method_name: &'a str,
+    pub(super) returns_bool: bool,
+}
+
+fn detect_live_state_transfer<'a>(
+    methods: &HashMap<String, &'a ImplItemFn>,
+    struct_name: &str,
+) -> Option<LiveStateTransferSpec<'a>> {
+    for candidate in ["transfer_state_from", "transfer_processing_state_from"] {
+        let Some(func) = methods.get(candidate) else {
+            continue;
+        };
+        if func.sig.inputs.len() != 2 {
+            continue;
+        }
+        let Some(FnArg::Receiver(rec)) = func.sig.inputs.first() else {
+            continue;
+        };
+        if rec.mutability.is_none() {
+            continue;
+        }
+        let Some(FnArg::Typed(pt)) = func.sig.inputs.iter().nth(1) else {
+            continue;
+        };
+        let inner = match &*pt.ty {
+            Type::Reference(r) => &*r.elem,
+            other => other,
+        };
+        if !is_self_type(inner, struct_name) {
+            continue;
+        }
+        let returns_bool = match &func.sig.output {
+            ReturnType::Default => false,
+            ReturnType::Type(_, ty) => {
+                matches!(ty.as_ref(), Type::Path(tp) if tp.path.is_ident("bool"))
+            }
+        };
+        if matches!(&func.sig.output, ReturnType::Default) || returns_bool {
+            return Some(LiveStateTransferSpec {
+                method_name: candidate,
+                returns_bool,
+            });
+        }
+    }
+    None
+}
+
+fn collect_imported_ring_consts(
+    tree: &UseTree,
+    int_consts: &mut HashMap<String, usize>,
+    aliased_chunks: &mut Vec<String>,
+) {
+    match tree {
+        UseTree::Path(up) => collect_imported_ring_consts(&up.tree, int_consts, aliased_chunks),
+        UseTree::Name(un) if un.ident == "MAX_CHUNK" => {
+            int_consts.insert("MAX_CHUNK".into(), 32);
+            aliased_chunks.push("MAX_CHUNK".into());
+        }
+        UseTree::Rename(ur) if ur.ident == "MAX_CHUNK" => {
+            let alias = ur.rename.to_string();
+            int_consts.insert(alias.clone(), 32);
+            aliased_chunks.push(alias);
+        }
+        UseTree::Group(ug) => {
+            for t in &ug.items {
+                collect_imported_ring_consts(t, int_consts, aliased_chunks);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn use_tree_imports_const(
     tree: &UseTree,
     prefix: &mut Vec<String>,
@@ -289,6 +363,7 @@ fn lower_rust_dsp_to_blood_inner(
     let mut consts: Vec<&ItemConst> = Vec::new();
     let mut free_fns: Vec<&ItemFn> = Vec::new();
     let mut int_consts: HashMap<String, usize> = HashMap::new();
+    let mut aliased_chunks: Vec<String> = Vec::new();
     let mut all_structs: Vec<&ItemStruct> = Vec::new();
     let mut target_struct: Option<&ItemStruct> = None;
     let mut pi_is_f64 = false;
@@ -310,6 +385,7 @@ fn lower_rust_dsp_to_blood_inner(
                 if use_tree_imports_const(tree, &mut prefix, "f32", "SQRT_2") {
                     sqrt_2_is_f32 = true;
                 }
+                collect_imported_ring_consts(tree, &mut int_consts, &mut aliased_chunks);
             }
             Item::Const(c) => {
                 if let Some(v) = eval_const_usize(&c.expr, &int_consts) {
@@ -730,6 +806,9 @@ fn lower_rust_dsp_to_blood_inner(
     }
 
     let mut const_types: HashMap<String, ValueType> = HashMap::new();
+    for alias in &aliased_chunks {
+        const_types.insert(alias.clone(), ValueType::Elem(ElemType::U64));
+    }
     for c in &consts {
         if let Some(vt) = ValueType::from_syn(&c.ty, &int_consts, &helper_map) {
             const_types.insert(c.ident.to_string(), vt);
@@ -761,6 +840,7 @@ fn lower_rust_dsp_to_blood_inner(
         output_buf_bindings: HashMap::new(),
         subslice_input_bindings: HashMap::new(),
         subslice_output_bindings: HashMap::new(),
+        planar_subblock_pairs: HashMap::new(),
         deref_out_bindings: HashMap::new(),
         mut_ref_aliases: HashMap::new(),
         active_opt_input_port: None,
@@ -848,15 +928,24 @@ fn lower_rust_dsp_to_blood_inner(
         }
     }
 
-    // 3. Emit Blood source file.
-    let mut out = String::new();
+    // 3. Emit Blood source file: lower body first so optional runtime prelude sections
+    //    (`Simd4`, `Oversample`, `Adaa`) are spliced strictly from actual emitted usage
+    //    (handles `Oversampler8x`, glob imports, and qualified paths with zero drift).
+    let live_state_transfer = detect_live_state_transfer(&methods, &struct_name);
+    if config.capabilities.transfers_live_state && live_state_transfer.is_none() {
+        return Err(LowerError::UnsupportedConstruct(format!(
+            "struct `{struct_name}` advertises `transfers_live_state` without a lowerable `transfer_state_from(&mut self, &Self)` / `transfer_processing_state_from(&mut self, &Self)` method"
+        )));
+    }
+
+    let mut header = String::new();
     let pkg = config.package_name;
     writeln!(
-        out,
+        header,
         "/// Auto-lowered from Rust DSP (`{struct_name}`) into Blood `manifold-node-v1`."
     )
     .unwrap();
-    writeln!(out, "namespace {pkg};\n").unwrap();
+    writeln!(header, "namespace {pkg};\n").unwrap();
 
     let mut node_entry = config.spec.to_json();
     if let Some(obj) = node_entry.as_object_mut() {
@@ -872,8 +961,8 @@ fn lower_rust_dsp_to_blood_inner(
         "nodes": [node_entry],
     })
     .to_string();
-    writeln!(out, "const TYPE_ID: str = {:?}", config.spec.type_id).unwrap();
-    writeln!(out, "const MANIFEST: str = {manifest_json:?}").unwrap();
+    writeln!(header, "const TYPE_ID: str = {:?}", config.spec.type_id).unwrap();
+    writeln!(header, "const MANIFEST: str = {manifest_json:?}").unwrap();
     if config.capabilities.transfers_live_state {
         let schema_hash = compute_pod_state_schema(
             &config.spec.type_id,
@@ -882,14 +971,14 @@ fn lower_rust_dsp_to_blood_inner(
             &ctx.helpers,
             oversample_wrap,
         );
-        writeln!(out, "const STATE_SCHEMA: u64 = 0x{schema_hash:016x}u64").unwrap();
+        writeln!(header, "const STATE_SCHEMA: u64 = 0x{schema_hash:016x}u64").unwrap();
     }
-    writeln!(out, "const FRAC_1_SQRT_2: f32 = 0.7071067811865476f32").unwrap();
-    writeln!(out, "const PI_F32: f32 = 3.141592653589793f32").unwrap();
-    writeln!(out, "const TAU_F32: f32 = 6.283185307179586f32\n").unwrap();
+    writeln!(header, "const FRAC_1_SQRT_2: f32 = 0.7071067811865476f32").unwrap();
+    writeln!(header, "const PI_F32: f32 = 3.141592653589793f32").unwrap();
+    writeln!(header, "const TAU_F32: f32 = 6.283185307179586f32\n").unwrap();
 
     // Declare RtMem early so `ring_new` / `ring_free` in the runtime prelude resolve cleanly.
-    out.push_str(
+    header.push_str(
         r#"extern service RtMem {
     fn alloc(len: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "manifold_blood_alloc"
     fn free(ptr: std.ffi.MutPtr<u8>, len: std.ffi.CSize) = "manifold_blood_free"
@@ -897,19 +986,9 @@ fn lower_rust_dsp_to_blood_inner(
 }
 "#,
     );
+    header.push_str(BLOOD_RUNTIME_HELPERS);
 
-    let (uses_simd4, uses_oversample, uses_adaa) =
-        detect_prelude_usage(&file, &fields, &ctx.helpers, oversample_wrap.is_some());
-    out.push_str(BLOOD_RUNTIME_HELPERS);
-    if uses_simd4 {
-        out.push_str(BLOOD_SIMD4_HELPERS);
-    }
-    if uses_oversample {
-        out.push_str(BLOOD_OVERSAMPLE_HELPERS);
-    }
-    if uses_adaa {
-        out.push_str(BLOOD_ADAA_HELPERS);
-    }
+    let mut out = String::new();
 
     // Emit same-file `Copy` helper struct declarations BEFORE top-level `const`s so
     // constant arrays of helper structs (e.g. `const GEOMETRIES: [ModeTable; 6]`) resolve.
@@ -922,6 +1001,11 @@ fn lower_rust_dsp_to_blood_inner(
             writeln!(out, "    {fname}: {},", fty.blood_name(&ctx.helpers)).unwrap();
         }
         writeln!(out, "}}\n").unwrap();
+    }
+
+    // Emit imported `MAX_CHUNK` / `CHUNK` aliases if used (`use crate::ring::MAX_CHUNK as CHUNK;`).
+    for alias in &aliased_chunks {
+        writeln!(out, "const {alias}: u64 = 32u64").unwrap();
     }
 
     // Emit top-level constants (scalar, fixed arrays, tuple arrays, and helper struct arrays).
@@ -1016,18 +1100,8 @@ fn lower_rust_dsp_to_blood_inner(
     writeln!(out, "    connected_in_mask: u32,").unwrap();
     writeln!(out, "    connected_out_mask: u32,").unwrap();
     writeln!(out, "    os_factor: u32,").unwrap();
+    writeln!(out, "    os_latency: u32,").unwrap();
     writeln!(out, "}}\n").unwrap();
-
-    if oversample_wrap.is_some() {
-        writeln!(out, "@repr(C) @derive(Copy)").unwrap();
-        writeln!(out, "pub struct Instance {{").unwrap();
-        writeln!(out, "    dsp: {struct_name},").unwrap();
-        writeln!(out, "    os_factor: u32,").unwrap();
-        writeln!(out, "    os_x2: Oversampler2x,").unwrap();
-        writeln!(out, "    os_x4: Oversampler4x,").unwrap();
-        writeln!(out, "    os_x8: Oversampler8x,").unwrap();
-        writeln!(out, "}}\n").unwrap();
-    }
 
     // Emit `dsp_is_valid` so `manifold_node_create` catches any failed Ring allocation
     // and unwinds partially allocated rings before publishing a handle.
@@ -1081,12 +1155,16 @@ fn lower_rust_dsp_to_blood_inner(
         }
         if matches!(
             name.as_str(),
-            "transfer_processing_state_from"
-                | "transfer_state_from"
-                | "processing_state"
-                | "restore_processing_state"
-                | "set_custom_modes"
+            "processing_state" | "restore_processing_state" | "set_custom_modes"
         ) {
+            continue;
+        }
+        if matches!(
+            name.as_str(),
+            "transfer_processing_state_from" | "transfer_state_from"
+        ) && (live_state_transfer.is_none_or(|ls| ls.method_name != name.as_str())
+            || !config.capabilities.transfers_live_state)
+        {
             continue;
         }
         let func = methods[name];
@@ -1124,8 +1202,24 @@ fn lower_rust_dsp_to_blood_inner(
         has_latency_method,
         uses_ring,
         oversample_wrap,
+        live_state_transfer,
         &mut out,
     );
+
+    // Splice optional runtime prelude sections strictly from emitted Blood usage.
+    let (uses_simd4, uses_oversample, uses_adaa) =
+        detect_emitted_prelude_usage(&out, oversample_wrap.is_some());
+    if uses_simd4 {
+        header.push_str(BLOOD_SIMD4_HELPERS);
+    }
+    if uses_oversample {
+        header.push_str(BLOOD_OVERSAMPLE_HELPERS);
+    }
+    if uses_adaa {
+        header.push_str(BLOOD_ADAA_HELPERS);
+    }
+    header.push_str(&out);
+    let out = header;
 
     let package_blood = format!(
         r#"Package {{
@@ -1189,97 +1283,29 @@ fn compute_pod_state_schema(
     h
 }
 
-/// AST-driven detection of optional runtime prelude groups (`Simd4`, `Oversample`, `Adaa`).
-/// Ignores doc comments, string literals, and `#[cfg(test)]` modules.
-fn detect_prelude_usage(
-    file: &syn::File,
-    fields: &[(String, ValueType)],
-    helpers: &[HelperStructInfo],
-    has_oversample_wrap: bool,
-) -> (bool, bool, bool) {
-    let mut simd4 = false;
-    let mut oversample = has_oversample_wrap;
-    let mut adaa = false;
-
-    let mut check_vt = |vt: ValueType| {
-        let mut check_el = |e: ElemType| {
-            simd4 |= e.uses_simd4();
-            oversample |= e.uses_oversample();
-            adaa |= e.uses_adaa();
-        };
-        match vt {
-            ValueType::Elem(e)
-            | ValueType::Array(e, _)
-            | ValueType::Array2D(e, _, _)
-            | ValueType::Array3D(e, _, _, _) => check_el(e),
-            ValueType::ArrayTuple2(a, b, _) | ValueType::Tuple2(a, b) => {
-                check_el(a);
-                check_el(b);
-            }
-            ValueType::Tuple2Arr(a, _, b, _) => {
-                check_el(a);
-                check_el(b);
-            }
-            ValueType::Tuple3(a, b, c) => {
-                check_el(a);
-                check_el(b);
-                check_el(c);
-            }
-            ValueType::Tuple4(a, b, c, d) | ValueType::Tuple2Pairs(a, b, c, d) => {
-                check_el(a);
-                check_el(b);
-                check_el(c);
-                check_el(d);
-            }
-            ValueType::OptHelper(_) => {}
-        }
-    };
-    for (_, vt) in fields {
-        check_vt(*vt);
-    }
-    for h in helpers {
-        for (_, vt) in &h.fields {
-            check_vt(*vt);
-        }
-    }
-
-    fn scan_use(tree: &UseTree, simd4: &mut bool, oversample: &mut bool, adaa: &mut bool) {
-        match tree {
-            UseTree::Path(p) => {
-                let id = p.ident.to_string();
-                if id == "adaa" {
-                    *adaa = true;
-                }
-                scan_use(&p.tree, simd4, oversample, adaa);
-            }
-            UseTree::Name(n) => match n.ident.to_string().as_str() {
-                "Simd4" => *simd4 = true,
-                "Decimator2x" | "Decimator4x" | "Oversampler2x" | "Oversampler4x" => {
-                    *oversample = true
-                }
-                "Curve" | "Emphasis" | "Shaper" => *adaa = true,
-                _ => {}
-            },
-            UseTree::Rename(r) => match r.ident.to_string().as_str() {
-                "Simd4" => *simd4 = true,
-                "Decimator2x" | "Decimator4x" | "Oversampler2x" | "Oversampler4x" => {
-                    *oversample = true
-                }
-                "Curve" | "Emphasis" | "Shaper" => *adaa = true,
-                _ => {}
-            },
-            UseTree::Group(g) => {
-                for t in &g.items {
-                    scan_use(t, simd4, oversample, adaa);
-                }
-            }
-            UseTree::Glob(_) => {}
-        }
-    }
-    for item in &file.items {
-        if let Item::Use(u) = item {
-            scan_use(&u.tree, &mut simd4, &mut oversample, &mut adaa);
-        }
-    }
-    (simd4, oversample, adaa)
+/// Detect optional runtime prelude groups strictly from the emitted Blood code
+/// (zero false negatives on glob imports / qualified paths / `Oversampler8x`, and
+/// zero false positives from Rust comments or `#[cfg(test)]` code).
+fn detect_emitted_prelude_usage(emitted: &str, has_oversample_wrap: bool) -> (bool, bool, bool) {
+    let uses_simd4 = emitted.contains("Simd4") || emitted.contains("simd4_");
+    let uses_oversample = has_oversample_wrap
+        || emitted.contains("Decimator2x")
+        || emitted.contains("Decimator4x")
+        || emitted.contains("Oversampler2x")
+        || emitted.contains("Oversampler4x")
+        || emitted.contains("Oversampler8x")
+        || emitted.contains("decimator2x_")
+        || emitted.contains("decimator4x_")
+        || emitted.contains("oversampler2x_")
+        || emitted.contains("oversampler4x_")
+        || emitted.contains("oversampler8x_");
+    let uses_adaa = emitted.contains("Emphasis")
+        || emitted.contains("Shaper")
+        || emitted.contains("FoldAdaa2")
+        || emitted.contains("adaa_")
+        || emitted.contains("emphasis_")
+        || emitted.contains("shaper_")
+        || emitted.contains("fold_adaa2_")
+        || emitted.contains("CURVE_");
+    (uses_simd4, uses_oversample, uses_adaa)
 }
