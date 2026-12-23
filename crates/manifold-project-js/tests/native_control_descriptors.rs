@@ -585,3 +585,149 @@ fn descriptor_ordering_changes_cannot_retarget_automation_and_duplicate_ids_fail
         sha256_hex(VIOLA_DESC_BYTES)
     );
 }
+
+#[test]
+fn duplicate_display_labels_with_distinct_ids_preserve_independent_edits() {
+    let registry = full_registry();
+
+    // 1. Give two distinct controls (`/cutoffHz` and `/wetMix`) the EXACT SAME display
+    //    label `"Tone"` while keeping their IDs, paths, and hostSlots distinct.
+    let mut doc: Value = serde_json::from_slice(AUTO_V1_BYTES).expect("parse v1 json");
+    let mut relabeled = 0usize;
+    for item in doc["presentation"]["view"].as_array_mut().unwrap() {
+        if matches!(item["path"].as_str(), Some("/cutoffHz") | Some("/wetMix")) {
+            item["label"] = Value::String("Tone".into());
+            relabeled += 1;
+        }
+    }
+    assert_eq!(relabeled, 2, "must relabel both /cutoffHz and /wetMix");
+    let dup_label_bytes = serde_json::to_vec(&doc).unwrap();
+    let pkg =
+        ProjectPackage::parse_with_registry(&dup_label_bytes, &registry).expect("parse dup-label");
+    let desc = ControlDescriptorSet::from_package(&pkg).expect("extract dup-label descriptors");
+
+    // Canonical sidecar round-trip + verify_against_package must accept duplicate display labels
+    // as long as IDs, paths, and hostSlots remain distinct.
+    let sidecar_bytes = serde_json::to_vec(&desc.to_canonical_json()).unwrap();
+    let parsed = ControlDescriptorSet::parse(&sidecar_bytes).expect("parse dup-label sidecar");
+    assert_eq!(parsed, desc);
+    parsed
+        .verify_against_package(&pkg)
+        .expect("dup-label descriptors must verify against package");
+
+    let tone_controls: Vec<_> = parsed
+        .controls
+        .iter()
+        .filter(|c| c.label == "Tone")
+        .collect();
+    assert_eq!(tone_controls.len(), 2);
+    let c_cutoff = tone_controls
+        .iter()
+        .find(|c| c.path.as_deref() == Some("/cutoffHz"))
+        .expect("cutoffHz descriptor");
+    let c_wet = tone_controls
+        .iter()
+        .find(|c| c.path.as_deref() == Some("/wetMix"))
+        .expect("wetMix descriptor");
+    assert_ne!(c_cutoff.id, c_wet.id);
+    assert_ne!(c_cutoff.host_slot, c_wet.host_slot);
+    assert_ne!(c_cutoff.automation_id, c_wet.automation_id);
+
+    // 2. Live independent edits via `begin_set_path`: editing one `"Tone"` control must
+    //    NOT disturb its identically-labeled sibling!
+    let initial_wet = read_param_value(pkg.state(), "/wetMix");
+    let (mut ctrl, mut audio) = pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("prepare");
+    let in_buf = [0.0f32; BLOCK_FRAMES * 2];
+    let mut out = [0.0f32; BLOCK_FRAMES * 2];
+
+    ctrl.begin_set_path(c_cutoff.path.as_deref().unwrap(), 320.0)
+        .expect("edit cutoffHz");
+    audio
+        .process_io_planar(&in_buf, &mut out, BLOCK_FRAMES, BLOCK_FRAMES, &[])
+        .unwrap();
+    let _ = ctrl.poll().unwrap();
+    assert!((read_param_value(ctrl.current_project(), "/cutoffHz") - 320.0).abs() < 1e-3);
+    assert!(
+        (read_param_value(ctrl.current_project(), "/wetMix") - initial_wet).abs() < 1e-4,
+        "editing /cutoffHz ('Tone') must not disturb sibling /wetMix ('Tone')"
+    );
+
+    ctrl.begin_set_path(c_wet.path.as_deref().unwrap(), 0.88)
+        .expect("edit wetMix");
+    audio
+        .process_io_planar(&in_buf, &mut out, BLOCK_FRAMES, BLOCK_FRAMES, &[])
+        .unwrap();
+    let _ = ctrl.poll().unwrap();
+    assert!(
+        (read_param_value(ctrl.current_project(), "/cutoffHz") - 320.0).abs() < 1e-3,
+        "editing /wetMix ('Tone') must not disturb sibling /cutoffHz ('Tone')"
+    );
+    assert!((read_param_value(ctrl.current_project(), "/wetMix") - 0.88).abs() < 1e-4);
+
+    // 3. Independent host automation via `automation_id`: all 4 combinations (none, cutoff only,
+    //    wet only, both) must render pairwise distinct PCM!
+    let proj = NativeProject::parse_with_registry(pkg.state(), &registry).unwrap();
+    let slots = host_slots(&proj, HostSurface::Exported);
+    let cutoff_norm = slots[&(c_cutoff.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(260.0)
+        .unwrap();
+    let wet_norm = slots[&(c_wet.host_slot.unwrap() as usize)]
+        .unwrap()
+        .to_normalized(0.90)
+        .unwrap();
+    let sha_none = pcm_sha256(&render_automated_fx(&pkg, &registry, &[]));
+    let sha_cutoff = pcm_sha256(&render_automated_fx(
+        &pkg,
+        &registry,
+        &[(c_cutoff.automation_id.unwrap(), cutoff_norm)],
+    ));
+    let sha_wet = pcm_sha256(&render_automated_fx(
+        &pkg,
+        &registry,
+        &[(c_wet.automation_id.unwrap(), wet_norm)],
+    ));
+    let sha_both = pcm_sha256(&render_automated_fx(
+        &pkg,
+        &registry,
+        &[
+            (c_cutoff.automation_id.unwrap(), cutoff_norm),
+            (c_wet.automation_id.unwrap(), wet_norm),
+        ],
+    ));
+    let unique: std::collections::BTreeSet<&str> = [
+        sha_none.as_str(),
+        sha_cutoff.as_str(),
+        sha_wet.as_str(),
+        sha_both.as_str(),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        unique.len(),
+        4,
+        "all 4 independent automation combinations across duplicate display labels must be distinct"
+    );
+
+    // 4. Negative control: colliding IDs alongside duplicate labels still fail closed!
+    let mut bad_sidecar = desc.to_canonical_json();
+    let dup_id = c_cutoff.id.clone();
+    for item in bad_sidecar["controls"].as_array_mut().unwrap() {
+        if item["label"].as_str() == Some("Tone") {
+            item["id"] = Value::String(dup_id.clone());
+        }
+    }
+    assert_eq!(
+        ControlDescriptorSet::parse(&serde_json::to_vec(&bad_sidecar).unwrap()),
+        Err(ControlDescriptorError::DuplicateId(dup_id))
+    );
+
+    println!(
+        "[#57-verify-dup-labels] PASS v1_sha={} | shared_label=Tone distinct_ids=({},{}) | independent_edits=ok | unique_auto_renders=4/4 | neg_dup_id=err",
+        sha256_hex(AUTO_V1_BYTES),
+        c_cutoff.id,
+        c_wet.id
+    );
+}
