@@ -625,6 +625,7 @@ fn clock_advance(mut c: Clock, samples: u64) {
 
 @inline
 fn clock_clear(mut c: Clock) {
+    c.write = 0u64
     c.live = 0u64
 }
 
@@ -2108,7 +2109,7 @@ fn block_allpass_free(mut ap: BlockAllpass) needs { RtMem, std.Unsafe } {
 
 @inline fn block_allpass_len(ap: BlockAllpass) -> u64 { ap.len }
 @inline fn block_allpass_is_empty(ap: BlockAllpass) -> bool { ap.live == 0u64 }
-@inline fn block_allpass_clear(mut ap: BlockAllpass) { ap.live = 0u64 }
+@inline fn block_allpass_clear(mut ap: BlockAllpass) { ap.at = 0u64; ap.live = 0u64 }
 
 @inline @overflow(wrap)
 fn block_allpass_process_32(
@@ -2363,13 +2364,17 @@ fn tank_collect(rows: [[f32; 32]; 8]) -> [[f32; 32]; 2] {
 
 @repr(C) @derive(Copy)
 pub struct Wander {
+    seed: u32,
     rng: u32,
     first: f32,
     second: f32,
 }
 
-@inline fn wander_new(seed: u32) -> Wander { Wander { rng: seed | 1u32, first: 0.0f32, second: 0.0f32 } }
-@inline fn wander_reset(mut w: Wander) { w.first = 0.0f32; w.second = 0.0f32 }
+@inline fn wander_new(seed: u32) -> Wander {
+    let initial: u32 = seed | 1u32
+    Wander { seed: initial, rng: initial, first: 0.0f32, second: 0.0f32 }
+}
+@inline fn wander_reset(mut w: Wander) { w.rng = w.seed; w.first = 0.0f32; w.second = 0.0f32 }
 
 @inline @overflow(wrap)
 fn wander_advance(mut w: Wander, per_sample: f32, frames: u64) -> f32 {

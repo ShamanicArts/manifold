@@ -2435,6 +2435,7 @@ fn lower_rust_dsp_to_blood_inner(
     };
     let accepts_pcm_valid = !caps.accepts_pcm_asset || config.stereo_pcm_resource.is_some();
     let transfers_state_valid = !caps.transfers_state || caps.partial_target_slots != 0;
+    let supports_panic_valid = !caps.supports_panic || has_send_event_method;
     if !accepts_pcm_valid
         || !partial_slots_valid
         || caps.capture_ring
@@ -2442,7 +2443,7 @@ fn lower_rust_dsp_to_blood_inner(
         || !transfers_state_valid
         || caps.supports_sample_sharing
         || caps.supports_note_occurrence_id
-        || caps.supports_panic
+        || !supports_panic_valid
         || caps.supports_note_expression
         || caps.supports_poly_pressure
     {

@@ -673,9 +673,16 @@ impl MainVoiceBank {
         self.sample_clock = 0;
         self.temporal_positions.fill(0.0);
         for voice in &mut self.voices {
+            voice.mapped_gain = 1.0;
             voice.player.reset();
             voice.oscillator.set_parameter(1, 261.62555);
             voice.oscillator.reset();
+            voice.wave_add.set_parameter(0, 220.0);
+            voice.wave_add.set_parameter(1, SINE_DEFAULTS[1]);
+            voice.wave_add.reset();
+            voice.sample_add.set_parameter(0, SINE_DEFAULTS[0]);
+            voice.sample_add.set_parameter(1, SINE_DEFAULTS[1]);
+            voice.sample_add.reset();
             voice.motion.reset();
             voice.phrase.reset();
         }

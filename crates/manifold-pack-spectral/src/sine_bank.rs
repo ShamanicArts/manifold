@@ -103,6 +103,10 @@ impl SineBank {
 
     pub fn reset(&mut self) {
         self.previous_sync = 0.0;
+        self.current_frequency = self.target[0];
+        self.current_amplitude = self.target[1];
+        self.current_detune = self.target[5];
+        self.current_spread = self.target[3];
         for voice in 0..MAX_UNISON {
             for index in 0..MAX_PARTIALS {
                 self.running_phases[voice][index] = self.partials.partials[index].phase as f64;
