@@ -1174,7 +1174,7 @@ extern void *manifold_blood_alloc(size_t len, size_t align);
 extern void manifold_blood_free(void *ptr, size_t len);
 extern void *manifold_blood_scratch(size_t len);
 
-static _Thread_local uint32_t g_tls_probe = 1;
+static _Thread_local volatile uint32_t g_tls_probe = 1;
 
 static const char MANIFEST[] =
     "{\"schemaVersion\":1,\"nodes\":[{\"schemaVersion\":1,"
@@ -1194,9 +1194,9 @@ typedef struct {
 } Node;
 
 uint32_t manifold_node_abi_version(void) {
-    /* Touch PT_TLS on off-RT prime just like Blood's trap-fence prologue. */
-    g_tls_probe += 1;
-    return 1;
+    /* Observable volatile PT_TLS access so -O2 never elides TLS materialization. */
+    g_tls_probe = g_tls_probe + 1u;
+    return 1u + (g_tls_probe & 0u);
 }
 void *manifold_node_buffer(size_t len) { return manifold_blood_scratch(len); }
 size_t manifold_node_manifest_len(void) { return sizeof(MANIFEST) - 1; }
@@ -1346,6 +1346,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             addr_a, addr_b,
             "concurrent 8192-byte scratch allocations MUST NOT alias across threads"
         );
+        // Oversized native scratch (> 64 KiB) fails closed with NULL rather than leaking heap!
+        assert!(
+            !unsafe { buf_fn(65536) }.is_null(),
+            "64 KiB OS-owned TLS scratch must succeed"
+        );
+        assert!(
+            unsafe { buf_fn(65537) }.is_null(),
+            "> 64 KiB native scratch must fail closed with NULL"
+        );
 
         // 2. Should-fix #1: 80 consecutive short-lived worker threads preparing & processing on
         //    the same opened pack must NEVER exhaust a fixed thread table!
@@ -1367,6 +1376,44 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             handle
                 .join()
                 .unwrap_or_else(|_| panic!("worker thread {iter} panicked"));
+        }
+
+        // 2b. P0 #1: Stress worker thread exit (executing libc `free` on >4 KiB scratch)
+        //     CONCURRENTLY with `dlclose()` unmapping a fresh copy of the pack!
+        //     Because `rt_mem.c` registers libc's `free` directly (zero code inside the `.so`),
+        //     exiting workers never execute unmapped pack code even when racing `dlclose()`.
+        for round in 0..5usize {
+            let race_lib = dir.join(format!("libtest_rt_mem_unload_race_{round}.{ext}"));
+            std::fs::copy(&lib_path, &race_lib).expect("copy race so");
+            let race_pack = unsafe { BloodDynamicPack::open(&race_lib) }.expect("open race so");
+            let race_buf = race_pack.vtable().buffer.expect("race buffer symbol");
+            let ready = Arc::new(Barrier::new(17));
+            let go = Arc::new(Barrier::new(17));
+            let mut workers = Vec::with_capacity(16);
+            for w in 0..16usize {
+                let r = Arc::clone(&ready);
+                let g = Arc::clone(&go);
+                workers.push(std::thread::spawn(move || {
+                    let p = unsafe { race_buf(8192) };
+                    assert!(!p.is_null());
+                    unsafe { std::ptr::write_bytes(p, (w & 0xff) as u8, 8192) };
+                    r.wait();
+                    g.wait();
+                    // Thread exits immediately here while main thread calls `dlclose()`!
+                }));
+            }
+            ready.wait();
+            // Also allocate >4 KiB scratch on the unloading thread itself to exercise self-slot free.
+            let self_p = unsafe { race_buf(8192) };
+            assert!(!self_p.is_null());
+            unsafe { std::ptr::write_bytes(self_p, 0xEE, 8192) };
+            // Release all 16 exiting workers and immediately `drop(race_pack)` (`dlclose`)!
+            go.wait();
+            drop(race_pack);
+            for w in workers {
+                w.join()
+                    .expect("exiting worker survived concurrent dlclose");
+            }
         }
 
         // 3. P1 #3: Opening the exact same shared library twice yields distinct monotonic
@@ -2108,13 +2155,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             "half-open `.contains()` must emit `<`"
         );
         assert!(
-            pkg.lib_blood.contains("while k <= __end_k"),
-            "inclusive `0..=2` loop must emit `<=`"
+            pkg.lib_blood.contains("<= __end_") && pkg.lib_blood.contains("while __more_"),
+            "inclusive `0..=2` loop must emit closed-range `__more_` guard\n{}",
+            pkg.lib_blood
         );
         assert!(
-            pkg.lib_blood.contains("let __end_m: u64 = s.n")
-                && pkg.lib_blood.contains("while m < __end_m"),
-            "half-open loop must capture `end` once before the loop"
+            pkg.lib_blood.contains("let __end_1: u64 = s.n")
+                && pkg.lib_blood.contains("while __idx_1 < __end_1"),
+            "half-open loop must capture `end` once before the loop in a collision-free temp\n{}",
+            pkg.lib_blood
         );
         assert!(
             pkg.lib_blood.contains("while __zi < 2u64"),
@@ -2213,9 +2262,15 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             Err(LowerError::UnsupportedConstruct(_))
         ));
 
-        // 5. P0 #2: Shadowing an output buffer binding with a local array MUST invalidate
-        //    the output buffer alias (never emit an out-of-bounds `out_r.write_at(31u64, ...)`!),
-        //    and nested `{ ... }` blocks must restore outer buffer aliases on scope exit!
+        // 5. P0 #2 & P1 #3:
+        //    - Shadowing an output buffer binding with a local array MUST invalidate `out_r`.
+        //    - Nested `{ ... }` blocks must restore outer buffer aliases on scope exit.
+        //    - `let i: usize = 4; for i in 0..i` MUST evaluate `end` (`i` == 4) BEFORE introducing
+        //      the loop-scoped `i` binding (4 iterations, NOT 0!).
+        //    - `for i in self.advance()..self.n` MUST evaluate `start` BEFORE `end` (5 iterations).
+        //    - Body-local shadowing `for k in 0..3 { let k = 10; ... }` MUST NOT corrupt the counter!
+        //    - Shadowed `output` parameter (`let output: [f32; 2] = ...; let [a, b] = output;`)
+        //      MUST lower as array destructuring, NOT audio output buffer aliasing!
         let shadow_src = r#"
             pub struct Synth { gain: f32, n: usize }
             impl Synth {
@@ -2229,20 +2284,40 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
                     let [left, scratch] = output;
                     scratch.fill(0.0);
                     let mut acc: f32 = 0.0;
+                    // `self.advance()` increments `self.n` from 4 -> 5 before `end` is read => 5 iterations (0..5)
                     for i in self.advance()..self.n {
-                        acc += i as f32;
+                        acc += 1.0;
+                        let _ = i;
+                    }
+                    // `let i = 4; for i in 0..i` MUST read outer `i` (4) for end => 4 iterations
+                    let i: usize = 4;
+                    for i in 0..i {
+                        acc += 1.0;
+                        let _ = i;
+                    }
+                    // Body-local shadowing of iterator MUST NOT corrupt the internal loop counter => 3 * 10 = 30
+                    for k in 0..3 {
+                        let k: usize = 10;
+                        acc += k as f32;
+                    }
+                    // Shadowing `output` inside a nested block must lower as normal array destructuring!
+                    {
+                        let output: [f32; 2] = [0.25, 0.75];
+                        let [a, b] = output;
+                        acc += a + b;
                     }
                     {
                         let mut scratch: [f32; 32] = [0.0; 32];
                         scratch[31] = 1.0;
-                        left.fill(scratch[31] + acc * 0.0);
+                        acc += scratch[31];
                     }
                     // Outer `scratch` -> `out_r` must be restored after the inner block exits!
                     scratch.copy_from_slice(in_r);
                     // Now shadow `scratch` in the outer scope as well:
                     let mut scratch: [f32; 32] = [0.0; 32];
                     scratch[31] = 0.5;
-                    left.fill(scratch[31]);
+                    // Total expected `acc + scratch[31]` = 5 + 4 + 30 + 1.0 + 1.0 + 0.5 = 41.5
+                    left.fill(acc + scratch[31]);
                 }
             }
         "#;
@@ -2265,18 +2340,183 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             "outer `scratch` binding must be restored after nested block exits\n{}",
             shadow_pkg.lib_blood
         );
-        // Should-fix #3: `for i in self.advance()..self.n` must evaluate start BEFORE end!
+        // `for i in self.advance()..self.n` must evaluate start BEFORE end into collision-free temps!
         let pos_start = shadow_pkg
             .lib_blood
-            .find("let i: u64 = dsp_advance(mut s)")
+            .find("let __start_0: u64 = dsp_advance(mut s)")
             .expect("start bound lowered");
         let pos_end = shadow_pkg
             .lib_blood
-            .find("let __end_i: u64 = s.n")
+            .find("let __end_0: u64 = s.n")
             .expect("end bound lowered");
         assert!(
             pos_start < pos_end,
             "range start must be evaluated before range end in generated Blood"
+        );
+
+        // 5b. P0 #2 (closure capture shadowing): closure capturing local `scratch` MUST be rejected
+        //     when `let [left, scratch] = output` rebinds `scratch` before calling `store(1.0)`!
+        let closure_shadow_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let mut scratch: [f32; 32] = [0.0; 32];
+                    let mut store = |v: f32| {
+                        scratch[31] = v;
+                    };
+                    let [left, scratch] = output;
+                    store(1.0);
+                    left.fill(0.0);
+                }
+            }
+        "#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(closure_shadow_src, &cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "closure capturing shadowed local array must be rejected"
+        );
+
+        // 5c. P2: `enumerate()` loop variables shadowing reserved ABI names MUST be rejected!
+        let bad_enum_src = r#"
+            pub struct Synth { vals: [f32; 2] }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { vals: [1.0, 2.0] } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [left, _right] = output;
+                    for (out_l, v) in self.vals.into_iter().enumerate() {
+                        left.fill(v + out_l as f32);
+                    }
+                }
+            }
+        "#;
+        assert!(matches!(
+            lower_rust_dsp_to_blood(bad_enum_src, &cfg),
+            Err(LowerError::UnsupportedConstruct(_))
+        ));
+
+        // 5d. P0 (transitive closure capture): nested closure expansion MUST be declined so
+        //     inner closures cannot bypass outer shadowing of captured variables!
+        let nested_closure_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [_left, right] = output;
+                    let offset: usize = 0;
+                    let mut store = |v: f32| { right[offset] = v; };
+                    let mut relay = |v: f32| { store(v); };
+                    {
+                        let offset: usize = 31;
+                        relay(1.0);
+                    }
+                }
+            }
+        "#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(nested_closure_src, &cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "nested closure expansion must be declined"
+        );
+
+        // 5e. P0 (indexed shadowed `input` and `key`): shadowing `input` or `key` with a local
+        //     array MUST NEVER emit `in_r.read_at(...)` or `key_r.read_at(...)`!
+        let shadowed_input_idx_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [left, _] = output;
+                    let input: [f32; 2] = [1.0, 2.0];
+                    let key: [f32; 2] = [3.0, 4.0];
+                    left.fill(input[1] + key[1]);
+                }
+            }
+        "#;
+        let shadowed_input_pkg = lower_rust_dsp_to_blood(shadowed_input_idx_src, &cfg)
+            .expect("lower shadowed input/key 1D array");
+        let pp_start = shadowed_input_pkg
+            .lib_blood
+            .find("fn dsp_process_planar")
+            .expect("dsp_process_planar emitted");
+        let pp_end = shadowed_input_pkg.lib_blood[pp_start..]
+            .find("\nfn header_bytes")
+            .map(|rel| pp_start + rel)
+            .expect("header_bytes after dsp_process_planar");
+        let pp_body = &shadowed_input_pkg.lib_blood[pp_start..pp_end];
+        assert!(
+            pp_body.contains("(input[1u64] + key[1u64])")
+                && !pp_body.contains("in_r.read_at")
+                && !pp_body.contains("key_r.read_at"),
+            "shadowed `input`/`key` indexing must lower to `input[1u64] + key[1u64]`, NOT `in_r.read_at`/`key_r.read_at`:\n{pp_body}",
+        );
+        let shadowed_input_2d_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [left, _] = output;
+                    let input = [[1.0_f32; 128]; 2];
+                    left.fill(input[1][127]);
+                }
+            }
+        "#;
+        match lower_rust_dsp_to_blood(shadowed_input_2d_src, &cfg) {
+            Ok(p) => {
+                let s = p.lib_blood.find("fn dsp_process_planar").unwrap();
+                let e = p.lib_blood[s..].find("\nfn header_bytes").unwrap() + s;
+                let body = &p.lib_blood[s..e];
+                assert!(
+                    !body.contains("in_r.read_at") && body.contains("input[1u64][127u64]"),
+                    "shadowed 2D `input[1][127]` must lower to `input[1u64][127u64]`, NOT `in_r.read_at`:\n{body}",
+                );
+            }
+            Err(LowerError::UnsupportedConstruct(_)) => {}
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+
+        // 5f. P0 (generated temporary namespace): user locals with `__` prefix MUST be rejected!
+        let bad_temp_collision_src = r#"
+            pub struct Synth { gain: f32 }
+            impl Synth {
+                pub fn new(_sr: f32) -> Self { Self { gain: 1.0 } }
+                pub fn set_parameter(&mut self, _id: u32, _v: f32) -> bool { false }
+                pub fn target_parameter(&self, _id: u32) -> Option<f32> { None }
+                pub fn reset(&mut self) {}
+                pub fn process_planar(&mut self, _input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+                    let [_, right] = output;
+                    let __end_0: usize = 0;
+                    for i in 0..right.len() {
+                        right[__end_0] = i as f32;
+                    }
+                }
+            }
+        "#;
+        assert!(
+            matches!(
+                lower_rust_dsp_to_blood(bad_temp_collision_src, &cfg),
+                Err(LowerError::UnsupportedConstruct(_))
+            ),
+            "user local `__end_0` colliding with generated temporary namespace must be rejected"
         );
 
         // Shadowing reserved planar ABI names (`out_l`, `in_l`, `frames`, ...) must be rejected.
@@ -2311,9 +2551,9 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
         );
 
         // Executable canary regression (P0 #2): when the `blood` compiler is available,
-        // compile `shadow_pkg` (which shadows `scratch` with `[f32; 32]` and writes `scratch[31]`)
-        // into a real native shared library and execute it with `max_frames = 16`, verifying
-        // zero out-of-bounds write and exact expected audio outputs (`out_l == 0.5`, `out_r == in_r`)!
+        // compile `shadow_pkg` into a real native shared library and execute it with
+        // `max_frames = 16`, verifying zero out-of-bounds write and exact expected audio
+        // outputs (`out_l == 41.5`, `out_r == in_r`)!
         #[cfg(unix)]
         if let Ok(blood_bin) = std::process::Command::new("blood")
             .arg("--version")
@@ -2395,8 +2635,8 @@ uint32_t manifold_node_tail(void *h) { (void)h; return 64; }
             );
             node.process(&mut ctx);
             assert!(
-                out_l.iter().all(|&v| (v - 0.5).abs() < 1e-6),
-                "expected out_l == 0.5 from shadowed local scratch[31], got {:?}",
+                out_l.iter().all(|&v| (v - 41.5).abs() < 1e-6),
+                "expected out_l == 41.5 (5 + 4 + 30 + 1.0 + 1.0 + 0.5 proving range order, `0..i`, body shadowing, shadowed `output`, and shadowed `scratch[31]`), got {:?}",
                 &out_l[..4]
             );
             assert!(
