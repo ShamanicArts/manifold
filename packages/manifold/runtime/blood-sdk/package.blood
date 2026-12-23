@@ -1,0 +1,15 @@
+Package {
+    name: "manifold_node",
+    version: "0.2.42",
+    caps: [],
+    ffi: Ffi {
+        symbols: [
+            "manifold_blood_alloc",
+            "manifold_blood_free",
+            "manifold_blood_scratch",
+        ],
+        common: Link {
+            c_sources: ["c/rt_mem.c"],
+        },
+    },
+}

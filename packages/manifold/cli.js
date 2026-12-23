@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-self-types="./cli.d.ts"
 import { parseArgs } from './cli/args.js';
+import { cmdBuild } from './cli/blood.js';
 import { cmdDescribe, cmdPacks } from './cli/describe.js';
 import { cmdGuide } from './cli/guide.js';
 import { cmdInit } from './cli/init.js';
@@ -30,7 +31,8 @@ Usage:
   manifold export   <device.js | export.json> [--out <dir>] [--format clap,vst3,auv2,auv3]
                     [--standalone] [--editor auto|native|webview] [--repo <manifold-checkout>]
                     [--target <triple>] [--no-web-build] [--json]
-  manifold init     <dir> [--effect | --instrument] [--web]
+  manifold init     <dir> [--effect | --instrument | --rack | --blood] [--web]
+  manifold build    [dir] [--wasm | --native | --all] [--opt 3|z] [--no-test] [--out <dir>] [--json]
   manifold upgrade  [--check] [--force] [--version <x.y.z>] [--json]
 
 Run 'manifold <command> --help' for command options.`;
@@ -65,6 +67,8 @@ async function main() {
       return await cmdExport(positionals, flags);
     case 'init':
       return await cmdInit(positionals, flags);
+    case 'build':
+      return await cmdBuild(positionals, flags);
     case 'upgrade':
     case 'update':
       return await cmdUpgrade(positionals, flags);

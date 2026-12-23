@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
+import { scaffoldBloodProject } from './blood.js';
 import { PKG_META } from './shared.js';
 
 const PKG_VERSION = PKG_META.version;
@@ -9,19 +10,25 @@ const PKG_VERSION = PKG_META.version;
 export async function cmdInit(positionals, flags) {
   if (flags.help || !positionals[0]) {
     console.log(
-      'Usage: manifold init <dir> [--effect | --instrument | --rack] [--web]\n  Scaffold a minimal Manifold Device or modular Rack project ready for inspect, render, and preview.\n  Pass --web (automatic for --rack) to include a Manifold House UI index.html shell.',
+      'Usage: manifold init <dir> [--effect | --instrument | --rack | --blood] [--web] [--type-id <ns/name>]\n' +
+        '  Scaffold a minimal Manifold Device, modular Rack, or Blood DSP node project.\n' +
+        '  Pass --blood to scaffold a Blood DSP node with the bundled manifold_node SDK and @budget zero-alloc test.\n' +
+        '  Pass --web (automatic for --rack) to include a Manifold House UI index.html shell.',
     );
     return positionals[0] ? 0 : 2;
   }
   const dir = resolve(positionals[0]);
-  const isRack = Boolean(flags.rack);
-  const isInst = Boolean(flags.instrument) && !isRack;
-  const withWeb = Boolean(flags.web) || isRack;
   const name =
     basename(dir)
       .replace(/[^A-Za-z0-9_-]/g, '-')
       .toLowerCase() || 'manifold-device';
   await mkdir(dir, { recursive: true });
+  if (flags.blood) {
+    return await scaffoldBloodProject(dir, name, flags);
+  }
+  const isRack = Boolean(flags.rack);
+  const isInst = Boolean(flags.instrument) && !isRack;
+  const withWeb = Boolean(flags.web) || isRack;
 
   const deviceFile = isRack ? 'rack.js' : isInst ? 'instrument.js' : 'effect.js';
   const rackCode = `import {
