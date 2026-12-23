@@ -28,6 +28,7 @@ impl Clock {
     /// this clock so interpolation across the seam sees silence.
     #[inline]
     pub fn clear(&mut self) {
+        self.write = 0;
         self.live = 0;
     }
 }

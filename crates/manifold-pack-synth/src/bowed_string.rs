@@ -224,7 +224,8 @@ impl BowedString {
                         self.active_note = None;
                     }
                 } else {
-                    self.freq_hz = 440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0);
+                    self.freq_hz =
+                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(32.0, 4_200.0);
                     self.midi_vel = (velocity as f32 / 127.0).clamp(0.1, 1.0);
                     self.midi_gate = true;
                     self.active_note = Some(note);
@@ -240,6 +241,17 @@ impl BowedString {
                 self.midi_gate = false;
                 self.active_note = None;
             }
+            EventKind::ControlChange { controller, .. } => {
+                if controller == 123 {
+                    self.midi_gate = false;
+                    self.active_note = None;
+                } else if controller == 120 {
+                    self.reset();
+                }
+            }
+            EventKind::Panic => {
+                self.reset();
+            }
             _ => {}
         }
     }
@@ -254,9 +266,12 @@ impl BowedString {
         self.body_b.reset();
         self.body_c.reset();
         self.decimator.reset();
+        self.vib_phase = 0.0;
         self.gate_env = 0.0;
         self.midi_gate = false;
         self.active_note = None;
+        self.midi_vel = 0.85;
+        self.rng = 0x9E37_79B9;
         self.quiet_samples = (self.sample_rate * 0.5) as usize;
     }
 
@@ -410,6 +425,59 @@ mod tests {
         assert!(
             rms > 0.03 && rms.is_finite(),
             "expected sustained bowed tone, rms={rms}"
+        );
+    }
+
+    #[test]
+    fn bowed_string_panic_silences_immediately_and_reset_is_bit_exact() {
+        let mut a = BowedString::new(48_000.0);
+        let mut b = BowedString::new(48_000.0);
+        a.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 64,
+            velocity: 115,
+        });
+        let mut ol = vec![0.0f32; 4096];
+        let mut or = vec![0.0f32; 4096];
+        a.process_planar([&mut ol, &mut or]);
+        let active_rms: f32 = (ol[2048..].iter().map(|v| v * v).sum::<f32>() / 2048.0).sqrt();
+        assert!(active_rms > 0.02);
+
+        // Panic kills sustained bow excitation immediately.
+        a.send_event(EventKind::Panic);
+        let mut pl = vec![0.0f32; 256];
+        let mut pr = vec![0.0f32; 256];
+        a.process_planar([&mut pl, &mut pr]);
+        assert!(
+            pl.iter().chain(pr.iter()).all(|&v| v == 0.0),
+            "Panic must silence BowedString immediately"
+        );
+
+        // Reset restores rng, vib_phase, and waveguides for bit-exact replay vs fresh instance.
+        a.reset();
+        a.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 100,
+        });
+        b.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 100,
+        });
+        let mut al = vec![0.0f32; 2048];
+        let mut ar = vec![0.0f32; 2048];
+        let mut bl = vec![0.0f32; 2048];
+        let mut br = vec![0.0f32; 2048];
+        a.process_planar([&mut al, &mut ar]);
+        b.process_planar([&mut bl, &mut br]);
+        assert_eq!(
+            al, bl,
+            "reset left channel must match fresh instance bit-for-bit"
+        );
+        assert_eq!(
+            ar, br,
+            "reset right channel must match fresh instance bit-for-bit"
         );
     }
 }

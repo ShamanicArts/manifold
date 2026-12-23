@@ -222,6 +222,7 @@ impl BlockAllpass {
     }
 
     pub fn clear(&mut self) {
+        self.at = 0;
         self.live = 0;
     }
 
@@ -281,6 +282,7 @@ impl BlockAllpass {
 /// Slow band-limited noise for organic modulation, in `-1..=1`.
 #[derive(Clone, Copy, Debug)]
 pub struct Wander {
+    seed: u32,
     rng: u32,
     first: f32,
     second: f32,
@@ -288,14 +290,17 @@ pub struct Wander {
 
 impl Wander {
     pub fn new(seed: u32) -> Self {
+        let initial = seed | 1;
         Self {
-            rng: seed | 1,
+            seed: initial,
+            rng: initial,
             first: 0.0,
             second: 0.0,
         }
     }
 
     pub fn reset(&mut self) {
+        self.rng = self.seed;
         self.first = 0.0;
         self.second = 0.0;
     }
