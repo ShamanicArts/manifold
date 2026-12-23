@@ -592,3 +592,216 @@ fn modulation_continuity_across_silence_at_44100_48000_and_96000_hz() {
         rate_summaries.join(", ")
     );
 }
+
+#[test]
+fn two_simultaneous_modulated_instances_have_zero_state_leakage() {
+    let registry = full_registry();
+    let bytes_a = patch_controls(
+        LFO_MOD_BYTES,
+        &[
+            ("/rate", 2.0),
+            ("/bipolarMix", 1.0),
+            ("/unipolarMix", 0.0),
+            ("/baseGain", 0.5),
+            ("/modDepth", 0.35),
+        ],
+    );
+    let bytes_b = patch_controls(
+        LFO_MOD_BYTES,
+        &[
+            ("/rate", 7.5),
+            ("/bipolarMix", 0.0),
+            ("/unipolarMix", 1.0),
+            ("/baseGain", 0.7),
+            ("/modDepth", 0.25),
+        ],
+    );
+
+    let blocks = 375usize; // 1.0 s @ 48 kHz
+    let pkg_a = ProjectPackage::parse_with_registry(&bytes_a, &registry).expect("parse A");
+    let pkg_b = ProjectPackage::parse_with_registry(&bytes_b, &registry).expect("parse B");
+    let rate_slot_b = host_slot_for_path(pkg_b.state(), "/rate");
+    let base_slot_b = host_slot_for_path(pkg_b.state(), "/baseGain");
+
+    let step_one = |proc: &mut manifold_native::NativeProcessor,
+                    auto: &[TimedAutomation],
+                    in_p: &[f32],
+                    out_p: &mut [f32],
+                    dst: &mut Vec<f32>| {
+        out_p.fill(0.0);
+        proc.process_io_planar_host_automated(in_p, out_p, BLOCK_FRAMES, BLOCK_FRAMES, &[], auto)
+            .expect("process");
+        dst.extend_from_slice(&out_p[..BLOCK_FRAMES]);
+    };
+
+    // Build solo ground-truth baselines for A (uninterrupted) and B (with live rate/baseGain
+    // automation at block 60 + reset_processing() at block 180 + live rate jump at block 240).
+    let run_solo_a = |reset_mid: bool| -> Vec<f32> {
+        let proj = NativeProject::parse_with_registry(pkg_a.state(), &registry).unwrap();
+        let mut prep = proj
+            .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+            .unwrap();
+        let in_p = vec![1.0f32; BLOCK_FRAMES * 2];
+        let mut out_p = vec![0.0f32; BLOCK_FRAMES * 2];
+        let mut curve = Vec::with_capacity(blocks * BLOCK_FRAMES);
+        for b in 0..blocks {
+            if reset_mid && b == 120 {
+                prep.processor.reset_processing();
+            }
+            step_one(&mut prep.processor, &[], &in_p, &mut out_p, &mut curve);
+        }
+        curve
+    };
+
+    let make_b_auto = |b: usize,
+                       slots: &std::collections::BTreeMap<
+        usize,
+        Option<manifold_native::parameters::HostParameter>,
+    >|
+     -> Vec<TimedAutomation> {
+        let rate_p = slots[&(rate_slot_b as usize)].unwrap();
+        let base_p = slots[&(base_slot_b as usize)].unwrap();
+        match b {
+            60 => vec![
+                TimedAutomation {
+                    offset: 0,
+                    id: u64::from(HOST_SLOT_BASE) + u64::from(rate_slot_b),
+                    normalized: rate_p.to_normalized(14.0).unwrap(),
+                },
+                TimedAutomation {
+                    offset: 16,
+                    id: u64::from(HOST_SLOT_BASE) + u64::from(base_slot_b),
+                    normalized: base_p.to_normalized(0.25).unwrap(),
+                },
+            ],
+            240 => vec![TimedAutomation {
+                offset: 32,
+                id: u64::from(HOST_SLOT_BASE) + u64::from(rate_slot_b),
+                normalized: rate_p.to_normalized(1.0).unwrap(),
+            }],
+            _ => Vec::new(),
+        }
+    };
+
+    let solo_a = run_solo_a(false);
+    let solo_b = {
+        let proj = NativeProject::parse_with_registry(pkg_b.state(), &registry).unwrap();
+        let slots = host_slots(&proj, HostSurface::Exported);
+        let mut prep = proj
+            .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+            .unwrap();
+        let in_p = vec![1.0f32; BLOCK_FRAMES * 2];
+        let mut out_p = vec![0.0f32; BLOCK_FRAMES * 2];
+        let mut curve = Vec::with_capacity(blocks * BLOCK_FRAMES);
+        for b in 0..blocks {
+            if b == 120 {
+                prep.processor.reset_processing();
+            }
+            let auto = make_b_auto(b, &slots);
+            step_one(&mut prep.processor, &auto, &in_p, &mut out_p, &mut curve);
+        }
+        curve
+    };
+    let sha_solo_a = pcm_sha256(&solo_a);
+    let sha_solo_b = pcm_sha256(&solo_b);
+    assert_ne!(
+        sha_solo_a, sha_solo_b,
+        "simultaneous instances A and B must render distinct modulation curves"
+    );
+
+    // 1. Interleaved single-thread simultaneous execution of A and B (including aggressive
+    //    automation and mid-stream reset_processing() on B ONLY).
+    let proj_a = NativeProject::parse_with_registry(pkg_a.state(), &registry).unwrap();
+    let proj_b = NativeProject::parse_with_registry(pkg_b.state(), &registry).unwrap();
+    let slots_b = host_slots(&proj_b, HostSurface::Exported);
+    let mut prep_a = proj_a
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .unwrap();
+    let mut prep_b = proj_b
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .unwrap();
+    let in_p = vec![1.0f32; BLOCK_FRAMES * 2];
+    let mut out_a = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut out_b = vec![0.0f32; BLOCK_FRAMES * 2];
+    let mut dual_a = Vec::with_capacity(blocks * BLOCK_FRAMES);
+    let mut dual_b = Vec::with_capacity(blocks * BLOCK_FRAMES);
+
+    for b in 0..blocks {
+        if b == 120 {
+            prep_b.processor.reset_processing();
+        }
+        let auto_b = make_b_auto(b, &slots_b);
+        step_one(&mut prep_a.processor, &[], &in_p, &mut out_a, &mut dual_a);
+        step_one(
+            &mut prep_b.processor,
+            &auto_b,
+            &in_p,
+            &mut out_b,
+            &mut dual_b,
+        );
+    }
+
+    let diff_a = dual_a
+        .iter()
+        .zip(&solo_a)
+        .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()));
+    let diff_b = dual_b
+        .iter()
+        .zip(&solo_b)
+        .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()));
+    assert_eq!(
+        diff_a, 0.0,
+        "instance B must not leak state into A (diff={diff_a})"
+    );
+    assert_eq!(
+        diff_b, 0.0,
+        "instance A must not leak state into B (diff={diff_b})"
+    );
+    assert_eq!(pcm_sha256(&dual_a), sha_solo_a);
+    assert_eq!(pcm_sha256(&dual_b), sha_solo_b);
+
+    // 2. Concurrent two-thread simultaneous execution of A and B.
+    let (mt_a, mt_b) = std::thread::scope(|s| {
+        let ha = s.spawn(|| run_solo_a(false));
+        let hb = s.spawn(|| {
+            let proj = NativeProject::parse_with_registry(pkg_b.state(), &registry).unwrap();
+            let slots = host_slots(&proj, HostSurface::Exported);
+            let mut prep = proj
+                .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+                .unwrap();
+            let in_p = vec![1.0f32; BLOCK_FRAMES * 2];
+            let mut out_p = vec![0.0f32; BLOCK_FRAMES * 2];
+            let mut curve = Vec::with_capacity(blocks * BLOCK_FRAMES);
+            for b in 0..blocks {
+                if b == 120 {
+                    prep.processor.reset_processing();
+                }
+                let auto = make_b_auto(b, &slots);
+                step_one(&mut prep.processor, &auto, &in_p, &mut out_p, &mut curve);
+            }
+            curve
+        });
+        (ha.join().expect("thread A"), hb.join().expect("thread B"))
+    });
+    assert_eq!(pcm_sha256(&mt_a), sha_solo_a);
+    assert_eq!(pcm_sha256(&mt_b), sha_solo_b);
+
+    // 3. Negative sensitivity control: resetting instance A itself at block 180 MUST diverge
+    //    strongly from solo_a, proving our check would catch any reset/phase leakage from B.
+    let reset_a = run_solo_a(true);
+    let neg_reset_diff = reset_a
+        .iter()
+        .zip(&solo_a)
+        .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()));
+    assert!(
+        neg_reset_diff > 0.15,
+        "resetting A itself must diverge strongly (>0.15), got {neg_reset_diff:.4}"
+    );
+
+    println!(
+        "[#68-verify-dual-isolation] PASS fixture_sha={} | interleaved_diff_a={diff_a:.1} interleaved_diff_b={diff_b:.1} | mt_exact=true | neg_self_reset_diff={neg_reset_diff:.4} | sha_a={} sha_b={}",
+        sha256_hex(LFO_MOD_BYTES),
+        &sha_solo_a[..12],
+        &sha_solo_b[..12]
+    );
+}
