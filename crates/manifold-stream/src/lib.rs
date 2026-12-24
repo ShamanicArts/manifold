@@ -5,10 +5,12 @@
 //! thread. Audio-thread handles read/write preallocated lock-free SPSC rings.
 
 pub mod backend;
+pub mod nodes;
 pub mod peaks;
 pub mod playback;
 pub mod record;
 pub mod ring;
+pub mod warp;
 pub mod wav;
 pub mod worker;
 
@@ -17,6 +19,11 @@ pub use backend::StreamFormat;
 pub use backend::StreamReadBackend;
 pub use backend::StreamReadBackend as StreamBackend;
 pub use backend::StreamWriteBackend;
+pub use nodes::{
+    STREAM_PLAYER_TYPE_ID, STREAM_RECORDER_TYPE_ID, StreamPlayerFactory, StreamPlayerNode,
+    StreamPlayerSource, StreamRecorderFactory, StreamRecorderNode, register_stream_nodes,
+    register_stream_player, register_stream_recorder,
+};
 pub use peaks::{PEAK_LOD_FACTOR, PEAK_LOD_LEVELS, PeakBin, PeakSummary, StreamingPeakCache};
 pub use playback::{LoopPlaybackConfig, LoopedPlaybackStream};
 pub use record::{
@@ -24,5 +31,9 @@ pub use record::{
     PeakingWriteBackend, RecordedTrackSummary,
 };
 pub use ring::{AudioRingBuffer, AudioRingConsumer, AudioRingProducer};
+pub use warp::{
+    WSOLA_HOP_FRAMES, WSOLA_SEARCH_RADIUS, WSOLA_WINDOW_FRAMES, WarpEngine, WarpError, WarpMap,
+    WarpMarker, WarpMode,
+};
 pub use wav::{WavReader, WavSampleFormat, WavWriter};
 pub use worker::{PlaybackStream, RecordStream, StreamIoConfig, StreamIoWorker};
