@@ -656,3 +656,157 @@ export function composeModMatrix(ui, rows = [], options = {}) {
   if (group) ui.group(group, build, { id, palette, style });
   else build(ui);
 }
+
+/**
+ * Compose a Track-by-Scene Clip Launcher grid from portable `grid` + `button` leaves.
+ */
+export function composeClipLauncher(ui, options = {}) {
+  const {
+    id = 'clip-launcher',
+    group = 'Clip Launcher',
+    palette = 'cyan',
+    tracks = [
+      { id: 't1', name: 'Layer 1', palette: 'cyan' },
+      { id: 't2', name: 'Layer 2', palette: 'amber' },
+      { id: 't3', name: 'Layer 3', palette: 'violet' },
+      { id: 't4', name: 'Layer 4', palette: 'green' },
+    ],
+    scenes = [
+      { id: 's1', name: 'Scene 1' },
+      { id: 's2', name: 'Scene 2' },
+    ],
+    style,
+  } = options;
+  const cols = Math.max(1, tracks.length);
+  const build = (inner) => {
+    inner.grid(
+      (g) => {
+        for (let s = 0; s < scenes.length; s++) {
+          const sc = scenes[s];
+          for (let t = 0; t < tracks.length; t++) {
+            const tr = tracks[t];
+            const clip = sc.clips?.[t];
+            g.button({
+              id: `${id}-s${s}-t${t}`,
+              label: clip?.name ?? `${tr.name ?? `T${t + 1}`} · ${sc.name ?? `S${s + 1}`}`,
+              sublabel: sc.name ?? `S${s + 1}`,
+              palette: clip?.palette ?? tr.palette ?? palette,
+              ...(clip?.control ? { control: clip.control, value: clip.value ?? 1 } : {}),
+              height: 40,
+            });
+          }
+        }
+      },
+      { id: `${id}-grid`, columns: cols, gap: 5 },
+    );
+  };
+  if (group) ui.group(group, build, { id, palette, style });
+  else build(ui);
+}
+
+/**
+ * Compose an Isomorphic Scale-Locked Harmonic Note Grid from portable `grid` + MIDI `button` pads.
+ */
+export function composeHarmonicGrid(ui, options = {}) {
+  const {
+    id = 'harmonic-grid',
+    group = 'Harmonic Grid',
+    palette = 'cyan',
+    cols = 8,
+    rows = 3,
+    root = 'C',
+    scale = 'minor',
+    octave = 3,
+    velocity = 104,
+    style,
+  } = options;
+  const rootPc = parseRootPitchClass(root);
+  const scaleDef = MUSIC_SCALES[normalizeScaleId(scale)] ?? MUSIC_SCALES.minor;
+  const iv = scaleDef.intervals;
+  const baseMidi = (octave + 1) * 12 + rootPc;
+  const noteNames = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const rowPals = ['cyan', 'violet', 'amber', 'green'];
+  const build = (inner) => {
+    inner.grid(
+      (g) => {
+        for (let r = rows - 1; r >= 0; r--) {
+          for (let c = 0; c < cols; c++) {
+            const deg = r * 3 + c;
+            const octShift = Math.floor(deg / iv.length);
+            const semi = iv[deg % iv.length] + octShift * 12;
+            const midi = Math.max(0, Math.min(127, baseMidi + semi));
+            const lbl = `${noteNames[midi % 12]}${Math.floor(midi / 12) - 1}`;
+            g.button({
+              id: `${id}-r${r}-c${c}`,
+              label: lbl,
+              notes: [midi],
+              velocity,
+              palette: deg % iv.length === 0 ? 'amber' : rowPals[r % rowPals.length] || palette,
+              height: 36,
+            });
+          }
+        }
+      },
+      { id: `${id}-grid`, columns: cols, gap: 4 },
+    );
+  };
+  if (group) ui.group(group, build, { id, palette, span: 'full', style });
+  else build(ui);
+}
+
+/**
+ * Compose a horizontal Signal-Chain Module Strip from portable `row` + `group` + bypass controls.
+ */
+export function composeChainRack(ui, modules = [], options = {}) {
+  const { id = 'chain-rack', group = 'Signal Chain', palette = 'blue', style } = options;
+  const list = Array.isArray(modules) ? modules : [];
+  const build = (inner) => {
+    inner.row(
+      (r) => {
+        for (let i = 0; i < list.length; i++) {
+          const m = list[i];
+          r.group(
+            m.name ?? `Stage ${i + 1}`,
+            (g) => {
+              if (m.subtitle) g.label(m.subtitle, { id: `${id}-sub-${i}`, fontSize: 10 });
+              if (m.bypass) g.toggle(m.bypass, { palette: m.palette ?? palette });
+              for (const c of m.controls ?? []) g.control(c, { palette: m.palette ?? palette });
+            },
+            { id: `${id}-mod-${i}`, palette: m.palette ?? palette },
+          );
+        }
+      },
+      { id: `${id}-row`, gap: 6 },
+    );
+  };
+  if (group) ui.group(group, build, { id, palette, span: 'full', style });
+  else build(ui);
+}
+
+/**
+ * Compose a timed Parameter Automation Curve from portable `curve` + optional controls.
+ */
+export function composeAutomationCurve(ui, options = {}) {
+  const {
+    id = 'automation-curve',
+    group = 'Automation',
+    label = 'Automation',
+    palette = 'amber',
+    points = [
+      [0, 0.2],
+      [0.25, 0.78],
+      [0.55, 0.42],
+      [0.82, 0.9],
+      [1, 0.2],
+    ],
+    height = 104,
+    controls = [],
+    style,
+  } = options;
+  const build = (inner) => {
+    inner.curve({ id: `${id}-plot`, label, palette, points, height });
+    for (const c of controls) inner.control(c, { palette });
+  };
+  if (group) ui.group(group, build, { id, palette, style });
+  else build(ui);
+}

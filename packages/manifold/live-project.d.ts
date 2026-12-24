@@ -54,6 +54,12 @@ export interface PaintUI {
   curve(options: Omit<Component, 'type'> & { points: [number, number][] }): void;
   keyboard(options?: Partial<Component>): void;
   filterResponse(base?: string, id?: string): void;
+  wavetable(options?: Partial<Component>): void;
+  timeline(options?: Partial<Component>): void;
+  waveform(options?: Partial<Component>): void;
+  euclidean(options?: Partial<Component>): void;
+  granular(options?: Partial<Component>): void;
+  dynamicsHistory(options?: Partial<Component>): void;
 }
 /** Type definition for Manifold component. */
 export interface Component {
@@ -61,7 +67,36 @@ export interface Component {
   height?: number;
   fontSize?: number;
   id: string;
-  type: 'parameter' | 'control' | 'label' | 'filter-response' | 'keyboard' | 'curve';
+  type:
+    | 'group'
+    | 'row'
+    | 'column'
+    | 'grid'
+    | 'tabs'
+    | 'parameter'
+    | 'control'
+    | 'label'
+    | 'filter-response'
+    | 'keyboard'
+    | 'chord-pads'
+    | 'xypad'
+    | 'adsr'
+    | 'eq'
+    | 'spatial-panner'
+    | 'step-grid'
+    | 'scope'
+    | 'spectrum'
+    | 'vectorscope'
+    | 'loudness'
+    | 'meter'
+    | 'button'
+    | 'curve'
+    | 'wavetable'
+    | 'timeline'
+    | 'waveform'
+    | 'euclidean'
+    | 'granular'
+    | 'dynamics-history';
   path?: string;
   base?: string;
   label?: string;
@@ -74,6 +109,20 @@ export interface Component {
   activeNotes?: number[];
   points?: [number, number][];
   color?: string;
+  morphPath?: string;
+  tablePath?: string;
+  warpPath?: string;
+  seekPath?: string;
+  stepsPath?: string;
+  pulsesPath?: string;
+  rotationPath?: string;
+  positionPath?: string;
+  sprayPath?: string;
+  sizePath?: string;
+  regionStartPath?: string;
+  regionEndPath?: string;
+  thresholdPath?: string;
+  ratioPath?: string;
 }
 /** Type definition for Manifold project file. */
 export interface ProjectFile {

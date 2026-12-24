@@ -8,8 +8,25 @@ pub mod gesture;
 pub mod spec_generated;
 pub mod theme;
 pub mod widgets;
+pub mod widgets_extended;
 pub mod widgets_pro;
 pub mod widgets_rich;
+
+#[derive(Clone, Default, Deserialize)]
+pub struct TimelineTrackSpec {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub palette: String,
+    #[serde(default, rename = "mutePath")]
+    pub mute_path: String,
+    #[serde(default, rename = "armPath")]
+    pub arm_path: String,
+}
 
 #[derive(Clone, Default, Deserialize)]
 pub struct TabItem {
@@ -168,6 +185,48 @@ pub struct Component {
     pub step_paths: Vec<String>,
     #[serde(default, rename = "showMeter")]
     pub show_meter: Option<bool>,
+    #[serde(default, rename = "morphPath")]
+    pub morph_path: String,
+    #[serde(default, rename = "tablePath")]
+    pub table_path: String,
+    #[serde(default, rename = "warpPath")]
+    pub warp_path: String,
+    #[serde(default, rename = "seekPath")]
+    pub seek_path: String,
+    #[serde(default, rename = "stepsPath")]
+    pub steps_path: String,
+    #[serde(default, rename = "pulsesPath")]
+    pub pulses_path: String,
+    #[serde(default, rename = "rotationPath")]
+    pub rotation_path: String,
+    #[serde(default, rename = "positionPath")]
+    pub position_path: String,
+    #[serde(default, rename = "sprayPath")]
+    pub spray_path: String,
+    #[serde(default, rename = "sizePath")]
+    pub size_path: String,
+    #[serde(default, rename = "regionStartPath")]
+    pub region_start_path: String,
+    #[serde(default, rename = "regionEndPath")]
+    pub region_end_path: String,
+    #[serde(default, rename = "thresholdPath")]
+    pub threshold_path: String,
+    #[serde(default, rename = "ratioPath")]
+    pub ratio_path: String,
+    #[serde(default)]
+    pub pulses: Option<usize>,
+    #[serde(default)]
+    pub rotation: Option<usize>,
+    #[serde(default)]
+    pub tracks: Vec<TimelineTrackSpec>,
+    #[serde(default, rename = "totalBeats")]
+    pub total_beats: Option<f32>,
+    #[serde(default, rename = "beatsPerBar")]
+    pub beats_per_bar: Option<f32>,
+    #[serde(default, rename = "loopStart")]
+    pub loop_start: Option<f32>,
+    #[serde(default, rename = "loopEnd")]
+    pub loop_end: Option<f32>,
 }
 
 /// Portable presentation styles consumed identically by Web and Native `egui`.
@@ -1563,6 +1622,234 @@ impl ProjectView {
                     "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
                 }));
             }
+            "wavetable" => {
+                let m_path = if component.morph_path.is_empty() {
+                    component.path.as_str()
+                } else {
+                    component.morph_path.as_str()
+                };
+                let morph = if !m_path.is_empty() {
+                    self.parameter(m_path)
+                        .map(|p| p.value as f32)
+                        .unwrap_or(component.value.unwrap_or(0.35) as f32)
+                } else {
+                    component.value.unwrap_or(0.35) as f32
+                };
+                let table_idx = if !component.table_path.is_empty() {
+                    self.parameter(&component.table_path)
+                        .map(|p| p.value.round().max(0.0) as usize)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let (rect, updated) = widgets_extended::draw_wavetable(
+                    ui,
+                    component,
+                    morph,
+                    table_idx,
+                    &self.theme,
+                    group_pair,
+                );
+                if let Some(v) = updated
+                    && !m_path.is_empty()
+                {
+                    self.change(m_path, v);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "wavetable",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "timeline" => {
+                let ph = if !component.seek_path.is_empty() {
+                    self.parameter(&component.seek_path)
+                        .map(|p| p.value as f32)
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let track_states: Vec<(bool, bool)> = component
+                    .tracks
+                    .iter()
+                    .map(|tr| {
+                        let muted = !tr.mute_path.is_empty()
+                            && self
+                                .parameter(&tr.mute_path)
+                                .map(|p| p.value >= 0.5)
+                                .unwrap_or(false);
+                        let armed = !tr.arm_path.is_empty()
+                            && self
+                                .parameter(&tr.arm_path)
+                                .map(|p| p.value >= 0.5)
+                                .unwrap_or(false);
+                        (muted, armed)
+                    })
+                    .collect();
+                let (rect, updated, track_edits) = widgets_extended::draw_timeline(
+                    ui,
+                    component,
+                    ph,
+                    &track_states,
+                    &self.theme,
+                    group_pair,
+                );
+                if let Some(v) = updated
+                    && !component.seek_path.is_empty()
+                {
+                    self.change(&component.seek_path, v);
+                }
+                for (path, val) in track_edits {
+                    self.change(&path, val);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "timeline",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "waveform" => {
+                let ph = if !component.seek_path.is_empty() {
+                    self.parameter(&component.seek_path)
+                        .map(|p| p.value as f32)
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let (rect, updated) = widgets_extended::draw_waveform(
+                    ui,
+                    component,
+                    ph,
+                    &self.state.analysis,
+                    &self.theme,
+                    group_pair,
+                );
+                if let Some(v) = updated
+                    && !component.seek_path.is_empty()
+                {
+                    self.change(&component.seek_path, v);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "waveform",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "euclidean" => {
+                let steps = if !component.steps_path.is_empty() {
+                    self.parameter(&component.steps_path)
+                        .map(|p| p.value.round().max(2.0) as usize)
+                        .unwrap_or(component.steps.unwrap_or(16))
+                } else {
+                    component.steps.unwrap_or(16)
+                };
+                let pulses = if !component.pulses_path.is_empty() {
+                    self.parameter(&component.pulses_path)
+                        .map(|p| p.value.round().max(1.0) as usize)
+                        .unwrap_or(component.pulses.unwrap_or(5))
+                } else {
+                    component.pulses.unwrap_or(5)
+                };
+                let rotation = if !component.rotation_path.is_empty() {
+                    self.parameter(&component.rotation_path)
+                        .map(|p| p.value.round().max(0.0) as usize)
+                        .unwrap_or(component.rotation.unwrap_or(0))
+                } else {
+                    component.rotation.unwrap_or(0)
+                };
+                let (rect, edits) = widgets_extended::draw_euclidean(
+                    ui,
+                    component,
+                    steps,
+                    pulses,
+                    rotation,
+                    &self.theme,
+                    group_pair,
+                );
+                for (path, val) in edits {
+                    self.change(&path, val);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "euclidean",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "granular" => {
+                let read_norm = |path: &str, fallback: f32| -> (f32, (f64, f64)) {
+                    if path.is_empty() {
+                        return (fallback, (0.0, 1.0));
+                    }
+                    if let Some(p) = self.parameter(path) {
+                        let span = (p.max - p.min).max(1e-6);
+                        let norm = ((p.value - p.min) / span).clamp(0.0, 1.0) as f32;
+                        (norm, (p.min, p.max))
+                    } else {
+                        (fallback, (0.0, 1.0))
+                    }
+                };
+                let (pos, pos_range) = read_norm(&component.position_path, 0.5);
+                let (spray, spray_range) = read_norm(&component.spray_path, 0.25);
+                let (size_norm, _) = read_norm(&component.size_path, 0.3);
+                let (reg_start, start_range) = read_norm(&component.region_start_path, 0.1);
+                let (reg_end, end_range) = read_norm(&component.region_end_path, 0.9);
+                let (rect, edits) = widgets_extended::draw_granular(
+                    ui,
+                    component,
+                    widgets_extended::GranularLive {
+                        position: pos,
+                        spray,
+                        size_norm,
+                        region_start: reg_start,
+                        region_end: reg_end.max((reg_start + 0.05).min(1.0)),
+                        pos_range,
+                        spray_range,
+                        start_range,
+                        end_range,
+                    },
+                    &self.state.analysis,
+                    &self.theme,
+                    group_pair,
+                );
+                for (path, val) in edits {
+                    self.change(&path, val);
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "granular",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "dynamics-history" => {
+                let threshold_db = if !component.threshold_path.is_empty() {
+                    self.parameter(&component.threshold_path)
+                        .map(|p| p.value as f32)
+                        .unwrap_or(-12.0)
+                } else {
+                    -12.0
+                };
+                let ratio = if !component.ratio_path.is_empty() {
+                    self.parameter(&component.ratio_path)
+                        .map(|p| (p.value as f32).max(1.0))
+                        .unwrap_or(10.0)
+                } else {
+                    10.0
+                };
+                let rect = widgets_extended::draw_dynamics_history(
+                    ui,
+                    component,
+                    threshold_db,
+                    ratio,
+                    &self.state.analysis,
+                    &self.theme,
+                    group_pair,
+                );
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "dynamics-history",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
             "adsr" => {
                 let a_p = self.parameter(&component.attack_path);
                 let d_p = self.parameter(&component.decay_path);
@@ -2945,5 +3232,194 @@ mod interaction_tests {
             widgets::quantize_a11y_value(7.48, &drive_param),
             widgets::quantize_a11y_value(7.480000019073486, &drive_param)
         );
+    }
+
+    #[test]
+    fn spatial_panner_centroid_and_extended_live_widgets_emit_real_edits() {
+        let ctx = egui::Context::default();
+        let mut view = ProjectView::default();
+        let snapshot = serde_json::json!({
+            "revision": 1,
+            "parameters": [
+                { "path": "/az", "min": -180.0, "max": 180.0, "value": 45.0, "default": 0.0 },
+                { "path": "/dist", "min": 0.25, "max": 50.0, "value": 12.0, "default": 1.0 },
+                { "path": "/morph", "min": 0.0, "max": 1.0, "value": 0.25, "default": 0.25 },
+                { "path": "/mute1", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/arm1", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/seek", "min": 0.0, "max": 1.0, "value": 0.0, "default": 0.0 },
+                { "path": "/steps", "min": 2.0, "max": 32.0, "value": 16.0, "default": 16.0, "discrete": true },
+                { "path": "/pulses", "min": 1.0, "max": 32.0, "value": 5.0, "default": 5.0, "discrete": true },
+                { "path": "/rot", "min": 0.0, "max": 31.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/gpos", "min": 0.0, "max": 1.0, "value": 0.3, "default": 0.3 },
+                { "path": "/gspray", "min": 0.0, "max": 1.0, "value": 0.2, "default": 0.2 },
+                { "path": "/gsize", "min": 1.0, "max": 500.0, "value": 120.0, "default": 120.0 },
+                { "path": "/thr", "min": -48.0, "max": 0.0, "value": -12.0, "default": -12.0 },
+                { "path": "/ratio", "min": 1.0, "max": 20.0, "value": 4.0, "default": 4.0 }
+            ],
+            "analysis": {
+                "waveform": [0.0, 0.5, -0.5, 0.8, -0.8, 0.4, -0.4, 0.0]
+            },
+            "components": [
+                { "id": "pan", "type": "spatial-panner", "azimuthPath": "/az", "distancePath": "/dist", "height": 160 },
+                { "id": "wt", "type": "wavetable", "morphPath": "/morph", "height": 110 },
+                {
+                    "id": "tl",
+                    "type": "timeline",
+                    "seekPath": "/seek",
+                    "height": 110,
+                    "tracks": [
+                        { "id": "t1", "name": "Layer 1", "mutePath": "/mute1", "armPath": "/arm1" }
+                    ]
+                },
+                { "id": "wf", "type": "waveform", "seekPath": "/seek", "height": 72 },
+                { "id": "euc", "type": "euclidean", "stepsPath": "/steps", "pulsesPath": "/pulses", "rotationPath": "/rot", "height": 120 },
+                { "id": "gran", "type": "granular", "positionPath": "/gpos", "sprayPath": "/gspray", "sizePath": "/gsize", "height": 100 },
+                { "id": "dyn", "type": "dynamics-history", "thresholdPath": "/thr", "ratioPath": "/ratio", "height": 90 }
+            ]
+        });
+        view.receive(&snapshot.to_string()).unwrap();
+
+        let run_frame = |events: Vec<egui::Event>, view: &mut ProjectView| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(640.0, 1200.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        // Initial layout pass to capture exact widget geometry
+        run_frame(vec![], &mut view);
+        let geom_rect = |view: &ProjectView, id: &str| -> egui::Rect {
+            let g = view
+                .control_geometry
+                .iter()
+                .find(|g| g["id"] == id)
+                .unwrap_or_else(|| panic!("missing geometry for {id}"));
+            let r = g["rect"].as_array().unwrap();
+            egui::Rect::from_min_size(
+                Pos2::new(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32),
+                Vec2::new(r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32),
+            )
+        };
+        let click_at = |pt: Pos2, view: &mut ProjectView| {
+            view.commands.clear();
+            run_frame(
+                vec![
+                    egui::Event::PointerMoved(pt),
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                view,
+            );
+            run_frame(
+                vec![egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                view,
+            );
+        };
+
+        // 1. Clicking exact centroid of FOA spatial-panner must reach distance.min (0.25) and azimuth 0.0
+        let pan_r = geom_rect(&view, "pan");
+        let pan_center = Pos2::new(
+            pan_r.center().x,
+            pan_r.top() + 20.0 + (pan_r.height() - 28.0) * 0.5,
+        );
+        click_at(pan_center, &mut view);
+        let dist_cmd = view
+            .commands
+            .iter()
+            .find(|c| c["path"] == "/dist")
+            .expect("clicking spatial-panner center should emit /dist edit");
+        assert!(
+            (dist_cmd["value"].as_f64().unwrap() - 0.25).abs() < 1e-4,
+            "spatial-panner centroid must reach dist.min=0.25, got {:?}",
+            dist_cmd
+        );
+        let az_cmd = view
+            .commands
+            .iter()
+            .find(|c| c["path"] == "/az")
+            .expect("clicking spatial-panner center should emit /az edit");
+        assert!(
+            az_cmd["value"].as_f64().unwrap().abs() < 1e-4,
+            "spatial-panner centroid must set azimuth=0, got {:?}",
+            az_cmd
+        );
+
+        // 2. Clicking timeline Track 1 R (arm) button emits /arm1 = 1.0
+        let tl_r = geom_rect(&view, "tl");
+        let header_w = (tl_r.width() * 0.24).clamp(84.0, 132.0);
+        let hdr_right = tl_r.left() + header_w;
+        let arm_pt = Pos2::new(hdr_right - 13.0, tl_r.bottom() - 10.0);
+        click_at(arm_pt, &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/arm1" && c["value"] == 1.0),
+            "clicking timeline R button should toggle /arm1=1.0, got {:?}",
+            view.commands
+        );
+
+        // 3. Clicking granular cloud updates /gpos
+        let gran_r = geom_rect(&view, "gran");
+        click_at(
+            Pos2::new(gran_r.left() + gran_r.width() * 0.75, gran_r.center().y),
+            &mut view,
+        );
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/gpos" && c["value"].as_f64().unwrap() > 0.65),
+            "clicking granular view should emit /gpos edit, got {:?}",
+            view.commands
+        );
+
+        // 4. Clicking wavetable updates /morph
+        let wt_r = geom_rect(&view, "wt");
+        click_at(
+            Pos2::new(wt_r.left() + wt_r.width() * 0.8, wt_r.center().y),
+            &mut view,
+        );
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/morph" && c["value"].as_f64().unwrap() > 0.7),
+            "clicking wavetable view should emit /morph edit, got {:?}",
+            view.commands
+        );
+
+        // 5. Clicking euclidean ring step updates /rot
+        let euc_r = geom_rect(&view, "euc");
+        let euc_right = Pos2::new(euc_r.center().x + 28.0, euc_r.center().y + 6.0);
+        click_at(euc_right, &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/rot" && c["value"].as_f64().unwrap() >= 3.0),
+            "clicking euclidean ring should emit /rot edit, got {:?}",
+            view.commands
+        );
+
+        // 6. Dynamics history rendered cleanly with real geometry (no fake placeholder crash)
+        let dyn_r = geom_rect(&view, "dyn");
+        assert!(dyn_r.width() > 100.0 && dyn_r.height() >= 76.0);
     }
 }

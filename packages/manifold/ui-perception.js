@@ -33,6 +33,12 @@ const DEFAULT_METRICS = Object.freeze({
   xypadHeight: UI_METRICS?.xypadHeight ?? 132,
   buttonHeight: UI_METRICS?.buttonHeight ?? 26,
   tabHeight: UI_METRICS?.tabHeight ?? 26,
+  wavetableHeight: UI_METRICS?.wavetableHeight ?? 136,
+  timelineHeight: UI_METRICS?.timelineHeight ?? 180,
+  waveformHeight: UI_METRICS?.waveformHeight ?? 96,
+  euclideanHeight: UI_METRICS?.euclideanHeight ?? 148,
+  granularHeight: UI_METRICS?.granularHeight ?? 124,
+  dynamicsHistoryHeight: UI_METRICS?.dynamicsHistoryHeight ?? 116,
 });
 
 const VISUALIZER_TYPES = new Set([
@@ -43,9 +49,21 @@ const VISUALIZER_TYPES = new Set([
   'meter',
   'curve',
   'filter-response',
+  'waveform',
+  'dynamics-history',
 ]);
 
-const INTERACTIVE_DSP_TYPES = new Set(['adsr', 'eq', 'spatial-panner', 'step-grid', 'xypad']);
+const INTERACTIVE_DSP_TYPES = new Set([
+  'adsr',
+  'eq',
+  'spatial-panner',
+  'step-grid',
+  'xypad',
+  'wavetable',
+  'timeline',
+  'euclidean',
+  'granular',
+]);
 
 const DECK_TYPES = new Set(['keyboard']);
 
@@ -207,6 +225,18 @@ function measureLeafHeight(node, width, metrics) {
     case 'curve':
     case 'filter-response':
       return 112;
+    case 'wavetable':
+      return metrics.wavetableHeight;
+    case 'timeline':
+      return metrics.timelineHeight;
+    case 'waveform':
+      return metrics.waveformHeight;
+    case 'euclidean':
+      return metrics.euclideanHeight;
+    case 'granular':
+      return metrics.granularHeight;
+    case 'dynamics-history':
+      return metrics.dynamicsHistoryHeight;
     default:
       return metrics.controlHeight;
   }

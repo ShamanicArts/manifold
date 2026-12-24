@@ -708,6 +708,98 @@ export interface DeviceSurface {
   curve(options: Readonly<Record<string, unknown>>): void;
   keyboard(options?: Readonly<Record<string, unknown>>): void;
   filterResponse(id?: string): void;
+  wavetable(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly morph?: DeviceControl | string;
+    readonly morphPath?: string;
+    readonly table?: DeviceControl | string;
+    readonly tablePath?: string;
+    readonly warp?: DeviceControl | string;
+    readonly warpPath?: string;
+    readonly palette?: string;
+    readonly height?: number;
+    readonly markDrawn?: boolean;
+    readonly style?: PortableStyle;
+  }): void;
+  timeline(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly seek?: DeviceControl | string;
+    readonly seekPath?: string;
+    readonly totalBeats?: number;
+    readonly beatsPerBar?: number;
+    readonly loopStart?: number;
+    readonly loopEnd?: number;
+    readonly loopEnabled?: boolean;
+    readonly height?: number;
+    readonly tracks?: readonly {
+      readonly id?: string;
+      readonly name?: string;
+      readonly kind?: string;
+      readonly palette?: string;
+      readonly mute?: DeviceControl | string;
+      readonly mutePath?: string;
+      readonly arm?: DeviceControl | string;
+      readonly armPath?: string;
+      readonly clipName?: string;
+    }[];
+    readonly style?: PortableStyle;
+  }): void;
+  waveform(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly seek?: DeviceControl | string;
+    readonly seekPath?: string;
+    readonly palette?: string;
+    readonly height?: number;
+    readonly style?: PortableStyle;
+  }): void;
+  euclidean(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly steps?: DeviceControl | string | number;
+    readonly stepsPath?: string;
+    readonly pulses?: DeviceControl | string | number;
+    readonly pulsesPath?: string;
+    readonly rotation?: DeviceControl | string | number;
+    readonly rotationPath?: string;
+    readonly palette?: string;
+    readonly height?: number;
+    readonly markDrawn?: boolean;
+    readonly style?: PortableStyle;
+  }): void;
+  granular(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly position?: DeviceControl | string;
+    readonly positionPath?: string;
+    readonly spray?: DeviceControl | string;
+    readonly sprayPath?: string;
+    readonly size?: DeviceControl | string;
+    readonly sizePath?: string;
+    readonly regionStart?: DeviceControl | string;
+    readonly regionStartPath?: string;
+    readonly regionEnd?: DeviceControl | string;
+    readonly regionEndPath?: string;
+    readonly palette?: string;
+    readonly height?: number;
+    readonly markDrawn?: boolean;
+    readonly style?: PortableStyle;
+  }): void;
+  dynamicsHistory(options?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly threshold?: DeviceControl | string;
+    readonly thresholdPath?: string;
+    readonly ratio?: DeviceControl | string;
+    readonly ratioPath?: string;
+    readonly makeup?: DeviceControl | string;
+    readonly makeupPath?: string;
+    readonly palette?: string;
+    readonly height?: number;
+    readonly style?: PortableStyle;
+  }): void;
   // Composed House widgets (derived once from the leaf primitives above)
   chordPads(options?: Readonly<Record<string, unknown>>): void;
   performanceDeck(options?: Readonly<Record<string, unknown>>): void;
@@ -718,6 +810,10 @@ export interface DeviceSurface {
   lfoView(options?: Readonly<Record<string, unknown>>): void;
   transferPlot(options?: Readonly<Record<string, unknown>>): void;
   modMatrix(rows: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
+  clipLauncher(options?: Readonly<Record<string, unknown>>): void;
+  harmonicGrid(options?: Readonly<Record<string, unknown>>): void;
+  chainRack(modules: readonly unknown[], options?: Readonly<Record<string, unknown>>): void;
+  automationCurve(options?: Readonly<Record<string, unknown>>): void;
 }
 /** Typed protocol payload for network event. */
 export type NetworkEvent = Readonly<Record<string, unknown>> & { readonly type: string };

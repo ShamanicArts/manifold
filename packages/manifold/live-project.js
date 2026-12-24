@@ -26,6 +26,7 @@ import { exposeStudioParameter, editStudioLayout } from './studio-source.js';
 import { planDeviceEdit } from './device-source.js';
 import { describeNodeSources, nodeDeclaration } from './node-sources.js';
 import { audioGraphPresentation } from './audio-graphs.js';
+import { PORTABLE_COMPONENT_TYPES as GENERATED_PORTABLE_COMPONENT_TYPES } from './ui/ui-spec.generated.js';
 
 const copy = (value) => structuredClone(value);
 const metadataEditToken = Symbol('studio metadata edit');
@@ -92,31 +93,7 @@ function refreshCustomCatalog() {
   frameCatalog = freezePresentationMetadata(copy(publicCatalog));
 }
 
-const PORTABLE_COMPONENT_TYPES = new Set([
-  'group',
-  'row',
-  'column',
-  'grid',
-  'tabs',
-  'parameter',
-  'control',
-  'label',
-  'filter-response',
-  'keyboard',
-  'chord-pads',
-  'xypad',
-  'adsr',
-  'eq',
-  'spatial-panner',
-  'step-grid',
-  'scope',
-  'spectrum',
-  'vectorscope',
-  'loudness',
-  'meter',
-  'button',
-  'curve',
-]);
+const PORTABLE_COMPONENT_TYPES = new Set(GENERATED_PORTABLE_COMPONENT_TYPES);
 
 const STYLE_COLOR_KEYS = new Set(['accent', 'background', 'text', 'border']);
 const STYLE_NUM_KEYS = new Set([

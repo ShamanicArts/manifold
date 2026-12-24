@@ -2,11 +2,14 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
-import { mountAdsr, mountEq, mountStepGrid } from './dsp-widgets.js';
-import { mountSpectrum, mountVectorscope } from './analysis-widgets.js';
+import { mountAdsr, mountEq, mountStepGrid, mountWaveform } from './dsp-widgets.js';
+import { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
 import { mountFader, mountSpatialPanner } from './mixing-widgets.js';
 import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
 import { mountChordPads } from './chord-pads.js';
+import { mountWavetableView, mountGranularView } from './synth-widgets.js';
+import { mountTimeline } from './daw-widgets.js';
+import { mountEuclidean } from './generative-widgets.js';
 import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { GROUP_PALETTES, UI_METRICS } from './ui-spec.generated.js';
@@ -1105,9 +1108,11 @@ export function mountProjectView(
       const spEp = findEndpoint(state, component.spreadPath);
       const toXY = (st) => {
         const azDeg = component.azimuthPath ? (value(st, component.azimuthPath) ?? 0) : 0;
-        const dist = component.distancePath ? (value(st, component.distancePath) ?? 2.5) : 2.5;
+        const minD = distEp?.min ?? 0;
         const maxD = distEp?.max ?? 10;
-        const r = Math.max(0.12, Math.min(0.95, dist / Math.max(1, maxD)));
+        const dist = component.distancePath ? (value(st, component.distancePath) ?? minD) : minD;
+        const span = Math.max(1e-6, maxD - minD);
+        const r = Math.max(0, Math.min(1, (dist - minD) / span));
         const rad = (azDeg * Math.PI) / 180;
         return {
           id: 'src',
@@ -1123,11 +1128,13 @@ export function mountProjectView(
       const panHandle = mountSpatialPanner(panEl, {
         roomName: component.label ?? '360° SOUNDFIELD',
         height: component.height ?? UI_METRICS.spatialPannerHeight,
+        distRange: distEp ? [distEp.min, distEp.max] : [0, 10],
         sources: [toXY(state)],
         onChange: (_idx, src) => {
           const edits = [];
-          const azDeg = (-Math.atan2(src.x, src.y) * 180) / Math.PI;
-          const r = Math.hypot(src.x, src.y);
+          const rawR = Math.hypot(src.x, src.y);
+          const r = rawR < 0.025 ? 0 : Math.min(1, rawR);
+          const azDeg = r === 0 ? 0 : (-Math.atan2(src.x, src.y) * 180) / Math.PI;
           if (component.azimuthPath && azEp) {
             edits.push({
               path: component.azimuthPath,
@@ -1135,7 +1142,7 @@ export function mountProjectView(
             });
           }
           if (component.distancePath && distEp) {
-            const d = distEp.min + Math.min(1, r) * (distEp.max - distEp.min);
+            const d = distEp.min + r * (distEp.max - distEp.min);
             edits.push({ path: component.distancePath, value: d });
           }
           if (edits.length) sendBatch(edits);
@@ -1259,6 +1266,373 @@ export function mountProjectView(
         },
       });
       return loudEl;
+    }
+
+    if (component.type === 'wavetable') {
+      const wtEl = document.createElement('div');
+      wtEl.dataset.componentId = component.id;
+      applyPortableStyle(wtEl, component.style);
+      const makeFrames = (bankIdx) =>
+        Array.from({ length: 16 }, (_, f) => {
+          const m = f / 15;
+          const samples = new Float32Array(64);
+          for (let i = 0; i < 64; i++) {
+            const p = (i / 64) * Math.PI * 2;
+            const h2 = Math.sin(p * (2 + (bankIdx % 3))) * m * 0.6;
+            const h3 = Math.sin(p * (3 + (bankIdx % 5))) * m * m * 0.42;
+            const base = Math.sin(p * (1 + Math.floor(bankIdx / 2)) + m * 2.2) * (1 - 0.3 * m);
+            samples[i] = Math.max(-1, Math.min(1, base + h2 + h3));
+          }
+          return samples;
+        });
+      const morphPath = component.morphPath || component.path || '';
+      const tablePath = component.tablePath || '';
+      const initBank = tablePath ? Math.round(Number(value(state, tablePath) ?? 0)) : 0;
+      const initMorph = morphPath
+        ? Number(value(state, morphPath) ?? 0.35)
+        : (component.value ?? 0.35);
+      const wt = mountWavetableView(wtEl, {
+        title: component.label || 'WAVETABLE 3D',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.wavetableHeight ?? 136,
+        morph: initMorph,
+        frames: makeFrames(initBank),
+        onChange: (morph) => {
+          if (morphPath) send(morphPath, morph);
+        },
+      });
+      let lastBank = initBank;
+      outBindings.push({
+        paint: wt.paint,
+        destroy: wt.destroy,
+        sync: (st) => {
+          if (morphPath) {
+            const v = value(st, morphPath);
+            if (Number.isFinite(v)) wt.setMorph(Number(v), false);
+          }
+          if (tablePath) {
+            const b = Math.round(Number(value(st, tablePath) ?? 0));
+            if (b !== lastBank) {
+              lastBank = b;
+              wt.setFrames(makeFrames(b));
+            }
+          }
+        },
+      });
+      return wtEl;
+    }
+
+    if (component.type === 'timeline') {
+      const tlEl = document.createElement('div');
+      tlEl.dataset.componentId = component.id;
+      applyPortableStyle(tlEl, component.style);
+      const rawTracks =
+        Array.isArray(component.tracks) && component.tracks.length
+          ? component.tracks
+          : [
+              { id: 't1', name: 'Layer 1', kind: 'audio', palette: 'cyan' },
+              { id: 't2', name: 'Layer 2', kind: 'audio', palette: 'amber' },
+            ];
+      const buildTracks = (st) =>
+        rawTracks.map((t, idx) => ({
+          id: t.id ?? `track-${idx + 1}`,
+          name: t.name ?? `Layer ${idx + 1}`,
+          kind: t.kind ?? 'audio',
+          palette: t.palette ?? GROUP_PALETTES[idx % GROUP_PALETTES.length],
+          muted: t.mutePath ? Number(value(st, t.mutePath) ?? 0) >= 0.5 : Boolean(t.muted),
+          armed: t.armPath ? Number(value(st, t.armPath) ?? 0) >= 0.5 : Boolean(t.armed),
+          clips:
+            Array.isArray(t.clips) && t.clips.length
+              ? t.clips
+              : [
+                  {
+                    id: `clip-${idx + 1}`,
+                    name: t.clipName ?? `Loop ${idx + 1}`,
+                    startBeat: 0,
+                    lengthBeats: component.loopEnd ?? 16,
+                  },
+                ],
+        }));
+      const tl = mountTimeline(tlEl, {
+        totalBeats: component.totalBeats ?? 32,
+        beatsPerBar: component.beatsPerBar ?? 4,
+        loopStart: component.loopStart ?? 0,
+        loopEnd: component.loopEnd ?? 16,
+        loopEnabled: component.loopEnabled !== false,
+        height: component.height ?? Math.max(120, 44 + rawTracks.length * 44),
+        tracks: buildTracks(state),
+        onSeek: (beat) => {
+          if (component.seekPath) {
+            const len = Math.max(1, component.loopEnd ?? 16);
+            send(component.seekPath, Math.max(0, Math.min(1, beat / len)));
+          }
+        },
+        onTrackToggle: (trackId, kind, val) => {
+          const match = rawTracks.find((t, i) => (t.id ?? `track-${i + 1}`) === trackId);
+          if (!match) return;
+          if (kind === 'mute' && match.mutePath) send(match.mutePath, val ? 1 : 0);
+          if (kind === 'arm' && match.armPath) send(match.armPath, val ? 1 : 0);
+        },
+      });
+      outBindings.push({
+        paint: tl.paint,
+        destroy: tl.destroy,
+        sync: (st) => {
+          tl.setTracks(buildTracks(st));
+          const beat = st.analysis?.beat;
+          if (Number.isFinite(beat)) tl.setPlayhead(Number(beat) % (component.loopEnd ?? 16));
+        },
+      });
+      return tlEl;
+    }
+
+    if (component.type === 'waveform') {
+      const wfEl = document.createElement('div');
+      wfEl.dataset.componentId = component.id;
+      applyPortableStyle(wfEl, component.style);
+      const wf = mountWaveform(wfEl, {
+        title: component.label || 'WAVEFORM',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.waveformHeight ?? 96,
+        onSeek: (u) => {
+          if (component.seekPath) send(component.seekPath, u);
+        },
+      });
+      outBindings.push({
+        paint: wf.paint,
+        destroy: wf.destroy,
+        sync: (st) => {
+          const samples = st.analysis?.waveform;
+          if (samples && samples.length) wf.setSamples(Float32Array.from(samples));
+          if (component.seekPath) {
+            const u = value(st, component.seekPath);
+            if (Number.isFinite(u)) wf.setPlayhead(Number(u));
+          }
+        },
+      });
+      return wfEl;
+    }
+
+    if (component.type === 'euclidean') {
+      const euEl = document.createElement('div');
+      euEl.dataset.componentId = component.id;
+      applyPortableStyle(euEl, component.style);
+      const readRings = (st) => [
+        {
+          id: 'ring-0',
+          label: component.label || 'EUCLIDEAN',
+          steps: Math.max(
+            2,
+            Math.round(
+              Number(
+                component.stepsPath ? value(st, component.stepsPath) : (component.steps ?? 16),
+              ) || 16,
+            ),
+          ),
+          pulses: Math.max(
+            1,
+            Math.round(
+              Number(
+                component.pulsesPath ? value(st, component.pulsesPath) : (component.pulses ?? 5),
+              ) || 5,
+            ),
+          ),
+          rotation: Math.max(
+            0,
+            Math.round(
+              Number(
+                component.rotationPath
+                  ? value(st, component.rotationPath)
+                  : (component.rotation ?? 0),
+              ) || 0,
+            ),
+          ),
+          palette: palKey,
+        },
+      ];
+      const eu = mountEuclidean(euEl, {
+        height: component.height ?? UI_METRICS.euclideanHeight ?? 148,
+        rings: readRings(state),
+        onChange: (rings) => {
+          const r = rings?.[0];
+          if (!r) return;
+          const edits = [];
+          if (component.stepsPath && Number.isFinite(r.steps))
+            edits.push({ path: component.stepsPath, value: r.steps });
+          if (component.pulsesPath && Number.isFinite(r.pulses))
+            edits.push({ path: component.pulsesPath, value: r.pulses });
+          if (component.rotationPath && Number.isFinite(r.rotation))
+            edits.push({ path: component.rotationPath, value: r.rotation });
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        paint: eu.paint,
+        destroy: eu.destroy,
+        sync: (st) => {
+          eu.setRings(readRings(st));
+          const beat = st.analysis?.beat;
+          if (Number.isFinite(beat)) eu.setPlayhead((Number(beat) / 4) % 1);
+        },
+      });
+      return euEl;
+    }
+
+    if (component.type === 'granular') {
+      const grEl = document.createElement('div');
+      grEl.dataset.componentId = component.id;
+      applyPortableStyle(grEl, component.style);
+      const normOf = (st, path, fallback) => {
+        if (!path) return fallback;
+        const ep = findEndpoint(st, path);
+        const v = value(st, path);
+        if (!Number.isFinite(v)) return fallback;
+        if (ep && Number.isFinite(ep.min) && Number.isFinite(ep.max) && ep.max > ep.min) {
+          return Math.max(0, Math.min(1, (v - ep.min) / (ep.max - ep.min)));
+        }
+        return Math.max(0, Math.min(1, Number(v)));
+      };
+      const denormTo = (st, path, u) => {
+        const ep = findEndpoint(st, path);
+        const clamped = Math.max(0, Math.min(1, u));
+        if (ep && Number.isFinite(ep.min) && Number.isFinite(ep.max) && ep.max > ep.min) {
+          return ep.min + clamped * (ep.max - ep.min);
+        }
+        return clamped;
+      };
+      const readGranular = (st) => {
+        const pos = normOf(st, component.positionPath, 0.5);
+        const spray = 0.02 + normOf(st, component.sprayPath, 0.35) * 0.48;
+        const loopStart = normOf(st, component.regionStartPath, 0.1);
+        const loopEnd = Math.max(loopStart + 0.05, normOf(st, component.regionEndPath, 0.9));
+        const sizeNorm = normOf(st, component.sizePath, 0.3);
+        const grainCount = Math.max(3, Math.min(12, Math.round(3 + (1 - sizeNorm) * 8)));
+        const grains = Array.from({ length: grainCount }, (_, i) => {
+          const frac = grainCount > 1 ? i / (grainCount - 1) - 0.5 : 0;
+          return {
+            pos: Math.max(0, Math.min(1, pos + frac * spray)),
+            amp: 0.45 + 0.5 * (1 - Math.abs(frac) * 1.6),
+            pan: Math.max(-1, Math.min(1, frac * 1.8)),
+          };
+        });
+        return { position: pos, spray, loopStart, loopEnd, grains };
+      };
+      const initGran = readGranular(state);
+      const gr = mountGranularView(grEl, {
+        title: component.label || 'GRANULAR CLOUD',
+        palette: palKey,
+        height: component.height ?? UI_METRICS.granularHeight ?? 124,
+        position: initGran.position,
+        spray: initGran.spray,
+        loopStart: initGran.loopStart,
+        loopEnd: initGran.loopEnd,
+        grains: initGran.grains,
+        onChange: ({ position, spray, loopStart, loopEnd }) => {
+          const cur = runtime.snapshot();
+          const edits = [];
+          if (component.positionPath && Number.isFinite(position)) {
+            edits.push({
+              path: component.positionPath,
+              value: denormTo(cur, component.positionPath, position),
+            });
+          }
+          if (component.sprayPath && Number.isFinite(spray)) {
+            const sprayNorm = Math.max(0, Math.min(1, (spray - 0.02) / 0.48));
+            edits.push({
+              path: component.sprayPath,
+              value: denormTo(cur, component.sprayPath, sprayNorm),
+            });
+          }
+          if (component.regionStartPath && Number.isFinite(loopStart)) {
+            edits.push({
+              path: component.regionStartPath,
+              value: denormTo(cur, component.regionStartPath, loopStart),
+            });
+          }
+          if (component.regionEndPath && Number.isFinite(loopEnd)) {
+            edits.push({
+              path: component.regionEndPath,
+              value: denormTo(cur, component.regionEndPath, loopEnd),
+            });
+          }
+          if (edits.length) sendBatch(edits);
+        },
+      });
+      outBindings.push({
+        paint: gr.paint,
+        destroy: gr.destroy,
+        sync: (st) => {
+          const next = readGranular(st);
+          gr.setState({
+            position: next.position,
+            spray: next.spray,
+            loopStart: next.loopStart,
+            loopEnd: next.loopEnd,
+          });
+          gr.setGrains(next.grains);
+        },
+      });
+      return grEl;
+    }
+
+    if (component.type === 'dynamics-history') {
+      const dhEl = document.createElement('div');
+      dhEl.dataset.componentId = component.id;
+      applyPortableStyle(dhEl, component.style);
+      const readThreshold = (st) => {
+        if (component.thresholdPath) {
+          const v = value(st, component.thresholdPath);
+          if (Number.isFinite(v)) return Number(v);
+        }
+        return Number.isFinite(component.thresholdDb) ? Number(component.thresholdDb) : -12;
+      };
+      const readRatio = (st) => {
+        if (component.ratioPath) {
+          const v = value(st, component.ratioPath);
+          if (Number.isFinite(v) && v >= 1) return Number(v);
+        }
+        return 10;
+      };
+      const dh = mountDynamicsHistory(dhEl, {
+        title: component.label || 'DYNAMICS',
+        height: component.height ?? UI_METRICS.dynamicsHistoryHeight ?? 116,
+        thresholdDb: readThreshold(state),
+        lufsM: -60,
+        lufsS: -60,
+        truePeakDb: -60,
+        maxGrDb: 0,
+        empty: true,
+      });
+      outBindings.push({
+        paint: dh.paint,
+        destroy: dh.destroy,
+        sync: (st) => {
+          const thr = readThreshold(st);
+          const ratio = readRatio(st);
+          dh.setThreshold(thr);
+          const rms = st.analysis?.rms;
+          const peak = st.analysis?.peak;
+          if (Number.isFinite(rms)) {
+            const inputDb = rms > 1e-6 ? 20 * Math.log10(rms) : -48;
+            const peakDb = Number.isFinite(peak) && peak > 1e-6 ? 20 * Math.log10(peak) : inputDb;
+            const grDb = Number.isFinite(st.analysis?.gainReductionDb)
+              ? Number(st.analysis.gainReductionDb)
+              : peakDb > thr
+                ? -(peakDb - thr) * (1 - 1 / Math.max(1, ratio))
+                : 0;
+            const outputDb = Math.max(-48, inputDb + grDb);
+            dh.pushFrame({
+              inputDb,
+              outputDb,
+              grDb,
+              lufsM: st.analysis?.loudness?.momentary,
+              lufsS: st.analysis?.loudness?.shortTerm,
+              truePeakDb: st.analysis?.loudness?.truePeak ?? peakDb,
+            });
+          }
+        },
+      });
+      return dhEl;
     }
 
     if (component.type === 'chord-pads') {

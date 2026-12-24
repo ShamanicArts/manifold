@@ -1,9 +1,13 @@
 import { parameterValue } from './graph-workspace.js';
 import { devices, fail, references } from './device-ports.js';
 import {
+  composeAutomationCurve,
+  composeChainRack,
   composeChannelStrip,
   composeChordPads,
+  composeClipLauncher,
   composeDrumPads,
+  composeHarmonicGrid,
   composeLfoView,
   composeMacroBar,
   composeModMatrix,
@@ -237,6 +241,98 @@ function buildSurface(device, view, ui, drawn) {
       }),
     filterResponse: (id = 'response') => ui.filterResponse('', id),
 
+    // ── Extended Rich Portable Leaf Widgets (1:1 Browser + Native egui) ──
+    wavetable(options = {}) {
+      const { morph, table, warp, ...rest } = options;
+      const morphPath = resolveMaybePath(device, morph ?? options.morphPath);
+      const tablePath = resolveMaybePath(device, table ?? options.tablePath);
+      const warpPath = resolveMaybePath(device, warp ?? options.warpPath);
+      if (options.markDrawn) {
+        for (const p of [morphPath, tablePath, warpPath]) if (p) drawn.add(p);
+      }
+      ui.wavetable({
+        ...rest,
+        ...(morphPath ? { morphPath } : {}),
+        ...(tablePath ? { tablePath } : {}),
+        ...(warpPath ? { warpPath } : {}),
+      });
+    },
+    timeline(options = {}) {
+      const { seek, tracks: rawTracks, ...rest } = options;
+      const seekPath = resolveMaybePath(device, seek ?? options.seekPath);
+      const tracks = (rawTracks ?? []).map((t) => {
+        const { mute, arm, ...tRest } = t;
+        const mutePath = mute ? resolveMaybePath(device, mute) : t.mutePath;
+        const armPath = arm ? resolveMaybePath(device, arm) : t.armPath;
+        return {
+          ...tRest,
+          ...(mutePath ? { mutePath } : {}),
+          ...(armPath ? { armPath } : {}),
+        };
+      });
+      ui.timeline({
+        ...rest,
+        ...(seekPath ? { seekPath } : {}),
+        ...(tracks.length ? { tracks } : {}),
+      });
+    },
+    waveform(options = {}) {
+      const { seek, ...rest } = options;
+      const seekPath = resolveMaybePath(device, seek ?? options.seekPath);
+      ui.waveform({ ...rest, ...(seekPath ? { seekPath } : {}) });
+    },
+    euclidean(options = {}) {
+      const { steps, pulses, rotation, ...rest } = options;
+      const stepsPath = resolveMaybePath(device, steps ?? options.stepsPath);
+      const pulsesPath = resolveMaybePath(device, pulses ?? options.pulsesPath);
+      const rotationPath = resolveMaybePath(device, rotation ?? options.rotationPath);
+      if (options.markDrawn) {
+        for (const p of [stepsPath, pulsesPath, rotationPath]) if (p) drawn.add(p);
+      }
+      ui.euclidean({
+        ...rest,
+        ...(typeof steps === 'number' ? { steps } : {}),
+        ...(typeof pulses === 'number' ? { pulses } : {}),
+        ...(typeof rotation === 'number' ? { rotation } : {}),
+        ...(stepsPath ? { stepsPath } : {}),
+        ...(pulsesPath ? { pulsesPath } : {}),
+        ...(rotationPath ? { rotationPath } : {}),
+      });
+    },
+    granular(options = {}) {
+      const { position, spray, size, regionStart, regionEnd, ...rest } = options;
+      const positionPath = resolveMaybePath(device, position ?? options.positionPath);
+      const sprayPath = resolveMaybePath(device, spray ?? options.sprayPath);
+      const sizePath = resolveMaybePath(device, size ?? options.sizePath);
+      const regionStartPath = resolveMaybePath(device, regionStart ?? options.regionStartPath);
+      const regionEndPath = resolveMaybePath(device, regionEnd ?? options.regionEndPath);
+      if (options.markDrawn) {
+        for (const p of [positionPath, sprayPath, sizePath, regionStartPath, regionEndPath]) {
+          if (p) drawn.add(p);
+        }
+      }
+      ui.granular({
+        ...rest,
+        ...(positionPath ? { positionPath } : {}),
+        ...(sprayPath ? { sprayPath } : {}),
+        ...(sizePath ? { sizePath } : {}),
+        ...(regionStartPath ? { regionStartPath } : {}),
+        ...(regionEndPath ? { regionEndPath } : {}),
+      });
+    },
+    dynamicsHistory(options = {}) {
+      const { threshold, ratio, makeup, ...rest } = options;
+      const thresholdPath = resolveMaybePath(device, threshold ?? options.thresholdPath);
+      const ratioPath = resolveMaybePath(device, ratio ?? options.ratioPath);
+      const makeupPath = resolveMaybePath(device, makeup ?? options.makeupPath);
+      ui.dynamicsHistory({
+        ...rest,
+        ...(thresholdPath ? { thresholdPath } : {}),
+        ...(ratioPath ? { ratioPath } : {}),
+        ...(makeupPath ? { makeupPath } : {}),
+      });
+    },
+
     // ── Composed House widgets (100% derived from the leaf primitives above) ──
     chordPads: (options = {}) => composeChordPads(surface, options),
     performanceDeck: (options = {}) => composePerformanceDeck(surface, options),
@@ -247,6 +343,10 @@ function buildSurface(device, view, ui, drawn) {
     lfoView: (options = {}) => composeLfoView(surface, options),
     transferPlot: (options = {}) => composeTransferPlot(surface, options),
     modMatrix: (rows, options = {}) => composeModMatrix(surface, rows, options),
+    clipLauncher: (options = {}) => composeClipLauncher(surface, options),
+    harmonicGrid: (options = {}) => composeHarmonicGrid(surface, options),
+    chainRack: (modules, options = {}) => composeChainRack(surface, modules, options),
+    automationCurve: (options = {}) => composeAutomationCurve(surface, options),
   });
 
   return surface;
@@ -310,6 +410,22 @@ export function createViewCollector(out) {
       add({ ...options, id: options.id ?? `button-${out.length}`, type: 'button' }),
     curve: (options) => add({ ...options, id: options.id ?? `curve-${out.length}`, type: 'curve' }),
     filterResponse: (base = '', id = 'response') => add({ id, type: 'filter-response', base }),
+    wavetable: (options = {}) =>
+      add({ ...options, id: options.id ?? `wavetable-${out.length}`, type: 'wavetable' }),
+    timeline: (options = {}) =>
+      add({ ...options, id: options.id ?? `timeline-${out.length}`, type: 'timeline' }),
+    waveform: (options = {}) =>
+      add({ ...options, id: options.id ?? `waveform-${out.length}`, type: 'waveform' }),
+    euclidean: (options = {}) =>
+      add({ ...options, id: options.id ?? `euclidean-${out.length}`, type: 'euclidean' }),
+    granular: (options = {}) =>
+      add({ ...options, id: options.id ?? `granular-${out.length}`, type: 'granular' }),
+    dynamicsHistory: (options = {}) =>
+      add({
+        ...options,
+        id: options.id ?? `dynamics-history-${out.length}`,
+        type: 'dynamics-history',
+      }),
   });
 }
 

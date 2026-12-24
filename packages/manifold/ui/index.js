@@ -86,3 +86,10 @@ export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
 export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
 export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
+export {
+  WIDGET_CATALOG,
+  PORTABLE_COMPONENT_TYPES,
+  UI_METRICS,
+  GROUP_PALETTES,
+  THEME_SPEC,
+} from './ui-spec.generated.js';

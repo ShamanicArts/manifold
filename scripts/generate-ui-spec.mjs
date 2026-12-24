@@ -61,6 +61,8 @@ export const DEFAULT_THEME_ID = ${JSON.stringify(spec.defaultTheme)};
 export const GROUP_PALETTES = Object.freeze(${JSON.stringify(spec.groupPalettes)});
 export const PALETTE_ALIASES = Object.freeze(${JSON.stringify(spec.paletteAliases, null, 2)});
 export const UI_METRICS = Object.freeze(${JSON.stringify(spec.metrics, null, 2)});
+export const PORTABLE_COMPONENT_TYPES = Object.freeze(${JSON.stringify(spec.portableComponentTypes ?? [], null, 2)});
+export const WIDGET_CATALOG = Object.freeze(${JSON.stringify(spec.widgets ?? [], null, 2)});
 export const THEME_SPEC = Object.freeze(${JSON.stringify(spec.themes, null, 2)});
 `;
 }
@@ -240,7 +242,46 @@ pub mod metrics {
     pub const XYPAD_HEIGHT: f32 = ${Number(metrics.xypadHeight).toFixed(1)};
     pub const BUTTON_HEIGHT: f32 = ${Number(metrics.buttonHeight).toFixed(1)};
     pub const TAB_HEIGHT: f32 = ${Number(metrics.tabHeight).toFixed(1)};
+    pub const WAVETABLE_HEIGHT: f32 = ${Number(metrics.wavetableHeight ?? 136).toFixed(1)};
+    pub const TIMELINE_HEIGHT: f32 = ${Number(metrics.timelineHeight ?? 180).toFixed(1)};
+    pub const WAVEFORM_HEIGHT: f32 = ${Number(metrics.waveformHeight ?? 96).toFixed(1)};
+    pub const EUCLIDEAN_HEIGHT: f32 = ${Number(metrics.euclideanHeight ?? 148).toFixed(1)};
+    pub const GRANULAR_HEIGHT: f32 = ${Number(metrics.granularHeight ?? 124).toFixed(1)};
+    pub const MSEG_HEIGHT: f32 = ${Number(metrics.msegHeight ?? 124).toFixed(1)};
+    pub const HARMONIC_EDITOR_HEIGHT: f32 = ${Number(metrics.harmonicEditorHeight ?? 124).toFixed(1)};
+    pub const DYNAMICS_HISTORY_HEIGHT: f32 = ${Number(metrics.dynamicsHistoryHeight ?? 116).toFixed(1)};
+    pub const SAMPLE_SLICER_HEIGHT: f32 = ${Number(metrics.sampleSlicerHeight ?? 120).toFixed(1)};
+    pub const KEYZONE_MAP_HEIGHT: f32 = ${Number(metrics.keyzoneMapHeight ?? 136).toFixed(1)};
+    pub const PIANO_ROLL_HEIGHT: f32 = ${Number(metrics.pianoRollHeight ?? 156).toFixed(1)};
+    pub const PATCHBAY_HEIGHT: f32 = ${Number(metrics.patchbayHeight ?? 148).toFixed(1)};
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct WidgetCatalogEntry {
+    pub id: &'static str,
+    pub mount: &'static str,
+    pub kind: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
+}
+
+pub const PORTABLE_COMPONENT_TYPES: &[&str] = &[
+${(spec.portableComponentTypes ?? []).map((t) => `    ${JSON.stringify(t)},`).join('\n')}
+];
+
+pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
+${(spec.widgets ?? [])
+  .map(
+    (w) => `    WidgetCatalogEntry {
+        id: ${JSON.stringify(w.id)},
+        mount: ${JSON.stringify(w.mount)},
+        kind: ${JSON.stringify(w.kind)},
+        category: ${JSON.stringify(w.category)},
+        description: ${JSON.stringify(w.description)},
+    },`,
+  )
+  .join('\n')}
+];
 
 pub fn canonical_palette_name(name: &str) -> &str {
     match name {

@@ -42,8 +42,511 @@ export const UI_METRICS = Object.freeze({
   "keyboardHeight": 86,
   "xypadHeight": 132,
   "buttonHeight": 26,
-  "tabHeight": 26
+  "tabHeight": 26,
+  "wavetableHeight": 136,
+  "timelineHeight": 180,
+  "waveformHeight": 96,
+  "euclideanHeight": 148,
+  "granularHeight": 124,
+  "dynamicsHistoryHeight": 116
 });
+export const PORTABLE_COMPONENT_TYPES = Object.freeze([
+  "group",
+  "row",
+  "column",
+  "grid",
+  "tabs",
+  "parameter",
+  "control",
+  "label",
+  "filter-response",
+  "keyboard",
+  "chord-pads",
+  "xypad",
+  "adsr",
+  "eq",
+  "spatial-panner",
+  "step-grid",
+  "scope",
+  "spectrum",
+  "vectorscope",
+  "loudness",
+  "meter",
+  "button",
+  "curve",
+  "wavetable",
+  "timeline",
+  "waveform",
+  "euclidean",
+  "granular",
+  "dynamics-history"
+]);
+export const WIDGET_CATALOG = Object.freeze([
+  {
+    "id": "slider",
+    "mount": "mountCompactSlider",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "slider",
+    "description": "Horizontal Manifold House tinted compact slider with value readout"
+  },
+  {
+    "id": "knob",
+    "mount": "mountKnob",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "knob",
+    "description": "Rotary arc dial knob with double-click reset and fine drag"
+  },
+  {
+    "id": "fader",
+    "mount": "mountFader",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "fader",
+    "description": "Vertical mixing console fader with dB scale and optional level meter"
+  },
+  {
+    "id": "toggle",
+    "mount": "mountToggle",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "toggle",
+    "description": "LED/switch/fill boolean toggle control"
+  },
+  {
+    "id": "segmented",
+    "mount": "mountSegmented",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "segmented",
+    "description": "Inline segmented button strip for discrete choices"
+  },
+  {
+    "id": "radio",
+    "mount": "mountRadio",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "segmented",
+    "description": "Exclusive discrete radio choice group"
+  },
+  {
+    "id": "dropdown",
+    "mount": "mountDropdown",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "dropdown",
+    "description": "Dropdown selector for discrete parameter options"
+  },
+  {
+    "id": "number",
+    "mount": "mountNumberBox",
+    "kind": "parameter",
+    "category": "control",
+    "surfaceMethod": "numberbox",
+    "description": "Draggable numeric value box with keyboard entry"
+  },
+  {
+    "id": "donut",
+    "mount": "mountDonut",
+    "kind": "parameter",
+    "category": "looper",
+    "surfaceMethod": "donut",
+    "description": "Circular radial loop ring and progress donut control"
+  },
+  {
+    "id": "button",
+    "mount": "mountButton",
+    "kind": "leaf",
+    "category": "control",
+    "surfaceMethod": "button",
+    "description": "Momentary action or MIDI trigger button"
+  },
+  {
+    "id": "tabs",
+    "mount": "mountTabs",
+    "kind": "container",
+    "category": "layout",
+    "surfaceMethod": "tabs",
+    "description": "Tabbed multi-page container"
+  },
+  {
+    "id": "meter",
+    "mount": "mountMeter",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "meter",
+    "description": "Level meter bar with peak hold"
+  },
+  {
+    "id": "xypad",
+    "mount": "mountXYPad",
+    "kind": "leaf",
+    "category": "control",
+    "surfaceMethod": "xypad",
+    "description": "2D XY modulation and morph pad bound to two parameters"
+  },
+  {
+    "id": "filter-response",
+    "mount": "mountFilterResponse",
+    "kind": "leaf",
+    "category": "dsp",
+    "surfaceMethod": "filterResponse",
+    "description": "Filter frequency magnitude response curve"
+  },
+  {
+    "id": "keyboard",
+    "mount": "mountKeyboard",
+    "kind": "leaf",
+    "category": "playable",
+    "surfaceMethod": "keyboard",
+    "description": "Playable piano keyboard with scale highlighting and QWERTY input"
+  },
+  {
+    "id": "adsr",
+    "mount": "mountAdsr",
+    "kind": "leaf",
+    "category": "synth",
+    "surfaceMethod": "adsr",
+    "description": "Interactive draggable ADSR envelope curve bound to 4 parameters"
+  },
+  {
+    "id": "eq",
+    "mount": "mountEq",
+    "kind": "leaf",
+    "category": "dsp",
+    "surfaceMethod": "eq",
+    "description": "Parametric multi-band EQ frequency curve with draggable handles"
+  },
+  {
+    "id": "curve",
+    "mount": "mountCurve",
+    "kind": "leaf",
+    "category": "dsp",
+    "surfaceMethod": "curve",
+    "description": "Generic reactive curve display for waveshapers, LFOs, or responses"
+  },
+  {
+    "id": "step-grid",
+    "mount": "mountStepGrid",
+    "kind": "leaf",
+    "category": "sequencer",
+    "surfaceMethod": "stepGrid",
+    "description": "Multi-row step sequencer pattern grid"
+  },
+  {
+    "id": "spectrum",
+    "mount": "mountSpectrum",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "spectrum",
+    "description": "Live FFT spectrum analyzer"
+  },
+  {
+    "id": "vectorscope",
+    "mount": "mountVectorscope",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "vectorscope",
+    "description": "Stereo Lissajous phase vectorscope and correlation meter"
+  },
+  {
+    "id": "spatial-panner",
+    "mount": "mountSpatialPanner",
+    "kind": "leaf",
+    "category": "spatial",
+    "surfaceMethod": "spatialPanner",
+    "description": "3D Ambisonics and stereo azimuth/elevation/distance radar panner"
+  },
+  {
+    "id": "scope",
+    "mount": "mountOscilloscope",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "scope",
+    "description": "Live time-domain audio oscilloscope"
+  },
+  {
+    "id": "loudness",
+    "mount": "mountLoudnessMeter",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "loudness",
+    "description": "EBU R128 / ITU-R BS.1770 LUFS momentary/short-term/integrated loudness meter"
+  },
+  {
+    "id": "wavetable",
+    "mount": "mountWavetableView",
+    "kind": "leaf",
+    "category": "synth",
+    "surfaceMethod": "wavetable",
+    "description": "3D stacked morphing wavetable oscillator display with interactive morph drag"
+  },
+  {
+    "id": "timeline",
+    "mount": "mountTimeline",
+    "kind": "leaf",
+    "category": "looper",
+    "surfaceMethod": "timeline",
+    "description": "Multi-track arrangement loop bar with bar ruler, loop brace, clips, playhead, and M/S/R"
+  },
+  {
+    "id": "waveform",
+    "mount": "mountWaveform",
+    "kind": "leaf",
+    "category": "looper",
+    "surfaceMethod": "waveform",
+    "description": "Audio buffer and loop capture waveform display with playhead and seek"
+  },
+  {
+    "id": "euclidean",
+    "mount": "mountEuclidean",
+    "kind": "leaf",
+    "category": "sequencer",
+    "surfaceMethod": "euclidean",
+    "description": "Concentric polar Euclidean rhythm rings bound to steps, pulses, and rotation"
+  },
+  {
+    "id": "granular",
+    "mount": "mountGranularView",
+    "kind": "leaf",
+    "category": "synth",
+    "surfaceMethod": "granular",
+    "description": "Granular cloud visualizer over waveform with position, spray, size, and region drag"
+  },
+  {
+    "id": "dynamics-history",
+    "mount": "mountDynamicsHistory",
+    "kind": "leaf",
+    "category": "telemetry",
+    "surfaceMethod": "dynamicsHistory",
+    "description": "Rolling input/output level and gain-reduction trace bound to live threshold and analysis"
+  },
+  {
+    "id": "mseg",
+    "mount": "mountMseg",
+    "kind": "browser-canvas",
+    "category": "synth",
+    "surfaceMethod": null,
+    "description": "Browser-canvas multi-segment breakpoint envelope editor with curve bends"
+  },
+  {
+    "id": "harmonic-editor",
+    "mount": "mountHarmonicEditor",
+    "kind": "browser-canvas",
+    "category": "synth",
+    "surfaceMethod": null,
+    "description": "Browser-canvas additive harmonic partial amplitude bar editor"
+  },
+  {
+    "id": "sample-slicer",
+    "mount": "mountSampleSlicer",
+    "kind": "browser-canvas",
+    "category": "sampler",
+    "surfaceMethod": null,
+    "description": "Browser-canvas beat-sliced sample waveform with slice markers and transient triggers"
+  },
+  {
+    "id": "keyzone-map",
+    "mount": "mountKeyzoneMap",
+    "kind": "browser-canvas",
+    "category": "sampler",
+    "surfaceMethod": null,
+    "description": "Browser-canvas multisample MIDI key and velocity zone mapping grid"
+  },
+  {
+    "id": "piano-roll",
+    "mount": "mountPianoRoll",
+    "kind": "browser-canvas",
+    "category": "sequencer",
+    "surfaceMethod": null,
+    "description": "Browser-canvas MIDI note lane editor with bar grid and velocity stems"
+  },
+  {
+    "id": "patchbay",
+    "mount": "mountPatchbay",
+    "kind": "browser-canvas",
+    "category": "modular",
+    "surfaceMethod": null,
+    "description": "Browser-canvas modular CV and audio jack-and-cable routing patchbay"
+  },
+  {
+    "id": "chord-pads",
+    "mount": "mountChordPads",
+    "kind": "composed",
+    "category": "playable",
+    "surfaceMethod": "chordPads",
+    "description": "Diatonic chord pads with QWERTY Q-U hotkeys and Roman numeral voicing badges"
+  },
+  {
+    "id": "performance-deck",
+    "mount": "mountPerformanceDeck",
+    "kind": "composed",
+    "category": "playable",
+    "surfaceMethod": "performanceDeck",
+    "description": "Tabbed Chord Pads and Playable Keyboard performance deck"
+  },
+  {
+    "id": "channel-strip",
+    "mount": "mountChannelStrip",
+    "kind": "composed",
+    "category": "mixing",
+    "surfaceMethod": "channelStrip",
+    "description": "DAW channel strip with gain, pan, mute/solo, and meter"
+  },
+  {
+    "id": "transport-bar",
+    "mount": "mountTransportBar",
+    "kind": "composed",
+    "category": "looper",
+    "surfaceMethod": "transportBar",
+    "description": "Transport play/stop/record/loop bar with BPM and bar readout"
+  },
+  {
+    "id": "drum-rack",
+    "mount": "mountDrumRack",
+    "kind": "composed",
+    "category": "playable",
+    "surfaceMethod": "drumPads",
+    "description": "4x4 playable drum rack pads"
+  },
+  {
+    "id": "pad-grid",
+    "mount": "mountPadGrid",
+    "kind": "composed",
+    "category": "playable",
+    "surfaceMethod": "drumPads",
+    "description": "Playable MIDI trigger pad grid"
+  },
+  {
+    "id": "lfo",
+    "mount": "mountLfo",
+    "kind": "composed",
+    "category": "modulation",
+    "surfaceMethod": "lfoView",
+    "description": "LFO waveshape preview with rate, depth, and shape controls"
+  },
+  {
+    "id": "transfer-plot",
+    "mount": "mountTransferPlot",
+    "kind": "composed",
+    "category": "dsp",
+    "surfaceMethod": "transferPlot",
+    "description": "Transfer function Bode or RT60 response plot"
+  },
+  {
+    "id": "mod-matrix",
+    "mount": "mountModMatrix",
+    "kind": "composed",
+    "category": "modulation",
+    "surfaceMethod": "modMatrix",
+    "description": "Modulation source-to-target depth routing matrix"
+  },
+  {
+    "id": "clip-launcher",
+    "mount": "mountClipLauncher",
+    "kind": "composed",
+    "category": "looper",
+    "surfaceMethod": "clipLauncher",
+    "description": "Track-by-scene clip and loop launcher grid"
+  },
+  {
+    "id": "harmonic-grid",
+    "mount": "mountHarmonicGrid",
+    "kind": "composed",
+    "category": "playable",
+    "surfaceMethod": "harmonicGrid",
+    "description": "Isomorphic scale-locked harmonic note pad grid"
+  },
+  {
+    "id": "chain-rack",
+    "mount": "mountChainRack",
+    "kind": "composed",
+    "category": "mixing",
+    "surfaceMethod": "chainRack",
+    "description": "Horizontal signal-chain module strip with bypass toggles"
+  },
+  {
+    "id": "automation-curve",
+    "mount": "mountAutomationCurve",
+    "kind": "composed",
+    "category": "sequencer",
+    "surfaceMethod": "automationCurve",
+    "description": "Timed parameter automation breakpoint curve"
+  },
+  {
+    "id": "preset-bar",
+    "mount": "mountPresetBar",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host header preset selector and A/B compare bar"
+  },
+  {
+    "id": "project-view",
+    "mount": "mountProjectView",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Portable compositional project renderer (1:1 twin of native PluginView)"
+  },
+  {
+    "id": "device-view",
+    "mount": "mountDeviceView",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Device-bound portable renderer with preset bar"
+  },
+  {
+    "id": "control-panel",
+    "mount": "mountControlPanel",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host auto-generated control panel wrapper"
+  },
+  {
+    "id": "settings-panel",
+    "mount": "mountSettingsPanel",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host modal/settings form panel wrapper"
+  },
+  {
+    "id": "audition-bar",
+    "mount": "mountAuditionBar",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Workbench audio audition test source bar"
+  },
+  {
+    "id": "browser",
+    "mount": "mountBrowser",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host file/sample/preset media browser shell"
+  },
+  {
+    "id": "grid-surface",
+    "mount": "mountGridSurface",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host draggable freeform tile layout shell"
+  },
+  {
+    "id": "rack",
+    "mount": "mountRack",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Host multi-device rack container shell"
+  }
+]);
 export const THEME_SPEC = Object.freeze({
   "manifold-slate": {
     "id": "manifold-slate",

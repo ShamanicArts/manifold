@@ -865,8 +865,17 @@ pub fn draw_spatial_panner_themed(
         response.request_focus();
         let nx = ((pos.x - cx) / rad).clamp(-1.0, 1.0) as f64;
         let ny = ((cy - pos.y) / rad).clamp(-1.0, 1.0) as f64;
-        let new_az = (-nx.atan2(ny)).to_degrees();
-        let norm_r = nx.hypot(ny).clamp(0.0, 1.0);
+        let raw_r = nx.hypot(ny);
+        let norm_r = if raw_r < 0.025 {
+            0.0
+        } else {
+            raw_r.clamp(0.0, 1.0)
+        };
+        let new_az = if norm_r == 0.0 {
+            0.0
+        } else {
+            (-nx.atan2(ny)).to_degrees()
+        };
         let new_dist = dist_range.0 + norm_r * (dist_range.1 - dist_range.0);
         if !component.azimuth_path.is_empty() {
             edits.push((component.azimuth_path.clone(), new_az));
@@ -959,9 +968,9 @@ pub fn draw_spatial_panner_themed(
     // Listener dot
     painter.circle_filled(Pos2::new(cx, cy), 4.0, theme.text_muted);
 
-    // Source puck
+    // Source puck (allows sitting cleanly at exact centroid norm_r = 0.0)
     let norm_r =
-        ((dist - dist_range.0) / (dist_range.1 - dist_range.0).max(0.001)).clamp(0.1, 0.96) as f32;
+        ((dist - dist_range.0) / (dist_range.1 - dist_range.0).max(0.001)).clamp(0.0, 1.0) as f32;
     let az_rad = (az_deg as f32).to_radians();
     let sx = cx - az_rad.sin() * norm_r * rad;
     let sy = cy - az_rad.cos() * norm_r * rad;
@@ -969,10 +978,12 @@ pub fn draw_spatial_panner_themed(
 
     let spread_r = (8.0 + (spread_deg as f32 / 180.0).clamp(0.0, 1.0) * 18.0).min(rad * 0.4);
     painter.circle_filled(puck, spread_r, with_alpha(pair.colour, 42));
-    painter.line_segment(
-        [Pos2::new(cx, cy), puck],
-        Stroke::new(1.5, with_alpha(pair.colour, 170)),
-    );
+    if norm_r > 0.01 {
+        painter.line_segment(
+            [Pos2::new(cx, cy), puck],
+            Stroke::new(1.5, with_alpha(pair.colour, 170)),
+        );
+    }
     painter.circle_filled(puck, 6.5, pair.colour);
     painter.circle_stroke(puck, 6.5, Stroke::new(1.5, theme.text));
 

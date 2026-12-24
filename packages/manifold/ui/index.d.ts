@@ -270,4 +270,17 @@ export type { IconName, IconOptions } from './icons.js';
 export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
 export type { AnnouncerHandle } from './a11y.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
+export interface WidgetCatalogEntry {
+  readonly id: string;
+  readonly mount: string;
+  readonly kind: 'leaf' | 'parameter' | 'container' | 'composed' | 'shell';
+  readonly category: string;
+  readonly surfaceMethod: string | null;
+  readonly description: string;
+}
+export declare const WIDGET_CATALOG: readonly WidgetCatalogEntry[];
+export declare const PORTABLE_COMPONENT_TYPES: readonly string[];
+export declare const UI_METRICS: Readonly<Record<string, number>>;
+export declare const GROUP_PALETTES: readonly string[];
+export declare const THEME_SPEC: Readonly<Record<string, unknown>>;
 export type { InjectManifoldStylesOptions } from './styles.js';

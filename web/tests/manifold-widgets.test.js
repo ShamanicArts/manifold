@@ -575,7 +575,10 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     linSlot.dispatch('pointerdown', { pointerId: 1, button: 0, clientY: 180 });
     linSlot.dispatch('pointermove', { pointerId: 1, clientY: 80 });
     linSlot.dispatch('pointerup', { pointerId: 1 });
-    assert.ok(Math.abs(linFader.getValue() - 0.5) < 1e-3, `expected 0.5, got ${linFader.getValue()}`);
+    assert.ok(
+      Math.abs(linFader.getValue() - 0.5) < 1e-3,
+      `expected 0.5, got ${linFader.getValue()}`,
+    );
     assert.ok(linEvents.length >= 1 && Math.abs(linEvents.at(-1) - 0.5) < 1e-3);
     linFader.destroy();
 
@@ -1222,6 +1225,168 @@ test('ProjectView snaps discrete parameters from component.discrete to exact int
         `expected integer for discrete /steps, got ${edit.value}`,
       );
     }
+    mounted.destroy();
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    dom.restore();
+  }
+});
+
+test('device-live strips raw ControlRef objects from lowered portable extended widgets', async () => {
+  const { createEffect, euclideanSeq, granulator, limiter, loopCapture, wavetableOsc } =
+    await import('../../packages/manifold/index.js');
+
+  const dev = createEffect({ id: 'ext-strip-test', name: 'Ext Strip Test' });
+  const wt = dev.add('wt', wavetableOsc);
+  const loop = dev.add('loop', loopCapture);
+  const euc = dev.add('euc', euclideanSeq);
+  const gran = dev.add('gran', granulator);
+  const lim = dev.add('lim', limiter);
+  dev.connect(dev.inputs.audio, loop.inputs.audio);
+  dev.connect(loop.outputs.out, gran.inputs.audio);
+  dev.connect(gran.outputs.out, lim.inputs.audio);
+  dev.connect(lim.outputs.out, dev.outputs.audio);
+
+  const morph = dev.control('morph', wt.parameters.tablePos);
+  const table = dev.control('table', wt.parameters.table);
+  const rec = dev.control('rec', loop.parameters.record);
+  const steps = dev.control('steps', euc.parameters.steps);
+  const pulses = dev.control('pulses', euc.parameters.pulses);
+  const rot = dev.control('rot', euc.parameters.rotation);
+  const gpos = dev.control('gpos', gran.parameters.position);
+  const gspray = dev.control('gspray', gran.parameters.spray);
+  const gsize = dev.control('gsize', gran.parameters.grainSize);
+  const thr = dev.control('thr', lim.parameters.thresholdDb);
+
+  dev.present((ui) => {
+    ui.wavetable({ id: 'w1', morph, table });
+    ui.timeline({ id: 't1', tracks: [{ id: 'tr1', name: 'Layer 1', arm: rec }] });
+    ui.waveform({ id: 'wf1', seek: gpos });
+    ui.euclidean({ id: 'e1', steps, pulses, rotation: rot });
+    ui.granular({ id: 'g1', position: gpos, spray: gspray, size: gsize });
+    ui.dynamicsHistory({ id: 'd1', threshold: thr });
+  });
+
+  const { view } = dev.toPresentation();
+  const byId = Object.fromEntries(view.map((c) => [c.id, c]));
+
+  assert.equal(byId.w1.morphPath, '/morph');
+  assert.equal(byId.w1.tablePath, '/table');
+  assert.equal(byId.w1.morph, undefined);
+  assert.equal(byId.w1.table, undefined);
+
+  assert.equal(byId.t1.tracks[0].armPath, '/rec');
+  assert.equal(byId.t1.tracks[0].arm, undefined);
+
+  assert.equal(byId.wf1.seekPath, '/gpos');
+  assert.equal(byId.wf1.seek, undefined);
+
+  assert.equal(byId.e1.stepsPath, '/steps');
+  assert.equal(byId.e1.pulsesPath, '/pulses');
+  assert.equal(byId.e1.rotationPath, '/rot');
+  assert.equal(byId.e1.steps, undefined);
+  assert.equal(byId.e1.pulses, undefined);
+  assert.equal(byId.e1.rotation, undefined);
+
+  assert.equal(byId.g1.positionPath, '/gpos');
+  assert.equal(byId.g1.sprayPath, '/gspray');
+  assert.equal(byId.g1.sizePath, '/gsize');
+  assert.equal(byId.g1.position, undefined);
+  assert.equal(byId.g1.spray, undefined);
+  assert.equal(byId.g1.size, undefined);
+
+  assert.equal(byId.d1.thresholdPath, '/thr');
+  assert.equal(byId.d1.threshold, undefined);
+});
+
+test('mountProjectView spatial-panner reaches exact (0,0) centroid without radial floor clamp', async () => {
+  const { mountProjectView } = await import('../../packages/manifold/ui/project-view.js');
+  const dom = installMiniDom();
+  const prevRO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const sent = [];
+    let currentAz = 45;
+    let currentDist = 12;
+    const listeners = new Set();
+    const makeSnap = () => ({
+      graph: {
+        endpoints: [
+          { path: '/az', nodeId: 1, id: 0, min: -180, max: 180, default: 0, discrete: false },
+          { path: '/dist', nodeId: 1, id: 1, min: 0.25, max: 50, default: 1, discrete: false },
+        ],
+        signal: {
+          initialParameters: [
+            { nodeId: 1, id: 0, value: currentAz },
+            { nodeId: 1, id: 1, value: currentDist },
+          ],
+        },
+      },
+      view: [
+        {
+          id: 'pan1',
+          type: 'spatial-panner',
+          azimuthPath: '/az',
+          distancePath: '/dist',
+          height: 176,
+        },
+      ],
+    });
+    const runtime = {
+      snapshot: makeSnap,
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+    const root = dom.createElement('div');
+    const mounted = mountProjectView(root, runtime, {
+      undo: false,
+      request: async (cmd) => {
+        const list =
+          cmd.operation === 'parameter.batch'
+            ? (cmd.edits ?? [])
+            : cmd.operation === 'parameter.set'
+              ? [{ path: cmd.path, value: cmd.value }]
+              : [];
+        for (const e of list) {
+          sent.push(e);
+          if (e.path === '/az') currentAz = e.value;
+          if (e.path === '/dist') currentDist = e.value;
+        }
+        for (const fn of listeners) fn(makeSnap());
+      },
+    });
+    const findByAttr = (el, key, val) => {
+      if (el.dataset?.[key] === val) return el;
+      for (const child of el.children ?? []) {
+        const hit = findByAttr(child, key, val);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const panEl = findByAttr(root, 'componentId', 'pan1');
+    assert.ok(panEl, 'spatial-panner element should mount');
+    // padT=24, padB=22 on height=176 -> room center cy = 24 + (176-46)/2 = 89
+    panEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 176 });
+    panEl.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 160, clientY: 89 });
+    await new Promise((r) => setTimeout(r, 20));
+    panEl.dispatch('pointerup', { pointerId: 1 });
+
+    const distEdit = sent.find((e) => e.path === '/dist');
+    const azEdit = sent.find((e) => e.path === '/az');
+    assert.ok(distEdit, 'clicking spatial-panner centroid should emit /dist edit');
+    assert.ok(
+      Math.abs(distEdit.value - 0.25) < 1e-6,
+      `expected exact dist.min=0.25 at centroid, got ${distEdit.value}`,
+    );
+    assert.ok(
+      azEdit && Math.abs(azEdit.value) < 1e-6,
+      `expected az=0 at centroid, got ${azEdit?.value}`,
+    );
     mounted.destroy();
   } finally {
     globalThis.ResizeObserver = prevRO;

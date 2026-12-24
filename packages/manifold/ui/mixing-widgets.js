@@ -459,6 +459,10 @@ export function mountSpatialPanner(element, spec = {}) {
   let roomName = spec.roomName ?? 'Studio Hall';
   let roomSize = clamp(Number(spec.roomSize ?? 0.68), 0.25, 1);
   let damping = clamp(Number(spec.damping ?? 0.35), 0, 1);
+  const distRange =
+    Array.isArray(spec.distRange) && spec.distRange.length === 2
+      ? [Number(spec.distRange[0]), Number(spec.distRange[1])]
+      : [0, 10];
   let activeIdx = 0;
   let dragging = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
@@ -633,8 +637,10 @@ export function mountSpatialPanner(element, spec = {}) {
     }
 
     if (active) {
-      const azDeg = Math.round((-Math.atan2(active.x, active.y) * 180) / Math.PI);
-      const distM = (Math.hypot(active.x, active.y) * 10.0).toFixed(1);
+      const rNorm = Math.min(1, Math.hypot(active.x, active.y));
+      const azDeg =
+        rNorm < 1e-4 ? 0 : Math.round((-Math.atan2(active.x, active.y) * 180) / Math.PI);
+      const distM = (distRange[0] + rNorm * (distRange[1] - distRange[0])).toFixed(1);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = resolvePalettePair(theme, active.palette).colour;
@@ -669,8 +675,18 @@ export function mountSpatialPanner(element, spec = {}) {
     const box = roomBounds(rect.width, rect.height);
     const src = sources[activeIdx];
     if (!src) return;
-    src.x = clamp((e.clientX - rect.left - box.cx) / Math.max(1, box.rw * 0.44), -1, 1);
-    src.y = clamp(-(e.clientY - rect.top - box.cy) / Math.max(1, box.rh * 0.44), -1, 1);
+    let nx = (e.clientX - rect.left - box.cx) / Math.max(1, box.rw * 0.44);
+    let ny = -(e.clientY - rect.top - box.cy) / Math.max(1, box.rh * 0.44);
+    const rad = Math.hypot(nx, ny);
+    if (rad < 0.025) {
+      nx = 0;
+      ny = 0;
+    } else if (rad > 1) {
+      nx /= rad;
+      ny /= rad;
+    }
+    src.x = clamp(nx, -1, 1);
+    src.y = clamp(ny, -1, 1);
     paint();
     onChange(
       activeIdx,
