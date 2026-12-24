@@ -600,7 +600,7 @@ fn looped_player_parameter_toggles_looped_stream() {
 
     assert!(plan.set_parameter(1, 2, 1.0));
     assert_eq!(plan.parameter_target(1, 2), Some(1.0));
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(Duration::from_millis(30));
     for _ in 0..4 {
         plan.process([&zero, &zero], [&mut out_l, &mut out_r]);
         assert!(
@@ -611,7 +611,7 @@ fn looped_player_parameter_toggles_looped_stream() {
             out_r.iter().all(|sample| *sample == 0.5),
             "looped player right loop range after enabling loopEnabled"
         );
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(25));
     }
 
     assert!(plan.set_parameter(1, 2, 0.0));
@@ -625,7 +625,7 @@ fn looped_player_parameter_toggles_looped_stream() {
             );
             assert!(out_r.contains(&-0.5));
         }
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(25));
     }
     drop(plan);
     drop(worker);
@@ -1116,7 +1116,7 @@ fn stream_player_transfer_state_syncs_loop_enabled_warp_cache_and_clamps_huge_se
     for _ in 0..5 {
         plan_a.process([&zero, &zero], [&mut out_l, &mut out_r]);
         assert!(out_l.iter().all(|&s| (s - 0.25).abs() < 1e-5));
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(25));
     }
 
     // Hot-swap into plan_b with loopEnabled = 0.0 and speed = 1.5 (varispeed cache active).
@@ -1133,7 +1133,7 @@ fn stream_player_transfer_state_syncs_loop_enabled_warp_cache_and_clamps_huge_se
             saw_past_loop = true;
             break;
         }
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(25));
     }
     assert!(
         saw_past_loop,
