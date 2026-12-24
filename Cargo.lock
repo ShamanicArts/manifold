@@ -2471,6 +2471,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-io"
+version = "0.2.47"
+dependencies = [
+ "manifold-core",
+ "manifold-node",
+]
+
+[[package]]
 name = "manifold-native"
 version = "0.2.47"
 dependencies = [
