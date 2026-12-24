@@ -12,6 +12,14 @@ categories = ["multimedia::audio"]
 [lib]
 name = "manifold_io"
 
+[features]
+default = []
+cpal-backend = ["dep:cpal"]
+midir-backend = ["dep:midir"]
+hardware = ["cpal-backend", "midir-backend"]
+
 [dependencies]
 manifold-node = { version = "0.2.47", path = "../manifold-node" }
 manifold-core = { version = "0.2.47", path = "../manifold-core", default-features = false }
+cpal = { version = "0.18", optional = true }
+midir = { version = "0.11", optional = true }

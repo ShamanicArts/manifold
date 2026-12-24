@@ -9,17 +9,25 @@
 //! perform no heap allocation, no locking, and no panics.
 
 pub mod audio;
+#[cfg(feature = "cpal-backend")]
+pub mod cpal_backend;
 pub mod latency_ping;
 pub mod midi;
+#[cfg(feature = "midir-backend")]
+pub mod midir_backend;
 
 pub use audio::{
     AudioCallback, AudioDeviceDirection, AudioDeviceInfo, AudioIoBackend, AudioIoError,
     AudioStreamConfig, AudioStreamHandle, IoTelemetrySnapshot, LoopbackAudioBackend,
     MAX_LOOPBACK_DELAY_FRAMES, XrunInjection,
 };
+#[cfg(feature = "cpal-backend")]
+pub use cpal_backend::{CpalAudioBackend, CpalAudioStream};
 pub use latency_ping::{DuplexLatencyPing, PROBE_LEN, PingResult, RecordingOffsetCompensator};
 pub use midi::{
     ClockOffsetEstimator, MAX_DEVICE_DISCONNECT_EVENTS, MidiBlockAligner, MidiHotPlugEvent,
     MidiInputConsumer, MidiInputProducer, MidiInputQueue, MidiIoBackend, MidiIoError, MidiPortInfo,
     MidiPortRegistry, RawMidiPacket,
 };
+#[cfg(feature = "midir-backend")]
+pub use midir_backend::MidirMidiBackend;
