@@ -78,9 +78,12 @@ fn register_playback(
     stream
 }
 
-#[test]
-fn sixteen_stream_players_and_two_recorders_inside_execution_plan() {
-    let dir = TestDir::new("stream-nodes-sixteen");
+fn run_sixteen_stream_players_and_two_recorders(use_parallel: bool) {
+    let dir = TestDir::new(if use_parallel {
+        "stream-nodes-sixteen-parallel"
+    } else {
+        "stream-nodes-sixteen"
+    });
     let tracks: Vec<Vec<f32>> = (0..TRACK_COUNT)
         .map(|track| make_track_interleaved(track, TOTAL_FRAMES))
         .collect();
@@ -229,8 +232,13 @@ fn sixteen_stream_players_and_two_recorders_inside_execution_plan() {
     let zero = vec![0.0f32; BLOCK_FRAMES];
     let mut out_l = vec![0.0f32; BLOCK_FRAMES];
     let mut out_r = vec![0.0f32; BLOCK_FRAMES];
+    let pool = use_parallel.then(|| manifold_core::graph::AudioWorkerPool::new(4));
     for block_index in 0..BLOCKS {
-        plan.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        if let Some(pool) = &pool {
+            plan.process_parallel(pool, [&zero, &zero], [&mut out_l, &mut out_r], BLOCK_FRAMES);
+        } else {
+            plan.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        }
         let base = block_index * BLOCK_FRAMES;
         for local in 0..BLOCK_FRAMES {
             let frame = base + local;
@@ -292,6 +300,16 @@ fn sixteen_stream_players_and_two_recorders_inside_execution_plan() {
             "master recording right mismatch at frame {frame}"
         );
     }
+}
+
+#[test]
+fn sixteen_stream_players_and_two_recorders_inside_execution_plan() {
+    run_sixteen_stream_players_and_two_recorders(false);
+}
+
+#[test]
+fn sixteen_stream_players_and_two_recorders_parallel_execution_plan() {
+    run_sixteen_stream_players_and_two_recorders(true);
 }
 
 #[test]

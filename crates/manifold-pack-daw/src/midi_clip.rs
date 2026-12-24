@@ -363,28 +363,25 @@ impl MidiClip {
                 );
             }
         }
-        let mut slot_index = None;
-        for (index, slot) in self.active.iter().enumerate() {
-            if !slot.active {
-                slot_index = Some(index);
+        let mut slot_index = MAX_ACTIVE;
+        for index in 0..MAX_ACTIVE {
+            if !self.active[index].active {
+                slot_index = index;
                 break;
             }
         }
-        let slot_index = match slot_index {
-            Some(index) => index,
-            None => {
-                let old_note = self.active[0].note;
-                self.active[0].active = false;
-                self.push_event_at(
-                    offset,
-                    EventKind::NoteOff {
-                        channel: 0,
-                        note: old_note,
-                    },
-                );
-                0
-            }
-        };
+        if slot_index == MAX_ACTIVE {
+            let old_note = self.active[0].note;
+            self.active[0].active = false;
+            self.push_event_at(
+                offset,
+                EventKind::NoteOff {
+                    channel: 0,
+                    note: old_note,
+                },
+            );
+            slot_index = 0;
+        }
         self.push_event_at(
             offset,
             EventKind::NoteOn {
