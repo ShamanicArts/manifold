@@ -2471,6 +2471,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-host-clap"
+version = "0.2.47"
+dependencies = [
+ "clap-sys",
+ "libc",
+ "manifold-core",
+ "manifold-node",
+]
+
+[[package]]
 name = "manifold-io"
 version = "0.2.47"
 dependencies = [

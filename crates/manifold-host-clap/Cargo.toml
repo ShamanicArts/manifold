@@ -1,0 +1,23 @@
+[package]
+name = "manifold-host-clap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "MIT-clean opt-in hosted plug-in backend seam and CLAP host adapter for Manifold."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "clap", "plugin", "manifold"]
+categories = ["multimedia::audio"]
+
+[lib]
+name = "manifold_host_clap"
+
+[dependencies]
+manifold-node = { version = "0.2.47", path = "../manifold-node" }
+clap-sys = "0.5.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+manifold-core = { version = "0.2.47", path = "../manifold-core", default-features = false }
