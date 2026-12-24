@@ -1297,6 +1297,14 @@ impl ExecutionPlan {
         self.latency_samples
     }
 
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn max_frames(&self) -> usize {
+        self.max_frames
+    }
+
     /// Total bytes allocated across all parallel-branch PDC delay aligners in
     /// this plan.
     pub fn pdc_buffer_bytes(&self) -> usize {

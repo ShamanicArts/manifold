@@ -32,6 +32,8 @@ pack-tape = ["dep:manifold-pack-tape"]
 [dependencies]
 manifold-core = { version = "0.2.47", path = "../manifold-core" }
 manifold-node = { version = "0.2.47", path = "../manifold-node" }
+manifold-stream = { version = "0.2.47", path = "../manifold-stream" }
+sha2 = "0.10"
 # Official packs execute through the same manifold-node-v1 CustomNode port as
 # third-party nodes; they are linked statically and registered on demand.
 manifold-pack-fx = { version = "0.2.47", path = "../manifold-pack-fx", default-features = false, optional = true }
