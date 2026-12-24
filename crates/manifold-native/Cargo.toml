@@ -53,3 +53,6 @@ crossbeam-queue = "0.3.14"
 [[test]]
 name = "sample_storage"
 required-features = ["pack-sampler"]
+
+[dev-dependencies]
+manifold-io = { version = "0.2.47", path = "../manifold-io" }

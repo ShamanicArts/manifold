@@ -28,14 +28,17 @@ all-packs = [
 ]
 
 # Full pure-Rust stack (all 10 DSP packs + Faust adapter + native host runtime +
-# OSC/Link services + PsychoScript runtime + shared plugin host + AccessKit egui
-# UI + native GUI + CLAP/VST3 export). Zero GTK/WebKit headers so it compiles
-# cleanly on headless Linux, macOS, Windows, and docs.rs. Add `editor` for
-# WebView editor support or `auv3` for Apple AUv3 staticlib builds.
+# DAW substrate [stream, io, host-clap] + OSC/Link services + PsychoScript runtime +
+# shared plugin host + AccessKit egui UI + native GUI + CLAP/VST3 export). Zero
+# GTK/WebKit headers so it compiles cleanly on headless Linux, macOS, Windows, and
+# docs.rs. Add `editor` for WebView editor support or `auv3` for Apple AUv3 staticlib.
 full = [
     "all-packs",
     "faust",
     "native",
+    "stream",
+    "io",
+    "host-clap",
     "services",
     "project-js",
     "plugin-host",
@@ -44,6 +47,11 @@ full = [
     "clap",
     "vst3",
 ]
+
+# Opt-in DAW substrate bundle: native runtime (offline bounce, track freeze,
+# automation ramps & write/thinning engine), disk streaming & beat-grid warp,
+# duplex audio/MIDI I/O + latency ping, and third-party CLAP hosting.
+daw-substrate = ["native", "stream", "io", "host-clap"]
 
 fx = ["dep:manifold-pack-fx", "manifold-clap?/pack-fx", "manifold-vst3?/pack-fx", "manifold-auv3?/pack-fx"]
 synth = ["dep:manifold-pack-synth", "manifold-clap?/pack-synth", "manifold-vst3?/pack-synth", "manifold-auv3?/pack-synth"]
@@ -58,6 +66,9 @@ tape = ["dep:manifold-pack-tape", "manifold-clap?/pack-tape", "manifold-vst3?/pa
 
 faust = ["dep:manifold-faust"]
 native = ["dep:manifold-native"]
+stream = ["dep:manifold-stream"]
+io = ["dep:manifold-io"]
+host-clap = ["dep:manifold-host-clap"]
 services = ["dep:manifold-services"]
 project-js = ["dep:manifold-project-js", "manifold-clap?/scripting", "manifold-vst3?/scripting", "manifold-auv3?/scripting"]
 plugin-host = ["dep:manifold-plugin-host"]
@@ -86,6 +97,9 @@ manifold-pack-tape = { version = "0.2.47", path = "../manifold-pack-tape", defau
 
 manifold-faust = { version = "0.2.47", path = "../manifold-faust", optional = true }
 manifold-native = { version = "0.2.47", path = "../manifold-native", default-features = false, optional = true }
+manifold-stream = { version = "0.2.47", path = "../manifold-stream", optional = true }
+manifold-io = { version = "0.2.47", path = "../manifold-io", optional = true }
+manifold-host-clap = { version = "0.2.47", path = "../manifold-host-clap", optional = true }
 manifold-services = { version = "0.2.47", path = "../manifold-services", optional = true }
 manifold-project-js = { version = "0.2.47", path = "../manifold-project-js", optional = true }
 manifold-plugin-host = { version = "0.2.47", path = "../manifold-plugin-host", optional = true }

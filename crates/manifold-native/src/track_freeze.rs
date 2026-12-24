@@ -14,13 +14,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use manifold_core::TempoMap;
 use manifold_core::events::EventKind;
-use manifold_core::graph::ExecutionPlan;
+use manifold_core::graph::{AudioWorkerPool, ExecutionPlan};
 use manifold_stream::{StreamError, StreamReadBackend, StreamingPeakCache, WavReader};
 use sha2::{Digest, Sha256};
 
+use crate::NativeProcessor;
 use crate::offline_bounce::{
     OfflineBounceConfig, OfflineBounceError, OfflineRenderer, SampleEncoding,
-    sanitize_file_component, sha256_file,
+    TimelineAutomationRamp, TimelineMidiEvent, sanitize_file_component, sha256_file,
 };
 
 static NEXT_FREEZE_TEMP: AtomicU64 = AtomicU64::new(1);
@@ -61,6 +62,59 @@ impl FreezeProvenance {
         let tempo_map_digest = tempo_map.map(hash_tempo_map);
         let mut hasher = Sha256::new();
         hasher.update(b"manifold-freeze-provenance-v1");
+        hash_len_prefixed(&mut hasher, track_id.as_bytes());
+        hasher.update(graph_hash);
+        hasher.update(events_digest);
+        match tempo_map_digest {
+            Some(digest) => {
+                hasher.update([1u8]);
+                hasher.update(digest);
+            }
+            None => hasher.update([0u8]),
+        }
+        hasher.update(sample_rate.to_le_bytes());
+        hasher.update(channels.to_le_bytes());
+        hasher.update(duration_frames.to_le_bytes());
+        hasher.update(tail_frames.to_le_bytes());
+        hasher.update((pdc_trimmed_frames as u64).to_le_bytes());
+        hasher.update([encoding_tag(encoding)]);
+        let provenance_sha256: [u8; 32] = hasher.finalize().into();
+        Self {
+            track_id: track_id.to_string(),
+            source_graph_digest: graph_hash,
+            events_digest,
+            tempo_map_digest,
+            sample_rate,
+            channels,
+            duration_frames,
+            tail_frames,
+            pdc_trimmed_frames,
+            encoding,
+            provenance_sha256,
+        }
+    }
+
+    /// Compute a provenance fingerprint from explicit node-targeted timeline events
+    /// and timeline automation ramps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_for_timeline(
+        track_id: &str,
+        source_graph_digest: impl AsRef<[u8]>,
+        events: &[TimelineMidiEvent],
+        ramps: &[TimelineAutomationRamp],
+        tempo_map: Option<&TempoMap>,
+        sample_rate: u32,
+        channels: u16,
+        duration_frames: u64,
+        tail_frames: u64,
+        pdc_trimmed_frames: usize,
+        encoding: SampleEncoding,
+    ) -> Self {
+        let graph_hash: [u8; 32] = Sha256::digest(source_graph_digest.as_ref()).into();
+        let events_digest = hash_timeline_events_and_ramps(events, ramps);
+        let tempo_map_digest = tempo_map.map(hash_tempo_map);
+        let mut hasher = Sha256::new();
+        hasher.update(b"manifold-freeze-provenance-v2");
         hash_len_prefixed(&mut hasher, track_id.as_bytes());
         hasher.update(graph_hash);
         hasher.update(events_digest);
@@ -452,6 +506,260 @@ pub fn freeze_track(
     cache_dir: impl AsRef<Path>,
 ) -> Result<FrozenTrack, TrackFreezeError> {
     FrozenTrack::freeze(track_id, live_plan, graph_digest, config, events, cache_dir)
+}
+
+/// First-class [`NativeProcessor`] freeze/unfreeze handle: renders a prepared
+/// `GraphWorkspace` / `NativeProject` processor (including explicit node-targeted
+/// MIDI events, `TimelineAutomationRamp`s, PDC, and tail capture) to a
+/// content-addressed cache WAV, parks the live `NativeProcessor`, streams frozen
+/// blocks with zero DSP cost, and unfreezes losslessly back to the `NativeProcessor`.
+pub struct FrozenProcessor {
+    pub artifact: FrozenTrackArtifact,
+    pub cleanup_policy: FreezeCleanupPolicy,
+    parked_processor: NativeProcessor,
+    reader: WavReader,
+    cursor_frame: u64,
+    channels: u16,
+    scratch: Vec<f32>,
+}
+
+impl Deref for FrozenProcessor {
+    type Target = FrozenTrackArtifact;
+
+    fn deref(&self) -> &Self::Target {
+        &self.artifact
+    }
+}
+
+impl FrozenProcessor {
+    #[allow(clippy::too_many_arguments)]
+    pub fn freeze(
+        track_id: &str,
+        mut processor: NativeProcessor,
+        graph_digest: impl AsRef<[u8]>,
+        config: &OfflineBounceConfig,
+        events: &[TimelineMidiEvent],
+        ramps: &[TimelineAutomationRamp],
+        pool: Option<&AudioWorkerPool>,
+        cache_dir: impl AsRef<Path>,
+    ) -> Result<Self, TrackFreezeError> {
+        config.validate().map_err(|message| {
+            TrackFreezeError::Bounce(OfflineBounceError::InvalidConfig(message))
+        })?;
+        let sanitized_id =
+            sanitize_file_component(track_id).map_err(TrackFreezeError::InvalidTrackId)?;
+        let cache_dir = cache_dir.as_ref();
+        fs::create_dir_all(cache_dir)?;
+
+        let sequence = NEXT_FREEZE_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp_path = cache_dir.join(format!(
+            ".manifold-freeze-proc-{}-{sequence}.wav",
+            std::process::id()
+        ));
+        let report = OfflineRenderer::bounce_processor_to_wav(
+            &mut processor,
+            config,
+            events,
+            ramps,
+            pool,
+            &temp_path,
+            None,
+        )?;
+
+        let provenance = FreezeProvenance::compute_for_timeline(
+            track_id,
+            &graph_digest,
+            events,
+            ramps,
+            config.tempo_map.as_ref(),
+            config.sample_rate,
+            config.channels,
+            config.duration_frames,
+            report.tail_frames_written,
+            report.pdc_trimmed_frames,
+            config.encoding,
+        );
+        let short_sha = short_hex(&provenance.provenance_sha256);
+        let final_path = cache_dir.join(format!("{sanitized_id}-{short_sha}.wav"));
+        if let Err(err) = fs::remove_file(&final_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            let _ = fs::remove_file(&temp_path);
+            return Err(TrackFreezeError::Io(err));
+        }
+        if let Err(err) = fs::rename(&temp_path, &final_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(TrackFreezeError::Io(err));
+        }
+
+        let reader = match WavReader::open(&final_path) {
+            Ok(reader) => reader,
+            Err(err) => {
+                let _ = fs::remove_file(&final_path);
+                return Err(TrackFreezeError::Stream(err));
+            }
+        };
+        let format = reader.format();
+        if format.sample_rate != config.sample_rate
+            || format.channels != config.channels
+            || format.total_frames != report.frames_written
+        {
+            let _ = fs::remove_file(&final_path);
+            return Err(TrackFreezeError::CacheIntegrity(
+                "frozen WAV format does not match the bounce report".to_string(),
+            ));
+        }
+
+        processor.reset_processing();
+        let artifact = FrozenTrackArtifact {
+            track_id: track_id.to_string(),
+            wav_path: final_path,
+            provenance,
+            frames_written: report.frames_written,
+            tail_frames: report.tail_frames_written,
+            pcm_sha256: report.pcm_sha256,
+            peaks: report.peaks,
+        };
+        Ok(Self {
+            artifact,
+            cleanup_policy: FreezeCleanupPolicy::KeepCache,
+            parked_processor: processor,
+            reader,
+            cursor_frame: 0,
+            channels: config.channels,
+            scratch: Vec::new(),
+        })
+    }
+
+    pub fn with_cleanup_policy(mut self, policy: FreezeCleanupPolicy) -> Self {
+        self.cleanup_policy = policy;
+        self
+    }
+
+    pub fn artifact(&self) -> &FrozenTrackArtifact {
+        &self.artifact
+    }
+
+    pub fn parked_processor(&self) -> &NativeProcessor {
+        &self.parked_processor
+    }
+
+    pub fn read_frozen_block(
+        &mut self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) -> Result<usize, TrackFreezeError> {
+        let frames = out_l.len().min(out_r.len());
+        if frames == 0 {
+            return Ok(0);
+        }
+        let channels = usize::from(self.channels);
+        let needed = frames * channels;
+        if self.scratch.len() < needed {
+            self.scratch.resize(needed, 0.0);
+        }
+        let got = self
+            .reader
+            .read_interleaved(self.cursor_frame, &mut self.scratch[..needed])?;
+        if channels == 1 {
+            for index in 0..got {
+                let sample = self.scratch[index];
+                out_l[index] = sample;
+                out_r[index] = sample;
+            }
+        } else {
+            for index in 0..got {
+                out_l[index] = self.scratch[index * 2];
+                out_r[index] = self.scratch[index * 2 + 1];
+            }
+        }
+        out_l[got..frames].fill(0.0);
+        out_r[got..frames].fill(0.0);
+        self.cursor_frame += got as u64;
+        Ok(got)
+    }
+
+    pub fn rewind_frozen(&mut self) {
+        self.cursor_frame = 0;
+    }
+
+    pub fn seek_frozen_frame(&mut self, frame: u64) {
+        self.cursor_frame = frame.min(self.artifact.frames_written);
+    }
+
+    pub fn frozen_cursor_frame(&self) -> u64 {
+        self.cursor_frame
+    }
+
+    pub fn verify_cache_integrity(&self) -> Result<(), TrackFreezeError> {
+        let path = &self.artifact.wav_path;
+        let reader = WavReader::open(path).map_err(|err| {
+            TrackFreezeError::CacheIntegrity(format!("cannot open frozen WAV: {err}"))
+        })?;
+        let format = reader.format();
+        if format.sample_rate != self.artifact.provenance.sample_rate
+            || format.channels != self.channels
+            || format.total_frames != self.artifact.frames_written
+        {
+            return Err(TrackFreezeError::CacheIntegrity(
+                "frozen WAV header does not match artifact provenance".to_string(),
+            ));
+        }
+        let actual = sha256_file(path).map_err(|err| {
+            TrackFreezeError::CacheIntegrity(format!("cannot hash frozen WAV: {err}"))
+        })?;
+        if actual != self.artifact.pcm_sha256 {
+            return Err(TrackFreezeError::CacheIntegrity(
+                "frozen WAV SHA-256 does not match artifact digest".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn unfreeze(self) -> NativeProcessor {
+        let FrozenProcessor {
+            artifact,
+            cleanup_policy,
+            mut parked_processor,
+            reader,
+            ..
+        } = self;
+        drop(reader);
+        if cleanup_policy == FreezeCleanupPolicy::DeleteCache {
+            let _ = fs::remove_file(&artifact.wav_path);
+        }
+        parked_processor.reset_processing();
+        parked_processor
+    }
+
+    pub fn unfreeze_with_policy(self, policy: FreezeCleanupPolicy) -> NativeProcessor {
+        let mut handle = self;
+        handle.cleanup_policy = policy;
+        handle.unfreeze()
+    }
+}
+
+fn hash_timeline_events_and_ramps(
+    events: &[TimelineMidiEvent],
+    ramps: &[TimelineAutomationRamp],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update((events.len() as u64).to_le_bytes());
+    for ev in events {
+        hasher.update(ev.sample.to_le_bytes());
+        hasher.update(ev.node.to_le_bytes());
+        hash_event_kind(&mut hasher, ev.kind);
+    }
+    hasher.update((ramps.len() as u64).to_le_bytes());
+    for ramp in ramps {
+        hasher.update(ramp.start_sample.to_le_bytes());
+        hasher.update(ramp.end_sample.to_le_bytes());
+        hasher.update(ramp.id.to_le_bytes());
+        hasher.update(ramp.start_normalized.to_bits().to_le_bytes());
+        hasher.update(ramp.end_normalized.to_bits().to_le_bytes());
+        hasher.update([ramp.curve as u8]);
+    }
+    hasher.finalize().into()
 }
 
 fn short_hex(digest: &[u8; 32]) -> String {

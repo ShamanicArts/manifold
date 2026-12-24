@@ -2,14 +2,14 @@ use super::*;
 
 struct CustomMidiOut {
     count: usize,
-    events: [(usize, EventKind); 32],
+    events: [(usize, usize, EventKind); 64],
 }
 
 impl CustomMidiOut {
     fn new() -> Self {
         Self {
             count: 0,
-            events: [(0, EventKind::AllNotesOff); 32],
+            events: [(0, 0, EventKind::AllNotesOff); 64],
         }
     }
 }
@@ -22,6 +22,8 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     node_sleeping: *mut bool,
     node_output_silent: *mut bool,
     node_silent_samples: *mut u32,
+    node_span_origin: *const usize,
+    node_span_len: *const usize,
     demand_active: *const bool,
     max_frames: usize,
     sample_rate: f32,
@@ -33,6 +35,7 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
     io: *const CompiledIo,
     input_offset: usize,
+    sub_offset: usize,
     frames: usize,
     silence: *const f32,
     silence_len: usize,
@@ -210,8 +213,11 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             let edge = node_ref(nodes, index).sources.first().copied().flatten();
             match edge {
                 Some((source, output_port)) => {
+                    let src_offset = span
+                        .sub_offset
+                        .saturating_sub(*span.node_span_origin.add(source));
                     let source_slot = (*nodes.add(source)).scratch_slot;
-                    if output_port != 0 || source_slot != current_slot {
+                    if output_port != 0 || source_slot != current_slot || src_offset != 0 {
                         if output_port == 0 {
                             let dst = std::slice::from_raw_parts_mut(
                                 span.scratch_ptr_mut(current_slot),
@@ -221,9 +227,10 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                                 span.scratch_ptr(source_slot),
                                 max_frames * 2,
                             );
-                            dst[..frames].copy_from_slice(&src[..frames]);
-                            dst[max_frames..max_frames + frames]
-                                .copy_from_slice(&src[max_frames..max_frames + frames]);
+                            dst[..frames].copy_from_slice(&src[src_offset..src_offset + frames]);
+                            dst[max_frames..max_frames + frames].copy_from_slice(
+                                &src[max_frames + src_offset..max_frames + src_offset + frames],
+                            );
                         } else {
                             let dst = std::slice::from_raw_parts_mut(
                                 span.scratch_ptr_mut(current_slot),
@@ -231,9 +238,10 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                             );
                             let buffer =
                                 &node_ref(nodes, source).additional_outputs[output_port - 1];
-                            dst[..frames].copy_from_slice(&buffer[..frames]);
-                            dst[max_frames..max_frames + frames]
-                                .copy_from_slice(&buffer[max_frames..max_frames + frames]);
+                            dst[..frames].copy_from_slice(&buffer[src_offset..src_offset + frames]);
+                            dst[max_frames..max_frames + frames].copy_from_slice(
+                                &buffer[max_frames + src_offset..max_frames + src_offset + frames],
+                            );
                         }
                     }
                 }
@@ -255,6 +263,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             if let (Some(aligner), Some((src, output_port))) =
                 (current.input_aligners[port].as_mut(), current.sources[port])
             {
+                let src_offset = span
+                    .sub_offset
+                    .saturating_sub(*span.node_span_origin.add(src));
                 match current.input_signals[port] {
                     SignalKind::Ambisonics => {
                         let buffer = if output_port == 0 {
@@ -262,7 +273,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         } else {
                             &node_ref(nodes, src).additional_outputs[output_port - 1]
                         };
-                        aligner.process_planar(buffer, frames, frames, frames);
+                        let src_stride = (*span.node_span_len.add(src)).max(frames);
+                        aligner.process_planar(&buffer[src_offset..], src_stride, frames, frames);
                     }
                     _ => {
                         let buffer = if output_port == 0 {
@@ -270,7 +282,12 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         } else {
                             &node_ref(nodes, src).additional_outputs[output_port - 1]
                         };
-                        aligner.process_planar(buffer, max_frames, max_frames, frames);
+                        aligner.process_planar(
+                            &buffer[src_offset..],
+                            max_frames,
+                            max_frames,
+                            frames,
+                        );
                     }
                 }
             }
@@ -283,12 +300,15 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 else {
                     continue;
                 };
+                let src_offset = span
+                    .sub_offset
+                    .saturating_sub(*span.node_span_origin.add(source));
                 let buffer = if output_port == 0 {
                     scratch_slice(span, (*nodes.add(source)).scratch_slot)
                 } else {
                     &node_ref(nodes, source).additional_outputs[output_port - 1]
                 };
-                let value = buffer[0];
+                let value = buffer[src_offset];
                 let id = current.parameter_ports[port_index].0;
                 current.kernel.set_parameter(id, value);
             }
@@ -312,12 +332,16 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     if let Some(aligner) = current.input_aligners[port].as_ref() {
                         return aligner.output(channel, frames);
                     }
+                    let src_offset = span
+                        .sub_offset
+                        .saturating_sub(*span.node_span_origin.add(source));
                     let buffer = if output_port == 0 {
                         scratch_slice(span, (*nodes.add(source)).scratch_slot)
                     } else {
                         &node_ref(nodes, source).additional_outputs[output_port - 1]
                     };
-                    &buffer[channel * max_frames..channel * max_frames + frames]
+                    let start = channel * max_frames + src_offset;
+                    &buffer[start..start + frames]
                 }
             }
         };
@@ -360,7 +384,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 if let Some(bus) =
                     feedback_bus_mut(span.feedback_buses, span.feedback_bus_count, state.bus_slot)
                 {
-                    let write_base = bus.write;
+                    let write_base = bus.write + span.sub_offset;
                     let mask = bus.mask;
                     let additive = bus.has_written;
                     let drive_scale = 1.0 + state.drive * 4.0;
@@ -415,7 +439,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     let sr = f64::from(span.sample_rate.max(1.0));
                     let min_delay = (CONTROL_SUB_BLOCK as f64 + 2.0).max(34.0);
                     let max_delay = (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
-                    let read_origin = bus.write as f64;
+                    let read_origin = (bus.write + span.sub_offset) as f64;
                     let target_r_ms = if state.target_delay_right_ms > 0.0 {
                         state.target_delay_right_ms
                     } else {
@@ -1157,7 +1181,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     }
                     node.process(&mut ctx);
                     if output_signals[..out_count].contains(&SignalKind::Midi) {
-                        custom_midi_count = node.drain_midi_output(&mut midi_out.events);
+                        custom_midi_count = node.drain_midi_output_timed(&mut midi_out.events);
                     }
                 }
                 if out0_is_partials
@@ -1703,6 +1727,7 @@ impl ExecutionPlan {
                     sidechain.map(|[left, right]| [&left[position..at], &right[position..at]]),
                     Some([&mut left_out[position..at], &mut right_out[position..at]]),
                     None,
+                    None,
                     0,
                     position,
                     at - position,
@@ -1851,6 +1876,7 @@ impl ExecutionPlan {
                     [&left_in[position..at], &right_in[position..at]],
                     sidechain.map(|[left, right]| [&left[position..at], &right[position..at]]),
                     Some([&mut left_out[position..at], &mut right_out[position..at]]),
+                    None,
                     None,
                     0,
                     position,
@@ -2030,6 +2056,7 @@ impl ExecutionPlan {
         sidechain: Option<[&'a [f32]; 2]>,
         io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
         input_offset: usize,
+        sub_offset: usize,
         frames: usize,
         transport_span: TransportSpan,
     ) -> SpanContext<'a, 'b, 'c, 'd> {
@@ -2041,6 +2068,8 @@ impl ExecutionPlan {
             node_sleeping: self.node_sleeping.as_mut_ptr(),
             node_output_silent: self.node_output_silent.as_mut_ptr(),
             node_silent_samples: self.node_silent_samples.as_mut_ptr(),
+            node_span_origin: self.node_span_origin.as_ptr(),
+            node_span_len: self.node_span_len.as_ptr(),
             demand_active: self.demand_active.as_ptr(),
             max_frames: self.max_frames,
             sample_rate: self.sample_rate,
@@ -2055,10 +2084,194 @@ impl ExecutionPlan {
                 .as_ref()
                 .map_or(std::ptr::null(), |io| io as *const CompiledIo),
             input_offset,
+            sub_offset,
             frames,
             silence: self.silence.as_ptr(),
             silence_len: self.silence.len(),
         }
+    }
+
+    fn copy_span_outputs(
+        &self,
+        sub_offset: usize,
+        sub_frames: usize,
+        output: Option<[&mut [f32]; 2]>,
+        io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
+    ) {
+        if let (Some(output), Some(out_node)) = (output, self.output_index) {
+            let src_offset = sub_offset.saturating_sub(self.node_span_origin[out_node]);
+            let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
+            output[0][..sub_frames].copy_from_slice(&result[src_offset..src_offset + sub_frames]);
+            output[1][..sub_frames].copy_from_slice(
+                &result[self.max_frames + src_offset..self.max_frames + src_offset + sub_frames],
+            );
+        }
+        if let (Some((outputs, io_out_base)), Some(io)) = (io_output, self.io.as_ref()) {
+            let mut route_index = 0;
+            for (bus, declared) in io.layout.outputs.iter().enumerate() {
+                for channel in 0..declared.channels {
+                    let destination = &mut outputs.channel(bus, channel, route_index)
+                        [io_out_base..io_out_base + sub_frames];
+                    if let Some((node, port, lane)) = io.outputs[route_index] {
+                        let src_offset = sub_offset.saturating_sub(self.node_span_origin[node]);
+                        let source = if port == 0 {
+                            &self.scratch_pool[self.nodes[node].scratch_slot]
+                        } else {
+                            &self.nodes[node].additional_outputs[port - 1]
+                        };
+                        let start = lane * self.max_frames + src_offset;
+                        destination.copy_from_slice(&source[start..start + sub_frames]);
+                    } else {
+                        destination.fill(0.0);
+                    }
+                    route_index += 1;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_sequential_sub_span(
+        &mut self,
+        start_node: usize,
+        sub_offset: usize,
+        sub_frames: usize,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        mut output: Option<[&mut [f32]; 2]>,
+        io_input: Option<&InputBuffers<'_, '_, '_>>,
+        mut io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
+        input_offset: usize,
+        midi_offset: usize,
+    ) {
+        let node_count = self.nodes.len();
+        let transport_span = self.compute_span_for_frames_at(sub_offset, sub_frames);
+        if sub_offset == 0 && start_node == 0 {
+            self.current_transport_span = transport_span;
+        }
+        let mut midi_out = CustomMidiOut::new();
+        for index in start_node..node_count {
+            self.node_span_origin[index] = sub_offset;
+            self.node_span_len[index] = sub_frames;
+            {
+                let span = self.span_context(
+                    input,
+                    sidechain,
+                    io_input,
+                    input_offset,
+                    sub_offset,
+                    sub_frames,
+                    transport_span,
+                );
+                unsafe {
+                    process_node_span(&span, index, &mut midi_out);
+                }
+            }
+            if midi_out.count > 0 {
+                let count = midi_out.count;
+                let mut has_nonzero_offset = false;
+                for item in &mut midi_out.events[..count] {
+                    if item.1 >= sub_frames {
+                        item.1 = sub_frames.saturating_sub(1);
+                    }
+                    if item.1 > 0 {
+                        has_nonzero_offset = true;
+                    }
+                }
+                if !has_nonzero_offset {
+                    self.midi_stack.clear();
+                    for &(port, _offset, ev) in midi_out.events[..count].iter().rev() {
+                        self.push_midi_children(index, port, &[ev]);
+                    }
+                    self.drain_midi_stack(midi_offset);
+                    midi_out.count = 0;
+                } else {
+                    // Stable insertion sort by in-block sample offset (count <= 64, zero alloc).
+                    for i in 1..count {
+                        let key = midi_out.events[i];
+                        let mut j = i;
+                        while j > 0 && midi_out.events[j - 1].1 > key.1 {
+                            midi_out.events[j] = midi_out.events[j - 1];
+                            j -= 1;
+                        }
+                        midi_out.events[j] = key;
+                    }
+                    let events = midi_out.events;
+                    let mut cur = 0usize;
+                    let mut ev_idx = 0usize;
+                    while ev_idx < count {
+                        let ev_at = events[ev_idx].1;
+                        if ev_at > cur {
+                            let chunk = ev_at - cur;
+                            let sub_in = if input[0].is_empty() {
+                                input
+                            } else {
+                                [&input[0][cur..ev_at], &input[1][cur..ev_at]]
+                            };
+                            let sub_sc = sidechain.map(|[l, r]| [&l[cur..ev_at], &r[cur..ev_at]]);
+                            let sub_out = output
+                                .as_mut()
+                                .map(|[l, r]| [&mut l[cur..ev_at], &mut r[cur..ev_at]]);
+                            let sub_io_out = io_output
+                                .as_mut()
+                                .map(|(bufs, base)| (&mut **bufs, *base + cur));
+                            self.render_sequential_sub_span(
+                                index + 1,
+                                sub_offset + cur,
+                                chunk,
+                                sub_in,
+                                sub_sc,
+                                sub_out,
+                                io_input,
+                                sub_io_out,
+                                input_offset + cur,
+                                midi_offset + cur,
+                            );
+                            cur = ev_at;
+                        }
+                        let batch_start = ev_idx;
+                        while ev_idx < count && events[ev_idx].1 == ev_at {
+                            ev_idx += 1;
+                        }
+                        self.midi_stack.clear();
+                        for &(port, _offset, ev) in events[batch_start..ev_idx].iter().rev() {
+                            self.push_midi_children(index, port, &[ev]);
+                        }
+                        self.drain_midi_stack(midi_offset + ev_at);
+                    }
+                    if cur < sub_frames {
+                        let chunk = sub_frames - cur;
+                        let sub_in = if input[0].is_empty() {
+                            input
+                        } else {
+                            [&input[0][cur..sub_frames], &input[1][cur..sub_frames]]
+                        };
+                        let sub_sc =
+                            sidechain.map(|[l, r]| [&l[cur..sub_frames], &r[cur..sub_frames]]);
+                        let sub_out = output
+                            .as_mut()
+                            .map(|[l, r]| [&mut l[cur..sub_frames], &mut r[cur..sub_frames]]);
+                        let sub_io_out = io_output
+                            .as_mut()
+                            .map(|(bufs, base)| (&mut **bufs, *base + cur));
+                        self.render_sequential_sub_span(
+                            index + 1,
+                            sub_offset + cur,
+                            chunk,
+                            sub_in,
+                            sub_sc,
+                            sub_out,
+                            io_input,
+                            sub_io_out,
+                            input_offset + cur,
+                            midi_offset + cur,
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+        self.copy_span_outputs(sub_offset, sub_frames, output, io_output);
     }
 
     // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
@@ -2069,6 +2282,7 @@ impl ExecutionPlan {
         sidechain: Option<[&[f32]; 2]>,
         output: Option<[&mut [f32]; 2]>,
         io_input: Option<&InputBuffers<'_, '_, '_>>,
+        io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
         input_offset: usize,
         midi_offset: usize,
         frames: usize,
@@ -2079,6 +2293,7 @@ impl ExecutionPlan {
             sidechain,
             output,
             io_input,
+            io_output,
             input_offset,
             midi_offset,
             frames,
@@ -2093,6 +2308,7 @@ impl ExecutionPlan {
         sidechain: Option<[&[f32]; 2]>,
         output: Option<[&mut [f32]; 2]>,
         io_input: Option<&InputBuffers<'_, '_, '_>>,
+        io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
         input_offset: usize,
         midi_offset: usize,
         frames: usize,
@@ -2109,6 +2325,7 @@ impl ExecutionPlan {
                 sidechain,
                 output,
                 io_input,
+                io_output,
                 input_offset,
                 midi_offset,
                 frames,
@@ -2121,6 +2338,7 @@ impl ExecutionPlan {
             sidechain,
             output,
             io_input,
+            io_output,
             input_offset,
             midi_offset,
             frames,
@@ -2135,13 +2353,12 @@ impl ExecutionPlan {
         sidechain: Option<[&[f32]; 2]>,
         output: Option<[&mut [f32]; 2]>,
         io_input: Option<&InputBuffers<'_, '_, '_>>,
+        io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
         input_offset: usize,
         midi_offset: usize,
         frames: usize,
     ) {
         assert!(frames <= self.max_frames);
-        let transport_span = self.compute_span_for_frames(frames);
-        self.current_transport_span = transport_span;
         for bus in &mut self.feedback_buses {
             bus.has_written = false;
         }
@@ -2150,11 +2367,16 @@ impl ExecutionPlan {
         }
         let node_count = self.nodes.len();
         if let Some(pool) = pool {
+            let transport_span = self.compute_span_for_frames(frames);
+            self.current_transport_span = transport_span;
+            self.node_span_origin.fill(0);
+            self.node_span_len.fill(frames);
             let span = self.span_context(
                 input,
                 sidechain,
                 io_input,
                 input_offset,
+                0,
                 frames,
                 transport_span,
             );
@@ -2174,32 +2396,20 @@ impl ExecutionPlan {
                 &mut self.parallel_scratch,
                 &task,
             );
+            self.copy_span_outputs(0, frames, output, io_output);
         } else {
-            let mut midi_out = CustomMidiOut::new();
-            for index in 0..node_count {
-                {
-                    let span = self.span_context(
-                        input,
-                        sidechain,
-                        io_input,
-                        input_offset,
-                        frames,
-                        transport_span,
-                    );
-                    unsafe {
-                        process_node_span(&span, index, &mut midi_out);
-                    }
-                }
-                if midi_out.count > 0 {
-                    let count = midi_out.count;
-                    self.midi_stack.clear();
-                    for &(port, ev) in midi_out.events[..count].iter().rev() {
-                        self.push_midi_children(index, port, &[ev]);
-                    }
-                    self.drain_midi_stack(midi_offset);
-                    midi_out.count = 0;
-                }
-            }
+            self.render_sequential_sub_span(
+                0,
+                0,
+                frames,
+                input,
+                sidechain,
+                output,
+                io_input,
+                io_output,
+                input_offset,
+                midi_offset,
+            );
         }
         for bus in &mut self.feedback_buses {
             if !bus.has_written {
@@ -2210,11 +2420,6 @@ impl ExecutionPlan {
                 }
             }
             bus.write = (bus.write + frames) & bus.mask;
-        }
-        if let (Some(output), Some(out_node)) = (output, self.output_index) {
-            let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
-            output[0][..frames].copy_from_slice(&result[..frames]);
-            output[1][..frames].copy_from_slice(&result[self.max_frames..self.max_frames + frames]);
         }
     }
 }

@@ -1346,9 +1346,404 @@ fn clap_hosts_real_manifold_clap_library_inside_execution_plan() {
             plan.parameter_target(2, first_parameter.id).is_some(),
             "host parameter readback missing"
         );
-        let _ = plan.latency_samples();
+        // Verify generic manifold-node-v1 resource port (OPAQUE_STATE) & meter(0)
+        // on the real self-hosted Manifold.clap instance!
+        assert!(plan.node_meter(2, 0).is_some());
+        assert!(plan.apply_node_command(2, manifold_host_clap::CMD_SNAPSHOT_STATE, &[]));
+        let (meta_len, data_len) = plan
+            .export_node_resource(
+                2,
+                0,
+                manifold_node::resource::OPAQUE_STATE,
+                0,
+                &mut [],
+                &mut [],
+            )
+            .expect("probe OPAQUE_STATE size on Manifold.clap");
+        assert_eq!(meta_len, 2);
+        assert!(data_len > 0);
+        let mut meta = vec![0.0f32; meta_len];
+        let mut data = vec![0.0f32; data_len];
+        let (mw, dw) = plan
+            .export_node_resource(
+                2,
+                0,
+                manifold_node::resource::OPAQUE_STATE,
+                0,
+                &mut meta,
+                &mut data,
+            )
+            .expect("export OPAQUE_STATE from Manifold.clap");
+        assert_eq!((mw, dw), (2, data_len));
+        assert!(
+            plan.load_node_resource(2, 0, manifold_node::resource::OPAQUE_STATE, &meta, &data,)
+        );
+
+        // Verify zero-alloc live hot-swap via transfer_live_state_from.
+        let mut plan_b = compile_plan(&registry, &spec);
+        let transferred = plan_b.transfer_live_state_from(&mut plan);
+        assert!(
+            transferred >= 1,
+            "expected HostedPluginNode to transfer live state"
+        );
+        let _ = plan_b.latency_samples();
         drop(backend);
         drop(plan);
+        drop(plan_b);
         drop(library);
     }
+}
+
+/// Multi-bus mock backend (2 stereo inputs, 2 stereo outputs) verifying typed multi-bus
+/// routing, TempoMap TransportSpan forwarding, OPAQUE_STATE resource port, meter(0), and
+/// live state transfer without any bespoke core backdoors.
+struct DualBusMockBackend {
+    info: HostedPluginInfo,
+    params: Vec<manifold_host_clap::HostedParamInfo>,
+    gain_bus0: f64,
+    gain_bus1: f64,
+    last_bpm: f64,
+    active: bool,
+    processing: bool,
+}
+
+impl DualBusMockBackend {
+    fn new() -> Self {
+        Self {
+            info: HostedPluginInfo {
+                id: "test.dual-bus".into(),
+                name: "Dual Bus Mock".into(),
+                vendor: "Manifold Test".into(),
+                version: "1.0.0".into(),
+                audio_inputs: 2,
+                audio_outputs: 2,
+                supports_midi_in: false,
+                supports_midi_out: false,
+            },
+            params: vec![
+                manifold_host_clap::HostedParamInfo {
+                    id: 1,
+                    name: "gain0".into(),
+                    module: String::new(),
+                    min: 0.0,
+                    max: 2.0,
+                    default: 1.0,
+                    stepped: false,
+                    automatable: true,
+                    readonly: false,
+                },
+                manifold_host_clap::HostedParamInfo {
+                    id: 2,
+                    name: "gain1".into(),
+                    module: String::new(),
+                    min: 0.0,
+                    max: 2.0,
+                    default: 0.5,
+                    stepped: false,
+                    automatable: true,
+                    readonly: false,
+                },
+            ],
+            gain_bus0: 1.0,
+            gain_bus1: 0.5,
+            last_bpm: 0.0,
+            active: false,
+            processing: false,
+        }
+    }
+}
+
+impl HostedPluginBackend for DualBusMockBackend {
+    fn info(&self) -> &HostedPluginInfo {
+        &self.info
+    }
+    fn parameters(&self) -> &[manifold_host_clap::HostedParamInfo] {
+        &self.params
+    }
+    fn activate(
+        &mut self,
+        _sr: f64,
+        _min: u32,
+        _max: u32,
+    ) -> Result<(), manifold_host_clap::HostedPluginError> {
+        self.active = true;
+        Ok(())
+    }
+    fn deactivate(&mut self) {
+        self.processing = false;
+        self.active = false;
+    }
+    fn start_processing(&mut self) -> Result<(), manifold_host_clap::HostedPluginError> {
+        self.processing = true;
+        Ok(())
+    }
+    fn stop_processing(&mut self) {
+        self.processing = false;
+    }
+    fn process(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        _midi_in: &[(usize, EventKind)],
+        param_changes: &[(u32, f64)],
+        _midi_out: &mut Vec<(usize, EventKind)>,
+        transport: TransportState,
+        frames: usize,
+    ) {
+        for &(id, value) in param_changes {
+            if id == 1 {
+                self.gain_bus0 = value;
+            } else if id == 2 {
+                self.gain_bus1 = value;
+            }
+        }
+        if transport.valid {
+            self.last_bpm = transport.tempo_bpm;
+        }
+        assert!(inputs.len() >= 4 && outputs.len() >= 4);
+        let g0 = self.gain_bus0 as f32;
+        let g1 = self.gain_bus1 as f32;
+        for i in 0..frames {
+            // Bus 0 output = bus 0 input * g0
+            outputs[0][i] = inputs[0][i] * g0;
+            outputs[1][i] = inputs[1][i] * g0;
+            // Bus 1 output = bus 1 input * g1
+            outputs[2][i] = inputs[2][i] * g1;
+            outputs[3][i] = inputs[3][i] * g1;
+        }
+    }
+    fn set_parameter_immediate(&mut self, id: u32, value: f64) -> bool {
+        match id {
+            1 => self.gain_bus0 = value,
+            2 => self.gain_bus1 = value,
+            _ => return false,
+        }
+        true
+    }
+    fn get_parameter(&self, id: u32) -> Option<f64> {
+        match id {
+            1 => Some(self.gain_bus0),
+            2 => Some(self.gain_bus1),
+            _ => None,
+        }
+    }
+    fn latency_samples(&self) -> u32 {
+        0
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(0)
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>, manifold_host_clap::HostedPluginError> {
+        let mut bytes = Vec::with_capacity(24);
+        bytes.extend_from_slice(&self.gain_bus0.to_le_bytes());
+        bytes.extend_from_slice(&self.gain_bus1.to_le_bytes());
+        bytes.extend_from_slice(&self.last_bpm.to_le_bytes());
+        Ok(bytes)
+    }
+    fn load_state(&mut self, bytes: &[u8]) -> Result<(), manifold_host_clap::HostedPluginError> {
+        if bytes.len() != 24 {
+            return Err(manifold_host_clap::HostedPluginError::StateLoadFailed);
+        }
+        self.gain_bus0 = f64::from_le_bytes(bytes[0..8].try_into().unwrap());
+        self.gain_bus1 = f64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        self.last_bpm = f64::from_le_bytes(bytes[16..24].try_into().unwrap());
+        Ok(())
+    }
+    fn is_processing(&self) -> bool {
+        self.processing
+    }
+    fn take_main_thread_requests(&self) -> manifold_host_clap::HostedMainThreadRequests {
+        Default::default()
+    }
+    fn flush_main_thread_callbacks(&mut self) {}
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn hosted_plugin_multibus_ports_opaque_state_meter_and_live_swap() {
+    let prototype = DualBusMockBackend::new();
+    let factory = HostedPluginFactory::new(
+        prototype.info().clone(),
+        prototype.parameters().to_vec(),
+        || Ok(DualBusMockBackend::new()),
+    )
+    .unwrap();
+    let spec = Arc::new(factory.spec().clone());
+    assert_eq!(spec.inputs.len(), 2);
+    assert_eq!(spec.inputs[0].name, "audio");
+    assert_eq!(spec.inputs[1].name, "audio_1");
+    assert_eq!(spec.outputs.len(), 2);
+    assert_eq!(spec.outputs[0].name, "out");
+    assert_eq!(spec.outputs[1].name, "out_1");
+
+    let mut registry = NodeRegistry::new();
+    registry.register(factory).unwrap();
+
+    // Wire InputRaw -> bus 0, InputSidechain -> bus 1; sum bus 0 + bus 1 into Output.
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::InputRaw,
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::InputSidechain,
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Custom {
+                    spec: spec.clone(),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 4,
+                kind: NodeKind::Sum2 {
+                    gain_a: 1.0,
+                    gain_b: 1.0,
+                },
+            },
+            NodeSpec {
+                id: 5,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 3,
+                input_port: 1,
+            },
+            Connection {
+                from: 3,
+                output_port: 0,
+                to: 4,
+                input_port: 0,
+            },
+            Connection {
+                from: 3,
+                output_port: 1,
+                to: 4,
+                input_port: 1,
+            },
+            Connection {
+                from: 4,
+                output_port: 0,
+                to: 5,
+                input_port: 0,
+            },
+        ],
+    };
+
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 64, false, None, &registry)
+        .unwrap();
+    let map = manifold_node::TempoMap::new(
+        vec![manifold_node::TempoPoint {
+            ppq: 0.0,
+            bpm: 137.5,
+            curve: manifold_node::TempoCurve::Step,
+        }],
+        Vec::new(),
+    )
+    .unwrap();
+    plan.set_tempo_map(Some(map));
+    plan.set_transport(TransportState {
+        playing: true,
+        tempo_bpm: 120.0,
+        ppq_position: 0.0,
+        bar_start_ppq: 0.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        valid: true,
+    });
+    assert!(plan.set_parameter(3, 1, 0.25));
+    assert!(plan.set_parameter(3, 2, 0.75));
+
+    let main_in = [0.4f32; 64];
+    let sc_in = [0.2f32; 64];
+    let mut out_l = [0.0f32; 64];
+    let mut out_r = [0.0f32; 64];
+    plan.process_with_sidechain(
+        [&main_in, &main_in],
+        [&sc_in, &sc_in],
+        [&mut out_l, &mut out_r],
+    );
+
+    // Bus 0: 0.4 * 0.25 = 0.10; Bus 1: 0.2 * 0.75 = 0.15; Sum = 0.25!
+    assert!((out_l[0] - 0.25).abs() < 1e-6, "got {}", out_l[0]);
+    assert!((out_r[0] - 0.25).abs() < 1e-6, "got {}", out_r[0]);
+    // Meter(0) reports bus 0 output peak (0.10).
+    let meter0 = plan.node_meter(3, 0).expect("meter(0)");
+    assert!((meter0 - 0.10).abs() < 1e-5, "got meter0={meter0}");
+
+    // Export OPAQUE_STATE through generic manifold-node-v1 resource port!
+    assert!(plan.apply_node_command(3, manifold_host_clap::CMD_SNAPSHOT_STATE, &[]));
+    let (ml, dl) = plan
+        .export_node_resource(
+            3,
+            0,
+            manifold_node::resource::OPAQUE_STATE,
+            0,
+            &mut [],
+            &mut [],
+        )
+        .unwrap();
+    assert_eq!((ml, dl), (2, 12)); // 24 bytes = 12 floats
+    let mut meta = [0.0f32; 2];
+    let mut data = [0.0f32; 12];
+    let (mw, dw) = plan
+        .export_node_resource(
+            3,
+            0,
+            manifold_node::resource::OPAQUE_STATE,
+            0,
+            &mut meta,
+            &mut data,
+        )
+        .unwrap();
+    assert_eq!((mw, dw), (2, 12));
+    let mut decoded = Vec::new();
+    assert!(manifold_node::resource::decode_opaque_bytes(
+        &meta,
+        &data,
+        &mut decoded
+    ));
+    let bpm_seen = f64::from_le_bytes(decoded[16..24].try_into().unwrap());
+    assert!(
+        (bpm_seen - 137.5).abs() < 1e-9,
+        "TempoMap BPM should reach hosted plugin via TransportSpan, got {bpm_seen}"
+    );
+
+    // Load exported OPAQUE_STATE into a fresh plan via generic load_node_resource.
+    let mut fresh = graph
+        .compile_with_registry(48_000.0, 64, false, None, &registry)
+        .unwrap();
+    assert!(fresh.load_node_resource(3, 0, manifold_node::resource::OPAQUE_STATE, &meta, &data,));
+    fresh.process_with_sidechain(
+        [&main_in, &main_in],
+        [&sc_in, &sc_in],
+        [&mut out_l, &mut out_r],
+    );
+    assert!((out_l[0] - 0.25).abs() < 1e-6);
+
+    // Live hot-swap transfers the active plugin instance O(1) without losing params!
+    let mut swapped = graph
+        .compile_with_registry(48_000.0, 64, false, None, &registry)
+        .unwrap();
+    assert_eq!(swapped.transfer_live_state_from(&mut fresh), 1);
+    swapped.process_with_sidechain(
+        [&main_in, &main_in],
+        [&sc_in, &sc_in],
+        [&mut out_l, &mut out_r],
+    );
+    assert!((out_l[0] - 0.25).abs() < 1e-6);
 }

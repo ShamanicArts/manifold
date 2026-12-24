@@ -930,6 +930,23 @@ pub trait CustomNode: Send + 'static {
         0
     }
 
+    /// Drain MIDI events emitted by this node with exact in-block sample offsets.
+    /// Writes `(output_port, sample_offset, event)` tuples into `out` where
+    /// `sample_offset` is 0-based relative to the start of the most recent
+    /// `process` block (`0..frames`). Must never allocate or lock.
+    ///
+    /// Default delegates to [`Self::drain_midi_output`] at `sample_offset = 0`,
+    /// preserving full compatibility with existing custom nodes.
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let mut scratch = [(0usize, EventKind::AllNotesOff); 64];
+        let limit = out.len().min(scratch.len());
+        let count = self.drain_midi_output(&mut scratch[..limit]);
+        for (dst, &(port, event)) in out[..count].iter_mut().zip(&scratch[..count]) {
+            *dst = (port, 0, event);
+        }
+        count
+    }
+
     fn meter(&self, _band: usize) -> Option<f32> {
         None
     }

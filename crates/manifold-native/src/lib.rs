@@ -11,6 +11,7 @@ pub use manifold_core::descriptor_catalog::{
     ParameterChoice, ParameterDescriptor, ParameterScale, PortDescriptor, PortDirection,
 };
 use manifold_core::events::{EventError, TimedEvent};
+pub use manifold_core::graph::AudioWorkerPool;
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
     AudioBus, InputBinding, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers,
@@ -59,14 +60,15 @@ pub mod track_freeze;
 pub mod visual_analysis;
 
 pub use offline_bounce::{
-    OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer, SampleEncoding,
-    StemBounceReport, StemRenderTarget, TailPolicy,
+    OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer,
+    ProcessorStemTarget, SampleEncoding, StemBounceReport, StemRenderTarget, TailPolicy,
+    TimelineAutomationRamp, TimelineMidiEvent,
 };
 pub use pack_port::PackPort;
 pub use retirement_ring::WaitFreeRetirementRing;
 pub use track_freeze::{
-    FreezableTrack, FreezeCleanupPolicy, FreezeProvenance, FrozenTrack, FrozenTrackArtifact,
-    TrackFreezeError, TrackFreezeState, freeze_track,
+    FreezableTrack, FreezeCleanupPolicy, FreezeProvenance, FrozenProcessor, FrozenTrack,
+    FrozenTrackArtifact, TrackFreezeError, TrackFreezeState, freeze_track,
 };
 pub mod project;
 
@@ -615,6 +617,154 @@ impl NativeProcessor {
         data: &[f32],
     ) -> bool {
         self.plan.load_node_resource(node, slot, kind, meta, data)
+    }
+
+    /// Apply a node-defined command between process blocks through the generic
+    /// `manifold-node-v1` command port.
+    pub fn apply_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        self.plan.apply_node_command(node, opcode, args)
+    }
+
+    /// Off-callback readback of a typed resource slice (or `(total_meta, total_data)`
+    /// size probe when both output slices are empty) through `manifold-node-v1`.
+    pub fn export_resource(
+        &self,
+        node: NodeId,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        self.plan
+            .export_node_resource(node, slot, kind, offset, meta_out, data_out)
+    }
+
+    /// Bind `target` to `source`'s prepared resource in `slot` without copying.
+    pub fn share_node_resource(&mut self, source: NodeId, target: NodeId, slot: u32) -> bool {
+        self.plan.share_node_resource(source, target, slot)
+    }
+
+    /// Attach or clear a piecewise [`manifold_core::TempoMap`] driving per-block
+    /// [`manifold_core::TransportSpan`] evaluation.
+    pub fn set_tempo_map(&mut self, map: Option<manifold_core::TempoMap>) {
+        self.plan.set_tempo_map(map);
+    }
+
+    pub fn tempo_map(&self) -> Option<&manifold_core::TempoMap> {
+        self.plan.tempo_map()
+    }
+
+    pub fn set_transport_loop_ppq(&mut self, loop_ppq: Option<(f64, f64)>) {
+        self.plan.set_transport_loop_ppq(loop_ppq);
+    }
+
+    pub fn set_transport_sample(&mut self, sample: u64) {
+        self.plan.set_transport_sample(sample);
+    }
+
+    pub fn transport_sample(&self) -> u64 {
+        self.plan.transport_sample()
+    }
+
+    pub fn transport_span(&self) -> manifold_core::TransportSpan {
+        self.plan.transport_span()
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.plan.sample_rate()
+    }
+
+    pub fn max_frames(&self) -> usize {
+        self.max_frames
+    }
+
+    /// Default MIDI/event target node in this prepared graph (`MidiInput` if
+    /// present, else the first active event-accepting node).
+    pub fn default_event_node(&self) -> Option<NodeId> {
+        self.plan.default_event_node()
+    }
+
+    pub fn parallel_dag_max_width(&self) -> usize {
+        self.plan.parallel_dag_max_width()
+    }
+
+    pub fn plan(&self) -> &ExecutionPlan {
+        &self.plan
+    }
+
+    pub fn plan_mut(&mut self) -> &mut ExecutionPlan {
+        &mut self.plan
+    }
+
+    /// Render one host block across `pool` workers using the compiled graph's
+    /// static parallel DAG. Falls back cleanly to sequential execution when the
+    /// pool has zero workers, the DAG is narrow, or custom MIDI outputs are routed.
+    pub fn process_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        block: AudioBlock<'_>,
+    ) -> Result<(), NativeError> {
+        if self.plan.io_layout().is_some() {
+            return Err(NativeError::Io(IoError::DeclaredBusesRequired));
+        }
+        let AudioBlock {
+            main,
+            sidechain,
+            output,
+            events,
+        } = block;
+        let frames = output[0].len();
+        if frames > self.max_frames {
+            return Err(NativeError::BlockTooLarge);
+        }
+        if output[1].len() != frames
+            || main.is_some_and(|bus| bus.iter().any(|channel| channel.len() != frames))
+            || sidechain.is_some_and(|bus| bus.iter().any(|channel| channel.len() != frames))
+        {
+            return Err(NativeError::ChannelLengthMismatch);
+        }
+        if frames == 0 {
+            return if events.is_empty() {
+                Ok(())
+            } else {
+                Err(NativeError::Event(EventError::OffsetOutOfRange))
+            };
+        }
+        let input = main.unwrap_or([&self.silence[..frames], &self.silence[..frames]]);
+        if let Some(sc) = sidechain {
+            if events.is_empty() {
+                self.plan
+                    .process_parallel_with_sidechain(pool, input, sc, output, frames);
+                Ok(())
+            } else {
+                // Validate and execute sequentially when sidechain + timed events are both active.
+                self.plan
+                    .process_with_events_sidechain(input, Some(sc), output, events)
+                    .map_err(NativeError::Event)
+            }
+        } else {
+            self.plan
+                .process_parallel_with_events(pool, input, output, events, frames)
+                .map_err(NativeError::Event)
+        }
+    }
+
+    /// Parallel multi-bus counterpart to [`Self::process_io`] across `pool` workers.
+    pub fn process_io_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        inputs: &InputBuffers<'_, '_, '_>,
+        outputs: &mut OutputBuffers<'_, '_, '_>,
+        events: &[TimedEvent],
+        frames: usize,
+    ) -> Result<(), NativeError> {
+        if frames > self.max_frames {
+            return Err(NativeError::BlockTooLarge);
+        }
+        self.plan
+            .process_io_parallel(pool, inputs, outputs, events, frames)
+            .map_err(NativeError::Io)
     }
 
     pub fn load_main_temporal_frames(

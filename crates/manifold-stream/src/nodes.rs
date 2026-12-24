@@ -5,11 +5,12 @@
 //! bounded slots off the audio thread; `process` reads/writes the lock-free SPSC
 //! rings with zero heap allocations, zero locks, and zero syscalls.
 
+use std::any::Any;
 use std::sync::Mutex;
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, GraphError, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities, NodeRegistry,
 };
 
 use crate::backend::StreamFormat;
@@ -19,6 +20,10 @@ use crate::worker::{PlaybackStream, RecordStream};
 
 pub const STREAM_PLAYER_TYPE_ID: &str = "manifold/stream-player";
 pub const STREAM_RECORDER_TYPE_ID: &str = "manifold/stream-recorder";
+/// Command opcode for [`StreamPlayerNode::apply_command`]: seek to frame (`args = [frame]` or `[lo_u24, hi_u24]`).
+pub const CMD_SEEK: u32 = 1;
+/// Command opcode for [`StreamPlayerNode::apply_command`]: set loop range (`args = [start_frame, end_frame]`).
+pub const CMD_SET_LOOP_RANGE: u32 = 2;
 
 const PLAYER_HISTORY_FRAMES: usize = 8192;
 const PLAYER_CACHE_MARGIN: usize = 2048;
@@ -116,6 +121,16 @@ impl StreamPlayerSource {
         }
     }
 
+    pub fn set_loop_range(&mut self, loop_start: u64, loop_end: u64) -> bool {
+        match self {
+            Self::Looped(stream) => {
+                stream.set_loop_range(loop_start, loop_end);
+                true
+            }
+            Self::Playback(_) => false,
+        }
+    }
+
     pub fn playhead_frame(&self) -> Option<u64> {
         match self {
             Self::Playback(_) => None,
@@ -155,7 +170,7 @@ impl StreamPlayerSource {
 /// Real-time playback custom node. `process` is allocation-, lock-, and
 /// syscall-free.
 pub struct StreamPlayerNode {
-    source: StreamPlayerSource,
+    source: Option<StreamPlayerSource>,
     format: StreamFormat,
     source_channels: usize,
     play: bool,
@@ -188,6 +203,17 @@ impl StreamPlayerNode {
         if source_channels == 0 || source_channels > 2 {
             return Err(GraphError::InvalidPreparation);
         }
+        let mut node = Self::dormant(sample_rate, max_frames)?;
+        node.source = Some(source);
+        node.format = format;
+        node.source_channels = source_channels;
+        Ok(node)
+    }
+
+    /// Builds a dormant player without an attached stream handle, ready to
+    /// inherit a live stream via [`CustomNode::transfer_state_from`] during an
+    /// atomic live-graph hot-swap. Off-audio preparation only.
+    pub fn dormant(sample_rate: f32, max_frames: usize) -> Result<Self, GraphError> {
         let warp = WarpEngine::new(2, f64::from(sample_rate), max_frames)
             .map_err(|_| GraphError::InvalidPreparation)?;
         let cache_capacity = PLAYER_HISTORY_FRAMES
@@ -195,9 +221,14 @@ impl StreamPlayerNode {
             .saturating_add(PLAYER_CACHE_MARGIN);
         let cache = vec![0.0f32; cache_capacity.saturating_mul(2)];
         Ok(Self {
-            source,
-            format,
-            source_channels,
+            source: None,
+            format: StreamFormat {
+                sample_rate: sample_rate.max(1.0).round() as u32,
+                channels: 2,
+                total_frames: 0,
+                bits_per_sample: 32,
+            },
+            source_channels: 2,
             play: true,
             gain_db: 0.0,
             gain: 1.0,
@@ -222,12 +253,17 @@ impl StreamPlayerNode {
     }
 
     pub fn source_underruns(&self) -> u64 {
-        self.underruns.saturating_add(self.source.underruns())
+        let source_underruns = self
+            .source
+            .as_ref()
+            .map_or(0, StreamPlayerSource::underruns);
+        self.underruns.saturating_add(source_underruns)
     }
 
     pub fn memory_bytes(&self) -> usize {
         self.source
-            .memory_bytes()
+            .as_ref()
+            .map_or(0, StreamPlayerSource::memory_bytes)
             .saturating_add(self.warp.memory_bytes())
             .saturating_add(self.cache.len() * std::mem::size_of::<f32>())
     }
@@ -306,10 +342,13 @@ impl StreamPlayerNode {
             let want = free.clamp(1, PLAYER_READ_CHUNK_FRAMES);
             let offset = self.cache_len;
             let capacity = self.cache_capacity;
+            let Some(source) = self.source.as_mut() else {
+                break;
+            };
             let got = if self.source_channels == 1 {
                 let got = {
                     let mut views = [&mut self.cache[offset..offset + want]];
-                    self.source.read_planar(&mut views, want)
+                    source.read_planar(&mut views, want)
                 };
                 if got > 0 {
                     let (left, right) = self.cache.split_at_mut(capacity);
@@ -322,10 +361,10 @@ impl StreamPlayerNode {
                     &mut left[offset..offset + want],
                     &mut right[offset..offset + want],
                 ];
-                self.source.read_planar(&mut views, want)
+                source.read_planar(&mut views, want)
             };
             if got == 0 {
-                if !self.source.is_playback_eof() && !self.source.is_playback_seeking() {
+                if !source.is_playback_eof() && !source.is_playback_seeking() {
                     self.underruns = self.underruns.saturating_add(1);
                 }
                 break;
@@ -344,7 +383,7 @@ impl StreamPlayerNode {
 
     fn process_block(&mut self, out: &mut [&mut [f32]; 2], frames: usize) {
         let frames = frames.min(out[0].len()).min(out[1].len());
-        if !self.play || frames == 0 {
+        if !self.play || frames == 0 || self.source.is_none() {
             Self::zero_output(out, frames);
             self.last_peak = 0.0;
             return;
@@ -352,23 +391,31 @@ impl StreamPlayerNode {
         self.activate_cache_if_needed();
         let direct_fast = !self.cache_active && self.warp_mode == 0;
         if direct_fast {
-            let got = if self.source_channels == 1 {
-                let got = {
-                    let mut views = [&mut *out[0]];
-                    self.source.read_planar(&mut views, frames)
+            let (got, is_eof, is_seeking) = {
+                let Some(source) = self.source.as_mut() else {
+                    Self::zero_output(out, frames);
+                    self.last_peak = 0.0;
+                    return;
                 };
-                if got > 0 {
+                let got = if self.source_channels == 1 {
+                    let got = {
+                        let mut views = [&mut *out[0]];
+                        source.read_planar(&mut views, frames)
+                    };
+                    if got > 0 {
+                        let (left, right) = out.split_at_mut(1);
+                        right[0][..got].copy_from_slice(&left[0][..got]);
+                    }
+                    got
+                } else {
                     let (left, right) = out.split_at_mut(1);
-                    right[0][..got].copy_from_slice(&left[0][..got]);
-                }
-                got
-            } else {
-                let (left, right) = out.split_at_mut(1);
-                let mut views = [&mut *left[0], &mut *right[0]];
-                self.source.read_planar(&mut views, frames)
+                    let mut views = [&mut *left[0], &mut *right[0]];
+                    source.read_planar(&mut views, frames)
+                };
+                (got, source.is_playback_eof(), source.is_playback_seeking())
             };
             if got < frames {
-                if !self.source.is_playback_eof() && !self.source.is_playback_seeking() {
+                if !is_eof && !is_seeking {
                     self.underruns = self.underruns.saturating_add(1);
                 }
                 for channel in out.iter_mut() {
@@ -378,8 +425,12 @@ impl StreamPlayerNode {
             self.stream_read_frames = self.stream_read_frames.saturating_add(got as u64);
             self.cursor = self.stream_read_frames as f64;
             self.apply_gain_and_meter(out, frames);
-            if self.loop_enabled && got > 0 && self.source.is_playback_eof() {
-                self.source.request_seek(0);
+            if self.loop_enabled
+                && got > 0
+                && is_eof
+                && let Some(source) = self.source.as_mut()
+            {
+                source.request_seek(0);
                 self.stream_read_frames = 0;
                 self.cursor = 0.0;
             }
@@ -387,8 +438,15 @@ impl StreamPlayerNode {
         }
 
         let cache_end = self.cache_base.saturating_add(self.cache_len as i64) as f64;
-        if self.loop_enabled && self.source.is_playback_eof() && self.cursor >= cache_end {
-            self.source.request_seek(0);
+        if self.loop_enabled
+            && self
+                .source
+                .as_ref()
+                .is_some_and(StreamPlayerSource::is_playback_eof)
+            && self.cursor >= cache_end
+            && let Some(source) = self.source.as_mut()
+        {
+            source.request_seek(0);
             self.stream_read_frames = 0;
             self.cache_base = 0;
             self.cache_len = 0;
@@ -450,7 +508,9 @@ impl CustomNode for StreamPlayerNode {
             }
             2 => {
                 self.loop_enabled = value >= 0.5;
-                self.source.set_loop_enabled(self.loop_enabled);
+                if let Some(source) = self.source.as_mut() {
+                    source.set_loop_enabled(self.loop_enabled);
+                }
             }
             3 => {
                 self.speed = value.clamp(0.25, 4.0);
@@ -486,7 +546,8 @@ impl CustomNode for StreamPlayerNode {
                 } else {
                     let position = self
                         .source
-                        .playhead_frame()
+                        .as_ref()
+                        .and_then(StreamPlayerSource::playhead_frame)
                         .map(|frame| frame as f64)
                         .unwrap_or(self.cursor);
                     (position / total as f64).clamp(0.0, 1.0) as f32
@@ -499,7 +560,9 @@ impl CustomNode for StreamPlayerNode {
     }
 
     fn reset(&mut self) {
-        self.source.request_seek(0);
+        if let Some(source) = self.source.as_mut() {
+            source.request_seek(0);
+        }
         self.last_peak = 0.0;
         self.underruns = 0;
         self.cache_active = false;
@@ -510,6 +573,80 @@ impl CustomNode for StreamPlayerNode {
         self.cache.fill(0.0);
         self.warp.reset();
         self.activate_cache_if_needed();
+    }
+
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        let Some(source) = self.source.as_mut() else {
+            return false;
+        };
+        match opcode {
+            CMD_SEEK => {
+                if args.is_empty() || !args[0].is_finite() || args[0] < 0.0 {
+                    return false;
+                }
+                let target = if args.len() >= 2 && args[1].is_finite() && args[1] >= 0.0 {
+                    let lo = args[0].round() as u64;
+                    let hi = args[1].round() as u64;
+                    lo.saturating_add(hi.saturating_mul(16_777_216))
+                } else {
+                    args[0].round() as u64
+                };
+                source.request_seek(target);
+                self.cache_base = target as i64;
+                self.cache_len = 0;
+                self.stream_read_frames = target;
+                self.cursor = target as f64;
+                self.warp.reset();
+                true
+            }
+            CMD_SET_LOOP_RANGE => {
+                if args.len() < 2
+                    || !args[0].is_finite()
+                    || !args[1].is_finite()
+                    || args[0] < 0.0
+                    || args[1] < 0.0
+                {
+                    return false;
+                }
+                let start = args[0].round() as u64;
+                let end = args[1].round() as u64;
+                source.set_loop_range(start, end)
+            }
+            _ => false,
+        }
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        if self.source.is_none() && prev.source.is_some() {
+            std::mem::swap(&mut self.source, &mut prev.source);
+            self.format = prev.format;
+            self.source_channels = prev.source_channels;
+            self.last_peak = prev.last_peak;
+            self.underruns = prev.underruns;
+            self.cache_active = prev.cache_active;
+            self.cache_base = prev.cache_base;
+            self.cache_len = prev.cache_len;
+            self.stream_read_frames = prev.stream_read_frames;
+            self.cursor = prev.cursor;
+            if self.cache.len() == prev.cache.len() {
+                std::mem::swap(&mut self.cache, &mut prev.cache);
+                self.cache_capacity = prev.cache_capacity;
+                std::mem::swap(&mut self.warp, &mut prev.warp);
+            } else {
+                self.cache_len = 0;
+                self.cache_active = false;
+                self.warp.reset();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
     }
 
     fn tail_samples(&self) -> Option<u32> {
@@ -559,6 +696,14 @@ impl CustomNodeFactory for StreamPlayerFactory {
         &self.spec
     }
 
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities {
+            transfers_state: true,
+            transfers_live_state: true,
+            ..NodeCapabilities::NONE
+        }
+    }
+
     fn prepare(
         &self,
         config: &CustomNodeConfig,
@@ -570,26 +715,31 @@ impl CustomNodeFactory for StreamPlayerFactory {
                 .slots
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slots.is_empty() {
+                return Err(GraphError::InvalidPreparation);
+            }
             if let Some(index) = config.get("streamIndex") {
                 if !index.is_finite() || index < 0.0 {
                     return Err(GraphError::InvalidPreparation);
                 }
                 let index = index.round() as usize;
-                slots
-                    .get_mut(index)
-                    .and_then(Option::take)
-                    .ok_or(GraphError::InvalidPreparation)?
+                if index >= slots.len() {
+                    return Err(GraphError::InvalidPreparation);
+                }
+                // If already claimed by a live plan, prepare a dormant node so
+                // `ExecutionPlan::transfer_live_state_from` can carry the live
+                // stream across a hot-swap without failing graph preparation.
+                slots[index].take()
+            } else if let Some(position) = slots.iter().position(Option::is_some) {
+                slots[position].take()
             } else {
-                let position = slots
-                    .iter()
-                    .position(Option::is_some)
-                    .ok_or(GraphError::InvalidPreparation)?;
-                slots[position]
-                    .take()
-                    .ok_or(GraphError::InvalidPreparation)?
+                None
             }
         };
-        let mut node = StreamPlayerNode::new(source, sample_rate, max_frames)?;
+        let mut node = match source {
+            Some(source) => StreamPlayerNode::new(source, sample_rate, max_frames)?,
+            None => StreamPlayerNode::dormant(sample_rate, max_frames)?,
+        };
         if let Some(play) = config.get("play") {
             node.set_parameter(0, play as f32);
         }
@@ -612,7 +762,7 @@ impl CustomNodeFactory for StreamPlayerFactory {
 /// Real-time recording custom node with stereo pass-through. `process` is
 /// allocation-, lock-, and syscall-free.
 pub struct StreamRecorderNode {
-    stream: RecordStream,
+    stream: Option<RecordStream>,
     channels: usize,
     record: bool,
     passthrough: bool,
@@ -628,7 +778,7 @@ impl StreamRecorderNode {
             return Err(GraphError::InvalidPreparation);
         }
         Ok(Self {
-            stream,
+            stream: Some(stream),
             channels,
             record: false,
             passthrough: true,
@@ -636,16 +786,28 @@ impl StreamRecorderNode {
         })
     }
 
-    pub fn format(&self) -> StreamFormat {
-        self.stream.format()
+    /// Builds a dormant recorder ready to inherit an active [`RecordStream`]
+    /// via [`CustomNode::transfer_state_from`] during a live graph hot-swap.
+    pub fn dormant() -> Self {
+        Self {
+            stream: None,
+            channels: 2,
+            record: false,
+            passthrough: true,
+            last_peak: 0.0,
+        }
+    }
+
+    pub fn format(&self) -> Option<StreamFormat> {
+        self.stream.as_ref().map(RecordStream::format)
     }
 
     pub fn memory_bytes(&self) -> usize {
-        self.stream.memory_bytes()
+        self.stream.as_ref().map_or(0, RecordStream::memory_bytes)
     }
 
     pub fn overruns(&self) -> u64 {
-        self.stream.overruns()
+        self.stream.as_ref().map_or(0, RecordStream::overruns)
     }
 }
 
@@ -670,13 +832,16 @@ impl CustomNode for StreamRecorderNode {
                     peak = peak.max(r.abs());
                 }
             }
-            if self.record && frames > 0 {
+            if self.record
+                && frames > 0
+                && let Some(stream) = self.stream.as_mut()
+            {
                 if self.channels == 1 {
                     let views = [&in_l[..frames]];
-                    let _ = self.stream.write_planar(&views, frames);
+                    let _ = stream.write_planar(&views, frames);
                 } else {
                     let views = [&in_l[..frames], &in_r[..frames]];
-                    let _ = self.stream.write_planar(&views, frames);
+                    let _ = stream.write_planar(&views, frames);
                 }
             }
             if self.passthrough {
@@ -721,13 +886,30 @@ impl CustomNode for StreamRecorderNode {
         match band {
             0 => Some(self.last_peak),
             1 => Some(if self.record { 1.0 } else { 0.0 }),
-            2 => Some(self.stream.overruns() as f32),
+            2 => Some(self.overruns() as f32),
             _ => None,
         }
     }
 
     fn reset(&mut self) {
         self.last_peak = 0.0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        if self.stream.is_none() && prev.stream.is_some() {
+            std::mem::swap(&mut self.stream, &mut prev.stream);
+            self.channels = prev.channels;
+            self.last_peak = prev.last_peak;
+            return true;
+        }
+        false
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
     }
 }
 
@@ -755,6 +937,18 @@ impl CustomNodeFactory for StreamRecorderFactory {
         &self.spec
     }
 
+    fn always_active(&self) -> bool {
+        true
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities {
+            transfers_state: true,
+            transfers_live_state: true,
+            ..NodeCapabilities::NONE
+        }
+    }
+
     fn prepare(
         &self,
         config: &CustomNodeConfig,
@@ -766,26 +960,28 @@ impl CustomNodeFactory for StreamRecorderFactory {
                 .slots
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slots.is_empty() {
+                return Err(GraphError::InvalidPreparation);
+            }
             if let Some(index) = config.get("streamIndex") {
                 if !index.is_finite() || index < 0.0 {
                     return Err(GraphError::InvalidPreparation);
                 }
                 let index = index.round() as usize;
-                slots
-                    .get_mut(index)
-                    .and_then(Option::take)
-                    .ok_or(GraphError::InvalidPreparation)?
+                if index >= slots.len() {
+                    return Err(GraphError::InvalidPreparation);
+                }
+                slots[index].take()
+            } else if let Some(position) = slots.iter().position(Option::is_some) {
+                slots[position].take()
             } else {
-                let position = slots
-                    .iter()
-                    .position(Option::is_some)
-                    .ok_or(GraphError::InvalidPreparation)?;
-                slots[position]
-                    .take()
-                    .ok_or(GraphError::InvalidPreparation)?
+                None
             }
         };
-        let mut node = StreamRecorderNode::new(stream)?;
+        let mut node = match stream {
+            Some(stream) => StreamRecorderNode::new(stream)?,
+            None => StreamRecorderNode::dormant(),
+        };
         if let Some(record) = config.get("record") {
             node.set_parameter(0, record as f32);
         }

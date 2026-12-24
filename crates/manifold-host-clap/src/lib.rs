@@ -14,4 +14,4 @@ pub use backend::{
     HostedPluginError, HostedPluginInfo,
 };
 pub use clap_host::{ClapHostBackend, ClapLibrary};
-pub use node::{HostedPluginFactory, HostedPluginNode};
+pub use node::{CMD_FLUSH_MAIN_THREAD, CMD_SNAPSHOT_STATE, HostedPluginFactory, HostedPluginNode};

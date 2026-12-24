@@ -720,3 +720,317 @@ fn warped_player_loops_at_eof_without_underruns() {
     drop(plan);
     drop(worker);
 }
+
+#[test]
+fn stream_player_and_recorder_survive_live_graph_hot_swap_via_transfer_live_state_from() {
+    let dir = TestDir::new("stream-nodes-hot-swap");
+    let total_frames = BLOCK_FRAMES * 8;
+    let source_interleaved = make_track_interleaved(0, total_frames);
+    let source_path = dir.path("source.wav");
+    write_wav(&source_path, &source_interleaved, total_frames);
+
+    let record_path = dir.path("recorded.wav");
+    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
+    let playback = register_playback(&worker, &source_path);
+    let writer = WavWriter::create(
+        &record_path,
+        SAMPLE_RATE,
+        CHANNELS_U16,
+        WavSampleFormat::Float32,
+    )
+    .unwrap();
+    let record_stream = worker.register_record(writer).unwrap();
+
+    let player_factory = StreamPlayerFactory::from_playback(vec![playback]);
+    let player_spec = Arc::new(player_factory.spec().clone());
+    let recorder_factory = StreamRecorderFactory::with_stream(record_stream);
+    let recorder_spec = Arc::new(recorder_factory.spec().clone());
+
+    let mut registry = NodeRegistry::new();
+    registry.register(player_factory).unwrap();
+    registry.register(recorder_factory).unwrap();
+
+    let build_graph = |extra_gain: bool| {
+        let player_cfg = CustomNodeConfig::new().with("streamIndex", 0.0);
+        let rec_cfg = CustomNodeConfig::new()
+            .with("streamIndex", 0.0)
+            .with("record", 1.0);
+        let mut nodes = vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::Custom {
+                    spec: player_spec.clone(),
+                    config: player_cfg,
+                },
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Custom {
+                    spec: recorder_spec.clone(),
+                    config: rec_cfg,
+                },
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Output,
+            },
+        ];
+        let connections = if extra_gain {
+            nodes.push(NodeSpec {
+                id: 4,
+                kind: NodeKind::FixedGain { gain: 1.0 },
+            });
+            vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ]
+        } else {
+            vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ]
+        };
+        GraphDescription { nodes, connections }
+    };
+
+    let mut plan_a = build_graph(false)
+        .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
+        .unwrap();
+
+    let zero = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_l = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_r = vec![0.0f32; BLOCK_FRAMES];
+    let mut captured_l = Vec::with_capacity(total_frames);
+    let mut captured_r = Vec::with_capacity(total_frames);
+
+    for _ in 0..4 {
+        plan_a.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        captured_l.extend_from_slice(&out_l);
+        captured_r.extend_from_slice(&out_r);
+    }
+
+    // Re-prepare a modified graph against the SAME registry while plan_a holds the live streams!
+    let mut plan_b = build_graph(true)
+        .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
+        .unwrap();
+    let transferred = plan_b.transfer_live_state_from(&mut plan_a);
+    assert!(
+        transferred >= 2,
+        "expected both stream-player and stream-recorder to transfer state, got {transferred}"
+    );
+    drop(plan_a);
+
+    for _ in 0..4 {
+        plan_b.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        captured_l.extend_from_slice(&out_l);
+        captured_r.extend_from_slice(&out_r);
+    }
+    drop(plan_b);
+    drop(worker);
+
+    let recorded = read_wav(&record_path, total_frames);
+    for frame in 0..total_frames {
+        assert_eq!(captured_l[frame], source_interleaved[frame * 2]);
+        assert_eq!(captured_r[frame], source_interleaved[frame * 2 + 1]);
+        assert_eq!(recorded[frame * 2], source_interleaved[frame * 2]);
+        assert_eq!(recorded[frame * 2 + 1], source_interleaved[frame * 2 + 1]);
+    }
+}
+
+#[test]
+fn stream_recorder_runs_when_unrouted_with_idle_sleep_enabled() {
+    let dir = TestDir::new("stream-recorder-always-active");
+    let total_frames = BLOCK_FRAMES * 4;
+    let record_path = dir.path("side-tap.wav");
+    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
+    let writer = WavWriter::create(
+        &record_path,
+        SAMPLE_RATE,
+        CHANNELS_U16,
+        WavSampleFormat::Float32,
+    )
+    .unwrap();
+    let record_stream = worker.register_record(writer).unwrap();
+
+    let recorder_factory = StreamRecorderFactory::with_stream(record_stream);
+    assert!(recorder_factory.always_active());
+    let recorder_spec = Arc::new(recorder_factory.spec().clone());
+    let mut registry = NodeRegistry::new();
+    registry.register(recorder_factory).unwrap();
+
+    let rec_cfg = CustomNodeConfig::new().with("record", 1.0);
+    // Side-tap: InputRaw -> Output AND InputRaw -> StreamRecorder (unrouted output!)
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::InputRaw,
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Custom {
+                    spec: recorder_spec,
+                    config: rec_cfg,
+                },
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            },
+        ],
+    };
+    let mut plan = graph
+        .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
+        .unwrap();
+    plan.set_idle_sleep(true);
+
+    let input_interleaved = make_track_interleaved(2, total_frames);
+    let mut out_l = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_r = vec![0.0f32; BLOCK_FRAMES];
+    for block in 0..4 {
+        let mut in_l = vec![0.0f32; BLOCK_FRAMES];
+        let mut in_r = vec![0.0f32; BLOCK_FRAMES];
+        for i in 0..BLOCK_FRAMES {
+            let f = block * BLOCK_FRAMES + i;
+            in_l[i] = input_interleaved[f * 2];
+            in_r[i] = input_interleaved[f * 2 + 1];
+        }
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+    }
+    drop(plan);
+    drop(worker);
+
+    let recorded = read_wav(&record_path, total_frames);
+    assert_eq!(recorded, input_interleaved);
+}
+
+#[test]
+fn stream_player_apply_node_command_seeks_and_sets_loop_range() {
+    let dir = TestDir::new("stream-player-commands");
+    let total_frames = 4096usize;
+    let mut source_interleaved = Vec::with_capacity(total_frames * CHANNELS);
+    for frame in 0..total_frames {
+        let v = (frame as f32 + 1.0) / 8192.0;
+        source_interleaved.push(v);
+        source_interleaved.push(-v);
+    }
+    let source_path = dir.path("ramp.wav");
+    write_wav(&source_path, &source_interleaved, total_frames);
+
+    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
+    let active = worker
+        .register_playback(WavReader::open(&source_path).unwrap())
+        .unwrap();
+    let preroll = worker
+        .register_playback(WavReader::open(&source_path).unwrap())
+        .unwrap();
+    let looped = manifold_stream::LoopedPlaybackStream::new(
+        active,
+        preroll,
+        manifold_stream::LoopPlaybackConfig {
+            loop_start: 0,
+            loop_end: 2048,
+            crossfade_frames: 0,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert!(looped.wait_for_prefill(Duration::from_secs(5)));
+
+    let player_factory = StreamPlayerFactory::from_looped(vec![looped]);
+    let player_spec = Arc::new(player_factory.spec().clone());
+    let mut registry = NodeRegistry::new();
+    registry.register(player_factory).unwrap();
+
+    let cfg = CustomNodeConfig::new().with("loopEnabled", 1.0);
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::Custom {
+                    spec: player_spec,
+                    config: cfg,
+                },
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![Connection {
+            from: 1,
+            output_port: 0,
+            to: 2,
+            input_port: 0,
+        }],
+    };
+    let mut plan = graph
+        .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
+        .unwrap();
+
+    // Update loop range and seek to frame 1536 through generic apply_node_command.
+    assert!(plan.apply_node_command(1, manifold_stream::CMD_SET_LOOP_RANGE, &[1024.0, 2048.0]));
+    assert!(plan.apply_node_command(1, manifold_stream::CMD_SEEK, &[1536.0]));
+
+    let zero = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_l = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_r = vec![0.0f32; BLOCK_FRAMES];
+    // Wait for async seek ack by pumping briefly.
+    let mut first_nonzero = None;
+    for _ in 0..40 {
+        plan.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        if let Some(&v) = out_l.iter().find(|v| v.abs() > 1e-6) {
+            first_nonzero = Some(v);
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let val = first_nonzero.expect("expected audio after CMD_SEEK");
+    let expected = (1536.0 + 1.0) / 8192.0;
+    assert!(
+        (val - expected).abs() < 1e-5,
+        "expected seek to frame 1536 ({expected}), got {val}"
+    );
+    drop(plan);
+    drop(worker);
+}

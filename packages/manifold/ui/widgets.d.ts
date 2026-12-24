@@ -3,11 +3,12 @@
  * @module
  */
 
-import type { CompactSliderSpec, mountCompactSlider } from './compact-slider.js';
-import type { DropdownOption, DropdownSpec, DropdownHandle, mountDropdown } from './dropdown.js';
+import type { CompactSliderSpec } from './compact-slider.js';
+import type { DropdownOption, DropdownSpec, DropdownHandle } from './dropdown.js';
 import type { PalettePair } from './theme.js';
 
-export { mountCompactSlider, mountDropdown };
+export { mountCompactSlider } from './compact-slider.js';
+export { mountDropdown } from './dropdown.js';
 export type { CompactSliderSpec, DropdownOption, DropdownSpec, DropdownHandle };
 
 /** Constant `MANIFOLD_PALETTE` defining manifold palette for Manifold. */

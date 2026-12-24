@@ -15,6 +15,7 @@ pub mod presentation;
 pub mod protocol;
 pub mod simd;
 pub mod tempo_map;
+pub mod timeline;
 
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].
@@ -46,6 +47,89 @@ pub mod resource {
     /// `meta` = `[sustain_idx, loop_start_idx, loop_end_idx]`,
     /// `data` = packed `[time_0_1, value_0_1, curve_neg1_1, ...]` (3 floats per point, up to 16).
     pub const MSEG_POINTS: u32 = 9;
+    /// Opaque binary plugin/node state serialized through the generic `f32` resource port.
+    ///
+    /// - `meta = [lo_u16 as f32, hi_u16 as f32]` encodes the exact `u32` byte length
+    ///   (`byte_len = lo | (hi << 16)`).
+    /// - `data` packs 2 bytes per `f32` as `f32::from(u16::from_le_bytes([b0, b1]))`,
+    ///   using strictly finite integer values in `0.0..=65535.0` so payloads are
+    ///   lossless and NaN-free across Rust, Wasm, and JS/JSON transports.
+    pub const OPAQUE_STATE: u32 = 10;
+
+    /// Number of `f32` elements needed to pack `byte_len` bytes into [`OPAQUE_STATE`].
+    #[inline]
+    pub const fn opaque_state_float_len(byte_len: usize) -> usize {
+        byte_len.div_ceil(2)
+    }
+
+    /// Encode a byte length into the 2-float metadata slice for [`OPAQUE_STATE`].
+    #[inline]
+    pub fn encode_opaque_meta(byte_len: usize) -> [f32; 2] {
+        let len_u32 = byte_len.min(u32::MAX as usize) as u32;
+        [(len_u32 & 0xFFFF) as f32, ((len_u32 >> 16) & 0xFFFF) as f32]
+    }
+
+    /// Decode the byte length from [`OPAQUE_STATE`] metadata.
+    #[inline]
+    pub fn decode_opaque_meta(meta: &[f32]) -> Option<usize> {
+        if meta.len() < 2 || !meta[0].is_finite() || !meta[1].is_finite() {
+            return None;
+        }
+        if meta[0] < 0.0 || meta[0] > 65_535.0 || meta[1] < 0.0 || meta[1] > 65_535.0 {
+            return None;
+        }
+        let lo = meta[0].round() as u32;
+        let hi = meta[1].round() as u32;
+        Some(((hi << 16) | lo) as usize)
+    }
+
+    /// Pack `bytes` into `out` starting at float offset `float_offset` (each float
+    /// stores 2 little-endian bytes). Returns the number of floats written.
+    pub fn encode_opaque_bytes_at(bytes: &[u8], float_offset: usize, out: &mut [f32]) -> usize {
+        let total_floats = opaque_state_float_len(bytes.len());
+        if float_offset >= total_floats || out.is_empty() {
+            return 0;
+        }
+        let count = (total_floats - float_offset).min(out.len());
+        for (i, dst) in out[..count].iter_mut().enumerate() {
+            let byte_idx = (float_offset + i) * 2;
+            let b0 = bytes.get(byte_idx).copied().unwrap_or(0);
+            let b1 = bytes.get(byte_idx + 1).copied().unwrap_or(0);
+            *dst = f32::from(u16::from_le_bytes([b0, b1]));
+        }
+        count
+    }
+
+    /// Decode an [`OPAQUE_STATE`] `(meta, data)` pair into `out` (cleared first).
+    /// Returns `false` if metadata is invalid, floats are non-finite/out-of-range,
+    /// or `data` is shorter than required for the declared byte length.
+    pub fn decode_opaque_bytes(meta: &[f32], data: &[f32], out: &mut Vec<u8>) -> bool {
+        let Some(byte_len) = decode_opaque_meta(meta) else {
+            return false;
+        };
+        let required_floats = opaque_state_float_len(byte_len);
+        if data.len() < required_floats {
+            return false;
+        }
+        for &word_f in &data[..required_floats] {
+            if !word_f.is_finite() || !(0.0..=65_535.0).contains(&word_f) {
+                return false;
+            }
+        }
+        out.clear();
+        out.reserve(byte_len);
+        for &word_f in &data[..required_floats] {
+            let word = word_f.round() as u16;
+            let [b0, b1] = word.to_le_bytes();
+            if out.len() < byte_len {
+                out.push(b0);
+            }
+            if out.len() < byte_len {
+                out.push(b1);
+            }
+        }
+        true
+    }
 }
 
 pub type NodeId = u64;
@@ -230,6 +314,10 @@ pub use presentation::{
 pub use tempo_map::{
     BarBeatPosition, MeterPoint, TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan,
 };
+pub use timeline::{
+    BlockClipSlice, FadeCurve, PunchWindow, TimelineClip, TransportLoopSlice, fade_gain,
+    slice_clip_for_block, split_block_for_transport_loop,
+};
 
 #[cfg(test)]
 mod tests {
@@ -274,5 +362,55 @@ mod tests {
             assert!(span.valid);
             assert_eq!(span.bar_start_ppq, 0.0);
         }
+    }
+
+    #[test]
+    fn opaque_state_resource_round_trips_odd_even_empty_and_chunked_payloads() {
+        let cases: &[&[u8]] = &[
+            &[],
+            &[0xFF],
+            &[0x00, 0xFF, 0x7F, 0x80, 0xAB, 0xCD, 0xEF],
+            &(0..=255u8).collect::<Vec<_>>(),
+        ];
+        for payload in cases {
+            let meta = resource::encode_opaque_meta(payload.len());
+            assert_eq!(resource::decode_opaque_meta(&meta), Some(payload.len()));
+            let total_floats = resource::opaque_state_float_len(payload.len());
+            let mut packed = vec![0.0f32; total_floats];
+            // Pack in small chunks to verify offset handling.
+            let mut offset = 0usize;
+            while offset < total_floats {
+                let end = (offset + 5).min(total_floats);
+                let written =
+                    resource::encode_opaque_bytes_at(payload, offset, &mut packed[offset..end]);
+                assert_eq!(written, end - offset);
+                offset = end;
+            }
+            assert!(
+                packed
+                    .iter()
+                    .all(|v| v.is_finite() && (0.0..=65_535.0).contains(v))
+            );
+            let mut decoded = Vec::new();
+            assert!(resource::decode_opaque_bytes(&meta, &packed, &mut decoded));
+            assert_eq!(&decoded, payload);
+        }
+        // Reject corrupt / truncated / non-finite payloads.
+        let mut out = Vec::new();
+        assert!(!resource::decode_opaque_bytes(
+            &[4.0, 0.0],
+            &[0.0],
+            &mut out
+        ));
+        assert!(!resource::decode_opaque_bytes(
+            &[2.0, 0.0],
+            &[f32::NAN],
+            &mut out
+        ));
+        assert!(!resource::decode_opaque_bytes(
+            &[2.0, 0.0],
+            &[70_000.0],
+            &mut out
+        ));
     }
 }

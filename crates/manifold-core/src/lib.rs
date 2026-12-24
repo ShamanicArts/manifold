@@ -59,7 +59,7 @@ pub mod ring_modulator;
 pub mod short_delay;
 pub mod signal_analysis;
 pub mod slew_limiter;
-pub mod timeline;
+pub use manifold_node::timeline;
 pub mod voice;
 pub mod voice_allocator;
 pub mod wave_add_oscillator;

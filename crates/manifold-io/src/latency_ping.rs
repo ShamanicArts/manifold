@@ -74,6 +74,11 @@ impl DuplexLatencyPing {
         self.capture_filled
     }
 
+    /// Filled portion of the captured duplex return buffer (`0..capture_filled`).
+    pub fn capture_samples(&self) -> &[f32] {
+        &self.capture[..self.capture_filled]
+    }
+
     pub fn is_capture_complete(&self) -> bool {
         self.capture_filled >= self.capture.len()
     }
@@ -192,6 +197,56 @@ impl DuplexLatencyPing {
             polarity_inverted: best_dot < 0.0,
             snr_db: snr_db as f32,
         })
+    }
+
+    /// Compute the signed normalized cross-correlation curve at every lag
+    /// `0..=max_lag` (clamped to `out.len()` and captured length) without
+    /// heap allocation. Uses the exact same normalized inner product as
+    /// [`Self::analyze`]. Returns the number of lag samples written into `out`.
+    pub fn correlation_curve(&self, max_lag: usize, out: &mut [f32]) -> usize {
+        if self.capture_filled < PROBE_LEN || out.is_empty() {
+            return 0;
+        }
+        let probe = &self.probe;
+        let probe_energy: f64 = probe
+            .iter()
+            .map(|sample| {
+                let value = *sample as f64;
+                value * value
+            })
+            .sum();
+        if probe_energy <= 0.0 {
+            return 0;
+        }
+        let available_lags = self
+            .capture_filled
+            .min(self.capture.len())
+            .saturating_sub(PROBE_LEN)
+            .min(self.max_search_frames)
+            .min(max_lag);
+        let count = (available_lags + 1).min(out.len());
+        for (lag, dst) in out[..count].iter_mut().enumerate() {
+            let window = &self.capture[lag..lag + PROBE_LEN];
+            let mut dot = 0.0f64;
+            let mut energy = 0.0f64;
+            let mut finite = true;
+            for (template, captured) in probe.iter().zip(window.iter()) {
+                if !captured.is_finite() {
+                    finite = false;
+                    break;
+                }
+                let t = *template as f64;
+                let c = *captured as f64;
+                dot += t * c;
+                energy += c * c;
+            }
+            *dst = if !finite || energy <= 1e-20 {
+                0.0
+            } else {
+                (dot / (probe_energy * energy).sqrt()).clamp(-1.0, 1.0) as f32
+            };
+        }
+        count
     }
 }
 
