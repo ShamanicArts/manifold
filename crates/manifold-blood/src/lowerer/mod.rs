@@ -3035,8 +3035,21 @@ fn lower_rust_dsp_to_blood_inner(
         }
         if matches!(
             name.as_str(),
-            "processing_state" | "restore_processing_state"
+            "processing_state" | "restore_processing_state" | "drain_midi_output_with_offsets"
         ) {
+            continue;
+        }
+        if methods[name].sig.inputs.iter().any(|arg| {
+            matches!(
+                arg,
+                FnArg::Typed(pt)
+                    if matches!(
+                        &*pt.ty,
+                        Type::Path(tp)
+                            if tp.path.segments.last().is_some_and(|s| s.ident == "TransportSpan")
+                    )
+            )
+        }) {
             continue;
         }
         if matches!(

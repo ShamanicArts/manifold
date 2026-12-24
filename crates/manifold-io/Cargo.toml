@@ -3,6 +3,7 @@ name = "manifold-io"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "MIT-clean opt-in host audio and MIDI I/O ports, lock-free MIDI alignment, and duplex latency calibration for Manifold."
 repository = "https://github.com/ShamanicArts/manifold"
 keywords = ["audio", "dsp", "midi", "latency", "manifold"]

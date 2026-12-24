@@ -352,8 +352,176 @@ impl ClipPlayer {
         output: [&mut [f32]; 2],
     ) {
         let frames = output[0].len();
-        let span = transport.to_span(frames, f64::from(self.sample_rate));
-        self.process_planar_with_span(gate, span, output);
+        let [out_l, out_r] = output;
+        if self.pcm_l.is_empty() {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.meter_peak = 0.0;
+            return;
+        }
+
+        // Quantized PPQ launch check (legacy constant-BPM transport path).
+        if self.armed_launch {
+            if !transport.valid || !transport.playing {
+                self.trigger_now();
+            } else {
+                let beat = transport.ppq_position.floor() as i64;
+                let beats_per_bar = (transport.time_sig_num.max(1) as f64)
+                    * (4.0 / (transport.time_sig_den.max(1) as f64));
+                let bar = (transport.ppq_position / beats_per_bar.max(1.0)).floor();
+                let fire = match self.quantize {
+                    1 => beat != self.last_quant_beat,
+                    2 => !self.has_quant_state || bar != self.last_quant_bar_anchor,
+                    _ => true,
+                };
+                if fire {
+                    self.trigger_now();
+                }
+            }
+        }
+        if transport.valid {
+            self.last_quant_beat = transport.ppq_position.floor() as i64;
+            let beats_per_bar = (transport.time_sig_num.max(1) as f64)
+                * (4.0 / (transport.time_sig_den.max(1) as f64));
+            self.last_quant_bar_anchor = (transport.ppq_position / beats_per_bar.max(1.0)).floor();
+            self.has_quant_state = true;
+        }
+
+        let start = self.start_frame();
+        let end = self.end_frame();
+        let region_len = (end - start).max(1.0);
+        let bpm_ratio = if self.clip_bpm > 1.0 && transport.valid && transport.tempo_bpm > 1.0 {
+            transport.tempo_bpm / (self.clip_bpm as f64)
+        } else {
+            1.0
+        };
+        let step =
+            (self.source_rate as f64 / self.sample_rate as f64) * (self.speed as f64) * bpm_ratio;
+        let dir = if self.loop_mode == 2 { -1.0 } else { 1.0 };
+        let gain = 10.0_f32.powf(self.gain_db / 20.0);
+        let fade_samples = ((self.fade_ms * 0.001) * self.source_rate) as f64;
+        let max_idx = self.pcm_l.len() - 1;
+        let mut pk = 0.0f32;
+
+        if self.region_start_beat >= 0.0 && transport.valid {
+            if !self.play_requested || !transport.playing {
+                self.is_playing = false;
+                out_l.fill(0.0);
+                out_r.fill(0.0);
+                self.meter_peak = 0.0;
+                return;
+            }
+            let bpm = if transport.tempo_bpm > 1.0 {
+                transport.tempo_bpm
+            } else {
+                120.0
+            };
+            let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
+            let reg_start = f64::from(self.region_start_beat);
+            let reg_len_beats = f64::from(self.region_length_beats).max(0.25);
+            let reg_end = reg_start + reg_len_beats;
+            let frames_per_beat =
+                (self.source_rate as f64 * (60.0 / bpm)) * (self.speed as f64) * bpm_ratio;
+            let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
+            let mut any_playing = false;
+
+            for i in 0..frames {
+                let ppq = transport.ppq_position + beats_per_sample * i as f64;
+                if ppq < reg_start || ppq >= reg_end {
+                    out_l[i] = 0.0;
+                    out_r[i] = 0.0;
+                    continue;
+                }
+                let local_beats = ppq - reg_start;
+                let offset_frames = local_beats * frames_per_beat;
+                let pos = if self.loop_mode == 1 {
+                    let p = start + offset_frames;
+                    if p >= end {
+                        out_l[i] = 0.0;
+                        out_r[i] = 0.0;
+                        continue;
+                    }
+                    p
+                } else if self.loop_mode == 2 {
+                    end - 1.0 - offset_frames.rem_euclid(region_len)
+                } else {
+                    start + offset_frames.rem_euclid(region_len)
+                };
+                any_playing = true;
+                self.playhead = pos;
+                let clamped = pos.clamp(start, (end - 1.0).max(start));
+                let i0 = (clamped.floor() as usize).min(max_idx);
+                let i1 = (i0 + 1).min(max_idx);
+                let frac = (clamped - clamped.floor()) as f32;
+                let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
+                let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+                if reg_fade_beats > 1e-6 {
+                    let env = (local_beats / reg_fade_beats)
+                        .min((reg_end - ppq) / reg_fade_beats)
+                        .clamp(0.0, 1.0) as f32;
+                    l *= env;
+                    r *= env;
+                }
+                l *= gain;
+                r *= gain;
+                out_l[i] = l;
+                out_r[i] = r;
+                pk = pk.max(l.abs()).max(r.abs());
+            }
+            self.is_playing = any_playing;
+            self.meter_peak = pk;
+            return;
+        }
+
+        for i in 0..frames {
+            if let Some(g) = gate {
+                let gv = g[i];
+                if gv >= 0.5 && self.prev_gate < 0.5 {
+                    self.trigger_now();
+                }
+                self.prev_gate = gv;
+            }
+            if !self.is_playing {
+                out_l[i] = 0.0;
+                out_r[i] = 0.0;
+                continue;
+            }
+
+            let pos = self.playhead.clamp(start, (end - 1.0).max(start));
+            let i0 = (pos.floor() as usize).min(max_idx);
+            let i1 = (i0 + 1).min(max_idx);
+            let frac = (pos - pos.floor()) as f32;
+            let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
+            let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+
+            if fade_samples > 1.0 {
+                let dist_start = pos - start;
+                let dist_end = (end - pos).max(0.0);
+                let env = (dist_start / fade_samples)
+                    .min(dist_end / fade_samples)
+                    .clamp(0.0, 1.0) as f32;
+                l *= env;
+                r *= env;
+            }
+
+            l *= gain;
+            r *= gain;
+            out_l[i] = l;
+            out_r[i] = r;
+            pk = pk.max(l.abs()).max(r.abs());
+
+            self.playhead += dir * step;
+            if dir > 0.0 && self.playhead >= end {
+                if self.loop_mode == 1 {
+                    self.is_playing = false;
+                } else {
+                    self.playhead = start + (self.playhead - end) % region_len;
+                }
+            } else if dir < 0.0 && self.playhead < start {
+                self.playhead = end - (start - self.playhead) % region_len;
+            }
+        }
+        self.meter_peak = pk;
     }
 
     pub fn process_planar_with_span(
