@@ -236,9 +236,13 @@ impl LoopbackShared {
             let frames_written = self.frames_written;
             for (channel_index, history) in self.history.iter_mut().enumerate() {
                 let source_channel = channel_index % output_channels;
-                for sample_index in 0..frames {
+                for (sample_index, &sample) in self.output_buffers[source_channel]
+                    .iter()
+                    .enumerate()
+                    .take(frames)
+                {
                     let target = (frames_written + sample_index as u64) % history_len;
-                    history[target as usize] = self.output_buffers[source_channel][sample_index];
+                    history[target as usize] = sample;
                 }
             }
         }
