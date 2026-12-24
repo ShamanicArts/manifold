@@ -24,6 +24,7 @@ use crate::audio::{
 const COMMON_SAMPLE_RATES: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 192_000];
 const MAX_CHANNELS: usize = 32;
 const MIN_SCRATCH_FRAMES: usize = 4096;
+const MAX_BUFFER_FRAMES: usize = 65_536;
 
 #[repr(align(64))]
 struct CachePaddedAtomicUsize(AtomicUsize);
@@ -118,6 +119,12 @@ impl DuplexCaptureRing {
             .store(read.wrapping_add(to_read), Ordering::Release);
         to_read == frames
     }
+
+    /// Clear buffered positions while both producer and consumer streams are stopped.
+    fn reset_while_stopped(&self) {
+        self.write_pos.0.store(0, Ordering::Release);
+        self.read_pos.0.store(0, Ordering::Release);
+    }
 }
 
 /// Hardware [`AudioIoBackend`] backed by [`cpal`].
@@ -152,12 +159,30 @@ impl CpalAudioBackend {
             .host
             .devices()
             .map_err(|e| AudioIoError::StreamLost(e.to_string()))?;
+        let mut id_fallback: Option<Device> = None;
         for device in devices {
+            let supports_dir = if want_output {
+                device.supports_output()
+            } else {
+                device.supports_input()
+            };
             let matches_id = device.id().ok().is_some_and(|d| d.to_string() == id);
+            if matches_id {
+                if supports_dir {
+                    return Ok(device);
+                }
+                if id_fallback.is_none() {
+                    id_fallback = Some(device);
+                }
+                continue;
+            }
             let matches_name = device.description().ok().is_some_and(|d| d.name() == id);
-            if matches_id || matches_name {
+            if matches_name && supports_dir {
                 return Ok(device);
             }
+        }
+        if let Some(dev) = id_fallback {
+            return Ok(dev);
         }
         Err(AudioIoError::DeviceNotFound(id.to_string()))
     }
@@ -623,6 +648,22 @@ fn build_input_only_stream(
             err_fn,
             None,
         ),
+        SampleFormat::I32 => device.build_input_stream(
+            stream_cfg,
+            move |data: &[i32], _| {
+                scratch.process_input_only_block(data, &mut callback, &telemetry);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::F64 => device.build_input_stream(
+            stream_cfg,
+            move |data: &[f64], _| {
+                scratch.process_input_only_block(data, &mut callback, &telemetry);
+            },
+            err_fn,
+            None,
+        ),
         _ => {
             return Err(AudioIoError::InvalidConfig(format!(
                 "unsupported cpal input sample format: {format:?}"
@@ -637,6 +678,7 @@ pub struct CpalAudioStream {
     config: AudioStreamConfig,
     input_stream: Option<Stream>,
     output_stream: Option<Stream>,
+    capture_ring: Option<Arc<DuplexCaptureRing>>,
     running: bool,
     telemetry: Arc<TelemetryCounters>,
     stream_lost: Arc<AtomicBool>,
@@ -678,6 +720,9 @@ impl AudioIoBackend for CpalAudioBackend {
         if config.sample_rate == 0 {
             return Err(AudioIoError::UnsupportedSampleRate(config.sample_rate));
         }
+        if config.buffer_frames > MAX_BUFFER_FRAMES {
+            return Err(AudioIoError::UnsupportedBufferSize(config.buffer_frames));
+        }
         if config.input_channels == 0 && config.output_channels == 0 {
             return Err(AudioIoError::UnsupportedChannelCount);
         }
@@ -708,7 +753,7 @@ impl AudioIoBackend for CpalAudioBackend {
         ));
         let stream_lost = Arc::new(AtomicBool::new(false));
 
-        let (input_stream, output_stream) =
+        let (input_stream, output_stream, capture_ring) =
             if config.output_channels > 0 && config.input_channels > 0 {
                 let out_dev = self.find_device(&config.device_id, true)?;
                 let in_dev = self.find_device(&config.device_id, false)?;
@@ -732,13 +777,13 @@ impl AudioIoBackend for CpalAudioBackend {
                     out_fmt,
                     OutputStreamParts {
                         scratch,
-                        capture_ring: Some(ring),
+                        capture_ring: Some(Arc::clone(&ring)),
                         callback,
                         telemetry: Arc::clone(&telemetry),
                         stream_lost: Arc::clone(&stream_lost),
                     },
                 )?;
-                (Some(in_s), Some(out_s))
+                (Some(in_s), Some(out_s), Some(ring))
             } else if config.output_channels > 0 {
                 let out_dev = self.find_device(&config.device_id, true)?;
                 let (out_cfg, out_fmt) = select_sample_format(&out_dev, true, &config)?;
@@ -754,7 +799,7 @@ impl AudioIoBackend for CpalAudioBackend {
                         stream_lost: Arc::clone(&stream_lost),
                     },
                 )?;
-                (None, Some(out_s))
+                (None, Some(out_s), None)
             } else {
                 let in_dev = self.find_device(&config.device_id, false)?;
                 let (in_cfg, in_fmt) = select_sample_format(&in_dev, false, &config)?;
@@ -767,13 +812,14 @@ impl AudioIoBackend for CpalAudioBackend {
                     Arc::clone(&telemetry),
                     Arc::clone(&stream_lost),
                 )?;
-                (Some(in_s), None)
+                (Some(in_s), None, None)
             };
 
         Ok(Box::new(CpalAudioStream {
             config,
             input_stream,
             output_stream,
+            capture_ring,
             running: false,
             telemetry,
             stream_lost,
@@ -786,17 +832,25 @@ impl AudioStreamHandle for CpalAudioStream {
         if self.running {
             return Err(AudioIoError::AlreadyRunning);
         }
+        if let Some(ring) = &self.capture_ring {
+            ring.reset_while_stopped();
+        }
+        // Clear stream_lost BEFORE starting streams so an immediate error
+        // callback on a freshly started stream can never be overwritten.
+        self.stream_lost.store(false, Ordering::Release);
         if let Some(stream) = &self.input_stream {
             stream
                 .play()
                 .map_err(|e| AudioIoError::StreamLost(format!("input play failed: {e}")))?;
         }
-        if let Some(stream) = &self.output_stream {
-            stream
-                .play()
-                .map_err(|e| AudioIoError::StreamLost(format!("output play failed: {e}")))?;
+        if let Some(stream) = &self.output_stream
+            && let Err(e) = stream.play()
+        {
+            if let Some(input) = &self.input_stream {
+                let _ = input.pause();
+            }
+            return Err(AudioIoError::StreamLost(format!("output play failed: {e}")));
         }
-        self.stream_lost.store(false, Ordering::Release);
         self.running = true;
         Ok(())
     }
@@ -828,21 +882,142 @@ impl AudioStreamHandle for CpalAudioStream {
     }
 
     fn recover_if_lost(&mut self) -> Result<bool, AudioIoError> {
-        if !self.stream_lost.swap(false, Ordering::AcqRel) {
+        if !self.stream_lost.load(Ordering::Acquire) {
             return Ok(false);
         }
         if self.running {
-            if let Some(stream) = &self.input_stream {
-                stream
-                    .play()
-                    .map_err(|e| AudioIoError::StreamLost(e.to_string()))?;
-            }
             if let Some(stream) = &self.output_stream {
-                stream
-                    .play()
-                    .map_err(|e| AudioIoError::StreamLost(e.to_string()))?;
+                let _ = stream.pause();
             }
+            if let Some(stream) = &self.input_stream {
+                let _ = stream.pause();
+            }
+            if let Some(ring) = &self.capture_ring {
+                ring.reset_while_stopped();
+            }
+            self.stream_lost.store(false, Ordering::Release);
+            if let Some(stream) = &self.input_stream
+                && let Err(e) = stream.play()
+            {
+                self.stream_lost.store(true, Ordering::Release);
+                return Err(AudioIoError::StreamLost(e.to_string()));
+            }
+            if let Some(stream) = &self.output_stream
+                && let Err(e) = stream.play()
+            {
+                if let Some(input) = &self.input_stream {
+                    let _ = input.pause();
+                }
+                self.stream_lost.store(true, Ordering::Release);
+                return Err(AudioIoError::StreamLost(e.to_string()));
+            }
+        } else {
+            self.stream_lost.store(false, Ordering::Release);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplex_capture_ring_wraparound_overrun_underrun_and_reset() {
+        let ring = DuplexCaptureRing::new(2, 256);
+        let mut chunk_a = Vec::with_capacity(200 * 2);
+        for i in 0..200 {
+            chunk_a.push(i as f32 * 0.001);
+            chunk_a.push(-(i as f32) * 0.001);
+        }
+        assert!(ring.push_interleaved(&chunk_a));
+        // Pushing another 100 frames exceeds 256 capacity -> reports overrun cleanly.
+        let chunk_over = vec![0.5f32; 100 * 2];
+        assert!(!ring.push_interleaved(&chunk_over));
+
+        let mut planar = vec![0.0f32; 2 * 256];
+        assert!(ring.pop_planar(&mut planar, 256, 200));
+        for i in 0..200 {
+            assert!((planar[i] - i as f32 * 0.001).abs() < 1e-6);
+            assert!((planar[256 + i] + i as f32 * 0.001).abs() < 1e-6);
+        }
+
+        // Remaining 56 frames + wraparound push of 180 frames.
+        let mut chunk_b = Vec::with_capacity(180 * 2);
+        for i in 0..180 {
+            chunk_b.push(if i == 10 {
+                f32::NAN
+            } else {
+                0.25 + i as f32 * 0.001
+            });
+            chunk_b.push(if i == 11 { f32::INFINITY } else { -0.25 });
+        }
+        assert!(ring.push_interleaved(&chunk_b));
+        assert!(ring.pop_planar(&mut planar, 256, 56));
+        assert!(ring.pop_planar(&mut planar, 256, 180));
+        assert_eq!(planar[10], 0.0, "NaN input must be sanitized");
+        assert_eq!(planar[256 + 11], 0.0, "Inf input must be sanitized");
+        assert!((planar[179] - (0.25 + 179.0 * 0.001)).abs() < 1e-6);
+
+        // Underrun zero-fills output and returns false.
+        planar.fill(1.0);
+        assert!(!ring.pop_planar(&mut planar, 256, 32));
+        assert!(planar[..32].iter().all(|&s| s == 0.0));
+        assert!(planar[256..256 + 32].iter().all(|&s| s == 0.0));
+
+        // Reset clears buffered data cleanly.
+        assert!(ring.push_interleaved(&chunk_a));
+        ring.reset_while_stopped();
+        assert!(!ring.pop_planar(&mut planar, 256, 16));
+    }
+
+    #[test]
+    fn planar_scratch_handles_multi_chunk_and_sanitizes_non_finite() {
+        let mut scratch = PlanarScratch::new(2, 2, 64);
+        let ring = DuplexCaptureRing::new(2, 256);
+        let mut in_data = Vec::with_capacity(150 * 2);
+        for i in 0..150 {
+            in_data.push((i as f32) * 0.002);
+            in_data.push(-(i as f32) * 0.002);
+        }
+        assert!(ring.push_interleaved(&in_data));
+
+        let telemetry = TelemetryCounters::new(64, 64);
+        let mut cb: AudioCallback = Box::new(|ins, outs, frames| {
+            for i in 0..frames {
+                outs[0][i] = if i == 5 { f32::NAN } else { ins[0][i] * 2.0 };
+                outs[1][i] = if i == 6 { f32::NEG_INFINITY } else { ins[1][i] };
+            }
+        });
+        let mut out_interleaved = vec![0.0f32; 150 * 2];
+        scratch.process_output_block(&mut out_interleaved, Some(&ring), &mut cb, &telemetry);
+
+        let snap = telemetry.snapshot();
+        assert_eq!(snap.callbacks, 1);
+        assert_eq!(snap.frames_processed, 150);
+        assert_eq!(snap.input_xruns, 0);
+        assert_eq!(out_interleaved[5 * 2], 0.0);
+        assert_eq!(out_interleaved[6 * 2 + 1], 0.0);
+        assert!((out_interleaved[149 * 2] - 149.0 * 0.004).abs() < 1e-5);
+        assert!((out_interleaved[149 * 2 + 1] + 149.0 * 0.002).abs() < 1e-5);
+    }
+
+    #[test]
+    fn open_duplex_rejects_oversized_buffer_frames() {
+        let mut backend = CpalAudioBackend::default_host();
+        let res = backend.open_duplex(
+            AudioStreamConfig {
+                device_id: "default".into(),
+                sample_rate: 48_000,
+                buffer_frames: usize::MAX,
+                input_channels: 2,
+                output_channels: 2,
+            },
+            Box::new(|_, _, _| {}),
+        );
+        assert!(matches!(
+            res,
+            Err(AudioIoError::UnsupportedBufferSize(usize::MAX))
+        ));
     }
 }
