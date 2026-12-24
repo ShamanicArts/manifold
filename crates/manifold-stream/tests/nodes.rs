@@ -623,7 +623,7 @@ fn looped_player_parameter_toggles_looped_stream() {
                 out_l.contains(&0.75),
                 "disabling loopEnabled did not resume past loop_end"
             );
-            assert!(out_r.iter().any(|sample| *sample == -0.5));
+            assert!(out_r.contains(&-0.5));
         }
         thread::sleep(Duration::from_millis(1));
     }
