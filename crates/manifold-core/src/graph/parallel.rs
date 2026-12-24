@@ -1,0 +1,1135 @@
+//! Lock-free real-time DAG worker pool with preallocated per-plan scratch.
+//!
+//! [`AudioWorkerPool::execute_dag`] executes a static DAG in dependency order on
+//! the calling thread plus optional background workers. All dispatch state
+//! (atomic in-degrees, bounded MPMC ready queue, task metadata) either lives in
+//! the preallocated [`DagRunScratch`] or on the caller's stack. The hot path
+//! performs zero heap allocations, zero heap deallocations, and zero mutex
+//! locks. Workers spin briefly and then park with `thread::park`, woken via
+//! `Thread::unpark`.
+//!
+//! On `wasm32` the pool has no worker threads and executes synchronously on the
+//! calling thread through the exact same API.
+
+use std::any::Any;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicPtr, AtomicU64};
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread::{self, JoinHandle, Thread};
+
+/// Spin iterations before an idle worker parks.
+#[cfg(not(target_arch = "wasm32"))]
+const WORKER_SPIN_LIMIT: usize = 256;
+
+struct QueueCell {
+    sequence: AtomicUsize,
+    value: AtomicUsize,
+}
+
+impl QueueCell {
+    fn new(sequence: usize) -> Self {
+        Self {
+            sequence: AtomicUsize::new(sequence),
+            value: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Keeps the MPMC producer and consumer cursors on separate 64-byte cache lines.
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+/// Bounded Vyukov lock-free MPMC ring buffer of `usize` node indices.
+///
+/// Capacity is a power of two; `push` returns `false` only if the ring is full
+/// (impossible for a valid DAG whose scratch capacity is at least `node_count`,
+/// since every node enters the queue at most once).
+struct MpmcQueue {
+    cells: Vec<QueueCell>,
+    mask: usize,
+    enqueue_pos: CachePadded<AtomicUsize>,
+    dequeue_pos: CachePadded<AtomicUsize>,
+}
+
+impl MpmcQueue {
+    fn new(capacity: usize) -> Self {
+        debug_assert!(capacity >= 2 && capacity.is_power_of_two());
+        let mut cells = Vec::with_capacity(capacity);
+        for index in 0..capacity {
+            cells.push(QueueCell::new(index));
+        }
+        Self {
+            cells,
+            mask: capacity - 1,
+            enqueue_pos: CachePadded(AtomicUsize::new(0)),
+            dequeue_pos: CachePadded(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Reset to an empty ring. Caller must ensure no concurrent access.
+    fn reset(&self) {
+        for (index, cell) in self.cells.iter().enumerate() {
+            cell.sequence.store(index, Ordering::Relaxed);
+        }
+        self.enqueue_pos.0.store(0, Ordering::Relaxed);
+        self.dequeue_pos.0.store(0, Ordering::Relaxed);
+    }
+
+    fn push(&self, value: usize) -> bool {
+        let mut pos = self.enqueue_pos.0.load(Ordering::Relaxed);
+        loop {
+            let cell = &self.cells[pos & self.mask];
+            let seq = cell.sequence.load(Ordering::Acquire);
+            let diff = seq.wrapping_sub(pos) as isize;
+            if diff == 0 {
+                match self.enqueue_pos.0.compare_exchange_weak(
+                    pos,
+                    pos.wrapping_add(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        cell.value.store(value, Ordering::Relaxed);
+                        cell.sequence.store(pos.wrapping_add(1), Ordering::Release);
+                        return true;
+                    }
+                    Err(next) => pos = next,
+                }
+            } else if diff < 0 {
+                return false;
+            } else {
+                pos = self.enqueue_pos.0.load(Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn pop(&self) -> Option<usize> {
+        let mut pos = self.dequeue_pos.0.load(Ordering::Relaxed);
+        loop {
+            let cell = &self.cells[pos & self.mask];
+            let seq = cell.sequence.load(Ordering::Acquire);
+            let expected = pos.wrapping_add(1);
+            let diff = seq.wrapping_sub(expected) as isize;
+            if diff == 0 {
+                match self.dequeue_pos.0.compare_exchange_weak(
+                    pos,
+                    expected,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        let value = cell.value.load(Ordering::Relaxed);
+                        cell.sequence
+                            .store(pos.wrapping_add(self.mask + 1), Ordering::Release);
+                        return Some(value);
+                    }
+                    Err(next) => pos = next,
+                }
+            } else if diff < 0 {
+                return None;
+            } else {
+                pos = self.dequeue_pos.0.load(Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Preallocated per-plan scratch for lock-free parallel DAG execution.
+///
+/// Construct off the audio thread with an upper bound on the number of nodes.
+/// Reuse across consecutive blocks with zero allocations.
+pub struct DagRunScratch {
+    node_count: usize,
+    in_degrees: Vec<AtomicUsize>,
+    queue: MpmcQueue,
+}
+
+impl DagRunScratch {
+    pub fn new(node_count: usize) -> Self {
+        let capacity = node_count.next_power_of_two().max(2);
+        let mut in_degrees = Vec::with_capacity(node_count);
+        for _ in 0..node_count {
+            in_degrees.push(AtomicUsize::new(0));
+        }
+        Self {
+            node_count,
+            in_degrees,
+            queue: MpmcQueue::new(capacity),
+        }
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.node_count
+    }
+}
+
+fn prepare_scratch(
+    scratch: &mut DagRunScratch,
+    node_count: usize,
+    roots: &[usize],
+    initial_indegrees: &[usize],
+) {
+    for (index, &degree) in initial_indegrees.iter().take(node_count).enumerate() {
+        scratch.in_degrees[index].store(degree, Ordering::Relaxed);
+    }
+    scratch.queue.reset();
+    for &root in roots {
+        assert!(root < node_count, "root index out of bounds");
+        assert!(
+            scratch.queue.push(root),
+            "roots exceed DagRunScratch queue capacity"
+        );
+    }
+}
+
+unsafe fn call_task<F>(task_ptr: *const (), node: usize)
+where
+    F: Fn(usize) + Sync,
+{
+    let task = unsafe { &*task_ptr.cast::<F>() };
+    task(node);
+}
+
+/// Type-erased per-dispatch task and workspace shared by caller and workers.
+///
+/// All pointers refer either to the stack-allocated dispatch context (which
+/// outlives worker participation through the pool handshake) or to the
+/// caller-provided slices and `DagRunScratch`.
+struct RunContext {
+    task_ptr: *const (),
+    task_call: unsafe fn(*const (), usize),
+    queue: *const MpmcQueue,
+    in_degrees: *const AtomicUsize,
+    child_offsets: *const usize,
+    child_indices: *const usize,
+    node_count: usize,
+    child_indices_len: usize,
+    remaining: AtomicUsize,
+    aborted: AtomicBool,
+    panic_payload: Mutex<Option<Box<dyn Any + Send + 'static>>>,
+}
+
+impl RunContext {
+    fn new<F>(
+        task: &F,
+        scratch: &DagRunScratch,
+        node_count: usize,
+        child_offsets: &[usize],
+        child_indices: &[usize],
+        root_count: usize,
+    ) -> Self
+    where
+        F: Fn(usize) + Sync,
+    {
+        Self {
+            task_ptr: std::ptr::from_ref(task).cast::<()>(),
+            task_call: call_task::<F>,
+            queue: std::ptr::from_ref(&scratch.queue),
+            in_degrees: scratch.in_degrees.as_ptr(),
+            child_offsets: child_offsets.as_ptr(),
+            child_indices: child_indices.as_ptr(),
+            node_count,
+            child_indices_len: child_indices.len(),
+            remaining: AtomicUsize::new(root_count),
+            aborted: AtomicBool::new(false),
+            panic_payload: Mutex::new(None),
+        }
+    }
+
+    /// Run the node task and propagate its completed dependencies inside one
+    /// panic boundary so a malformed DAG or queue failure aborts cleanly
+    /// instead of leaking `remaining` and deadlocking the caller.
+    fn run_node(&self, node: usize) -> bool {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            (self.task_call)(self.task_ptr, node);
+            self.complete_node(node);
+        }));
+        match outcome {
+            Ok(()) => true,
+            Err(payload) => {
+                if let Ok(mut slot) = self.panic_payload.lock()
+                    && slot.is_none()
+                {
+                    *slot = Some(payload);
+                }
+                self.aborted.store(true, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+
+    /// SAFETY: `self.queue`, `self.in_degrees`, `self.child_offsets`, and
+    /// `self.child_indices` must remain valid for the duration of the run.
+    /// All indexing is bounds-checked via slices.
+    unsafe fn complete_node(&self, node: usize) {
+        let child_offsets = unsafe {
+            std::slice::from_raw_parts(self.child_offsets, self.node_count.saturating_add(1))
+        };
+        let child_indices =
+            unsafe { std::slice::from_raw_parts(self.child_indices, self.child_indices_len) };
+        let in_degrees = unsafe { std::slice::from_raw_parts(self.in_degrees, self.node_count) };
+
+        let start = child_offsets[node];
+        let end = child_offsets[node + 1];
+        assert!(
+            start <= end && end <= child_indices.len(),
+            "child_offsets out of bounds"
+        );
+        for &child in &child_indices[start..end] {
+            let indegree = &in_degrees[child];
+            // AcqRel publishes this node's completed writes before the last
+            // predecessor releases the child into the ready queue.
+            let previous = indegree.fetch_sub(1, Ordering::AcqRel);
+            assert!(previous > 0, "child indegree underflow");
+            if previous == 1 {
+                self.remaining.fetch_add(1, Ordering::Relaxed);
+                let pushed = unsafe { (*self.queue).push(child) };
+                assert!(pushed, "ready queue overflow");
+            }
+        }
+        self.remaining.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn run_caller_loop(&self) {
+        loop {
+            if self.aborted.load(Ordering::Acquire) {
+                break;
+            }
+            let next = unsafe { (*self.queue).pop() };
+            if let Some(node) = next {
+                if !self.run_node(node) {
+                    break;
+                }
+                continue;
+            }
+            if self.remaining.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn take_panic(&self) -> Option<Box<dyn Any + Send + 'static>> {
+        self.panic_payload
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PoolShared {
+    shutdown: AtomicBool,
+    busy: AtomicBool,
+    active: AtomicBool,
+    epoch: AtomicU64,
+    in_flight: AtomicUsize,
+    job: AtomicPtr<ActiveJob>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PoolShared {
+    fn new() -> Self {
+        Self {
+            shutdown: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
+            job: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ActiveJob {
+    context: RunContext,
+    shared: *const PoolShared,
+}
+
+/// Real-time audio worker thread pool executing static DAGs with zero
+/// audio-thread heap allocations and zero locks on the dispatch path.
+///
+/// On `wasm32` the pool is single-threaded (no worker threads are spawned) and
+/// executes every DAG synchronously on the calling thread.
+pub struct AudioWorkerPool {
+    #[cfg(not(target_arch = "wasm32"))]
+    shared: Arc<PoolShared>,
+    #[cfg(not(target_arch = "wasm32"))]
+    workers: Vec<WorkerHandle>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkerHandle {
+    thread: Thread,
+    join: Option<JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct BusyGuard<'a> {
+    shared: &'a PoolShared,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.busy.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ActiveGuard<'a> {
+    shared: &'a PoolShared,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        // Stop accepting new workers, then wait for every worker that already
+        // registered in_flight to finish referencing the stack ActiveJob.
+        self.shared.active.store(false, Ordering::SeqCst);
+        while self.shared.in_flight.load(Ordering::SeqCst) != 0 {
+            std::hint::spin_loop();
+        }
+        self.shared
+            .job
+            .store(std::ptr::null_mut(), Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct InFlightGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl AudioWorkerPool {
+    /// Spawn `worker_count` background worker threads. A count of zero runs
+    /// entirely on the calling thread. Total participating threads is
+    /// `worker_count + 1`.
+    pub fn new(worker_count: usize) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = worker_count;
+            Self {}
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let shared = Arc::new(PoolShared::new());
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let mut joins = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                let worker_shared = Arc::clone(&shared);
+                let ready = ready_tx.clone();
+                // Capture the initial generation before announcing readiness so
+                // a job started immediately after `new` returns is never missed.
+                let initial_epoch = shared.epoch.load(Ordering::Acquire);
+                let join = thread::Builder::new()
+                    .name("manifold-audio-worker".into())
+                    .spawn(move || {
+                        let _ = ready.send(thread::current());
+                        worker_main(worker_shared, initial_epoch);
+                    })
+                    .expect("failed to spawn manifold audio worker");
+                joins.push(join);
+            }
+            drop(ready_tx);
+            let mut threads = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                threads.push(
+                    ready_rx
+                        .recv()
+                        .expect("manifold audio worker failed to start"),
+                );
+            }
+            let workers = threads
+                .into_iter()
+                .zip(joins)
+                .map(|(thread, join)| WorkerHandle {
+                    thread,
+                    join: Some(join),
+                })
+                .collect();
+            Self { shared, workers }
+        }
+    }
+
+    /// Number of active background worker threads. Always `0` on `wasm32`,
+    /// which runs single-threaded on the caller.
+    pub fn worker_count(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workers.len()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lock_busy(&self) -> BusyGuard<'_> {
+        let acquired =
+            self.shared
+                .busy
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);
+        assert!(
+            acquired.is_ok(),
+            "AudioWorkerPool::execute_dag called concurrently on the same pool"
+        );
+        BusyGuard {
+            shared: &self.shared,
+        }
+    }
+
+    /// Execute a static DAG of `node_count` nodes in dependency order.
+    ///
+    /// - `roots`: node indices with initial in-degree 0
+    /// - `initial_indegrees`: length `node_count`, dependency count per node
+    /// - `child_offsets`: length `node_count + 1` CSR offsets into `child_indices`
+    /// - `child_indices`: CSR adjacency list of downstream consumer node indices
+    /// - `scratch`: preallocated [`DagRunScratch`] with `scratch.node_count() >= node_count`
+    /// - `task`: `Fn(usize) + Sync`, invoked exactly once per reachable node,
+    ///   strictly after all its predecessors have completed.
+    ///
+    /// Handles `node_count == 0` or `roots.is_empty()` as a no-op. A pool
+    /// constructed with `worker_count == 0` (and every pool on `wasm32`) runs
+    /// directly on the calling thread.
+    ///
+    /// Concurrent calls into the same pool panic rather than racing on the
+    /// single active-dispatch slot; reuse is serialized by the caller.
+    // The specified open API takes the DAG slices explicitly (DAG input is 7 args).
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_dag<F>(
+        &self,
+        node_count: usize,
+        roots: &[usize],
+        initial_indegrees: &[usize],
+        child_offsets: &[usize],
+        child_indices: &[usize],
+        scratch: &mut DagRunScratch,
+        task: &F,
+    ) where
+        F: Fn(usize) + Sync,
+    {
+        if node_count == 0 || roots.is_empty() {
+            return;
+        }
+        assert!(
+            scratch.node_count() >= node_count,
+            "DagRunScratch smaller than node_count"
+        );
+        assert!(
+            initial_indegrees.len() >= node_count,
+            "initial_indegrees shorter than node_count"
+        );
+        assert!(
+            child_offsets.len() > node_count,
+            "child_offsets shorter than node_count + 1"
+        );
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self;
+            execute_sequential(
+                node_count,
+                roots,
+                initial_indegrees,
+                child_offsets,
+                child_indices,
+                scratch,
+                task,
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.workers.is_empty() {
+                let _busy = self.lock_busy();
+                execute_sequential(
+                    node_count,
+                    roots,
+                    initial_indegrees,
+                    child_offsets,
+                    child_indices,
+                    scratch,
+                    task,
+                );
+            } else {
+                self.execute_parallel(
+                    node_count,
+                    roots,
+                    initial_indegrees,
+                    child_offsets,
+                    child_indices,
+                    scratch,
+                    task,
+                );
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    // Mirrors execute_dag's explicit DAG-slice signature plus `&self`.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_parallel<F>(
+        &self,
+        node_count: usize,
+        roots: &[usize],
+        initial_indegrees: &[usize],
+        child_offsets: &[usize],
+        child_indices: &[usize],
+        scratch: &mut DagRunScratch,
+        task: &F,
+    ) where
+        F: Fn(usize) + Sync,
+    {
+        let busy_guard = self.lock_busy();
+        prepare_scratch(scratch, node_count, roots, initial_indegrees);
+        let context = RunContext::new(
+            task,
+            scratch,
+            node_count,
+            child_offsets,
+            child_indices,
+            roots.len(),
+        );
+        let job = ActiveJob {
+            context,
+            shared: Arc::as_ptr(&self.shared),
+        };
+        let active_guard = ActiveGuard {
+            shared: &self.shared,
+        };
+
+        self.shared
+            .job
+            .store(std::ptr::from_ref(&job).cast_mut(), Ordering::Release);
+        self.shared.active.store(true, Ordering::SeqCst);
+        self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        for worker in &self.workers {
+            worker.thread.unpark();
+        }
+
+        job.context.run_caller_loop();
+
+        // Wait for all workers that entered this generation before tearing
+        // down the stack ActiveJob and releasing the busy slot.
+        drop(active_guard);
+        let payload = job.context.take_panic();
+        drop(job);
+        drop(busy_guard);
+        if let Some(payload) = payload {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+impl Drop for AudioWorkerPool {
+    fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shared.shutdown.store(true, Ordering::SeqCst);
+            for worker in &self.workers {
+                worker.thread.unpark();
+            }
+            for worker in &mut self.workers {
+                if let Some(join) = worker.join.take() {
+                    let _ = join.join();
+                }
+            }
+        }
+    }
+}
+
+fn execute_sequential<F>(
+    node_count: usize,
+    roots: &[usize],
+    initial_indegrees: &[usize],
+    child_offsets: &[usize],
+    child_indices: &[usize],
+    scratch: &mut DagRunScratch,
+    task: &F,
+) where
+    F: Fn(usize) + Sync,
+{
+    prepare_scratch(scratch, node_count, roots, initial_indegrees);
+    let context = RunContext::new(
+        task,
+        scratch,
+        node_count,
+        child_offsets,
+        child_indices,
+        roots.len(),
+    );
+    context.run_caller_loop();
+    if let Some(payload) = context.take_panic() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn worker_main(shared: Arc<PoolShared>, initial_epoch: u64) {
+    let mut seen_epoch = initial_epoch;
+    loop {
+        if shared.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let epoch = shared.epoch.load(Ordering::Acquire);
+        if epoch != seen_epoch {
+            seen_epoch = epoch;
+            // Register before checking the job slot. The caller clears
+            // `active` and then waits for `in_flight == 0`, so this ordering
+            // guarantees a worker never dereferences a retired ActiveJob:
+            // if it registers before the caller's check it is counted; if it
+            // registers after, its SeqCst active load observes `false` before
+            // touching the job pointer.
+            shared.in_flight.fetch_add(1, Ordering::SeqCst);
+            let in_flight = InFlightGuard {
+                counter: &shared.in_flight,
+            };
+            if shared.active.load(Ordering::SeqCst) {
+                let job_ptr = shared.job.load(Ordering::Acquire);
+                if !job_ptr.is_null() {
+                    let job = unsafe { &*job_ptr };
+                    unsafe { worker_help(job) };
+                }
+            }
+            drop(in_flight);
+            continue;
+        }
+
+        let mut spins = 0usize;
+        loop {
+            if shared.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            if shared.epoch.load(Ordering::Acquire) != seen_epoch {
+                break;
+            }
+            if spins >= WORKER_SPIN_LIMIT {
+                thread::park();
+                break;
+            }
+            std::hint::spin_loop();
+            spins += 1;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn worker_help(job: &ActiveJob) {
+    let context = &job.context;
+    let shared = unsafe { &*job.shared };
+    loop {
+        if context.aborted.load(Ordering::Acquire) {
+            break;
+        }
+        if !shared.active.load(Ordering::Acquire) {
+            break;
+        }
+        let next = unsafe { (*context.queue).pop() };
+        if let Some(node) = next {
+            if context.aborted.load(Ordering::Acquire) {
+                break;
+            }
+            if !context.run_node(node) {
+                break;
+            }
+        } else {
+            if context.remaining.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AudioWorkerPool, DagRunScratch};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Dag {
+        node_count: usize,
+        roots: Vec<usize>,
+        initial_indegrees: Vec<usize>,
+        child_offsets: Vec<usize>,
+        child_indices: Vec<usize>,
+    }
+
+    fn build_dag(node_count: usize, edges: &[(usize, usize)]) -> Dag {
+        let mut initial_indegrees = vec![0usize; node_count];
+        for &(from, to) in edges {
+            assert!(from < node_count && to < node_count);
+            initial_indegrees[to] += 1;
+        }
+        let mut child_offsets = vec![0usize; node_count + 1];
+        for &(from, _) in edges {
+            child_offsets[from + 1] += 1;
+        }
+        for index in 0..node_count {
+            child_offsets[index + 1] += child_offsets[index];
+        }
+        let mut child_indices = vec![0usize; edges.len()];
+        let mut cursor = child_offsets.clone();
+        for &(from, to) in edges {
+            child_indices[cursor[from]] = to;
+            cursor[from] += 1;
+        }
+        let roots = (0..node_count)
+            .filter(|&node| initial_indegrees[node] == 0)
+            .collect();
+        Dag {
+            node_count,
+            roots,
+            initial_indegrees,
+            child_offsets,
+            child_indices,
+        }
+    }
+
+    #[test]
+    fn wide_fanout_depth_4_converging_on_master_respects_dependencies() {
+        let chains = 64usize;
+        let depth = 4usize;
+        let master = chains * depth;
+        let node_count = master + 1;
+        let mut edges = Vec::new();
+        for chain in 0..chains {
+            let base = chain * depth;
+            for level in 0..depth - 1 {
+                edges.push((base + level, base + level + 1));
+            }
+            edges.push((base + depth - 1, master));
+        }
+        let dag = build_dag(node_count, &edges);
+        let mut predecessors = vec![Vec::new(); node_count];
+        for &(from, to) in &edges {
+            predecessors[to].push(from);
+        }
+
+        for worker_count in [0usize, 1, 3, 7] {
+            let pool = AudioWorkerPool::new(worker_count);
+            let mut scratch = DagRunScratch::new(node_count);
+            let counts: Vec<AtomicUsize> = (0..node_count).map(|_| AtomicUsize::new(0)).collect();
+            let done: Vec<AtomicBool> = (0..node_count).map(|_| AtomicBool::new(false)).collect();
+            pool.execute_dag(
+                dag.node_count,
+                &dag.roots,
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    for &pred in &predecessors[node] {
+                        assert!(
+                            done[pred].load(Ordering::Acquire),
+                            "node {node} ran before predecessor {pred}"
+                        );
+                    }
+                    counts[node].fetch_add(1, Ordering::AcqRel);
+                    for _ in 0..4 {
+                        std::hint::spin_loop();
+                    }
+                    done[node].store(true, Ordering::Release);
+                },
+            );
+            for node in 0..node_count {
+                assert_eq!(
+                    counts[node].load(Ordering::Acquire),
+                    1,
+                    "node {node} ran wrong number of times with {worker_count} workers"
+                );
+                assert!(
+                    done[node].load(Ordering::Acquire),
+                    "node {node} did not finish with {worker_count} workers"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diamond_disconnected_and_deep_chain_run_once() {
+        {
+            let dag = build_dag(4, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
+            let pool = AudioWorkerPool::new(3);
+            let mut scratch = DagRunScratch::new(4);
+            let counts: Vec<AtomicUsize> = (0..4).map(|_| AtomicUsize::new(0)).collect();
+            let done: Vec<AtomicBool> = (0..4).map(|_| AtomicBool::new(false)).collect();
+            pool.execute_dag(
+                dag.node_count,
+                &dag.roots,
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    match node {
+                        1 | 2 => assert!(done[0].load(Ordering::Acquire)),
+                        3 => {
+                            assert!(done[1].load(Ordering::Acquire));
+                            assert!(done[2].load(Ordering::Acquire));
+                        }
+                        _ => {}
+                    }
+                    counts[node].fetch_add(1, Ordering::AcqRel);
+                    done[node].store(true, Ordering::Release);
+                },
+            );
+            for (node, counter) in counts.iter().enumerate() {
+                assert_eq!(counter.load(Ordering::Acquire), 1);
+                assert!(done[node].load(Ordering::Acquire));
+            }
+        }
+        {
+            // Disconnected components: 0 -> 1 and 2 -> 3.
+            let dag = build_dag(4, &[(0, 1), (2, 3)]);
+            let pool = AudioWorkerPool::new(3);
+            let mut scratch = DagRunScratch::new(4);
+            let counts: Vec<AtomicUsize> = (0..4).map(|_| AtomicUsize::new(0)).collect();
+            pool.execute_dag(
+                dag.node_count,
+                &dag.roots,
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    counts[node].fetch_add(1, Ordering::AcqRel);
+                },
+            );
+            for counter in &counts {
+                assert_eq!(counter.load(Ordering::Acquire), 1);
+            }
+        }
+        {
+            // Deep chain of depth 128 must execute strictly in order.
+            let nodes = 128usize;
+            let edges: Vec<(usize, usize)> = (0..nodes - 1).map(|i| (i, i + 1)).collect();
+            let dag = build_dag(nodes, &edges);
+            let pool = AudioWorkerPool::new(3);
+            let mut scratch = DagRunScratch::new(nodes);
+            let next = AtomicUsize::new(0);
+            pool.execute_dag(
+                dag.node_count,
+                &dag.roots,
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    let expected = next.fetch_add(1, Ordering::AcqRel);
+                    assert_eq!(node, expected, "chain executed out of order");
+                },
+            );
+            assert_eq!(next.load(Ordering::Acquire), nodes);
+        }
+    }
+
+    #[test]
+    fn empty_and_single_node_graphs() {
+        let pool = AudioWorkerPool::new(3);
+        let called = AtomicUsize::new(0);
+        let mut empty = DagRunScratch::new(0);
+        pool.execute_dag(0, &[], &[], &[0], &[], &mut empty, &|_| {
+            called.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(called.load(Ordering::Acquire), 0);
+
+        let mut scratch = DagRunScratch::new(4);
+        pool.execute_dag(
+            4,
+            &[],
+            &[1, 1, 1, 1],
+            &[0, 0, 0, 0, 0],
+            &[],
+            &mut scratch,
+            &|_| {
+                called.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        assert_eq!(called.load(Ordering::Acquire), 0);
+
+        for worker_count in [0usize, 3] {
+            let pool = AudioWorkerPool::new(worker_count);
+            let mut scratch = DagRunScratch::new(1);
+            let count = AtomicUsize::new(0);
+            pool.execute_dag(1, &[0], &[0], &[0, 0], &[], &mut scratch, &|node: usize| {
+                assert_eq!(node, 0);
+                count.fetch_add(1, Ordering::AcqRel);
+            });
+            assert_eq!(count.load(Ordering::Acquire), 1);
+        }
+    }
+
+    #[test]
+    fn scratch_reuse_across_500_varying_blocks() {
+        const MAX_NODES: usize = 48;
+        let pool = AudioWorkerPool::new(2);
+        let mut scratch = DagRunScratch::new(MAX_NODES);
+        let counts: Vec<AtomicUsize> = (0..MAX_NODES).map(|_| AtomicUsize::new(0)).collect();
+
+        for block in 0..500usize {
+            for counter in &counts {
+                counter.store(0, Ordering::Relaxed);
+            }
+            let active = 1 + (block % MAX_NODES);
+            let mut edges = Vec::new();
+            for node in 0..active.saturating_sub(1) {
+                edges.push((node, node + 1));
+            }
+            for node in active..MAX_NODES.saturating_sub(1) {
+                edges.push((node, node + 1));
+            }
+            let dag = build_dag(MAX_NODES, &edges);
+            // Only traverse the first (active) component; the second
+            // component's root is indegree 0 but intentionally omitted.
+            pool.execute_dag(
+                MAX_NODES,
+                &[0],
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    counts[node].fetch_add(1, Ordering::AcqRel);
+                },
+            );
+            for (node, counter) in counts.iter().enumerate() {
+                let expected = usize::from(node < active);
+                assert_eq!(
+                    counter.load(Ordering::Acquire),
+                    expected,
+                    "block {block} active {active} node {node}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rapid_pool_create_execute_drop_stress() {
+        let mut edges = Vec::new();
+        for node in 1..63 {
+            edges.push((0, node));
+            edges.push((node, 63));
+        }
+        let dag = build_dag(64, &edges);
+        for _ in 0..20 {
+            let pool = AudioWorkerPool::new(3);
+            let mut scratch = DagRunScratch::new(64);
+            let executed = AtomicUsize::new(0);
+            for _ in 0..4 {
+                executed.store(0, Ordering::Relaxed);
+                pool.execute_dag(
+                    dag.node_count,
+                    &dag.roots,
+                    &dag.initial_indegrees,
+                    &dag.child_offsets,
+                    &dag.child_indices,
+                    &mut scratch,
+                    &|_| {
+                        executed.fetch_add(1, Ordering::Relaxed);
+                    },
+                );
+                assert_eq!(executed.load(Ordering::Acquire), 64);
+            }
+            drop(pool);
+        }
+    }
+
+    #[test]
+    fn task_panic_wakes_waiters_and_pool_recovers() {
+        let dag = build_dag(4, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
+        let pool = AudioWorkerPool::new(3);
+        let mut scratch = DagRunScratch::new(4);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.execute_dag(
+                dag.node_count,
+                &dag.roots,
+                &dag.initial_indegrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut scratch,
+                &|node: usize| {
+                    if node == 0 {
+                        panic!("synthetic task failure");
+                    }
+                },
+            );
+        }));
+        assert!(result.is_err());
+
+        let count = AtomicUsize::new(0);
+        pool.execute_dag(1, &[0], &[0], &[0, 0], &[], &mut scratch, &|_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn invalid_child_edges_panic_cleanly_and_pool_recovers() {
+        let pool = AudioWorkerPool::new(3);
+        let mut scratch = DagRunScratch::new(4);
+        let task = |_: usize| {};
+
+        // Child index beyond node_count.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.execute_dag(
+                4,
+                &[0],
+                &[0, 0, 0, 0],
+                &[0, 1, 1, 1, 1],
+                &[99],
+                &mut scratch,
+                &task,
+            );
+        }));
+        assert!(result.is_err());
+
+        // child_offsets end exceeds child_indices length.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.execute_dag(
+                4,
+                &[0],
+                &[0, 0, 0, 0],
+                &[0, 5, 5, 5, 5],
+                &[1],
+                &mut scratch,
+                &task,
+            );
+        }));
+        assert!(result.is_err());
+
+        // child_offsets start > end.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.execute_dag(
+                4,
+                &[0],
+                &[0, 1, 1, 1, 1],
+                &[0, 1, 0, 0, 0],
+                &[1],
+                &mut scratch,
+                &task,
+            );
+        }));
+        assert!(result.is_err());
+
+        // Pool and scratch remain usable after clean panic unwinding.
+        let count = AtomicUsize::new(0);
+        pool.execute_dag(1, &[0], &[0], &[0, 0], &[], &mut scratch, &|_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(count.load(Ordering::Acquire), 1);
+    }
+}

@@ -933,6 +933,9 @@ mod compile;
 mod control;
 mod execute;
 mod kernel;
+mod parallel;
+
+pub use parallel::{AudioWorkerPool, DagRunScratch};
 
 use kernel::Kernel;
 
