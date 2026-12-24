@@ -12,13 +12,11 @@
 //! calling thread through the exact same API.
 
 use std::any::Any;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::{CompiledNode, Kernel, SignalKind};
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicPtr, AtomicU64};
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,6 +25,111 @@ use std::thread::{self, JoinHandle, Thread};
 /// Spin iterations before an idle worker parks.
 #[cfg(not(target_arch = "wasm32"))]
 const WORKER_SPIN_LIMIT: usize = 256;
+
+/// Spin iterations before a waiting thread yields to the OS scheduler so a
+/// higher-priority audio callback cannot starve a preempted worker thread.
+#[cfg(not(target_arch = "wasm32"))]
+const WAIT_SPIN_BEFORE_YIELD: usize = 256;
+
+/// Default expected audio callback period in microseconds (~128 frames @ 48 kHz)
+/// for OS real-time scheduling policies (e.g. macOS Mach time-constraint policy).
+pub const DEFAULT_AUDIO_PERIOD_US: u32 = 2_667;
+
+/// Scheduling priority policy for background threads in [`AudioWorkerPool`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioThreadPriority {
+    /// Leave worker threads at default OS scheduling priority (best for offline bounce).
+    Normal,
+    /// Best-effort promotion to real-time audio priority on worker spawn
+    /// (`SCHED_FIFO` on Linux when permitted, Mach `THREAD_TIME_CONSTRAINT_POLICY`
+    /// on macOS, MMCSS `"Pro Audio"` / `THREAD_PRIORITY_TIME_CRITICAL` on Windows).
+    ///
+    /// Never panics if the process lacks OS real-time privileges; inspect
+    /// [`AudioWorkerPool::realtime_worker_count`] or supply a host hook via
+    /// [`AudioWorkerConfig::on_worker_start`] (for example macOS `os_workgroup_join`
+    /// or Linux RTKit enrollment).
+    Realtime,
+}
+
+/// Optional lifecycle hook invoked on each worker thread with its `0..worker_count` index.
+pub type WorkerLifecycleHook = Arc<dyn Fn(usize) + Send + Sync>;
+
+/// Configuration for [`AudioWorkerPool::with_config`].
+#[derive(Clone)]
+pub struct AudioWorkerConfig {
+    /// Number of background worker threads (`0` runs synchronously on caller).
+    pub worker_count: usize,
+    /// Scheduling priority policy applied when each worker starts.
+    pub priority: AudioThreadPriority,
+    /// Expected audio callback period in microseconds (used on macOS Mach
+    /// time-constraint policy; clamped to `250..=50_000`).
+    pub period_us: u32,
+    /// Optional host hook run on each worker right after OS priority promotion
+    /// and before the worker enters the dispatch loop.
+    pub on_worker_start: Option<WorkerLifecycleHook>,
+    /// Optional host cleanup hook run on each worker right before exit.
+    pub on_worker_exit: Option<WorkerLifecycleHook>,
+}
+
+impl AudioWorkerConfig {
+    /// Live real-time audio configuration (best-effort OS RT priority).
+    pub fn realtime(worker_count: usize) -> Self {
+        Self {
+            worker_count,
+            priority: AudioThreadPriority::Realtime,
+            period_us: DEFAULT_AUDIO_PERIOD_US,
+            on_worker_start: None,
+            on_worker_exit: None,
+        }
+    }
+
+    /// Normal-priority configuration suitable for offline rendering or batch jobs.
+    pub fn normal(worker_count: usize) -> Self {
+        Self {
+            worker_count,
+            priority: AudioThreadPriority::Normal,
+            period_us: DEFAULT_AUDIO_PERIOD_US,
+            on_worker_start: None,
+            on_worker_exit: None,
+        }
+    }
+
+    /// Set the expected callback period in microseconds (e.g. `128 / 48000` -> `2667`).
+    pub fn with_period_us(mut self, period_us: u32) -> Self {
+        self.period_us = period_us;
+        self
+    }
+
+    /// Attach a host worker-start hook (e.g. Audio Workgroup / RTKit / CPU affinity).
+    pub fn with_on_worker_start(mut self, hook: WorkerLifecycleHook) -> Self {
+        self.on_worker_start = Some(hook);
+        self
+    }
+
+    /// Attach a host worker-exit hook.
+    pub fn with_on_worker_exit(mut self, hook: WorkerLifecycleHook) -> Self {
+        self.on_worker_exit = Some(hook);
+        self
+    }
+}
+
+#[inline]
+fn yield_or_spin(spins: &mut usize) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if *spins >= WAIT_SPIN_BEFORE_YIELD {
+            *spins = 0;
+            thread::yield_now();
+            return;
+        }
+        *spins += 1;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = spins;
+    }
+    std::hint::spin_loop();
+}
 
 struct QueueCell {
     sequence: AtomicUsize,
@@ -314,12 +417,14 @@ impl RunContext {
     }
 
     fn run_caller_loop(&self) {
+        let mut spins = 0usize;
         loop {
             if self.aborted.load(Ordering::Acquire) {
                 break;
             }
             let next = unsafe { (*self.queue).pop() };
             if let Some(node) = next {
+                spins = 0;
                 if !self.run_node(node) {
                     break;
                 }
@@ -328,7 +433,7 @@ impl RunContext {
             if self.remaining.load(Ordering::Acquire) == 0 {
                 break;
             }
-            std::hint::spin_loop();
+            yield_or_spin(&mut spins);
         }
     }
 
@@ -347,6 +452,7 @@ struct PoolShared {
     active: AtomicBool,
     epoch: AtomicU64,
     in_flight: AtomicUsize,
+    realtime_workers: AtomicUsize,
     job: AtomicPtr<ActiveJob>,
 }
 
@@ -359,6 +465,7 @@ impl PoolShared {
             active: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             in_flight: AtomicUsize::new(0),
+            realtime_workers: AtomicUsize::new(0),
             job: AtomicPtr::new(std::ptr::null_mut()),
         }
     }
@@ -598,9 +705,11 @@ impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         // Stop accepting new workers, then wait for every worker that already
         // registered in_flight to finish referencing the stack ActiveJob.
+        // Bounded spin-then-yield prevents starving a preempted worker thread.
         self.shared.active.store(false, Ordering::SeqCst);
+        let mut spins = 0usize;
         while self.shared.in_flight.load(Ordering::SeqCst) != 0 {
-            std::hint::spin_loop();
+            yield_or_spin(&mut spins);
         }
         self.shared
             .job
@@ -621,29 +730,60 @@ impl Drop for InFlightGuard<'_> {
 }
 
 impl AudioWorkerPool {
-    /// Spawn `worker_count` background worker threads. A count of zero runs
-    /// entirely on the calling thread. Total participating threads is
-    /// `worker_count + 1`.
+    /// Spawn `worker_count` background worker threads using best-effort
+    /// real-time audio scheduling priority. A count of zero runs entirely on
+    /// the calling thread. Total participating threads is `worker_count + 1`.
     pub fn new(worker_count: usize) -> Self {
+        Self::with_config(AudioWorkerConfig::realtime(worker_count))
+    }
+
+    /// Spawn a worker pool with explicit scheduling priority and optional host
+    /// lifecycle hooks (e.g. macOS Audio Workgroups or Linux RTKit enrollment).
+    pub fn with_config(config: AudioWorkerConfig) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = worker_count;
+            let _ = config;
             Self {}
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let shared = Arc::new(PoolShared::new());
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-            let mut joins = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
+            let mut joins = Vec::with_capacity(config.worker_count);
+            for worker_index in 0..config.worker_count {
                 let worker_shared = Arc::clone(&shared);
                 let ready = ready_tx.clone();
+                let priority = config.priority;
+                let period_us = config.period_us;
+                let on_start = config.on_worker_start.clone();
+                let on_exit = config.on_worker_exit.clone();
                 // Capture the initial generation before announcing readiness so
-                // a job started immediately after `new` returns is never missed.
+                // a job started immediately after `with_config` returns is never missed.
                 let initial_epoch = shared.epoch.load(Ordering::Acquire);
                 let join = thread::Builder::new()
-                    .name("manifold-audio-worker".into())
+                    .name(format!("manifold-audio-worker-{worker_index}"))
                     .spawn(move || {
+                        let _rt_guard = match priority {
+                            AudioThreadPriority::Realtime => {
+                                let guard = promote_current_thread_realtime(period_us);
+                                if guard.promoted {
+                                    worker_shared
+                                        .realtime_workers
+                                        .fetch_add(1, Ordering::Release);
+                                }
+                                Some(guard)
+                            }
+                            AudioThreadPriority::Normal => None,
+                        };
+                        let _exit_guard = WorkerExitGuard {
+                            worker_index,
+                            on_exit,
+                        };
+                        if let Some(hook) = on_start {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                hook(worker_index);
+                            }));
+                        }
                         let _ = ready.send(thread::current());
                         worker_main(worker_shared, initial_epoch);
                     })
@@ -651,8 +791,8 @@ impl AudioWorkerPool {
                 joins.push(join);
             }
             drop(ready_tx);
-            let mut threads = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
+            let mut threads = Vec::with_capacity(config.worker_count);
+            for _ in 0..config.worker_count {
                 threads.push(
                     ready_rx
                         .recv()
@@ -677,6 +817,20 @@ impl AudioWorkerPool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.workers.len()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
+    /// Number of background workers that successfully promoted to OS real-time
+    /// audio priority at startup. Always `0` on `wasm32` or under
+    /// [`AudioThreadPriority::Normal`].
+    pub fn realtime_worker_count(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shared.realtime_workers.load(Ordering::Acquire)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -988,9 +1142,242 @@ fn worker_main(shared: Arc<PoolShared>, initial_epoch: u64) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct WorkerExitGuard {
+    worker_index: usize,
+    on_exit: Option<WorkerLifecycleHook>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        if let Some(hook) = self.on_exit.take() {
+            let index = self.worker_index;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                hook(index);
+            }));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RealtimeThreadGuard {
+    promoted: bool,
+    #[cfg(target_os = "windows")]
+    avrt_module: *mut std::ffi::c_void,
+    #[cfg(target_os = "windows")]
+    mmcss_handle: *mut std::ffi::c_void,
+    #[cfg(target_os = "windows")]
+    revert_fn: Option<unsafe extern "system" fn(*mut std::ffi::c_void) -> std::ffi::c_int>,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for RealtimeThreadGuard {
+    fn drop(&mut self) {
+        if !self.mmcss_handle.is_null()
+            && let Some(revert) = self.revert_fn
+        {
+            unsafe {
+                let _ = revert(self.mmcss_handle);
+            }
+        }
+        if !self.avrt_module.is_null() {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn FreeLibrary(module: *mut std::ffi::c_void) -> std::ffi::c_int;
+            }
+            unsafe {
+                let _ = FreeLibrary(self.avrt_module);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn promote_current_thread_realtime(_period_us: u32) -> RealtimeThreadGuard {
+    #[repr(C)]
+    struct SchedParam {
+        sched_priority: std::ffi::c_int,
+    }
+    const SCHED_FIFO: std::ffi::c_int = 1;
+    unsafe extern "C" {
+        fn pthread_self() -> std::ffi::c_ulong;
+        fn sched_get_priority_min(policy: std::ffi::c_int) -> std::ffi::c_int;
+        fn sched_get_priority_max(policy: std::ffi::c_int) -> std::ffi::c_int;
+        fn pthread_setschedparam(
+            thread: std::ffi::c_ulong,
+            policy: std::ffi::c_int,
+            param: *const SchedParam,
+        ) -> std::ffi::c_int;
+    }
+    let promoted = unsafe {
+        let min = sched_get_priority_min(SCHED_FIFO);
+        let max = sched_get_priority_max(SCHED_FIFO);
+        if min >= 0 && max >= min {
+            let target = min + ((max - min) * 7) / 10;
+            // Descend through common Linux RLIMIT_RTPRIO ceilings so non-root
+            // audio users (e.g. `@audio - rtprio 50`) still promote to SCHED_FIFO.
+            let candidates = [
+                target.clamp(min, max),
+                50.clamp(min, max),
+                20.clamp(min, max),
+                min,
+            ];
+            let thread = pthread_self();
+            let mut ok = false;
+            for (idx, &prio) in candidates.iter().enumerate() {
+                if candidates[..idx].contains(&prio) {
+                    continue;
+                }
+                let param = SchedParam {
+                    sched_priority: prio,
+                };
+                if pthread_setschedparam(thread, SCHED_FIFO, &param) == 0 {
+                    ok = true;
+                    break;
+                }
+            }
+            ok
+        } else {
+            false
+        }
+    };
+    RealtimeThreadGuard { promoted }
+}
+
+#[cfg(target_os = "macos")]
+fn promote_current_thread_realtime(period_us: u32) -> RealtimeThreadGuard {
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+    #[repr(C)]
+    struct ThreadTimeConstraintPolicy {
+        period: u32,
+        computation: u32,
+        constraint: u32,
+        preemptible: std::ffi::c_int,
+    }
+    const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
+    const THREAD_TIME_CONSTRAINT_POLICY_COUNT: u32 = 4;
+    unsafe extern "C" {
+        fn mach_thread_self() -> u32;
+        fn mach_port_deallocate(task: u32, name: u32) -> std::ffi::c_int;
+        static mach_task_self_: u32;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> std::ffi::c_int;
+        fn thread_policy_set(
+            thread: u32,
+            flavor: u32,
+            policy_info: *const u32,
+            count: u32,
+        ) -> std::ffi::c_int;
+    }
+    let promoted = unsafe {
+        let mut timebase = MachTimebaseInfo { numer: 1, denom: 1 };
+        if mach_timebase_info(&mut timebase) != 0 || timebase.numer == 0 || timebase.denom == 0 {
+            false
+        } else {
+            let clamped_us = u64::from(period_us.clamp(250, 50_000));
+            let period_ns = clamped_us.saturating_mul(1_000);
+            let ticks = period_ns
+                .saturating_mul(u64::from(timebase.denom))
+                .checked_div(u64::from(timebase.numer))
+                .unwrap_or(period_ns)
+                .clamp(1, u64::from(u32::MAX)) as u32;
+            let policy = ThreadTimeConstraintPolicy {
+                period: ticks,
+                computation: (ticks / 2).max(1),
+                constraint: ticks,
+                preemptible: 1,
+            };
+            let thread = mach_thread_self();
+            let rc = thread_policy_set(
+                thread,
+                THREAD_TIME_CONSTRAINT_POLICY,
+                (&policy as *const ThreadTimeConstraintPolicy).cast::<u32>(),
+                THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+            );
+            let _ = mach_port_deallocate(mach_task_self_, thread);
+            rc == 0
+        }
+    };
+    RealtimeThreadGuard { promoted }
+}
+
+#[cfg(target_os = "windows")]
+fn promote_current_thread_realtime(_period_us: u32) -> RealtimeThreadGuard {
+    const THREAD_PRIORITY_TIME_CRITICAL: std::ffi::c_int = 15;
+    type AvSetFn = unsafe extern "system" fn(*const u8, *mut u32) -> *mut std::ffi::c_void;
+    type AvRevertFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> std::ffi::c_int;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(
+            thread: *mut std::ffi::c_void,
+            priority: std::ffi::c_int,
+        ) -> std::ffi::c_int;
+        fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut std::ffi::c_void;
+        fn GetProcAddress(
+            module: *mut std::ffi::c_void,
+            proc_name: *const u8,
+        ) -> *const std::ffi::c_void;
+        fn FreeLibrary(module: *mut std::ffi::c_void) -> std::ffi::c_int;
+    }
+    unsafe {
+        let mut avrt_module = LoadLibraryA(b"avrt.dll\0".as_ptr());
+        let mut mmcss_handle = std::ptr::null_mut();
+        let mut revert_fn: Option<AvRevertFn> = None;
+        if !avrt_module.is_null() {
+            let set_sym = GetProcAddress(avrt_module, b"AvSetMmThreadCharacteristicsA\0".as_ptr());
+            let rev_sym =
+                GetProcAddress(avrt_module, b"AvRevertMmThreadCharacteristics\0".as_ptr());
+            if !set_sym.is_null() && !rev_sym.is_null() {
+                let set_fn: AvSetFn = std::mem::transmute(set_sym);
+                let rev: AvRevertFn = std::mem::transmute(rev_sym);
+                let mut task_index = 0u32;
+                let handle = set_fn(b"Pro Audio\0".as_ptr(), &mut task_index);
+                if !handle.is_null() {
+                    mmcss_handle = handle;
+                    revert_fn = Some(rev);
+                }
+            }
+            if mmcss_handle.is_null() {
+                let _ = FreeLibrary(avrt_module);
+                avrt_module = std::ptr::null_mut();
+            }
+        }
+        // Avoid clobbering MMCSS's dynamic "Pro Audio" priority management when
+        // enrollment succeeded; fall back to THREAD_PRIORITY_TIME_CRITICAL only
+        // when avrt.dll / MMCSS is unavailable.
+        let promoted = if !mmcss_handle.is_null() {
+            true
+        } else {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0
+        };
+        RealtimeThreadGuard {
+            promoted,
+            avrt_module,
+            mmcss_handle,
+            revert_fn,
+        }
+    }
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "linux"),
+    not(target_os = "macos"),
+    not(target_os = "windows")
+))]
+fn promote_current_thread_realtime(_period_us: u32) -> RealtimeThreadGuard {
+    RealtimeThreadGuard { promoted: false }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn worker_help(job: &ActiveJob) {
     let context = &job.context;
     let shared = unsafe { &*job.shared };
+    let mut spins = 0usize;
     loop {
         if context.aborted.load(Ordering::Acquire) {
             break;
@@ -1000,6 +1387,7 @@ unsafe fn worker_help(job: &ActiveJob) {
         }
         let next = unsafe { (*context.queue).pop() };
         if let Some(node) = next {
+            spins = 0;
             if context.aborted.load(Ordering::Acquire) {
                 break;
             }
@@ -1010,7 +1398,7 @@ unsafe fn worker_help(job: &ActiveJob) {
             if context.remaining.load(Ordering::Acquire) == 0 {
                 break;
             }
-            std::hint::spin_loop();
+            yield_or_spin(&mut spins);
         }
     }
 }
@@ -1391,5 +1779,65 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         assert_eq!(count.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn worker_config_invokes_lifecycle_hooks_and_handles_priority_and_preemption() {
+        use super::{AudioThreadPriority, AudioWorkerConfig};
+        use std::sync::Arc;
+
+        // 1. Normal priority runs zero RT promotions and invokes start/exit hooks for every worker.
+        let started = Arc::new(AtomicUsize::new(0));
+        let exited = Arc::new(AtomicUsize::new(0));
+        let started_mask = Arc::new(AtomicUsize::new(0));
+        let exited_mask = Arc::new(AtomicUsize::new(0));
+        {
+            let s = Arc::clone(&started);
+            let sm = Arc::clone(&started_mask);
+            let e = Arc::clone(&exited);
+            let em = Arc::clone(&exited_mask);
+            let cfg = AudioWorkerConfig::normal(3)
+                .with_period_us(2_667)
+                .with_on_worker_start(Arc::new(move |idx| {
+                    s.fetch_add(1, Ordering::AcqRel);
+                    sm.fetch_or(1usize << idx, Ordering::AcqRel);
+                }))
+                .with_on_worker_exit(Arc::new(move |idx| {
+                    e.fetch_add(1, Ordering::AcqRel);
+                    em.fetch_or(1usize << idx, Ordering::AcqRel);
+                }));
+            assert_eq!(cfg.priority, AudioThreadPriority::Normal);
+            let pool = AudioWorkerPool::with_config(cfg);
+            assert_eq!(pool.worker_count(), 3);
+            assert_eq!(pool.realtime_worker_count(), 0);
+            assert_eq!(started.load(Ordering::Acquire), 3);
+            assert_eq!(started_mask.load(Ordering::Acquire), 0b111);
+
+            // Simulate a preempted worker mid-node (1 ms sleep) while caller waits via spin-then-yield.
+            let mut scratch = DagRunScratch::new(4);
+            let ran = AtomicUsize::new(0);
+            pool.execute_dag(
+                4,
+                &[0, 1, 2, 3],
+                &[0, 0, 0, 0],
+                &[0, 0, 0, 0, 0],
+                &[],
+                &mut scratch,
+                &|node| {
+                    if node == 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    ran.fetch_add(1, Ordering::AcqRel);
+                },
+            );
+            assert_eq!(ran.load(Ordering::Acquire), 4);
+        }
+        assert_eq!(exited.load(Ordering::Acquire), 3);
+        assert_eq!(exited_mask.load(Ordering::Acquire), 0b111);
+
+        // 2. Realtime config never panics even without root/RT privileges and reports bounded count.
+        let rt_pool = AudioWorkerPool::with_config(AudioWorkerConfig::realtime(2));
+        assert_eq!(rt_pool.worker_count(), 2);
+        assert!(rt_pool.realtime_worker_count() <= 2);
     }
 }
