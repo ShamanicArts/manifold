@@ -13,11 +13,11 @@ categories = ["multimedia::audio"]
 name = "manifold_host_clap"
 
 [dependencies]
-manifold-node = { version = "0.2.47", path = "../manifold-node" }
+manifold-node = { version = "0.2.48", path = "../manifold-node" }
 clap-sys = "0.5.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
-manifold-core = { version = "0.2.47", path = "../manifold-core", default-features = false }
+manifold-core = { version = "0.2.48", path = "../manifold-core", default-features = false }

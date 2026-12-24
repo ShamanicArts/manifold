@@ -83,7 +83,7 @@ echo "    JS / JSR / Tag: ${CUR_JS} -> ${NEXT_JS} (tag v${NEXT_JS})"
 if [ "$JS_ONLY" -eq 1 ]; then
   echo "    Rust crates:    ${CUR_CRATES} (unchanged — crates.io publish will be skipped)"
 else
-  echo "    Rust crates:    ${CUR_CRATES} -> ${NEXT_CRATES} (all 25 crates via CI parallel waves)"
+  echo "    Rust crates:    ${CUR_CRATES} -> ${NEXT_CRATES} (all 28 crates via CI parallel waves)"
 fi
 
 python3 - "$CUR_JS" "$CUR_CRATES" "$NEXT_JS" "$NEXT_CRATES" "$JS_ONLY" <<'PY'

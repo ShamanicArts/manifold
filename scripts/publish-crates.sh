@@ -47,9 +47,9 @@ VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"
 # Every crate in wave N depends only on crates in waves < N.
 WAVES=(
   "manifold-node manifold-services manifold-ui manifold-editor"
-  "manifold-core manifold-stream manifold-host-clap manifold-faust manifold-native-gui manifold-pack-compose manifold-pack-daw manifold-pack-fx manifold-pack-looper manifold-pack-sampler manifold-pack-spatial manifold-pack-synth"
-  "manifold-io manifold-pack-spectral manifold-pack-tape manifold-blood"
-  "manifold-pack-main"
+  "manifold-core manifold-native-gui manifold-pack-compose manifold-pack-daw manifold-pack-fx manifold-pack-looper manifold-pack-sampler manifold-pack-spatial manifold-pack-synth"
+  "manifold-stream manifold-host-clap manifold-io manifold-faust manifold-pack-spectral manifold-pack-tape"
+  "manifold-pack-main manifold-blood"
   "manifold-native"
   "manifold-project-js"
   "manifold-plugin-host"
