@@ -940,7 +940,7 @@ pub trait CustomNode: Send + 'static {
     fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
         let mut scratch = [(0usize, EventKind::AllNotesOff); 64];
         let limit = out.len().min(scratch.len());
-        let count = self.drain_midi_output(&mut scratch[..limit]);
+        let count = self.drain_midi_output(&mut scratch[..limit]).min(limit);
         for (dst, &(port, event)) in out[..count].iter_mut().zip(&scratch[..count]) {
             *dst = (port, 0, event);
         }

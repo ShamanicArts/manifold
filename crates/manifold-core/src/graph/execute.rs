@@ -200,10 +200,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     extra[max_frames..max_frames + frames].fill(0.0);
                 }
                 if !node.ambisonics_output.is_empty() {
-                    for ch in 0..crate::FOA_CHANNELS {
-                        let base = ch * max_frames;
-                        node.ambisonics_output[base..base + frames].fill(0.0);
-                    }
+                    let foa_len = (frames * crate::FOA_CHANNELS).min(node.ambisonics_output.len());
+                    node.ambisonics_output[..foa_len].fill(0.0);
                 }
                 return;
             }
@@ -1076,12 +1074,50 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     [0.0; crate::PARTIALS_BLOCK_FLOATS];
                 let silence_slice = &silence[..frames];
                 let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+                let in_count = current.signal_inputs.min(MAX_CUSTOM_PORTS);
+                for (port, signal) in input_signals.iter_mut().enumerate().take(in_count) {
+                    *signal = spec.inputs[port].signal;
+                }
+                // Pre-pack any unaligned `SignalKind::Ambisonics` inputs whose producer
+                // ran over a wider span or earlier origin (e.g. during timed custom-MIDI
+                // sub-span splits) into preallocated per-port scratch so all 4 channels
+                // `[W, Y, Z, X]` stay stride-aligned at `frames` with zero allocation.
+                let foa_len = frames * crate::FOA_CHANNELS;
+                for (port, &sig) in input_signals.iter().enumerate().take(in_count) {
+                    if sig != SignalKind::Ambisonics || current.input_aligners[port].is_some() {
+                        continue;
+                    }
+                    let Some((src, out_port)) = current.sources[port] else {
+                        continue;
+                    };
+                    let src_origin = *span.node_span_origin.add(src);
+                    let src_offset = span.sub_offset.saturating_sub(src_origin);
+                    let src_stride = (*span.node_span_len.add(src)).max(frames);
+                    if (src_offset != 0 || src_stride != frames)
+                        && let Some(dst_buf) = current.ambisonics_input_scratch.get_mut(port)
+                        && dst_buf.len() >= foa_len
+                    {
+                        let raw_src: &[f32] = if out_port == 0 {
+                            &node_ref(nodes, src).ambisonics_output
+                        } else {
+                            &node_ref(nodes, src).additional_outputs[out_port - 1]
+                        };
+                        for ch in 0..crate::FOA_CHANNELS {
+                            let src_start = ch * src_stride + src_offset;
+                            let dst_start = ch * frames;
+                            if src_start + frames <= raw_src.len() {
+                                dst_buf[dst_start..dst_start + frames]
+                                    .copy_from_slice(&raw_src[src_start..src_start + frames]);
+                            } else {
+                                dst_buf[dst_start..dst_start + frames].fill(0.0);
+                            }
+                        }
+                    }
+                }
                 let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
                 let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
-                let in_count = current.signal_inputs.min(MAX_CUSTOM_PORTS);
                 for port in 0..in_count {
-                    let sig = spec.inputs[port].signal;
-                    input_signals[port] = sig;
+                    let sig = input_signals[port];
                     if sig == SignalKind::Partials {
                         input_left[port] = current.sources[port]
                             .map(|(src, out_port)| {
@@ -1095,17 +1131,27 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                             .unwrap_or(&EMPTY_PARTIALS);
                         input_right[port] = &EMPTY_PARTIALS;
                     } else if sig == SignalKind::Ambisonics {
-                        let foa_len = frames * crate::FOA_CHANNELS;
                         input_left[port] = match current.sources[port] {
                             None => &silence[..foa_len],
                             Some((src, out_port)) => {
                                 if let Some(aligner) = current.input_aligners[port].as_ref() {
                                     aligner.output_packed(frames)
-                                } else if out_port == 0 {
-                                    &node_ref(nodes, src).ambisonics_output[..foa_len]
                                 } else {
-                                    &node_ref(nodes, src).additional_outputs[out_port - 1]
-                                        [..foa_len]
+                                    let src_origin = *span.node_span_origin.add(src);
+                                    let src_offset = span.sub_offset.saturating_sub(src_origin);
+                                    let src_stride = (*span.node_span_len.add(src)).max(frames);
+                                    if (src_offset != 0 || src_stride != frames)
+                                        && let Some(repacked) =
+                                            current.ambisonics_input_scratch.get(port)
+                                        && repacked.len() >= foa_len
+                                    {
+                                        &repacked[..foa_len]
+                                    } else if out_port == 0 {
+                                        &node_ref(nodes, src).ambisonics_output[..foa_len]
+                                    } else {
+                                        &node_ref(nodes, src).additional_outputs[out_port - 1]
+                                            [..foa_len]
+                                    }
                                 }
                             }
                         };
@@ -1181,7 +1227,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     }
                     node.process(&mut ctx);
                     if output_signals[..out_count].contains(&SignalKind::Midi) {
-                        custom_midi_count = node.drain_midi_output_timed(&mut midi_out.events);
+                        custom_midi_count = node
+                            .drain_midi_output_timed(&mut midi_out.events)
+                            .min(midi_out.events.len());
                     }
                 }
                 if out0_is_partials
@@ -2168,7 +2216,7 @@ impl ExecutionPlan {
                 }
             }
             if midi_out.count > 0 {
-                let count = midi_out.count;
+                let count = midi_out.count.min(midi_out.events.len());
                 let mut has_nonzero_offset = false;
                 for item in &mut midi_out.events[..count] {
                     if item.1 >= sub_frames {
@@ -2186,6 +2234,18 @@ impl ExecutionPlan {
                     self.drain_midi_stack(midi_offset);
                     midi_out.count = 0;
                 } else {
+                    // Snapshot per-bus `has_written` before splitting so every sub-span
+                    // starts from the exact pre-split write state (preventing a downstream
+                    // `FeedbackSend` from summing onto stale ring samples on sub-span 2+),
+                    // then OR all sub-span writes back for the post-span zero-fill check.
+                    let mut pre_bus_written = [0u64; 4];
+                    let mut any_bus_written = [0u64; 4];
+                    for (b_idx, bus) in self.feedback_buses.iter().enumerate().take(256) {
+                        if bus.has_written {
+                            pre_bus_written[b_idx / 64] |= 1u64 << (b_idx % 64);
+                            any_bus_written[b_idx / 64] |= 1u64 << (b_idx % 64);
+                        }
+                    }
                     // Stable insertion sort by in-block sample offset (count <= 64, zero alloc).
                     for i in 1..count {
                         let key = midi_out.events[i];
@@ -2203,6 +2263,11 @@ impl ExecutionPlan {
                         let ev_at = events[ev_idx].1;
                         if ev_at > cur {
                             let chunk = ev_at - cur;
+                            for (b_idx, bus) in self.feedback_buses.iter_mut().enumerate().take(256)
+                            {
+                                bus.has_written =
+                                    (pre_bus_written[b_idx / 64] & (1u64 << (b_idx % 64))) != 0;
+                            }
                             let sub_in = if input[0].is_empty() {
                                 input
                             } else {
@@ -2227,6 +2292,11 @@ impl ExecutionPlan {
                                 input_offset + cur,
                                 midi_offset + cur,
                             );
+                            for (b_idx, bus) in self.feedback_buses.iter().enumerate().take(256) {
+                                if bus.has_written {
+                                    any_bus_written[b_idx / 64] |= 1u64 << (b_idx % 64);
+                                }
+                            }
                             cur = ev_at;
                         }
                         let batch_start = ev_idx;
@@ -2241,6 +2311,10 @@ impl ExecutionPlan {
                     }
                     if cur < sub_frames {
                         let chunk = sub_frames - cur;
+                        for (b_idx, bus) in self.feedback_buses.iter_mut().enumerate().take(256) {
+                            bus.has_written =
+                                (pre_bus_written[b_idx / 64] & (1u64 << (b_idx % 64))) != 0;
+                        }
                         let sub_in = if input[0].is_empty() {
                             input
                         } else {
@@ -2266,6 +2340,15 @@ impl ExecutionPlan {
                             input_offset + cur,
                             midi_offset + cur,
                         );
+                        for (b_idx, bus) in self.feedback_buses.iter().enumerate().take(256) {
+                            if bus.has_written {
+                                any_bus_written[b_idx / 64] |= 1u64 << (b_idx % 64);
+                            }
+                        }
+                    }
+                    for (b_idx, bus) in self.feedback_buses.iter_mut().enumerate().take(256) {
+                        bus.has_written =
+                            (any_bus_written[b_idx / 64] & (1u64 << (b_idx % 64))) != 0;
                     }
                     return;
                 }

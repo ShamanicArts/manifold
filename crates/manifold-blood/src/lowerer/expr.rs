@@ -2426,11 +2426,12 @@ pub(super) fn lower_call(
                 }
             };
             Ok(format!(
-                "{{ let __fg_len_{lid}: u64 = {length}\n\
+                "{{ let __fg_pos_{lid}: u64 = {pos}\n\
+                 let __fg_len_{lid}: u64 = {length}\n\
+                 let __fg_in_{lid}: bool = {fade_in}\n\
                  if __fg_len_{lid} == 0u64 {{ 1.0f32 }} else {{ \
-                 let __fg_pos_{lid}: u64 = {pos}\n\
                  let __fg_raw_{lid}: f64 = if __fg_pos_{lid} >= __fg_len_{lid} {{ 1.0 }} else {{ __fg_pos_{lid}.to_f64() / __fg_len_{lid}.to_f64() }}\n\
-                 let __fg_t_{lid}: f64 = if {fade_in} {{ __fg_raw_{lid} }} else {{ 1.0 - __fg_raw_{lid} }}\n\
+                 let __fg_t_{lid}: f64 = if __fg_in_{lid} {{ __fg_raw_{lid} }} else {{ 1.0 - __fg_raw_{lid} }}\n\
                  let __fg_g_{lid}: f64 = {curve_expr}\n\
                  clamp(__fg_g_{lid}.to_f32(), 0.0f32, 1.0f32) }} }}"
             ))

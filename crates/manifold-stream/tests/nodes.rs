@@ -1034,3 +1034,120 @@ fn stream_player_apply_node_command_seeks_and_sets_loop_range() {
     drop(plan);
     drop(worker);
 }
+
+#[test]
+fn stream_player_transfer_state_syncs_loop_enabled_warp_cache_and_clamps_huge_seek() {
+    // Regression for Grug Round 75 P1 #3 & P1 #4:
+    // 1. Live hot-swap transferring a LoopedPlaybackStream into a new graph with
+    //    `loopEnabled = 0.0` and `speed = 1.5` must sync `source.set_loop_enabled(false)`
+    //    and activate the warp cache rather than staying stuck looping.
+    // 2. `CMD_SEEK` with a huge finite target (`1e30`) must clamp cleanly instead of
+    //    wrapping `cache_base` to a negative `i64`.
+    let dir = TestDir::new("stream-transfer-sync-clamp");
+    let frames = 4096usize;
+    let mut track = Vec::with_capacity(frames * CHANNELS);
+    for i in 0..frames {
+        let v = if i < 1024 { 0.25f32 } else { 0.75f32 };
+        track.push(v);
+        track.push(-v);
+    }
+    let source_path = dir.path("sync-source.wav");
+    write_wav(&source_path, &track, frames);
+
+    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
+    let active = worker
+        .register_playback(WavReader::open(&source_path).unwrap())
+        .unwrap();
+    let preroll = worker
+        .register_playback(WavReader::open(&source_path).unwrap())
+        .unwrap();
+    let looped = manifold_stream::LoopedPlaybackStream::new(
+        active,
+        preroll,
+        manifold_stream::LoopPlaybackConfig {
+            loop_start: 0,
+            loop_end: 1024,
+            crossfade_frames: 0,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    assert!(looped.wait_for_prefill(Duration::from_secs(5)));
+
+    let player_factory = StreamPlayerFactory::from_looped(vec![looped]);
+    let player_spec = Arc::new(player_factory.spec().clone());
+    let mut registry = NodeRegistry::new();
+    registry.register(player_factory).unwrap();
+
+    let build_plan = |loop_enabled: f64, speed: f64| {
+        let cfg = CustomNodeConfig::new()
+            .with("loopEnabled", loop_enabled)
+            .with("speed", speed);
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Custom {
+                        spec: player_spec.clone(),
+                        config: cfg,
+                    },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            }],
+        };
+        graph
+            .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
+            .unwrap()
+    };
+
+    let mut plan_a = build_plan(1.0, 1.0);
+    let zero = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_l = vec![0.0f32; BLOCK_FRAMES];
+    let mut out_r = vec![0.0f32; BLOCK_FRAMES];
+    for _ in 0..5 {
+        plan_a.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        assert!(out_l.iter().all(|&s| (s - 0.25).abs() < 1e-5));
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    // Hot-swap into plan_b with loopEnabled = 0.0 and speed = 1.5 (varispeed cache active).
+    let mut plan_b = build_plan(0.0, 1.5);
+    let transferred = plan_b.transfer_live_state_from(&mut plan_a);
+    assert!(transferred >= 1);
+
+    // Must advance past loop_end (1024) into the 0.75 region (not stay stuck looping 0.25!).
+    let mut saw_past_loop = false;
+    for _ in 0..12 {
+        plan_b.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        assert!(out_l.iter().all(|v| v.is_finite()));
+        if out_l.iter().any(|&v| v > 0.6) {
+            saw_past_loop = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        saw_past_loop,
+        "hot-swap with loopEnabled=0.0 must sync LoopedPlaybackStream and advance past loop_end"
+    );
+
+    // Huge finite seek target must clamp cleanly without negative cache_base corruption.
+    assert!(plan_b.apply_node_command(1, manifold_stream::CMD_SEEK, &[1.0e30]));
+    for _ in 0..4 {
+        plan_b.process([&zero, &zero], [&mut out_l, &mut out_r]);
+        assert!(out_l.iter().all(|v| v.is_finite()));
+        assert!(out_r.iter().all(|v| v.is_finite()));
+    }
+    drop(plan_b);
+    drop(plan_a);
+    drop(worker);
+}

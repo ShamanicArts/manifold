@@ -584,13 +584,17 @@ impl CustomNode for StreamPlayerNode {
                 if args.is_empty() || !args[0].is_finite() || args[0] < 0.0 {
                     return false;
                 }
-                let target = if args.len() >= 2 && args[1].is_finite() && args[1] >= 0.0 {
+                let mut target = if args.len() >= 2 && args[1].is_finite() && args[1] >= 0.0 {
                     let lo = args[0].round() as u64;
                     let hi = args[1].round() as u64;
                     lo.saturating_add(hi.saturating_mul(16_777_216))
                 } else {
                     args[0].round() as u64
                 };
+                target = target.min(i64::MAX as u64);
+                if self.format.total_frames > 0 {
+                    target = target.min(self.format.total_frames);
+                }
                 source.request_seek(target);
                 self.cache_base = target as i64;
                 self.cache_len = 0;
@@ -640,6 +644,10 @@ impl CustomNode for StreamPlayerNode {
                 self.cache_active = false;
                 self.warp.reset();
             }
+            if let Some(source) = self.source.as_mut() {
+                source.set_loop_enabled(self.loop_enabled);
+            }
+            self.activate_cache_if_needed();
             return true;
         }
         false
