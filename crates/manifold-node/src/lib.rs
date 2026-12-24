@@ -63,6 +63,25 @@ pub struct TransportState {
     pub valid: bool,
 }
 
+impl TransportSpan {
+    /// Inactive span used when transport is invalid or unavailable.
+    pub const fn inactive() -> Self {
+        Self {
+            start_ppq: 0.0,
+            end_ppq: 0.0,
+            start_bpm: 120.0,
+            end_bpm: 120.0,
+            bar_start_ppq: 0.0,
+            loop_start_ppq: 0.0,
+            loop_end_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            loop_wrap_sample: -1,
+            valid: false,
+        }
+    }
+}
+
 impl TransportState {
     pub const fn inactive() -> Self {
         Self {
@@ -73,6 +92,49 @@ impl TransportState {
             time_sig_num: 4,
             time_sig_den: 4,
             valid: false,
+        }
+    }
+
+    /// Convert this block-level snapshot into a constant-tempo [`TransportSpan`].
+    ///
+    /// Returns [`TransportSpan::inactive`] for an invalid transport snapshot or
+    /// a non-finite/non-positive sample rate.
+    pub fn to_span(&self, frames: usize, sample_rate: f64) -> TransportSpan {
+        if !self.valid
+            || !self.tempo_bpm.is_finite()
+            || self.tempo_bpm <= 0.0
+            || !self.ppq_position.is_finite()
+            || !sample_rate.is_finite()
+            || sample_rate <= 0.0
+        {
+            return TransportSpan::inactive();
+        }
+        let delta_ppq = if self.playing {
+            (frames as f64 / sample_rate) * (self.tempo_bpm / 60.0)
+        } else {
+            0.0
+        };
+        let end_ppq = self.ppq_position + delta_ppq;
+        if !end_ppq.is_finite() {
+            return TransportSpan::inactive();
+        }
+        let bar_start_ppq = if self.bar_start_ppq.is_finite() {
+            self.bar_start_ppq
+        } else {
+            0.0
+        };
+        TransportSpan {
+            start_ppq: self.ppq_position,
+            end_ppq,
+            start_bpm: self.tempo_bpm,
+            end_bpm: self.tempo_bpm,
+            bar_start_ppq,
+            loop_start_ppq: 0.0,
+            loop_end_ppq: 0.0,
+            time_sig_num: self.time_sig_num,
+            time_sig_den: self.time_sig_den,
+            loop_wrap_sample: -1,
+            valid: true,
         }
     }
 }
@@ -168,3 +230,49 @@ pub use presentation::{
 pub use tempo_map::{
     BarBeatPosition, MeterPoint, TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_state_to_span_rejects_non_finite_positions_and_sanitizes_bar_start() {
+        let base = TransportState {
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 4.0,
+            bar_start_ppq: 4.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        };
+        let valid = base.to_span(64, 48_000.0);
+        assert!(valid.valid);
+        assert_eq!(valid.start_ppq, 4.0);
+        assert!(valid.end_ppq > valid.start_ppq);
+        assert_eq!(valid.bar_start_ppq, 4.0);
+
+        for playing in [true, false] {
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let transport = TransportState {
+                    playing,
+                    ppq_position: bad,
+                    ..base
+                };
+                let span = transport.to_span(64, 48_000.0);
+                assert_eq!(span, TransportSpan::inactive());
+                assert!(!span.valid);
+            }
+        }
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let transport = TransportState {
+                bar_start_ppq: bad,
+                ..base
+            };
+            let span = transport.to_span(64, 48_000.0);
+            assert!(span.valid);
+            assert_eq!(span.bar_start_ppq, 0.0);
+        }
+    }
+}

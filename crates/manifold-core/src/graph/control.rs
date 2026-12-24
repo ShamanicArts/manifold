@@ -570,6 +570,15 @@ impl ExecutionPlan {
                 self.route_midi_outputs(index, &output[..count], 0);
             }
         }
+        self.transport_sample = previous.transport_sample;
+        self.transport_loop_ppq = previous.transport_loop_ppq;
+        self.current_transport_span = previous.current_transport_span;
+        if !self.transport.valid && previous.transport.valid {
+            self.transport = previous.transport;
+        }
+        if self.tempo_map.is_some() && self.transport.valid {
+            self.sync_transport_from_map();
+        }
         transferred
     }
 
@@ -840,6 +849,7 @@ impl ExecutionPlan {
         self.midi_trace_count = 0;
         self.midi_trace_sequence = 0;
         self.frame_clock = 0;
+        self.current_transport_span = TransportSpan::inactive();
     }
 
     pub fn node_count(&self) -> usize {

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::events::EventKind;
-use crate::{GraphError, SignalKind, TransportState};
+use crate::{GraphError, SignalKind, TransportSpan, TransportState};
 
 /// Maximum number of signal input ports or output ports on a custom node.
 /// Bounded so [`CustomProcessCtx`] stays completely stack-allocated in `process`.
@@ -672,6 +672,7 @@ pub struct CustomProcessCtx<'a> {
     out0_right: &'a mut [f32],
     extra_outputs: &'a mut [Vec<f32>],
     transport: TransportState,
+    transport_span: TransportSpan,
     param_audio_ids: [u32; MAX_CUSTOM_PORTS],
     param_audio_bufs: [&'a [f32]; MAX_CUSTOM_PORTS],
     param_audio_count: usize,
@@ -707,6 +708,7 @@ impl<'a> CustomProcessCtx<'a> {
             out0_right,
             extra_outputs,
             transport: TransportState::inactive(),
+            transport_span: TransportSpan::inactive(),
             param_audio_ids: [0; MAX_CUSTOM_PORTS],
             param_audio_bufs: [&[]; MAX_CUSTOM_PORTS],
             param_audio_count: 0,
@@ -715,11 +717,23 @@ impl<'a> CustomProcessCtx<'a> {
 
     pub fn with_transport(mut self, transport: TransportState) -> Self {
         self.transport = transport;
+        if !self.transport_span.valid {
+            self.transport_span = transport.to_span(self.frames, f64::from(self.sample_rate));
+        }
         self
     }
 
     pub fn transport(&self) -> TransportState {
         self.transport
+    }
+
+    pub fn with_transport_span(mut self, span: TransportSpan) -> Self {
+        self.transport_span = span;
+        self
+    }
+
+    pub fn transport_span(&self) -> TransportSpan {
+        self.transport_span
     }
 
     /// Attach a per-sample modulation buffer for parameter `param_id` so nodes

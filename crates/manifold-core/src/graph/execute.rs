@@ -701,6 +701,8 @@ impl ExecutionPlan {
         frames: usize,
     ) {
         assert!(frames <= self.max_frames);
+        let transport_span = self.compute_span_for_frames(frames);
+        self.current_transport_span = transport_span;
         for bus in &mut self.feedback_buses {
             bus.has_written = false;
         }
@@ -1748,7 +1750,8 @@ impl ExecutionPlan {
                             right,
                             &mut current.additional_outputs,
                         )
-                        .with_transport(self.transport);
+                        .with_transport(self.transport)
+                        .with_transport_span(transport_span);
                         for &port_index in &current.modulated {
                             let param_id = current.parameter_ports[port_index].0;
                             let mod_buf = source(current.signal_inputs + port_index, 0);

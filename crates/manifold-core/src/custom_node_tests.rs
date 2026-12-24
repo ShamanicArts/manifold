@@ -2,7 +2,10 @@
 mod tests {
     use crate::custom_node::*;
     use crate::events::{EventKind, TimedEvent};
-    use crate::graph::{Connection, GraphDescription, GraphError, NodeKind, NodeSpec};
+    use crate::graph::{
+        Connection, ExecutionPlan, GraphDescription, GraphError, NodeKind, NodeSpec,
+    };
+    use crate::{MeterPoint, TempoCurve, TempoMap, TempoPoint, TransportSpan, TransportState};
     use std::sync::Arc;
 
     struct SoftClipNode {
@@ -2967,5 +2970,848 @@ mod tests {
             elapsed
         );
         plan.assert_scheduling_invariants();
+    }
+
+    type SpanLog = Arc<std::sync::Mutex<Vec<(usize, TransportSpan)>>>;
+
+    struct TransportProbeNode {
+        spans: SpanLog,
+    }
+
+    impl CustomNode for TransportProbeNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let span = ctx.transport_span();
+            if let Ok(mut log) = self.spans.lock() {
+                log.push((frames, span));
+            }
+            if let Some([out_l, out_r]) = ctx.output_audio(0) {
+                for i in 0..frames {
+                    let value = span.ppq_at_frame(i, frames) as f32;
+                    out_l[i] = value;
+                    out_r[i] = value;
+                }
+            }
+        }
+
+        fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+            false
+        }
+
+        fn parameter_target(&self, _: u32) -> Option<f32> {
+            None
+        }
+    }
+
+    struct TransportProbeFactory {
+        spec: CustomNodeSpec,
+        spans: SpanLog,
+    }
+
+    impl TransportProbeFactory {
+        fn new(with_midi: bool) -> (Self, SpanLog) {
+            let spans = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let inputs = if with_midi {
+                vec![CustomPortSpec::midi("midi")]
+            } else {
+                vec![]
+            };
+            let factory = Self {
+                spec: CustomNodeSpec {
+                    type_id: if with_midi {
+                        "test/transport-probe-midi".into()
+                    } else {
+                        "test/transport-probe".into()
+                    },
+                    display_name: "Transport Probe".into(),
+                    version: "1.0.0".into(),
+                    inputs,
+                    outputs: vec![CustomPortSpec::audio("out")],
+                    parameters: vec![],
+                },
+                spans: spans.clone(),
+            };
+            (factory, spans)
+        }
+    }
+
+    impl CustomNodeFactory for TransportProbeFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(TransportProbeNode {
+                spans: self.spans.clone(),
+            }))
+        }
+    }
+
+    fn transport_probe_plan(with_midi: bool, max_frames: usize) -> (ExecutionPlan, SpanLog) {
+        let (factory, spans) = TransportProbeFactory::new(with_midi);
+        let spec = Arc::new(factory.spec().clone());
+        let mut registry = NodeRegistry::new();
+        registry.register(factory).unwrap();
+        let graph = if with_midi {
+            GraphDescription {
+                nodes: vec![
+                    NodeSpec {
+                        id: 1,
+                        kind: NodeKind::MidiInput,
+                    },
+                    NodeSpec {
+                        id: 2,
+                        kind: NodeKind::Custom {
+                            spec,
+                            config: CustomNodeConfig::new(),
+                        },
+                    },
+                    NodeSpec {
+                        id: 3,
+                        kind: NodeKind::Output,
+                    },
+                ],
+                connections: vec![
+                    Connection {
+                        from: 1,
+                        output_port: 0,
+                        to: 2,
+                        input_port: 0,
+                    },
+                    Connection {
+                        from: 2,
+                        output_port: 0,
+                        to: 3,
+                        input_port: 0,
+                    },
+                ],
+            }
+        } else {
+            GraphDescription {
+                nodes: vec![
+                    NodeSpec {
+                        id: 1,
+                        kind: NodeKind::Custom {
+                            spec,
+                            config: CustomNodeConfig::new(),
+                        },
+                    },
+                    NodeSpec {
+                        id: 2,
+                        kind: NodeKind::Output,
+                    },
+                ],
+                connections: vec![Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                }],
+            }
+        };
+        let plan = graph
+            .compile_with_registry(48_000.0, max_frames, false, None, &registry)
+            .unwrap();
+        (plan, spans)
+    }
+
+    fn multi_segment_map() -> TempoMap {
+        TempoMap::new(
+            vec![
+                TempoPoint {
+                    ppq: 0.0,
+                    bpm: 100.0,
+                    curve: TempoCurve::Step,
+                },
+                TempoPoint {
+                    ppq: 4.0,
+                    bpm: 100.0,
+                    curve: TempoCurve::Linear,
+                },
+                TempoPoint {
+                    ppq: 8.0,
+                    bpm: 160.0,
+                    curve: TempoCurve::Exponential,
+                },
+                TempoPoint {
+                    ppq: 16.0,
+                    bpm: 80.0,
+                    curve: TempoCurve::Step,
+                },
+            ],
+            vec![
+                MeterPoint {
+                    ppq: 0.0,
+                    numerator: 4,
+                    denominator: 4,
+                },
+                MeterPoint {
+                    ppq: 4.0,
+                    numerator: 7,
+                    denominator: 8,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    fn playing_transport() -> TransportState {
+        TransportState {
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        }
+    }
+
+    fn configure_map_plan(
+        plan: &mut ExecutionPlan,
+        map: &TempoMap,
+        loop_ppq: Option<(f64, f64)>,
+        start_sample: u64,
+    ) {
+        plan.set_transport(playing_transport());
+        plan.set_tempo_map(Some(map.clone()));
+        plan.set_transport_loop_ppq(loop_ppq);
+        plan.set_transport_sample(start_sample);
+    }
+
+    fn run_probe_partition(
+        map: &TempoMap,
+        loop_ppq: Option<(f64, f64)>,
+        start_sample: u64,
+        partition: &[usize],
+        with_events: bool,
+    ) -> (Vec<f32>, Vec<(usize, TransportSpan)>, ExecutionPlan) {
+        let (mut plan, spans) = transport_probe_plan(with_events, 512);
+        configure_map_plan(&mut plan, map, loop_ppq, start_sample);
+        let mut output = Vec::new();
+        for &frames in partition {
+            let zeros = vec![0.0f32; frames];
+            let mut left = vec![0.0f32; frames];
+            let mut right = vec![0.0f32; frames];
+            if with_events {
+                let events: Vec<TimedEvent> = if frames == 512 {
+                    [100usize, 300, 500]
+                        .into_iter()
+                        .map(|offset| TimedEvent {
+                            offset,
+                            node: 1,
+                            kind: EventKind::NoteOn {
+                                channel: 0,
+                                note: 60,
+                                velocity: 64,
+                            },
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                plan.process_with_events([&zeros, &zeros], [&mut left, &mut right], &events)
+                    .unwrap();
+            } else {
+                plan.process([&zeros, &zeros], [&mut left, &mut right]);
+            }
+            assert_eq!(left, right);
+            output.extend_from_slice(&left);
+        }
+        let logged = spans.lock().unwrap().clone();
+        (output, logged, plan)
+    }
+
+    fn assert_close_f64(actual: f64, expected: f64, tolerance: f64, label: &str) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{label}: actual={actual:.12} expected={expected:.12}"
+        );
+    }
+
+    #[test]
+    fn transport_span_tracks_piecewise_tempo_meter_and_mid_block_loop_wrap() {
+        let map = multi_segment_map();
+        let sample_rate = 48_000.0;
+        let loop_ppq = Some((4.0, 12.0));
+        let frames = 512usize;
+
+        // Step segment at 100 BPM in 4/4.
+        let (out, log, plan) = run_probe_partition(&map, loop_ppq, 0, &[frames], false);
+        assert_eq!(log.len(), 1);
+        let step_span = log[0].1;
+        assert_eq!(
+            step_span,
+            map.span_for_block(0, frames, sample_rate, loop_ppq)
+        );
+        assert!(step_span.valid);
+        assert_eq!((step_span.time_sig_num, step_span.time_sig_den), (4, 4));
+        assert_close_f64(step_span.start_ppq, 0.0, 1e-12, "step start");
+        assert_close_f64(
+            step_span.end_ppq,
+            frames as f64 / sample_rate * (100.0 / 60.0),
+            1e-9,
+            "step end",
+        );
+        assert_close_f64(step_span.start_bpm, 100.0, 1e-12, "step bpm start");
+        assert_close_f64(step_span.end_bpm, 100.0, 1e-12, "step bpm end");
+        assert_eq!(step_span.loop_wrap_sample, -1);
+        assert_eq!(step_span.loop_start_ppq, 4.0);
+        assert_eq!(step_span.loop_end_ppq, 12.0);
+        assert_eq!(plan.transport_span(), step_span);
+        for (i, &sample) in out.iter().enumerate() {
+            let expected = map.sample_to_ppq(i as u64, sample_rate) as f32;
+            assert!((sample - expected).abs() <= 1e-6, "step frame {i}");
+        }
+
+        // Linear ramp (4..8 PPQ, 100 -> 160 BPM) now in 7/8 meter.
+        let linear_start = map.ppq_to_sample(5.0, sample_rate).round() as u64;
+        let (out, log, _plan) = run_probe_partition(&map, loop_ppq, linear_start, &[frames], false);
+        assert_eq!(log.len(), 1);
+        let linear_span = log[0].1;
+        assert_eq!(
+            linear_span,
+            map.span_for_block(linear_start, frames, sample_rate, loop_ppq)
+        );
+        assert!(linear_span.valid);
+        assert_eq!((linear_span.time_sig_num, linear_span.time_sig_den), (7, 8));
+        assert!(linear_span.end_bpm > linear_span.start_bpm);
+        assert_eq!(linear_span.loop_wrap_sample, -1);
+        assert_eq!(
+            linear_span.bar_start_ppq,
+            map.bar_beat_at_ppq(linear_span.start_ppq).bar_start_ppq
+        );
+        for frame in [0usize, 127, 255, 383, 511] {
+            let expected = map.seconds_to_ppq((linear_start + frame as u64) as f64 / sample_rate);
+            assert_close_f64(
+                linear_span.ppq_at_frame(frame, frames),
+                expected,
+                1e-7,
+                &format!("linear frame {frame}"),
+            );
+        }
+        assert_eq!(out.len(), frames);
+
+        // Exponential ramp (8..16 PPQ, 160 -> 80 BPM) in 7/8 meter.
+        let exp_start = map.ppq_to_sample(9.5, sample_rate).round() as u64;
+        let (_out, log, _plan) = run_probe_partition(&map, loop_ppq, exp_start, &[frames], false);
+        assert_eq!(log.len(), 1);
+        let exp_span = log[0].1;
+        assert_eq!(
+            exp_span,
+            map.span_for_block(exp_start, frames, sample_rate, loop_ppq)
+        );
+        assert!(exp_span.valid);
+        assert_eq!((exp_span.time_sig_num, exp_span.time_sig_den), (7, 8));
+        assert!(exp_span.end_bpm < exp_span.start_bpm);
+        assert_eq!(exp_span.loop_wrap_sample, -1);
+        for frame in [0usize, 127, 255, 383, 511] {
+            let expected = map.seconds_to_ppq((exp_start + frame as u64) as f64 / sample_rate);
+            assert_close_f64(
+                exp_span.ppq_at_frame(frame, frames),
+                expected,
+                1e-6,
+                &format!("exponential frame {frame}"),
+            );
+        }
+
+        // Mid-block loop wrap across loop_end_ppq = 12.
+        let loop_end_sample = (map.ppq_to_seconds(12.0) * sample_rate).floor() as u64;
+        let wrap_start = loop_end_sample - 256;
+        let (_out, log, plan) = run_probe_partition(&map, loop_ppq, wrap_start, &[frames], false);
+        assert_eq!(log.len(), 1);
+        let wrap_span = log[0].1;
+        assert_eq!(
+            wrap_span,
+            map.span_for_block(wrap_start, frames, sample_rate, loop_ppq)
+        );
+        assert!(wrap_span.valid);
+        assert_eq!(wrap_span.loop_wrap_sample, 256);
+        assert_eq!(wrap_span.loop_start_ppq, 4.0);
+        assert_eq!(wrap_span.loop_end_ppq, 12.0);
+        assert_eq!((wrap_span.time_sig_num, wrap_span.time_sig_den), (7, 8));
+        assert!(wrap_span.start_ppq < 12.0 && wrap_span.start_ppq > 11.9);
+        assert!(wrap_span.end_ppq > 4.0 && wrap_span.end_ppq < 4.2);
+        assert!(wrap_span.start_bpm > 80.0 && wrap_span.start_bpm < 160.0);
+        assert!(wrap_span.end_bpm > 100.0 && wrap_span.end_bpm < 160.0);
+        assert!(wrap_span.ppq_at_frame(255, frames) < wrap_span.loop_end_ppq);
+        assert_close_f64(
+            wrap_span.ppq_at_frame(256, frames),
+            wrap_span.loop_start_ppq,
+            1e-12,
+            "wrap frame lands on loop start",
+        );
+        assert!(wrap_span.ppq_at_frame(257, frames) > wrap_span.loop_start_ppq);
+        assert_eq!(wrap_span.ppq_at_frame(frames, frames), wrap_span.end_ppq);
+        assert_eq!(plan.transport_sample(), wrap_start + frames as u64);
+        assert_eq!(plan.transport_span(), wrap_span);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            wrap_span.end_ppq,
+            1e-12,
+            "post-block transport ppq",
+        );
+        assert_close_f64(
+            plan.transport().tempo_bpm,
+            wrap_span.end_bpm,
+            1e-12,
+            "post-block transport bpm",
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (7, 8)
+        );
+    }
+
+    #[test]
+    fn tempo_map_span_is_partition_invariant_across_irregular_blocks_and_midi_splits() {
+        let map = multi_segment_map();
+        let sample_rate = 48_000.0;
+        let loop_ppq = Some((4.0, 12.0));
+        let loop_end_sample = (map.ppq_to_seconds(12.0) * sample_rate).floor() as u64;
+        let start_sample = loop_end_sample - 256;
+        let total_frames = 512usize;
+
+        let (baseline_out, baseline_log, baseline_plan) =
+            run_probe_partition(&map, loop_ppq, start_sample, &[total_frames], false);
+        assert_eq!(baseline_log.len(), 1);
+        assert_eq!(baseline_log[0].0, total_frames);
+        assert_eq!(baseline_log[0].1.loop_wrap_sample, 256);
+        assert_eq!(baseline_plan.transport_sample(), start_sample + 512);
+
+        let irregular = [17usize, 64, 113, 29, 128, 161];
+        assert_eq!(irregular.iter().sum::<usize>(), total_frames);
+        let (irregular_out, irregular_log, _plan) =
+            run_probe_partition(&map, loop_ppq, start_sample, &irregular, false);
+        assert_eq!(
+            irregular_log.iter().map(|&(f, _)| f).collect::<Vec<_>>(),
+            irregular.to_vec()
+        );
+        let mut offset = start_sample;
+        for &(frames, span) in &irregular_log {
+            assert_eq!(
+                span,
+                map.span_for_block(offset, frames, sample_rate, loop_ppq)
+            );
+            offset += frames as u64;
+        }
+
+        let single = vec![1usize; total_frames];
+        let (single_out, single_log, _plan) =
+            run_probe_partition(&map, loop_ppq, start_sample, &single, false);
+        assert_eq!(single_log.len(), total_frames);
+        for (index, &(frames, span)) in single_log.iter().enumerate() {
+            let offset = start_sample + index as u64;
+            assert_eq!(frames, 1);
+            assert_eq!(span, map.span_for_block(offset, 1, sample_rate, loop_ppq));
+            assert!(span.valid);
+            assert!(span.end_ppq > span.start_ppq || span.loop_wrap_sample >= 0);
+        }
+
+        let (event_out, event_log, _plan) =
+            run_probe_partition(&map, loop_ppq, start_sample, &[total_frames], true);
+        assert_eq!(
+            event_log.iter().map(|&(f, _)| f).collect::<Vec<_>>(),
+            vec![100, 200, 200, 12]
+        );
+        let mut offset = start_sample;
+        for &(frames, span) in &event_log {
+            assert_eq!(
+                span,
+                map.span_for_block(offset, frames, sample_rate, loop_ppq)
+            );
+            offset += frames as u64;
+        }
+
+        // Partition-invariant to within sub-sample loop-wrap quantization.
+        let tolerance = 2e-4_f32;
+        for ((i, &baseline), &irregular_sample) in
+            baseline_out.iter().enumerate().zip(&irregular_out)
+        {
+            assert!(
+                (baseline - irregular_sample).abs() <= tolerance,
+                "irregular partition drift at frame {i}: {baseline} vs {irregular_sample}"
+            );
+        }
+        for ((i, &baseline), &single_sample) in baseline_out.iter().enumerate().zip(&single_out) {
+            assert!(
+                (baseline - single_sample).abs() <= tolerance,
+                "single-sample partition drift at frame {i}: {baseline} vs {single_sample}"
+            );
+        }
+        for ((i, &baseline), &event_sample) in baseline_out.iter().enumerate().zip(&event_out) {
+            assert!(
+                (baseline - event_sample).abs() <= tolerance,
+                "event-split drift at frame {i}: {baseline} vs {event_sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn paused_tempo_map_span_is_stationary_and_seek_refreshes_transport() {
+        let map = multi_segment_map();
+        let sample_rate = 48_000.0;
+        let (mut plan, spans) = transport_probe_plan(false, 128);
+        plan.set_transport(TransportState {
+            playing: false,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        });
+        plan.set_tempo_map(Some(map.clone()));
+        // Invalid loop bounds normalize to no loop.
+        plan.set_transport_loop_ppq(Some((4.0, 4.0)));
+        plan.set_transport_loop_ppq(Some((f64::NAN, 12.0)));
+
+        let seek_sample = map.ppq_to_sample(10.0, sample_rate).round() as u64;
+        plan.set_transport_sample(seek_sample);
+        let expected_ppq = map.sample_to_ppq(seek_sample, sample_rate);
+        let expected_bar = map.bar_beat_at_ppq(expected_ppq);
+        let expected_bpm = map.tempo_at_ppq(expected_ppq);
+        assert_eq!(plan.transport_sample(), seek_sample);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            expected_ppq,
+            1e-9,
+            "seek transport ppq",
+        );
+        assert_close_f64(
+            plan.transport().tempo_bpm,
+            expected_bpm,
+            1e-9,
+            "seek transport bpm",
+        );
+        assert_close_f64(
+            plan.transport().bar_start_ppq,
+            expected_bar.bar_start_ppq,
+            1e-9,
+            "seek transport bar start",
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (expected_bar.numerator, expected_bar.denominator)
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (7, 8)
+        );
+
+        let zeros = [0.0f32; 128];
+        let mut left = [0.0f32; 128];
+        let mut right = [0.0f32; 128];
+        plan.process([&zeros, &zeros], [&mut left, &mut right]);
+        assert_eq!(left, right);
+        let logged = spans.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1);
+        let span = logged[0].1;
+        assert!(span.valid);
+        assert_eq!(span.start_ppq, span.end_ppq);
+        assert_close_f64(span.start_ppq, expected_ppq, 1e-9, "paused ppq");
+        assert_close_f64(span.start_bpm, expected_bpm, 1e-9, "paused bpm");
+        assert_eq!(span.start_bpm, span.end_bpm);
+        assert_eq!(span.loop_wrap_sample, -1);
+        assert_eq!(span.loop_start_ppq, 0.0);
+        assert_eq!(span.loop_end_ppq, 0.0);
+        assert_close_f64(
+            span.bar_start_ppq,
+            expected_bar.bar_start_ppq,
+            1e-9,
+            "paused bar start",
+        );
+        assert_eq!(
+            (span.time_sig_num, span.time_sig_den),
+            (expected_bar.numerator, expected_bar.denominator)
+        );
+        assert_eq!(span.ppq_at_frame(0, 128), span.start_ppq);
+        assert_eq!(span.ppq_at_frame(127, 128), span.start_ppq);
+        assert_eq!(plan.transport_sample(), seek_sample);
+        let expected_f32 = span.start_ppq as f32;
+        assert!(left.iter().all(|&sample| sample == expected_f32));
+
+        // Seeking into the 4/4 region refreshes meter and bar fields.
+        let early_sample = map.ppq_to_sample(2.0, sample_rate).round() as u64;
+        plan.set_transport_sample(early_sample);
+        let early_ppq = map.sample_to_ppq(early_sample, sample_rate);
+        assert_eq!(plan.transport_sample(), early_sample);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            early_ppq,
+            1e-9,
+            "early seek ppq",
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (4, 4)
+        );
+        assert_close_f64(plan.transport().bar_start_ppq, 0.0, 1e-9, "early bar");
+        plan.process([&zeros, &zeros], [&mut left, &mut right]);
+        let logged = spans.lock().unwrap().clone();
+        let early_span = logged.last().unwrap().1;
+        assert_eq!(early_span.start_ppq, early_span.end_ppq);
+        assert_eq!((early_span.time_sig_num, early_span.time_sig_den), (4, 4));
+        assert_eq!(plan.transport_sample(), early_sample);
+    }
+
+    #[test]
+    fn legacy_transport_state_without_tempo_map_fills_constant_bpm_span() {
+        let (mut plan, spans) = transport_probe_plan(false, 512);
+        let transport = TransportState {
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: 1.5,
+            bar_start_ppq: 1.0,
+            time_sig_num: 3,
+            time_sig_den: 4,
+            valid: true,
+        };
+        plan.set_transport(transport);
+        let frames = 480usize;
+        let zeros = [0.0f32; 480];
+        let mut left = [0.0f32; 480];
+        let mut right = [0.0f32; 480];
+        plan.process([&zeros, &zeros], [&mut left, &mut right]);
+        assert_eq!(left, right);
+        let logged = spans.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1);
+        let span = logged[0].1;
+        let delta_ppq = frames as f64 / 48_000.0 * (120.0 / 60.0);
+        assert!(span.valid);
+        assert_close_f64(span.start_ppq, 1.5, 1e-12, "legacy start");
+        assert_close_f64(span.end_ppq, 1.5 + delta_ppq, 1e-12, "legacy end");
+        assert_close_f64(span.start_bpm, 120.0, 1e-12, "legacy bpm start");
+        assert_close_f64(span.end_bpm, 120.0, 1e-12, "legacy bpm end");
+        assert_close_f64(span.bar_start_ppq, 1.0, 1e-12, "legacy bar");
+        assert_eq!((span.time_sig_num, span.time_sig_den), (3, 4));
+        assert_eq!(span.loop_start_ppq, 0.0);
+        assert_eq!(span.loop_end_ppq, 0.0);
+        assert_eq!(span.loop_wrap_sample, -1);
+        assert_eq!(span, transport.to_span(frames, 48_000.0));
+        for (i, &sample) in left.iter().enumerate() {
+            let expected = (1.5 + delta_ppq * i as f64 / frames as f64) as f32;
+            assert!((sample - expected).abs() <= 1e-5, "legacy frame {i}");
+        }
+        assert_close_f64(
+            plan.transport().ppq_position,
+            1.5 + delta_ppq,
+            1e-12,
+            "legacy post-block ppq",
+        );
+        assert_eq!(plan.transport_sample(), 0);
+
+        // Paused legacy transport stays stationary.
+        plan.set_transport(TransportState {
+            playing: false,
+            tempo_bpm: 90.0,
+            ppq_position: 3.25,
+            bar_start_ppq: 3.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        });
+        let short = [0.0f32; 64];
+        let mut out_l = [0.0f32; 64];
+        let mut out_r = [0.0f32; 64];
+        plan.process([&short, &short], [&mut out_l, &mut out_r]);
+        let logged = spans.lock().unwrap().clone();
+        let paused_span = logged.last().unwrap().1;
+        assert!(paused_span.valid);
+        assert_eq!(paused_span.start_ppq, 3.25);
+        assert_eq!(paused_span.end_ppq, 3.25);
+        assert_eq!(paused_span.start_bpm, 90.0);
+        assert_eq!(paused_span.end_bpm, 90.0);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            3.25,
+            1e-12,
+            "legacy paused ppq",
+        );
+
+        // Invalid transport yields an inactive span, and a non-positive BPM does too.
+        plan.set_transport(TransportState::inactive());
+        plan.process([&short, &short], [&mut out_l, &mut out_r]);
+        let logged = spans.lock().unwrap().clone();
+        assert!(!logged.last().unwrap().1.valid);
+        let bad_tempo = TransportState {
+            playing: true,
+            tempo_bpm: 0.0,
+            ppq_position: 2.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        };
+        assert!(!bad_tempo.to_span(64, 48_000.0).valid);
+        assert!(!bad_tempo.to_span(64, 0.0).valid);
+    }
+
+    #[test]
+    fn set_transport_and_loop_setters_refresh_map_cursor_in_any_order() {
+        let map = multi_segment_map();
+        let sample_rate = 48_000.0;
+        let (mut plan, _spans) = transport_probe_plan(false, 128);
+        let seek_sample = map.ppq_to_sample(10.0, sample_rate).round() as u64;
+        plan.set_tempo_map(Some(map.clone()));
+        plan.set_transport_sample(seek_sample);
+
+        // Transport is not yet valid, so the seek above cannot refresh it.
+        assert!(!plan.transport().valid);
+        // Stale host-provided fields must be replaced from the map immediately.
+        plan.set_transport(TransportState {
+            playing: true,
+            tempo_bpm: 999.0,
+            ppq_position: 1234.0,
+            bar_start_ppq: 1230.0,
+            time_sig_num: 3,
+            time_sig_den: 4,
+            valid: true,
+        });
+        let expected_ppq = map.sample_to_ppq(seek_sample, sample_rate);
+        let expected_bpm = map.tempo_at_ppq(expected_ppq);
+        let expected_bar = map.bar_beat_at_ppq(expected_ppq);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            expected_ppq,
+            1e-9,
+            "set_transport refresh ppq",
+        );
+        assert_close_f64(
+            plan.transport().tempo_bpm,
+            expected_bpm,
+            1e-9,
+            "set_transport refresh bpm",
+        );
+        assert_close_f64(
+            plan.transport().bar_start_ppq,
+            expected_bar.bar_start_ppq,
+            1e-9,
+            "set_transport refresh bar start",
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (expected_bar.numerator, expected_bar.denominator)
+        );
+        assert_eq!(
+            (plan.transport().time_sig_num, plan.transport().time_sig_den),
+            (7, 8)
+        );
+
+        let zeros = [0.0f32; 128];
+        let mut left = [0.0f32; 128];
+        let mut right = [0.0f32; 128];
+        plan.process([&zeros, &zeros], [&mut left, &mut right]);
+        assert!(plan.transport_span().valid);
+        plan.set_transport(TransportState::inactive());
+        assert!(!plan.transport_span().valid);
+        assert_eq!(plan.transport_span(), TransportSpan::inactive());
+
+        // Changing the loop refreshes the cursor from the map as well.
+        let outside_sample = map.ppq_to_sample(13.0, sample_rate).round() as u64;
+        plan.set_transport(playing_transport());
+        plan.set_transport_sample(outside_sample);
+        let unfolded_ppq = map.sample_to_ppq(outside_sample, sample_rate);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            unfolded_ppq,
+            1e-9,
+            "unlooped cursor ppq",
+        );
+        plan.set_transport_loop_ppq(Some((4.0, 12.0)));
+        let folded = map
+            .span_for_block(outside_sample, 0, sample_rate, Some((4.0, 12.0)))
+            .start_ppq;
+        assert!(folded < 12.0);
+        assert_close_f64(
+            plan.transport().ppq_position,
+            folded,
+            1e-9,
+            "looped setter refresh ppq",
+        );
+    }
+
+    #[test]
+    fn reset_and_live_state_transfer_carry_transport_cursor_without_touching_tempo_map() {
+        let map = multi_segment_map();
+        let sample_rate = 48_000.0;
+        let loop_ppq = Some((4.0, 12.0));
+        let start_sample = map.ppq_to_sample(5.0, sample_rate).round() as u64 - 30;
+        let (mut previous, _previous_spans) = transport_probe_plan(false, 128);
+        configure_map_plan(&mut previous, &map, loop_ppq, start_sample);
+        let block = 64usize;
+        let zeros = vec![0.0f32; block];
+        let mut left = vec![0.0f32; block];
+        let mut right = vec![0.0f32; block];
+        previous.process([&zeros, &zeros], [&mut left, &mut right]);
+        assert_eq!(previous.transport_sample(), start_sample + block as u64);
+        let previous_span = previous.transport_span();
+        let previous_transport = previous.transport();
+        assert!(previous_span.valid);
+
+        let (mut next, next_spans) = transport_probe_plan(false, 128);
+        next.set_tempo_map(Some(map.clone()));
+        assert!(!next.transport().valid);
+        let _ = next.transfer_live_state_from(&mut previous);
+        assert_eq!(next.transport_sample(), previous.transport_sample());
+        assert_eq!(next.transport_span(), previous_span);
+        assert_eq!(next.transport().valid, previous_transport.valid);
+        assert_eq!(next.transport().playing, previous_transport.playing);
+        assert_close_f64(
+            next.transport().ppq_position,
+            previous_transport.ppq_position,
+            1e-9,
+            "transferred transport ppq",
+        );
+        assert_close_f64(
+            next.transport().tempo_bpm,
+            previous_transport.tempo_bpm,
+            1e-9,
+            "transferred transport bpm",
+        );
+        assert_eq!(
+            (next.transport().time_sig_num, next.transport().time_sig_den),
+            (
+                previous_transport.time_sig_num,
+                previous_transport.time_sig_den
+            )
+        );
+        // The new plan's own tempo map is retained untouched.
+        assert_eq!(next.tempo_map(), Some(&map));
+
+        // The carried loop bounds apply to the next plan's subsequent block.
+        let continue_block = 32usize;
+        let zeros32 = vec![0.0f32; continue_block];
+        let mut l32 = vec![0.0f32; continue_block];
+        let mut r32 = vec![0.0f32; continue_block];
+        next.process([&zeros32, &zeros32], [&mut l32, &mut r32]);
+        let logged = next_spans.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].1,
+            map.span_for_block(
+                start_sample + block as u64,
+                continue_block,
+                sample_rate,
+                loop_ppq
+            )
+        );
+        assert_eq!(
+            next.transport_sample(),
+            start_sample + (block + continue_block) as u64
+        );
+
+        // reset_processing clears the rendered span but keeps the cursor.
+        let cursor_before_reset = previous.transport_sample();
+        previous.reset_processing();
+        assert!(!previous.transport_span().valid);
+        assert_eq!(previous.transport_span(), TransportSpan::inactive());
+        assert_eq!(previous.transport_sample(), cursor_before_reset);
+        assert_eq!(previous.tempo_map(), Some(&map));
     }
 }
