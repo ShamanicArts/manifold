@@ -935,6 +935,7 @@ mod execute;
 mod kernel;
 mod parallel;
 
+use parallel::ParallelDag;
 pub use parallel::{AudioWorkerPool, DagRunScratch};
 
 use kernel::Kernel;
@@ -1280,6 +1281,10 @@ pub struct ExecutionPlan {
     node_output_silent: Vec<bool>,
     /// Consecutive silent input samples seen by each node.
     node_silent_samples: Vec<u32>,
+    /// Compile-time static DAG partitioning independent DSP branches across cores.
+    parallel_dag: ParallelDag,
+    /// Preallocated lock-free dispatch state reused across parallel blocks.
+    parallel_scratch: DagRunScratch,
 }
 
 impl ExecutionPlan {
