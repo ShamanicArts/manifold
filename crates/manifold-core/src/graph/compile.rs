@@ -370,6 +370,28 @@ impl GraphDescription {
                 } else {
                     Vec::new()
                 },
+                ambisonics_input_scratch: {
+                    let in_count = self.nodes[index].kind.signal_input_count();
+                    let has_foa_in = (0..in_count).any(|port| {
+                        self.nodes[index].kind.input_port_signal(port)
+                            == Some(SignalKind::Ambisonics)
+                    });
+                    if has_foa_in {
+                        (0..in_count)
+                            .map(|port| {
+                                if self.nodes[index].kind.input_port_signal(port)
+                                    == Some(SignalKind::Ambisonics)
+                                {
+                                    vec![0.0; max_frames * crate::FOA_CHANNELS]
+                                } else {
+                                    Vec::new()
+                                }
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                },
                 voice_owner: None,
                 voice_sleep_post_release: false,
                 is_audio_fx,

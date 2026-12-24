@@ -4077,4 +4077,604 @@ mod tests {
             "expected audible synth output, got peak={peak}"
         );
     }
+
+    #[test]
+    fn timed_midi_split_with_feedback_send_overwrites_ring_instead_of_accumulating_stale_samples() {
+        // Regression for Grug Round 75 P0 #1: a timed custom MIDI node splitting a block
+        // upstream of FeedbackSend -> FeedbackReturn must NOT cause sub-span 2+ to accumulate
+        // onto stale ring samples from a full ring period earlier.
+        struct MidBlockMidiGen {
+            sample: usize,
+            pending: Vec<(usize, EventKind)>,
+        }
+        impl CustomNode for MidBlockMidiGen {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                self.pending.clear();
+                let frames = ctx.frames();
+                for i in 0..frames {
+                    let s = self.sample + i;
+                    if s % 128 == 64 {
+                        self.pending.push((
+                            i,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note: 60,
+                                velocity: 120,
+                            },
+                        ));
+                    } else if s % 256 == 220 {
+                        self.pending.push((
+                            i,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: 60,
+                            },
+                        ));
+                    }
+                }
+                self.sample += frames;
+            }
+            fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+                let n = self.pending.len().min(out.len());
+                for (dst, &(off, ev)) in out[..n].iter_mut().zip(&self.pending[..n]) {
+                    *dst = (0, off, ev);
+                }
+                self.pending.clear();
+                n
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {
+                self.sample = 0;
+                self.pending.clear();
+            }
+        }
+        struct MidBlockMidiGenFactory {
+            spec: CustomNodeSpec,
+        }
+        impl CustomNodeFactory for MidBlockMidiGenFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _config: &CustomNodeConfig,
+                _sample_rate: f32,
+                _max_frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(MidBlockMidiGen {
+                    sample: 0,
+                    pending: Vec::new(),
+                }))
+            }
+        }
+
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/mid-block-midi-fb".into(),
+            display_name: "MidBlockMidiFb".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::midi("midi")],
+            parameters: vec![],
+        });
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(MidBlockMidiGenFactory {
+                spec: (*spec).clone(),
+            })
+            .unwrap();
+
+        let render = |block_size: usize, total_frames: usize| -> Vec<f32> {
+            let graph = GraphDescription {
+                nodes: vec![
+                    NodeSpec {
+                        id: 1,
+                        kind: NodeKind::Custom {
+                            spec: spec.clone(),
+                            config: CustomNodeConfig::new(),
+                        },
+                    },
+                    NodeSpec {
+                        id: 2,
+                        kind: NodeKind::VoiceSynth,
+                    },
+                    NodeSpec {
+                        id: 3,
+                        kind: NodeKind::FeedbackReturn {
+                            bus_id: 0,
+                            max_delay_ms: 10.0,
+                        },
+                    },
+                    NodeSpec {
+                        id: 4,
+                        kind: NodeKind::Sum2 {
+                            gain_a: 0.7,
+                            gain_b: 0.35,
+                        },
+                    },
+                    NodeSpec {
+                        id: 5,
+                        kind: NodeKind::FeedbackSend {
+                            bus_id: 0,
+                            max_delay_ms: 10.0,
+                        },
+                    },
+                    NodeSpec {
+                        id: 6,
+                        kind: NodeKind::Output,
+                    },
+                ],
+                connections: vec![
+                    Connection {
+                        from: 1,
+                        output_port: 0,
+                        to: 2,
+                        input_port: 0,
+                    },
+                    Connection {
+                        from: 2,
+                        output_port: 0,
+                        to: 4,
+                        input_port: 0,
+                    },
+                    Connection {
+                        from: 3,
+                        output_port: 0,
+                        to: 4,
+                        input_port: 1,
+                    },
+                    Connection {
+                        from: 4,
+                        output_port: 0,
+                        to: 5,
+                        input_port: 0,
+                    },
+                    Connection {
+                        from: 5,
+                        output_port: 0,
+                        to: 6,
+                        input_port: 0,
+                    },
+                ],
+            };
+            let mut plan = graph
+                .compile_with_registry(48_000.0, 256, false, None, &registry)
+                .unwrap();
+            assert!(plan.set_parameter(2, 1, 0.001)); // fast VoiceSynth attack
+            assert!(plan.set_parameter(2, 5, 0.5)); // VoiceSynth level
+            assert!(plan.set_parameter(3, 0, 4.0)); // FeedbackReturn delay_ms
+            assert!(plan.set_parameter(5, 0, 0.6)); // FeedbackSend gain
+            let mut out = Vec::with_capacity(total_frames);
+            let mut done = 0;
+            while done < total_frames {
+                let b = block_size.min(total_frames - done);
+                let z = vec![0.0f32; b];
+                let mut l = vec![0.0f32; b];
+                let mut r = vec![0.0f32; b];
+                plan.process([&z, &z], [&mut l, &mut r]);
+                out.extend_from_slice(&l);
+                done += b;
+            }
+            out
+        };
+
+        // Run past multiple feedback-ring wraps (8 ms @ 48 kHz = 384 samples -> power-of-two ring 1024).
+        let total = 4096usize;
+        let split_128 = render(128, total);
+        let unsplit_16 = render(16, total);
+        assert!(
+            split_128.iter().any(|v| v.abs() > 0.05),
+            "expected audible synth+feedback output"
+        );
+        let max_diff = split_128
+            .iter()
+            .zip(&unsplit_16)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert_eq!(
+            max_diff, 0.0,
+            "FeedbackSend must match bit-for-bit across timed custom-MIDI sub-span splits (got {max_diff})"
+        );
+    }
+
+    #[test]
+    fn timed_midi_split_preserves_unaligned_ambisonics_channels_and_offsets() {
+        // Regression for Grug Round 75 P0 #2: an Ambisonics producer running before a timed
+        // custom MIDI node renders a full block (`src_stride = 128`), while a downstream
+        // Ambisonics consumer runs on split sub-spans (`[0..48]`, `[48..96]`, `[96..128]`).
+        // All 4 FOA planes `[W, Y, Z, X]` must stay stride-aligned and offset-accurate.
+        struct FoaRampProducer {
+            cursor: usize,
+        }
+        impl CustomNode for FoaRampProducer {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                if let Some([w, y, z, x]) = ctx.output_ambisonics(0) {
+                    for i in 0..frames {
+                        let s = (self.cursor + i) as f32;
+                        w[i] = 1000.0 + s;
+                        y[i] = 2000.0 + s;
+                        z[i] = 3000.0 + s;
+                        x[i] = 4000.0 + s;
+                    }
+                }
+                self.cursor += frames;
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {
+                self.cursor = 0;
+            }
+        }
+        struct FoaRampProducerFactory {
+            spec: CustomNodeSpec,
+        }
+        impl CustomNodeFactory for FoaRampProducerFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _cfg: &CustomNodeConfig,
+                _sr: f32,
+                _max: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaRampProducer { cursor: 0 }))
+            }
+        }
+
+        struct FoaSplitVerifier {
+            observed: Arc<std::sync::Mutex<Vec<[f32; 4]>>>,
+        }
+        impl CustomNode for FoaSplitVerifier {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                let frames = ctx.frames();
+                let [w, y, z, x] = ctx.input_ambisonics(0).expect("foa input");
+                let mut log = self.observed.lock().unwrap();
+                for i in 0..frames {
+                    log.push([w[i], y[i], z[i], x[i]]);
+                }
+                let [out_l, out_r] = ctx.output_audio(0).expect("stereo out");
+                for i in 0..frames {
+                    out_l[i] = w[i] * 0.0001;
+                    out_r[i] = x[i] * 0.0001;
+                }
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+        struct FoaSplitVerifierFactory {
+            spec: CustomNodeSpec,
+            observed: Arc<std::sync::Mutex<Vec<[f32; 4]>>>,
+        }
+        impl CustomNodeFactory for FoaSplitVerifierFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _cfg: &CustomNodeConfig,
+                _sr: f32,
+                _max: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(FoaSplitVerifier {
+                    observed: self.observed.clone(),
+                }))
+            }
+        }
+
+        struct SplitTriggerMidi;
+        impl CustomNode for SplitTriggerMidi {
+            fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {}
+            fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+                out[0] = (
+                    0,
+                    48,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 100,
+                    },
+                );
+                out[1] = (
+                    0,
+                    96,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: 60,
+                    },
+                );
+                2
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+        struct SplitTriggerMidiFactory {
+            spec: CustomNodeSpec,
+        }
+        impl CustomNodeFactory for SplitTriggerMidiFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _cfg: &CustomNodeConfig,
+                _sr: f32,
+                _max: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(SplitTriggerMidi))
+            }
+        }
+
+        let prod_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-ramp-prod".into(),
+            display_name: "FoaRampProd".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::ambisonics("foa")],
+            parameters: vec![],
+        });
+        let midi_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-split-midi".into(),
+            display_name: "FoaSplitMidi".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::midi("midi")],
+            parameters: vec![],
+        });
+        let cons_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/foa-split-cons".into(),
+            display_name: "FoaSplitCons".into(),
+            version: "1.0.0".into(),
+            inputs: vec![
+                CustomPortSpec::ambisonics("foa"),
+                CustomPortSpec::midi("midi"),
+            ],
+            outputs: vec![CustomPortSpec::audio("audio")],
+            parameters: vec![],
+        });
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(FoaRampProducerFactory {
+                spec: (*prod_spec).clone(),
+            })
+            .unwrap();
+        registry
+            .register(SplitTriggerMidiFactory {
+                spec: (*midi_spec).clone(),
+            })
+            .unwrap();
+        registry
+            .register(FoaSplitVerifierFactory {
+                spec: (*cons_spec).clone(),
+                observed: observed.clone(),
+            })
+            .unwrap();
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Custom {
+                        spec: prod_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Custom {
+                        spec: midi_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec: cons_spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+
+        let mut plan = graph
+            .compile_with_registry(48_000.0, 128, false, None, &registry)
+            .unwrap();
+        let zeros = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        plan.process([&zeros, &zeros], [&mut out_l, &mut out_r]);
+
+        let log = observed.lock().unwrap();
+        assert_eq!(log.len(), 128);
+        for (i, &frame) in log.iter().enumerate() {
+            let s = i as f32;
+            assert_eq!(
+                frame,
+                [1000.0 + s, 2000.0 + s, 3000.0 + s, 4000.0 + s],
+                "FOA channel mismatch at sample {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_custom_midi_drain_count_is_clamped_without_panicking() {
+        // Regression for Grug Round 75 P1 #5: a custom node returning a count > out.len()
+        // from either `drain_midi_output` or `drain_midi_output_timed` must clamp safely.
+        struct OversizedLegacyMidi;
+        impl CustomNode for OversizedLegacyMidi {
+            fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {}
+            fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+                if let Some(first) = out.first_mut() {
+                    *first = (
+                        0,
+                        EventKind::NoteOn {
+                            channel: 0,
+                            note: 60,
+                            velocity: 100,
+                        },
+                    );
+                }
+                usize::MAX
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+        struct OversizedTimedMidi;
+        impl CustomNode for OversizedTimedMidi {
+            fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {}
+            fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+                if let Some(first) = out.first_mut() {
+                    *first = (
+                        0,
+                        16,
+                        EventKind::NoteOn {
+                            channel: 0,
+                            note: 64,
+                            velocity: 90,
+                        },
+                    );
+                }
+                usize::MAX
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn reset(&mut self) {}
+        }
+        struct Factory<F: Fn() -> Box<dyn CustomNode> + Send + Sync + 'static> {
+            spec: CustomNodeSpec,
+            make: F,
+        }
+        impl<F: Fn() -> Box<dyn CustomNode> + Send + Sync + 'static> CustomNodeFactory for Factory<F> {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _cfg: &CustomNodeConfig,
+                _sr: f32,
+                _max: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok((self.make)())
+            }
+        }
+
+        let legacy_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/oversized-legacy-midi".into(),
+            display_name: "OversizedLegacy".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::midi("midi")],
+            parameters: vec![],
+        });
+        let timed_spec = Arc::new(CustomNodeSpec {
+            type_id: "test/oversized-timed-midi".into(),
+            display_name: "OversizedTimed".into(),
+            version: "1.0.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::midi("midi")],
+            parameters: vec![],
+        });
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(Factory {
+                spec: (*legacy_spec).clone(),
+                make: || Box::new(OversizedLegacyMidi),
+            })
+            .unwrap();
+        registry
+            .register(Factory {
+                spec: (*timed_spec).clone(),
+                make: || Box::new(OversizedTimedMidi),
+            })
+            .unwrap();
+
+        for spec in [legacy_spec, timed_spec] {
+            let graph = GraphDescription {
+                nodes: vec![
+                    NodeSpec {
+                        id: 1,
+                        kind: NodeKind::Custom {
+                            spec,
+                            config: CustomNodeConfig::new(),
+                        },
+                    },
+                    NodeSpec {
+                        id: 2,
+                        kind: NodeKind::MidiOutput,
+                    },
+                    NodeSpec {
+                        id: 3,
+                        kind: NodeKind::Output,
+                    },
+                ],
+                connections: vec![Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                }],
+            };
+            let mut plan = graph
+                .compile_with_registry(48_000.0, 64, false, None, &registry)
+                .unwrap();
+            let zeros = [0.0f32; 64];
+            let mut out_l = [0.0f32; 64];
+            let mut out_r = [0.0f32; 64];
+            plan.process([&zeros, &zeros], [&mut out_l, &mut out_r]);
+            assert!(!plan.midi_output_events().is_empty());
+        }
+    }
 }

@@ -1149,6 +1149,10 @@ struct CompiledNode {
     /// Contiguous 4-plane First-Order Ambisonics output (`[W, Y, Z, X]`, length `max_frames * 4`),
     /// allocated only for nodes whose port 0 outputs `SignalKind::Ambisonics`.
     ambisonics_output: Vec<f32>,
+    /// Preallocated per-port packed 4-plane First-Order Ambisonics scratch buffers
+    /// (`max_frames * 4`) for unaligned Ambisonics inputs during sub-span splits.
+    /// Empty for nodes with no `SignalKind::Ambisonics` inputs.
+    ambisonics_input_scratch: Vec<Vec<f32>>,
     /// Optional `(allocator_node_index, voice_index)` when this node belongs
     /// exclusively to one polyphonic voice lane and can sleep when that lane is idle.
     voice_owner: Option<(usize, usize)>,
@@ -1357,6 +1361,9 @@ impl ExecutionPlan {
             }
             total =
                 total.saturating_add(node.ambisonics_output.capacity().saturating_mul(f32_bytes));
+            for foa_in in &node.ambisonics_input_scratch {
+                total = total.saturating_add(foa_in.capacity().saturating_mul(f32_bytes));
+            }
         }
         for bus in &self.feedback_buses {
             total = total.saturating_add(bus.left.capacity().saturating_mul(f32_bytes));
