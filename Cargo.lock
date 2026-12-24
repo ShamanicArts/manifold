@@ -2639,6 +2639,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "manifold-stream"
+version = "0.2.47"
+dependencies = [
+ "manifold-node",
+]
+
+[[package]]
 name = "manifold-ui"
 version = "0.2.47"
 dependencies = [
