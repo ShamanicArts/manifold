@@ -35,6 +35,8 @@ pub(crate) fn workspace_node_kind(spec: &WorkspaceType, a: f32, b: f32) -> Optio
 }
 
 pub mod author;
+pub mod automation_thin;
+pub mod automation_write;
 pub mod capabilities;
 pub mod capture_mailbox;
 pub mod host_buffers;
