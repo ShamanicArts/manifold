@@ -364,8 +364,8 @@ impl MidiClip {
             }
         }
         let mut slot_index = MAX_ACTIVE;
-        for index in 0..MAX_ACTIVE {
-            if !self.active[index].active {
+        for (index, slot) in self.active.iter().enumerate() {
+            if !slot.active {
                 slot_index = index;
                 break;
             }
