@@ -47,6 +47,7 @@ pub mod live_events;
 pub mod live_parameters;
 pub mod live_routes;
 pub mod loop_state_mailbox;
+pub mod offline_bounce;
 pub mod pack_port;
 pub mod packs;
 pub mod parameter_transactions;
@@ -54,10 +55,19 @@ pub mod parameters;
 mod ramped_automation;
 pub mod resource_budget;
 pub mod retirement_ring;
+pub mod track_freeze;
 pub mod visual_analysis;
 
+pub use offline_bounce::{
+    OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer, SampleEncoding,
+    StemBounceReport, StemRenderTarget, TailPolicy,
+};
 pub use pack_port::PackPort;
 pub use retirement_ring::WaitFreeRetirementRing;
+pub use track_freeze::{
+    FreezableTrack, FreezeCleanupPolicy, FreezeProvenance, FrozenTrack, FrozenTrackArtifact,
+    TrackFreezeError, TrackFreezeState, freeze_track,
+};
 pub mod project;
 
 use parameters::{AutomationError, HOST_SLOT_BASE, HostParameter, TimedAutomation};

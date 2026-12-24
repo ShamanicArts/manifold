@@ -2496,7 +2496,9 @@ dependencies = [
  "manifold-pack-spectral",
  "manifold-pack-synth",
  "manifold-pack-tape",
+ "manifold-stream",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
