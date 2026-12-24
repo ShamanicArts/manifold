@@ -1,0 +1,16 @@
+[package]
+name = "manifold-stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "MIT-clean opt-in streaming audio I/O: WAV/PCM backends, lock-free SPSC rings, and an off-audio I/O worker."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "stream", "wav", "lock-free", "manifold"]
+categories = ["multimedia::audio"]
+
+[lib]
+name = "manifold_stream"
+
+[dependencies]
+manifold-node = { path = "../manifold-node", version = "0.2.47" }
