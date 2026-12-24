@@ -13,7 +13,7 @@
 //! All storage is allocated in [`WarpEngine::new`]; `process_block` performs
 //! zero heap allocations, locks, or I/O.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::fmt;
 
 use manifold_node::TransportSpan;
@@ -306,6 +306,18 @@ pub struct WarpEngine {
     prev_source_start: f64,
     has_prev_source: bool,
     last_mode: Option<WarpMode>,
+    last_out: [f32; 2],
+    varispeed_has_prev: bool,
+    varispeed_prev_pos: f64,
+    varispeed_prev_step: f64,
+    varispeed_xfade_len: usize,
+    varispeed_xfade_rem: usize,
+    varispeed_old_pos: f64,
+    varispeed_old_step: f64,
+    varispeed_old_last: [f32; 2],
+    wsola_fade_rem: usize,
+    wsola_fade_len: usize,
+    wsola_fade_from: [f32; 2],
 }
 
 impl WarpEngine {
@@ -330,6 +342,8 @@ impl WarpEngine {
             window.push((0.5 * (1.0 - phase.cos())) as f32);
         }
         let ola = vec![0.0f32; channels * ring_frames];
+        let varispeed_xfade_len = (sample_rate * 0.004).round().clamp(32.0, 256.0) as usize;
+        let wsola_fade_len = (sample_rate * 0.002).round().clamp(16.0, 128.0) as usize;
         Ok(Self {
             channels,
             sample_rate,
@@ -345,6 +359,18 @@ impl WarpEngine {
             prev_source_start: 0.0,
             has_prev_source: false,
             last_mode: None,
+            last_out: [0.0; 2],
+            varispeed_has_prev: false,
+            varispeed_prev_pos: 0.0,
+            varispeed_prev_step: 1.0,
+            varispeed_xfade_len,
+            varispeed_xfade_rem: 0,
+            varispeed_old_pos: f64::NAN,
+            varispeed_old_step: 1.0,
+            varispeed_old_last: [0.0; 2],
+            wsola_fade_rem: 0,
+            wsola_fade_len,
+            wsola_fade_from: [0.0; 2],
         })
     }
 
@@ -377,7 +403,7 @@ impl WarpEngine {
         self.window.len() * std::mem::size_of::<f32>() + self.ola.len() * std::mem::size_of::<f32>()
     }
 
-    /// Clears WSOLA overlap state; allocation-free.
+    /// Clears WSOLA overlap and varispeed de-click state; allocation-free.
     pub fn reset(&mut self) {
         self.ola.fill(0.0);
         self.next_synthesis_frame = 0;
@@ -385,6 +411,16 @@ impl WarpEngine {
         self.prev_source_start = 0.0;
         self.has_prev_source = false;
         self.last_mode = None;
+        self.last_out = [0.0; 2];
+        self.varispeed_has_prev = false;
+        self.varispeed_prev_pos = 0.0;
+        self.varispeed_prev_step = 1.0;
+        self.varispeed_xfade_rem = 0;
+        self.varispeed_old_pos = f64::NAN;
+        self.varispeed_old_step = 1.0;
+        self.varispeed_old_last = [0.0; 2];
+        self.wsola_fade_rem = 0;
+        self.wsola_fade_from = [0.0; 2];
     }
 
     /// Renders `frames` output frames from `source`, following `span`'s PPQ
@@ -465,20 +501,85 @@ impl WarpEngine {
         }
 
         if self.last_mode != Some(mode) {
+            let switching = self.last_mode.is_some();
             self.ola.fill(0.0);
             self.next_synthesis_frame = self.emit_frame;
             self.prev_source_start = 0.0;
             self.has_prev_source = false;
+            self.varispeed_has_prev = false;
+            if switching {
+                match mode {
+                    WarpMode::Varispeed => {
+                        self.varispeed_old_pos = f64::NAN;
+                        self.varispeed_old_last = self.last_out;
+                        self.varispeed_xfade_rem = self.varispeed_xfade_len;
+                    }
+                    WarpMode::Wsola => {
+                        self.wsola_fade_from = self.last_out;
+                        self.wsola_fade_rem = self.wsola_fade_len;
+                    }
+                }
+            } else {
+                self.varispeed_xfade_rem = 0;
+                self.wsola_fade_rem = 0;
+            }
             self.last_mode = Some(mode);
         }
 
         match mode {
             WarpMode::Varispeed => {
-                for (channel, channel_out) in out.iter_mut().enumerate() {
-                    let slice = source[channel];
-                    for (index, slot) in channel_out[..frames].iter_mut().enumerate() {
-                        let position = mapper(index) - source_base;
-                        *slot = cubic_hermite(slice, position);
+                for index in 0..frames {
+                    let abs_pos = mapper(index);
+                    if self.varispeed_has_prev {
+                        let delta = abs_pos - self.varispeed_prev_pos;
+                        if !delta.is_finite() || delta < -0.5 || delta > 16.0 {
+                            let step = self.varispeed_prev_step.clamp(0.0, 8.0);
+                            self.varispeed_old_pos = self.varispeed_prev_pos + step;
+                            self.varispeed_old_step = step;
+                            self.varispeed_old_last = self.last_out;
+                            self.varispeed_xfade_rem = self.varispeed_xfade_len;
+                        } else if delta.is_finite() {
+                            self.varispeed_prev_step = delta;
+                        }
+                    }
+                    let local_pos = abs_pos - source_base;
+                    if self.varispeed_xfade_rem > 0 {
+                        let elapsed = self.varispeed_xfade_len - self.varispeed_xfade_rem;
+                        let t = (elapsed + 1) as f64 / (self.varispeed_xfade_len + 1) as f64;
+                        let w_new = (0.5 * (1.0 - (PI * t).cos())) as f32;
+                        let w_old = 1.0 - w_new;
+                        let old_local = self.varispeed_old_pos - source_base;
+                        for (channel, channel_out) in out.iter_mut().enumerate() {
+                            let slice = source[channel];
+                            let new_sample = cubic_hermite(slice, local_pos);
+                            let old_sample = if old_local.is_finite()
+                                && old_local >= 0.0
+                                && old_local <= slice.len().saturating_sub(2) as f64
+                            {
+                                let s = cubic_hermite(slice, old_local);
+                                self.varispeed_old_last[channel] = s;
+                                s
+                            } else {
+                                self.varispeed_old_last[channel]
+                            };
+                            let mixed = old_sample * w_old + new_sample * w_new;
+                            channel_out[index] = mixed;
+                            self.last_out[channel] = mixed;
+                        }
+                        if self.varispeed_old_pos.is_finite() {
+                            self.varispeed_old_pos += self.varispeed_old_step;
+                        }
+                        self.varispeed_xfade_rem -= 1;
+                    } else {
+                        for (channel, channel_out) in out.iter_mut().enumerate() {
+                            let s = cubic_hermite(source[channel], local_pos);
+                            channel_out[index] = s;
+                            self.last_out[channel] = s;
+                        }
+                    }
+                    if abs_pos.is_finite() {
+                        self.varispeed_prev_pos = abs_pos;
+                        self.varispeed_has_prev = true;
                     }
                 }
                 self.emit_frame = self.emit_frame.saturating_add(frames as u64);
@@ -497,12 +598,23 @@ impl WarpEngine {
                             self.next_synthesis_frame.saturating_add(self.hop as u64);
                     }
                     let ring_index = (global % self.ring_frames as u64) as usize;
+                    let fade_weight = if self.wsola_fade_rem > 0 {
+                        let elapsed = self.wsola_fade_len - self.wsola_fade_rem;
+                        let t = (elapsed + 1) as f64 / (self.wsola_fade_len + 1) as f64;
+                        self.wsola_fade_rem -= 1;
+                        (0.5 * (1.0 + (PI * t).cos())) as f32
+                    } else {
+                        0.0
+                    };
                     for (channel, channel_out) in out.iter_mut().enumerate() {
                         let slot = channel * self.ring_frames + ring_index;
                         let value = self.ola[slot];
+                        let clean = if value.is_finite() { value } else { 0.0 };
+                        let mixed = clean + self.wsola_fade_from[channel] * fade_weight;
                         if let Some(sample) = channel_out.get_mut(local) {
-                            *sample = if value.is_finite() { value } else { 0.0 };
+                            *sample = mixed;
                         }
+                        self.last_out[channel] = mixed;
                         self.ola[slot] = 0.0;
                     }
                     self.emit_frame = self.emit_frame.saturating_add(1);
@@ -610,20 +722,30 @@ fn source_sample(slice: &[f32], index: isize) -> f32 {
 }
 
 #[inline]
-fn cubic_hermite(slice: &[f32], position: f64) -> f32 {
-    if !position.is_finite() {
+fn clamped_sample(slice: &[f32], index: isize) -> f32 {
+    if slice.is_empty() {
         return 0.0;
     }
-    if position <= -2.0 || position >= slice.len() as f64 + 2.0 {
+    let clamped = index.clamp(0, (slice.len() - 1) as isize) as usize;
+    let value = slice[clamped];
+    if value.is_finite() { value } else { 0.0 }
+}
+
+#[inline]
+fn cubic_hermite(slice: &[f32], position: f64) -> f32 {
+    if slice.is_empty() || !position.is_finite() {
+        return 0.0;
+    }
+    if position < 0.0 || position >= slice.len() as f64 {
         return 0.0;
     }
     let base = position.floor();
     let t = position - base;
     let index = base as isize;
-    let p0 = f64::from(source_sample(slice, index - 1));
-    let p1 = f64::from(source_sample(slice, index));
-    let p2 = f64::from(source_sample(slice, index + 1));
-    let p3 = f64::from(source_sample(slice, index + 2));
+    let p0 = f64::from(clamped_sample(slice, index - 1));
+    let p1 = f64::from(clamped_sample(slice, index));
+    let p2 = f64::from(clamped_sample(slice, index + 1));
+    let p3 = f64::from(clamped_sample(slice, index + 2));
     let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
     let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
     let c = -0.5 * p0 + 0.5 * p2;
