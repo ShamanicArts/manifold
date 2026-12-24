@@ -474,73 +474,6 @@ impl GraphDescription {
             0
         };
 
-        // Buffer-liveness scratch pool allocation: non-patchable graphs reuse
-        // a minimal L1-hot pool of stereo scratch buffers based on topological
-        // last-use, pinning outputs and CvFeedback sources. Patchable graphs
-        // retain 1:1 slots so zero-alloc live route edits stay invariant.
-        let pool_len = if patchable {
-            for (index, node) in nodes.iter_mut().enumerate() {
-                node.scratch_slot = index;
-            }
-            nodes.len()
-        } else {
-            let mut last_use = vec![0usize; nodes.len()];
-            for (index, item) in last_use.iter_mut().enumerate() {
-                *item = index;
-            }
-            for (consumer, node) in nodes.iter().enumerate() {
-                let is_cv_fb = matches!(node.kernel, Kernel::CvFeedback);
-                for &(src, output_port) in node.sources.iter().flatten() {
-                    if output_port == 0 {
-                        if is_cv_fb {
-                            last_use[src] = usize::MAX;
-                        } else if last_use[src] < consumer {
-                            last_use[src] = consumer;
-                        }
-                    }
-                }
-            }
-            if let Some(output) = output_index {
-                last_use[output] = usize::MAX;
-            }
-            if let Some(io) = &compiled_io {
-                for &(node, port, _) in io.outputs.iter().flatten() {
-                    if port == 0 {
-                        last_use[node] = usize::MAX;
-                    }
-                }
-            }
-            let mut free_slots: Vec<usize> = Vec::new();
-            let mut allocated = 0usize;
-            for index in 0..nodes.len() {
-                let slot = if let Some(reused) = free_slots.pop() {
-                    reused
-                } else {
-                    let next = allocated;
-                    allocated += 1;
-                    next
-                };
-                nodes[index].scratch_slot = slot;
-                // Release inputs whose last consumer is `index` AFTER assigning
-                // `index`'s own slot so a node never aliases any of its inputs.
-                for source_entry in nodes[index].sources.clone() {
-                    if let Some((src, 0)) = source_entry
-                        && last_use[src] == index
-                    {
-                        let freed = nodes[src].scratch_slot;
-                        if !free_slots.contains(&freed) {
-                            free_slots.push(freed);
-                        }
-                    }
-                }
-                if last_use[index] == index && !free_slots.contains(&slot) {
-                    free_slots.push(slot);
-                }
-            }
-            allocated
-        };
-        let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
-
         // Allocate pre-sized stereo ring buffers for every unique DAG feedback bus
         // and bind each FeedbackSend / FeedbackReturn kernel to its bus slot.
         let mut bus_max_ms: std::collections::BTreeMap<u32, f32> =
@@ -606,6 +539,20 @@ impl GraphDescription {
         let needs_sub_block = has_modulated_nodes || has_feedback_buses;
         let node_count = nodes.len();
         let total_input_ports: usize = nodes.iter().map(|n| n.sources.len()).sum();
+        let parallel_dag = ParallelDag::build(&nodes, ParallelDag::edge_capacity_for(&nodes));
+        // Buffer-liveness scratch pool allocation: non-patchable graphs reuse
+        // a minimal L1-hot pool of stereo scratch buffers while guaranteeing
+        // concurrent DAG branches never share a slot. Patchable graphs retain
+        // 1:1 slots so zero-alloc live route edits stay invariant.
+        let pool_len = allocate_scratch_slots(
+            &mut nodes,
+            &parallel_dag,
+            output_index,
+            compiled_io.as_ref(),
+            patchable,
+        );
+        let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
+        let parallel_scratch = DagRunScratch::new(node_count);
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; node_count],
             resource_history_evaluated: false,
@@ -658,8 +605,128 @@ impl GraphDescription {
             node_sleeping: vec![false; node_count],
             node_output_silent: vec![false; node_count],
             node_silent_samples: vec![0; node_count],
+            parallel_dag,
+            parallel_scratch,
         })
     }
+}
+
+/// Assign stereo scratch slots so no two concurrent DAG branches ever alias.
+///
+/// Two nodes may share a slot only when the previous owner reaches the new
+/// owner in the static `ParallelDag`, every scratch consumer of the previous
+/// owner is a strict ancestor of the new owner, and the previous owner is not
+/// pinned (audio outputs or `CvFeedback` previous-span source). Same-slot
+/// nodes therefore form a strict chain of reachability; a linear chain still
+/// reuses just two L1-hot buffers.
+fn allocate_scratch_slots(
+    nodes: &mut [CompiledNode],
+    parallel_dag: &ParallelDag,
+    output_index: Option<usize>,
+    compiled_io: Option<&CompiledIo>,
+    patchable: bool,
+) -> usize {
+    let node_count = nodes.len();
+    if patchable {
+        for (index, node) in nodes.iter_mut().enumerate() {
+            node.scratch_slot = index;
+        }
+        return node_count;
+    }
+    if node_count == 0 {
+        return 0;
+    }
+    let words = node_count.div_ceil(64);
+    let mut reach = vec![0u64; node_count * words];
+    for from in (0..node_count).rev() {
+        let start = parallel_dag.child_offsets[from];
+        let end = parallel_dag.child_offsets[from + 1];
+        for &child in &parallel_dag.child_indices[start..end] {
+            if child >= node_count || child <= from {
+                continue;
+            }
+            let (before, after) = reach.split_at_mut(child * words);
+            let row = &mut before[from * words..(from + 1) * words];
+            let child_row = &after[..words];
+            for word in 0..words {
+                row[word] |= child_row[word];
+            }
+            row[child >> 6] |= 1u64 << (child & 63);
+        }
+    }
+    let mut pinned = vec![false; node_count];
+    if let Some(output) = output_index
+        && output < node_count
+    {
+        pinned[output] = true;
+    }
+    if let Some(io) = compiled_io {
+        for &(node, port, _) in io.outputs.iter().flatten() {
+            if port == 0 && node < node_count {
+                pinned[node] = true;
+            }
+        }
+    }
+    for node in nodes.iter() {
+        if matches!(node.kernel, Kernel::CvFeedback) {
+            for &(src, output_port) in node.sources.iter().flatten() {
+                if output_port == 0 && src < node_count {
+                    pinned[src] = true;
+                }
+            }
+        }
+    }
+    // `safe_owners[owner]` is the set of targets that may overwrite `owner`'s
+    // slot: strict descendants of `owner` that also strictly descend from
+    // every scratch consumer of `owner`.
+    let mut safe_owners = reach.clone();
+    for (dst, node) in nodes.iter().enumerate() {
+        if matches!(node.kernel, Kernel::CvFeedback) {
+            continue;
+        }
+        for &(src, output_port) in node.sources.iter().flatten() {
+            if output_port == 0 && src < node_count && src != dst {
+                for word in 0..words {
+                    safe_owners[src * words + word] &= reach[dst * words + word];
+                }
+            }
+        }
+        if let Some((alloc_idx, _)) = node.voice_owner
+            && alloc_idx < node_count
+            && alloc_idx != dst
+        {
+            for word in 0..words {
+                safe_owners[alloc_idx * words + word] &= reach[dst * words + word];
+            }
+        }
+    }
+    let mut owners: Vec<usize> = Vec::new();
+    for index in 0..node_count {
+        let mut chosen = None;
+        for (slot, &owner) in owners.iter().enumerate() {
+            if pinned[owner] {
+                continue;
+            }
+            let bit = (safe_owners[owner * words + (index >> 6)] >> (index & 63)) & 1 != 0;
+            if bit {
+                chosen = Some(slot);
+                break;
+            }
+        }
+        let slot = match chosen {
+            Some(slot) => {
+                owners[slot] = index;
+                slot
+            }
+            None => {
+                let slot = owners.len();
+                owners.push(index);
+                slot
+            }
+        };
+        nodes[index].scratch_slot = slot;
+    }
+    owners.len()
 }
 
 /// Derive a safe upper bound on tail samples after audio input ceases.
@@ -871,5 +938,109 @@ mod compile_bounds_tests {
             Some(GraphError::InvalidPreparation)
         );
         assert!(graph.compile(48_000.0, 128).is_ok());
+    }
+
+    #[test]
+    fn parallel_scratch_slots_never_alias_unordered_dag_nodes() {
+        let branches = 16usize;
+        let mut graph = GraphDescription::default();
+        graph.nodes.push(NodeSpec {
+            id: 1,
+            kind: NodeKind::InputRaw,
+        });
+        for branch in 0..branches {
+            let first = 10 + branch as u64 * 2;
+            let second = first + 1;
+            graph.nodes.push(NodeSpec {
+                id: first,
+                kind: NodeKind::FixedGain { gain: 0.5 },
+            });
+            graph.nodes.push(NodeSpec {
+                id: second,
+                kind: NodeKind::Svf,
+            });
+            graph.connections.push(Connection {
+                from: 1,
+                output_port: 0,
+                to: first,
+                input_port: 0,
+            });
+            graph.connections.push(Connection {
+                from: first,
+                output_port: 0,
+                to: second,
+                input_port: 0,
+            });
+        }
+        let mixer_id = 100u64;
+        graph.nodes.push(NodeSpec {
+            id: mixer_id,
+            kind: NodeKind::Mixer {
+                inputs: branches * 2,
+                gains: vec![1.0; branches * 2],
+                pans: vec![0.0; branches * 2],
+                master: 0.25,
+            },
+        });
+        let mut mix_port = 0usize;
+        for branch in 0..branches {
+            let first = 10 + branch as u64 * 2;
+            let second = first + 1;
+            // Sum the two-stage chains back down so both stages feed the mix.
+            graph.connections.push(Connection {
+                from: first,
+                output_port: 0,
+                to: mixer_id,
+                input_port: mix_port,
+            });
+            mix_port += 1;
+            graph.connections.push(Connection {
+                from: second,
+                output_port: 0,
+                to: mixer_id,
+                input_port: mix_port,
+            });
+            mix_port += 1;
+        }
+        graph.nodes.push(NodeSpec {
+            id: 200,
+            kind: NodeKind::Output,
+        });
+        graph.connections.push(Connection {
+            from: mixer_id,
+            output_port: 0,
+            to: 200,
+            input_port: 0,
+        });
+
+        let plan = graph.compile(48_000.0, 64).unwrap();
+        let dag = &plan.parallel_dag;
+        assert!(dag.max_width > 1, "wide graph must expose parallelism");
+        let node_count = plan.nodes.len();
+        let words = node_count.div_ceil(64);
+        let mut reach = vec![0u64; node_count * words];
+        for from in (0..node_count).rev() {
+            for &child in &dag.child_indices[dag.child_offsets[from]..dag.child_offsets[from + 1]] {
+                let (left, right) = reach.split_at_mut(child * words);
+                let row = &mut left[from * words..(from + 1) * words];
+                let child_row = &right[..words];
+                for word in 0..words {
+                    row[word] |= child_row[word];
+                }
+                row[child >> 6] |= 1u64 << (child & 63);
+            }
+        }
+        let reaches = |a: usize, b: usize| (reach[a * words + (b >> 6)] >> (b & 63)) & 1 != 0;
+        for a in 0..node_count {
+            for b in (a + 1)..node_count {
+                if !reaches(a, b) && !reaches(b, a) {
+                    assert_ne!(
+                        plan.nodes[a].scratch_slot, plan.nodes[b].scratch_slot,
+                        "unordered DAG nodes {a} and {b} share scratch slot {}",
+                        plan.nodes[a].scratch_slot
+                    );
+                }
+            }
+        }
     }
 }

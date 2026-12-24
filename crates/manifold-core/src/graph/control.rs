@@ -166,6 +166,84 @@ impl ExecutionPlan {
         self.frame_clock = self.frame_clock.saturating_add(frames as u64);
         Ok(())
     }
+
+    /// Parallel counterpart to [`Self::process_io`] over explicit host buses.
+    pub fn process_io_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        inputs: &InputBuffers<'_, '_, '_>,
+        outputs: &mut OutputBuffers<'_, '_, '_>,
+        events: &[TimedEvent],
+        frames: usize,
+    ) -> Result<(), IoError> {
+        let _denormals = crate::denormals::NoDenormals::enter();
+        self.validate_io_buffers(inputs, outputs, frames, &[])?;
+        self.validate_events(events, frames)
+            .map_err(IoError::Event)?;
+        self.midi_output_events.clear();
+        let mut position = 0;
+        let mut event_index = 0;
+        while position < frames {
+            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let internal = self
+                .next_arpeggiator_deadline()
+                .map_or(frames, |deadline| {
+                    deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
+                })
+                .max(position);
+            let max_step = if self.has_modulated_nodes {
+                position + CONTROL_SUB_BLOCK
+            } else {
+                frames
+            };
+            let at = external.min(internal).min(max_step).min(frames);
+            if at > position {
+                self.render_audio_span_parallel(
+                    pool,
+                    [&[]; 2],
+                    None,
+                    None,
+                    Some(inputs),
+                    position,
+                    position,
+                    at - position,
+                );
+                self.advance_transport(at - position);
+                if let Some(io) = self.io.as_ref() {
+                    let mut route_index = 0;
+                    for (bus, declared) in io.layout.outputs.iter().enumerate() {
+                        for channel in 0..declared.channels {
+                            let destination =
+                                &mut outputs.channel(bus, channel, route_index)[position..at];
+                            if let Some((node, port, lane)) = io.outputs[route_index] {
+                                let source = if port == 0 {
+                                    &self.scratch_pool[self.nodes[node].scratch_slot]
+                                } else {
+                                    &self.nodes[node].additional_outputs[port - 1]
+                                };
+                                let start = lane * self.max_frames;
+                                destination.copy_from_slice(&source[start..start + at - position]);
+                            } else {
+                                destination.fill(0.0);
+                            }
+                            route_index += 1;
+                        }
+                    }
+                }
+            }
+            position = at;
+            while event_index < events.len() && events[event_index].offset == at {
+                let event = events[event_index];
+                self.dispatch_event(event.node, event.kind, at);
+                event_index += 1;
+            }
+            if at < frames {
+                self.fire_due_arpeggiators(at);
+            }
+        }
+        self.frame_clock = self.frame_clock.saturating_add(frames as u64);
+        Ok(())
+    }
     /// Write one record per supported surviving node without allocation.
     pub fn export_live_state_records(&self, output: &mut [LiveStateRecord]) -> usize {
         let mut count = 0;
@@ -1172,6 +1250,9 @@ impl ExecutionPlan {
             &mut self.nodes,
             !self.feedback_buses.is_empty(),
         );
+        if !self.parallel_dag.rebuild_in_place(&self.nodes) {
+            self.parallel_dag.fallback_sequential();
+        }
         self.demand_active.fill(true);
         self.node_sleeping.fill(false);
         self.node_output_silent.fill(false);

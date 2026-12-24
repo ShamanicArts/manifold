@@ -15,6 +15,8 @@ use std::any::Any;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::{CompiledNode, Kernel, SignalKind};
+
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -168,14 +170,30 @@ impl DagRunScratch {
     }
 }
 
-fn prepare_scratch(
+trait IndegreeCount: Copy {
+    fn to_usize(self) -> usize;
+}
+
+impl IndegreeCount for usize {
+    fn to_usize(self) -> usize {
+        self
+    }
+}
+
+impl IndegreeCount for u32 {
+    fn to_usize(self) -> usize {
+        self as usize
+    }
+}
+
+fn prepare_scratch<I: IndegreeCount>(
     scratch: &mut DagRunScratch,
     node_count: usize,
     roots: &[usize],
-    initial_indegrees: &[usize],
+    initial_indegrees: &[I],
 ) {
     for (index, &degree) in initial_indegrees.iter().take(node_count).enumerate() {
-        scratch.in_degrees[index].store(degree, Ordering::Relaxed);
+        scratch.in_degrees[index].store(degree.to_usize(), Ordering::Relaxed);
     }
     scratch.queue.reset();
     for &root in roots {
@@ -352,6 +370,194 @@ struct ActiveJob {
     shared: *const PoolShared,
 }
 
+/// Compile-time static execution DAG for an [`super::ExecutionPlan`].
+///
+/// All buffers are preallocated at compile time. Patchable plans rebuild the
+/// DAG in place inside `set_route_from()` with zero heap allocations; if a
+/// graph ever exceeds the preallocated edge capacity the DAG falls back to
+/// sequential execution (`max_width = 1`) rather than allocating on the audio
+/// thread.
+pub(super) struct ParallelDag {
+    pub(super) child_offsets: Vec<usize>,
+    pub(super) child_indices: Vec<usize>,
+    pub(super) in_degrees: Vec<u32>,
+    pub(super) roots: Vec<usize>,
+    pub(super) max_width: usize,
+    pub(super) has_custom_midi_outputs: bool,
+    raw_edges: Vec<(usize, usize)>,
+    levels: Vec<u32>,
+    level_counts: Vec<u32>,
+}
+
+impl ParallelDag {
+    pub(super) fn edge_capacity_for(nodes: &[CompiledNode]) -> usize {
+        let node_count = nodes.len();
+        let total_input_ports: usize = nodes.iter().map(|node| node.sources.len()).sum();
+        // Data-flow edges and CvFeedback ordering edges each enumerate at most
+        // one edge per input port; voice-owner and feedback-chain edges add at
+        // most one per node each.
+        total_input_ports
+            .saturating_mul(2)
+            .saturating_add(node_count.saturating_mul(2))
+            .saturating_add(4)
+    }
+
+    pub(super) fn build(nodes: &[CompiledNode], edge_capacity: usize) -> Self {
+        let node_count = nodes.len();
+        let capacity = edge_capacity.max(4);
+        let mut dag = Self {
+            child_offsets: vec![0; node_count + 1],
+            child_indices: Vec::with_capacity(capacity),
+            in_degrees: vec![0; node_count],
+            roots: Vec::with_capacity(node_count),
+            max_width: node_count.min(1),
+            has_custom_midi_outputs: false,
+            raw_edges: Vec::with_capacity(capacity),
+            levels: vec![0; node_count],
+            level_counts: vec![0; node_count + 1],
+        };
+        if !dag.rebuild_in_place(nodes) {
+            dag.max_width = 1;
+        }
+        dag
+    }
+
+    pub(super) fn fallback_sequential(&mut self) {
+        self.max_width = 1;
+    }
+
+    /// Rebuild CSR children, in-degrees, roots, and concurrency width in place
+    /// without allocating. Returns `false` if preallocated capacity is exceeded.
+    pub(super) fn rebuild_in_place(&mut self, nodes: &[CompiledNode]) -> bool {
+        let node_count = nodes.len();
+        if self.child_offsets.len() != node_count + 1
+            || self.in_degrees.len() != node_count
+            || self.levels.len() != node_count
+            || self.level_counts.len() != node_count + 1
+        {
+            return false;
+        }
+        fn push_edge(edges: &mut Vec<(usize, usize)>, from: usize, to: usize) -> bool {
+            if from == to {
+                return true;
+            }
+            if edges.len() >= edges.capacity() {
+                return false;
+            }
+            edges.push((from, to));
+            true
+        }
+
+        self.raw_edges.clear();
+        for (dst, node) in nodes.iter().enumerate() {
+            let is_cv_feedback = matches!(node.kernel, Kernel::CvFeedback);
+            if is_cv_feedback {
+                // CvFeedback reads its source's previous-span buffer; preserve
+                // the sequential relative order by ordering the pair along the
+                // topological index direction.
+                for source in node.sources.iter().flatten() {
+                    let (src, _) = *source;
+                    if src == dst {
+                        continue;
+                    }
+                    let (from, to) = if dst < src { (dst, src) } else { (src, dst) };
+                    if !push_edge(&mut self.raw_edges, from, to) {
+                        return false;
+                    }
+                }
+            } else {
+                for source in node.sources.iter().flatten() {
+                    let (src, _) = *source;
+                    if !push_edge(&mut self.raw_edges, src, dst) {
+                        return false;
+                    }
+                }
+            }
+            if let Some((alloc_idx, _)) = node.voice_owner
+                && !push_edge(&mut self.raw_edges, alloc_idx, dst)
+            {
+                return false;
+            }
+        }
+        let mut last_on_bus = [usize::MAX; 64];
+        for (index, node) in nodes.iter().enumerate() {
+            let bus_id = match &node.kernel {
+                Kernel::FeedbackSend(state) => Some(state.bus_id),
+                Kernel::FeedbackReturn(state) => Some(state.bus_id),
+                _ => None,
+            };
+            if let Some(bus_id) = bus_id {
+                let Some(last) = last_on_bus.get_mut(bus_id as usize) else {
+                    return false;
+                };
+                if *last != usize::MAX && !push_edge(&mut self.raw_edges, *last, index) {
+                    return false;
+                }
+                *last = index;
+            }
+        }
+        self.raw_edges.sort_unstable();
+        self.raw_edges.dedup();
+        if self.raw_edges.len() > self.child_indices.capacity() {
+            return false;
+        }
+        for &(from, to) in &self.raw_edges {
+            if from >= to {
+                return false;
+            }
+        }
+
+        self.child_offsets.fill(0);
+        self.in_degrees.fill(0);
+        for &(from, to) in &self.raw_edges {
+            self.child_offsets[from + 1] += 1;
+            self.in_degrees[to] += 1;
+        }
+        for index in 0..node_count {
+            self.child_offsets[index + 1] += self.child_offsets[index];
+        }
+        self.child_indices.clear();
+        for &(_, to) in &self.raw_edges {
+            self.child_indices.push(to);
+        }
+        self.roots.clear();
+        for (index, &degree) in self.in_degrees.iter().enumerate() {
+            if degree == 0 {
+                if self.roots.len() >= self.roots.capacity() {
+                    return false;
+                }
+                self.roots.push(index);
+            }
+        }
+        self.levels.fill(0);
+        for from in 0..node_count {
+            let start = self.child_offsets[from];
+            let end = self.child_offsets[from + 1];
+            let level = self.levels[from];
+            for &to in &self.child_indices[start..end] {
+                let candidate = level.saturating_add(1);
+                if self.levels[to] < candidate {
+                    self.levels[to] = candidate;
+                }
+            }
+        }
+        self.level_counts.fill(0);
+        let mut max_width = 0usize;
+        for &level in &self.levels {
+            if let Some(count) = self.level_counts.get_mut(level as usize) {
+                *count += 1;
+                max_width = max_width.max(*count as usize);
+            }
+        }
+        self.max_width = max_width;
+        self.has_custom_midi_outputs = nodes.iter().any(|node| {
+            matches!(node.kernel, Kernel::Custom { .. })
+                && node.output_signals.contains(&SignalKind::Midi)
+        });
+        true
+    }
+}
+
 /// Real-time audio worker thread pool executing static DAGs with zero
 /// audio-thread heap allocations and zero locks on the dispatch path.
 ///
@@ -523,6 +729,57 @@ impl AudioWorkerPool {
     ) where
         F: Fn(usize) + Sync,
     {
+        self.execute_dag_impl(
+            node_count,
+            roots,
+            initial_indegrees,
+            child_offsets,
+            child_indices,
+            scratch,
+            task,
+        );
+    }
+
+    /// Same as [`Self::execute_dag`] with compact `u32` in-degrees from
+    /// [`ParallelDag`], avoiding a second per-plan `usize` table.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_dag_u32<F>(
+        &self,
+        node_count: usize,
+        roots: &[usize],
+        initial_indegrees: &[u32],
+        child_offsets: &[usize],
+        child_indices: &[usize],
+        scratch: &mut DagRunScratch,
+        task: &F,
+    ) where
+        F: Fn(usize) + Sync,
+    {
+        self.execute_dag_impl(
+            node_count,
+            roots,
+            initial_indegrees,
+            child_offsets,
+            child_indices,
+            scratch,
+            task,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_dag_impl<F, I>(
+        &self,
+        node_count: usize,
+        roots: &[usize],
+        initial_indegrees: &[I],
+        child_offsets: &[usize],
+        child_indices: &[usize],
+        scratch: &mut DagRunScratch,
+        task: &F,
+    ) where
+        F: Fn(usize) + Sync,
+        I: IndegreeCount,
+    {
         if node_count == 0 || roots.is_empty() {
             return;
         }
@@ -582,17 +839,18 @@ impl AudioWorkerPool {
     #[cfg(not(target_arch = "wasm32"))]
     // Mirrors execute_dag's explicit DAG-slice signature plus `&self`.
     #[allow(clippy::too_many_arguments)]
-    fn execute_parallel<F>(
+    fn execute_parallel<F, I>(
         &self,
         node_count: usize,
         roots: &[usize],
-        initial_indegrees: &[usize],
+        initial_indegrees: &[I],
         child_offsets: &[usize],
         child_indices: &[usize],
         scratch: &mut DagRunScratch,
         task: &F,
     ) where
         F: Fn(usize) + Sync,
+        I: IndegreeCount,
     {
         let busy_guard = self.lock_busy();
         prepare_scratch(scratch, node_count, roots, initial_indegrees);
@@ -652,16 +910,17 @@ impl Drop for AudioWorkerPool {
     }
 }
 
-fn execute_sequential<F>(
+fn execute_sequential<F, I>(
     node_count: usize,
     roots: &[usize],
-    initial_indegrees: &[usize],
+    initial_indegrees: &[I],
     child_offsets: &[usize],
     child_indices: &[usize],
     scratch: &mut DagRunScratch,
     task: &F,
 ) where
     F: Fn(usize) + Sync,
+    I: IndegreeCount,
 {
     prepare_scratch(scratch, node_count, roots, initial_indegrees);
     let context = RunContext::new(
@@ -680,6 +939,7 @@ fn execute_sequential<F>(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn worker_main(shared: Arc<PoolShared>, initial_epoch: u64) {
+    let _denormals = crate::denormals::NoDenormals::enter();
     let mut seen_epoch = initial_epoch;
     loop {
         if shared.shutdown.load(Ordering::Acquire) {

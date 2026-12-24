@@ -1,5 +1,1222 @@
 use super::*;
 
+struct CustomMidiOut {
+    count: usize,
+    events: [(usize, EventKind); 32],
+}
+
+impl CustomMidiOut {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            events: [(0, EventKind::AllNotesOff); 32],
+        }
+    }
+}
+
+struct SpanContext<'a, 'b, 'c, 'd> {
+    nodes: *mut CompiledNode,
+    scratch_headers: *mut Vec<f32>,
+    feedback_buses: *mut FeedbackBus,
+    feedback_bus_count: usize,
+    node_sleeping: *mut bool,
+    node_output_silent: *mut bool,
+    node_silent_samples: *mut u32,
+    demand_active: *const bool,
+    max_frames: usize,
+    sample_rate: f32,
+    transport: TransportState,
+    transport_span: TransportSpan,
+    idle_sleep: bool,
+    input: [&'a [f32]; 2],
+    sidechain: Option<[&'a [f32]; 2]>,
+    io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
+    io: *const CompiledIo,
+    input_offset: usize,
+    frames: usize,
+    silence: *const f32,
+    silence_len: usize,
+}
+
+// SAFETY: the `parallel_dag` guarantees every concurrent node touches a
+// disjoint scratch slot, node index, and (for feedback buses) a disjoint or
+// serialized feedback bus. All raw pointers remain valid for the synchronous
+// duration of `AudioWorkerPool::execute_dag`.
+unsafe impl Sync for SpanContext<'_, '_, '_, '_> {}
+
+impl SpanContext<'_, '_, '_, '_> {
+    #[inline]
+    unsafe fn scratch_ptr(&self, slot: usize) -> *const f32 {
+        unsafe { (*self.scratch_headers.add(slot)).as_ptr() }
+    }
+
+    #[inline]
+    unsafe fn scratch_ptr_mut(&self, slot: usize) -> *mut f32 {
+        unsafe { (*self.scratch_headers.add(slot)).as_mut_ptr() }
+    }
+}
+
+#[inline]
+unsafe fn feedback_bus_mut<'a>(
+    buses: *mut FeedbackBus,
+    count: usize,
+    slot: usize,
+) -> Option<&'a mut FeedbackBus> {
+    if slot < count {
+        Some(unsafe { &mut *buses.add(slot) })
+    } else {
+        None
+    }
+}
+
+#[inline]
+unsafe fn feedback_bus<'a>(
+    buses: *const FeedbackBus,
+    count: usize,
+    slot: usize,
+) -> Option<&'a FeedbackBus> {
+    if slot < count {
+        Some(unsafe { &*buses.add(slot) })
+    } else {
+        None
+    }
+}
+
+unsafe fn scratch_slice<'a>(span: &SpanContext<'_, '_, '_, '_>, slot: usize) -> &'a [f32] {
+    let len = span.max_frames * 2;
+    unsafe { std::slice::from_raw_parts(span.scratch_ptr(slot), len) }
+}
+
+#[inline]
+unsafe fn node_ref<'a>(nodes: *mut CompiledNode, index: usize) -> &'a CompiledNode {
+    unsafe { &*nodes.add(index) }
+}
+
+unsafe fn scratch_slice_mut<'a>(span: &SpanContext<'_, '_, '_, '_>, slot: usize) -> &'a mut [f32] {
+    let len = span.max_frames * 2;
+    unsafe { std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), len) }
+}
+
+unsafe fn process_node_span<'a, 'b, 'c, 'd>(
+    span: &SpanContext<'a, 'b, 'c, 'd>,
+    index: usize,
+    midi_out: &mut CustomMidiOut,
+) {
+    unsafe {
+        midi_out.count = 0;
+        let nodes = span.nodes;
+        let frames = span.frames;
+        let max_frames = span.max_frames;
+        let silence = std::slice::from_raw_parts(span.silence, span.silence_len);
+        if !(*nodes.add(index)).active {
+            return;
+        }
+        if span.idle_sleep {
+            if !*span.demand_active.add(index) {
+                if !*span.node_sleeping.add(index) {
+                    let slot = (*nodes.add(index)).scratch_slot;
+                    let buf =
+                        std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
+                    buf[..frames].fill(0.0);
+                    buf[max_frames..max_frames + frames].fill(0.0);
+                    let node = &mut *nodes.add(index);
+                    for extra in &mut node.additional_outputs {
+                        extra[..frames].fill(0.0);
+                        extra[max_frames..max_frames + frames].fill(0.0);
+                    }
+                    *span.node_sleeping.add(index) = true;
+                    *span.node_output_silent.add(index) = true;
+                    *span.node_silent_samples.add(index) = 0;
+                }
+                return;
+            }
+            if *span.node_sleeping.add(index) {
+                *span.node_sleeping.add(index) = false;
+                *span.node_silent_samples.add(index) = 0;
+                *span.node_output_silent.add(index) = false;
+                let is_audio_fx = (*nodes.add(index)).is_audio_fx;
+                if is_audio_fx {
+                    (*nodes.add(index)).kernel.reset_processing();
+                }
+            }
+            let idle_tail_samples = (*nodes.add(index)).idle_tail_samples;
+            if let Some(tail) = idle_tail_samples {
+                let node = &*nodes.add(index);
+                let sig_inputs = node.signal_inputs;
+                let mut all_audio_silent = true;
+                for port in 0..sig_inputs {
+                    if matches!(
+                        node.input_signals.get(port),
+                        Some(SignalKind::Audio | SignalKind::Ambisonics)
+                    ) && let Some((src, _)) = node.sources[port]
+                        && !*span.node_output_silent.add(src)
+                    {
+                        all_audio_silent = false;
+                        break;
+                    }
+                }
+                if all_audio_silent {
+                    if *span.node_output_silent.add(index)
+                        && *span.node_silent_samples.add(index) >= tail
+                    {
+                        *span.node_sleeping.add(index) = true;
+                        return;
+                    }
+                    *span.node_silent_samples.add(index) =
+                        (*span.node_silent_samples.add(index)).saturating_add(frames as u32);
+                } else {
+                    *span.node_silent_samples.add(index) = 0;
+                }
+            }
+        }
+        let (voice_owner, allow_post_release) = {
+            let node = &*nodes.add(index);
+            (node.voice_owner, node.voice_sleep_post_release)
+        };
+        if let Some((alloc_idx, voice_idx)) = voice_owner {
+            let sleeping = match &(*nodes.add(alloc_idx)).kernel {
+                Kernel::VoiceAllocator(alloc) => {
+                    let alloc_node = &*nodes.add(alloc_idx);
+                    let has_level = alloc_node
+                        .sources
+                        .get(1 + voice_idx)
+                        .is_some_and(|s| s.is_some());
+                    alloc.is_voice_sleeping(voice_idx, has_level, allow_post_release)
+                }
+                _ => false,
+            };
+            if sleeping {
+                let node = &mut *nodes.add(index);
+                let slot = node.scratch_slot;
+                let buf =
+                    std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
+                buf[..frames].fill(0.0);
+                buf[max_frames..max_frames + frames].fill(0.0);
+                for extra in &mut node.additional_outputs {
+                    extra[..frames].fill(0.0);
+                    extra[max_frames..max_frames + frames].fill(0.0);
+                }
+                if !node.ambisonics_output.is_empty() {
+                    for ch in 0..crate::FOA_CHANNELS {
+                        let base = ch * max_frames;
+                        node.ambisonics_output[base..base + frames].fill(0.0);
+                    }
+                }
+                return;
+            }
+        }
+        if matches!(&(*nodes.add(index)).kernel, Kernel::CvFeedback) {
+            let current_slot = (*nodes.add(index)).scratch_slot;
+            let edge = node_ref(nodes, index).sources.first().copied().flatten();
+            match edge {
+                Some((source, output_port)) => {
+                    let source_slot = (*nodes.add(source)).scratch_slot;
+                    if output_port != 0 || source_slot != current_slot {
+                        if output_port == 0 {
+                            let dst = std::slice::from_raw_parts_mut(
+                                span.scratch_ptr_mut(current_slot),
+                                max_frames * 2,
+                            );
+                            let src = std::slice::from_raw_parts(
+                                span.scratch_ptr(source_slot),
+                                max_frames * 2,
+                            );
+                            dst[..frames].copy_from_slice(&src[..frames]);
+                            dst[max_frames..max_frames + frames]
+                                .copy_from_slice(&src[max_frames..max_frames + frames]);
+                        } else {
+                            let dst = std::slice::from_raw_parts_mut(
+                                span.scratch_ptr_mut(current_slot),
+                                max_frames * 2,
+                            );
+                            let buffer =
+                                &node_ref(nodes, source).additional_outputs[output_port - 1];
+                            dst[..frames].copy_from_slice(&buffer[..frames]);
+                            dst[max_frames..max_frames + frames]
+                                .copy_from_slice(&buffer[max_frames..max_frames + frames]);
+                        }
+                    }
+                }
+                None => {
+                    let dst = std::slice::from_raw_parts_mut(
+                        span.scratch_ptr_mut(current_slot),
+                        max_frames * 2,
+                    );
+                    dst[..frames].fill(0.0);
+                    dst[max_frames..max_frames + frames].fill(0.0);
+                }
+            }
+            return;
+        }
+        let current_slot = (*nodes.add(index)).scratch_slot;
+        let current_scratch = scratch_slice_mut(span, current_slot);
+        let current = &mut *nodes.add(index);
+        for port in 0..current.input_aligners.len() {
+            if let (Some(aligner), Some((src, output_port))) =
+                (current.input_aligners[port].as_mut(), current.sources[port])
+            {
+                match current.input_signals[port] {
+                    SignalKind::Ambisonics => {
+                        let buffer = if output_port == 0 {
+                            &node_ref(nodes, src).ambisonics_output
+                        } else {
+                            &node_ref(nodes, src).additional_outputs[output_port - 1]
+                        };
+                        aligner.process_planar(buffer, frames, frames, frames);
+                    }
+                    _ => {
+                        let buffer = if output_port == 0 {
+                            scratch_slice(span, (*nodes.add(src)).scratch_slot)
+                        } else {
+                            &node_ref(nodes, src).additional_outputs[output_port - 1]
+                        };
+                        aligner.process_planar(buffer, max_frames, max_frames, frames);
+                    }
+                }
+            }
+        }
+        if !matches!(current.kernel, Kernel::FeedbackZone(_)) {
+            for slot in 0..current.modulated.len() {
+                let port_index = current.modulated[slot];
+                let Some((source, output_port)) =
+                    current.sources[current.signal_inputs + port_index]
+                else {
+                    continue;
+                };
+                let buffer = if output_port == 0 {
+                    scratch_slice(span, (*nodes.add(source)).scratch_slot)
+                } else {
+                    &node_ref(nodes, source).additional_outputs[output_port - 1]
+                };
+                let value = buffer[0];
+                let id = current.parameter_ports[port_index].0;
+                current.kernel.set_parameter(id, value);
+            }
+        }
+        let host_input = if let (Some(buses), Some(io)) = (span.io_input, span.io.as_ref()) {
+            current.host_input.unwrap_or([None; 2]).map(|route| {
+                route
+                    .and_then(|r| buses.channel(r, &io.input_offsets))
+                    .map(|samples| &samples[span.input_offset..span.input_offset + frames])
+                    .unwrap_or(&silence[..frames])
+            })
+        } else if matches!(current.kernel, Kernel::InputSidechain) {
+            span.sidechain.unwrap_or([&silence[..frames]; 2])
+        } else {
+            span.input
+        };
+        let source = |port: usize, channel: usize| -> &[f32] {
+            match current.sources[port] {
+                None => &silence[channel * max_frames..channel * max_frames + frames],
+                Some((source, output_port)) => {
+                    if let Some(aligner) = current.input_aligners[port].as_ref() {
+                        return aligner.output(channel, frames);
+                    }
+                    let buffer = if output_port == 0 {
+                        scratch_slice(span, (*nodes.add(source)).scratch_slot)
+                    } else {
+                        &node_ref(nodes, source).additional_outputs[output_port - 1]
+                    };
+                    &buffer[channel * max_frames..channel * max_frames + frames]
+                }
+            }
+        };
+        let (left, right) = current_scratch.split_at_mut(max_frames);
+        let left = &mut left[..frames];
+        let right = &mut right[..frames];
+        match &mut current.kernel {
+            Kernel::MidiInput
+            | Kernel::MidiOutput
+            | Kernel::MidiMerge(_)
+            | Kernel::MidiChannelSplit(_)
+            | Kernel::MidiNoteSplit(_)
+            | Kernel::MidiTranspose(_)
+            | Kernel::MidiNoteFilter(_)
+            | Kernel::MidiArpeggiator(_)
+            | Kernel::MidiScaleQuantizer(_)
+            | Kernel::MidiVelocityMapper(_)
+            | Kernel::MidiSwitch(_) => {
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+            Kernel::FeedbackZone(zone) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let delay_cv = current
+                    .sources
+                    .get(current.signal_inputs)
+                    .and_then(|s| s.map(|_| source(current.signal_inputs, 0)));
+                let fb_cv = current
+                    .sources
+                    .get(current.signal_inputs + 1)
+                    .and_then(|s| s.map(|_| source(current.signal_inputs + 1, 0)));
+                zone.process_stereo(from_left, from_right, delay_cv, fb_cv, left, right);
+            }
+            Kernel::FeedbackSend(state) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                left.copy_from_slice(from_left);
+                right.copy_from_slice(from_right);
+                if let Some(bus) =
+                    feedback_bus_mut(span.feedback_buses, span.feedback_bus_count, state.bus_slot)
+                {
+                    let write_base = bus.write;
+                    let mask = bus.mask;
+                    let additive = bus.has_written;
+                    let drive_scale = 1.0 + state.drive * 4.0;
+                    let inv_drive = if state.drive > 1e-5 {
+                        1.0 / drive_scale.tanh()
+                    } else {
+                        1.0
+                    };
+                    for i in 0..frames {
+                        let target_g = if state.freeze { 1.0 } else { state.target_gain };
+                        state.gain += (target_g - state.gain) * state.smooth;
+                        let mut xl = from_left[i];
+                        let mut xr = from_right[i];
+                        // Optional 5 Hz 1-pole DC blocker prevents runaway offset in nonlinear loops.
+                        let dl = xl - state.dc_x[0] + state.dc_r * state.dc_y[0];
+                        let dr = xr - state.dc_x[1] + state.dc_r * state.dc_y[1];
+                        state.dc_x = [xl, xr];
+                        state.dc_y = [dl, dr];
+                        if state.dc_block {
+                            xl = dl * state.gain;
+                            xr = dr * state.gain;
+                        } else {
+                            xl *= state.gain;
+                            xr *= state.gain;
+                        }
+                        if state.drive > 1e-5 {
+                            xl = (xl * drive_scale).tanh() * inv_drive;
+                            xr = (xr * drive_scale).tanh() * inv_drive;
+                        }
+                        if !xl.is_finite() {
+                            xl = 0.0;
+                        }
+                        if !xr.is_finite() {
+                            xr = 0.0;
+                        }
+                        let idx = (write_base + i) & mask;
+                        if additive {
+                            bus.left[idx] += xl;
+                            bus.right[idx] += xr;
+                        } else {
+                            bus.left[idx] = xl;
+                            bus.right[idx] = xr;
+                        }
+                    }
+                    bus.has_written = true;
+                }
+            }
+            Kernel::FeedbackReturn(state) => {
+                if let Some(bus) =
+                    feedback_bus(span.feedback_buses, span.feedback_bus_count, state.bus_slot)
+                {
+                    let sr = f64::from(span.sample_rate.max(1.0));
+                    let min_delay = (CONTROL_SUB_BLOCK as f64 + 2.0).max(34.0);
+                    let max_delay = (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
+                    let read_origin = bus.write as f64;
+                    let target_r_ms = if state.target_delay_right_ms > 0.0 {
+                        state.target_delay_right_ms
+                    } else {
+                        state.target_delay_ms
+                    };
+                    for i in 0..frames {
+                        state.delay_ms += (state.target_delay_ms - state.delay_ms) * state.smooth;
+                        state.delay_right_ms += (target_r_ms - state.delay_right_ms) * state.smooth;
+                        state.gain += (state.target_gain - state.gain) * state.smooth;
+                        state.cross += (state.target_cross - state.cross) * state.smooth;
+                        let delay_l =
+                            (f64::from(state.delay_ms) * 0.001 * sr).clamp(min_delay, max_delay);
+                        let delay_r = (f64::from(state.delay_right_ms) * 0.001 * sr)
+                            .clamp(min_delay, max_delay);
+                        let (rl, _) = bus.read_cubic(read_origin - delay_l + i as f64);
+                        let (_, rr) = bus.read_cubic(read_origin - delay_r + i as f64);
+                        let c = state.cross;
+                        let keep = 1.0 - c;
+                        left[i] = (rl * keep + rr * c) * state.gain;
+                        right[i] = (rr * keep + rl * c) * state.gain;
+                    }
+                } else {
+                    left.fill(0.0);
+                    right.fill(0.0);
+                }
+            }
+            Kernel::InputRaw => {
+                left.copy_from_slice(host_input[0]);
+                right.copy_from_slice(host_input[1]);
+            }
+            Kernel::InputSidechain => {
+                left.copy_from_slice(host_input[0]);
+                right.copy_from_slice(host_input[1]);
+            }
+            Kernel::InputMonitor { gain } => {
+                for frame in 0..frames {
+                    left[frame] = host_input[0][frame] * *gain;
+                    right[frame] = host_input[1][frame] * *gain;
+                }
+            }
+            Kernel::Constant { value } => {
+                left.fill(*value);
+                right.fill(*value);
+            }
+            Kernel::Gain {
+                target,
+                current,
+                smoothing,
+                muted,
+            } => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let requested = if *muted { 0.0 } else { *target };
+                for frame in 0..frames {
+                    let next = *current + (requested - *current) * *smoothing;
+                    // At f32 precision the exponential step can round back
+                    // to current forever. Finish at the authored target.
+                    *current = if next == *current { requested } else { next };
+                    left[frame] = from_left[frame] * *current;
+                    right[frame] = from_right[frame] * *current;
+                }
+            }
+            Kernel::FixedGain { gain } => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                for frame in 0..frames {
+                    left[frame] = from_left[frame] * *gain;
+                    right[frame] = from_right[frame] * *gain;
+                }
+            }
+            Kernel::Sum2 { gain_a, gain_b } => {
+                for channel in 0..2 {
+                    let a = source(0, channel);
+                    let b = source(1, channel);
+                    let to = if channel == 0 {
+                        &mut *left
+                    } else {
+                        &mut *right
+                    };
+                    for frame in 0..frames {
+                        to[frame] = a[frame] * *gain_a + b[frame] * *gain_b;
+                    }
+                }
+            }
+            Kernel::LinearBlend { mix } => {
+                for channel in 0..2 {
+                    let a = source(0, channel);
+                    let b = source(1, channel);
+                    let to = if channel == 0 {
+                        &mut *left
+                    } else {
+                        &mut *right
+                    };
+                    for frame in 0..frames {
+                        to[frame] = a[frame] * (1.0 - *mix) + b[frame] * *mix;
+                    }
+                }
+            }
+            Kernel::Crossfader(state) => {
+                let a_left = source(0, 0);
+                let a_right = source(0, 1);
+                let b_left = source(1, 0);
+                let b_right = source(1, 1);
+                let steady =
+                    (0..3).all(|index| (state.target[index] - state.current[index]).abs() <= 1e-6);
+                if steady {
+                    let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
+                    let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                    let curve = state.current[1].clamp(0.0, 1.0);
+                    let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
+                    let gain_b = t * (1.0 - curve) + power_b * curve;
+                    let mix = state.current[2];
+                    let total_a = (1.0 - mix) + gain_a * mix;
+                    let total_b = gain_b * mix;
+                    for frame in 0..frames {
+                        left[frame] = a_left[frame] * total_a + b_left[frame] * total_b;
+                        right[frame] = a_right[frame] * total_a + b_right[frame] * total_b;
+                    }
+                } else {
+                    for frame in 0..frames {
+                        for index in 0..3 {
+                            state.current[index] +=
+                                (state.target[index] - state.current[index]) * state.smoothing;
+                        }
+                        let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
+                        let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                        let curve = state.current[1].clamp(0.0, 1.0);
+                        let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
+                        let gain_b = t * (1.0 - curve) + power_b * curve;
+                        let mix = state.current[2];
+                        let dry = 1.0 - mix;
+                        left[frame] = a_left[frame] * dry
+                            + (a_left[frame] * gain_a + b_left[frame] * gain_b) * mix;
+                        right[frame] = a_right[frame] * dry
+                            + (a_right[frame] * gain_a + b_right[frame] * gain_b) * mix;
+                    }
+                }
+            }
+            Kernel::Mixer(state) => {
+                let bus_count = state.gains.len();
+                let steady = (state.target_master - state.master).abs() <= 1e-6
+                    && (0..bus_count).all(|bus| {
+                        (state.target_gains[bus] - state.gains[bus]).abs() <= 1e-6
+                            && (state.target_pans[bus] - state.pans[bus]).abs() <= 1e-6
+                    });
+                if steady {
+                    left[..frames].fill(0.0);
+                    right[..frames].fill(0.0);
+                    let master = state.master;
+                    if master.abs() > 1e-7 {
+                        for bus in 0..bus_count {
+                            let g = state.gains[bus] * master;
+                            if g.abs() <= 1e-7 {
+                                continue;
+                            }
+                            let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
+                            let (pan_right, pan_left) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                            let gl = g * pan_left;
+                            let gr = g * pan_right;
+                            let src_l = source(bus, 0);
+                            let src_r = source(bus, 1);
+                            for frame in 0..frames {
+                                left[frame] += src_l[frame] * gl;
+                                right[frame] += src_r[frame] * gr;
+                            }
+                        }
+                    }
+                } else {
+                    for frame in 0..frames {
+                        let mut out_left = 0.0;
+                        let mut out_right = 0.0;
+                        for bus in 0..bus_count {
+                            state.gains[bus] +=
+                                (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
+                            state.pans[bus] +=
+                                (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
+                            let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
+                            let (pan_right, pan_left) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                            out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
+                            out_right += source(bus, 1)[frame] * state.gains[bus] * pan_right;
+                        }
+                        state.master += (state.target_master - state.master) * state.smoothing;
+                        left[frame] = out_left * state.master;
+                        right[frame] = out_right * state.master;
+                    }
+                }
+            }
+            Kernel::Svf(filter) => {
+                filter.process_planar([source(0, 0), source(0, 1)], [left, right])
+            }
+            Kernel::ModulatedSvf { filter, depth_hz } => filter.process_planar_with_cv(
+                [source(0, 0), source(0, 1)],
+                [left, right],
+                Some(source(1, 0)),
+                *depth_hz,
+            ),
+            Kernel::Slew(slew) => slew.process_planar([source(0, 0), source(0, 1)], [left, right]),
+            Kernel::AttenuverterBias(control) => {
+                let cv = source(0, 0);
+                for frame in 0..frames {
+                    let value = control.process_sample(cv[frame]);
+                    left[frame] = value;
+                    right[frame] = value;
+                }
+            }
+            Kernel::SampleHold(control) => {
+                let cv = source(0, 0);
+                let trigger = source(1, 0);
+                for frame in 0..frames {
+                    let value = control.process_sample(cv[frame], trigger[frame]);
+                    left[frame] = value;
+                    right[frame] = value;
+                }
+            }
+            Kernel::CvMix(control) => {
+                let inputs = [source(0, 0), source(1, 0), source(2, 0), source(3, 0)];
+                for frame in 0..frames {
+                    let value = control.process_sample([
+                        inputs[0][frame],
+                        inputs[1][frame],
+                        inputs[2][frame],
+                        inputs[3][frame],
+                    ]);
+                    left[frame] = value;
+                    right[frame] = value;
+                }
+            }
+            Kernel::CvCompare(control) => {
+                // Legacy comparison advances once per control tick. In the graph,
+                // the audio block is that tick, so a two-tick pulse spans two blocks.
+                let input = source(0, 0);
+                let (gate, trigger) = if let Some(&last) = input.last() {
+                    control.process(last)
+                } else {
+                    (control.gate(), control.trigger())
+                };
+                left.fill(gate);
+                right.fill(gate);
+                let (trigger_left, trigger_right) =
+                    current.additional_outputs[0].split_at_mut(max_frames);
+                trigger_left[..frames].fill(trigger);
+                trigger_right[..frames].fill(trigger);
+            }
+            Kernel::CvRange(control) => {
+                let input = source(0, 0);
+                let value = input
+                    .last()
+                    .map_or(control.output(), |&last| control.process(last));
+                left.fill(value);
+                right.fill(value);
+            }
+            Kernel::ControlValue { value } => {
+                left[..frames].fill(*value);
+                right[..frames].fill(*value);
+            }
+            Kernel::CvFeedback => unreachable!("feedback is copied before the kernel match"),
+            Kernel::VoiceAllocator(node) => {
+                // Level feedback is read once per span; lanes hold their
+                // values across the span since events land at span starts.
+                for voice in 0..node.voices() {
+                    let level = current.sources[1 + voice].map(|_| source(1 + voice, 0)[0]);
+                    node.report_level(voice, level);
+                }
+                let voice_count = node.voices();
+                for voice in 0..voice_count {
+                    let values = node.outputs(voice);
+                    for (lane, &value) in values.iter().enumerate().take(4) {
+                        let port = voice * 4 + lane;
+                        let (lane_left, lane_right) = if port == 0 {
+                            (&mut *left, &mut *right)
+                        } else {
+                            let (l, r) =
+                                current.additional_outputs[port - 1].split_at_mut(max_frames);
+                            (&mut l[..frames], &mut r[..frames])
+                        };
+                        lane_left.fill(value);
+                        lane_right.fill(value);
+                    }
+                    let expr = node.expression_outputs(voice);
+                    for (lane, &value) in expr.iter().enumerate() {
+                        let port = voice_count * 4 + voice * 2 + lane;
+                        let (l, r) = current.additional_outputs[port - 1].split_at_mut(max_frames);
+                        l[..frames].fill(value);
+                        r[..frames].fill(value);
+                    }
+                }
+            }
+            Kernel::AudioSwitch(node) => {
+                node.process_planar(
+                    [source(0, 0), source(0, 1)],
+                    [source(1, 0), source(1, 1)],
+                    source(2, 0),
+                    [left, right],
+                );
+            }
+            Kernel::CvMath(node) => {
+                let (a, b) = (source(0, 0), source(1, 0));
+                for frame in 0..frames {
+                    let out = node.process_sample(a[frame], b[frame]);
+                    left[frame] = out;
+                    right[frame] = out;
+                }
+            }
+            Kernel::CvCurve(node) => {
+                let input = source(0, 0);
+                for frame in 0..frames {
+                    let out = node.process_sample(input[frame]);
+                    left[frame] = out;
+                    right[frame] = out;
+                }
+            }
+            Kernel::CvConvert(node) => {
+                let input = source(0, 0);
+                for frame in 0..frames {
+                    let out = node.process_sample(input[frame]);
+                    left[frame] = out;
+                    right[frame] = out;
+                }
+            }
+            Kernel::CvSelect(node) => {
+                let inputs = [
+                    source(0, 0),
+                    source(1, 0),
+                    source(2, 0),
+                    source(3, 0),
+                    source(4, 0),
+                    source(5, 0),
+                    source(6, 0),
+                    source(7, 0),
+                ];
+                let select = source(SELECT_INPUTS, 0);
+                for frame in 0..frames {
+                    let out = node.process_sample(
+                        [
+                            inputs[0][frame],
+                            inputs[1][frame],
+                            inputs[2][frame],
+                            inputs[3][frame],
+                            inputs[4][frame],
+                            inputs[5][frame],
+                            inputs[6][frame],
+                            inputs[7][frame],
+                        ],
+                        select[frame],
+                    );
+                    left[frame] = out;
+                    right[frame] = out;
+                }
+            }
+            Kernel::Clock(node) => {
+                if span.transport.valid && node.sync_host_enabled() && current.sources[1].is_none()
+                {
+                    node.apply_host_transport(span.transport);
+                }
+                let (reset, tempo) = (source(0, 0), source(1, 0));
+                let (tick, gate) = current.additional_outputs.split_at_mut(1);
+                let (tick_left, tick_right) = tick[0].split_at_mut(max_frames);
+                let (gate_left, gate_right) = gate[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let out = node.process_sample(reset[frame], tempo[frame]);
+                    left[frame] = out.phase;
+                    right[frame] = out.phase;
+                    tick_left[frame] = out.tick;
+                    tick_right[frame] = out.tick;
+                    gate_left[frame] = out.gate;
+                    gate_right[frame] = out.gate;
+                }
+            }
+            Kernel::Ramp(node) => {
+                let trigger = source(0, 0);
+                let (done_left, done_right) =
+                    current.additional_outputs[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let out = node.process_sample(trigger[frame]);
+                    left[frame] = out.value;
+                    right[frame] = out.value;
+                    done_left[frame] = out.done;
+                    done_right[frame] = out.done;
+                }
+            }
+            Kernel::EdgeDetector(node) => {
+                let input = source(0, 0);
+                let (fall, state) = current.additional_outputs.split_at_mut(1);
+                let (fall_left, fall_right) = fall[0].split_at_mut(max_frames);
+                let (state_left, state_right) = state[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let out = node.process_sample(input[frame]);
+                    left[frame] = out.rise;
+                    right[frame] = out.rise;
+                    fall_left[frame] = out.fall;
+                    fall_right[frame] = out.fall;
+                    state_left[frame] = out.state;
+                    state_right[frame] = out.state;
+                }
+            }
+            Kernel::SignalAnalysis(node) => {
+                let (in_l, in_r) = (source(0, 0), source(0, 1));
+                let (peak, rest) = current.additional_outputs.split_at_mut(1);
+                let (pitch, clarity) = rest.split_at_mut(1);
+                let (peak_left, peak_right) = peak[0].split_at_mut(max_frames);
+                let (pitch_left, pitch_right) = pitch[0].split_at_mut(max_frames);
+                let (clarity_left, clarity_right) = clarity[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let out = node.process_sample([in_l[frame], in_r[frame]]);
+                    left[frame] = out.rms;
+                    right[frame] = out.rms;
+                    peak_left[frame] = out.peak;
+                    peak_right[frame] = out.peak;
+                    pitch_left[frame] = out.pitch;
+                    pitch_right[frame] = out.pitch;
+                    clarity_left[frame] = out.clarity;
+                    clarity_right[frame] = out.clarity;
+                }
+            }
+            Kernel::RingModulator(ring) => {
+                let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
+                ring.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
+            }
+            Kernel::AudioFm(fm) => {
+                let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
+                fm.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
+            }
+            Kernel::AudioSync(sync) => {
+                let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
+                sync.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
+            }
+            Kernel::MidiCv(node) => {
+                node.process(left);
+                right.copy_from_slice(left);
+            }
+            Kernel::ControlInput(node) => {
+                node.process(left);
+                right.copy_from_slice(left);
+            }
+            Kernel::LinkClock(node) => {
+                if span.transport.valid {
+                    node.apply_host_transport(span.transport);
+                }
+                let (first, rest) = current.additional_outputs.split_at_mut(1);
+                let (second, rest) = rest.split_at_mut(1);
+                let (third, rest) = rest.split_at_mut(1);
+                let (fourth, rest) = rest.split_at_mut(1);
+                let lanes = [
+                    first[0].split_at_mut(max_frames),
+                    second[0].split_at_mut(max_frames),
+                    third[0].split_at_mut(max_frames),
+                    fourth[0].split_at_mut(max_frames),
+                    rest[0].split_at_mut(max_frames),
+                ];
+                for frame in 0..frames {
+                    let out = node.process_sample();
+                    left[frame] = out.phase;
+                    right[frame] = out.phase;
+                    for (lane, value) in [out.beat, out.bar, out.gate, out.tempo, out.playing]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        lanes[lane].0[frame] = value;
+                        lanes[lane].1[frame] = value;
+                    }
+                }
+            }
+            Kernel::Keytrack(node) => {
+                let pitch = current.sources[0].map_or(0.0, |_| source(0, 0)[0]);
+                let values = node.outputs(pitch);
+                left.fill(values[0]);
+                right.fill(values[0]);
+                let lanes = current.additional_outputs.iter_mut().zip(&values[1..3]);
+                for (output, &value) in lanes {
+                    let (l, r) = output.split_at_mut(max_frames);
+                    l[..frames].fill(value);
+                    r[..frames].fill(value);
+                }
+            }
+            Kernel::PitchMotion(node) => {
+                let read = |port: usize, fallback: f32| {
+                    current.sources[port].map_or(fallback, |_| source(port, 0)[0])
+                };
+                let gate = current.sources[3].is_none() || source(3, 0)[0] >= 0.5;
+                let values = node.tick(frames, read(0, 0.0), read(1, 0.0), read(2, 0.0), gate);
+                left.fill(values[0]);
+                right.fill(values[0]);
+                let lanes = current.additional_outputs.iter_mut().zip(&values[1..5]);
+                for (output, &value) in lanes {
+                    let (l, r) = output.split_at_mut(max_frames);
+                    l[..frames].fill(value);
+                    r[..frames].fill(value);
+                }
+            }
+            Kernel::EnvelopeFollower(follower) => {
+                follower.process_planar([source(0, 0), source(0, 1)], [left, right])
+            }
+            Kernel::EnvelopeControl(follower) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                for frame in 0..frames {
+                    let value = follower.process_sample([from_left[frame], from_right[frame]]);
+                    left[frame] = value;
+                    right[frame] = value;
+                }
+            }
+            Kernel::VoiceSynth(synth) => {
+                synth.process_block(left, right);
+            }
+            Kernel::Oscillator(oscillator) => {
+                let sync = current.sources[0].map(|_| source(0, 0));
+                oscillator.process_stereo_block(sync, &mut left[..frames], &mut right[..frames]);
+            }
+            Kernel::AdsrEnvelope(envelope) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let (level_left, level_right) =
+                    current.additional_outputs[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let level = envelope.process_sample();
+                    left[frame] = from_left[frame] * level;
+                    right[frame] = from_right[frame] * level;
+                    level_left[frame] = level;
+                    level_right[frame] = level;
+                }
+            }
+            Kernel::AdEnvelope(envelope) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let trig = source(1, 0);
+                let (level_left, level_right) =
+                    current.additional_outputs[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let level = envelope.step(trig[frame]);
+                    left[frame] = from_left[frame] * level;
+                    right[frame] = from_right[frame] * level;
+                    level_left[frame] = level;
+                    level_right[frame] = level;
+                }
+            }
+            Kernel::DcBlocker(blocker) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                blocker.process_stereo(
+                    &from_left[..frames],
+                    &from_right[..frames],
+                    &mut left[..frames],
+                    &mut right[..frames],
+                );
+            }
+            Kernel::AudioTap(tap) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                tap.process_stereo(
+                    &from_left[..frames],
+                    &from_right[..frames],
+                    &mut left[..frames],
+                    &mut right[..frames],
+                );
+            }
+            Kernel::Panner(panner) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
+                panner.process_stereo(
+                    &from_left[..frames],
+                    &from_right[..frames],
+                    cv,
+                    &mut left[..frames],
+                    &mut right[..frames],
+                );
+            }
+            Kernel::Delay(delay) => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
+                delay.process_stereo(
+                    &from_left[..frames],
+                    &from_right[..frames],
+                    cv,
+                    &mut left[..frames],
+                    &mut right[..frames],
+                );
+            }
+            Kernel::NoiseGenerator(noise) => {
+                for frame in 0..frames {
+                    let value = noise.process_sample();
+                    left[frame] = value[0];
+                    right[frame] = value[1];
+                }
+            }
+            Kernel::Lfo(lfo) => {
+                if span.transport.valid
+                    && lfo.sync_enabled()
+                    && !current
+                        .modulated
+                        .iter()
+                        .any(|&slot| current.parameter_ports[slot].0 == 4)
+                {
+                    lfo.apply_host_transport(span.transport);
+                }
+                let (inverted, unipolar) = current.additional_outputs.split_at_mut(1);
+                let (inv_left, inv_right) = inverted[0].split_at_mut(max_frames);
+                let (uni_left, uni_right) = unipolar[0].split_at_mut(max_frames);
+                for frame in 0..frames {
+                    let value = lfo.process_sample();
+                    left[frame] = value;
+                    right[frame] = value;
+                    inv_left[frame] = -value;
+                    inv_right[frame] = -value;
+                    uni_left[frame] = (value + 1.0) * 0.5;
+                    uni_right[frame] = uni_left[frame];
+                }
+            }
+            Kernel::ModulatedGain {
+                current,
+                target,
+                smoothing,
+                last_effective,
+            } => {
+                let from_left = source(0, 0);
+                let from_right = source(0, 1);
+                let cv = source(1, 0);
+                for frame in 0..frames {
+                    for index in 0..2 {
+                        current[index] += (target[index] - current[index]) * *smoothing;
+                    }
+                    let effective = (current[0] + current[1] * cv[frame]).clamp(0.0, 2.0);
+                    *last_effective = effective;
+                    left[frame] = from_left[frame] * effective;
+                    right[frame] = from_right[frame] * effective;
+                }
+            }
+            Kernel::PhraseGain(gain) => {
+                gain.process_planar([source(0, 0), source(0, 1)], source(1, 0), [left, right])
+            }
+            Kernel::Custom { node, spec, .. } => {
+                static EMPTY_PARTIALS: [f32; crate::PARTIALS_BLOCK_FLOATS] =
+                    [0.0; crate::PARTIALS_BLOCK_FLOATS];
+                let silence_slice = &silence[..frames];
+                let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+                let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
+                let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
+                let in_count = current.signal_inputs.min(MAX_CUSTOM_PORTS);
+                for port in 0..in_count {
+                    let sig = spec.inputs[port].signal;
+                    input_signals[port] = sig;
+                    if sig == SignalKind::Partials {
+                        input_left[port] = current.sources[port]
+                            .map(|(src, out_port)| {
+                                if out_port == 0 {
+                                    &node_ref(nodes, src).partial_output[..]
+                                } else {
+                                    &node_ref(nodes, src).additional_outputs[out_port - 1]
+                                        [..crate::PARTIALS_BLOCK_FLOATS]
+                                }
+                            })
+                            .unwrap_or(&EMPTY_PARTIALS);
+                        input_right[port] = &EMPTY_PARTIALS;
+                    } else if sig == SignalKind::Ambisonics {
+                        let foa_len = frames * crate::FOA_CHANNELS;
+                        input_left[port] = match current.sources[port] {
+                            None => &silence[..foa_len],
+                            Some((src, out_port)) => {
+                                if let Some(aligner) = current.input_aligners[port].as_ref() {
+                                    aligner.output_packed(frames)
+                                } else if out_port == 0 {
+                                    &node_ref(nodes, src).ambisonics_output[..foa_len]
+                                } else {
+                                    &node_ref(nodes, src).additional_outputs[out_port - 1]
+                                        [..foa_len]
+                                }
+                            }
+                        };
+                        input_right[port] = silence_slice;
+                    } else {
+                        input_left[port] = source(port, 0);
+                        input_right[port] = source(port, 1);
+                    }
+                }
+                let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+                let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
+                for (signal, output) in output_signals.iter_mut().zip(&spec.outputs) {
+                    *signal = output.signal;
+                }
+                left.fill(0.0);
+                right.fill(0.0);
+                let foa_len = frames * crate::FOA_CHANNELS;
+                for (idx, extra) in current.additional_outputs.iter_mut().enumerate() {
+                    if idx + 1 < out_count {
+                        match output_signals[idx + 1] {
+                            SignalKind::Partials => {
+                                extra[..crate::PARTIALS_BLOCK_FLOATS].fill(0.0);
+                            }
+                            SignalKind::Ambisonics => {
+                                extra[..foa_len].fill(0.0);
+                            }
+                            _ => {
+                                extra[..frames].fill(0.0);
+                                extra[max_frames..max_frames + frames].fill(0.0);
+                            }
+                        }
+                    } else {
+                        extra[..frames].fill(0.0);
+                        extra[max_frames..max_frames + frames].fill(0.0);
+                    }
+                }
+                let out0_is_partials = out_count > 0 && output_signals[0] == SignalKind::Partials;
+                let out0_is_ambisonics =
+                    out_count > 0 && output_signals[0] == SignalKind::Ambisonics;
+                if out0_is_ambisonics {
+                    current.ambisonics_output[..foa_len].fill(0.0);
+                }
+                let mut partials_scratch = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
+                let mut custom_midi_count = 0usize;
+                {
+                    let out0_left: &mut [f32] = if out0_is_partials {
+                        &mut partials_scratch
+                    } else if out0_is_ambisonics {
+                        &mut current.ambisonics_output[..foa_len]
+                    } else {
+                        left
+                    };
+                    let mut ctx = CustomProcessCtx::new(
+                        frames,
+                        span.sample_rate,
+                        max_frames,
+                        in_count,
+                        input_signals,
+                        input_left,
+                        input_right,
+                        out_count,
+                        output_signals,
+                        out0_left,
+                        right,
+                        &mut current.additional_outputs,
+                    )
+                    .with_transport(span.transport)
+                    .with_transport_span(span.transport_span);
+                    for &port_index in &current.modulated {
+                        let param_id = current.parameter_ports[port_index].0;
+                        let mod_buf = source(current.signal_inputs + port_index, 0);
+                        ctx.push_param_audio(param_id, mod_buf);
+                    }
+                    node.process(&mut ctx);
+                    if output_signals[..out_count].contains(&SignalKind::Midi) {
+                        custom_midi_count = node.drain_midi_output(&mut midi_out.events);
+                    }
+                }
+                if out0_is_partials
+                    && (partials_scratch[1..] != current.partial_output[1..]
+                        || (current.partial_revision == 0 && partials_scratch[1] > 0.0))
+                {
+                    current.partial_revision = current.partial_revision.wrapping_add(1);
+                    current.partial_output = partials_scratch;
+                    let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
+                    current.partial_output[0] = rev;
+                }
+                // Mirror mono Control outputs into channel 1 to match built-in CV nodes.
+                if out_count > 0 && output_signals[0] == SignalKind::Control {
+                    right.copy_from_slice(left);
+                }
+                let extra_signals = output_signals[1..out_count.max(1)].iter();
+                for (signal, output) in extra_signals.zip(current.additional_outputs.iter_mut()) {
+                    if *signal == SignalKind::Control {
+                        let (cl, cr) = output.split_at_mut(max_frames);
+                        cr[..frames].copy_from_slice(&cl[..frames]);
+                    }
+                }
+                if span.idle_sleep {
+                    let out_is_audio = current
+                        .output_signals
+                        .first()
+                        .is_some_and(|s| *s == SignalKind::Audio);
+                    if out_is_audio {
+                        let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
+                            && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
+                        (*span.node_output_silent.add(index)) = silent;
+                    } else {
+                        (*span.node_output_silent.add(index)) = false;
+                    }
+                }
+                midi_out.count = custom_midi_count;
+                return;
+            }
+            Kernel::Output => {
+                left.copy_from_slice(source(0, 0));
+                right.copy_from_slice(source(0, 1));
+            }
+        }
+        if span.idle_sleep {
+            let out_is_audio = current
+                .output_signals
+                .first()
+                .is_some_and(|s| *s == SignalKind::Audio);
+            if out_is_audio {
+                let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
+                    && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
+                *span.node_output_silent.add(index) = silent;
+            } else {
+                *span.node_output_silent.add(index) = false;
+            }
+        }
+    }
+}
+
 impl ExecutionPlan {
     /// Pre-flight audio-thread validation before committing an atomic parameter
     /// batch. Verifies the target exists, the value is finite, and any
@@ -541,6 +1758,124 @@ impl ExecutionPlan {
         let _ = self.process_with_events_sidechain(input, Some(sidechain), output, &[]);
     }
 
+    /// Render a block across `pool` workers using the plan's static
+    /// [`ParallelDag`]. Falls back to the sequential span path when the pool
+    /// has no workers, the DAG is narrow, or a custom MIDI output is routed.
+    pub fn process_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        frames: usize,
+    ) {
+        let _ = self.process_parallel_with_events_sidechain(pool, input, None, output, &[], frames);
+    }
+
+    pub fn process_parallel_with_sidechain(
+        &mut self,
+        pool: &AudioWorkerPool,
+        input: [&[f32]; 2],
+        sidechain: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        frames: usize,
+    ) {
+        let _ = self.process_parallel_with_events_sidechain(
+            pool,
+            input,
+            Some(sidechain),
+            output,
+            &[],
+            frames,
+        );
+    }
+
+    pub fn process_parallel_with_events(
+        &mut self,
+        pool: &AudioWorkerPool,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        events: &[TimedEvent],
+        frames: usize,
+    ) -> Result<(), EventError> {
+        self.process_parallel_with_events_sidechain(pool, input, None, output, events, frames)
+    }
+
+    fn process_parallel_with_events_sidechain(
+        &mut self,
+        pool: &AudioWorkerPool,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        events: &[TimedEvent],
+        frames: usize,
+    ) -> Result<(), EventError> {
+        let _denormals = crate::denormals::NoDenormals::enter();
+        assert!(frames <= self.max_frames);
+        assert!(input[0].len() >= frames && input[1].len() >= frames);
+        assert!(output[0].len() >= frames && output[1].len() >= frames);
+        if let Some([left, right]) = sidechain {
+            assert!(left.len() >= frames && right.len() >= frames);
+        }
+        self.validate_events(events, frames)?;
+        self.midi_output_events.clear();
+        if self.transport.valid {
+            for node in &mut self.nodes {
+                if node.active
+                    && let Kernel::MidiArpeggiator(arp) = &mut node.kernel
+                {
+                    arp.apply_host_transport(self.transport);
+                }
+            }
+        }
+        let [left_in, right_in] = input;
+        let [left_out, right_out] = output;
+        let mut position = 0;
+        let mut event_index = 0;
+        while position < frames {
+            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let internal = self
+                .next_arpeggiator_deadline()
+                .map_or(frames, |deadline| {
+                    deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
+                })
+                .max(position);
+            let max_step = if self.has_modulated_nodes {
+                position + CONTROL_SUB_BLOCK
+            } else {
+                frames
+            };
+            let at = external.min(internal).min(max_step).min(frames);
+            if at > position {
+                self.render_audio_span_parallel(
+                    pool,
+                    [&left_in[position..at], &right_in[position..at]],
+                    sidechain.map(|[left, right]| [&left[position..at], &right[position..at]]),
+                    Some([&mut left_out[position..at], &mut right_out[position..at]]),
+                    None,
+                    0,
+                    position,
+                    at - position,
+                );
+                self.advance_transport(at - position);
+            }
+            position = at;
+            while event_index < events.len() && events[event_index].offset == at {
+                let event = events[event_index];
+                self.dispatch_event(event.node, event.kind, at);
+                event_index += 1;
+            }
+            if at < frames {
+                self.fire_due_arpeggiators(at);
+            }
+        }
+        self.frame_clock = self.frame_clock.saturating_add(frames as u64);
+        Ok(())
+    }
+
+    pub fn parallel_dag_max_width(&self) -> usize {
+        self.parallel_dag.max_width
+    }
+
     pub(super) fn next_arpeggiator_deadline(&self) -> Option<u64> {
         self.nodes
             .iter()
@@ -688,10 +2023,114 @@ impl ExecutionPlan {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn span_context<'a, 'b, 'c, 'd>(
+        &mut self,
+        input: [&'a [f32]; 2],
+        sidechain: Option<[&'a [f32]; 2]>,
+        io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
+        input_offset: usize,
+        frames: usize,
+        transport_span: TransportSpan,
+    ) -> SpanContext<'a, 'b, 'c, 'd> {
+        SpanContext {
+            nodes: self.nodes.as_mut_ptr(),
+            scratch_headers: self.scratch_pool.as_mut_ptr(),
+            feedback_buses: self.feedback_buses.as_mut_ptr(),
+            feedback_bus_count: self.feedback_buses.len(),
+            node_sleeping: self.node_sleeping.as_mut_ptr(),
+            node_output_silent: self.node_output_silent.as_mut_ptr(),
+            node_silent_samples: self.node_silent_samples.as_mut_ptr(),
+            demand_active: self.demand_active.as_ptr(),
+            max_frames: self.max_frames,
+            sample_rate: self.sample_rate,
+            transport: self.transport,
+            transport_span,
+            idle_sleep: self.idle_sleep,
+            input,
+            sidechain,
+            io_input,
+            io: self
+                .io
+                .as_ref()
+                .map_or(std::ptr::null(), |io| io as *const CompiledIo),
+            input_offset,
+            frames,
+            silence: self.silence.as_ptr(),
+            silence_len: self.silence.len(),
+        }
+    }
+
     // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_audio_span(
         &mut self,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        output: Option<[&mut [f32]; 2]>,
+        io_input: Option<&InputBuffers<'_, '_, '_>>,
+        input_offset: usize,
+        midi_offset: usize,
+        frames: usize,
+    ) {
+        self.render_audio_span_with_pool(
+            None,
+            input,
+            sidechain,
+            output,
+            io_input,
+            input_offset,
+            midi_offset,
+            frames,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_audio_span_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        output: Option<[&mut [f32]; 2]>,
+        io_input: Option<&InputBuffers<'_, '_, '_>>,
+        input_offset: usize,
+        midi_offset: usize,
+        frames: usize,
+    ) {
+        if frames == 0 {
+            return;
+        }
+        if pool.worker_count() == 0
+            || self.parallel_dag.max_width <= 1
+            || self.parallel_dag.has_custom_midi_outputs
+        {
+            self.render_audio_span(
+                input,
+                sidechain,
+                output,
+                io_input,
+                input_offset,
+                midi_offset,
+                frames,
+            );
+            return;
+        }
+        self.render_audio_span_with_pool(
+            Some(pool),
+            input,
+            sidechain,
+            output,
+            io_input,
+            input_offset,
+            midi_offset,
+            frames,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_audio_span_with_pool(
+        &mut self,
+        pool: Option<&AudioWorkerPool>,
         input: [&[f32]; 2],
         sidechain: Option<[&[f32]; 2]>,
         output: Option<[&mut [f32]; 2]>,
@@ -709,1122 +2148,58 @@ impl ExecutionPlan {
         if self.idle_sleep {
             self.compute_demand_active();
         }
-        for index in 0..self.nodes.len() {
-            if !self.nodes[index].active {
-                continue;
-            }
-            if self.idle_sleep {
-                if !self.demand_active[index] {
-                    if !self.node_sleeping[index] {
-                        let slot = self.nodes[index].scratch_slot;
-                        let buf = &mut self.scratch_pool[slot];
-                        buf[..frames].fill(0.0);
-                        buf[self.max_frames..self.max_frames + frames].fill(0.0);
-                        for extra in &mut self.nodes[index].additional_outputs {
-                            extra[..frames].fill(0.0);
-                            extra[self.max_frames..self.max_frames + frames].fill(0.0);
-                        }
-                        self.node_sleeping[index] = true;
-                        self.node_output_silent[index] = true;
-                        self.node_silent_samples[index] = 0;
-                    }
-                    continue;
+        let node_count = self.nodes.len();
+        if let Some(pool) = pool {
+            let span = self.span_context(
+                input,
+                sidechain,
+                io_input,
+                input_offset,
+                frames,
+                transport_span,
+            );
+            let task = |index: usize| {
+                let mut midi_out = CustomMidiOut::new();
+                unsafe {
+                    process_node_span(&span, index, &mut midi_out);
                 }
-                if self.node_sleeping[index] {
-                    self.node_sleeping[index] = false;
-                    self.node_silent_samples[index] = 0;
-                    self.node_output_silent[index] = false;
-                    if self.nodes[index].is_audio_fx {
-                        self.nodes[index].kernel.reset_processing();
-                    }
-                }
-                if let Some(tail) = self.nodes[index].idle_tail_samples {
-                    let sig_inputs = self.nodes[index].signal_inputs;
-                    let mut all_audio_silent = true;
-                    for port in 0..sig_inputs {
-                        if matches!(
-                            self.nodes[index].input_signals.get(port),
-                            Some(SignalKind::Audio | SignalKind::Ambisonics)
-                        ) && let Some((src, _)) = self.nodes[index].sources[port]
-                            && !self.node_output_silent[src]
-                        {
-                            all_audio_silent = false;
-                            break;
-                        }
-                    }
-                    if all_audio_silent {
-                        if self.node_output_silent[index] && self.node_silent_samples[index] >= tail
-                        {
-                            self.node_sleeping[index] = true;
-                            continue;
-                        }
-                        self.node_silent_samples[index] =
-                            self.node_silent_samples[index].saturating_add(frames as u32);
-                    } else {
-                        self.node_silent_samples[index] = 0;
-                    }
-                }
-            }
-            if let Some((alloc_idx, voice_idx)) = self.nodes[index].voice_owner {
-                let allow_post_release = self.nodes[index].voice_sleep_post_release;
-                let sleeping = match &self.nodes[alloc_idx].kernel {
-                    Kernel::VoiceAllocator(alloc) => {
-                        let has_level = self.nodes[alloc_idx]
-                            .sources
-                            .get(1 + voice_idx)
-                            .is_some_and(|s| s.is_some());
-                        alloc.is_voice_sleeping(voice_idx, has_level, allow_post_release)
-                    }
-                    _ => false,
-                };
-                if sleeping {
-                    let slot = self.nodes[index].scratch_slot;
-                    let buf = &mut self.scratch_pool[slot];
-                    buf[..frames].fill(0.0);
-                    buf[self.max_frames..self.max_frames + frames].fill(0.0);
-                    for extra in &mut self.nodes[index].additional_outputs {
-                        extra[..frames].fill(0.0);
-                        extra[self.max_frames..self.max_frames + frames].fill(0.0);
-                    }
-                    if !self.nodes[index].ambisonics_output.is_empty() {
-                        for ch in 0..crate::FOA_CHANNELS {
-                            let base = ch * self.max_frames;
-                            self.nodes[index].ambisonics_output[base..base + frames].fill(0.0);
-                        }
-                    }
-                    continue;
-                }
-            }
-            if matches!(self.nodes[index].kernel, Kernel::CvFeedback) {
-                // Copy the source's previous-span output; it may sit anywhere
-                // in the order. The scratch swap allocates nothing.
-                let current_slot = self.nodes[index].scratch_slot;
-                let mut scratch = std::mem::take(&mut self.scratch_pool[current_slot]);
-                match self.nodes[index].sources[0] {
-                    Some((source, output_port)) => {
-                        if output_port != 0 || self.nodes[source].scratch_slot != current_slot {
-                            let buffer = if output_port == 0 {
-                                &self.scratch_pool[self.nodes[source].scratch_slot]
-                            } else {
-                                &self.nodes[source].additional_outputs[output_port - 1]
-                            };
-                            scratch[..frames].copy_from_slice(&buffer[..frames]);
-                            scratch[self.max_frames..self.max_frames + frames].copy_from_slice(
-                                &buffer[self.max_frames..self.max_frames + frames],
-                            );
-                        }
-                    }
-                    None => {
-                        scratch[..frames].fill(0.0);
-                        scratch[self.max_frames..self.max_frames + frames].fill(0.0);
-                    }
-                }
-                self.scratch_pool[current_slot] = scratch;
-                continue;
-            }
-            let current_slot = self.nodes[index].scratch_slot;
-            let mut current_scratch = std::mem::take(&mut self.scratch_pool[current_slot]);
-            let scratch_pool = &self.scratch_pool;
-            let (previous, current_and_later) = self.nodes.split_at_mut(index);
-            let current = &mut current_and_later[0];
-            // Run any parallel-branch PDC delay aligners before reading audio/Ambisonics sources.
-            for port in 0..current.input_aligners.len() {
-                if let (Some(aligner), Some((src, output_port))) =
-                    (current.input_aligners[port].as_mut(), current.sources[port])
+            };
+            let dag = &self.parallel_dag;
+            pool.execute_dag_u32(
+                node_count,
+                &dag.roots,
+                &dag.in_degrees,
+                &dag.child_offsets,
+                &dag.child_indices,
+                &mut self.parallel_scratch,
+                &task,
+            );
+        } else {
+            let mut midi_out = CustomMidiOut::new();
+            for index in 0..node_count {
                 {
-                    match current.input_signals[port] {
-                        SignalKind::Ambisonics => {
-                            let buffer = if output_port == 0 {
-                                &previous[src].ambisonics_output
-                            } else {
-                                &previous[src].additional_outputs[output_port - 1]
-                            };
-                            aligner.process_planar(buffer, frames, frames, frames);
-                        }
-                        _ => {
-                            let buffer = if output_port == 0 {
-                                &scratch_pool[previous[src].scratch_slot]
-                            } else {
-                                &previous[src].additional_outputs[output_port - 1]
-                            };
-                            aligner.process_planar(
-                                buffer,
-                                self.max_frames,
-                                self.max_frames,
-                                frames,
-                            );
-                        }
+                    let span = self.span_context(
+                        input,
+                        sidechain,
+                        io_input,
+                        input_offset,
+                        frames,
+                        transport_span,
+                    );
+                    unsafe {
+                        process_node_span(&span, index, &mut midi_out);
                     }
+                }
+                if midi_out.count > 0 {
+                    let count = midi_out.count;
+                    self.midi_stack.clear();
+                    for &(port, ev) in midi_out.events[..count].iter().rev() {
+                        self.push_midi_children(index, port, &[ev]);
+                    }
+                    self.drain_midi_stack(midi_offset);
+                    midi_out.count = 0;
                 }
             }
-            // Control-rate parameter modulation (sub-blocked to <= CONTROL_SUB_BLOCK frames):
-            // the first frame of each plugged control source sets the parameter for this span.
-            // FeedbackZone consumes its own audio-rate CV inputs directly without mutating base params.
-            if !matches!(current.kernel, Kernel::FeedbackZone(_)) {
-                for slot in 0..current.modulated.len() {
-                    let port_index = current.modulated[slot];
-                    let Some((source, output_port)) =
-                        current.sources[current.signal_inputs + port_index]
-                    else {
-                        continue;
-                    };
-                    let buffer = if output_port == 0 {
-                        &scratch_pool[previous[source].scratch_slot]
-                    } else {
-                        &previous[source].additional_outputs[output_port - 1]
-                    };
-                    let value = buffer[0];
-                    let id = current.parameter_ports[port_index].0;
-                    current.kernel.set_parameter(id, value);
-                }
-            }
-            let host_input = if let (Some(buses), Some(io)) = (io_input, self.io.as_ref()) {
-                current.host_input.unwrap_or([None; 2]).map(|route| {
-                    route
-                        .and_then(|r| buses.channel(r, &io.input_offsets))
-                        .map(|samples| &samples[input_offset..input_offset + frames])
-                        .unwrap_or(&self.silence[..frames])
-                })
-            } else if matches!(current.kernel, Kernel::InputSidechain) {
-                sidechain.unwrap_or([&self.silence[..frames]; 2])
-            } else {
-                input
-            };
-            let source = |port: usize, channel: usize| -> &[f32] {
-                match current.sources[port] {
-                    None => {
-                        &self.silence[channel * self.max_frames..channel * self.max_frames + frames]
-                    }
-                    Some((source, output_port)) => {
-                        if let Some(aligner) = current.input_aligners[port].as_ref() {
-                            return aligner.output(channel, frames);
-                        }
-                        let buffer = if output_port == 0 {
-                            &scratch_pool[previous[source].scratch_slot]
-                        } else {
-                            &previous[source].additional_outputs[output_port - 1]
-                        };
-                        &buffer[channel * self.max_frames..channel * self.max_frames + frames]
-                    }
-                }
-            };
-            // A `partials` input reads the set its producer published this
-            // block together with the producer's revision, so a consumer only
-            // reloads when the set changed.
-            let (left, right) = current_scratch.split_at_mut(self.max_frames);
-            let left = &mut left[..frames];
-            let right = &mut right[..frames];
-            match &mut current.kernel {
-                Kernel::MidiInput
-                | Kernel::MidiOutput
-                | Kernel::MidiMerge(_)
-                | Kernel::MidiChannelSplit(_)
-                | Kernel::MidiNoteSplit(_)
-                | Kernel::MidiTranspose(_)
-                | Kernel::MidiNoteFilter(_)
-                | Kernel::MidiArpeggiator(_)
-                | Kernel::MidiScaleQuantizer(_)
-                | Kernel::MidiVelocityMapper(_)
-                | Kernel::MidiSwitch(_) => {
-                    left.fill(0.0);
-                    right.fill(0.0);
-                }
-                Kernel::FeedbackZone(zone) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let delay_cv = current
-                        .sources
-                        .get(current.signal_inputs)
-                        .and_then(|s| s.map(|_| source(current.signal_inputs, 0)));
-                    let fb_cv = current
-                        .sources
-                        .get(current.signal_inputs + 1)
-                        .and_then(|s| s.map(|_| source(current.signal_inputs + 1, 0)));
-                    zone.process_stereo(from_left, from_right, delay_cv, fb_cv, left, right);
-                }
-                Kernel::FeedbackSend(state) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    left.copy_from_slice(from_left);
-                    right.copy_from_slice(from_right);
-                    if let Some(bus) = self.feedback_buses.get_mut(state.bus_slot) {
-                        let write_base = bus.write;
-                        let mask = bus.mask;
-                        let additive = bus.has_written;
-                        let drive_scale = 1.0 + state.drive * 4.0;
-                        let inv_drive = if state.drive > 1e-5 {
-                            1.0 / drive_scale.tanh()
-                        } else {
-                            1.0
-                        };
-                        for i in 0..frames {
-                            let target_g = if state.freeze { 1.0 } else { state.target_gain };
-                            state.gain += (target_g - state.gain) * state.smooth;
-                            let mut xl = from_left[i];
-                            let mut xr = from_right[i];
-                            // Optional 5 Hz 1-pole DC blocker prevents runaway offset in nonlinear loops.
-                            let dl = xl - state.dc_x[0] + state.dc_r * state.dc_y[0];
-                            let dr = xr - state.dc_x[1] + state.dc_r * state.dc_y[1];
-                            state.dc_x = [xl, xr];
-                            state.dc_y = [dl, dr];
-                            if state.dc_block {
-                                xl = dl * state.gain;
-                                xr = dr * state.gain;
-                            } else {
-                                xl *= state.gain;
-                                xr *= state.gain;
-                            }
-                            if state.drive > 1e-5 {
-                                xl = (xl * drive_scale).tanh() * inv_drive;
-                                xr = (xr * drive_scale).tanh() * inv_drive;
-                            }
-                            if !xl.is_finite() {
-                                xl = 0.0;
-                            }
-                            if !xr.is_finite() {
-                                xr = 0.0;
-                            }
-                            let idx = (write_base + i) & mask;
-                            if additive {
-                                bus.left[idx] += xl;
-                                bus.right[idx] += xr;
-                            } else {
-                                bus.left[idx] = xl;
-                                bus.right[idx] = xr;
-                            }
-                        }
-                        bus.has_written = true;
-                    }
-                }
-                Kernel::FeedbackReturn(state) => {
-                    if let Some(bus) = self.feedback_buses.get(state.bus_slot) {
-                        let sr = f64::from(self.sample_rate.max(1.0));
-                        let min_delay = (CONTROL_SUB_BLOCK as f64 + 2.0).max(34.0);
-                        let max_delay =
-                            (bus.left.len().saturating_sub(CONTROL_SUB_BLOCK + 4)) as f64;
-                        let read_origin = bus.write as f64;
-                        let target_r_ms = if state.target_delay_right_ms > 0.0 {
-                            state.target_delay_right_ms
-                        } else {
-                            state.target_delay_ms
-                        };
-                        for i in 0..frames {
-                            state.delay_ms +=
-                                (state.target_delay_ms - state.delay_ms) * state.smooth;
-                            state.delay_right_ms +=
-                                (target_r_ms - state.delay_right_ms) * state.smooth;
-                            state.gain += (state.target_gain - state.gain) * state.smooth;
-                            state.cross += (state.target_cross - state.cross) * state.smooth;
-                            let delay_l = (f64::from(state.delay_ms) * 0.001 * sr)
-                                .clamp(min_delay, max_delay);
-                            let delay_r = (f64::from(state.delay_right_ms) * 0.001 * sr)
-                                .clamp(min_delay, max_delay);
-                            let (rl, _) = bus.read_cubic(read_origin - delay_l + i as f64);
-                            let (_, rr) = bus.read_cubic(read_origin - delay_r + i as f64);
-                            let c = state.cross;
-                            let keep = 1.0 - c;
-                            left[i] = (rl * keep + rr * c) * state.gain;
-                            right[i] = (rr * keep + rl * c) * state.gain;
-                        }
-                    } else {
-                        left.fill(0.0);
-                        right.fill(0.0);
-                    }
-                }
-                Kernel::InputRaw => {
-                    left.copy_from_slice(host_input[0]);
-                    right.copy_from_slice(host_input[1]);
-                }
-                Kernel::InputSidechain => {
-                    left.copy_from_slice(host_input[0]);
-                    right.copy_from_slice(host_input[1]);
-                }
-                Kernel::InputMonitor { gain } => {
-                    for frame in 0..frames {
-                        left[frame] = host_input[0][frame] * *gain;
-                        right[frame] = host_input[1][frame] * *gain;
-                    }
-                }
-                Kernel::Constant { value } => {
-                    left.fill(*value);
-                    right.fill(*value);
-                }
-                Kernel::Gain {
-                    target,
-                    current,
-                    smoothing,
-                    muted,
-                } => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let requested = if *muted { 0.0 } else { *target };
-                    for frame in 0..frames {
-                        let next = *current + (requested - *current) * *smoothing;
-                        // At f32 precision the exponential step can round back
-                        // to current forever. Finish at the authored target.
-                        *current = if next == *current { requested } else { next };
-                        left[frame] = from_left[frame] * *current;
-                        right[frame] = from_right[frame] * *current;
-                    }
-                }
-                Kernel::FixedGain { gain } => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    for frame in 0..frames {
-                        left[frame] = from_left[frame] * *gain;
-                        right[frame] = from_right[frame] * *gain;
-                    }
-                }
-                Kernel::Sum2 { gain_a, gain_b } => {
-                    for channel in 0..2 {
-                        let a = source(0, channel);
-                        let b = source(1, channel);
-                        let to = if channel == 0 {
-                            &mut *left
-                        } else {
-                            &mut *right
-                        };
-                        for frame in 0..frames {
-                            to[frame] = a[frame] * *gain_a + b[frame] * *gain_b;
-                        }
-                    }
-                }
-                Kernel::LinearBlend { mix } => {
-                    for channel in 0..2 {
-                        let a = source(0, channel);
-                        let b = source(1, channel);
-                        let to = if channel == 0 {
-                            &mut *left
-                        } else {
-                            &mut *right
-                        };
-                        for frame in 0..frames {
-                            to[frame] = a[frame] * (1.0 - *mix) + b[frame] * *mix;
-                        }
-                    }
-                }
-                Kernel::Crossfader(state) => {
-                    let a_left = source(0, 0);
-                    let a_right = source(0, 1);
-                    let b_left = source(1, 0);
-                    let b_right = source(1, 1);
-                    let steady = (0..3)
-                        .all(|index| (state.target[index] - state.current[index]).abs() <= 1e-6);
-                    if steady {
-                        let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
-                        let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
-                        let curve = state.current[1].clamp(0.0, 1.0);
-                        let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
-                        let gain_b = t * (1.0 - curve) + power_b * curve;
-                        let mix = state.current[2];
-                        let total_a = (1.0 - mix) + gain_a * mix;
-                        let total_b = gain_b * mix;
-                        for frame in 0..frames {
-                            left[frame] = a_left[frame] * total_a + b_left[frame] * total_b;
-                            right[frame] = a_right[frame] * total_a + b_right[frame] * total_b;
-                        }
-                    } else {
-                        for frame in 0..frames {
-                            for index in 0..3 {
-                                state.current[index] +=
-                                    (state.target[index] - state.current[index]) * state.smoothing;
-                            }
-                            let t = (0.5 * (state.current[0] + 1.0)).clamp(0.0, 1.0);
-                            let (power_b, power_a) = (0.5 * std::f32::consts::PI * t).sin_cos();
-                            let curve = state.current[1].clamp(0.0, 1.0);
-                            let gain_a = (1.0 - t) * (1.0 - curve) + power_a * curve;
-                            let gain_b = t * (1.0 - curve) + power_b * curve;
-                            let mix = state.current[2];
-                            let dry = 1.0 - mix;
-                            left[frame] = a_left[frame] * dry
-                                + (a_left[frame] * gain_a + b_left[frame] * gain_b) * mix;
-                            right[frame] = a_right[frame] * dry
-                                + (a_right[frame] * gain_a + b_right[frame] * gain_b) * mix;
-                        }
-                    }
-                }
-                Kernel::Mixer(state) => {
-                    let bus_count = state.gains.len();
-                    let steady = (state.target_master - state.master).abs() <= 1e-6
-                        && (0..bus_count).all(|bus| {
-                            (state.target_gains[bus] - state.gains[bus]).abs() <= 1e-6
-                                && (state.target_pans[bus] - state.pans[bus]).abs() <= 1e-6
-                        });
-                    if steady {
-                        left[..frames].fill(0.0);
-                        right[..frames].fill(0.0);
-                        let master = state.master;
-                        if master.abs() > 1e-7 {
-                            for bus in 0..bus_count {
-                                let g = state.gains[bus] * master;
-                                if g.abs() <= 1e-7 {
-                                    continue;
-                                }
-                                let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
-                                let (pan_right, pan_left) =
-                                    (0.5 * std::f32::consts::PI * t).sin_cos();
-                                let gl = g * pan_left;
-                                let gr = g * pan_right;
-                                let src_l = source(bus, 0);
-                                let src_r = source(bus, 1);
-                                for frame in 0..frames {
-                                    left[frame] += src_l[frame] * gl;
-                                    right[frame] += src_r[frame] * gr;
-                                }
-                            }
-                        }
-                    } else {
-                        for frame in 0..frames {
-                            let mut out_left = 0.0;
-                            let mut out_right = 0.0;
-                            for bus in 0..bus_count {
-                                state.gains[bus] +=
-                                    (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
-                                state.pans[bus] +=
-                                    (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
-                                let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
-                                let (pan_right, pan_left) =
-                                    (0.5 * std::f32::consts::PI * t).sin_cos();
-                                out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
-                                out_right += source(bus, 1)[frame] * state.gains[bus] * pan_right;
-                            }
-                            state.master += (state.target_master - state.master) * state.smoothing;
-                            left[frame] = out_left * state.master;
-                            right[frame] = out_right * state.master;
-                        }
-                    }
-                }
-                Kernel::Svf(filter) => {
-                    filter.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                Kernel::ModulatedSvf { filter, depth_hz } => filter.process_planar_with_cv(
-                    [source(0, 0), source(0, 1)],
-                    [left, right],
-                    Some(source(1, 0)),
-                    *depth_hz,
-                ),
-                Kernel::Slew(slew) => {
-                    slew.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                Kernel::AttenuverterBias(control) => {
-                    let cv = source(0, 0);
-                    for frame in 0..frames {
-                        let value = control.process_sample(cv[frame]);
-                        left[frame] = value;
-                        right[frame] = value;
-                    }
-                }
-                Kernel::SampleHold(control) => {
-                    let cv = source(0, 0);
-                    let trigger = source(1, 0);
-                    for frame in 0..frames {
-                        let value = control.process_sample(cv[frame], trigger[frame]);
-                        left[frame] = value;
-                        right[frame] = value;
-                    }
-                }
-                Kernel::CvMix(control) => {
-                    let inputs = [source(0, 0), source(1, 0), source(2, 0), source(3, 0)];
-                    for frame in 0..frames {
-                        let value = control.process_sample([
-                            inputs[0][frame],
-                            inputs[1][frame],
-                            inputs[2][frame],
-                            inputs[3][frame],
-                        ]);
-                        left[frame] = value;
-                        right[frame] = value;
-                    }
-                }
-                Kernel::CvCompare(control) => {
-                    // Legacy comparison advances once per control tick. In the graph,
-                    // the audio block is that tick, so a two-tick pulse spans two blocks.
-                    let input = source(0, 0);
-                    let (gate, trigger) = if let Some(&last) = input.last() {
-                        control.process(last)
-                    } else {
-                        (control.gate(), control.trigger())
-                    };
-                    left.fill(gate);
-                    right.fill(gate);
-                    let (trigger_left, trigger_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    trigger_left[..frames].fill(trigger);
-                    trigger_right[..frames].fill(trigger);
-                }
-                Kernel::CvRange(control) => {
-                    let input = source(0, 0);
-                    let value = input
-                        .last()
-                        .map_or(control.output(), |&last| control.process(last));
-                    left.fill(value);
-                    right.fill(value);
-                }
-                Kernel::ControlValue { value } => {
-                    left[..frames].fill(*value);
-                    right[..frames].fill(*value);
-                }
-                Kernel::CvFeedback => unreachable!("feedback is copied before the kernel match"),
-                Kernel::VoiceAllocator(node) => {
-                    // Level feedback is read once per span; lanes hold their
-                    // values across the span since events land at span starts.
-                    for voice in 0..node.voices() {
-                        let level = current.sources[1 + voice].map(|_| source(1 + voice, 0)[0]);
-                        node.report_level(voice, level);
-                    }
-                    let voice_count = node.voices();
-                    for voice in 0..voice_count {
-                        let values = node.outputs(voice);
-                        for (lane, &value) in values.iter().enumerate().take(4) {
-                            let port = voice * 4 + lane;
-                            let (lane_left, lane_right) = if port == 0 {
-                                (&mut *left, &mut *right)
-                            } else {
-                                let (l, r) = current.additional_outputs[port - 1]
-                                    .split_at_mut(self.max_frames);
-                                (&mut l[..frames], &mut r[..frames])
-                            };
-                            lane_left.fill(value);
-                            lane_right.fill(value);
-                        }
-                        let expr = node.expression_outputs(voice);
-                        for (lane, &value) in expr.iter().enumerate() {
-                            let port = voice_count * 4 + voice * 2 + lane;
-                            let (l, r) =
-                                current.additional_outputs[port - 1].split_at_mut(self.max_frames);
-                            l[..frames].fill(value);
-                            r[..frames].fill(value);
-                        }
-                    }
-                }
-                Kernel::AudioSwitch(node) => {
-                    node.process_planar(
-                        [source(0, 0), source(0, 1)],
-                        [source(1, 0), source(1, 1)],
-                        source(2, 0),
-                        [left, right],
-                    );
-                }
-                Kernel::CvMath(node) => {
-                    let (a, b) = (source(0, 0), source(1, 0));
-                    for frame in 0..frames {
-                        let out = node.process_sample(a[frame], b[frame]);
-                        left[frame] = out;
-                        right[frame] = out;
-                    }
-                }
-                Kernel::CvCurve(node) => {
-                    let input = source(0, 0);
-                    for frame in 0..frames {
-                        let out = node.process_sample(input[frame]);
-                        left[frame] = out;
-                        right[frame] = out;
-                    }
-                }
-                Kernel::CvConvert(node) => {
-                    let input = source(0, 0);
-                    for frame in 0..frames {
-                        let out = node.process_sample(input[frame]);
-                        left[frame] = out;
-                        right[frame] = out;
-                    }
-                }
-                Kernel::CvSelect(node) => {
-                    let inputs = [
-                        source(0, 0),
-                        source(1, 0),
-                        source(2, 0),
-                        source(3, 0),
-                        source(4, 0),
-                        source(5, 0),
-                        source(6, 0),
-                        source(7, 0),
-                    ];
-                    let select = source(SELECT_INPUTS, 0);
-                    for frame in 0..frames {
-                        let out = node.process_sample(
-                            [
-                                inputs[0][frame],
-                                inputs[1][frame],
-                                inputs[2][frame],
-                                inputs[3][frame],
-                                inputs[4][frame],
-                                inputs[5][frame],
-                                inputs[6][frame],
-                                inputs[7][frame],
-                            ],
-                            select[frame],
-                        );
-                        left[frame] = out;
-                        right[frame] = out;
-                    }
-                }
-                Kernel::Clock(node) => {
-                    if self.transport.valid
-                        && node.sync_host_enabled()
-                        && current.sources[1].is_none()
-                    {
-                        node.apply_host_transport(self.transport);
-                    }
-                    let (reset, tempo) = (source(0, 0), source(1, 0));
-                    let (tick, gate) = current.additional_outputs.split_at_mut(1);
-                    let (tick_left, tick_right) = tick[0].split_at_mut(self.max_frames);
-                    let (gate_left, gate_right) = gate[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(reset[frame], tempo[frame]);
-                        left[frame] = out.phase;
-                        right[frame] = out.phase;
-                        tick_left[frame] = out.tick;
-                        tick_right[frame] = out.tick;
-                        gate_left[frame] = out.gate;
-                        gate_right[frame] = out.gate;
-                    }
-                }
-                Kernel::Ramp(node) => {
-                    let trigger = source(0, 0);
-                    let (done_left, done_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(trigger[frame]);
-                        left[frame] = out.value;
-                        right[frame] = out.value;
-                        done_left[frame] = out.done;
-                        done_right[frame] = out.done;
-                    }
-                }
-                Kernel::EdgeDetector(node) => {
-                    let input = source(0, 0);
-                    let (fall, state) = current.additional_outputs.split_at_mut(1);
-                    let (fall_left, fall_right) = fall[0].split_at_mut(self.max_frames);
-                    let (state_left, state_right) = state[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample(input[frame]);
-                        left[frame] = out.rise;
-                        right[frame] = out.rise;
-                        fall_left[frame] = out.fall;
-                        fall_right[frame] = out.fall;
-                        state_left[frame] = out.state;
-                        state_right[frame] = out.state;
-                    }
-                }
-                Kernel::SignalAnalysis(node) => {
-                    let (in_l, in_r) = (source(0, 0), source(0, 1));
-                    let (peak, rest) = current.additional_outputs.split_at_mut(1);
-                    let (pitch, clarity) = rest.split_at_mut(1);
-                    let (peak_left, peak_right) = peak[0].split_at_mut(self.max_frames);
-                    let (pitch_left, pitch_right) = pitch[0].split_at_mut(self.max_frames);
-                    let (clarity_left, clarity_right) = clarity[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let out = node.process_sample([in_l[frame], in_r[frame]]);
-                        left[frame] = out.rms;
-                        right[frame] = out.rms;
-                        peak_left[frame] = out.peak;
-                        peak_right[frame] = out.peak;
-                        pitch_left[frame] = out.pitch;
-                        pitch_right[frame] = out.pitch;
-                        clarity_left[frame] = out.clarity;
-                        clarity_right[frame] = out.clarity;
-                    }
-                }
-                Kernel::RingModulator(ring) => {
-                    let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
-                    ring.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
-                }
-                Kernel::AudioFm(fm) => {
-                    let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
-                    fm.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
-                }
-                Kernel::AudioSync(sync) => {
-                    let modulator = current.sources[1].map(|_| [source(1, 0), source(1, 1)]);
-                    sync.process_planar([source(0, 0), source(0, 1)], modulator, [left, right])
-                }
-                Kernel::MidiCv(node) => {
-                    node.process(left);
-                    right.copy_from_slice(left);
-                }
-                Kernel::ControlInput(node) => {
-                    node.process(left);
-                    right.copy_from_slice(left);
-                }
-                Kernel::LinkClock(node) => {
-                    if self.transport.valid {
-                        node.apply_host_transport(self.transport);
-                    }
-                    let max_frames = self.max_frames;
-                    let (first, rest) = current.additional_outputs.split_at_mut(1);
-                    let (second, rest) = rest.split_at_mut(1);
-                    let (third, rest) = rest.split_at_mut(1);
-                    let (fourth, rest) = rest.split_at_mut(1);
-                    let lanes = [
-                        first[0].split_at_mut(max_frames),
-                        second[0].split_at_mut(max_frames),
-                        third[0].split_at_mut(max_frames),
-                        fourth[0].split_at_mut(max_frames),
-                        rest[0].split_at_mut(max_frames),
-                    ];
-                    for frame in 0..frames {
-                        let out = node.process_sample();
-                        left[frame] = out.phase;
-                        right[frame] = out.phase;
-                        for (lane, value) in [out.beat, out.bar, out.gate, out.tempo, out.playing]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            lanes[lane].0[frame] = value;
-                            lanes[lane].1[frame] = value;
-                        }
-                    }
-                }
-                Kernel::Keytrack(node) => {
-                    let pitch = current.sources[0].map_or(0.0, |_| source(0, 0)[0]);
-                    let values = node.outputs(pitch);
-                    left.fill(values[0]);
-                    right.fill(values[0]);
-                    let lanes = current.additional_outputs.iter_mut().zip(&values[1..3]);
-                    for (output, &value) in lanes {
-                        let (l, r) = output.split_at_mut(self.max_frames);
-                        l[..frames].fill(value);
-                        r[..frames].fill(value);
-                    }
-                }
-                Kernel::PitchMotion(node) => {
-                    let read = |port: usize, fallback: f32| {
-                        current.sources[port].map_or(fallback, |_| source(port, 0)[0])
-                    };
-                    let gate = current.sources[3].is_none() || source(3, 0)[0] >= 0.5;
-                    let values = node.tick(frames, read(0, 0.0), read(1, 0.0), read(2, 0.0), gate);
-                    left.fill(values[0]);
-                    right.fill(values[0]);
-                    let lanes = current.additional_outputs.iter_mut().zip(&values[1..5]);
-                    for (output, &value) in lanes {
-                        let (l, r) = output.split_at_mut(self.max_frames);
-                        l[..frames].fill(value);
-                        r[..frames].fill(value);
-                    }
-                }
-                Kernel::EnvelopeFollower(follower) => {
-                    follower.process_planar([source(0, 0), source(0, 1)], [left, right])
-                }
-                Kernel::EnvelopeControl(follower) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    for frame in 0..frames {
-                        let value = follower.process_sample([from_left[frame], from_right[frame]]);
-                        left[frame] = value;
-                        right[frame] = value;
-                    }
-                }
-                Kernel::VoiceSynth(synth) => {
-                    synth.process_block(left, right);
-                }
-                Kernel::Oscillator(oscillator) => {
-                    let sync = current.sources[0].map(|_| source(0, 0));
-                    oscillator.process_stereo_block(
-                        sync,
-                        &mut left[..frames],
-                        &mut right[..frames],
-                    );
-                }
-                Kernel::AdsrEnvelope(envelope) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let (level_left, level_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let level = envelope.process_sample();
-                        left[frame] = from_left[frame] * level;
-                        right[frame] = from_right[frame] * level;
-                        level_left[frame] = level;
-                        level_right[frame] = level;
-                    }
-                }
-                Kernel::AdEnvelope(envelope) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let trig = source(1, 0);
-                    let (level_left, level_right) =
-                        current.additional_outputs[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let level = envelope.step(trig[frame]);
-                        left[frame] = from_left[frame] * level;
-                        right[frame] = from_right[frame] * level;
-                        level_left[frame] = level;
-                        level_right[frame] = level;
-                    }
-                }
-                Kernel::DcBlocker(blocker) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    blocker.process_stereo(
-                        &from_left[..frames],
-                        &from_right[..frames],
-                        &mut left[..frames],
-                        &mut right[..frames],
-                    );
-                }
-                Kernel::AudioTap(tap) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    tap.process_stereo(
-                        &from_left[..frames],
-                        &from_right[..frames],
-                        &mut left[..frames],
-                        &mut right[..frames],
-                    );
-                }
-                Kernel::Panner(panner) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
-                    panner.process_stereo(
-                        &from_left[..frames],
-                        &from_right[..frames],
-                        cv,
-                        &mut left[..frames],
-                        &mut right[..frames],
-                    );
-                }
-                Kernel::Delay(delay) => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let cv = current.sources[1].map(|_| &source(1, 0)[..frames]);
-                    delay.process_stereo(
-                        &from_left[..frames],
-                        &from_right[..frames],
-                        cv,
-                        &mut left[..frames],
-                        &mut right[..frames],
-                    );
-                }
-                Kernel::NoiseGenerator(noise) => {
-                    for frame in 0..frames {
-                        let value = noise.process_sample();
-                        left[frame] = value[0];
-                        right[frame] = value[1];
-                    }
-                }
-                Kernel::Lfo(lfo) => {
-                    if self.transport.valid
-                        && lfo.sync_enabled()
-                        && !current
-                            .modulated
-                            .iter()
-                            .any(|&slot| current.parameter_ports[slot].0 == 4)
-                    {
-                        lfo.apply_host_transport(self.transport);
-                    }
-                    let (inverted, unipolar) = current.additional_outputs.split_at_mut(1);
-                    let (inv_left, inv_right) = inverted[0].split_at_mut(self.max_frames);
-                    let (uni_left, uni_right) = unipolar[0].split_at_mut(self.max_frames);
-                    for frame in 0..frames {
-                        let value = lfo.process_sample();
-                        left[frame] = value;
-                        right[frame] = value;
-                        inv_left[frame] = -value;
-                        inv_right[frame] = -value;
-                        uni_left[frame] = (value + 1.0) * 0.5;
-                        uni_right[frame] = uni_left[frame];
-                    }
-                }
-                Kernel::ModulatedGain {
-                    current,
-                    target,
-                    smoothing,
-                    last_effective,
-                } => {
-                    let from_left = source(0, 0);
-                    let from_right = source(0, 1);
-                    let cv = source(1, 0);
-                    for frame in 0..frames {
-                        for index in 0..2 {
-                            current[index] += (target[index] - current[index]) * *smoothing;
-                        }
-                        let effective = (current[0] + current[1] * cv[frame]).clamp(0.0, 2.0);
-                        *last_effective = effective;
-                        left[frame] = from_left[frame] * effective;
-                        right[frame] = from_right[frame] * effective;
-                    }
-                }
-                Kernel::PhraseGain(gain) => {
-                    gain.process_planar([source(0, 0), source(0, 1)], source(1, 0), [left, right])
-                }
-                Kernel::Custom { node, spec, .. } => {
-                    static EMPTY_PARTIALS: [f32; crate::PARTIALS_BLOCK_FLOATS] =
-                        [0.0; crate::PARTIALS_BLOCK_FLOATS];
-                    let silence_slice = &self.silence[..frames];
-                    let mut input_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
-                    let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
-                    let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
-                    let in_count = current.signal_inputs.min(MAX_CUSTOM_PORTS);
-                    for port in 0..in_count {
-                        let sig = spec.inputs[port].signal;
-                        input_signals[port] = sig;
-                        if sig == SignalKind::Partials {
-                            input_left[port] = current.sources[port]
-                                .map(|(src, out_port)| {
-                                    if out_port == 0 {
-                                        &previous[src].partial_output[..]
-                                    } else {
-                                        &previous[src].additional_outputs[out_port - 1]
-                                            [..crate::PARTIALS_BLOCK_FLOATS]
-                                    }
-                                })
-                                .unwrap_or(&EMPTY_PARTIALS);
-                            input_right[port] = &EMPTY_PARTIALS;
-                        } else if sig == SignalKind::Ambisonics {
-                            let foa_len = frames * crate::FOA_CHANNELS;
-                            input_left[port] = match current.sources[port] {
-                                None => &self.silence[..foa_len],
-                                Some((src, out_port)) => {
-                                    if let Some(aligner) = current.input_aligners[port].as_ref() {
-                                        aligner.output_packed(frames)
-                                    } else if out_port == 0 {
-                                        &previous[src].ambisonics_output[..foa_len]
-                                    } else {
-                                        &previous[src].additional_outputs[out_port - 1][..foa_len]
-                                    }
-                                }
-                            };
-                            input_right[port] = silence_slice;
-                        } else {
-                            input_left[port] = source(port, 0);
-                            input_right[port] = source(port, 1);
-                        }
-                    }
-                    let mut output_signals = [SignalKind::Audio; MAX_CUSTOM_PORTS];
-                    let out_count = spec.outputs.len().min(MAX_CUSTOM_PORTS);
-                    for (signal, output) in output_signals.iter_mut().zip(&spec.outputs) {
-                        *signal = output.signal;
-                    }
-                    left.fill(0.0);
-                    right.fill(0.0);
-                    let foa_len = frames * crate::FOA_CHANNELS;
-                    for (idx, extra) in current.additional_outputs.iter_mut().enumerate() {
-                        if idx + 1 < out_count {
-                            match output_signals[idx + 1] {
-                                SignalKind::Partials => {
-                                    extra[..crate::PARTIALS_BLOCK_FLOATS].fill(0.0);
-                                }
-                                SignalKind::Ambisonics => {
-                                    extra[..foa_len].fill(0.0);
-                                }
-                                _ => {
-                                    extra[..frames].fill(0.0);
-                                    extra[self.max_frames..self.max_frames + frames].fill(0.0);
-                                }
-                            }
-                        } else {
-                            extra[..frames].fill(0.0);
-                            extra[self.max_frames..self.max_frames + frames].fill(0.0);
-                        }
-                    }
-                    let out0_is_partials =
-                        out_count > 0 && output_signals[0] == SignalKind::Partials;
-                    let out0_is_ambisonics =
-                        out_count > 0 && output_signals[0] == SignalKind::Ambisonics;
-                    if out0_is_ambisonics {
-                        current.ambisonics_output[..foa_len].fill(0.0);
-                    }
-                    let mut partials_scratch = [0.0f32; crate::PARTIALS_BLOCK_FLOATS];
-                    let mut custom_midi = [(0usize, EventKind::AllNotesOff); 32];
-                    let mut custom_midi_count = 0usize;
-                    {
-                        let out0_left: &mut [f32] = if out0_is_partials {
-                            &mut partials_scratch
-                        } else if out0_is_ambisonics {
-                            &mut current.ambisonics_output[..foa_len]
-                        } else {
-                            left
-                        };
-                        let mut ctx = CustomProcessCtx::new(
-                            frames,
-                            self.sample_rate,
-                            self.max_frames,
-                            in_count,
-                            input_signals,
-                            input_left,
-                            input_right,
-                            out_count,
-                            output_signals,
-                            out0_left,
-                            right,
-                            &mut current.additional_outputs,
-                        )
-                        .with_transport(self.transport)
-                        .with_transport_span(transport_span);
-                        for &port_index in &current.modulated {
-                            let param_id = current.parameter_ports[port_index].0;
-                            let mod_buf = source(current.signal_inputs + port_index, 0);
-                            ctx.push_param_audio(param_id, mod_buf);
-                        }
-                        node.process(&mut ctx);
-                        if output_signals[..out_count].contains(&SignalKind::Midi) {
-                            custom_midi_count = node.drain_midi_output(&mut custom_midi);
-                        }
-                    }
-                    if out0_is_partials
-                        && (partials_scratch[1..] != current.partial_output[1..]
-                            || (current.partial_revision == 0 && partials_scratch[1] > 0.0))
-                    {
-                        current.partial_revision = current.partial_revision.wrapping_add(1);
-                        current.partial_output = partials_scratch;
-                        let rev = (current.partial_revision & 0x00FF_FFFF).max(1) as f32;
-                        current.partial_output[0] = rev;
-                    }
-                    // Mirror mono Control outputs into channel 1 to match built-in CV nodes.
-                    if out_count > 0 && output_signals[0] == SignalKind::Control {
-                        right.copy_from_slice(left);
-                    }
-                    let extra_signals = output_signals[1..out_count.max(1)].iter();
-                    for (signal, output) in extra_signals.zip(current.additional_outputs.iter_mut())
-                    {
-                        if *signal == SignalKind::Control {
-                            let (cl, cr) = output.split_at_mut(self.max_frames);
-                            cr[..frames].copy_from_slice(&cl[..frames]);
-                        }
-                    }
-                    if self.idle_sleep {
-                        let out_is_audio = current
-                            .output_signals
-                            .first()
-                            .is_some_and(|s| *s == SignalKind::Audio);
-                        if out_is_audio {
-                            let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
-                                && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
-                            self.node_output_silent[index] = silent;
-                        } else {
-                            self.node_output_silent[index] = false;
-                        }
-                    }
-                    self.scratch_pool[current_slot] = current_scratch;
-                    if custom_midi_count > 0 {
-                        self.midi_stack.clear();
-                        for &(port, ev) in custom_midi[..custom_midi_count].iter().rev() {
-                            self.push_midi_children(index, port, &[ev]);
-                        }
-                        self.drain_midi_stack(midi_offset);
-                    }
-                    continue;
-                }
-                Kernel::Output => {
-                    left.copy_from_slice(source(0, 0));
-                    right.copy_from_slice(source(0, 1));
-                }
-            }
-            if self.idle_sleep {
-                let out_is_audio = current
-                    .output_signals
-                    .first()
-                    .is_some_and(|s| *s == SignalKind::Audio);
-                if out_is_audio {
-                    let silent = left[..frames].iter().all(|&v| v.abs() <= 1e-6)
-                        && right[..frames].iter().all(|&v| v.abs() <= 1e-6);
-                    self.node_output_silent[index] = silent;
-                } else {
-                    self.node_output_silent[index] = false;
-                }
-            }
-            self.scratch_pool[current_slot] = current_scratch;
         }
         for bus in &mut self.feedback_buses {
             if !bus.has_written {
@@ -1838,8 +2213,8 @@ impl ExecutionPlan {
         }
         if let (Some(output), Some(out_node)) = (output, self.output_index) {
             let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
-            output[0].copy_from_slice(&result[..frames]);
-            output[1].copy_from_slice(&result[self.max_frames..self.max_frames + frames]);
+            output[0][..frames].copy_from_slice(&result[..frames]);
+            output[1][..frames].copy_from_slice(&result[self.max_frames..self.max_frames + frames]);
         }
     }
 }
