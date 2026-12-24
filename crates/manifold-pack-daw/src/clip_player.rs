@@ -5,7 +5,7 @@
 //! Supports quantized beat/bar launch, loop region, reverse/one-shot modes,
 //! BPM tempo-following warp ratio, and smooth boundary de-click fades.
 
-use manifold_node::TransportState;
+use manifold_node::{TransportSpan, TransportState};
 
 pub const PARAM_PLAY: u32 = 0;
 pub const PARAM_LOOP_MODE: u32 = 1; // 0 = Loop, 1 = OneShot, 2 = ReverseLoop
@@ -41,8 +41,9 @@ pub struct ClipPlayer {
 
     playhead: f64,
     prev_gate: f32,
-    last_ppq_beat: i64,
-    last_ppq_bar: i64,
+    last_quant_beat: i64,
+    last_quant_bar_anchor: f64,
+    has_quant_state: bool,
     meter_peak: f32,
 }
 
@@ -68,8 +69,9 @@ impl ClipPlayer {
             region_length_beats: 4.0,
             playhead: 0.0,
             prev_gate: 0.0,
-            last_ppq_beat: i64::MIN,
-            last_ppq_bar: i64::MIN,
+            last_quant_beat: i64::MIN,
+            last_quant_bar_anchor: f64::NAN,
+            has_quant_state: false,
             meter_peak: 0.0,
         }
     }
@@ -175,8 +177,9 @@ impl ClipPlayer {
         self.armed_launch = self.play_requested && self.quantize > 0;
         self.playhead = self.start_frame();
         self.prev_gate = 0.0;
-        self.last_ppq_beat = i64::MIN;
-        self.last_ppq_bar = i64::MIN;
+        self.last_quant_beat = i64::MIN;
+        self.last_quant_bar_anchor = f64::NAN;
+        self.has_quant_state = false;
         self.meter_peak = 0.0;
     }
 
@@ -195,10 +198,168 @@ impl ClipPlayer {
         })
     }
 
+    #[inline]
+    fn span_is_playing(span: TransportSpan) -> bool {
+        span.valid
+            && span.start_ppq.is_finite()
+            && span.end_ppq.is_finite()
+            && (span.end_ppq > span.start_ppq || span.loop_wrap_sample >= 0)
+    }
+
+    #[inline]
+    fn beat_index_at_ppq(ppq: f64) -> i64 {
+        if !ppq.is_finite() {
+            return i64::MIN;
+        }
+        let nearest = ppq.round();
+        let adjusted = if (ppq - nearest).abs() <= 1e-9 {
+            nearest
+        } else {
+            ppq
+        };
+        adjusted.floor() as i64
+    }
+
+    #[inline]
+    fn bar_anchor_at_ppq(span: TransportSpan, ppq: f64, post_wrap: bool) -> f64 {
+        if !ppq.is_finite() {
+            return span.bar_start_ppq;
+        }
+        let num = span.time_sig_num.max(1) as f64;
+        let den = span.time_sig_den.max(1) as f64;
+        let beats_per_bar = (num * 4.0 / den).max(1e-6);
+        let base = if post_wrap && span.loop_start_ppq.is_finite() {
+            span.loop_start_ppq
+        } else if span.bar_start_ppq.is_finite() {
+            span.bar_start_ppq
+        } else {
+            0.0
+        };
+        if ppq + 1e-9 < base {
+            return base;
+        }
+        let raw = ((ppq - base) / beats_per_bar).max(0.0);
+        let nearest = raw.round();
+        let idx = if (raw - nearest).abs() <= 1e-9 {
+            nearest.max(0.0)
+        } else {
+            raw.floor()
+        };
+        base + idx * beats_per_bar
+    }
+
+    #[inline]
+    fn span_bpm_at_frame(&self, span: TransportSpan, frame: usize, frames: usize) -> f64 {
+        let fallback = if span.start_bpm.is_finite() && span.start_bpm > 1.0 {
+            span.start_bpm
+        } else {
+            120.0
+        };
+        if frames == 0 {
+            return fallback;
+        }
+        let wrap = if span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        if wrap == usize::MAX {
+            let v0 = if span.start_bpm.is_finite() && span.start_bpm > 1.0 {
+                span.start_bpm
+            } else {
+                120.0
+            };
+            let v1 = if span.end_bpm.is_finite() && span.end_bpm > 1.0 {
+                span.end_bpm
+            } else {
+                v0
+            };
+            let s = frame.min(frames) as f64 / frames as f64;
+            let v = v0 + (v1 - v0) * s;
+            return if v.is_finite() && v > 1.0 {
+                v
+            } else {
+                fallback
+            };
+        }
+        let (seg_start, seg_end) = if frame < wrap {
+            (0usize, wrap)
+        } else {
+            (wrap, frames)
+        };
+        if seg_end <= seg_start + 1 {
+            return fallback;
+        }
+        // Keep the forward difference strictly inside the current segment so
+        // `frame == wrap - 1` never reads the wrapped `loop_start_ppq`.
+        let max_f0 = seg_end - 2;
+        let f0 = frame.clamp(seg_start, max_f0);
+        let f1 = f0 + 1;
+        let p0 = span.ppq_at_frame(f0, frames);
+        let p1 = span.ppq_at_frame(f1, frames);
+        let v = (p1 - p0) * 60.0 * f64::from(self.sample_rate);
+        if v.is_finite() && v > 1.0 {
+            v
+        } else {
+            fallback
+        }
+    }
+
+    fn scan_quant_launch(&mut self, frames: usize, span: TransportSpan) -> Option<usize> {
+        let mut trigger = None;
+        let mut last_beat = self.last_quant_beat;
+        let mut last_bar = self.last_quant_bar_anchor;
+        let mut has_state = self.has_quant_state;
+        let wrap = if span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        for i in 0..frames {
+            let ppq = span.ppq_at_frame(i, frames);
+            if !ppq.is_finite() {
+                continue;
+            }
+            let post_wrap = wrap != usize::MAX && i >= wrap;
+            let beat = Self::beat_index_at_ppq(ppq);
+            let bar = Self::bar_anchor_at_ppq(span, ppq, post_wrap);
+            let beat_changed = !has_state || last_beat == i64::MIN || beat != last_beat;
+            let bar_changed = !has_state || !last_bar.is_finite() || (bar - last_bar).abs() > 1e-9;
+            if self.armed_launch && trigger.is_none() {
+                let fire = match self.quantize {
+                    1 => beat_changed,
+                    2 => bar_changed,
+                    _ => true,
+                };
+                if fire {
+                    trigger = Some(i);
+                }
+            }
+            last_beat = beat;
+            last_bar = bar;
+            has_state = true;
+        }
+        self.last_quant_beat = last_beat;
+        self.last_quant_bar_anchor = last_bar;
+        self.has_quant_state = has_state;
+        trigger
+    }
+
     pub fn process_planar(
         &mut self,
         gate: Option<&[f32]>,
         transport: TransportState,
+        output: [&mut [f32]; 2],
+    ) {
+        let frames = output[0].len();
+        let span = transport.to_span(frames, f64::from(self.sample_rate));
+        self.process_planar_with_span(gate, span, output);
+    }
+
+    pub fn process_planar_with_span(
+        &mut self,
+        gate: Option<&[f32]>,
+        span: TransportSpan,
         output: [&mut [f32]; 2],
     ) {
         let frames = output[0].len();
@@ -210,82 +371,65 @@ impl ClipPlayer {
             return;
         }
 
-        // Quantized PPQ launch check
-        if self.armed_launch {
-            if !transport.valid || !transport.playing {
-                self.trigger_now();
-            } else {
-                let beat = transport.ppq_position.floor() as i64;
-                let beats_per_bar = (transport.time_sig_num.max(1) as f64)
-                    * (4.0 / (transport.time_sig_den.max(1) as f64));
-                let bar = (transport.ppq_position / beats_per_bar.max(1.0)).floor() as i64;
-                let fire = match self.quantize {
-                    1 => beat != self.last_ppq_beat,
-                    2 => bar != self.last_ppq_bar,
-                    _ => true,
-                };
-                if fire {
-                    self.trigger_now();
-                }
-            }
-        }
-        if transport.valid {
-            self.last_ppq_beat = transport.ppq_position.floor() as i64;
-            let beats_per_bar = (transport.time_sig_num.max(1) as f64)
-                * (4.0 / (transport.time_sig_den.max(1) as f64));
-            self.last_ppq_bar = (transport.ppq_position / beats_per_bar.max(1.0)).floor() as i64;
-        }
-
         let start = self.start_frame();
         let end = self.end_frame();
         let region_len = (end - start).max(1.0);
-        let bpm_ratio = if self.clip_bpm > 1.0 && transport.valid && transport.tempo_bpm > 1.0 {
-            transport.tempo_bpm / (self.clip_bpm as f64)
-        } else {
-            1.0
-        };
-        let step =
-            (self.source_rate as f64 / self.sample_rate as f64) * (self.speed as f64) * bpm_ratio;
         let dir = if self.loop_mode == 2 { -1.0 } else { 1.0 };
         let gain = 10.0_f32.powf(self.gain_db / 20.0);
         let fade_samples = ((self.fade_ms * 0.001) * self.source_rate) as f64;
         let max_idx = self.pcm_l.len() - 1;
-        let mut pk = 0.0f32;
 
         // Arrangement timeline region mode: when `regionStartBeat >= 0` and host transport
         // is valid, play sample-accurately ONLY while transport PPQ is inside
         // `[region_start_beat, region_start_beat + region_length_beats)`.
-        if self.region_start_beat >= 0.0 && transport.valid {
-            if !self.play_requested || !transport.playing {
+        if self.region_start_beat >= 0.0 && span.valid {
+            if frames > 0 && Self::span_is_playing(span) {
+                let last_ppq = span.ppq_at_frame(frames - 1, frames);
+                if last_ppq.is_finite() {
+                    let wrap = if span.loop_wrap_sample >= 0 {
+                        (span.loop_wrap_sample as usize).min(frames)
+                    } else {
+                        usize::MAX
+                    };
+                    let post_wrap = wrap != usize::MAX && frames > wrap;
+                    self.last_quant_beat = Self::beat_index_at_ppq(last_ppq);
+                    self.last_quant_bar_anchor = Self::bar_anchor_at_ppq(span, last_ppq, post_wrap);
+                    self.has_quant_state = true;
+                }
+            }
+            if !self.play_requested || !Self::span_is_playing(span) {
                 self.is_playing = false;
                 out_l.fill(0.0);
                 out_r.fill(0.0);
                 self.meter_peak = 0.0;
                 return;
             }
-            let bpm = if transport.tempo_bpm > 1.0 {
-                transport.tempo_bpm
-            } else {
-                120.0
-            };
-            let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
             let reg_start = f64::from(self.region_start_beat);
             let reg_len_beats = f64::from(self.region_length_beats).max(0.25);
             let reg_end = reg_start + reg_len_beats;
-            let frames_per_beat =
-                (self.source_rate as f64 * (60.0 / bpm)) * (self.speed as f64) * bpm_ratio;
-            let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
             let mut any_playing = false;
+            let mut pk = 0.0f32;
 
             for i in 0..frames {
-                let ppq = transport.ppq_position + beats_per_sample * i as f64;
-                if ppq < reg_start || ppq >= reg_end {
+                let ppq = span.ppq_at_frame(i, frames);
+                if !ppq.is_finite() || ppq < reg_start || ppq >= reg_end {
                     out_l[i] = 0.0;
                     out_r[i] = 0.0;
                     continue;
                 }
                 let local_beats = ppq - reg_start;
+                let bpm = self.span_bpm_at_frame(span, i, frames);
+                let frames_per_beat = if self.clip_bpm > 1.0 {
+                    (self.source_rate as f64 * 60.0 * (self.speed as f64)) / (self.clip_bpm as f64)
+                } else {
+                    (self.source_rate as f64 * (60.0 / bpm)) * (self.speed as f64)
+                };
                 let offset_frames = local_beats * frames_per_beat;
+                if !offset_frames.is_finite() {
+                    out_l[i] = 0.0;
+                    out_r[i] = 0.0;
+                    continue;
+                }
                 let pos = if self.loop_mode == 1 {
                     let p = start + offset_frames;
                     if p >= end {
@@ -307,6 +451,7 @@ impl ClipPlayer {
                 let frac = (clamped - clamped.floor()) as f32;
                 let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
                 let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+                let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
                 if reg_fade_beats > 1e-6 {
                     let env = (local_beats / reg_fade_beats)
                         .min((reg_end - ppq) / reg_fade_beats)
@@ -325,10 +470,34 @@ impl ClipPlayer {
             return;
         }
 
+        let mut trigger_sample: Option<usize> = None;
+        if span.valid {
+            if Self::span_is_playing(span) {
+                trigger_sample = self.scan_quant_launch(frames, span);
+            } else {
+                if frames > 0 && span.start_ppq.is_finite() {
+                    self.last_quant_beat = Self::beat_index_at_ppq(span.start_ppq);
+                    self.last_quant_bar_anchor =
+                        Self::bar_anchor_at_ppq(span, span.start_ppq, false);
+                    self.has_quant_state = true;
+                }
+                if self.armed_launch {
+                    self.trigger_now();
+                }
+            }
+        } else if self.armed_launch {
+            trigger_sample = Some(0);
+        }
+
+        let mut pk = 0.0f32;
+        let span_valid = span.valid;
         for i in 0..frames {
+            if trigger_sample == Some(i) {
+                self.trigger_now();
+            }
             if let Some(g) = gate {
                 let gv = g[i];
-                if gv >= 0.5 && self.prev_gate < 0.5 {
+                if gv.is_finite() && gv >= 0.5 && self.prev_gate < 0.5 {
                     self.trigger_now();
                 }
                 self.prev_gate = gv;
@@ -339,6 +508,23 @@ impl ClipPlayer {
                 continue;
             }
 
+            let bpm_ratio = if self.clip_bpm > 1.0 && span_valid {
+                let bpm = self.span_bpm_at_frame(span, i, frames);
+                if bpm > 1.0 {
+                    bpm / (self.clip_bpm as f64)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            let mut step = (self.source_rate as f64 / self.sample_rate as f64)
+                * (self.speed as f64)
+                * bpm_ratio;
+            if !step.is_finite() {
+                step = 0.0;
+            }
+
             let pos = self.playhead.clamp(start, (end - 1.0).max(start));
             let i0 = (pos.floor() as usize).min(max_idx);
             let i1 = (i0 + 1).min(max_idx);
@@ -346,7 +532,6 @@ impl ClipPlayer {
             let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
             let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
 
-            // Smooth boundary fade-in / fade-out de-click envelope
             if fade_samples > 1.0 {
                 let dist_start = pos - start;
                 let dist_end = (end - pos).max(0.0);
@@ -375,5 +560,56 @@ impl ClipPlayer {
             }
         }
         self.meter_peak = pk;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::{TempoCurve, TempoMap, TempoPoint};
+
+    #[test]
+    fn span_bpm_pre_wrap_last_frame_stays_in_pre_wrap_segment() {
+        let map = TempoMap::new(
+            vec![
+                TempoPoint {
+                    ppq: 0.0,
+                    bpm: 100.0,
+                    curve: TempoCurve::Linear,
+                },
+                TempoPoint {
+                    ppq: 4.0,
+                    bpm: 160.0,
+                    curve: TempoCurve::Step,
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let sample_rate = 48_000.0;
+        let loop_bounds = Some((0.0, 4.0));
+        let wrap_base = (map.ppq_to_seconds(4.0) * sample_rate).floor() as u64;
+        let start_sample = wrap_base.saturating_sub(1000);
+        let frames = 2048usize;
+        let span = map.span_for_block(start_sample, frames, sample_rate, loop_bounds);
+        let wrap = span.loop_wrap_sample;
+        assert!(wrap >= 2, "expected mid-block wrap, got {wrap}");
+        let wrap = wrap as usize;
+        let wrap = wrap.min(frames);
+
+        let player = ClipPlayer::new(sample_rate as f32);
+        let expected = (span.ppq_at_frame(wrap - 1, frames) - span.ppq_at_frame(wrap - 2, frames))
+            * 60.0
+            * sample_rate;
+        assert!(
+            (expected - span.start_bpm).abs() > 0.01,
+            "ramp should differ from start bpm: expected={expected} start={}",
+            span.start_bpm
+        );
+        let actual = player.span_bpm_at_frame(span, wrap - 1, frames);
+        assert!(
+            (actual - expected).abs() <= 1e-9,
+            "actual={actual} expected={expected}"
+        );
     }
 }

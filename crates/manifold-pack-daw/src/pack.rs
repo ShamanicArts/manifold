@@ -330,11 +330,11 @@ struct ClipPlayerNode(crate::clip_player::ClipPlayer);
 impl CustomNode for ClipPlayerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let gate = ctx.input_control(0);
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(gate, tr, output);
+        self.0.process_planar_with_span(gate, span, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -475,9 +475,9 @@ struct MidiClipNode(crate::midi_clip::MidiClip);
 impl CustomNode for MidiClipNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let phase = ctx.output_control(1);
-        self.0.process_block(frames, tr, phase);
+        self.0.process_block_with_span(frames, span, phase);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -590,11 +590,11 @@ impl CustomNodeFactory for MidiClipFactory {
 struct AutomationLaneNode(crate::automation_lane::AutomationLane);
 impl CustomNode for AutomationLaneNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let Some(out) = ctx.output_control(0) else {
             return;
         };
-        self.0.process_control(tr, out);
+        self.0.process_control_with_span(span, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)

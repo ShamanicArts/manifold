@@ -5,7 +5,7 @@
 //! (up to 64 points, where `curve_kind`: `0=linear, 1=exp, 2=S-curve, 3=step`).
 //! Built-in presets (`preset = 1..5`) work immediately with zero setup.
 
-use manifold_node::TransportState;
+use manifold_node::{TransportSpan, TransportState};
 
 pub const PARAM_LENGTH_BEATS: u32 = 0;
 pub const PARAM_MIN_OUT: u32 = 1;
@@ -261,6 +261,75 @@ impl AutomationLane {
             };
             let target = self.eval_at(b as f32);
             self.cur_val += (target - self.cur_val) * c;
+            *sample = self.cur_val;
+        }
+        let end_b = start_beat + beats_per_sample * frames as f64;
+        self.beat_phase = if self.loop_enabled {
+            end_b.rem_euclid(len)
+        } else {
+            end_b.clamp(0.0, len)
+        };
+    }
+
+    /// Span-driven control output: evaluates `span.ppq_at_frame(i)` at every
+    /// sample so piecewise tempo ramps and mid-block transport loop wraps are
+    /// followed sample-accurately and independently of block partitioning.
+    ///
+    /// Falls back to the legacy free-running tempo when `span.valid == false`.
+    pub fn process_control_with_span(&mut self, span: TransportSpan, out: &mut [f32]) {
+        let frames = out.len();
+        if frames == 0 {
+            return;
+        }
+        let len = (self.length_beats as f64).max(0.5);
+        let c = self.smooth_coeff;
+
+        if span.valid && span.start_ppq.is_finite() && span.end_ppq.is_finite() {
+            for (i, sample) in out.iter_mut().enumerate().take(frames) {
+                let ppq = span.ppq_at_frame(i, frames);
+                let raw_b = if ppq.is_finite() { ppq } else { span.start_ppq };
+                let b = if self.loop_enabled {
+                    raw_b.rem_euclid(len)
+                } else {
+                    raw_b.clamp(0.0, len)
+                };
+                let target = self.eval_at(b as f32);
+                let target = if target.is_finite() { target } else { 0.0 };
+                self.cur_val += (target - self.cur_val) * c;
+                if !self.cur_val.is_finite() {
+                    self.cur_val = 0.0;
+                }
+                *sample = self.cur_val;
+            }
+            let end_ppq = if span.end_ppq.is_finite() {
+                span.end_ppq
+            } else {
+                0.0
+            };
+            self.beat_phase = if self.loop_enabled {
+                end_ppq.rem_euclid(len)
+            } else {
+                end_ppq.clamp(0.0, len)
+            };
+            return;
+        }
+
+        let bpm = self.tempo_bpm as f64;
+        let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
+        let start_beat = self.beat_phase;
+        for (i, sample) in out.iter_mut().enumerate().take(frames) {
+            let raw_b = start_beat + beats_per_sample * i as f64;
+            let b = if self.loop_enabled {
+                raw_b.rem_euclid(len)
+            } else {
+                raw_b.clamp(0.0, len)
+            };
+            let target = self.eval_at(b as f32);
+            let target = if target.is_finite() { target } else { 0.0 };
+            self.cur_val += (target - self.cur_val) * c;
+            if !self.cur_val.is_finite() {
+                self.cur_val = 0.0;
+            }
             *sample = self.cur_val;
         }
         let end_b = start_beat + beats_per_sample * frames as f64;

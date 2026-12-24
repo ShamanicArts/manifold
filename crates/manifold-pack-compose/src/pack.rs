@@ -35,14 +35,14 @@ struct EuclideanSeqNode(crate::euclidean_seq::EuclideanSeq);
 impl CustomNode for EuclideanSeqNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let mut g_buf = [0.0f32; 2048];
         let mut v_buf = [0.0f32; 2048];
         let use_cv = frames <= 2048;
         if use_cv {
-            self.0.process_block(
+            self.0.process_block_with_span(
                 frames,
-                tr,
+                span,
                 Some(&mut g_buf[..frames]),
                 Some(&mut v_buf[..frames]),
             );
@@ -53,7 +53,7 @@ impl CustomNode for EuclideanSeqNode {
                 v.copy_from_slice(&v_buf[..frames]);
             }
         } else {
-            self.0.process_block(frames, tr, None, None);
+            self.0.process_block_with_span(frames, span, None, None);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -170,13 +170,13 @@ struct StepSequencerNode(crate::step_sequencer::StepSequencer);
 impl CustomNode for StepSequencerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let mut p_buf = [0.0f32; 2048];
         let mut g_buf = [0.0f32; 2048];
         if frames <= 2048 {
-            self.0.process_block(
+            self.0.process_block_with_span(
                 frames,
-                tr,
+                span,
                 Some(&mut p_buf[..frames]),
                 Some(&mut g_buf[..frames]),
             );
@@ -187,7 +187,7 @@ impl CustomNode for StepSequencerNode {
                 g.copy_from_slice(&g_buf[..frames]);
             }
         } else {
-            self.0.process_block(frames, tr, None, None);
+            self.0.process_block_with_span(frames, span, None, None);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -294,13 +294,13 @@ struct TuringMachineNode(crate::turing_machine::TuringMachine);
 impl CustomNode for TuringMachineNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let tr = ctx.transport();
+        let span = ctx.transport_span();
         let mut p_buf = [0.0f32; 2048];
         let mut g_buf = [0.0f32; 2048];
         if frames <= 2048 {
-            self.0.process_block(
+            self.0.process_block_with_span(
                 frames,
-                tr,
+                span,
                 Some(&mut p_buf[..frames]),
                 Some(&mut g_buf[..frames]),
             );
@@ -311,7 +311,7 @@ impl CustomNode for TuringMachineNode {
                 g.copy_from_slice(&g_buf[..frames]);
             }
         } else {
-            self.0.process_block(frames, tr, None, None);
+            self.0.process_block_with_span(frames, span, None, None);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
