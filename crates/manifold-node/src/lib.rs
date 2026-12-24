@@ -14,6 +14,7 @@ pub mod param_scale;
 pub mod presentation;
 pub mod protocol;
 pub mod simd;
+pub mod tempo_map;
 
 /// Resource kinds accepted by [`CustomNode::receive_resource`] and
 /// [`CustomNode::export_resource`].
@@ -163,4 +164,7 @@ pub use presentation::{
     PresentationGroupSpec, PresentationTier, PresentationValidationError, ResolvedParamRole,
     ResolvedPresentation, STEP_UNITS_RAW_FACTORY, VisualHintSpec, WidgetHint, freq_hz_to_log_norm,
     is_bin_below_nyquist, log_freq_bin_hz, parse_presentation_json,
+};
+pub use tempo_map::{
+    BarBeatPosition, MeterPoint, TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan,
 };
