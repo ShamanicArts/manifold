@@ -112,9 +112,6 @@ impl MidirMidiBackend {
         port_id: &str,
         producer: MidiInputProducer,
     ) -> Result<(), MidiIoError> {
-        if self.active.contains_key(port_id) {
-            return Err(MidiIoError::AlreadyConnected(port_id.to_string()));
-        }
         let mut midi_in = MidiInput::new(&self.client_name)
             .map_err(|e| MidiIoError::PortNotFound(e.to_string()))?;
         midi_in.ignore(Ignore::SysexAndTime);
@@ -131,6 +128,9 @@ impl MidirMidiBackend {
             .ok_or_else(|| MidiIoError::PortNotFound(port_id.to_string()))?;
 
         let resolved_id = port.id();
+        if self.active.contains_key(&resolved_id) {
+            return Err(MidiIoError::AlreadyConnected(resolved_id));
+        }
         let name = midi_in
             .port_name(&port)
             .unwrap_or_else(|_| resolved_id.clone());
@@ -170,8 +170,12 @@ impl MidirMidiBackend {
     /// Take the internal [`MidiInputConsumer`] created by
     /// [`MidiIoBackend::connect_port`] so the caller can hand it to the audio thread.
     pub fn take_port_consumer(&mut self, port_id: &str) -> Option<MidiInputConsumer> {
+        if let Some(entry) = self.active.get_mut(port_id) {
+            return entry.internal_consumer.take();
+        }
         self.active
-            .get_mut(port_id)
+            .values_mut()
+            .find(|entry| entry.info.name == port_id)
             .and_then(|entry| entry.internal_consumer.take())
     }
 }
