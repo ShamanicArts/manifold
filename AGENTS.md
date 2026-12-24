@@ -52,9 +52,13 @@ Manifold is an **MIT-licensed audio engine and plug-in framework**.
 | `crates/manifold-pack-looper` | Looping & retrospective capture pack (10 nodes: `loop-capture`, `retrospective-capture`, `loop-layer`, `playback-gate`, `transport-state`, `record-state`, `record-mode-policy`, `musical-quantizer`, `tempo-inference`, `forward-commit-scheduler`) — dynamic `runtime/packs/manifold-looper.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
 | `crates/manifold-pack-tape` | M-201 varispeed tape deck + Beat Shuffle (`tape_deck`, `manifold/tape-deck`, and standalone `manifold_tape_*` Wasm ABI) — dynamic `runtime/packs/manifold-tape.wasm`, or linked as an `rlib` by native hosts (`manifold-native`) and registered as `manifold/*` custom nodes. |
 | `crates/manifold-pack-analysis` | Standalone off-thread sample/pitch/spectral analysis worker Wasm module (`runtime/packs/manifold-analysis.wasm`). |
-| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan`, 55 core DSP/MIDI/CV primitives, and portable graph execution (`native` + `wasm32-unknown-unknown`). Builds with zero packs under `--no-default-features`. |
+| `crates/manifold-core` | Pure MIT, real-time-safe graph compiler, `ExecutionPlan` (single-core and lock-free multi-core `AudioWorkerPool` parallel DAG), `TempoMap`/`TransportSpan`, timed custom MIDI sub-block dispatch, 55 core DSP/MIDI/CV primitives, and portable graph execution (`native` + `wasm32-unknown-unknown`). Builds with zero packs under `--no-default-features`. |
 | `crates/manifold-web` | Thin `wasm32` ABI for browser `AudioWorklet` (`manifold.wasm` 39 generic exports, `manifold-prepared.wasm`), both loading dynamic `manifold-node-v1` packs & user custom `.wasm` nodes on demand. |
-| `crates/manifold-native` | Native project parsing, off-thread preparation, state handoff, sample/loop publication, and Rust `GraphWorkspace`. |
+| `crates/manifold-stream` | MIT-clean opt-in disk streaming & beat-grid time-stretch crate: `StreamBackend` port + built-in WAV reader/writer, off-audio `StreamIoWorker` + lock-free SPSC rings, dual-ring `LoopedPlaybackStream`, `MultiTrackRecorder` + 4-LOD `StreamingPeakCache`, `WarpMap`/WSOLA engine, and `manifold/stream-player` + `manifold/stream-recorder` `CustomNode`s. |
+| `crates/manifold-io` | MIT-clean opt-in hardware duplex audio/MIDI I/O crate: `AudioIoBackend`/`AudioStreamHandle` + `LoopbackAudioBackend`, lock-free SPSC `MidiInputQueue` + `ClockOffsetEstimator` + stuck-note-free `MidiBlockAligner`, and MLS `DuplexLatencyPing` + `RecordingOffsetCompensator`. |
+| `crates/manifold-host-clap` | MIT-clean opt-in third-party plug-in hosting crate: `HostedPluginBackend` port trait, RT-safe multi-bus `HostedPluginNode`/`HostedPluginFactory` crossing `manifold-node-v1` (`resource::OPAQUE_STATE`, `transfer_state_from`, `meter(0)`, `TransportSpan`), and `ClapHostBackend` over `clap-sys`. |
+| `crates/manifold-native` | Native front door (`NativeProcessor`, `NativeProject`, `GraphWorkspace`): off-thread preparation, live state handoff, `TempoMap`/parallel DAG execution, `TimedAutomationRamp` + RT-safe Touch/Latch/Write/Trim capture & Douglas-Peucker thinning, faster-than-RT `OfflineRenderer` stem bounce, and `FrozenProcessor`/`FrozenTrack` track freeze. |
+| `crates/manifold-audio` | One-line umbrella entry point on crates.io re-exporting `manifold-node`, `manifold-core`, optional DSP packs (`all-packs`), and opt-in host/DAW substrate crates (`native`, `stream`, `io`, `host-clap`, `daw-substrate`, `full`). |
 | `crates/manifold-project-js` | Pure-Rust PsychoScript control-thread runtime (`psychoscript`, zero C deps), bounded CPU/heap budgets, precompiled bytecode cache, resumable sessions, and packaged JS/TS project host (strictly off the audio thread). |
 | `crates/manifold-services` | Native host services (OSC, TCP/UDP, clock/Link adapters) — strictly off the audio thread, zero GPL. |
 | `crates/manifold-plugin-host` | Shared lock-free native plug-in runtime (`GraphHost`) bridging format adapters and live edits. |
@@ -85,6 +89,7 @@ RUST_PACKAGES="-p manifold-node -p manifold-faust -p manifold-core -p manifold-n
   -p manifold-pack-analysis -p manifold-pack-fx -p manifold-pack-synth \
   -p manifold-pack-spatial -p manifold-pack-daw -p manifold-pack-compose -p manifold-pack-looper \
   -p manifold-pack-main -p manifold-pack-sampler -p manifold-pack-spectral -p manifold-pack-tape \
+  -p manifold-stream -p manifold-io -p manifold-host-clap -p manifold-audio \
   -p manifold-web -p manifold-native -p manifold-project-js -p manifold-services \
   -p manifold-plugin-host -p manifold-clap -p manifold-vst3 -p manifold-auv3"
 cargo fmt --all --check

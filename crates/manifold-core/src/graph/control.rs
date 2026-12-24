@@ -126,32 +126,12 @@ impl ExecutionPlan {
                     None,
                     None,
                     Some(inputs),
+                    Some((outputs, range.start + position)),
                     range.start + position,
                     position,
                     at - position,
                 );
                 self.advance_transport(at - position);
-                if let Some(io) = self.io.as_ref() {
-                    let mut route_index = 0;
-                    for (bus, declared) in io.layout.outputs.iter().enumerate() {
-                        for channel in 0..declared.channels {
-                            let destination = &mut outputs.channel(bus, channel, route_index)
-                                [range.start + position..range.start + at];
-                            if let Some((node, port, lane)) = io.outputs[route_index] {
-                                let source = if port == 0 {
-                                    &self.scratch_pool[self.nodes[node].scratch_slot]
-                                } else {
-                                    &self.nodes[node].additional_outputs[port - 1]
-                                };
-                                let start = lane * self.max_frames;
-                                destination.copy_from_slice(&source[start..start + at - position]);
-                            } else {
-                                destination.fill(0.0);
-                            }
-                            route_index += 1;
-                        }
-                    }
-                }
             }
             position = at;
             while event_index < events.len() && events[event_index].offset == at {
@@ -204,32 +184,12 @@ impl ExecutionPlan {
                     None,
                     None,
                     Some(inputs),
+                    Some((outputs, position)),
                     position,
                     position,
                     at - position,
                 );
                 self.advance_transport(at - position);
-                if let Some(io) = self.io.as_ref() {
-                    let mut route_index = 0;
-                    for (bus, declared) in io.layout.outputs.iter().enumerate() {
-                        for channel in 0..declared.channels {
-                            let destination =
-                                &mut outputs.channel(bus, channel, route_index)[position..at];
-                            if let Some((node, port, lane)) = io.outputs[route_index] {
-                                let source = if port == 0 {
-                                    &self.scratch_pool[self.nodes[node].scratch_slot]
-                                } else {
-                                    &self.nodes[node].additional_outputs[port - 1]
-                                };
-                                let start = lane * self.max_frames;
-                                destination.copy_from_slice(&source[start..start + at - position]);
-                            } else {
-                                destination.fill(0.0);
-                            }
-                            route_index += 1;
-                        }
-                    }
-                }
             }
             position = at;
             while event_index < events.len() && events[event_index].offset == at {

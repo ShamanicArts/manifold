@@ -1281,6 +1281,10 @@ pub struct ExecutionPlan {
     node_output_silent: Vec<bool>,
     /// Consecutive silent input samples seen by each node.
     node_silent_samples: Vec<u32>,
+    /// Preallocated per-node sub-span origin offset (in frames relative to the current
+    /// span start) and rendered length, used for zero-alloc sample-accurate custom MIDI splits.
+    node_span_origin: Vec<usize>,
+    node_span_len: Vec<usize>,
     /// Compile-time static DAG partitioning independent DSP branches across cores.
     parallel_dag: ParallelDag,
     /// Preallocated lock-free dispatch state reused across parallel blocks.
@@ -1308,6 +1312,21 @@ impl ExecutionPlan {
 
     pub fn max_frames(&self) -> usize {
         self.max_frames
+    }
+
+    /// Resolve the default MIDI/event entry node for this compiled graph:
+    /// prefers the first active [`NodeKind::MidiInput`], falling back to the
+    /// first active event-accepting node (e.g. a standalone synth or custom MIDI node).
+    pub fn default_event_node(&self) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .find(|node| node.active && matches!(node.kernel, Kernel::MidiInput))
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .find(|node| node.active && node.kernel.accepts_events())
+            })
+            .map(|node| node.id)
     }
 
     /// Total bytes allocated across all parallel-branch PDC delay aligners in
@@ -1471,12 +1490,29 @@ impl ExecutionPlan {
     }
 
     pub(super) fn compute_span_for_frames(&mut self, frames: usize) -> TransportSpan {
+        self.compute_span_for_frames_at(0, frames)
+    }
+
+    pub(super) fn compute_span_for_frames_at(
+        &mut self,
+        sample_offset: usize,
+        frames: usize,
+    ) -> TransportSpan {
         let sample_rate = f64::from(self.sample_rate);
         if !self.transport.valid || self.tempo_map.is_none() {
-            return self.transport.to_span(frames, sample_rate);
+            let mut tr = self.transport;
+            if tr.valid
+                && tr.playing
+                && sample_offset > 0
+                && tr.tempo_bpm > 0.0
+                && sample_rate > 0.0
+            {
+                tr.ppq_position += (sample_offset as f64 / sample_rate) * (tr.tempo_bpm / 60.0);
+            }
+            return tr.to_span(frames, sample_rate);
         }
         let span = if self.transport.playing {
-            let sample = self.transport_sample;
+            let sample = self.transport_sample.saturating_add(sample_offset as u64);
             let loop_ppq = self.transport_loop_ppq;
             self.tempo_map
                 .as_ref()
@@ -1486,7 +1522,9 @@ impl ExecutionPlan {
             self.stationary_span_at_cursor()
                 .unwrap_or_else(TransportSpan::inactive)
         };
-        self.apply_span_start_to_transport(span);
+        if sample_offset == 0 {
+            self.apply_span_start_to_transport(span);
+        }
         span
     }
 

@@ -488,6 +488,15 @@ impl CustomNode for MidiClipNode {
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
         self.0.drain_midi_output(out)
     }
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
+        let limit = out.len().min(tmp.len());
+        let count = self.0.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
+            *dst = (0, offset, ev);
+        }
+        count
+    }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         self.0.apply_command(opcode, args)
     }

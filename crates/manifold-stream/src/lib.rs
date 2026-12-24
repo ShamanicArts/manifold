@@ -20,9 +20,9 @@ pub use backend::StreamReadBackend;
 pub use backend::StreamReadBackend as StreamBackend;
 pub use backend::StreamWriteBackend;
 pub use nodes::{
-    STREAM_PLAYER_TYPE_ID, STREAM_RECORDER_TYPE_ID, StreamPlayerFactory, StreamPlayerNode,
-    StreamPlayerSource, StreamRecorderFactory, StreamRecorderNode, register_stream_nodes,
-    register_stream_player, register_stream_recorder,
+    CMD_SEEK, CMD_SET_LOOP_RANGE, STREAM_PLAYER_TYPE_ID, STREAM_RECORDER_TYPE_ID,
+    StreamPlayerFactory, StreamPlayerNode, StreamPlayerSource, StreamRecorderFactory,
+    StreamRecorderNode, register_stream_nodes, register_stream_player, register_stream_recorder,
 };
 pub use peaks::{PEAK_LOD_FACTOR, PEAK_LOD_LEVELS, PeakBin, PeakSummary, StreamingPeakCache};
 pub use playback::{LoopPlaybackConfig, LoopedPlaybackStream};

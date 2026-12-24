@@ -6,6 +6,7 @@ use std::sync::Arc;
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventKind, GraphError, MAX_CUSTOM_PARAMETERS,
+    MAX_CUSTOM_PORTS, NodeCapabilities, TransportState, resource,
 };
 
 use crate::backend::{
@@ -15,6 +16,12 @@ use crate::backend::{
 pub const PENDING_MIDI_CAPACITY: usize = 256;
 pub const PENDING_PARAM_CAPACITY: usize = 256;
 pub const MIDI_OUT_CAPACITY: usize = 256;
+/// Command opcode for [`HostedPluginNode::apply_command`]: capture plugin state into the
+/// node's `resource::OPAQUE_STATE` export buffer (control thread, between process blocks).
+pub const CMD_SNAPSHOT_STATE: u32 = 1;
+/// Command opcode for [`HostedPluginNode::apply_command`]: flush pending main-thread callbacks
+/// requested by the hosted plugin (control thread, between process blocks).
+pub const CMD_FLUSH_MAIN_THREAD: u32 = 2;
 
 #[derive(Clone, Copy)]
 struct ParamRule {
@@ -72,16 +79,29 @@ pub(crate) fn build_node_spec(
     info: &HostedPluginInfo,
     parameters: &[HostedParamInfo],
 ) -> Result<CustomNodeSpec, HostedPluginError> {
-    let mut inputs = Vec::new();
-    if info.audio_inputs > 0 {
-        inputs.push(CustomPortSpec::audio("audio"));
+    let max_audio_in = MAX_CUSTOM_PORTS.saturating_sub(usize::from(info.supports_midi_in));
+    let audio_in_ports = (info.audio_inputs as usize).min(max_audio_in);
+    let mut inputs = Vec::with_capacity(audio_in_ports + usize::from(info.supports_midi_in));
+    for bus in 0..audio_in_ports {
+        if bus == 0 {
+            inputs.push(CustomPortSpec::audio("audio"));
+        } else {
+            inputs.push(CustomPortSpec::audio(format!("audio_{bus}")));
+        }
     }
     if info.supports_midi_in {
         inputs.push(CustomPortSpec::midi("midi"));
     }
-    let mut outputs = Vec::new();
-    if info.audio_outputs > 0 {
-        outputs.push(CustomPortSpec::audio("out"));
+
+    let max_audio_out = MAX_CUSTOM_PORTS.saturating_sub(usize::from(info.supports_midi_out));
+    let audio_out_ports = (info.audio_outputs as usize).min(max_audio_out);
+    let mut outputs = Vec::with_capacity(audio_out_ports + usize::from(info.supports_midi_out));
+    for bus in 0..audio_out_ports {
+        if bus == 0 {
+            outputs.push(CustomPortSpec::audio("out"));
+        } else {
+            outputs.push(CustomPortSpec::audio(format!("out_{bus}")));
+        }
     }
     if info.supports_midi_out {
         outputs.push(CustomPortSpec::midi("midi_out"));
@@ -162,9 +182,11 @@ pub struct HostedPluginNode<B: HostedPluginBackend> {
     pending_params: [(u32, f64); PENDING_PARAM_CAPACITY],
     pending_params_len: usize,
     midi_out: Vec<(usize, EventKind)>,
-    audio_in_port: Option<usize>,
-    audio_out_port: Option<usize>,
+    audio_in_ports: usize,
+    audio_out_ports: usize,
     midi_out_port: Option<usize>,
+    last_peak: f32,
+    state_snapshot: Option<Vec<u8>>,
 }
 
 impl<B: HostedPluginBackend> HostedPluginNode<B> {
@@ -193,11 +215,11 @@ impl<B: HostedPluginBackend> HostedPluginNode<B> {
                 },
             );
         }
-        let audio_in_port = (info.audio_inputs > 0).then_some(0);
-        let audio_out_port = (info.audio_outputs > 0).then_some(0);
-        let midi_out_port = info
-            .supports_midi_out
-            .then_some(usize::from(info.audio_outputs > 0));
+        let max_audio_in = MAX_CUSTOM_PORTS.saturating_sub(usize::from(info.supports_midi_in));
+        let audio_in_ports = (info.audio_inputs as usize).min(max_audio_in);
+        let max_audio_out = MAX_CUSTOM_PORTS.saturating_sub(usize::from(info.supports_midi_out));
+        let audio_out_ports = (info.audio_outputs as usize).min(max_audio_out);
+        let midi_out_port = info.supports_midi_out.then_some(audio_out_ports);
         Self {
             backend,
             info,
@@ -205,16 +227,18 @@ impl<B: HostedPluginBackend> HostedPluginNode<B> {
             param_values,
             param_rules,
             max_frames,
-            input_scratch: vec![0.0; max_frames.saturating_mul(2)],
-            output_scratch: vec![0.0; max_frames.saturating_mul(2)],
+            input_scratch: vec![0.0; audio_in_ports.saturating_mul(2).saturating_mul(max_frames)],
+            output_scratch: vec![0.0; audio_out_ports.saturating_mul(2).saturating_mul(max_frames)],
             pending_midi: [(0, EventKind::AllNotesOff); PENDING_MIDI_CAPACITY],
             pending_midi_len: 0,
             pending_params: [(0, 0.0); PENDING_PARAM_CAPACITY],
             pending_params_len: 0,
             midi_out: Vec::with_capacity(MIDI_OUT_CAPACITY),
-            audio_in_port,
-            audio_out_port,
+            audio_in_ports,
+            audio_out_ports,
             midi_out_port,
+            last_peak: 0.0,
+            state_snapshot: None,
         }
     }
 
@@ -252,6 +276,7 @@ impl<B: HostedPluginBackend> HostedPluginNode<B> {
         match result {
             Ok(bytes) => {
                 restart?;
+                self.state_snapshot = Some(bytes.clone());
                 Ok(bytes)
             }
             Err(error) => {
@@ -278,6 +303,7 @@ impl<B: HostedPluginBackend> HostedPluginNode<B> {
                 self.pending_midi_len = 0;
                 self.midi_out.clear();
                 self.refresh_parameter_cache();
+                self.state_snapshot = Some(bytes.to_vec());
                 restart?;
                 Ok(())
             }
@@ -328,26 +354,39 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames().min(self.max_frames);
         if frames == 0 {
+            self.last_peak = 0.0;
             return;
         }
         let max_frames = self.max_frames;
-        let transport = ctx.transport();
-        let audio_in_port = self.audio_in_port;
-        let audio_out_port = self.audio_out_port;
-        let has_audio_in = self.info.audio_inputs > 0;
-        let has_audio_out = self.info.audio_outputs > 0;
+        let base_transport = ctx.transport();
+        let span = ctx.transport_span();
+        let transport = if span.valid {
+            TransportState {
+                playing: base_transport.playing
+                    || span.end_ppq > span.start_ppq
+                    || span.loop_wrap_sample >= 0,
+                tempo_bpm: span.start_bpm,
+                ppq_position: span.start_ppq,
+                bar_start_ppq: span.bar_start_ppq,
+                time_sig_num: span.time_sig_num,
+                time_sig_den: span.time_sig_den,
+                valid: true,
+            }
+        } else {
+            base_transport
+        };
+        let audio_in_ports = self.audio_in_ports;
+        let audio_out_ports = self.audio_out_ports;
 
-        {
-            let scratch = &mut self.input_scratch;
-            let (left, right) = scratch.split_at_mut(max_frames);
-            left[..frames].fill(0.0);
-            right[..frames].fill(0.0);
-            if let Some(port) = audio_in_port
-                && let Some([src_left, src_right]) = ctx.input_audio(port)
-            {
+        for bus in 0..audio_in_ports {
+            let l_base = (bus * 2) * max_frames;
+            let r_base = (bus * 2 + 1) * max_frames;
+            self.input_scratch[l_base..l_base + frames].fill(0.0);
+            self.input_scratch[r_base..r_base + frames].fill(0.0);
+            if let Some([src_left, src_right]) = ctx.input_audio(bus) {
                 let count = frames.min(src_left.len()).min(src_right.len());
-                left[..count].copy_from_slice(&src_left[..count]);
-                right[..count].copy_from_slice(&src_right[..count]);
+                self.input_scratch[l_base..l_base + count].copy_from_slice(&src_left[..count]);
+                self.input_scratch[r_base..r_base + count].copy_from_slice(&src_right[..count]);
             }
         }
 
@@ -364,16 +403,30 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
         } = self;
         let midi_len = (*pending_midi_len).min(PENDING_MIDI_CAPACITY);
         let param_len = (*pending_params_len).min(PENDING_PARAM_CAPACITY);
+        let input_count = audio_in_ports * 2;
+        let output_count = audio_out_ports * 2;
         {
-            let (in_left, in_right) = input_scratch.split_at_mut(max_frames);
-            let (out_left, out_right) = output_scratch.split_at_mut(max_frames);
-            out_left[..frames].fill(0.0);
-            out_right[..frames].fill(0.0);
-            let inputs_array: [&[f32]; 2] = [&in_left[..frames], &in_right[..frames]];
-            let mut outputs_array: [&mut [f32]; 2] =
-                [&mut out_left[..frames], &mut out_right[..frames]];
-            let input_count = if has_audio_in { 2 } else { 0 };
-            let output_count = if has_audio_out { 2 } else { 0 };
+            for ch in 0..output_count {
+                let base = ch * max_frames;
+                output_scratch[base..base + frames].fill(0.0);
+            }
+            let mut inputs_array: [&[f32]; MAX_CUSTOM_PORTS * 2] = [&[]; MAX_CUSTOM_PORTS * 2];
+            for (slot, chunk) in inputs_array
+                .iter_mut()
+                .zip(input_scratch.chunks_exact(max_frames))
+                .take(input_count)
+            {
+                *slot = &chunk[..frames];
+            }
+            let mut outputs_array: [&mut [f32]; MAX_CUSTOM_PORTS * 2] =
+                std::array::from_fn(|_| &mut [][..]);
+            for (slot, chunk) in outputs_array
+                .iter_mut()
+                .zip(output_scratch.chunks_exact_mut(max_frames))
+                .take(output_count)
+            {
+                *slot = &mut chunk[..frames];
+            }
             midi_out.clear();
             backend.process(
                 &inputs_array[..input_count],
@@ -388,14 +441,29 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
             *pending_params_len = 0;
         }
 
-        if let Some(port) = audio_out_port
-            && let Some([dst_left, dst_right]) = ctx.output_audio(port)
-        {
-            let count = frames.min(dst_left.len()).min(dst_right.len());
-            let (out_left, out_right) = self.output_scratch.split_at(max_frames);
-            dst_left[..count].copy_from_slice(&out_left[..count]);
-            dst_right[..count].copy_from_slice(&out_right[..count]);
+        let mut peak = 0.0f32;
+        for bus in 0..audio_out_ports {
+            let l_base = (bus * 2) * max_frames;
+            let r_base = (bus * 2 + 1) * max_frames;
+            if bus == 0 {
+                for &s in &self.output_scratch[l_base..l_base + frames] {
+                    if s.is_finite() {
+                        peak = peak.max(s.abs());
+                    }
+                }
+                for &s in &self.output_scratch[r_base..r_base + frames] {
+                    if s.is_finite() {
+                        peak = peak.max(s.abs());
+                    }
+                }
+            }
+            if let Some([dst_left, dst_right]) = ctx.output_audio(bus) {
+                let count = frames.min(dst_left.len()).min(dst_right.len());
+                dst_left[..count].copy_from_slice(&self.output_scratch[l_base..l_base + count]);
+                dst_right[..count].copy_from_slice(&self.output_scratch[r_base..r_base + count]);
+            }
         }
+        self.last_peak = peak;
     }
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -455,10 +523,31 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
         count
     }
 
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let Some(port) = self.midi_out_port else {
+            self.midi_out.clear();
+            return 0;
+        };
+        let count = self.midi_out.len().min(out.len());
+        for (slot, &(offset, event)) in out[..count].iter_mut().zip(&self.midi_out[..count]) {
+            *slot = (port, offset, event);
+        }
+        self.midi_out.clear();
+        count
+    }
+
+    fn meter(&self, band: usize) -> Option<f32> {
+        match band {
+            0 => Some(self.last_peak),
+            _ => None,
+        }
+    }
+
     fn reset(&mut self) {
         self.pending_midi_len = 0;
         self.pending_params_len = 0;
         self.midi_out.clear();
+        self.last_peak = 0.0;
         self.backend.reset();
     }
 
@@ -468,6 +557,77 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
 
     fn tail_samples(&self) -> Option<u32> {
         self.backend.tail_samples()
+    }
+
+    fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+        match opcode {
+            CMD_SNAPSHOT_STATE => self.save_state().is_ok(),
+            CMD_FLUSH_MAIN_THREAD => {
+                self.flush_main_thread_callbacks();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        if slot != 0 || kind != resource::OPAQUE_STATE {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        if !resource::decode_opaque_bytes(meta, data, &mut bytes) {
+            return false;
+        }
+        self.load_state(&bytes).is_ok()
+    }
+
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        if slot != 0 || kind != resource::OPAQUE_STATE {
+            return None;
+        }
+        let bytes = self.state_snapshot.as_deref()?;
+        let total_floats = resource::opaque_state_float_len(bytes.len());
+        if meta_out.is_empty() && data_out.is_empty() {
+            return Some((2, total_floats));
+        }
+        let meta = resource::encode_opaque_meta(bytes.len());
+        let meta_written = meta.len().min(meta_out.len());
+        meta_out[..meta_written].copy_from_slice(&meta[..meta_written]);
+        let data_written = resource::encode_opaque_bytes_at(bytes, offset as usize, data_out);
+        Some((meta_written, data_written))
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
+            return false;
+        };
+        if self.info.id != prev.info.id
+            || self.max_frames != prev.max_frames
+            || self.audio_in_ports != prev.audio_in_ports
+            || self.audio_out_ports != prev.audio_out_ports
+        {
+            return false;
+        }
+        // O(1) audio-thread-safe swap: moves the live plugin backend and caches
+        // across the graph hot-swap with zero allocation, zero locks, and zero
+        // main-thread CLAP calls on the audio callback.
+        std::mem::swap(&mut self.backend, &mut prev.backend);
+        std::mem::swap(&mut self.param_values, &mut prev.param_values);
+        std::mem::swap(&mut self.pending_midi, &mut prev.pending_midi);
+        std::mem::swap(&mut self.pending_midi_len, &mut prev.pending_midi_len);
+        std::mem::swap(&mut self.pending_params, &mut prev.pending_params);
+        std::mem::swap(&mut self.pending_params_len, &mut prev.pending_params_len);
+        std::mem::swap(&mut self.midi_out, &mut prev.midi_out);
+        std::mem::swap(&mut self.last_peak, &mut prev.last_peak);
+        std::mem::swap(&mut self.state_snapshot, &mut prev.state_snapshot);
+        true
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -510,6 +670,14 @@ impl<B: HostedPluginBackend + 'static> HostedPluginFactory<B> {
 impl<B: HostedPluginBackend + 'static> CustomNodeFactory for HostedPluginFactory<B> {
     fn spec(&self) -> &CustomNodeSpec {
         &self.spec
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities {
+            transfers_state: true,
+            transfers_live_state: true,
+            ..NodeCapabilities::NONE
+        }
     }
 
     fn prepare(

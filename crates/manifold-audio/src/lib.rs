@@ -11,9 +11,9 @@
 //!   `spatial`, `daw`, `compose`, `spectral`, `main`, `sampler`, `looper`, `tape`).
 //! - Lean core only: `default-features = false` (links zero pack crates).
 //! - Pick individual packs: `default-features = false, features = ["fx", "spatial"]`.
-//! - Optional host / integration crates: `faust`, `native`, `services`,
-//!   `project-js`, `plugin-host`, `ui`, `ui-app`, `native-gui`, `editor`,
-//!   `clap`, `vst3`, `auv3`, or `full`.
+//! - Optional host / DAW substrate crates: `faust`, `native`, `stream`, `io`,
+//!   `host-clap`, `daw-substrate`, `services`, `project-js`, `plugin-host`,
+//!   `ui`, `ui-app`, `native-gui`, `editor`, `clap`, `vst3`, `auv3`, or `full`.
 //!
 //! # Quick start
 //!
@@ -57,12 +57,17 @@ pub use manifold_core as core;
 pub use manifold_node as node;
 
 pub use manifold_core::events::{EventError, EventKind, TimedEvent};
-pub use manifold_core::graph::{Connection, ExecutionPlan, GraphDescription, NodeKind, NodeSpec};
+pub use manifold_core::graph::{
+    AudioWorkerPool, Connection, DagRunScratch, ExecutionPlan, GraphDescription, NodeKind, NodeSpec,
+};
 pub use manifold_node::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomProcessCtx,
     NodeCapabilities, NodeRegistry,
 };
-pub use manifold_node::{GraphError, NodeId, SignalKind, TransportState};
+pub use manifold_node::{
+    BarBeatPosition, GraphError, MeterPoint, NodeId, SignalKind, TempoCurve, TempoMap,
+    TempoMapError, TempoPoint, TransportSpan, TransportState, timeline,
+};
 
 /// Official Manifold DSP packs enabled through Cargo features.
 pub mod packs {
@@ -102,6 +107,15 @@ pub use manifold_faust as faust;
 
 #[cfg(feature = "native")]
 pub use manifold_native as native;
+
+#[cfg(feature = "stream")]
+pub use manifold_stream as stream;
+
+#[cfg(feature = "io")]
+pub use manifold_io as io;
+
+#[cfg(feature = "host-clap")]
+pub use manifold_host_clap as host_clap;
 
 #[cfg(feature = "services")]
 pub use manifold_services as services;

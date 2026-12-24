@@ -3814,4 +3814,267 @@ mod tests {
         assert_eq!(previous.transport_sample(), cursor_before_reset);
         assert_eq!(previous.tempo_map(), Some(&map));
     }
+
+    /// Custom sequencer emitting sample-accurate timed MIDI via `drain_midi_output_timed`
+    /// plus a per-sample gate CV output, driven strictly by `ctx.transport_span()`.
+    struct TimedSeqNode {
+        events: [(usize, EventKind); 16],
+        event_count: usize,
+        last_step: i64,
+        active_note: Option<u8>,
+    }
+
+    impl CustomNode for TimedSeqNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let span = ctx.transport_span();
+            self.event_count = 0;
+            let mut gate = [0.0f32; 512];
+            if span.valid && frames > 0 {
+                for (frame, gate_slot) in gate.iter_mut().enumerate().take(frames) {
+                    let ppq = span.ppq_at_frame(frame, frames);
+                    let step = (ppq * 4.0).floor() as i64;
+                    let phase = (ppq * 4.0) - step as f64;
+                    if step != self.last_step {
+                        if let Some(prev) = self.active_note.take()
+                            && self.event_count < self.events.len()
+                        {
+                            self.events[self.event_count] = (
+                                frame,
+                                EventKind::NoteOff {
+                                    channel: 0,
+                                    note: prev,
+                                },
+                            );
+                            self.event_count += 1;
+                        }
+                        let note = 60 + (step.rem_euclid(5) as u8) * 2;
+                        if self.event_count < self.events.len() {
+                            self.events[self.event_count] = (
+                                frame,
+                                EventKind::NoteOn {
+                                    channel: 0,
+                                    note,
+                                    velocity: 108,
+                                },
+                            );
+                            self.event_count += 1;
+                        }
+                        self.active_note = Some(note);
+                        self.last_step = step;
+                    } else if phase >= 0.5
+                        && let Some(prev) = self.active_note.take()
+                        && self.event_count < self.events.len()
+                    {
+                        self.events[self.event_count] = (
+                            frame,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: prev,
+                            },
+                        );
+                        self.event_count += 1;
+                    }
+                    *gate_slot = if self.active_note.is_some() { 1.0 } else { 0.0 };
+                }
+            }
+            if let Some(out) = ctx.output_control(1) {
+                out.copy_from_slice(&gate[..frames]);
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+        fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+            let n = self.event_count.min(out.len());
+            for (dst, &(off, ev)) in out[..n].iter_mut().zip(&self.events[..n]) {
+                *dst = (0, off, ev);
+            }
+            self.event_count = 0;
+            n
+        }
+    }
+
+    struct TimedSeqFactory(CustomNodeSpec);
+    impl TimedSeqFactory {
+        fn new() -> Self {
+            Self(CustomNodeSpec {
+                type_id: "test/timed-seq".into(),
+                display_name: "Timed Seq".into(),
+                version: "1.0.0".into(),
+                inputs: vec![],
+                outputs: vec![
+                    CustomPortSpec::midi("midi"),
+                    CustomPortSpec::control("gate"),
+                ],
+                parameters: vec![],
+            })
+        }
+    }
+    impl CustomNodeFactory for TimedSeqFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(TimedSeqNode {
+                events: [(0, EventKind::AllNotesOff); 16],
+                event_count: 0,
+                last_step: i64::MIN,
+                active_note: None,
+            }))
+        }
+    }
+
+    #[test]
+    fn custom_timed_midi_output_is_bit_exact_across_irregular_block_partitions() {
+        let map = TempoMap::new(
+            vec![
+                TempoPoint {
+                    ppq: 0.0,
+                    bpm: 120.0,
+                    curve: TempoCurve::Linear,
+                },
+                TempoPoint {
+                    ppq: 4.0,
+                    bpm: 180.0,
+                    curve: TempoCurve::Step,
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+
+        let render_with_blocks =
+            |blocks: &[usize]| -> (Vec<f32>, Vec<f32>, Vec<(usize, EventKind)>) {
+                let factory = TimedSeqFactory::new();
+                let spec = Arc::new(factory.spec().clone());
+                let mut registry = NodeRegistry::new();
+                registry.register(factory).unwrap();
+                let graph = GraphDescription {
+                    nodes: vec![
+                        NodeSpec {
+                            id: 1,
+                            kind: NodeKind::Custom {
+                                spec,
+                                config: CustomNodeConfig::new(),
+                            },
+                        },
+                        NodeSpec {
+                            id: 2,
+                            kind: NodeKind::VoiceSynth,
+                        },
+                        NodeSpec {
+                            id: 3,
+                            kind: NodeKind::Output,
+                        },
+                        NodeSpec {
+                            id: 4,
+                            kind: NodeKind::MidiOutput,
+                        },
+                    ],
+                    connections: vec![
+                        Connection {
+                            from: 1,
+                            output_port: 0,
+                            to: 2,
+                            input_port: 0,
+                        },
+                        Connection {
+                            from: 1,
+                            output_port: 0,
+                            to: 4,
+                            input_port: 0,
+                        },
+                        Connection {
+                            from: 2,
+                            output_port: 0,
+                            to: 3,
+                            input_port: 0,
+                        },
+                    ],
+                };
+                let mut plan = graph
+                    .compile_with_registry(48_000.0, 512, false, None, &registry)
+                    .unwrap();
+                plan.set_tempo_map(Some(map.clone()));
+                plan.set_transport_sample(0);
+                plan.set_transport(TransportState {
+                    playing: true,
+                    tempo_bpm: 120.0,
+                    ppq_position: 0.0,
+                    bar_start_ppq: 0.0,
+                    time_sig_num: 4,
+                    time_sig_den: 4,
+                    valid: true,
+                });
+                let total: usize = blocks.iter().sum();
+                let mut out_l = Vec::with_capacity(total);
+                let mut out_r = Vec::with_capacity(total);
+                let mut midi_log = Vec::new();
+                let mut cursor = 0usize;
+                for &b in blocks {
+                    let zeros = vec![0.0f32; b];
+                    let mut l = vec![0.0f32; b];
+                    let mut r = vec![0.0f32; b];
+                    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+                    for ev in plan.midi_output_events() {
+                        midi_log.push((cursor + ev.offset, ev.kind));
+                    }
+                    out_l.extend_from_slice(&l);
+                    out_r.extend_from_slice(&r);
+                    cursor += b;
+                }
+                (out_l, out_r, midi_log)
+            };
+
+        let total = 24_000usize;
+        let uniform: Vec<usize> = std::iter::repeat_n(512, total / 512)
+            .chain(std::iter::once(total % 512).filter(|&r| r > 0))
+            .collect();
+        let pattern = [17usize, 64, 113, 29, 128, 161];
+        let mut irregular = Vec::new();
+        let mut rem = total;
+        let mut idx = 0;
+        while rem > 0 {
+            let chunk = pattern[idx % pattern.len()].min(rem);
+            irregular.push(chunk);
+            rem -= chunk;
+            idx += 1;
+        }
+
+        let (ul, ur, umidi) = render_with_blocks(&uniform);
+        let (il, ir, imidi) = render_with_blocks(&irregular);
+        assert!(
+            umidi.len() >= 8,
+            "expected multiple NoteOn/NoteOff events across 0.5s, got {}",
+            umidi.len()
+        );
+        assert_eq!(
+            umidi, imidi,
+            "timed MIDI events must match sample-for-sample"
+        );
+        let max_diff = ul
+            .iter()
+            .zip(&il)
+            .chain(ur.iter().zip(&ir))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert_eq!(
+            max_diff, 0.0,
+            "custom timed MIDI -> VoiceSynth must be 0.000e0 bit-exact across irregular blocks (got {max_diff})"
+        );
+        let peak = ul.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+        assert!(
+            peak > 0.05,
+            "expected audible synth output, got peak={peak}"
+        );
+    }
 }

@@ -5,7 +5,10 @@
 //! Supports quantized beat/bar launch, loop region, reverse/one-shot modes,
 //! BPM tempo-following warp ratio, and smooth boundary de-click fades.
 
-use manifold_node::{TransportSpan, TransportState};
+use manifold_node::{
+    TransportSpan, TransportState,
+    timeline::{FadeCurve, fade_gain},
+};
 
 pub const PARAM_PLAY: u32 = 0;
 pub const PARAM_LOOP_MODE: u32 = 1; // 0 = Loop, 1 = OneShot, 2 = ReverseLoop
@@ -456,9 +459,15 @@ impl ClipPlayer {
                 let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
                 let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
                 if reg_fade_beats > 1e-6 {
-                    let env = (local_beats / reg_fade_beats)
-                        .min((reg_end - ppq) / reg_fade_beats)
-                        .clamp(0.0, 1.0) as f32;
+                    let fade_len = (reg_fade_beats * frames_per_beat).round().max(1.0) as u64;
+                    let in_pos = (local_beats * frames_per_beat).max(0.0).round() as u64;
+                    let out_rem = ((reg_end - ppq) * frames_per_beat).max(0.0).round() as u64;
+                    let env = fade_gain(in_pos, fade_len, FadeCurve::Linear, true).min(fade_gain(
+                        out_rem,
+                        fade_len,
+                        FadeCurve::Linear,
+                        true,
+                    ));
                     l *= env;
                     r *= env;
                 }
@@ -495,11 +504,15 @@ impl ClipPlayer {
             let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
 
             if fade_samples > 1.0 {
-                let dist_start = pos - start;
-                let dist_end = (end - pos).max(0.0);
-                let env = (dist_start / fade_samples)
-                    .min(dist_end / fade_samples)
-                    .clamp(0.0, 1.0) as f32;
+                let fade_len = fade_samples.round().max(1.0) as u64;
+                let dist_start = (pos - start).max(0.0).round() as u64;
+                let dist_end = (end - pos).max(0.0).round() as u64;
+                let env = fade_gain(dist_start, fade_len, FadeCurve::Linear, true).min(fade_gain(
+                    dist_end,
+                    fade_len,
+                    FadeCurve::Linear,
+                    true,
+                ));
                 l *= env;
                 r *= env;
             }
@@ -621,9 +634,15 @@ impl ClipPlayer {
                 let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
                 let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
                 if reg_fade_beats > 1e-6 {
-                    let env = (local_beats / reg_fade_beats)
-                        .min((reg_end - ppq) / reg_fade_beats)
-                        .clamp(0.0, 1.0) as f32;
+                    let fade_len = (reg_fade_beats * frames_per_beat).round().max(1.0) as u64;
+                    let in_pos = (local_beats * frames_per_beat).max(0.0).round() as u64;
+                    let out_rem = ((reg_end - ppq) * frames_per_beat).max(0.0).round() as u64;
+                    let env = fade_gain(in_pos, fade_len, FadeCurve::Linear, true).min(fade_gain(
+                        out_rem,
+                        fade_len,
+                        FadeCurve::Linear,
+                        true,
+                    ));
                     l *= env;
                     r *= env;
                 }
@@ -701,11 +720,15 @@ impl ClipPlayer {
             let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
 
             if fade_samples > 1.0 {
-                let dist_start = pos - start;
-                let dist_end = (end - pos).max(0.0);
-                let env = (dist_start / fade_samples)
-                    .min(dist_end / fade_samples)
-                    .clamp(0.0, 1.0) as f32;
+                let fade_len = fade_samples.round().max(1.0) as u64;
+                let dist_start = (pos - start).max(0.0).round() as u64;
+                let dist_end = (end - pos).max(0.0).round() as u64;
+                let env = fade_gain(dist_start, fade_len, FadeCurve::Linear, true).min(fade_gain(
+                    dist_end,
+                    fade_len,
+                    FadeCurve::Linear,
+                    true,
+                ));
                 l *= env;
                 r *= env;
             }

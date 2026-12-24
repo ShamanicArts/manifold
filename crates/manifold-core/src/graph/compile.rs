@@ -605,6 +605,8 @@ impl GraphDescription {
             node_sleeping: vec![false; node_count],
             node_output_silent: vec![false; node_count],
             node_silent_samples: vec![0; node_count],
+            node_span_origin: vec![0; node_count],
+            node_span_len: vec![0; node_count],
             parallel_dag,
             parallel_scratch,
         })

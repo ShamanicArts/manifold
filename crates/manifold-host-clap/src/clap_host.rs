@@ -1575,29 +1575,45 @@ impl HostedPluginBackend for ClapHostBackend {
             return;
         }
 
-        let main_input_channels = self.input_port_channels.first().copied().unwrap_or(0) as usize;
-        let bound_inputs = main_input_channels.min(inputs.len());
-        for input in inputs.iter().take(bound_inputs) {
-            if input.len() < frames {
-                for output in outputs.iter_mut() {
-                    output.fill(0.0);
+        let input_port_count = self.input_port_channels.len().min(MAX_AUDIO_PORTS);
+        for (port_idx, &ch_count) in self
+            .input_port_channels
+            .iter()
+            .take(input_port_count)
+            .enumerate()
+        {
+            let channels = (ch_count as usize).min(MAX_PORT_CHANNELS);
+            let base = port_idx * MAX_PORT_CHANNELS;
+            for ch in 0..channels {
+                if let Some(slice) = inputs.get(base + ch)
+                    && slice.len() < frames
+                {
+                    for output in outputs.iter_mut() {
+                        output.fill(0.0);
+                    }
+                    return;
                 }
-                return;
             }
         }
-        let main_output_channels = self.output_port_channels.first().copied().unwrap_or(0) as usize;
-        let required_outputs = if main_output_channels == 1 && outputs.len() >= 2 {
-            2
-        } else {
-            main_output_channels
-        };
-        let bound_outputs = required_outputs.min(outputs.len());
-        for output in outputs.iter().take(bound_outputs) {
-            if output.len() < frames {
-                for output in outputs.iter_mut() {
-                    output.fill(0.0);
+        let output_port_count = self.output_port_channels.len().min(MAX_AUDIO_PORTS);
+        for (port_idx, &ch_count) in self
+            .output_port_channels
+            .iter()
+            .take(output_port_count)
+            .enumerate()
+        {
+            let channels = (ch_count as usize).min(MAX_PORT_CHANNELS);
+            let required = if channels == 1 { 2 } else { channels };
+            let base = port_idx * MAX_PORT_CHANNELS;
+            for ch in 0..required {
+                if let Some(slice) = outputs.get(base + ch)
+                    && slice.len() < frames
+                {
+                    for output in outputs.iter_mut() {
+                        output.fill(0.0);
+                    }
+                    return;
                 }
-                return;
             }
         }
 
@@ -1663,12 +1679,12 @@ impl HostedPluginBackend for ClapHostBackend {
             constant_mask: 0,
         }; MAX_AUDIO_PORTS];
         let mut input_ptrs = [[null_mut::<f32>(); MAX_PORT_CHANNELS]; MAX_AUDIO_PORTS];
-        let input_port_count = self.input_port_channels.len().min(MAX_AUDIO_PORTS);
         for index in 0..input_port_count {
-            let channels = self.input_port_channels[index] as usize;
-            for channel in 0..channels {
-                input_ptrs[index][channel] = if index == 0 && channel < inputs.len() {
-                    inputs[channel].as_ptr() as *mut f32
+            let channels = (self.input_port_channels[index] as usize).min(MAX_PORT_CHANNELS);
+            let base = index * MAX_PORT_CHANNELS;
+            for (channel, slot) in input_ptrs[index].iter_mut().enumerate().take(channels) {
+                *slot = if let Some(slice) = inputs.get(base + channel) {
+                    slice.as_ptr() as *mut f32
                 } else {
                     silence_ptr
                 };
@@ -1690,19 +1706,18 @@ impl HostedPluginBackend for ClapHostBackend {
             constant_mask: 0,
         }; MAX_AUDIO_PORTS];
         let mut output_ptrs = [[null_mut::<f32>(); MAX_PORT_CHANNELS]; MAX_AUDIO_PORTS];
-        let output_port_count = self.output_port_channels.len().min(MAX_AUDIO_PORTS);
         let mut discard_index = 0usize;
         for index in 0..output_port_count {
-            let channels = self.output_port_channels[index] as usize;
-            for channel in 0..channels {
-                let pointer = if index == 0 && channel < outputs.len() {
-                    outputs[channel].as_mut_ptr()
+            let channels = (self.output_port_channels[index] as usize).min(MAX_PORT_CHANNELS);
+            let base = index * MAX_PORT_CHANNELS;
+            for (channel, slot) in output_ptrs[index].iter_mut().enumerate().take(channels) {
+                *slot = if let Some(slice) = outputs.get_mut(base + channel) {
+                    slice.as_mut_ptr()
                 } else {
-                    let slot = discard_index.min(self.discard_slots.saturating_sub(1));
+                    let discard_slot = discard_index.min(self.discard_slots.saturating_sub(1));
                     discard_index += 1;
-                    unsafe { discard_ptr.add(slot * max_frames) }
+                    unsafe { discard_ptr.add(discard_slot * max_frames) }
                 };
-                output_ptrs[index][channel] = pointer;
             }
             output_buffers[index] = clap_audio_buffer {
                 data32: output_ptrs[index].as_mut_ptr(),
@@ -1764,10 +1779,20 @@ impl HostedPluginBackend for ClapHostBackend {
             }
             return;
         }
-        if main_output_channels == 1 && outputs.len() >= 2 {
-            let (first, rest) = outputs.split_at_mut(1);
-            let count = frames.min(first[0].len()).min(rest[0].len());
-            rest[0][..count].copy_from_slice(&first[0][..count]);
+        for (port_idx, &ch_count) in self
+            .output_port_channels
+            .iter()
+            .enumerate()
+            .take(output_port_count)
+        {
+            if ch_count == 1 {
+                let base = port_idx * MAX_PORT_CHANNELS;
+                if base + 1 < outputs.len() {
+                    let (left_half, right_half) = outputs.split_at_mut(base + 1);
+                    let count = frames.min(left_half[base].len()).min(right_half[0].len());
+                    right_half[0][..count].copy_from_slice(&left_half[base][..count]);
+                }
+            }
         }
     }
 

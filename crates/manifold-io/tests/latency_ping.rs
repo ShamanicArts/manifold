@@ -261,3 +261,56 @@ fn recording_offset_compensator_computes_alignment_and_plan_pdc() {
     let huge_measured = RecordingOffsetCompensator::new(usize::MAX, 0, 0, 0);
     assert_eq!(huge_measured.recording_alignment_offset_frames(), i64::MAX);
 }
+
+#[test]
+fn correlation_curve_matches_analyze_peak_and_polarity() {
+    let target_delay = 317usize;
+    let max_search = 600usize;
+    let mut ping = DuplexLatencyPing::new(max_search);
+    let mut delay_line = vec![0.0f32; target_delay + 256];
+    let mut write_idx = 0usize;
+    let block = 128usize;
+    let mut out = vec![0.0f32; block];
+    let mut inp = vec![0.0f32; block];
+    for _ in 0..12 {
+        out.fill(0.0);
+        ping.process_block(&inp, &mut out);
+        for i in 0..block {
+            let read_idx = (write_idx + delay_line.len() - target_delay) % delay_line.len();
+            inp[i] = delay_line[read_idx] * -0.75;
+            delay_line[write_idx] = out[i];
+            write_idx = (write_idx + 1) % delay_line.len();
+        }
+    }
+    assert!(ping.is_capture_complete());
+    assert!(!ping.capture_samples().is_empty());
+
+    let result = ping.analyze().expect("analyze inverted loopback");
+    assert_eq!(result.round_trip_frames, target_delay);
+    assert!(result.polarity_inverted);
+    assert!(result.peak_correlation > 0.99);
+
+    let mut curve = vec![0.0f32; max_search + 1];
+    let written = ping.correlation_curve(max_search, &mut curve);
+    assert_eq!(written, max_search + 1);
+    let (peak_lag, &peak_val) = curve
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .unwrap();
+    assert_eq!(peak_lag, target_delay);
+    assert!(
+        peak_val < -0.99,
+        "expected negative correlation peak, got {peak_val}"
+    );
+    let max_sidelobe = curve
+        .iter()
+        .enumerate()
+        .filter(|&(lag, _)| lag != target_delay)
+        .map(|(_, v)| v.abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_sidelobe < 0.2,
+        "expected sharp MLS autocorrelation peak, max sidelobe={max_sidelobe}"
+    );
+}

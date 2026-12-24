@@ -16,18 +16,38 @@ use std::time::Instant;
 
 use manifold_core::TempoMap;
 use manifold_core::events::{EventError, EventKind, TimedEvent};
-use manifold_core::graph::{ExecutionPlan, TransportState};
+use manifold_core::graph::{AudioWorkerPool, ExecutionPlan, NodeId, TransportState};
 use manifold_stream::{
     StreamError, StreamReadBackend, StreamWriteBackend, StreamingPeakCache, WavReader,
     WavSampleFormat, WavWriter,
 };
 use sha2::{Digest, Sha256};
 
+use crate::parameters::{AutomationRampCurve, AutomationRampResolution, TimedAutomationRamp};
+use crate::{AudioBlock, NativeError, NativeProcessor};
+
 /// Highest block size accepted by offline bounce configuration validation.
 pub const MAX_OFFLINE_BLOCK_FRAMES: usize = 65_536;
-/// Node that receives timeline events when no explicit target is encoded in the
-/// `(offset, EventKind)` stream.
-const TIMELINE_EVENT_NODE: u64 = 1;
+
+/// Sample-accurate MIDI/event entry targeted to an explicit graph [`NodeId`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimelineMidiEvent {
+    pub sample: u64,
+    pub node: NodeId,
+    pub kind: EventKind,
+}
+
+/// Global timeline parameter automation ramp sliced automatically per block via
+/// [`TimedAutomationRamp::slice_for_block`] during [`OfflineRenderer::bounce_processor_to_wav`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimelineAutomationRamp {
+    pub start_sample: u64,
+    pub end_sample: u64,
+    pub id: u64,
+    pub start_normalized: f32,
+    pub end_normalized: f32,
+    pub curve: AutomationRampCurve,
+}
 
 /// On-disk sample encoding for a bounce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,11 +236,20 @@ pub struct OfflineBounceReport {
     pub realtime_factor: f64,
 }
 
-/// One stem target for multi-bus export.
+/// One stem target for multi-bus export over a raw [`ExecutionPlan`].
 pub struct StemRenderTarget<'a> {
     pub name: String,
     pub plan: &'a mut ExecutionPlan,
     pub events: &'a [(u64, EventKind)],
+}
+
+/// One stem target for multi-bus export through Manifold's [`NativeProcessor`] front door.
+pub struct ProcessorStemTarget<'a> {
+    pub name: String,
+    pub processor: &'a mut NativeProcessor,
+    pub events: &'a [TimelineMidiEvent],
+    pub ramps: &'a [TimelineAutomationRamp],
+    pub pool: Option<&'a AudioWorkerPool>,
 }
 
 /// Report for one exported stem.
@@ -281,6 +310,11 @@ pub struct OfflineRenderer;
 
 impl OfflineRenderer {
     /// Bounce `plan` to a deterministic stereo/mono WAV at `out_path`.
+    ///
+    /// Events without explicit target node IDs are automatically routed to
+    /// `plan.default_event_node()` (`MidiInput` if present, else the first
+    /// active event-accepting node). For multi-node routing, prefer
+    /// [`Self::bounce_timed_events_to_wav`] or [`Self::bounce_processor_to_wav`].
     pub fn bounce_stereo_to_wav(
         plan: &mut ExecutionPlan,
         config: &OfflineBounceConfig,
@@ -288,11 +322,25 @@ impl OfflineRenderer {
         out_path: &Path,
         progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
     ) -> Result<OfflineBounceReport, OfflineBounceError> {
+        let targeted = resolve_default_events(plan, events)?;
+        Self::bounce_timed_events_to_wav(plan, config, &targeted, None, out_path, progress)
+    }
+
+    /// Bounce `plan` with explicit node-targeted [`TimelineMidiEvent`]s and optional
+    /// multi-core [`AudioWorkerPool`] execution.
+    pub fn bounce_timed_events_to_wav(
+        plan: &mut ExecutionPlan,
+        config: &OfflineBounceConfig,
+        events: &[TimelineMidiEvent],
+        pool: Option<&AudioWorkerPool>,
+        out_path: &Path,
+        progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    ) -> Result<OfflineBounceReport, OfflineBounceError> {
         config
             .validate()
             .map_err(OfflineBounceError::InvalidConfig)?;
         validate_plan_config(plan, config)?;
-        let sorted_events = sorted_events(events)?;
+        let sorted_events = sorted_timeline_events(events)?;
         let start = Instant::now();
 
         let mut writer = WavWriter::create(
@@ -301,48 +349,101 @@ impl OfflineRenderer {
             config.channels,
             config.encoding.to_wav_format(),
         )?;
-        let inner = render_to_writer(plan, config, &sorted_events, &mut writer, progress);
-        let rendered = match inner {
-            Ok(rendered) => rendered,
-            Err(err) => {
-                drop(writer);
-                let _ = fs::remove_file(out_path);
-                return Err(err);
+        let inner =
+            render_plan_to_writer(plan, config, &sorted_events, pool, &mut writer, progress);
+        finish_bounce(writer, inner, config, out_path, start)
+    }
+
+    /// Bounce a [`NativeProcessor`] (the native front door for `GraphWorkspace` /
+    /// `NativeProject` graphs) with explicit node-targeted MIDI events, per-block
+    /// [`TimelineAutomationRamp`] segments, and optional [`AudioWorkerPool`].
+    pub fn bounce_processor_to_wav(
+        processor: &mut NativeProcessor,
+        config: &OfflineBounceConfig,
+        events: &[TimelineMidiEvent],
+        ramps: &[TimelineAutomationRamp],
+        pool: Option<&AudioWorkerPool>,
+        out_path: &Path,
+        progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    ) -> Result<OfflineBounceReport, OfflineBounceError> {
+        config
+            .validate()
+            .map_err(OfflineBounceError::InvalidConfig)?;
+        validate_plan_config(processor.plan(), config)?;
+        let sorted_events = sorted_timeline_events(events)?;
+        validate_timeline_ramps(ramps)?;
+        let start = Instant::now();
+
+        let mut writer = WavWriter::create(
+            out_path,
+            config.sample_rate,
+            config.channels,
+            config.encoding.to_wav_format(),
+        )?;
+        let inner = render_processor_to_writer(
+            processor,
+            config,
+            &sorted_events,
+            ramps,
+            pool,
+            &mut writer,
+            progress,
+        );
+        finish_bounce(writer, inner, config, out_path, start)
+    }
+
+    /// Bounce multiple named [`NativeProcessor`] stems into `<out_dir>/<sanitized_name>.wav`.
+    pub fn bounce_processor_stems_to_wav(
+        stems: &mut [ProcessorStemTarget<'_>],
+        config: &OfflineBounceConfig,
+        out_dir: &Path,
+        mut progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    ) -> Result<Vec<StemBounceReport>, OfflineBounceError> {
+        config
+            .validate()
+            .map_err(OfflineBounceError::InvalidConfig)?;
+        let mut sanitized = Vec::with_capacity(stems.len());
+        let mut seen = BTreeSet::new();
+        for stem in stems.iter() {
+            validate_plan_config(stem.processor.plan(), config)?;
+            let name =
+                sanitize_file_component(&stem.name).map_err(OfflineBounceError::InvalidStemName)?;
+            if !seen.insert(name.to_ascii_lowercase()) {
+                return Err(OfflineBounceError::DuplicateStemName(name));
             }
-        };
-        if let Err(err) = writer.finalize() {
-            drop(writer);
-            let _ = fs::remove_file(out_path);
-            return Err(err.into());
+            sanitized.push(name);
         }
-        drop(writer);
+        fs::create_dir_all(out_dir)?;
 
-        let pcm_sha256 = match sha256_file(out_path) {
-            Ok(digest) => digest,
-            Err(err) => {
-                let _ = fs::remove_file(out_path);
-                return Err(OfflineBounceError::Io(err));
+        let mut reports = Vec::with_capacity(stems.len());
+        let mut created_paths = Vec::with_capacity(stems.len());
+        for (stem, name) in stems.iter_mut().zip(sanitized) {
+            let out_path = out_dir.join(format!("{name}.wav"));
+            let callback = progress
+                .as_mut()
+                .map(|callback| &mut **callback as &mut dyn FnMut(u64, u64) -> bool);
+            match Self::bounce_processor_to_wav(
+                stem.processor,
+                config,
+                stem.events,
+                stem.ramps,
+                stem.pool,
+                &out_path,
+                callback,
+            ) {
+                Ok(report) => {
+                    created_paths.push(out_path);
+                    reports.push(StemBounceReport { name, report });
+                }
+                Err(err) => {
+                    for path in created_paths {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(err);
+                }
             }
-        };
-        let elapsed = start.elapsed().as_secs_f64();
-        let elapsed_ms = elapsed * 1_000.0;
-        let audio_seconds = rendered.frames_written as f64 / f64::from(config.sample_rate);
-        let realtime_factor = audio_seconds / elapsed.max(1e-9);
-
-        Ok(OfflineBounceReport {
-            output_path: out_path.to_path_buf(),
-            frames_written: rendered.frames_written,
-            tail_frames_written: rendered
-                .frames_written
-                .saturating_sub(config.duration_frames),
-            pdc_trimmed_frames: rendered.pdc_trimmed_frames,
-            peak_linear: rendered.peak_linear,
-            rms_linear: rendered.rms_linear,
-            pcm_sha256,
-            peaks: rendered.peaks,
-            elapsed_ms,
-            realtime_factor,
-        })
+        }
+        Ok(reports)
     }
 
     /// Bounce multiple named stem plans into `<out_dir>/<sanitized_name>.wav`.
@@ -452,15 +553,101 @@ fn validate_plan_config(
     Ok(())
 }
 
-fn sorted_events(events: &[(u64, EventKind)]) -> Result<Vec<(u64, EventKind)>, OfflineBounceError> {
-    if events.iter().any(|(_, kind)| !kind.is_valid()) {
+fn finish_bounce(
+    mut writer: WavWriter,
+    inner: Result<RenderedSummary, OfflineBounceError>,
+    config: &OfflineBounceConfig,
+    out_path: &Path,
+    start: Instant,
+) -> Result<OfflineBounceReport, OfflineBounceError> {
+    let rendered = match inner {
+        Ok(rendered) => rendered,
+        Err(err) => {
+            drop(writer);
+            let _ = fs::remove_file(out_path);
+            return Err(err);
+        }
+    };
+    if let Err(err) = writer.finalize() {
+        let _ = fs::remove_file(out_path);
+        return Err(err.into());
+    }
+
+    let pcm_sha256 = match sha256_file(out_path) {
+        Ok(digest) => digest,
+        Err(err) => {
+            let _ = fs::remove_file(out_path);
+            return Err(OfflineBounceError::Io(err));
+        }
+    };
+    let elapsed = start.elapsed().as_secs_f64();
+    let elapsed_ms = elapsed * 1_000.0;
+    let audio_seconds = rendered.frames_written as f64 / f64::from(config.sample_rate);
+    let realtime_factor = audio_seconds / elapsed.max(1e-9);
+
+    Ok(OfflineBounceReport {
+        output_path: out_path.to_path_buf(),
+        frames_written: rendered.frames_written,
+        tail_frames_written: rendered
+            .frames_written
+            .saturating_sub(config.duration_frames),
+        pdc_trimmed_frames: rendered.pdc_trimmed_frames,
+        peak_linear: rendered.peak_linear,
+        rms_linear: rendered.rms_linear,
+        pcm_sha256,
+        peaks: rendered.peaks,
+        elapsed_ms,
+        realtime_factor,
+    })
+}
+
+fn resolve_default_events(
+    plan: &ExecutionPlan,
+    events: &[(u64, EventKind)],
+) -> Result<Vec<TimelineMidiEvent>, OfflineBounceError> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target = plan
+        .default_event_node()
+        .ok_or(OfflineBounceError::Event(EventError::UnknownTarget))?;
+    Ok(events
+        .iter()
+        .map(|&(sample, kind)| TimelineMidiEvent {
+            sample,
+            node: target,
+            kind,
+        })
+        .collect())
+}
+
+fn sorted_timeline_events(
+    events: &[TimelineMidiEvent],
+) -> Result<Vec<TimelineMidiEvent>, OfflineBounceError> {
+    if events.iter().any(|ev| !ev.kind.is_valid()) {
         return Err(OfflineBounceError::InvalidConfig(
             "timeline event contains non-finite or out-of-range values".to_string(),
         ));
     }
     let mut sorted = events.to_vec();
-    sorted.sort_by_key(|(offset, _)| *offset);
+    sorted.sort_by_key(|ev| ev.sample);
     Ok(sorted)
+}
+
+fn validate_timeline_ramps(ramps: &[TimelineAutomationRamp]) -> Result<(), OfflineBounceError> {
+    for ramp in ramps {
+        if ramp.end_sample < ramp.start_sample
+            || !ramp.start_normalized.is_finite()
+            || !ramp.end_normalized.is_finite()
+            || !(0.0..=1.0).contains(&ramp.start_normalized)
+            || !(0.0..=1.0).contains(&ramp.end_normalized)
+        {
+            return Err(OfflineBounceError::InvalidConfig(
+                "timeline automation ramp has invalid range or normalized values".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn tail_mode(plan: &ExecutionPlan, config: &OfflineBounceConfig) -> TailMode {
@@ -486,12 +673,13 @@ fn tail_mode(plan: &ExecutionPlan, config: &OfflineBounceConfig) -> TailMode {
     }
 }
 
-fn render_to_writer(
+fn render_plan_to_writer(
     plan: &mut ExecutionPlan,
     config: &OfflineBounceConfig,
-    events: &[(u64, EventKind)],
+    events: &[TimelineMidiEvent],
+    pool: Option<&AudioWorkerPool>,
     writer: &mut WavWriter,
-    mut progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
 ) -> Result<RenderedSummary, OfflineBounceError> {
     plan.reset_processing();
     if let Some(map) = config.tempo_map.clone() {
@@ -514,6 +702,149 @@ fn render_to_writer(
         0
     };
     let tail = tail_mode(plan, config);
+    render_blocks_to_writer(
+        config,
+        events,
+        latency_trim,
+        tail,
+        writer,
+        progress,
+        |_block_start, silence, left, right, block_events| {
+            let frames = left.len();
+            if let Some(pool) = pool {
+                plan.process_parallel_with_events(
+                    pool,
+                    [&silence[..frames], &silence[..frames]],
+                    [left, right],
+                    block_events,
+                    frames,
+                )?;
+            } else {
+                plan.process_with_events(
+                    [&silence[..frames], &silence[..frames]],
+                    [left, right],
+                    block_events,
+                )?;
+            }
+            Ok(())
+        },
+    )
+}
+
+fn render_processor_to_writer(
+    processor: &mut NativeProcessor,
+    config: &OfflineBounceConfig,
+    events: &[TimelineMidiEvent],
+    ramps: &[TimelineAutomationRamp],
+    pool: Option<&AudioWorkerPool>,
+    writer: &mut WavWriter,
+    progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+) -> Result<RenderedSummary, OfflineBounceError> {
+    // Snapshot pre-bounce parameter targets so ramp automation leaves the
+    // caller's live processor untouched and repeated bounces are bit-exact.
+    let saved_params: Vec<(NodeId, u32, f32)> = if ramps.is_empty() {
+        Vec::new()
+    } else {
+        processor
+            .host_parameters
+            .iter()
+            .zip(processor.current_parameter_values.iter())
+            .map(|(p, &v)| (p.node, p.local_id, v))
+            .collect()
+    };
+
+    processor.reset_processing();
+    if let Some(map) = config.tempo_map.clone() {
+        processor.set_tempo_map(Some(map));
+        let transport = TransportState {
+            playing: true,
+            valid: true,
+            ..TransportState::inactive()
+        };
+        processor.set_transport(transport);
+    } else {
+        processor.set_tempo_map(None);
+        processor.set_transport(TransportState::inactive());
+    }
+    processor.set_transport_sample(0);
+
+    let latency_trim = if config.compensate_pdc {
+        processor.latency_samples()
+    } else {
+        0
+    };
+    let tail = tail_mode(processor.plan(), config);
+    let mut block_ramps: Vec<TimedAutomationRamp> = Vec::with_capacity(ramps.len());
+    let result = render_blocks_to_writer(
+        config,
+        events,
+        latency_trim,
+        tail,
+        writer,
+        progress,
+        |block_start, silence, left, right, block_events| {
+            let frames = left.len();
+            let block = AudioBlock {
+                main: Some([&silence[..frames], &silence[..frames]]),
+                sidechain: None,
+                output: [left, right],
+                events: block_events,
+            };
+            block_ramps.clear();
+            for ramp in ramps {
+                if let Some(sliced) = TimedAutomationRamp::slice_for_block(
+                    ramp.start_sample,
+                    ramp.end_sample,
+                    ramp.start_normalized,
+                    ramp.end_normalized,
+                    ramp.curve,
+                    ramp.id,
+                    block_start,
+                    frames,
+                ) {
+                    block_ramps.push(sliced);
+                }
+            }
+            let result = if !block_ramps.is_empty() {
+                processor.process_ramped_automation(
+                    block,
+                    &block_ramps,
+                    AutomationRampResolution::SampleAccurate,
+                )
+            } else if let Some(pool) = pool {
+                processor.process_parallel(pool, block)
+            } else {
+                processor.process(block)
+            };
+            result.map_err(|err| match err {
+                NativeError::Event(ev) => OfflineBounceError::Event(ev),
+                other => OfflineBounceError::InvalidConfig(format!(
+                    "native processor error during offline bounce: {other:?}"
+                )),
+            })
+        },
+    );
+    if !saved_params.is_empty() {
+        for (node, local_id, value) in saved_params {
+            let _ = processor.set_parameter(node, local_id, value);
+        }
+        processor.reset_processing();
+    }
+    result
+}
+
+fn render_blocks_to_writer<F>(
+    config: &OfflineBounceConfig,
+    events: &[TimelineMidiEvent],
+    latency_trim: usize,
+    tail: TailMode,
+    writer: &mut WavWriter,
+    mut progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    mut render_block: F,
+) -> Result<RenderedSummary, OfflineBounceError>
+where
+    F: FnMut(u64, &[f32], &mut [f32], &mut [f32], &[TimedEvent]) -> Result<(), OfflineBounceError>,
+{
     let tail_cap = match &tail {
         TailMode::Fixed(frames) => *frames,
         TailMode::UntilSilent { cap, .. } => *cap,
@@ -563,25 +894,27 @@ fn render_to_writer(
 
         event_buf.clear();
         let block_end_raw = raw_position + frames as u64;
-        while event_index < events.len() && events[event_index].0 < block_end_raw {
-            let (offset, kind) = events[event_index];
-            if offset < raw_position {
+        while event_index < events.len() && events[event_index].sample < block_end_raw {
+            let ev = events[event_index];
+            if ev.sample < raw_position {
                 return Err(OfflineBounceError::InvalidConfig(
                     "timeline events are not monotonically ordered".to_string(),
                 ));
             }
             event_buf.push(TimedEvent {
-                offset: usize::try_from(offset - raw_position).map_err(|_| {
+                offset: usize::try_from(ev.sample - raw_position).map_err(|_| {
                     OfflineBounceError::InvalidConfig("event offset overflow".to_string())
                 })?,
-                node: TIMELINE_EVENT_NODE,
-                kind,
+                node: ev.node,
+                kind: ev.kind,
             });
             event_index += 1;
         }
-        plan.process_with_events(
-            [&silence[..frames], &silence[..frames]],
-            [&mut block_left[..frames], &mut block_right[..frames]],
+        render_block(
+            raw_position,
+            &silence[..frames],
+            &mut block_left[..frames],
+            &mut block_right[..frames],
             &event_buf,
         )?;
         raw_position = block_end_raw;

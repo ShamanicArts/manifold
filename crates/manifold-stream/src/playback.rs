@@ -8,6 +8,7 @@
 //! roles in O(1) with zero allocation, and the old active ring asynchronously
 //! re-seeks to `loop_start` for the next wrap.
 
+use manifold_node::timeline::{FadeCurve, fade_gain};
 use std::mem::size_of;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -427,20 +428,27 @@ impl LoopedPlaybackStream {
             .preroll
             .read_planar(&mut head_views[..channels], wrap_frames);
 
-        let denom = if wrap_frames > 1 {
-            (wrap_frames - 1) as f64
-        } else {
-            1.0
-        };
+        let fade_len = wrap_frames.saturating_sub(1) as u64;
         for frame in 0..wrap_frames {
-            let t = if wrap_frames > 1 {
-                frame as f64 / denom
+            let (w_tail, w_head) = if wrap_frames > 1 {
+                (
+                    f64::from(fade_gain(
+                        frame as u64,
+                        fade_len,
+                        FadeCurve::EqualPower,
+                        false,
+                    )),
+                    f64::from(fade_gain(
+                        frame as u64,
+                        fade_len,
+                        FadeCurve::EqualPower,
+                        true,
+                    )),
+                )
             } else {
-                0.5
+                let half = (0.5 * std::f64::consts::FRAC_PI_2).sin();
+                (half, half)
             };
-            let angle = t * std::f64::consts::FRAC_PI_2;
-            let w_tail = angle.cos();
-            let w_head = angle.sin();
             for channel in 0..channels {
                 let index = channel * stride + frame;
                 let tail = f64::from(self.wrap_output[index]);
@@ -467,7 +475,12 @@ impl LoopedPlaybackStream {
             if pos >= total {
                 break;
             }
-            let t = (pos + 1) as f64 / total as f64;
+            let t = f64::from(fade_gain(
+                (pos + 1) as u64,
+                total as u64,
+                FadeCurve::Linear,
+                true,
+            ));
             let inv = 1.0 - t;
             for (channel_index, channel) in out.iter_mut().enumerate() {
                 let incoming = f64::from(channel[start + frame]);
