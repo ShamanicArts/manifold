@@ -637,6 +637,10 @@ impl GraphDescription {
             tail_samples,
             node_latencies,
             transport: TransportState::inactive(),
+            tempo_map: None,
+            transport_sample: 0,
+            transport_loop_ppq: None,
+            current_transport_span: TransportSpan::inactive(),
             midi_stack: Vec::with_capacity(
                 self.nodes
                     .len()

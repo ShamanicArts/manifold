@@ -57,7 +57,7 @@ use crate::voice::VoiceSynth;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-pub use manifold_node::{GraphError, NodeId, SignalKind, TransportState};
+pub use manifold_node::{GraphError, NodeId, SignalKind, TempoMap, TransportSpan, TransportState};
 pub const MIDI_TRACE_CAPACITY: usize = 32;
 pub const MIDI_OUTPUT_CAPACITY: usize = 1024;
 /// Maximum audio span when any active node has control-modulated parameters,
@@ -1259,6 +1259,10 @@ pub struct ExecutionPlan {
     tail_samples: Option<u32>,
     node_latencies: Vec<usize>,
     transport: TransportState,
+    tempo_map: Option<TempoMap>,
+    transport_sample: u64,
+    transport_loop_ppq: Option<(f64, f64)>,
+    current_transport_span: TransportSpan,
     midi_stack: Vec<(usize, usize, EventKind)>,
     midi_output_events: Vec<TimedEvent>,
     midi_trace: [Option<MidiTraceEntry>; MIDI_TRACE_CAPACITY],
@@ -1359,10 +1363,135 @@ impl ExecutionPlan {
     /// Zero allocation, real-time safe.
     pub fn set_transport(&mut self, transport: TransportState) {
         self.transport = transport;
+        if !transport.valid {
+            self.current_transport_span = TransportSpan::inactive();
+            return;
+        }
+        if self.tempo_map.is_some() {
+            self.sync_transport_from_map();
+        }
     }
 
     pub fn transport(&self) -> TransportState {
         self.transport
+    }
+
+    /// Attach or clear the piecewise tempo/meter map used to evaluate exact
+    /// sub-block transport spans. Off-audio / between blocks; never allocates
+    /// inside process.
+    pub fn set_tempo_map(&mut self, map: Option<TempoMap>) {
+        self.tempo_map = map;
+        if self.tempo_map.is_some() && self.transport.valid {
+            self.sync_transport_from_map();
+        }
+    }
+
+    pub fn tempo_map(&self) -> Option<&TempoMap> {
+        self.tempo_map.as_ref()
+    }
+
+    /// Set or clear the active loop region in quarter-note PPQ. Non-finite or
+    /// non-increasing bounds are normalized to no loop.
+    pub fn set_transport_loop_ppq(&mut self, loop_ppq: Option<(f64, f64)>) {
+        self.transport_loop_ppq = loop_ppq.and_then(|(start, end)| {
+            if start.is_finite() && end.is_finite() && start >= 0.0 && end > start {
+                Some((start, end))
+            } else {
+                None
+            }
+        });
+        if self.tempo_map.is_some() && self.transport.valid {
+            self.sync_transport_from_map();
+        }
+    }
+
+    /// Seek the sample-based transport cursor. When a tempo map is attached and
+    /// transport is valid, immediately refreshes `transport` from the map.
+    pub fn set_transport_sample(&mut self, sample: u64) {
+        self.transport_sample = sample;
+        if self.tempo_map.is_some() && self.transport.valid {
+            self.sync_transport_from_map();
+        }
+    }
+
+    pub fn transport_sample(&self) -> u64 {
+        self.transport_sample
+    }
+
+    /// Transport span computed for the most recent rendered sub-span.
+    pub fn transport_span(&self) -> TransportSpan {
+        self.current_transport_span
+    }
+
+    fn stationary_span_at_cursor(&self) -> Option<TransportSpan> {
+        let map = self.tempo_map.as_ref()?;
+        let mut span = map.span_for_block(
+            self.transport_sample,
+            0,
+            f64::from(self.sample_rate),
+            self.transport_loop_ppq,
+        );
+        // A paused cursor is stationary even when it sits exactly on a loop
+        // boundary (where the right- and left-continuous positions differ).
+        span.start_bpm = map.tempo_at_ppq(span.start_ppq);
+        span.end_bpm = span.start_bpm;
+        span.end_ppq = span.start_ppq;
+        span.loop_wrap_sample = -1;
+        Some(span)
+    }
+
+    fn apply_span_start_to_transport(&mut self, span: TransportSpan) {
+        if !span.valid {
+            return;
+        }
+        self.transport.tempo_bpm = span.start_bpm;
+        self.transport.ppq_position = span.start_ppq;
+        self.transport.bar_start_ppq = span.bar_start_ppq;
+        self.transport.time_sig_num = span.time_sig_num;
+        self.transport.time_sig_den = span.time_sig_den;
+    }
+
+    fn sync_transport_from_map(&mut self) {
+        if let Some(span) = self.stationary_span_at_cursor() {
+            self.apply_span_start_to_transport(span);
+        }
+    }
+
+    pub(super) fn compute_span_for_frames(&mut self, frames: usize) -> TransportSpan {
+        let sample_rate = f64::from(self.sample_rate);
+        if !self.transport.valid || self.tempo_map.is_none() {
+            return self.transport.to_span(frames, sample_rate);
+        }
+        let span = if self.transport.playing {
+            let sample = self.transport_sample;
+            let loop_ppq = self.transport_loop_ppq;
+            self.tempo_map
+                .as_ref()
+                .map(|map| map.span_for_block(sample, frames, sample_rate, loop_ppq))
+                .unwrap_or_else(TransportSpan::inactive)
+        } else {
+            self.stationary_span_at_cursor()
+                .unwrap_or_else(TransportSpan::inactive)
+        };
+        self.apply_span_start_to_transport(span);
+        span
+    }
+
+    fn sync_transport_after_span(&mut self) {
+        let span = self.current_transport_span;
+        if !span.valid {
+            self.sync_transport_from_map();
+            return;
+        }
+        let ppq = span.end_ppq;
+        self.transport.tempo_bpm = span.end_bpm;
+        self.transport.ppq_position = ppq;
+        if let Some(map) = self.tempo_map.as_ref() {
+            let bar = map.bar_beat_at_ppq(ppq);
+            self.transport.bar_start_ppq = bar.bar_start_ppq;
+            self.transport.time_sig_num = bar.numerator;
+            self.transport.time_sig_den = bar.denominator;
+        }
     }
 
     /// Enable or disable universal opt-in zero-CPU idle sleep for bypassed/dry
@@ -1396,11 +1525,15 @@ impl ExecutionPlan {
 
     #[inline]
     pub(super) fn advance_transport(&mut self, frames: usize) {
-        if self.transport.valid
-            && self.transport.playing
-            && self.transport.tempo_bpm.is_finite()
-            && self.transport.tempo_bpm > 0.0
-        {
+        if !(self.transport.valid && self.transport.playing) {
+            return;
+        }
+        if self.tempo_map.is_some() {
+            self.transport_sample = self.transport_sample.saturating_add(frames as u64);
+            self.sync_transport_after_span();
+            return;
+        }
+        if self.transport.tempo_bpm.is_finite() && self.transport.tempo_bpm > 0.0 {
             let seconds = frames as f64 / f64::from(self.sample_rate);
             self.transport.ppq_position += seconds * (self.transport.tempo_bpm / 60.0);
         }
