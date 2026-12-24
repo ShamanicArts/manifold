@@ -1,0 +1,446 @@
+use manifold_node::{MeterPoint, TempoCurve, TempoMap, TempoPoint};
+use manifold_stream::{WarpEngine, WarpError, WarpMap, WarpMarker, WarpMode};
+
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: usize = 2;
+
+fn make_sine_stereo(frames: usize, frequency: f64, amplitude: f64) -> [Vec<f32>; 2] {
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    for frame in 0..frames {
+        let time = frame as f64 / f64::from(SAMPLE_RATE);
+        let phase = 2.0 * std::f64::consts::PI * frequency * time;
+        left.push((phase.sin() * amplitude) as f32);
+        right.push(((phase + 0.7).sin() * amplitude * 0.8) as f32);
+    }
+    [left, right]
+}
+
+fn render_constant_speed(
+    source: &[Vec<f32>; CHANNELS],
+    total_frames: usize,
+    speed: f64,
+    block_pattern: &[usize],
+) -> [Vec<f32>; 2] {
+    let source_frames = source[0].len();
+    let frames_per_beat = speed * f64::from(SAMPLE_RATE);
+    let beat_end = source_frames as f64 / frames_per_beat;
+    let map = WarpMap::new(
+        vec![
+            WarpMarker {
+                beat: 0.0,
+                source_frame: 0.0,
+            },
+            WarpMarker {
+                beat: beat_end,
+                source_frame: source_frames as f64,
+            },
+        ],
+        source_frames as u64,
+    )
+    .unwrap();
+    let tempo = TempoMap::constant(60.0, 4, 4).unwrap();
+    let max_block = block_pattern.iter().copied().max().unwrap_or(512);
+    let mut engine = WarpEngine::new(CHANNELS, f64::from(SAMPLE_RATE), max_block).unwrap();
+    let mut left = Vec::with_capacity(total_frames);
+    let mut right = Vec::with_capacity(total_frames);
+    let mut block_index = 0usize;
+    let mut rendered = 0usize;
+    while rendered < total_frames {
+        let block = block_pattern[block_index % block_pattern.len()]
+            .min(total_frames - rendered)
+            .min(max_block);
+        block_index += 1;
+        let span = tempo.span_for_block(rendered as u64, block, f64::from(SAMPLE_RATE), None);
+        let mut out_l = vec![0.0f32; block];
+        let mut out_r = vec![0.0f32; block];
+        let source_views: [&[f32]; 2] = [&source[0], &source[1]];
+        let mut out_views: [&mut [f32]; 2] = [&mut out_l, &mut out_r];
+        engine
+            .process_block(
+                &source_views,
+                &mut out_views,
+                block,
+                &span,
+                &map,
+                WarpMode::Wsola,
+            )
+            .unwrap();
+        left.extend_from_slice(&out_l);
+        right.extend_from_slice(&out_r);
+        rendered += block;
+    }
+    [left, right]
+}
+
+fn rising_crossing_times(signal: &[f32]) -> Vec<f64> {
+    let mut times = Vec::new();
+    for index in 1..signal.len() {
+        let previous = signal[index - 1];
+        let current = signal[index];
+        if previous <= 0.0 && current > 0.0 {
+            let denominator = f64::from(current - previous);
+            let fraction = if denominator.abs() > 1e-12 {
+                -f64::from(previous) / denominator
+            } else {
+                0.0
+            };
+            times.push(index as f64 - 1.0 + fraction);
+        }
+    }
+    times
+}
+
+fn measured_frequency(signal: &[f32]) -> f64 {
+    let crossings = rising_crossing_times(signal);
+    assert!(crossings.len() > 20, "too few zero crossings");
+    let cycles = (crossings.len() - 1) as f64;
+    let span = crossings[crossings.len() - 1] - crossings[0];
+    cycles * f64::from(SAMPLE_RATE) / span
+}
+
+#[test]
+fn warp_map_validates_and_round_trips() {
+    let total = 96_000u64;
+    let markers = vec![
+        WarpMarker {
+            beat: 0.0,
+            source_frame: 0.0,
+        },
+        WarpMarker {
+            beat: 4.0,
+            source_frame: 12_000.0,
+        },
+        WarpMarker {
+            beat: 8.5,
+            source_frame: 40_000.0,
+        },
+        WarpMarker {
+            beat: 16.0,
+            source_frame: total as f64,
+        },
+    ];
+    let map = WarpMap::new(markers.clone(), total).unwrap();
+    assert_eq!(map.markers().len(), 4);
+    assert_eq!(map.total_source_frames(), total);
+    for marker in &markers {
+        let frame = map.beat_to_source_frame(marker.beat);
+        assert!((frame - marker.source_frame).abs() < 1e-9);
+        let beat = map.source_frame_to_beat(marker.source_frame);
+        assert!((beat - marker.beat).abs() < 1e-9);
+    }
+    for step in 0..=200 {
+        let beat = f64::from(step) * 0.08;
+        let frame = map.beat_to_source_frame(beat);
+        let round_trip = map.source_frame_to_beat(frame);
+        assert!(
+            (round_trip - beat).abs() < 1e-9,
+            "round trip mismatch at beat {beat}: got {round_trip}"
+        );
+    }
+    assert!(map.source_frames_per_beat(2.0) > 0.0);
+    assert_eq!(map.beat_to_source_frame(-5.0), 0.0);
+    assert_eq!(map.beat_to_source_frame(100.0), total as f64);
+    assert_eq!(map.source_frame_to_beat(1.0e9), 16.0);
+    assert!(map.beat_to_source_frame(f64::NAN).is_finite());
+    assert!(map.source_frame_to_beat(f64::INFINITY).is_finite());
+
+    let from_bpm = WarpMap::from_bpm(120.0, 48_000.0, 48_000).unwrap();
+    assert!((from_bpm.beat_to_source_frame(1.0) - 24_000.0).abs() < 1e-9);
+    assert!((from_bpm.source_frames_per_beat(0.5) - 24_000.0).abs() < 1e-9);
+
+    assert_eq!(
+        WarpMap::new(
+            vec![WarpMarker {
+                beat: 0.0,
+                source_frame: 0.0
+            }],
+            total
+        )
+        .unwrap_err(),
+        WarpError::TooFewMarkers
+    );
+    assert_eq!(
+        WarpMap::new(
+            vec![
+                WarpMarker {
+                    beat: 0.0,
+                    source_frame: 0.0,
+                },
+                WarpMarker {
+                    beat: f64::NAN,
+                    source_frame: 1.0,
+                },
+            ],
+            total
+        )
+        .unwrap_err(),
+        WarpError::NonFinite
+    );
+    assert_eq!(
+        WarpMap::new(
+            vec![
+                WarpMarker {
+                    beat: 2.0,
+                    source_frame: 0.0,
+                },
+                WarpMarker {
+                    beat: 1.0,
+                    source_frame: 100.0,
+                },
+            ],
+            total
+        )
+        .unwrap_err(),
+        WarpError::NonMonotonicBeat
+    );
+    assert_eq!(
+        WarpMap::new(
+            vec![
+                WarpMarker {
+                    beat: 0.0,
+                    source_frame: 0.0,
+                },
+                WarpMarker {
+                    beat: 1.0,
+                    source_frame: 100.0,
+                },
+                WarpMarker {
+                    beat: 2.0,
+                    source_frame: 50.0,
+                },
+            ],
+            total
+        )
+        .unwrap_err(),
+        WarpError::NonMonotonicSource
+    );
+    assert_eq!(
+        WarpMap::new(
+            vec![
+                WarpMarker {
+                    beat: 0.0,
+                    source_frame: 0.0,
+                },
+                WarpMarker {
+                    beat: 1.0,
+                    source_frame: total as f64 + 1.0,
+                },
+            ],
+            total
+        )
+        .unwrap_err(),
+        WarpError::OutOfBounds
+    );
+    assert!(WarpMap::from_bpm(0.0, 48_000.0, total).is_err());
+    assert!(WarpMap::from_bpm(120.0, f64::NAN, total).is_err());
+}
+
+#[test]
+fn subnormal_beat_span_keeps_slope_queries_finite() {
+    let subnormal = f64::from_bits(1);
+    assert!(subnormal > 0.0);
+    let total = 100u64;
+    let map = WarpMap::new(
+        vec![
+            WarpMarker {
+                beat: 0.0,
+                source_frame: 0.0,
+            },
+            WarpMarker {
+                beat: subnormal,
+                source_frame: 1.0,
+            },
+        ],
+        total,
+    )
+    .unwrap();
+    let slope = map.source_frames_per_beat(0.0);
+    assert!(slope.is_finite(), "subnormal beat span produced {slope}");
+    assert_eq!(slope, 0.0);
+    assert!(map.beat_to_source_frame(0.0).is_finite());
+    assert!(map.source_frame_to_beat(0.5).is_finite());
+}
+
+#[test]
+fn wsola_stretch_preserves_pitch_unity_and_is_click_free() {
+    let source_frames = 72_000usize;
+    let source = make_sine_stereo(source_frames, 440.0, 0.5);
+    let output_frames = 24_000usize;
+
+    for speed in [1.0f64, 0.75, 1.5] {
+        let rendered = render_constant_speed(&source, output_frames, speed, &[512]);
+        for channel in &rendered {
+            assert!(
+                channel.iter().all(|sample| sample.is_finite()),
+                "non-finite WSOLA output at speed {speed}"
+            );
+        }
+        let left = &rendered[0];
+        let analysis = &left[4_000..20_000];
+        let frequency = measured_frequency(analysis);
+        assert!(
+            (frequency - 440.0).abs() <= 440.0 * 0.03,
+            "speed {speed}: pitch drift, measured {frequency:.2} Hz"
+        );
+        let rms = (analysis.iter().map(|s| s * s).sum::<f32>() / analysis.len() as f32).sqrt();
+        if (speed - 1.0).abs() < 1e-9 {
+            let expected_rms = 0.5 / 2.0f32.sqrt();
+            assert!(
+                (rms - expected_rms).abs() <= expected_rms * 0.1,
+                "1.0x WSOLA RMS {rms} far from unity {expected_rms}"
+            );
+        } else {
+            assert!(
+                (0.2..0.6).contains(&rms),
+                "speed {speed}: unexpected WSOLA RMS {rms}"
+            );
+        }
+        let max_step = left
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_step < 0.12,
+            "speed {speed}: WSOLA discontinuity {max_step} exceeded bound"
+        );
+    }
+
+    // Silence and short/edge-clamped sources must stay strictly finite.
+    let silence = [vec![0.0f32; 8_192], vec![0.0f32; 8_192]];
+    let rendered_silence = render_constant_speed(&silence, 4_096, 1.0, &[512]);
+    for channel in &rendered_silence {
+        assert!(channel.iter().all(|s| s.is_finite()));
+        assert!(channel.iter().all(|s| s.abs() < 1e-6));
+    }
+    let short = [vec![0.1f32; 64], vec![-0.1f32; 64]];
+    let rendered_short = render_constant_speed(&short, 2_048, 1.5, &[128, 256]);
+    for channel in &rendered_short {
+        assert!(channel.iter().all(|s| s.is_finite()));
+    }
+}
+
+#[test]
+fn warp_engine_follows_tempo_map_ramp_across_partitions() {
+    let total_source = 96_000u64;
+    let source = make_sine_stereo(total_source as usize, 220.0, 0.3);
+    let tempo = TempoMap::new(
+        vec![
+            TempoPoint {
+                ppq: 0.0,
+                bpm: 90.0,
+                curve: TempoCurve::Linear,
+            },
+            TempoPoint {
+                ppq: 8.0,
+                bpm: 150.0,
+                curve: TempoCurve::Step,
+            },
+        ],
+        vec![MeterPoint {
+            ppq: 0.0,
+            numerator: 4,
+            denominator: 4,
+        }],
+    )
+    .unwrap();
+    let warp = WarpMap::new(
+        vec![
+            WarpMarker {
+                beat: 0.0,
+                source_frame: 0.0,
+            },
+            WarpMarker {
+                beat: 4.0,
+                source_frame: 24_000.0,
+            },
+            WarpMarker {
+                beat: 8.0,
+                source_frame: 48_000.0,
+            },
+            WarpMarker {
+                beat: 16.0,
+                source_frame: total_source as f64,
+            },
+        ],
+        total_source,
+    )
+    .unwrap();
+
+    let total_frames = 1_024usize;
+    let render = |pattern: &[usize], mode: WarpMode| -> [Vec<f32>; 2] {
+        let max_block = pattern.iter().copied().max().unwrap_or(512);
+        let mut engine = WarpEngine::new(CHANNELS, f64::from(SAMPLE_RATE), max_block).unwrap();
+        let mut left = Vec::with_capacity(total_frames);
+        let mut right = Vec::with_capacity(total_frames);
+        let mut rendered = 0usize;
+        let mut index = 0usize;
+        while rendered < total_frames {
+            let block = pattern[index % pattern.len()].min(total_frames - rendered);
+            index += 1;
+            let span = tempo.span_for_block(rendered as u64, block, f64::from(SAMPLE_RATE), None);
+            assert!(span.valid);
+            let mut out_l = vec![0.0f32; block];
+            let mut out_r = vec![0.0f32; block];
+            let source_views: [&[f32]; 2] = [&source[0], &source[1]];
+            let mut out_views: [&mut [f32]; 2] = [&mut out_l, &mut out_r];
+            engine
+                .process_block(&source_views, &mut out_views, block, &span, &warp, mode)
+                .unwrap();
+            left.extend_from_slice(&out_l);
+            right.extend_from_slice(&out_r);
+            rendered += block;
+        }
+        [left, right]
+    };
+
+    let whole_partition = render(&[512], WarpMode::Varispeed);
+    let split_pattern = [17usize, 64, 113, 29, 128, 161];
+    let split_partition = render(&split_pattern, WarpMode::Varispeed);
+    let mut max_diff = 0.0f32;
+    for channel in 0..CHANNELS {
+        assert!(
+            whole_partition[channel]
+                .iter()
+                .all(|sample| sample.is_finite())
+        );
+        for (a, b) in whole_partition[channel]
+            .iter()
+            .zip(&split_partition[channel])
+        {
+            max_diff = max_diff.max((a - b).abs());
+        }
+    }
+    assert!(
+        max_diff < 1e-4,
+        "varispeed partition mismatch max diff {max_diff}"
+    );
+
+    let wsola_whole = render(&[512], WarpMode::Wsola);
+    let wsola_split = render(&split_pattern, WarpMode::Wsola);
+    for channel in 0..CHANNELS {
+        assert!(wsola_whole[channel].iter().all(|sample| sample.is_finite()));
+        assert!(wsola_split[channel].iter().all(|sample| sample.is_finite()));
+    }
+
+    // Exact marker alignment through a mid-block loop wrap.
+    let mut wrapped_span = tempo.span_for_block(0, 64, f64::from(SAMPLE_RATE), Some((0.0, 0.25)));
+    wrapped_span.loop_wrap_sample = 32;
+    let mut engine = WarpEngine::new(CHANNELS, f64::from(SAMPLE_RATE), 64).unwrap();
+    let mut out_l = vec![0.0f32; 64];
+    let mut out_r = vec![0.0f32; 64];
+    let source_views: [&[f32]; 2] = [&source[0], &source[1]];
+    let mut out_views: [&mut [f32]; 2] = [&mut out_l, &mut out_r];
+    engine
+        .process_block(
+            &source_views,
+            &mut out_views,
+            64,
+            &wrapped_span,
+            &warp,
+            WarpMode::Varispeed,
+        )
+        .unwrap();
+    assert!(out_l.iter().all(|sample| sample.is_finite()));
+    assert!(out_r.iter().all(|sample| sample.is_finite()));
+}
