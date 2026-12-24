@@ -186,7 +186,6 @@ impl VoiceSynth {
                     self.event(EventKind::NoteOff { channel, note });
                     return;
                 }
-                let active_before = self.active_voices();
                 let slot = self
                     .voices
                     .iter()
@@ -216,8 +215,8 @@ impl VoiceSynth {
                             .unwrap_or(0)
                     });
                 let prev = self.voices[slot];
-                if prev.stage != Stage::Off && active_before > 0 {
-                    let prev_contrib = prev.last_raw * self.level / (active_before as f32).sqrt();
+                if prev.stage != Stage::Off {
+                    let prev_contrib = prev.last_raw * self.level;
                     self.declick_level = (self.declick_level + prev_contrib).clamp(-2.0, 2.0);
                 }
                 self.serial = self.serial.wrapping_add(1);
@@ -395,7 +394,7 @@ impl VoiceSynth {
             self.declick_level = 0.0;
         }
         if count > 0 {
-            sum * self.level / (count as f32).sqrt() + declick
+            sum * self.level + declick
         } else {
             declick
         }
@@ -472,7 +471,7 @@ impl VoiceSynth {
             self.voices[idx].stage == Stage::Sustain && self.voices[idx].note_brightness == 0.0
         });
         if all_sustain {
-            let norm = master / (active_len as f32).sqrt();
+            let norm = master;
             left[..frames].fill(0.0);
             let mut cursor = 0usize;
             while cursor < active_len {
@@ -596,7 +595,7 @@ impl VoiceSynth {
                 self.declick_level = 0.0;
             }
             let out = if count > 0 {
-                sum * master / (count as f32).sqrt() + dc * std::f32::consts::FRAC_1_SQRT_2
+                sum * master + dc * std::f32::consts::FRAC_1_SQRT_2
             } else {
                 dc * std::f32::consts::FRAC_1_SQRT_2
             };
@@ -806,5 +805,107 @@ mod tests {
             poly_ratio < naive_ratio - 20.0,
             "PolyBLEP must cut 2240 Hz fold-back alias by >20 dB: naive={naive_ratio:.1} dB, polyblep={poly_ratio:.1} dB"
         );
+    }
+
+    #[test]
+    fn adding_and_releasing_second_note_does_not_step_or_duck_held_note() {
+        let sr = 48_000.0;
+        let setup = || {
+            let mut s = VoiceSynth::new(sr);
+            s.set_parameter(0, 0.0); // sine
+            s.set_parameter(1, 0.002); // 2 ms attack
+            s.set_parameter(3, 1.0); // full sustain
+            s.set_parameter(4, 0.005); // 5 ms release
+            s.set_parameter(5, 0.25); // default headroom level
+            s
+        };
+
+        // 1. Sample-by-sample check: holding C4 while triggering a quiet E4 (vel=1)
+        //    must NOT drop C4 by 3 dB on NoteOn or pop +3 dB when E4 reaches Stage::Off.
+        let mut solo = setup();
+        let mut duo = setup();
+        let c4 = EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        };
+        solo.event(c4);
+        duo.event(c4);
+        let mut prev_duo = 0.0f32;
+        for _ in 0..512 {
+            let _ = solo.process_sample();
+            prev_duo = duo.process_sample();
+        }
+        // Trigger E4 at velocity=1: contribution is tiny, so any 1/sqrt(2) step on C4 stands out.
+        duo.event(EventKind::NoteOn {
+            channel: 0,
+            note: 64,
+            velocity: 1,
+        });
+        assert_eq!(duo.active_voices(), 2);
+        let after_on = duo.process_sample();
+        let ref_on = solo.process_sample();
+        assert!(
+            (after_on - ref_on).abs() < 0.005,
+            "held note must not duck when 2nd note starts: duo={after_on:.5} solo={ref_on:.5} prev={prev_duo:.5}"
+        );
+        // Advance, then release E4 and run past Stage::Off; held C4 must match solo with zero pop.
+        for _ in 0..256 {
+            let _ = solo.process_sample();
+            let _ = duo.process_sample();
+        }
+        duo.event(EventKind::NoteOff {
+            channel: 0,
+            note: 64,
+        });
+        let mut max_step_err = 0.0f32;
+        for _ in 0..1024 {
+            let r = solo.process_sample();
+            let d = duo.process_sample();
+            max_step_err = max_step_err.max((d - r).abs());
+        }
+        assert_eq!(duo.active_voices(), 1);
+        assert!(
+            max_step_err < 0.005,
+            "held note must not jump when 2nd note finishes releasing (max_err={max_step_err:.5})"
+        );
+        // After E4 is completely Off, duo and solo must match bit-for-bit on held C4.
+        for _ in 0..128 {
+            assert_eq!(
+                duo.process_sample().to_bits(),
+                solo.process_sample().to_bits()
+            );
+        }
+
+        // 2. Block renderer linear superposition check: process_block(C4 + G4) == C4 + G4.
+        let mut s_c4 = setup();
+        let mut s_g4 = setup();
+        let mut s_both = setup();
+        let g4 = EventKind::NoteOn {
+            channel: 0,
+            note: 67,
+            velocity: 100,
+        };
+        s_c4.event(c4);
+        s_both.event(c4);
+        let (mut l1, mut r1) = ([0.0f32; 256], [0.0f32; 256]);
+        let (mut l2, mut r2) = ([0.0f32; 256], [0.0f32; 256]);
+        let (mut lb, mut rb) = ([0.0f32; 256], [0.0f32; 256]);
+        s_c4.process_block(&mut l1, &mut r1);
+        s_both.process_block(&mut lb, &mut rb);
+        // Add G4 mid-hold; block output must equal exact linear sum of independent voices.
+        s_g4.event(g4);
+        s_both.event(g4);
+        s_c4.process_block(&mut l1, &mut r1);
+        s_g4.process_block(&mut l2, &mut r2);
+        s_both.process_block(&mut lb, &mut rb);
+        for i in 0..256 {
+            assert!(
+                (lb[i] - (l1[i] + l2[i])).abs() < 1e-6 && (rb[i] - (r1[i] + r2[i])).abs() < 1e-6,
+                "block superposition broken at frame {i}: both={} sum={}",
+                lb[i],
+                l1[i] + l2[i]
+            );
+        }
     }
 }

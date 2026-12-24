@@ -936,7 +936,7 @@ mod kernel;
 mod parallel;
 
 use parallel::ParallelDag;
-pub use parallel::{AudioWorkerPool, DagRunScratch};
+pub use parallel::{AudioThreadPriority, AudioWorkerConfig, AudioWorkerPool, DagRunScratch};
 
 use kernel::Kernel;
 
