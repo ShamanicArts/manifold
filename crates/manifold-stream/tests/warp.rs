@@ -444,3 +444,52 @@ fn warp_engine_follows_tempo_map_ramp_across_partitions() {
     assert!(out_l.iter().all(|sample| sample.is_finite()));
     assert!(out_r.iter().all(|sample| sample.is_finite()));
 }
+
+#[test]
+fn varispeed_loop_wrap_and_mode_switch_are_click_free() {
+    // Non-integer-cycle tone so raw sample[end] != sample[0] by a large step (~0.5).
+    let source_frames = 48_000usize;
+    let source = make_sine_stereo(source_frames, 164.81, 0.5);
+    let map = WarpMap::from_bpm(120.0, f64::from(SAMPLE_RATE), source_frames as u64).unwrap();
+    let tempo = TempoMap::constant(96.0, 4, 4).unwrap();
+    let mut engine = WarpEngine::new(CHANNELS, f64::from(SAMPLE_RATE), 256).unwrap();
+
+    // Render across a full 2-beat loop wrap (1.25 s @ 96 BPM -> 60_000 frames) plus a live mode switch.
+    let mut out_l = Vec::with_capacity(70_000);
+    let mut rendered = 0usize;
+    while rendered < 70_000 {
+        let block = 256usize.min(70_000 - rendered);
+        let span = tempo.span_for_block(
+            rendered as u64,
+            block,
+            f64::from(SAMPLE_RATE),
+            Some((0.0, 2.0)),
+        );
+        let mode = if rendered >= 65_000 {
+            WarpMode::Wsola
+        } else {
+            WarpMode::Varispeed
+        };
+        let mut bl = vec![0.0f32; block];
+        let mut br = vec![0.0f32; block];
+        let src_views: [&[f32]; 2] = [&source[0], &source[1]];
+        let mut out_views: [&mut [f32]; 2] = [&mut bl, &mut br];
+        engine
+            .process_block(&src_views, &mut out_views, block, &span, &map, mode)
+            .unwrap();
+        out_l.extend_from_slice(&bl);
+        rendered += block;
+    }
+
+    assert!(out_l.iter().all(|s| s.is_finite()));
+    // Natural peak derivative of 164.81 Hz amp 0.5 sine at 0.8x speed is ~0.0086/sample.
+    // Without de-clicking, the loop wrap creates a >0.25 step cliff!
+    let max_step = out_l
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_step < 0.03,
+        "varispeed loop wrap or mode switch clicked with max_step={max_step:.5}"
+    );
+}
