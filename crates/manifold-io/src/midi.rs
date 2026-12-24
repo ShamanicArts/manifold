@@ -1,0 +1,660 @@
+//! Hardware MIDI I/O ports, lock-free SPSC input queue, sample-accurate block
+//! alignment, and hot-plug note-ownership cleanup.
+//!
+//! The hardware callback pushes fixed-size [`RawMidiPacket`]s into a preallocated
+//! SPSC ring. The audio thread peeks and drains packets into sample-offset
+//! [`TimedEvent`]s without allocating or locking. Disconnecting a device
+//! synthesizes `NoteOff` for every owned note and releases every held sustain
+//! pedal so unplugging hardware can never leave stuck notes.
+
+use std::cell::{Cell, UnsafeCell};
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use manifold_core::events::{EventKind, TimedEvent};
+use manifold_node::NodeId;
+
+/// Maximum number of release events emitted by a single device disconnect:
+/// every note on every channel plus every channel's sustain pedal.
+pub const MAX_DEVICE_DISCONNECT_EVENTS: usize = 16 * 128 + 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiPortInfo {
+    pub id: String,
+    pub name: String,
+    pub is_input: bool,
+    pub connected: bool,
+}
+
+/// Fixed-size MIDI packet. Copy with zero heap allocation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawMidiPacket {
+    pub timestamp_ns: u64,
+    pub len: u8,
+    pub bytes: [u8; 3],
+}
+
+impl RawMidiPacket {
+    pub fn from_bytes(timestamp_ns: u64, bytes: &[u8]) -> Self {
+        let mut packet = Self {
+            timestamp_ns,
+            len: bytes.len().min(3) as u8,
+            bytes: [0; 3],
+        };
+        for (slot, byte) in packet.bytes.iter_mut().zip(bytes.iter()) {
+            *slot = *byte;
+        }
+        packet
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MidiIoError {
+    PortNotFound(String),
+    AlreadyConnected(String),
+    NotConnected(String),
+}
+
+impl fmt::Display for MidiIoError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PortNotFound(id) => write!(formatter, "MIDI port not found: {id}"),
+            Self::AlreadyConnected(id) => write!(formatter, "MIDI port already connected: {id}"),
+            Self::NotConnected(id) => write!(formatter, "MIDI port is not connected: {id}"),
+        }
+    }
+}
+
+impl std::error::Error for MidiIoError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MidiHotPlugEvent {
+    PortConnected(MidiPortInfo),
+    PortDisconnected(MidiPortInfo),
+}
+
+/// Port implemented by OS MIDI backends.
+pub trait MidiIoBackend {
+    fn enumerate_ports(&self) -> Result<Vec<MidiPortInfo>, MidiIoError>;
+    fn connect_port(&mut self, port_id: &str) -> Result<(), MidiIoError>;
+    fn disconnect_port(&mut self, port_id: &str) -> Result<(), MidiIoError>;
+    /// Append pending hot-plug notifications to `out` and return how many were
+    /// appended.
+    fn drain_hotplug_events(&mut self, out: &mut Vec<MidiHotPlugEvent>) -> usize;
+}
+
+/// In-memory [`MidiIoBackend`] and port registry for hosts and deterministic tests.
+#[derive(Clone, Debug, Default)]
+pub struct MidiPortRegistry {
+    ports: Vec<MidiPortInfo>,
+    events: Vec<MidiHotPlugEvent>,
+}
+
+impl MidiPortRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_ports(ports: Vec<MidiPortInfo>) -> Self {
+        Self {
+            ports,
+            events: Vec::new(),
+        }
+    }
+
+    /// Insert a port without emitting a hot-plug event (initial enumeration).
+    pub fn insert_port(&mut self, info: MidiPortInfo) {
+        if let Some(existing) = self.ports.iter_mut().find(|port| port.id == info.id) {
+            *existing = info;
+        } else {
+            self.ports.push(info);
+        }
+    }
+
+    /// Simulate plugging in or updating a port; emits [`MidiHotPlugEvent::PortConnected`].
+    pub fn hot_plug_port(&mut self, mut info: MidiPortInfo) {
+        info.connected = false;
+        self.insert_port(info.clone());
+        self.events.push(MidiHotPlugEvent::PortConnected(info));
+    }
+
+    /// Simulate unplugging a port; emits [`MidiHotPlugEvent::PortDisconnected`].
+    pub fn remove_port(&mut self, port_id: &str) -> Option<MidiPortInfo> {
+        let index = self.ports.iter().position(|port| port.id == port_id)?;
+        let mut removed = self.ports.remove(index);
+        removed.connected = false;
+        self.events
+            .push(MidiHotPlugEvent::PortDisconnected(removed.clone()));
+        Some(removed)
+    }
+}
+
+impl MidiIoBackend for MidiPortRegistry {
+    fn enumerate_ports(&self) -> Result<Vec<MidiPortInfo>, MidiIoError> {
+        Ok(self.ports.clone())
+    }
+
+    fn connect_port(&mut self, port_id: &str) -> Result<(), MidiIoError> {
+        let port = self
+            .ports
+            .iter_mut()
+            .find(|port| port.id == port_id)
+            .ok_or_else(|| MidiIoError::PortNotFound(port_id.to_string()))?;
+        if port.connected {
+            return Err(MidiIoError::AlreadyConnected(port_id.to_string()));
+        }
+        port.connected = true;
+        Ok(())
+    }
+
+    fn disconnect_port(&mut self, port_id: &str) -> Result<(), MidiIoError> {
+        let port = self
+            .ports
+            .iter_mut()
+            .find(|port| port.id == port_id)
+            .ok_or_else(|| MidiIoError::PortNotFound(port_id.to_string()))?;
+        if !port.connected {
+            return Err(MidiIoError::NotConnected(port_id.to_string()));
+        }
+        port.connected = false;
+        Ok(())
+    }
+
+    fn drain_hotplug_events(&mut self, out: &mut Vec<MidiHotPlugEvent>) -> usize {
+        let count = self.events.len();
+        out.append(&mut self.events);
+        count
+    }
+}
+
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+struct MidiInputRing {
+    slots: Box<[UnsafeCell<RawMidiPacket>]>,
+    head: CachePadded<AtomicUsize>,
+    tail: CachePadded<AtomicUsize>,
+    mask: usize,
+    capacity: usize,
+}
+
+// SAFETY: `head` is written only by the single consumer and `tail` only by the
+// single producer. Slots are initialized with `RawMidiPacket` before publication
+// via the release/acquire cursor pair, and each slot is read/written by only one
+// side for any given cursor range.
+unsafe impl Sync for MidiInputRing {}
+
+struct ProducerMarker(PhantomData<Cell<()>>);
+struct ConsumerMarker(PhantomData<Cell<()>>);
+
+/// Factory for a lock-free SPSC MIDI input ring.
+pub struct MidiInputQueue;
+
+impl MidiInputQueue {
+    // Factory returns the disjoint producer/consumer halves rather than Self.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(capacity: usize) -> (MidiInputProducer, MidiInputConsumer) {
+        let capacity = capacity.max(1).next_power_of_two();
+        let slots = (0..capacity)
+            .map(|_| UnsafeCell::new(RawMidiPacket::default()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let ring = Arc::new(MidiInputRing {
+            slots,
+            head: CachePadded(AtomicUsize::new(0)),
+            tail: CachePadded(AtomicUsize::new(0)),
+            mask: capacity - 1,
+            capacity,
+        });
+        (
+            MidiInputProducer {
+                ring: ring.clone(),
+                _marker: ProducerMarker(PhantomData),
+            },
+            MidiInputConsumer {
+                ring,
+                _marker: ConsumerMarker(PhantomData),
+            },
+        )
+    }
+}
+
+/// Single-producer handle for pushing hardware MIDI packets. `Send + !Sync + !Clone`.
+pub struct MidiInputProducer {
+    ring: Arc<MidiInputRing>,
+    _marker: ProducerMarker,
+}
+
+impl MidiInputProducer {
+    pub fn capacity(&self) -> usize {
+        self.ring.capacity
+    }
+
+    pub fn len(&self) -> usize {
+        let tail = self.ring.tail.0.load(Ordering::Relaxed);
+        let head = self.ring.head.0.load(Ordering::Acquire);
+        tail.wrapping_sub(head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.len() >= self.ring.capacity
+    }
+
+    /// Push one packet. Returns `Err(packet)` when the ring is full; cursors are
+    /// never rewound.
+    pub fn try_push(&mut self, packet: RawMidiPacket) -> Result<(), RawMidiPacket> {
+        let tail = self.ring.tail.0.load(Ordering::Relaxed);
+        let head = self.ring.head.0.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) >= self.ring.capacity {
+            return Err(packet);
+        }
+        let index = tail & self.ring.mask;
+        // SAFETY: single producer owns this slot until tail is published.
+        unsafe {
+            let slot = self.ring.slots.get_unchecked(index).get();
+            *slot = packet;
+        }
+        self.ring
+            .tail
+            .0
+            .store(tail.wrapping_add(1), Ordering::Release);
+        Ok(())
+    }
+}
+
+/// Single-consumer handle with peekable access for deferring future packets.
+/// `Send + !Sync + !Clone`.
+pub struct MidiInputConsumer {
+    ring: Arc<MidiInputRing>,
+    _marker: ConsumerMarker,
+}
+
+impl MidiInputConsumer {
+    pub fn capacity(&self) -> usize {
+        self.ring.capacity
+    }
+
+    pub fn len(&self) -> usize {
+        let head = self.ring.head.0.load(Ordering::Relaxed);
+        let tail = self.ring.tail.0.load(Ordering::Acquire);
+        tail.wrapping_sub(head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Inspect the oldest packet without advancing the consumer cursor.
+    pub fn try_peek(&self) -> Option<RawMidiPacket> {
+        let head = self.ring.head.0.load(Ordering::Relaxed);
+        let tail = self.ring.tail.0.load(Ordering::Acquire);
+        if head == tail {
+            return None;
+        }
+        let index = head & self.ring.mask;
+        // SAFETY: slot was published before tail advanced and cannot be
+        // overwritten until this consumer advances head.
+        Some(unsafe { *self.ring.slots.get_unchecked(index).get() })
+    }
+
+    /// Remove and return the oldest packet, advancing the monotonic head cursor.
+    pub fn try_pop(&mut self) -> Option<RawMidiPacket> {
+        let head = self.ring.head.0.load(Ordering::Relaxed);
+        let tail = self.ring.tail.0.load(Ordering::Acquire);
+        if head == tail {
+            return None;
+        }
+        let index = head & self.ring.mask;
+        // SAFETY: see `try_peek`; single consumer advances head monotonically.
+        let packet = unsafe { *self.ring.slots.get_unchecked(index).get() };
+        self.ring
+            .head
+            .0
+            .store(head.wrapping_add(1), Ordering::Release);
+        Some(packet)
+    }
+}
+
+const DLL_ALPHA: f64 = 0.25;
+
+/// Smoothed delay-locked loop estimating `host_time_ns - hardware_time_ns`.
+///
+/// The full-magnitude epoch anchor is kept in `i128`; only the small residual
+/// correction is filtered in `f64`, preserving nanosecond precision on real
+/// monotonic clocks near `1_798_000_000_000_000_000 ns`.
+#[derive(Clone, Copy, Debug)]
+pub struct ClockOffsetEstimator {
+    base_offset_ns: i128,
+    residual_ns: f64,
+    anchors: u64,
+}
+
+impl ClockOffsetEstimator {
+    pub fn new(initial_offset_ns: i64) -> Self {
+        Self {
+            base_offset_ns: initial_offset_ns as i128,
+            residual_ns: 0.0,
+            anchors: 0,
+        }
+    }
+
+    pub fn set_offset_ns(&mut self, offset_ns: i64) {
+        self.base_offset_ns = offset_ns as i128;
+        self.residual_ns = 0.0;
+        self.anchors = 0;
+    }
+
+    pub fn offset_ns_i128(&self) -> i128 {
+        self.base_offset_ns + self.residual_ns.round() as i128
+    }
+
+    pub fn offset_ns(&self) -> i64 {
+        self.offset_ns_i128()
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64
+    }
+
+    pub fn offset_ns_f64(&self) -> f64 {
+        self.base_offset_ns as f64 + self.residual_ns
+    }
+
+    pub fn anchors(&self) -> u64 {
+        self.anchors
+    }
+
+    /// Feed a hardware-clock timestamp paired with a host-clock timestamp.
+    /// The first anchor locks directly in `i128`; later anchors low-pass only
+    /// the small residual smoothly.
+    pub fn observe(&mut self, hardware_timestamp_ns: u64, host_timestamp_ns: u64) {
+        let raw_offset_i128 = host_timestamp_ns as i128 - hardware_timestamp_ns as i128;
+        if self.anchors == 0 {
+            self.base_offset_ns = raw_offset_i128;
+            self.residual_ns = 0.0;
+        } else {
+            let residual = (raw_offset_i128 - self.base_offset_ns) as f64;
+            self.residual_ns += DLL_ALPHA * (residual - self.residual_ns);
+        }
+        self.anchors = self.anchors.saturating_add(1);
+    }
+}
+
+fn ns_to_frames_round(relative_ns: i128, sample_rate: u32) -> i128 {
+    let numerator = relative_ns * sample_rate as i128;
+    let denominator = 1_000_000_000i128;
+    if numerator >= 0 {
+        (numerator + denominator / 2) / denominator
+    } else {
+        -((-numerator + denominator / 2) / denominator)
+    }
+}
+
+/// Converts hardware-timestamped MIDI packets into sample-offset
+/// [`TimedEvent`]s and owns note/pedal state for hot-plug safety.
+pub struct MidiBlockAligner {
+    sample_rate: u32,
+    target_node: NodeId,
+    clock: ClockOffsetEstimator,
+    active_notes: [u128; 16],
+    sustain_held: u16,
+}
+
+impl MidiBlockAligner {
+    pub fn new(sample_rate: u32, target_node: NodeId) -> Self {
+        Self {
+            sample_rate: sample_rate.max(1),
+            target_node,
+            clock: ClockOffsetEstimator::new(0),
+            active_notes: [0; 16],
+            sustain_held: 0,
+        }
+    }
+
+    pub fn with_clock_offset_ns(mut self, offset_ns: i64) -> Self {
+        self.clock.set_offset_ns(offset_ns);
+        self
+    }
+
+    pub fn set_clock_offset_ns(&mut self, offset_ns: i64) {
+        self.clock.set_offset_ns(offset_ns);
+    }
+
+    pub fn clock_offset_ns(&self) -> i64 {
+        self.clock.offset_ns()
+    }
+
+    pub fn calibrate_clock(&mut self, hardware_timestamp_ns: u64, host_timestamp_ns: u64) {
+        self.clock.observe(hardware_timestamp_ns, host_timestamp_ns);
+    }
+
+    pub fn clock_estimator(&self) -> &ClockOffsetEstimator {
+        &self.clock
+    }
+
+    pub fn target_node(&self) -> NodeId {
+        self.target_node
+    }
+
+    pub fn held_note_count(&self) -> u32 {
+        self.active_notes.iter().map(|bits| bits.count_ones()).sum()
+    }
+
+    pub fn sustain_held(&self) -> u16 {
+        self.sustain_held
+    }
+
+    fn frame_offset_for_timestamp(&self, hardware_timestamp_ns: u64, block_start_ns: u64) -> i128 {
+        let host_timestamp_ns = hardware_timestamp_ns as i128 + self.clock.offset_ns_i128();
+        let relative_ns = host_timestamp_ns - block_start_ns as i128;
+        ns_to_frames_round(relative_ns, self.sample_rate)
+    }
+
+    fn set_note_held(&mut self, channel: u8, note: u8) {
+        if channel < 16 && note < 128 {
+            self.active_notes[channel as usize] |= 1u128 << note;
+        }
+    }
+
+    fn clear_note_held(&mut self, channel: u8, note: u8) {
+        if channel < 16 && note < 128 {
+            self.active_notes[channel as usize] &= !(1u128 << note);
+        }
+    }
+
+    /// Drain all packets that belong to the current block into `out`, returning
+    /// the number of events written. Packets scheduled past `block_frames` are
+    /// left at the head of the peekable queue for the next block. Late packets
+    /// clamp to offset `0`.
+    pub fn drain_into_block(
+        &mut self,
+        consumer: &mut MidiInputConsumer,
+        block_start_ns: u64,
+        block_frames: usize,
+        out: &mut [TimedEvent],
+    ) -> usize {
+        if block_frames == 0 {
+            return 0;
+        }
+        let mut written = 0usize;
+        while written < out.len() {
+            let Some(packet) = consumer.try_peek() else {
+                break;
+            };
+            let frame_offset = self.frame_offset_for_timestamp(packet.timestamp_ns, block_start_ns);
+            if frame_offset >= block_frames as i128 {
+                break;
+            }
+            let offset = if frame_offset <= 0 {
+                0
+            } else {
+                frame_offset as usize
+            };
+            if consumer.try_pop().is_none() {
+                break;
+            }
+            if let Some(event) = self.decode_packet(packet, offset) {
+                out[written] = event;
+                written += 1;
+            }
+        }
+        for index in 1..written {
+            let mut cursor = index;
+            while cursor > 0 && out[cursor - 1].offset > out[cursor].offset {
+                out.swap(cursor - 1, cursor);
+                cursor -= 1;
+            }
+        }
+        written
+    }
+
+    fn decode_packet(&mut self, packet: RawMidiPacket, offset: usize) -> Option<TimedEvent> {
+        let len = (packet.len as usize).min(3);
+        if len == 0 {
+            return None;
+        }
+        let bytes = packet.bytes;
+        let status = bytes[0];
+        if !(0x80..0xF0).contains(&status) {
+            return None;
+        }
+        let channel = status & 0x0F;
+        let kind = match status & 0xF0 {
+            0x80 => {
+                if len < 3 {
+                    return None;
+                }
+                let note = bytes[1] & 0x7F;
+                self.clear_note_held(channel, note);
+                EventKind::NoteOff { channel, note }
+            }
+            0x90 => {
+                if len < 3 {
+                    return None;
+                }
+                let note = bytes[1] & 0x7F;
+                let velocity = bytes[2] & 0x7F;
+                if velocity == 0 {
+                    self.clear_note_held(channel, note);
+                    EventKind::NoteOff { channel, note }
+                } else {
+                    self.set_note_held(channel, note);
+                    EventKind::NoteOn {
+                        channel,
+                        note,
+                        velocity,
+                    }
+                }
+            }
+            0xA0 => {
+                if len < 3 {
+                    return None;
+                }
+                EventKind::PolyPressure {
+                    channel,
+                    note: bytes[1] & 0x7F,
+                    pressure: bytes[2] & 0x7F,
+                }
+            }
+            0xB0 => {
+                if len < 3 {
+                    return None;
+                }
+                let controller = bytes[1] & 0x7F;
+                let value = bytes[2] & 0x7F;
+                if controller == 64 {
+                    if value >= 64 {
+                        self.sustain_held |= 1u16 << channel;
+                    } else {
+                        self.sustain_held &= !(1u16 << channel);
+                    }
+                }
+                if controller == 120 || controller == 123 {
+                    self.active_notes[channel as usize] = 0;
+                }
+                if controller == 120 || controller == 121 {
+                    self.sustain_held &= !(1u16 << channel);
+                }
+                EventKind::ControlChange {
+                    channel,
+                    controller,
+                    value,
+                }
+            }
+            0xD0 => {
+                if len < 2 {
+                    return None;
+                }
+                EventKind::ChannelPressure {
+                    channel,
+                    pressure: bytes[1] & 0x7F,
+                }
+            }
+            0xE0 => {
+                if len < 3 {
+                    return None;
+                }
+                let value = (bytes[1] & 0x7F) as u16 | (((bytes[2] & 0x7F) as u16) << 7);
+                EventKind::PitchBend { channel, value }
+            }
+            _ => return None,
+        };
+        Some(TimedEvent {
+            offset,
+            node: self.target_node,
+            kind,
+        })
+    }
+
+    /// Synthesize immediate `NoteOff` events for every held note and `CC 64=0`
+    /// for every held sustain pedal, clearing ownership as events are written.
+    /// Returns the number of events written.
+    pub fn on_device_disconnected(&mut self, out: &mut [TimedEvent]) -> usize {
+        let mut written = 0usize;
+        for channel in 0..16usize {
+            loop {
+                let bits = self.active_notes[channel];
+                if bits == 0 {
+                    break;
+                }
+                if written >= out.len() {
+                    return written;
+                }
+                let note = bits.trailing_zeros() as u8;
+                self.active_notes[channel] &= !(1u128 << note);
+                out[written] = TimedEvent {
+                    offset: 0,
+                    node: self.target_node,
+                    kind: EventKind::NoteOff {
+                        channel: channel as u8,
+                        note,
+                    },
+                };
+                written += 1;
+            }
+        }
+        for channel in 0..16usize {
+            let mask = 1u16 << channel;
+            if self.sustain_held & mask != 0 {
+                if written >= out.len() {
+                    return written;
+                }
+                self.sustain_held &= !mask;
+                out[written] = TimedEvent {
+                    offset: 0,
+                    node: self.target_node,
+                    kind: EventKind::ControlChange {
+                        channel: channel as u8,
+                        controller: 64,
+                        value: 0,
+                    },
+                };
+                written += 1;
+            }
+        }
+        written
+    }
+}

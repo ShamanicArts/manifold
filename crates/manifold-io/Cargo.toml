@@ -1,0 +1,16 @@
+[package]
+name = "manifold-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MIT-clean opt-in host audio and MIDI I/O ports, lock-free MIDI alignment, and duplex latency calibration for Manifold."
+repository = "https://github.com/ShamanicArts/manifold"
+keywords = ["audio", "dsp", "midi", "latency", "manifold"]
+categories = ["multimedia::audio"]
+
+[lib]
+name = "manifold_io"
+
+[dependencies]
+manifold-node = { version = "0.2.47", path = "../manifold-node" }
+manifold-core = { version = "0.2.47", path = "../manifold-core", default-features = false }
