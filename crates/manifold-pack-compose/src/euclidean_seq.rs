@@ -4,7 +4,7 @@
 //! rotation, probabilistic hit gating, downbeat accent, swing, and host-PPQ sync.
 //! Emits both MIDI notes (`drain_midi_output`) and Gate/Velocity CV outputs!
 
-use manifold_node::{EventKind, TransportState};
+use manifold_node::{EventKind, TransportSpan, TransportState};
 
 use crate::scales::division_beats;
 
@@ -101,7 +101,10 @@ pub struct EuclideanSeq {
     gate_remaining_beats: f64,
     cur_vel_cv: f32,
     queue: [EventKind; 16],
+    q_offsets: [usize; 16],
     q_len: usize,
+    span_last_ppq: f64,
+    span_has_last: bool,
     rng: u32,
 }
 
@@ -128,7 +131,10 @@ impl EuclideanSeq {
             gate_remaining_beats: 0.0,
             cur_vel_cv: 0.0,
             queue: [EventKind::AllNotesOff; 16],
+            q_offsets: [0; 16],
             q_len: 0,
+            span_last_ppq: 0.0,
+            span_has_last: false,
             rng: 0x517C_C1B7,
         };
         s.rebuild_pattern();
@@ -140,11 +146,17 @@ impl EuclideanSeq {
     }
 
     #[inline]
-    fn push(&mut self, ev: EventKind) {
+    fn push_at(&mut self, offset: usize, ev: EventKind) {
         if self.q_len < self.queue.len() {
             self.queue[self.q_len] = ev;
+            self.q_offsets[self.q_len] = offset;
             self.q_len += 1;
         }
+    }
+
+    #[inline]
+    fn push(&mut self, ev: EventKind) {
+        self.push_at(0, ev);
     }
 
     #[inline]
@@ -217,6 +229,8 @@ impl EuclideanSeq {
         self.last_step = -1;
         self.gate_remaining_beats = 0.0;
         self.cur_vel_cv = 0.0;
+        self.span_last_ppq = 0.0;
+        self.span_has_last = false;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -226,11 +240,259 @@ impl EuclideanSeq {
         }
         if n < self.q_len {
             self.queue.copy_within(n..self.q_len, 0);
+            self.q_offsets.copy_within(n..self.q_len, 0);
             self.q_len -= n;
         } else {
             self.q_len = 0;
         }
         n
+    }
+
+    /// Drain queued MIDI events as `(sample_offset, event)` pairs.
+    pub fn drain_midi_output_with_offsets(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let n = self.q_len.min(out.len());
+        for (dst, (&ev, &offset)) in out
+            .iter_mut()
+            .zip(self.queue[..n].iter().zip(&self.q_offsets[..n]))
+        {
+            *dst = (offset, ev);
+        }
+        if n < self.q_len {
+            self.queue.copy_within(n..self.q_len, 0);
+            self.q_offsets.copy_within(n..self.q_len, 0);
+            self.q_len -= n;
+        } else {
+            self.q_len = 0;
+        }
+        n
+    }
+
+    #[inline]
+    fn span_is_playing(span: TransportSpan) -> bool {
+        span.valid
+            && span.start_ppq.is_finite()
+            && span.end_ppq.is_finite()
+            && (span.end_ppq > span.start_ppq || span.loop_wrap_sample >= 0)
+    }
+
+    /// Span-driven block processing with sample-accurate in-block MIDI offsets
+    /// and per-sample gate/velocity CV across tempo ramps and loop wraps.
+    pub fn process_block_with_span(
+        &mut self,
+        frames: usize,
+        span: TransportSpan,
+        mut gate_cv: Option<&mut [f32]>,
+        mut vel_cv: Option<&mut [f32]>,
+    ) {
+        if !span.valid {
+            self.process_block(frames, TransportState::inactive(), gate_cv, vel_cv);
+            return;
+        }
+        if frames == 0 {
+            return;
+        }
+        if !self.play {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            if let Some(g) = gate_cv.as_deref_mut() {
+                {
+                    let n = frames.min(g.len());
+                    g[..n].fill(0.0);
+                }
+            }
+            if let Some(v) = vel_cv.as_deref_mut() {
+                {
+                    let n = frames.min(v.len());
+                    v[..n].fill(0.0);
+                }
+            }
+            self.span_has_last = false;
+            return;
+        }
+        if !Self::span_is_playing(span) {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            self.gate_remaining_beats = 0.0;
+            self.span_has_last = false;
+            self.beat_phase = if span.start_ppq.is_finite() {
+                span.start_ppq
+            } else {
+                self.beat_phase
+            };
+            if let Some(g) = gate_cv.as_deref_mut() {
+                {
+                    let n = frames.min(g.len());
+                    g[..n].fill(0.0);
+                }
+            }
+            if let Some(v) = vel_cv.as_deref_mut() {
+                {
+                    let n = frames.min(v.len());
+                    v[..n].fill(0.0);
+                }
+            }
+            return;
+        }
+
+        let step_beats = division_beats(self.division).max(1e-9);
+        let wrap = if span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        let start_ppq = if span.start_ppq.is_finite() {
+            span.start_ppq
+        } else {
+            0.0
+        };
+        let mut has_prev = self.span_has_last;
+        let mut prev_ppq = if has_prev {
+            self.span_last_ppq
+        } else {
+            start_ppq
+        };
+        if has_prev && start_ppq + 1e-9 < prev_ppq {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            self.last_step = i64::MIN;
+            self.gate_remaining_beats = 0.0;
+            has_prev = false;
+            prev_ppq = start_ppq;
+        }
+
+        for i in 0..frames {
+            let is_wrap = wrap != usize::MAX && i == wrap;
+            let ppq = span.ppq_at_frame(i, frames);
+            let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
+            let dppq;
+            if is_wrap {
+                if let Some(n) = self.sounding_note.take() {
+                    self.push_at(
+                        i,
+                        EventKind::NoteOff {
+                            channel: 0,
+                            note: n,
+                        },
+                    );
+                }
+                self.last_step = i64::MIN;
+                self.gate_remaining_beats = 0.0;
+                has_prev = true;
+                dppq = 0.0;
+            } else if !has_prev {
+                has_prev = true;
+                dppq = 0.0;
+            } else {
+                dppq = (ppq - prev_ppq).max(0.0);
+            }
+
+            if dppq > 0.0 && self.sounding_note.is_some() {
+                self.gate_remaining_beats -= dppq;
+                if self.gate_remaining_beats <= 0.0
+                    && let Some(n) = self.sounding_note.take()
+                {
+                    self.push_at(
+                        i,
+                        EventKind::NoteOff {
+                            channel: 0,
+                            note: n,
+                        },
+                    );
+                }
+            }
+
+            let raw_step = (ppq / step_beats).floor() as i64;
+            let step_frac = (ppq / step_beats) - raw_step as f64;
+            let effective_step = if (raw_step & 1) != 0 && step_frac < (self.swing as f64) * 0.45 {
+                raw_step - 1
+            } else {
+                raw_step
+            };
+            if effective_step != self.last_step && effective_step >= 0 {
+                self.last_step = effective_step;
+                let idx = (effective_step as usize) % self.steps;
+                if self.pattern[idx]
+                    && (self.probability >= 0.999 || self.rand01() <= self.probability)
+                {
+                    if let Some(prev) = self.sounding_note.take() {
+                        self.push_at(
+                            i,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: prev,
+                            },
+                        );
+                    }
+                    let is_accent = idx == 0;
+                    let base_v = self.velocity as f32;
+                    let vel = if is_accent {
+                        (base_v * (1.0 + self.accent * 0.35))
+                            .round()
+                            .clamp(1.0, 127.0) as u8
+                    } else {
+                        (base_v * (1.0 - self.accent * 0.25))
+                            .round()
+                            .clamp(1.0, 127.0) as u8
+                    };
+                    self.cur_vel_cv = vel as f32 / 127.0;
+                    self.sounding_note = Some(self.note);
+                    self.gate_remaining_beats = step_beats * (self.gate as f64);
+                    self.push_at(
+                        i,
+                        EventKind::NoteOn {
+                            channel: 0,
+                            note: self.note,
+                            velocity: vel,
+                        },
+                    );
+                }
+            }
+
+            let g_val = if self.sounding_note.is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            if let Some(g) = gate_cv.as_deref_mut()
+                && i < g.len()
+            {
+                g[i] = g_val;
+            }
+            if let Some(v) = vel_cv.as_deref_mut()
+                && i < v.len()
+            {
+                v[i] = self.cur_vel_cv * g_val;
+            }
+            prev_ppq = ppq;
+        }
+        self.beat_phase = if span.end_ppq.is_finite() {
+            span.end_ppq
+        } else {
+            prev_ppq
+        };
+        self.span_last_ppq = prev_ppq;
+        self.span_has_last = true;
     }
 
     pub fn process_block(

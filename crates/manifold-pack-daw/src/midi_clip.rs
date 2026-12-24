@@ -8,7 +8,7 @@
 //! `args` is a packed slice of 5-float note tuples `[beat, duration, note, velocity, prob, ...]`
 //! (up to 128 notes). Built-in musical presets (`preset = 1..4`) work out of the box.
 
-use manifold_node::{EventKind, TransportState};
+use manifold_node::{EventKind, TransportSpan, TransportState};
 
 pub const PARAM_PLAY: u32 = 0;
 pub const PARAM_LENGTH_BEATS: u32 = 1;
@@ -55,10 +55,13 @@ pub struct MidiClip {
     note_count: usize,
     active: [ActiveNote; MAX_ACTIVE],
     out_queue: [EventKind; MAX_QUEUE],
+    out_offsets: [usize; MAX_QUEUE],
     out_count: usize,
 
     beat_phase: f64,
     was_playing: bool,
+    span_last_ppq: f64,
+    span_has_last: bool,
     rng: u32,
 }
 
@@ -78,9 +81,12 @@ impl MidiClip {
             note_count: 0,
             active: [ActiveNote::default(); MAX_ACTIVE],
             out_queue: [EventKind::AllNotesOff; MAX_QUEUE],
+            out_offsets: [0; MAX_QUEUE],
             out_count: 0,
             beat_phase: 0.0,
             was_playing: false,
+            span_last_ppq: 0.0,
+            span_has_last: false,
             rng: 0x1234_5678,
         };
         s.load_preset(1);
@@ -98,27 +104,37 @@ impl MidiClip {
     }
 
     #[inline]
-    fn push_event(&mut self, ev: EventKind) {
+    fn push_event_at(&mut self, offset: usize, ev: EventKind) {
         if self.out_count < MAX_QUEUE {
             self.out_queue[self.out_count] = ev;
+            self.out_offsets[self.out_count] = offset;
             self.out_count += 1;
         }
     }
 
-    fn release_all_active(&mut self) {
-        for slot in &mut self.active {
-            if slot.active {
-                let n = slot.note;
-                slot.active = false;
-                if self.out_count < MAX_QUEUE {
-                    self.out_queue[self.out_count] = EventKind::NoteOff {
+    #[inline]
+    fn push_event(&mut self, ev: EventKind) {
+        self.push_event_at(0, ev);
+    }
+
+    fn release_all_active_at(&mut self, offset: usize) {
+        for slot_index in 0..MAX_ACTIVE {
+            if self.active[slot_index].active {
+                let n = self.active[slot_index].note;
+                self.active[slot_index].active = false;
+                self.push_event_at(
+                    offset,
+                    EventKind::NoteOff {
                         channel: 0,
                         note: n,
-                    };
-                    self.out_count += 1;
-                }
+                    },
+                );
             }
         }
+    }
+
+    fn release_all_active(&mut self) {
+        self.release_all_active_at(0);
     }
 
     pub fn load_preset(&mut self, preset: u32) {
@@ -259,6 +275,8 @@ impl MidiClip {
         self.release_all_active();
         self.beat_phase = 0.0;
         self.was_playing = false;
+        self.span_last_ppq = 0.0;
+        self.span_has_last = false;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -269,6 +287,31 @@ impl MidiClip {
         if n < self.out_count {
             let rem = self.out_count - n;
             self.out_queue.copy_within(n..self.out_count, 0);
+            self.out_offsets.copy_within(n..self.out_count, 0);
+            self.out_count = rem;
+        } else {
+            self.out_count = 0;
+        }
+        n
+    }
+
+    /// Drain queued MIDI events as `(sample_offset, event)` pairs.
+    ///
+    /// `sample_offset` is the exact in-block frame offset in `0..frames` where
+    /// the event was produced. `drain_midi_output` remains the port-indexed ABI
+    /// used by the graph host.
+    pub fn drain_midi_output_with_offsets(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let n = self.out_count.min(out.len());
+        for (dst, (&ev, &offset)) in out
+            .iter_mut()
+            .zip(self.out_queue[..n].iter().zip(&self.out_offsets[..n]))
+        {
+            *dst = (offset, ev);
+        }
+        if n < self.out_count {
+            let rem = self.out_count - n;
+            self.out_queue.copy_within(n..self.out_count, 0);
+            self.out_offsets.copy_within(n..self.out_count, 0);
             self.out_count = rem;
         } else {
             self.out_count = 0;
@@ -288,6 +331,229 @@ impl MidiClip {
             0.0
         };
         (beat as f64) + offset
+    }
+
+    #[inline]
+    fn span_is_playing(span: TransportSpan) -> bool {
+        span.valid
+            && span.start_ppq.is_finite()
+            && span.end_ppq.is_finite()
+            && (span.end_ppq > span.start_ppq || span.loop_wrap_sample >= 0)
+    }
+
+    fn fire_note_at(&mut self, offset: usize, n: ClipNote) {
+        if !(n.prob >= 0.999 || self.next_rand() <= n.prob) {
+            return;
+        }
+        let pitched = (n.note as i32 + self.transpose).clamp(0, 127) as u8;
+        let vel = ((n.velocity as f32) * self.vel_scale)
+            .round()
+            .clamp(1.0, 127.0) as u8;
+        let dur = (n.duration as f64) * (self.gate_scale as f64);
+        let dur = if dur.is_finite() { dur.max(0.02) } else { 0.02 };
+        for slot_index in 0..MAX_ACTIVE {
+            if self.active[slot_index].active && self.active[slot_index].note == pitched {
+                self.active[slot_index].active = false;
+                self.push_event_at(
+                    offset,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: pitched,
+                    },
+                );
+            }
+        }
+        let mut slot_index = None;
+        for (index, slot) in self.active.iter().enumerate() {
+            if !slot.active {
+                slot_index = Some(index);
+                break;
+            }
+        }
+        let slot_index = match slot_index {
+            Some(index) => index,
+            None => {
+                let old_note = self.active[0].note;
+                self.active[0].active = false;
+                self.push_event_at(
+                    offset,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: old_note,
+                    },
+                );
+                0
+            }
+        };
+        self.push_event_at(
+            offset,
+            EventKind::NoteOn {
+                channel: 0,
+                note: pitched,
+                velocity: vel,
+            },
+        );
+        self.active[slot_index] = ActiveNote {
+            active: true,
+            note: pitched,
+            remaining_beats: dur,
+        };
+    }
+
+    fn trigger_onsets_at(
+        &mut self,
+        offset: usize,
+        lower: f64,
+        upper: f64,
+        inclusive_start: bool,
+        len: f64,
+    ) {
+        let count = self.note_count;
+        for index in 0..count {
+            let note = self.notes[index];
+            let pos = self.swung_beat(note.beat).rem_euclid(len);
+            if !pos.is_finite() || !upper.is_finite() {
+                continue;
+            }
+            if inclusive_start {
+                let k = ((upper - pos) / len).round();
+                if !k.is_finite() {
+                    continue;
+                }
+                let occ = pos + k * len;
+                if (occ - upper).abs() <= 1e-12 {
+                    self.fire_note_at(offset, note);
+                }
+                continue;
+            }
+            if !upper.is_finite() || !lower.is_finite() || upper <= lower {
+                continue;
+            }
+            let kf = ((lower - pos) / len).floor();
+            if !kf.is_finite() {
+                continue;
+            }
+            let mut k = kf as i64;
+            let mut occ = pos + k as f64 * len;
+            if occ <= lower + 1e-12 {
+                k += 1;
+                occ = pos + k as f64 * len;
+            }
+            let mut guard = 0usize;
+            while occ <= upper + 1e-12 && guard < 64 {
+                if occ > lower {
+                    self.fire_note_at(offset, note);
+                }
+                k += 1;
+                occ = pos + k as f64 * len;
+                guard += 1;
+            }
+        }
+    }
+
+    /// Span-driven block processing: evaluates sub-block PPQ per sample, splits
+    /// cleanly at `span.loop_wrap_sample`, releases active notes across loop
+    /// discontinuities, and records exact in-block sample offsets for every
+    /// emitted event.
+    pub fn process_block_with_span(
+        &mut self,
+        frames: usize,
+        span: TransportSpan,
+        mut phase_out: Option<&mut [f32]>,
+    ) {
+        if !span.valid {
+            self.process_block(frames, TransportState::inactive(), phase_out);
+            return;
+        }
+        let len = (self.length_beats as f64).max(0.5);
+        if !self.play || !Self::span_is_playing(span) {
+            if self.was_playing || !self.play {
+                self.release_all_active_at(0);
+            }
+            self.was_playing = false;
+            self.span_has_last = false;
+            if let Some(p) = phase_out {
+                let held = if span.start_ppq.is_finite() {
+                    (span.start_ppq.rem_euclid(len) / len) as f32
+                } else {
+                    0.0
+                };
+                let held = if held.is_finite() { held } else { 0.0 };
+                {
+                    let n = frames.min(p.len());
+                    p[..n].fill(held);
+                }
+            }
+            return;
+        }
+
+        let wrap = if span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        let start_ppq = if span.start_ppq.is_finite() {
+            span.start_ppq
+        } else {
+            0.0
+        };
+        let mut has_prev = self.span_has_last && self.was_playing;
+        let mut prev_ppq = if has_prev {
+            self.span_last_ppq
+        } else {
+            start_ppq
+        };
+        if has_prev && start_ppq + 1e-9 < prev_ppq {
+            self.release_all_active_at(0);
+            has_prev = false;
+            prev_ppq = start_ppq;
+        }
+        self.was_playing = true;
+
+        for i in 0..frames {
+            let is_wrap = wrap != usize::MAX && i == wrap;
+            let ppq = span.ppq_at_frame(i, frames);
+            let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
+            if is_wrap {
+                self.release_all_active_at(i);
+                prev_ppq = ppq;
+                has_prev = true;
+                self.trigger_onsets_at(i, ppq, ppq, true, len);
+            } else if i == 0 && !has_prev {
+                prev_ppq = ppq;
+                has_prev = true;
+                self.trigger_onsets_at(i, ppq, ppq, true, len);
+            } else {
+                let dppq = (ppq - prev_ppq).max(0.0);
+                if dppq > 0.0 {
+                    for slot_index in 0..MAX_ACTIVE {
+                        if self.active[slot_index].active {
+                            self.active[slot_index].remaining_beats -= dppq;
+                            if self.active[slot_index].remaining_beats <= 0.0 {
+                                let note = self.active[slot_index].note;
+                                self.active[slot_index].active = false;
+                                self.push_event_at(i, EventKind::NoteOff { channel: 0, note });
+                            }
+                        }
+                    }
+                }
+                self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
+                prev_ppq = ppq;
+            }
+            if let Some(p) = phase_out.as_deref_mut()
+                && i < p.len()
+            {
+                let phase = (ppq.rem_euclid(len) / len) as f32;
+                p[i] = if phase.is_finite() { phase } else { 0.0 };
+            }
+        }
+        self.beat_phase = if span.end_ppq.is_finite() {
+            span.end_ppq.rem_euclid(len)
+        } else {
+            prev_ppq.rem_euclid(len)
+        };
+        self.span_last_ppq = prev_ppq;
+        self.span_has_last = true;
     }
 
     pub fn process_block(
@@ -371,6 +637,7 @@ impl MidiClip {
                                 channel: 0,
                                 note: pitched,
                             };
+                            self.out_offsets[self.out_count] = 0;
                             self.out_count += 1;
                         }
                     }
