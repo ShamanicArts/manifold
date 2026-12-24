@@ -51,6 +51,7 @@ pub mod pack_port;
 pub mod packs;
 pub mod parameter_transactions;
 pub mod parameters;
+mod ramped_automation;
 pub mod resource_budget;
 pub mod retirement_ring;
 pub mod visual_analysis;
@@ -60,6 +61,7 @@ pub use retirement_ring::WaitFreeRetirementRing;
 pub mod project;
 
 use parameters::{AutomationError, HOST_SLOT_BASE, HostParameter, TimedAutomation};
+pub use parameters::{AutomationRampCurve, AutomationRampResolution, TimedAutomationRamp};
 
 const MAX_SPLIT_MIDI_EVENTS: usize = 1024;
 const MAX_AUTOMATION_POINTS: usize = 4096;

@@ -270,4 +270,175 @@ pub enum AutomationError {
     UnknownParameter,
     InvalidNormalized,
     TooManyEvents,
+    OverlappingRamp,
+}
+
+/// Curve applied to a normalized progress phase in `0.0..=1.0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutomationRampCurve {
+    /// Hold `start_normalized` until the endpoint, then snap to `end_normalized`.
+    Step,
+    /// Linear interpolation in phase.
+    Linear,
+    /// Ease-in `t^2`, matching `automation_lane`'s exponential curve.
+    Exp,
+    /// Smoothstep `t^2 * (3 - 2t)`.
+    SCurve,
+}
+
+impl AutomationRampCurve {
+    /// Evaluate the curve shape at a normalized phase. Output is shaped in
+    /// `0.0..=1.0`; the caller interpolates between the two normalized values.
+    #[inline]
+    pub fn evaluate(self, phase: f64) -> f64 {
+        let t = phase.clamp(0.0, 1.0);
+        match self {
+            Self::Step => {
+                if t >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Linear => t,
+            Self::Exp => t * t,
+            Self::SCurve => t * t * (3.0 - 2.0 * t),
+        }
+    }
+}
+
+/// A per-block normalized parameter sweep segment.
+///
+/// `start_offset` is inclusive and `end_offset` is the inclusive endpoint
+/// (one-past-the-last active sample when the ramp reaches the block boundary).
+/// `phase_start..phase_end` tracks the global curve progress so a multi-block
+/// ramp sliced by [`TimedAutomationRamp::slice_for_block`] evaluates the exact
+/// same global curve at every sample regardless of block partitioning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimedAutomationRamp {
+    pub start_offset: usize,
+    pub end_offset: usize,
+    pub id: u64,
+    pub start_normalized: f32,
+    pub end_normalized: f32,
+    pub curve: AutomationRampCurve,
+    pub phase_start: f64,
+    pub phase_end: f64,
+}
+
+impl TimedAutomationRamp {
+    /// Build a whole-block ramp over phase `0.0..=1.0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        start_offset: usize,
+        end_offset: usize,
+        id: u64,
+        start_normalized: f32,
+        end_normalized: f32,
+        curve: AutomationRampCurve,
+    ) -> Self {
+        Self {
+            start_offset,
+            end_offset,
+            id,
+            start_normalized,
+            end_normalized,
+            curve,
+            phase_start: 0.0,
+            phase_end: 1.0,
+        }
+    }
+
+    /// Evaluate the normalized value at a block-local sample offset.
+    #[inline]
+    pub fn evaluate_at(&self, offset: usize) -> f32 {
+        let span = self.end_offset.saturating_sub(self.start_offset);
+        if span == 0 {
+            return if offset < self.start_offset {
+                self.start_normalized
+            } else {
+                self.end_normalized
+            };
+        }
+        let local = if offset <= self.start_offset {
+            0.0
+        } else if offset >= self.end_offset {
+            1.0
+        } else {
+            (offset - self.start_offset) as f64 / span as f64
+        };
+        let phase = self.phase_start + (self.phase_end - self.phase_start) * local;
+        let shaped = self.curve.evaluate(phase);
+        let start = f64::from(self.start_normalized);
+        let end = f64::from(self.end_normalized);
+        (start + (end - start) * shaped).clamp(0.0, 1.0) as f32
+    }
+
+    /// Slice a global multi-block ramp into an exact per-block segment.
+    ///
+    /// Returns `None` when the ramp is not active anywhere in the block. The
+    /// zero-length global ramp is an instantaneous point applied when its
+    /// sample offset falls inside the block. A ramp ending at or before the
+    /// block start was already completed by the preceding block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slice_for_block(
+        global_start: u64,
+        global_end: u64,
+        start_normalized: f32,
+        end_normalized: f32,
+        curve: AutomationRampCurve,
+        id: u64,
+        block_start: u64,
+        block_frames: usize,
+    ) -> Option<Self> {
+        if global_end < global_start || block_frames == 0 {
+            return None;
+        }
+        let block_end = block_start.checked_add(block_frames as u64)?;
+        if global_start == global_end {
+            if global_start >= block_start && global_start < block_end {
+                let offset = (global_start - block_start) as usize;
+                return Some(Self {
+                    start_offset: offset,
+                    end_offset: offset,
+                    id,
+                    start_normalized,
+                    end_normalized,
+                    curve,
+                    phase_start: 1.0,
+                    phase_end: 1.0,
+                });
+            }
+            return None;
+        }
+        if global_start >= block_end || global_end <= block_start {
+            return None;
+        }
+        let active_start = global_start.max(block_start);
+        let active_end = global_end.min(block_end);
+        let length = (global_end - global_start) as f64;
+        let start_offset = (active_start - block_start) as usize;
+        let end_offset = (active_end - block_start) as usize;
+        let phase_start = (active_start - global_start) as f64 / length;
+        let phase_end = (active_end - global_start) as f64 / length;
+        Some(Self {
+            start_offset,
+            end_offset,
+            id,
+            start_normalized,
+            end_normalized,
+            curve,
+            phase_start,
+            phase_end,
+        })
+    }
+}
+
+/// How often a non-`Step` ramp updates its parameter during a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutomationRampResolution {
+    /// Update the parameter on every active curve sample.
+    SampleAccurate,
+    /// Update every `n.max(1)` frames during active curve spans.
+    SubBlock(usize),
 }
