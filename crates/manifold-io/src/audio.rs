@@ -97,7 +97,10 @@ pub(crate) struct TelemetryCounters {
 }
 
 impl TelemetryCounters {
-    fn new(reported_input_latency_frames: u32, reported_output_latency_frames: u32) -> Self {
+    pub(crate) fn new(
+        reported_input_latency_frames: u32,
+        reported_output_latency_frames: u32,
+    ) -> Self {
         Self {
             callbacks: AtomicU64::new(0),
             input_xruns: AtomicU64::new(0),
@@ -108,7 +111,24 @@ impl TelemetryCounters {
         }
     }
 
-    fn snapshot(&self) -> IoTelemetrySnapshot {
+    #[cfg(feature = "cpal-backend")]
+    pub(crate) fn record_callback(&self, frames: usize) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.frames_processed
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "cpal-backend")]
+    pub(crate) fn record_input_xrun(&self) {
+        self.input_xruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "cpal-backend")]
+    pub(crate) fn record_output_xrun(&self) {
+        self.output_xruns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn snapshot(&self) -> IoTelemetrySnapshot {
         IoTelemetrySnapshot {
             callbacks: self.callbacks.load(Ordering::Relaxed),
             input_xruns: self.input_xruns.load(Ordering::Relaxed),
