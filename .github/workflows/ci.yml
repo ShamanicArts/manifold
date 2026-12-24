@@ -184,7 +184,9 @@ jobs:
 
   verify-macos:
     if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')
-    runs-on: macos-latest
+    # Standard x86_64 macOS runner (4 vCPU / 14 GB RAM) — avoids GitHub's
+    # capacity-starved macOS arm64 pool (`macos-latest`) that drops jobs at 15m.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
