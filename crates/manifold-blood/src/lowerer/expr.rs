@@ -2397,6 +2397,44 @@ pub(super) fn lower_call(
             let e = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
             Ok(format!("fast_powf_unit({u}, {e})"))
         }
+        [.., last] if last == "fade_gain" && args.len() == 4 => {
+            let pos = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let length = lower_expr(&args[1], ctx, Some(ValueType::Elem(ElemType::U64)))?;
+            let curve_name = match &args[2] {
+                Expr::Path(ExprPath { path, .. }) => path
+                    .segments
+                    .last()
+                    .map(|s| s.ident.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let fade_in = lower_expr(&args[3], ctx, Some(ValueType::Elem(ElemType::Bool)))?;
+            let lid = ctx.alloc_loop_id();
+            let curve_expr = match curve_name.as_str() {
+                "Linear" => format!("__fg_t_{lid}"),
+                "EqualPower" => {
+                    format!("std.f64.sin(__fg_t_{lid} * 1.5707963267948966)")
+                }
+                "Exponential" => format!("(__fg_t_{lid} * __fg_t_{lid})"),
+                "SCurve" => {
+                    format!("(__fg_t_{lid} * __fg_t_{lid} * (3.0 - 2.0 * __fg_t_{lid}))")
+                }
+                _ => {
+                    return Err(LowerError::UnsupportedConstruct(format!(
+                        "unsupported `FadeCurve` argument `{curve_name}` in `fade_gain`"
+                    )));
+                }
+            };
+            Ok(format!(
+                "{{ let __fg_len_{lid}: u64 = {length}\n\
+                 if __fg_len_{lid} == 0u64 {{ 1.0f32 }} else {{ \
+                 let __fg_pos_{lid}: u64 = {pos}\n\
+                 let __fg_raw_{lid}: f64 = if __fg_pos_{lid} >= __fg_len_{lid} {{ 1.0 }} else {{ __fg_pos_{lid}.to_f64() / __fg_len_{lid}.to_f64() }}\n\
+                 let __fg_t_{lid}: f64 = if {fade_in} {{ __fg_raw_{lid} }} else {{ 1.0 - __fg_raw_{lid} }}\n\
+                 let __fg_g_{lid}: f64 = {curve_expr}\n\
+                 clamp(__fg_g_{lid}.to_f32(), 0.0f32, 1.0f32) }} }}"
+            ))
+        }
         [ty, method] if ty == "u8" && method == "from" && args.len() == 1 => {
             let cond = lower_expr(&args[0], ctx, Some(ValueType::Elem(ElemType::Bool)))?;
             Ok(format!("(if {cond} {{ 1u8 }} else {{ 0u8 }})"))
@@ -3409,7 +3447,9 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                 if segs.as_slice() == ["u8", "from"] {
                     return Some(ValueType::Elem(ElemType::U8));
                 }
-                if segs.last().map(String::as_str) == Some("fast_powf_unit") {
+                if segs.last().map(String::as_str) == Some("fast_powf_unit")
+                    || segs.last().map(String::as_str) == Some("fade_gain")
+                {
                     return Some(ValueType::Elem(ElemType::F32));
                 }
                 if segs.len() == 1
