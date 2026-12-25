@@ -694,6 +694,20 @@ impl NativeProcessor {
         self.plan.apply_node_command(node, opcode, args)
     }
 
+    /// Replace all active modulation routes in the compiled graph from
+    /// pre-encoded `MOD_SET_ROUTE` 12-float command buffers (zero allocations,
+    /// RT-safe for audio-thread preset switching).
+    pub fn replace_modulation_routes(&mut self, commands: &[[f32; 12]]) {
+        let _ = self
+            .plan
+            .apply_node_command(0, manifold_node::graph_cmd::MOD_CLEAR_ROUTES, &[]);
+        for cmd in commands {
+            let _ = self
+                .plan
+                .apply_node_command(0, manifold_node::graph_cmd::MOD_SET_ROUTE, cmd);
+        }
+    }
+
     /// Off-callback readback of a typed resource slice (or `(total_meta, total_data)`
     /// size probe when both output slices are empty) through `manifold-node-v1`.
     pub fn export_resource(

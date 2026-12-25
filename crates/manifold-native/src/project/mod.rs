@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use manifold_core::custom_node::NodeRegistry;
-use manifold_core::graph::{GraphDescription, ModulationConfig};
+use manifold_core::graph::{GraphDescription, ModRouteSpec, ModulationConfig};
 use manifold_core::io::IoLayout;
 use manifold_node::protocol::partials::PartialSet;
 use serde_json::Value;
@@ -128,6 +128,7 @@ pub struct NativeProject {
     node_resources: Vec<GenericNodeResource>,
     modulation: Option<ModulationConfig>,
     preset_mod_routes: BTreeMap<String, Vec<Value>>,
+    preset_mod_route_specs: Vec<Option<Vec<ModRouteSpec>>>,
 }
 
 /// Keep the portable project beside its prepared processor for host state saves.
@@ -199,6 +200,17 @@ impl NativeProject {
 
     pub fn preset_mod_routes(&self, name: &str) -> Option<&[Value]> {
         self.preset_mod_routes.get(name).map(Vec::as_slice)
+    }
+
+    pub fn preset_mod_routes_by_index(&self, index: usize) -> Option<&[Value]> {
+        let preset = self.presets.get(index)?;
+        self.preset_mod_routes.get(&preset.name).map(Vec::as_slice)
+    }
+
+    pub fn preset_mod_route_specs(&self, index: usize) -> Option<&[ModRouteSpec]> {
+        self.preset_mod_route_specs
+            .get(index)
+            .and_then(|entry| entry.as_deref())
     }
 
     pub(crate) fn host_parameter_display(

@@ -13,7 +13,7 @@ pub mod script;
 
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
@@ -29,7 +29,8 @@ use manifold_native::live_parameters::ParameterMailbox;
 use manifold_native::live_routes::RouteMailbox;
 use manifold_native::loop_state_mailbox::{LoopStateCache, LoopStateMailbox, LoopStateWorker};
 use manifold_native::parameters::{
-    HOST_SLOT_BASE, HostSlots, HostSurface, TimedAutomation, host_slots, normalized_host_values,
+    HOST_SLOT_BASE, HostParameter, HostSlots, HostSurface, TimedAutomation, host_slots,
+    normalized_host_values,
 };
 use manifold_native::project::{NativeProject, PreparedNativeProject};
 use manifold_native::visual_analysis::{OutputSpectrum, SpectrumMailbox};
@@ -82,6 +83,13 @@ pub struct GraphRuntime<E> {
     pub automation_has_value: bool,
     pub events: Vec<TimedEvent>,
     pub slot_indices: BTreeMap<usize, Option<usize>>,
+    /// Pre-computed host parameter descriptors for every exposed slot, including
+    /// slots whose DSP node was pruned out of the compiled `ExecutionPlan`.
+    pub slot_descriptors: BTreeMap<usize, Option<HostParameter>>,
+    /// Pre-encoded `MOD_SET_ROUTE` commands per factory preset (`None` if the
+    /// preset does not specify `modRoutes`, `Some(vec)` including `Some(vec![])`
+    /// when it does). Allocated once off the audio thread.
+    pub preset_mod_commands: Vec<Option<Vec<[f32; 12]>>>,
     pub midi_node: Option<u64>,
     pub midi_nodes: Vec<u64>,
     pub midi_out_nodes: Vec<u64>,
@@ -586,6 +594,12 @@ pub struct GraphHost<E> {
     pub retired: WaitFreeRetirementRing<usize>,
     pub active: AtomicBool,
     pub processing: AtomicBool,
+    /// Pending factory preset index whose modulation routes should be applied on
+    /// the next active audio block (`-1` = none).
+    pub pending_mod_preset: AtomicI32,
+    /// Most recently applied factory preset index that replaced modulation routes
+    /// (`-1` = none; cleared when full project state is restored/replaced).
+    pub active_mod_preset: AtomicI32,
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub output_rms: AtomicU32,
@@ -658,6 +672,8 @@ impl<E> GraphHost<E> {
             retired: WaitFreeRetirementRing::new(retire_capacity.max(1)),
             active: AtomicBool::new(false),
             processing: AtomicBool::new(false),
+            pending_mod_preset: AtomicI32::new(-1),
+            active_mod_preset: AtomicI32::new(-1),
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             output_rms: AtomicU32::new(0),
@@ -894,17 +910,104 @@ impl<E> GraphHost<E> {
         host_slots(project, HostSurface::for_product(self.product.exported))
     }
 
+    /// Apply any pending main-thread preset modulation route switch on the audio
+    /// thread with zero locks and zero heap allocations.
+    pub fn apply_pending_mod_preset(&self, runtime: &mut GraphRuntime<E>) -> bool {
+        let idx = self.pending_mod_preset.swap(-1, Ordering::AcqRel);
+        if idx < 0 {
+            return false;
+        }
+        self.apply_mod_preset_on_audio(runtime, idx as usize)
+    }
+
+    /// Apply a factory preset's pre-encoded modulation routes directly on the
+    /// audio thread (zero locks, zero heap allocations).
+    pub fn apply_mod_preset_on_audio(
+        &self,
+        runtime: &mut GraphRuntime<E>,
+        preset_idx: usize,
+    ) -> bool {
+        let Some(Some(cmds)) = runtime.preset_mod_commands.get(preset_idx) else {
+            return false;
+        };
+        runtime.prepared.processor.replace_modulation_routes(cmds);
+        self.active_mod_preset
+            .store(preset_idx as i32, Ordering::Release);
+        true
+    }
+
+    /// Clear tracked preset modulation route overrides when full state is
+    /// restored or replaced.
+    pub fn clear_mod_preset_state(&self) {
+        self.pending_mod_preset.store(-1, Ordering::Release);
+        self.active_mod_preset.store(-1, Ordering::Release);
+    }
+
+    /// Update stored project state JSON (`self.state` and committed snapshot)
+    /// with a preset's `modRoutes` on the control/main thread, and queue the
+    /// lock-free audio-thread update when active.
+    pub fn apply_preset_mod_routes_to_state(
+        &self,
+        preset_idx: usize,
+        routes: &[serde_json::Value],
+    ) -> bool {
+        let update_bytes = |bytes: &[u8]| -> Option<Arc<Vec<u8>>> {
+            let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            apply_mod_routes_json(&mut doc, routes);
+            serde_json::to_vec(&doc).ok().map(Arc::new)
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = update_bytes(state.as_slice())
+        {
+            *state = updated;
+        } else {
+            return false;
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) = update_bytes(publication.committed.bytes.as_slice())
+        {
+            publication.committed.bytes = updated;
+        }
+        self.active_mod_preset
+            .store(preset_idx as i32, Ordering::Release);
+        if self.active.load(Ordering::Acquire) {
+            self.pending_mod_preset
+                .store(preset_idx as i32, Ordering::Release);
+        }
+        true
+    }
+
     pub fn encode_state(
         state: &[u8],
         descriptors: &HostSlots,
         bank: &ValueBank,
         live_loops: Option<&LoopStateCache>,
     ) -> Option<Vec<u8>> {
+        Self::encode_state_with_mod_preset(state, descriptors, bank, live_loops, None)
+    }
+
+    fn encode_state_with_mod_preset(
+        state: &[u8],
+        descriptors: &HostSlots,
+        bank: &ValueBank,
+        live_loops: Option<&LoopStateCache>,
+        active_mod_preset: Option<usize>,
+    ) -> Option<Vec<u8>> {
         let values = bank.read_all();
         let mut document: serde_json::Value = serde_json::from_slice(state).ok()?;
         if let Some(obj) = document.as_object_mut() {
             obj.entry("stateVersion")
                 .or_insert_with(|| serde_json::Value::from(1));
+        }
+        if let Some(preset_idx) = active_mod_preset
+            && let Some(routes) = document["presets"]
+                .as_array()
+                .and_then(|presets| presets.get(preset_idx))
+                .and_then(|preset| preset.get("modRoutes"))
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+        {
+            apply_mod_routes_json(&mut document, &routes);
         }
         let entries = document["signal"]["initialParameters"].as_array_mut()?;
         for (slot, descriptor) in descriptors.iter() {
@@ -937,13 +1040,41 @@ impl<E> GraphHost<E> {
         }
         serde_json::to_vec(&document).ok()
     }
+}
+
+fn apply_mod_routes_json(document: &mut serde_json::Value, routes: &[serde_json::Value]) {
+    let routes_val = serde_json::Value::Array(routes.to_vec());
+    if let Some(mod_obj) = document
+        .get_mut("modulation")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        mod_obj.insert("routes".to_owned(), routes_val);
+    } else if let Some(root) = document.as_object_mut() {
+        root.insert(
+            "modulation".to_owned(),
+            serde_json::json!({ "sources": [], "routes": routes_val }),
+        );
+    }
+}
+
+impl<E> GraphHost<E> {
+    fn active_mod_preset_index(&self) -> Option<usize> {
+        let idx = self.active_mod_preset.load(Ordering::Acquire);
+        (idx >= 0).then_some(idx as usize)
+    }
 
     pub fn current_state_bytes(&self) -> Option<Vec<u8>> {
         self.recover_rejected_live_edits();
         let state = self.state.lock().ok()?;
         let descriptors = self.descriptors.lock().ok()?;
         let bank = self.values.lock().ok()?;
-        Self::encode_state(state.as_slice(), &descriptors, &bank, None)
+        Self::encode_state_with_mod_preset(
+            state.as_slice(),
+            &descriptors,
+            &bank,
+            None,
+            self.active_mod_preset_index(),
+        )
     }
 
     pub fn published_snapshot(&self) -> Option<(Vec<u8>, Option<Arc<ProjectPackage>>)> {
@@ -956,11 +1087,12 @@ impl<E> GraphHost<E> {
             let refreshed = cache.refresh(snapshot.bytes.as_slice())?;
             snapshot.bytes = Arc::new(refreshed);
         }
-        let bytes = Self::encode_state(
+        let bytes = Self::encode_state_with_mod_preset(
             snapshot.bytes.as_slice(),
             &snapshot.descriptors,
             &snapshot.values,
             snapshot.loop_cache.as_ref(),
+            self.active_mod_preset_index(),
         )?;
         Some((bytes, snapshot.package.clone()))
     }
@@ -1028,6 +1160,31 @@ pub fn prepare_runtime_with_registry<E>(
         .collect();
     let midi_node = midi_nodes.first().copied();
     let bindings = project.host_bindings().to_vec();
+    let project_params = project.host_parameters();
+    let slot_descriptors = values
+        .slots()
+        .map(|slot| {
+            (
+                slot,
+                bindings
+                    .iter()
+                    .find(|binding| binding.slot as usize == slot)
+                    .and_then(|binding| {
+                        project_params
+                            .iter()
+                            .find(|parameter| parameter.id == binding.graph_parameter)
+                            .copied()
+                    }),
+            )
+        })
+        .collect();
+    let preset_mod_commands = (0..project.presets().len())
+        .map(|index| {
+            project
+                .preset_mod_route_specs(index)
+                .map(|specs| specs.iter().map(|spec| spec.to_command_args()).collect())
+        })
+        .collect();
     let prepared = if project.supports_live_routes() {
         project.prepare_patchable_with_state(rate, max_frames)
     } else {
@@ -1047,7 +1204,13 @@ pub fn prepare_runtime_with_registry<E>(
                             .processor
                             .host_parameters()
                             .iter()
-                            .position(|parameter| parameter.id == binding.graph_parameter)
+                            .position(|parameter| {
+                                parameter.id == binding.graph_parameter
+                                    && prepared
+                                        .processor
+                                        .node_parameter_target(parameter.node, parameter.local_id)
+                                        .is_some()
+                            })
                     }),
             )
         })
@@ -1095,6 +1258,8 @@ pub fn prepare_runtime_with_registry<E>(
         automation_has_value: false,
         events: Vec::with_capacity(MAX_NOTES),
         slot_indices,
+        slot_descriptors,
+        preset_mod_commands,
         midi_node,
         midi_nodes,
         midi_out_nodes,

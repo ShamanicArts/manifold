@@ -1385,140 +1385,26 @@ impl NativeProject {
                     .as_array()
                     .ok_or(ProjectError::Invalid("modulation routes"))?;
                 for (idx, entry) in routes.iter().enumerate() {
-                    let obj = object(
-                        entry,
-                        &["srcSlot", "dstNodeId", "dstParamId", "amount"],
-                        &[
-                            "slot",
-                            "id",
-                            "active",
-                            "bypass",
-                            "bipolar",
-                            "stereo",
-                            "power",
-                            "scale",
-                            "min",
-                            "max",
-                            "auxSrcSlot",
-                            "auxAmount",
-                            "srcKey",
-                            "dstPath",
-                        ],
-                    )?;
-                    let slot = match obj.get("slot") {
-                        Some(v) => uint(v, (MAX_MOD_ROUTES - 1) as u64)? as usize,
-                        None => {
-                            if idx >= MAX_MOD_ROUTES {
-                                return Err(ProjectError::Invalid("modulation route slot"));
-                            }
-                            idx
-                        }
-                    };
-                    let src_slot =
-                        uint(required(obj, "srcSlot"), (MAX_MOD_SOURCES - 1) as u64)? as usize;
-                    let dst_node = uint(required(obj, "dstNodeId"), u64::from(u32::MAX))?;
-                    let Some(dst_kind) = kinds.get(&dst_node) else {
-                        return Err(ProjectError::Invalid("modulation route dstNodeId"));
-                    };
-                    let dst_param = uint(required(obj, "dstParamId"), u64::from(u32::MAX))?;
-                    let dst_node_spec = graph
-                        .nodes
-                        .iter()
-                        .find(|n| n.id == u64::from(dst_node))
-                        .ok_or(ProjectError::Invalid("modulation route dstNodeId"))?;
-                    let (default_min, default_max, _) =
-                        configured_parameter_range(dst_kind, &dst_node_spec.kind, dst_param)
-                            .unwrap_or((0.0, 1.0, false));
-                    let amount = float(required(obj, "amount"), -4.0, 4.0)?;
-                    let active = obj
-                        .get("active")
-                        .map(|v| {
-                            v.as_bool()
-                                .ok_or(ProjectError::Invalid("modulation route active"))
-                        })
-                        .transpose()?
-                        .unwrap_or(true);
-                    let bypass = obj
-                        .get("bypass")
-                        .map(|v| {
-                            v.as_bool()
-                                .ok_or(ProjectError::Invalid("modulation route bypass"))
-                        })
-                        .transpose()?
-                        .unwrap_or(false);
-                    let bipolar = obj
-                        .get("bipolar")
-                        .map(|v| {
-                            v.as_bool()
-                                .ok_or(ProjectError::Invalid("modulation route bipolar"))
-                        })
-                        .transpose()?
-                        .unwrap_or(false);
-                    let stereo = obj
-                        .get("stereo")
-                        .map(|v| {
-                            v.as_bool()
-                                .ok_or(ProjectError::Invalid("modulation route stereo"))
-                        })
-                        .transpose()?
-                        .unwrap_or(false);
-                    let power = obj
-                        .get("power")
-                        .map(|v| float(v, -4.0, 4.0))
-                        .transpose()?
-                        .unwrap_or(0.0);
-                    let scale = match obj.get("scale") {
-                        None => ModScale::Linear,
-                        Some(Value::String(s)) => match s.as_str() {
-                            "linear" => ModScale::Linear,
-                            "log" => ModScale::Log,
-                            _ => return Err(ProjectError::Invalid("modulation route scale")),
-                        },
-                        Some(v) => ModScale::from_u32(uint(v, 1)?),
-                    };
-                    let min = obj
-                        .get("min")
-                        .map(|v| float(v, -f32::MAX, f32::MAX))
-                        .transpose()?
-                        .unwrap_or(default_min);
-                    let max = obj
-                        .get("max")
-                        .map(|v| float(v, -f32::MAX, f32::MAX))
-                        .transpose()?
-                        .unwrap_or(default_max);
-                    let aux_src_slot = obj
-                        .get("auxSrcSlot")
-                        .filter(|v| !v.is_null())
-                        .map(|v| uint(v, (MAX_MOD_SOURCES - 1) as u64).map(|u| u as usize))
-                        .transpose()?;
-                    let aux_amount = obj
-                        .get("auxAmount")
-                        .map(|v| float(v, -4.0, 4.0))
-                        .transpose()?
-                        .unwrap_or(1.0);
-                    cfg.routes.push(ModRouteSpec {
-                        slot,
-                        active,
-                        bypass,
-                        bipolar,
-                        stereo,
-                        src_slot,
-                        dst_node: u64::from(dst_node),
-                        dst_param,
-                        amount,
-                        power,
-                        scale,
-                        min,
-                        max,
-                        aux_src_slot,
-                        aux_amount,
-                    });
+                    cfg.routes
+                        .push(parse_mod_route_spec(entry, idx, &kinds, &graph)?);
                 }
             }
             cfg.is_non_empty().then_some(cfg)
         } else {
             None
         };
+        let mut preset_mod_route_specs = Vec::with_capacity(parsed_presets.len());
+        for preset in &parsed_presets {
+            if let Some(raw_routes) = preset_mod_routes.get(&preset.name) {
+                let mut specs = Vec::with_capacity(raw_routes.len());
+                for (idx, entry) in raw_routes.iter().enumerate() {
+                    specs.push(parse_mod_route_spec(entry, idx, &kinds, &graph)?);
+                }
+                preset_mod_route_specs.push(Some(specs));
+            } else {
+                preset_mod_route_specs.push(None);
+            }
+        }
         let io = signal
             .get("io")
             .map(|value| {
@@ -1558,6 +1444,142 @@ impl NativeProject {
             node_resources,
             modulation,
             preset_mod_routes,
+            preset_mod_route_specs,
         })
     }
+}
+
+fn parse_mod_route_spec(
+    entry: &Value,
+    idx: usize,
+    kinds: &BTreeMap<u32, String>,
+    graph: &GraphDescription,
+) -> Result<ModRouteSpec, ProjectError> {
+    let obj = object(
+        entry,
+        &["srcSlot", "dstNodeId", "dstParamId", "amount"],
+        &[
+            "slot",
+            "id",
+            "active",
+            "bypass",
+            "bipolar",
+            "stereo",
+            "power",
+            "scale",
+            "min",
+            "max",
+            "auxSrcSlot",
+            "auxAmount",
+            "srcKey",
+            "dstPath",
+        ],
+    )?;
+    let slot = match obj.get("slot") {
+        Some(v) => uint(v, (MAX_MOD_ROUTES - 1) as u64)? as usize,
+        None => {
+            if idx >= MAX_MOD_ROUTES {
+                return Err(ProjectError::Invalid("modulation route slot"));
+            }
+            idx
+        }
+    };
+    let src_slot = uint(required(obj, "srcSlot"), (MAX_MOD_SOURCES - 1) as u64)? as usize;
+    let dst_node = uint(required(obj, "dstNodeId"), u64::from(u32::MAX))?;
+    let Some(dst_kind) = kinds.get(&dst_node) else {
+        return Err(ProjectError::Invalid("modulation route dstNodeId"));
+    };
+    let dst_param = uint(required(obj, "dstParamId"), u64::from(u32::MAX))?;
+    let dst_node_spec = graph
+        .nodes
+        .iter()
+        .find(|n| n.id == u64::from(dst_node))
+        .ok_or(ProjectError::Invalid("modulation route dstNodeId"))?;
+    let (default_min, default_max, _) =
+        configured_parameter_range(dst_kind, &dst_node_spec.kind, dst_param)
+            .unwrap_or((0.0, 1.0, false));
+    let amount = float(required(obj, "amount"), -4.0, 4.0)?;
+    let active = obj
+        .get("active")
+        .map(|v| {
+            v.as_bool()
+                .ok_or(ProjectError::Invalid("modulation route active"))
+        })
+        .transpose()?
+        .unwrap_or(true);
+    let bypass = obj
+        .get("bypass")
+        .map(|v| {
+            v.as_bool()
+                .ok_or(ProjectError::Invalid("modulation route bypass"))
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let bipolar = obj
+        .get("bipolar")
+        .map(|v| {
+            v.as_bool()
+                .ok_or(ProjectError::Invalid("modulation route bipolar"))
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let stereo = obj
+        .get("stereo")
+        .map(|v| {
+            v.as_bool()
+                .ok_or(ProjectError::Invalid("modulation route stereo"))
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let power = obj
+        .get("power")
+        .map(|v| float(v, -4.0, 4.0))
+        .transpose()?
+        .unwrap_or(0.0);
+    let scale = match obj.get("scale") {
+        None => ModScale::Linear,
+        Some(Value::String(s)) => match s.as_str() {
+            "linear" => ModScale::Linear,
+            "log" => ModScale::Log,
+            _ => return Err(ProjectError::Invalid("modulation route scale")),
+        },
+        Some(v) => ModScale::from_u32(uint(v, 1)?),
+    };
+    let min = obj
+        .get("min")
+        .map(|v| float(v, -f32::MAX, f32::MAX))
+        .transpose()?
+        .unwrap_or(default_min);
+    let max = obj
+        .get("max")
+        .map(|v| float(v, -f32::MAX, f32::MAX))
+        .transpose()?
+        .unwrap_or(default_max);
+    let aux_src_slot = obj
+        .get("auxSrcSlot")
+        .filter(|v| !v.is_null())
+        .map(|v| uint(v, (MAX_MOD_SOURCES - 1) as u64).map(|u| u as usize))
+        .transpose()?;
+    let aux_amount = obj
+        .get("auxAmount")
+        .map(|v| float(v, -4.0, 4.0))
+        .transpose()?
+        .unwrap_or(1.0);
+    Ok(ModRouteSpec {
+        slot,
+        active,
+        bypass,
+        bipolar,
+        stereo,
+        src_slot,
+        dst_node: u64::from(dst_node),
+        dst_param,
+        amount,
+        power,
+        scale,
+        min,
+        max,
+        aux_src_slot,
+        aux_amount,
+    })
 }

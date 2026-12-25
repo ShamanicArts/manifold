@@ -553,6 +553,7 @@ impl GraphProcessor {
         ));
         *ports = next_ports;
         *state = state_bytes;
+        self.core.clear_mod_preset_state();
         *bound = descriptors;
         *current_bank = bank;
         if let Some((mut runtime, _)) = replacement {
@@ -1493,7 +1494,13 @@ impl IAudioProcessorTrait for GraphProcessor {
         let frames = data.numSamples as usize;
         runtime.events.clear();
         if !unsafe {
-            collect_automation(data.inputParameterChanges, frames, runtime, &self.bypassed)
+            collect_automation(
+                data.inputParameterChanges,
+                frames,
+                runtime,
+                &self.bypassed,
+                &self.core,
+            )
         } || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
             return kResultFalse;
@@ -1507,14 +1514,14 @@ impl IAudioProcessorTrait for GraphProcessor {
             {
                 return kResultFalse;
             }
-            if !runtime.automation.is_empty() {
+            if !runtime.automation.is_empty() || runtime.automation_has_value {
                 self.publish_snapshot(runtime);
             }
             return kResultOk;
         }
         let bypassed_now = self.bypassed.load(Ordering::Acquire);
         if bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0 {
-            if !runtime.automation.is_empty()
+            if (!runtime.automation.is_empty() || runtime.automation_has_value)
                 && runtime
                     .prepared
                     .processor
@@ -1700,7 +1707,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         if let Some(worker) = runtime.loop_worker.as_mut() {
             worker.service(&runtime.prepared.processor);
         }
-        if !runtime.automation.is_empty() {
+        if !runtime.automation.is_empty() || runtime.automation_has_value {
             self.publish_snapshot(runtime);
         }
         if data.numOutputs > 0 && !data.outputs.is_null() {
@@ -1803,8 +1810,10 @@ unsafe fn collect_automation(
     frames: usize,
     runtime: &mut Runtime,
     bypassed: &AtomicBool,
+    host: &GraphHost<Vst3RuntimeExtra>,
 ) -> bool {
     runtime.automation.clear();
+    runtime.automation_has_value = false;
     let Some(changes) = (unsafe { ComRef::from_raw(changes) }) else {
         return true;
     };
@@ -1852,7 +1861,17 @@ unsafe fn collect_automation(
                         0
                     };
                     for &(param_id, norm) in &runtime.extra.presets[preset_idx] {
-                        if runtime.automation.len() < MAX_MESSAGES {
+                        let slot = (param_id as u32)
+                            .checked_sub(HOST_SLOT_BASE)
+                            .map(|value| value as usize);
+                        if let Some(slot) = slot
+                            && runtime.slot_indices.get(&slot).copied().flatten().is_none()
+                        {
+                            if runtime.slot_descriptors.contains_key(&slot) {
+                                runtime.values.write_slot(slot, norm);
+                                runtime.automation_has_value = true;
+                            }
+                        } else if runtime.automation.len() < MAX_MESSAGES {
                             runtime.automation.push(TimedAutomation {
                                 offset: clamp_offset,
                                 id: param_id,
@@ -1860,6 +1879,7 @@ unsafe fn collect_automation(
                             });
                         }
                     }
+                    let _ = host.apply_mod_preset_on_audio(runtime, preset_idx);
                 }
             }
             continue;
@@ -1896,13 +1916,15 @@ unsafe fn collect_automation(
         let Some(slot) = id.checked_sub(HOST_SLOT_BASE).map(|slot| slot as usize) else {
             continue;
         };
-        if runtime.slot_indices.get(&slot).copied().flatten().is_none() {
+        let compiled = runtime.slot_indices.get(&slot).copied().flatten().is_some();
+        if !compiled && !runtime.slot_descriptors.contains_key(&slot) {
             continue;
         }
         let count = unsafe { queue.getPointCount() };
-        if count < 0 || count as usize > MAX_MESSAGES - runtime.automation.len() {
+        if count < 0 || (compiled && count as usize > MAX_MESSAGES - runtime.automation.len()) {
             return false;
         }
+        let mut last_pruned = None;
         for point in 0..count {
             let mut offset = 0_i32;
             let mut normalized = 0_f64;
@@ -1915,11 +1937,19 @@ unsafe fn collect_automation(
             {
                 return false;
             }
-            runtime.automation.push(TimedAutomation {
-                offset: offset as usize,
-                id: u64::from(id),
-                normalized: normalized as f32,
-            });
+            if compiled {
+                runtime.automation.push(TimedAutomation {
+                    offset: offset as usize,
+                    id: u64::from(id),
+                    normalized: normalized as f32,
+                });
+            } else {
+                last_pruned = Some(normalized as f32);
+            }
+        }
+        if let Some(value) = last_pruned {
+            runtime.values.write_slot(slot, value);
+            runtime.automation_has_value = true;
         }
     }
     stable_offset_sort(&mut runtime.automation, |point| point.offset);

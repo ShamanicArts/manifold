@@ -118,6 +118,48 @@ pub struct ModRouteSpec {
     pub aux_amount: f32,
 }
 
+impl ModRouteSpec {
+    /// Encode this route specification into the 12-float argument array
+    /// expected by [`graph_cmd::MOD_SET_ROUTE`].
+    #[inline]
+    pub fn to_command_args(&self) -> [f32; 12] {
+        let mut flags = 0u32;
+        if self.active {
+            flags |= MOD_FLAG_ACTIVE;
+        }
+        if self.bypass {
+            flags |= MOD_FLAG_BYPASS;
+        }
+        if self.bipolar {
+            flags |= MOD_FLAG_BIPOLAR;
+        }
+        if self.stereo {
+            flags |= MOD_FLAG_STEREO;
+        }
+        let (aux_slot, aux_amount) = match self.aux_src_slot {
+            Some(slot) => {
+                flags |= MOD_FLAG_HAS_AUX;
+                (slot as f32, self.aux_amount)
+            }
+            None => (0.0, 1.0),
+        };
+        [
+            self.slot as f32,
+            flags as f32,
+            self.src_slot as f32,
+            self.dst_node as f32,
+            self.dst_param as f32,
+            self.amount,
+            self.power,
+            (self.scale as u8) as f32,
+            self.min,
+            self.max,
+            aux_slot,
+            aux_amount,
+        ]
+    }
+}
+
 /// Optional compile-time modulation configuration passed alongside `GraphDescription`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModulationConfig {

@@ -493,6 +493,7 @@ impl Instance {
         };
         *ports = next_ports;
         *state = state_bytes;
+        self.core.clear_mod_preset_state();
         if !restart {
             *bound = descriptors;
             if let Ok(mut d) = self.displays.lock() {
@@ -735,6 +736,10 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
         return false;
     }
     instance.record_published_runtime_meta_control(&runtime);
+    instance
+        .core
+        .pending_mod_preset
+        .store(-1, Ordering::Release);
     instance.latency_changed.store(false, Ordering::Release);
     instance.snapshot(&runtime);
     instance
@@ -970,6 +975,11 @@ unsafe extern "C" fn preset_from_location(
         for &(slot, norm) in &edits {
             bank.write_slot(slot, norm as f32);
         }
+    }
+    if let Some(routes) = project.preset_mod_routes_by_index(index) {
+        let _ = instance
+            .core
+            .apply_preset_mod_routes_to_state(index, routes);
     }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
@@ -1341,17 +1351,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let event = unsafe {
                     &*(header as *const clap_event_header as *const clap_event_param_value)
                 };
-                let Some(slot) = event
-                    .param_id
-                    .checked_sub(HOST_SLOT_BASE)
-                    .map(|value| value as usize)
-                else {
-                    continue;
-                };
-                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
-                    continue;
-                };
-                let parameter = runtime.prepared.processor.host_parameters()[index];
                 if event.note_id != -1
                     || event.port_index != -1
                     || event.channel != -1
@@ -1359,24 +1358,42 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 {
                     continue;
                 }
-                let Some(normalized) = normalized_value(Some(parameter), event.value) else {
-                    return false;
+                let Some(slot) = event
+                    .param_id
+                    .checked_sub(HOST_SLOT_BASE)
+                    .map(|value| value as usize)
+                else {
+                    continue;
                 };
-                runtime.param_base[index] = normalized;
-                runtime.automation_has_value = true;
-                let effective = (normalized + runtime.param_mod[index]).clamp(0.0, 1.0);
-                if runtime.automation.len() < MAX_AUTOMATION {
-                    runtime.automation.push(TimedAutomation {
-                        offset,
-                        id: u64::from(event.param_id),
-                        normalized: effective,
-                    });
-                } else if let Some(last) = runtime.automation.last_mut() {
-                    *last = TimedAutomation {
-                        offset,
-                        id: u64::from(event.param_id),
-                        normalized: effective,
+                if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() {
+                    let parameter = runtime.prepared.processor.host_parameters()[index];
+                    let Some(normalized) = normalized_value(Some(parameter), event.value) else {
+                        return false;
                     };
+                    runtime.param_base[index] = normalized;
+                    runtime.automation_has_value = true;
+                    let effective = (normalized + runtime.param_mod[index]).clamp(0.0, 1.0);
+                    if runtime.automation.len() < MAX_AUTOMATION {
+                        runtime.automation.push(TimedAutomation {
+                            offset,
+                            id: u64::from(event.param_id),
+                            normalized: effective,
+                        });
+                    } else if let Some(last) = runtime.automation.last_mut() {
+                        *last = TimedAutomation {
+                            offset,
+                            id: u64::from(event.param_id),
+                            normalized: effective,
+                        };
+                    }
+                } else if let Some(&descriptor) = runtime.slot_descriptors.get(&slot) {
+                    let Some(normalized) = normalized_value(descriptor, event.value) else {
+                        return false;
+                    };
+                    runtime.values.write_slot(slot, normalized);
+                    runtime.automation_has_value = true;
+                } else {
+                    continue;
                 }
             }
             CLAP_EVENT_PARAM_MOD => {
@@ -1915,6 +1932,7 @@ fn drain_gui(
                         .copied()
                         .flatten()
                         .map(|index| runtime.prepared.processor.host_parameters()[index])
+                        .or_else(|| runtime.slot_descriptors.get(&slot).copied().flatten())
                 } else {
                     instance
                         .descriptors
@@ -1963,6 +1981,8 @@ fn drain_gui(
                             physical,
                         );
                     }
+                } else if runtime.slot_descriptors.contains_key(&slot) {
+                    runtime.values.write_slot(slot, message.value);
                 }
             } else if let Ok(bank) = instance.values.lock() {
                 bank.write_slot(slot, message.value);
@@ -2018,6 +2038,7 @@ unsafe extern "C" fn process(
         return CLAP_PROCESS_ERROR;
     }
     let runtime = unsafe { &mut *pointer };
+    let _ = instance.core.apply_pending_mod_preset(runtime);
     let (route_changed, scripted_parameter_changed) = instance
         .core
         .apply_live_control(runtime, |rt| instance.snapshot(rt));
@@ -2215,6 +2236,7 @@ unsafe extern "C" fn flush(
         return;
     }
     let runtime = unsafe { &mut *pointer };
+    let _ = instance.core.apply_pending_mod_preset(runtime);
     if !unsafe { collect(events, 0, runtime) } {
         return;
     }

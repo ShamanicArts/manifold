@@ -3066,3 +3066,302 @@ fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_disti
         deactivate(plugin);
     }
 }
+
+unsafe extern "C" fn slice_event_count_1(_events: *const clap_input_events) -> u32 {
+    1
+}
+
+unsafe extern "C" fn slice_event_get_1(
+    events: *const clap_input_events,
+    index: u32,
+) -> *const clap_event_header {
+    if index != 0 {
+        return null();
+    }
+    unsafe { *((*events).ctx as *const *const clap_event_header) }
+}
+
+#[test]
+fn clap_pruned_slot_param_events_update_value_while_active_and_reject_non_finite() {
+    // Node 5 is an unwired gain node in a >16-node non-patchable graph (pruned
+    // out of compiled ExecutionPlan), yet its `level` parameter is bound to host slot 1.
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.add(5, "gain").unwrap();
+    for extra_id in 6..21 {
+        ws.add(extra_id, "gain").unwrap();
+    }
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.5).unwrap();
+    ws.set_parameter(5, 0, 0.25).unwrap();
+    ws.register_parameter("/mainGain", 4, 0, 0.0, 2.0, 0.5)
+        .unwrap();
+    ws.register_parameter("/prunedGain", 5, 0, 0.0, 2.0, 0.25)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    ws.bind_host_slot(1, 5, 0).unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    // Confirm slot 1 is genuinely pruned out of compiled slot_indices.
+    let rt_ptr = instance.current.load(Ordering::Acquire);
+    assert!(!rt_ptr.is_null());
+    let rt = unsafe { &*rt_ptr };
+    assert_eq!(rt.slot_indices.get(&1).copied().flatten(), None);
+    assert!(rt.slot_descriptors.get(&1).copied().flatten().is_some());
+
+    let pruned_id = HOST_SLOT_BASE + 1;
+    let ev = clap_event_param_value {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_value>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id: pruned_id,
+        cookie: null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value: 0.75,
+    };
+    let events = [&ev.header as *const clap_event_header];
+    let in_events = clap_input_events {
+        ctx: events.as_ptr() as *mut c_void,
+        size: Some(slice_event_count_1),
+        get: Some(slice_event_get_1),
+    };
+    let mut in_l = [0.0f32; 64];
+    let mut in_r = [0.0f32; 64];
+    let mut out_l = [0.0f32; 64];
+    let mut out_r = [0.0f32; 64];
+    let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 64,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+
+    let mut readback = -1.0f64;
+    assert!(unsafe { param_value(plugin, pruned_id, &mut readback) });
+    assert!(
+        (readback - 0.75).abs() < 1e-5,
+        "pruned slot must reflect CLAP_EVENT_PARAM_VALUE after process(), got {readback}"
+    );
+
+    // Non-finite value on pruned slot must be rejected cleanly.
+    let nan_ev = clap_event_param_value {
+        value: f64::NAN,
+        ..ev
+    };
+    let nan_events = [&nan_ev.header as *const clap_event_header];
+    let nan_in_events = clap_input_events {
+        ctx: nan_events.as_ptr() as *mut c_void,
+        size: Some(slice_event_count_1),
+        get: Some(slice_event_get_1),
+    };
+    let nan_block = clap_process {
+        in_events: &nan_in_events,
+        ..block
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &nan_block) },
+        CLAP_PROCESS_ERROR
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_preset_from_location_switches_mod_routes_live_and_persists_in_state() {
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.add(5, "control-value").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.25).unwrap();
+    ws.set_parameter(5, 0, 1.0).unwrap();
+    ws.register_parameter("/gain", 4, 0, 0.0, 2.0, 0.25)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let mut project_json: serde_json::Value =
+        serde_json::from_slice(&ws.to_project_json().unwrap()).unwrap();
+    project_json["modulation"] = serde_json::json!({
+        "sources": [
+            { "slot": 0, "key": "cv1", "bipolar": false, "reduction": "first", "lanes": [{ "nodeId": 5, "outputPort": 0 }] }
+        ],
+        "routes": []
+    });
+    project_json["presets"] = serde_json::json!([
+        {
+            "name": "Dry",
+            "values": { "/gain": 0.25 },
+            "modRoutes": []
+        },
+        {
+            "name": "Modulated",
+            "values": { "/gain": 0.25 },
+            "modRoutes": [
+                {
+                    "slot": 0,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 0,
+                    "amount": 0.5,
+                    "bipolar": false,
+                    "stereo": false,
+                    "scale": "linear",
+                    "min": 0.0,
+                    "max": 2.0
+                }
+            ]
+        }
+    ]);
+    let bytes = serde_json::to_vec(&project_json).unwrap();
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let render_block = |plugin: *const clap_plugin| -> f32 {
+        let mut in_l = [0.5f32; 128];
+        let mut in_r = [0.5f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 128,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: null(),
+            out_events: null(),
+        };
+        assert_eq!(
+            unsafe { (*plugin).process.unwrap()(plugin, &block) },
+            CLAP_PROCESS_CONTINUE
+        );
+        out_l[127]
+    };
+
+    let mut dry_val = 0.0;
+    for _ in 0..16 {
+        dry_val = render_block(plugin);
+    }
+    assert!(
+        (dry_val - 0.125).abs() < 0.02,
+        "expected Dry output ~0.125, got {dry_val}"
+    );
+
+    assert!(unsafe { preset_from_location(plugin, 0, null(), c"Modulated".as_ptr()) });
+    let mut mod_val = 0.0;
+    for _ in 0..16 {
+        mod_val = render_block(plugin);
+    }
+    assert!(
+        (mod_val - 0.625).abs() < 0.02,
+        "expected Modulated preset output ~0.625, got {mod_val}"
+    );
+
+    let saved = instance.host_state_bytes().unwrap();
+    let saved_doc: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        saved_doc["modulation"]["routes"].as_array().unwrap().len(),
+        1,
+        "saved state must preserve Modulated preset's modulation.routes"
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+    let mut reactivated_val = 0.0;
+    for _ in 0..16 {
+        reactivated_val = render_block(plugin);
+    }
+    assert!(
+        (reactivated_val - 0.625).abs() < 0.02,
+        "expected reactivated Modulated output ~0.625, got {reactivated_val}"
+    );
+
+    assert!(unsafe { preset_from_location(plugin, 0, null(), c"Dry".as_ptr()) });
+    let mut cleared_val = 0.0;
+    for _ in 0..16 {
+        cleared_val = render_block(plugin);
+    }
+    assert!(
+        (cleared_val - 0.125).abs() < 0.02,
+        "expected cleared Dry output ~0.125, got {cleared_val}"
+    );
+    let cleared_saved = instance.host_state_bytes().unwrap();
+    let cleared_doc: serde_json::Value = serde_json::from_slice(&cleared_saved).unwrap();
+    assert_eq!(
+        cleared_doc["modulation"]["routes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "saved state must reflect cleared Dry preset modRoutes"
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
