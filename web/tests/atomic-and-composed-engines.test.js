@@ -7,12 +7,15 @@ import {
   createChorusEngine,
   createDynamicsEngine,
   createEffect,
+  createFilterBankEngine,
   createFlangerEngine,
   createFrequencyShifterEngine,
+  createHarmonicShifterEngine,
   createMultibandDynamicsEngine,
   createPhaserEngine,
   createTimeScrubEngine,
   createTransientShaperEngine,
+  createVocoderEngine,
   delayTap,
   gain,
   gainComputer,
@@ -182,6 +185,8 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
     ['chorus', createChorusEngine({ preset: 'ensemble' })],
     ['flanger', createFlangerEngine({ preset: 'hollow' })],
     ['timeScrub', createTimeScrubEngine({ preset: 'spectralHold' })],
+    ['filterBank', createFilterBankEngine({ preset: 'harmonic' })],
+    ['harmonicShifter', createHarmonicShifterEngine({ preset: 'octaveUp' })],
   ]) {
     const res = await renderDevice(dev, {
       sampleRate: sr,
@@ -210,4 +215,15 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
     rms(w2Res.outputs[0], 1024) > 0.1,
     'delayTap + microLooper + spectralFreeze chain must render',
   );
+
+  // 5. Wave 3 declarative composed vocoder (2 stereo inputs: carrier + modulator) renders cleanly!
+  const vocDev = createVocoderEngine({ preset: 'classic8' });
+  const modSignal = makeSine(4096, sr, 440, 0.7);
+  const carSignal = makeSine(4096, sr, 440, 0.7);
+  const vocRes = await renderDevice(vocDev, {
+    sampleRate: sr,
+    seconds: 4096 / sr,
+    input: [carSignal, carSignal, modSignal, modSignal],
+  });
+  assert.ok(rms(vocRes.outputs[0], 1024) > 0.05, 'declarative composed vocoder must produce audio');
 });

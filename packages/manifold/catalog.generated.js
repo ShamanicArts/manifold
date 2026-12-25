@@ -5801,7 +5801,7 @@ export const PORT_CATALOG = {
         "default": 1.0,
         "discrete": false,
         "id": 2,
-        "max": 50.0,
+        "max": 500.0,
         "min": 0.25
       },
       {
@@ -14370,7 +14370,7 @@ export const PORT_CATALOG = {
         "default": 1.0,
         "discrete": false,
         "id": 2,
-        "max": 50.0,
+        "max": 500.0,
         "min": 0.25
       },
       {

@@ -671,3 +671,12 @@ export {
   createFlangerEngine,
   createTimeScrubEngine,
 } from './modulation-engines.js';
+
+export {
+  VOCODER_PRESETS,
+  FILTER_BANK_PRESETS,
+  HARMONIC_SHIFTER_PRESETS,
+  createVocoderEngine,
+  createFilterBankEngine,
+  createHarmonicShifterEngine,
+} from './spectral-engines.js';
