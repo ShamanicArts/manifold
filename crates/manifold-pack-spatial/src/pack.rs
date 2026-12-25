@@ -89,7 +89,7 @@ pub fn foa_encoder_factory() -> FoaEncoderFactory {
                 "distance",
                 "Distance",
                 0.25,
-                50.0,
+                500.0,
                 1.0,
                 "m",
                 false,
@@ -334,27 +334,36 @@ impl CustomNode for FoaDecoderNode {
             return;
         };
         let frames = ctx.frames();
-        // Process front stereo and optional rear stereo using stack/port routing
+        // Process front stereo and optional rear / center+LFE stereo using stack/port routing
         let mut rear_l = [0.0f32; 2048];
         let mut rear_r = [0.0f32; 2048];
+        let mut clfe_l = [0.0f32; 2048];
+        let mut clfe_r = [0.0f32; 2048];
         let has_rear = frames <= 2048 && ctx.output_count() > 1;
+        let has_center_lfe = frames <= 2048 && ctx.output_count() > 2;
         {
             let Some(front) = ctx.output_audio(0) else {
                 return;
             };
-            if has_rear {
-                self.0.process_planar(
-                    input,
-                    front,
-                    Some([&mut rear_l[..frames], &mut rear_r[..frames]]),
-                );
+            let rear_buf = if has_rear {
+                Some([&mut rear_l[..frames], &mut rear_r[..frames]])
             } else {
-                self.0.process_planar(input, front, None);
-            }
+                None
+            };
+            let clfe_buf = if has_center_lfe {
+                Some([&mut clfe_l[..frames], &mut clfe_r[..frames]])
+            } else {
+                None
+            };
+            self.0.process_planar(input, front, rear_buf, clfe_buf);
         }
         if has_rear && let Some([rl, rr]) = ctx.output_audio(1) {
             rl.copy_from_slice(&rear_l[..frames]);
             rr.copy_from_slice(&rear_r[..frames]);
+        }
+        if has_center_lfe && let Some([ctr, lfe]) = ctx.output_audio(2) {
+            ctr.copy_from_slice(&clfe_l[..frames]);
+            lfe.copy_from_slice(&clfe_r[..frames]);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -379,6 +388,7 @@ pub fn foa_decoder_factory() -> FoaDecoderFactory {
         outputs: vec![
             CustomPortSpec::audio("audio"),
             CustomPortSpec::audio("rear"),
+            CustomPortSpec::audio("centerLfe"),
         ],
         parameters: vec![
             param(PARAM_LAYOUT, "layout", "Layout", 0.0, 4.0, 0.0, "", true),
@@ -638,7 +648,7 @@ pub fn spatial_panner_factory() -> SpatialPannerFactory {
                 "distance",
                 "Distance",
                 0.25,
-                50.0,
+                500.0,
                 1.0,
                 "m",
                 false,
@@ -744,3 +754,52 @@ manifold_node::export_node_module!(
     foa_reverb_factory,
     spatial_panner_factory,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::node_abi::ModuleHost;
+
+    #[test]
+    fn foa_decoder_pack_node_emits_six_channels_on_51_layout() {
+        let mut host = ModuleHost::new();
+        host.ensure_init(|r| register_all(r).unwrap());
+        let handle = host.create("manifold/foa-decoder", "{}", 48_000.0, 128);
+        assert_ne!(handle, 0);
+        assert_eq!(host.set_parameter(handle, 0, 4.0), 1);
+        host.reset(handle);
+
+        let frames = 128usize;
+        let mut energy = [0.0_f32; 6];
+        for block in 0..16 {
+            let foa =
+                unsafe { std::slice::from_raw_parts_mut(host.input_ptr(handle, 0, 0), frames * 4) };
+            let (w, rest) = foa.split_at_mut(frames);
+            let (y, rest) = rest.split_at_mut(frames);
+            let (z, x) = rest.split_at_mut(frames);
+            for i in 0..frames {
+                let t = (block * frames + i) as f32 / 48_000.0;
+                let s = 0.7 * (2.0 * std::f32::consts::PI * 60.0 * t).sin();
+                w[i] = s;
+                y[i] = 0.0;
+                z[i] = 0.0;
+                x[i] = s;
+            }
+            assert_eq!(host.process(handle, frames), 1);
+            for (port, base) in [(0, 0), (1, 2), (2, 4)] {
+                let l =
+                    unsafe { std::slice::from_raw_parts(host.output_ptr(handle, port, 0), frames) };
+                let r =
+                    unsafe { std::slice::from_raw_parts(host.output_ptr(handle, port, 1), frames) };
+                energy[base] += l.iter().map(|v| v * v).sum::<f32>();
+                energy[base + 1] += r.iter().map(|v| v * v).sum::<f32>();
+            }
+        }
+        for (ch, &e) in energy.iter().enumerate() {
+            assert!(
+                e > 1.0,
+                "5.1 channel {ch} expected active signal, got energy={e}"
+            );
+        }
+    }
+}

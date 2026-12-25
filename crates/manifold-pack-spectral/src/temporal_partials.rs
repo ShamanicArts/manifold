@@ -37,6 +37,48 @@ impl TemporalAnalysis {
     pub fn partials_at(&self, position: f32, smooth: f32, contrast: f32) -> PartialSet {
         interpolate_temporal_frames(&self.frames, position, smooth, contrast)
     }
+
+    /// Exact starting source-PCM frame coordinate persisted on analyzed frame `index`.
+    pub fn frame_source_start(&self, index: usize) -> Option<usize> {
+        self.frames.get(index).map(|frame| frame.source_start)
+    }
+
+    /// Exact source-PCM window range `[start, end)` covered by analyzed frame `index`.
+    pub fn frame_source_range(&self, index: usize) -> Option<Range<usize>> {
+        let start = self.frame_source_start(index)?;
+        let end = start.saturating_add(self.window_size).min(self.region.end);
+        Some(start..end)
+    }
+
+    /// Center source-PCM frame coordinate of analyzed frame `index`.
+    pub fn frame_source_center(&self, index: usize) -> Option<usize> {
+        let range = self.frame_source_range(index)?;
+        Some(range.start + (range.end - range.start) / 2)
+    }
+
+    /// Map a normalized `[0, 1]` playhead position back to the exact source-PCM
+    /// start coordinate using the persisted per-frame coordinates rather than
+    /// `index * hop_size`.
+    pub fn source_frame_at_position(&self, position: f32) -> Option<usize> {
+        let first = self.frames.first()?;
+        if self.frames.len() == 1 {
+            return Some(first.source_start);
+        }
+        let pos = position.clamp(0.0, 1.0);
+        for pair in self.frames.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if b.position >= pos {
+                let span = b.position - a.position;
+                if span <= 1e-6 {
+                    return Some(a.source_start);
+                }
+                let frac = ((pos - a.position) / span).clamp(0.0, 1.0) as f64;
+                let delta = b.source_start as f64 - a.source_start as f64;
+                return Some((a.source_start as f64 + delta * frac).round() as usize);
+            }
+        }
+        self.frames.last().map(|frame| frame.source_start)
+    }
 }
 
 /// Evaluate the original temporal interpolation at one playhead position.
@@ -299,6 +341,11 @@ pub fn analyze_temporal_stereo(
             partials,
         });
     }
+    let effective_hop = if frame_count > 1 {
+        last_start / (frame_count - 1)
+    } else {
+        HOP.min(mono.len())
+    };
     Some(TemporalAnalysis {
         source_rate,
         source_frames,
@@ -308,7 +355,7 @@ pub fn analyze_temporal_stereo(
         pitch_confidence: summary.pitch_confidence,
         mode,
         window_size,
-        hop_size: HOP,
+        hop_size: effective_hop,
         frames,
     })
 }
@@ -634,6 +681,42 @@ mod tests {
         assert_eq!(broad.mode, ExtractionMode::SpectralPeaks);
         assert!(broad.frames.iter().any(|frame| frame.partials.count > 0));
         assert!(broad.frames.iter().all(|frame| frame.partials.validate()));
+    }
+
+    #[test]
+    fn persists_exact_source_frame_coordinates_across_region() {
+        let rate = 48_000.0;
+        let total = 12_000;
+        let mut stereo = vec![0.0f32; total * 2];
+        for frame in 0..total {
+            let s = 0.5 * (std::f32::consts::TAU * 220.0 * frame as f32 / rate).sin();
+            stereo[frame * 2] = s;
+            stereo[frame * 2 + 1] = s;
+        }
+        let result = analyze_temporal_stereo(&stereo, rate, 0..total, 8).unwrap();
+        assert_eq!(result.frames.len(), 8);
+        assert_eq!(result.window_size, 2048);
+
+        let starts: Vec<usize> = result.frames.iter().map(|f| f.source_start).collect();
+        assert_eq!(starts, vec![0, 1421, 2843, 4265, 5686, 7108, 8530, 9952]);
+        // Frame 7 (last frame) maps accurately to 9952..12000 instead of 7 * 1024 = 7168.
+        assert_eq!(result.frame_source_start(7), Some(9952));
+        assert_eq!(result.frame_source_range(7), Some(9952..12_000));
+        assert_eq!(result.source_frame_at_position(0.0), Some(0));
+        assert_eq!(result.source_frame_at_position(1.0), Some(9952));
+
+        // Non-zero region offset preserves absolute PCM coordinates on every frame.
+        let shifted = analyze_temporal_stereo(&stereo, rate, 1000..11_000, 8).unwrap();
+        assert_eq!(shifted.frame_source_start(0), Some(1000));
+        let last_idx = shifted.frames.len() - 1;
+        assert_eq!(
+            shifted.frame_source_range(last_idx),
+            Some((11_000 - shifted.window_size)..11_000)
+        );
+        assert_eq!(
+            shifted.source_frame_at_position(1.0),
+            shifted.frame_source_start(last_idx)
+        );
     }
 
     #[test]

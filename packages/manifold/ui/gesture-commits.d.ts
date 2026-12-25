@@ -8,6 +8,7 @@ export interface GestureEdit {
   path: string;
   value: number;
   origin?: unknown;
+  pointerId?: number;
 }
 
 /** Type definition for Manifold UI committed gesture edit. */
@@ -17,17 +18,23 @@ export interface CommittedGestureEdit {
   from: number;
 }
 
+/** Optional per-move metadata for attributing edits to a pointer gesture. */
+export interface GestureMoveOptions {
+  pointerId?: number;
+}
+
 /** Configuration options for Gesture Commits. */
 export interface GestureCommitsOptions {
   valueOf(path: string): number | undefined;
   commit(edits: CommittedGestureEdit[], origin: unknown): void;
+  onCancel?(edits: CommittedGestureEdit[], origin: unknown): void;
   target?: EventTarget | null;
   rest?: number;
 }
 
 /** Live control handle for Gesture Commits. */
 export interface GestureCommitsHandle {
-  move(edits: GestureEdit[], origin?: unknown): void;
+  move(edits: GestureEdit[], origin?: unknown, options?: GestureMoveOptions): void;
   dispose(): void;
 }
 

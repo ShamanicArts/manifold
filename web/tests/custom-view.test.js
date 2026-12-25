@@ -125,3 +125,34 @@ test('opted-in layout edits keep the mounted scene and update the public layout 
   assert.equal(mounted.updateDefinition({...definition,source:source+'// changed'}),false);
   mounted.dispose();assert.equal(record.disposals,1);
 });
+
+test('bundler-style export { fn as default } works in validateWebView, evaluateSource, and mountCustomView', async () => {
+  const { validateWebView } = await import('../../packages/manifold/web-view.js');
+  const { evaluateSource } = await import('../../packages/manifold/project-source.js');
+  const bundledView = `const helper = 1; function viewFactory() { return { mount() { return { dispose() {} }; } }; } export { helper, viewFactory as default };`;
+  const validated = validateWebView({ version: 1, width: 1440, height: 900, source: bundledView });
+  assert.equal(validated.width, 1440);
+  assert.equal(validated.height, 900);
+
+  const evaluated = evaluateSource(bundledView, {}, {}, (code, msg) => {
+    throw new Error(`${code}: ${msg}`);
+  });
+  assert.equal(typeof evaluated.mount, 'function');
+
+  // Re-exports from external modules remain rejected.
+  assert.throws(
+    () =>
+      validateWebView({
+        version: 1,
+        source: `export { foo as default } from './other.js';`,
+      }),
+    /default synchronous view factory/,
+  );
+  assert.throws(
+    () =>
+      evaluateSource(`export { foo as default } from './other.js';`, {}, {}, (code, msg) => {
+        throw new Error(`${code}: ${msg}`);
+      }),
+    /unsupported-export/,
+  );
+});

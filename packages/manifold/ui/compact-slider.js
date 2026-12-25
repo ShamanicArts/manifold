@@ -385,18 +385,28 @@ export function mountCompactSlider(element, spec = {}) {
   });
   on(element, 'dblclick', () => setValue(defaultValue, true));
   on(element, 'keydown', (event) => {
-    const increment = step >= 1 ? step : (step || (max - min) / 100) / (event.shiftKey ? 10 : 1);
-    const delta =
+    const dir =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
-        ? increment
+        ? 1
         : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
-          ? -increment
+          ? -1
           : 0;
-    if (delta) {
-      const next = logarithmic
-        ? fromUnit(clamp(toUnit(value) + Math.sign(delta) * (event.shiftKey ? 0.001 : 0.01), 0, 1))
-        : round((value + delta) / increment) * increment;
-      setValue(clamp(next, min, max), true);
+    if (dir !== 0) {
+      if (logarithmic) {
+        const normStep = event.altKey ? 0.002 : event.shiftKey ? 0.1 : 0.01;
+        setValue(fromUnit(clamp(toUnit(value) + dir * normStep, 0, 1)), true);
+      } else {
+        const increment =
+          step >= 1
+            ? step
+            : (step || (max - min) / 100) / (event.altKey || event.shiftKey ? 10 : 1);
+        const next = round((value + dir * increment) / increment) * increment;
+        setValue(clamp(next, min, max), true);
+      }
+    } else if (event.key === 'PageUp') {
+      setValue(fromUnit(clamp(toUnit(value) + 0.1, 0, 1)), true);
+    } else if (event.key === 'PageDown') {
+      setValue(fromUnit(clamp(toUnit(value) - 0.1, 0, 1)), true);
     } else if (event.key === 'Home') setValue(min, true);
     else if (event.key === 'End') setValue(max, true);
     else return;

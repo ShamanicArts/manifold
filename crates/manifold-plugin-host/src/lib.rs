@@ -90,6 +90,8 @@ pub struct GraphRuntime<E> {
     /// preset does not specify `modRoutes`, `Some(vec)` including `Some(vec![])`
     /// when it does). Allocated once off the audio thread.
     pub preset_mod_commands: Vec<Option<Vec<[f32; 12]>>>,
+    /// Pre-allocated audio-thread staging buffer for lock-free `ModTelemetryMailbox` export.
+    pub mod_telemetry_scratch: Box<[f32]>,
     pub midi_node: Option<u64>,
     pub midi_nodes: Vec<u64>,
     pub midi_out_nodes: Vec<u64>,
@@ -161,6 +163,160 @@ pub enum GuiMidiEvent {
     NoteOn { note: u8, velocity: u8 },
     NoteOff { note: u8 },
     Panic,
+}
+
+/// Maximum number of float arguments in a lock-free `LiveNodeCommand`.
+pub const MAX_NODE_CMD_ARGS: usize = 64;
+
+/// Bounded, lock-free node or modulation command pushed from the main/editor
+/// thread and drained on the audio thread with zero locks and zero allocations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveNodeCommand {
+    pub node_id: u64,
+    pub opcode: u32,
+    pub arg_len: u8,
+    pub args: [f32; MAX_NODE_CMD_ARGS],
+}
+
+impl LiveNodeCommand {
+    pub fn apply(node_id: u64, opcode: u32, slice: &[f32]) -> Option<Self> {
+        if slice.len() > MAX_NODE_CMD_ARGS || !slice.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let mut args = [0.0f32; MAX_NODE_CMD_ARGS];
+        args[..slice.len()].copy_from_slice(slice);
+        Some(Self {
+            node_id,
+            opcode,
+            arg_len: slice.len() as u8,
+            args,
+        })
+    }
+
+    pub fn mod_set_route(route_args: [f32; 12]) -> Self {
+        let mut args = [0.0f32; MAX_NODE_CMD_ARGS];
+        args[..12].copy_from_slice(&route_args);
+        Self {
+            node_id: 0,
+            opcode: 2, // `graph_cmd::MOD_SET_ROUTE`
+            arg_len: 12,
+            args,
+        }
+    }
+
+    pub fn mod_remove_route(slot: u32) -> Self {
+        let mut args = [0.0f32; MAX_NODE_CMD_ARGS];
+        args[0] = slot as f32;
+        Self {
+            node_id: 0,
+            opcode: 3, // `graph_cmd::MOD_REMOVE_ROUTE`
+            arg_len: 1,
+            args,
+        }
+    }
+
+    pub fn mod_clear_routes() -> Self {
+        Self {
+            node_id: 0,
+            opcode: 4, // `graph_cmd::MOD_CLEAR_ROUTES`
+            arg_len: 0,
+            args: [0.0f32; MAX_NODE_CMD_ARGS],
+        }
+    }
+}
+
+const MOD_TELEMETRY_DATA_LEN: usize =
+    manifold_core::graph::MAX_MOD_SOURCES + manifold_core::graph::MAX_MOD_TARGETS * 4;
+
+/// Lock-free seqlocked mailbox carrying live `ModulationTable` source & target
+/// effective values from the audio thread to the editor UI (zero RT locks/allocs).
+pub struct ModTelemetryMailbox {
+    sequence: AtomicU32,
+    source_count: AtomicU32,
+    target_count: AtomicU32,
+    active_routes: AtomicU32,
+    data: Box<[AtomicU32]>,
+}
+
+pub struct ModTelemetrySnapshot {
+    pub source_values: Vec<f32>,
+    pub target_data: Vec<f32>,
+    pub active_routes: u32,
+}
+
+impl ModTelemetryMailbox {
+    pub fn new() -> Self {
+        let data = (0..MOD_TELEMETRY_DATA_LEN)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            sequence: AtomicU32::new(0),
+            source_count: AtomicU32::new(0),
+            target_count: AtomicU32::new(0),
+            active_routes: AtomicU32::new(0),
+            data,
+        }
+    }
+
+    /// Wait-free audio-thread publication of the active prefix of `export_mod_telemetry`.
+    pub fn publish(
+        &self,
+        source_count: usize,
+        target_count: usize,
+        active_routes: u32,
+        src: &[f32],
+    ) {
+        let sc = source_count.min(manifold_core::graph::MAX_MOD_SOURCES);
+        let tc = target_count.min(manifold_core::graph::MAX_MOD_TARGETS);
+        let count = (sc + tc * 4).min(src.len()).min(self.data.len());
+        self.sequence.fetch_add(1, Ordering::SeqCst);
+        self.source_count.store(sc as u32, Ordering::SeqCst);
+        self.target_count.store(tc as u32, Ordering::SeqCst);
+        self.active_routes.store(active_routes, Ordering::SeqCst);
+        for (dst, &val) in self.data[..count].iter().zip(&src[..count]) {
+            dst.store(val.to_bits(), Ordering::SeqCst);
+        }
+        self.sequence.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Non-blocking UI-thread read; returns `None` if never published or torn across retries.
+    pub fn snapshot(&self) -> Option<ModTelemetrySnapshot> {
+        for _ in 0..3 {
+            let before = self.sequence.load(Ordering::SeqCst);
+            if before == 0 || !before.is_multiple_of(2) {
+                continue;
+            }
+            let sc = (self.source_count.load(Ordering::SeqCst) as usize)
+                .min(manifold_core::graph::MAX_MOD_SOURCES);
+            let tc = (self.target_count.load(Ordering::SeqCst) as usize)
+                .min(manifold_core::graph::MAX_MOD_TARGETS);
+            let active_routes = self.active_routes.load(Ordering::SeqCst);
+            let mut source_values = Vec::with_capacity(sc);
+            for slot in &self.data[..sc] {
+                source_values.push(f32::from_bits(slot.load(Ordering::SeqCst)));
+            }
+            let target_len = tc * 4;
+            let mut target_data = Vec::with_capacity(target_len);
+            for slot in &self.data[sc..sc + target_len] {
+                target_data.push(f32::from_bits(slot.load(Ordering::SeqCst)));
+            }
+            if before == self.sequence.load(Ordering::SeqCst) {
+                return Some(ModTelemetrySnapshot {
+                    source_values,
+                    target_data,
+                    active_routes,
+                });
+            }
+        }
+        None
+    }
+}
+
+impl Default for ModTelemetryMailbox {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Tear-free snapshot of read-only active runtime metadata published by the
@@ -591,9 +747,11 @@ pub struct GraphHost<E> {
     pub live_parameters: ParameterMailbox,
     pub live_events: EventMailbox,
     pub gui_midi: ArrayQueue<GuiMidiEvent>,
+    pub live_node_commands: ArrayQueue<LiveNodeCommand>,
     pub retired: WaitFreeRetirementRing<usize>,
     pub active: AtomicBool,
     pub processing: AtomicBool,
+    pub editor_open: AtomicBool,
     /// Pending factory preset index whose modulation routes should be applied on
     /// the next active audio block (`-1` = none).
     pub pending_mod_preset: AtomicI32,
@@ -602,6 +760,7 @@ pub struct GraphHost<E> {
     pub active_mod_preset: AtomicI32,
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
+    pub mod_telemetry: ModTelemetryMailbox,
     pub output_rms: AtomicU32,
     pub runtime_meta: PublishedRuntimeMeta,
     pub latency_changed: AtomicBool,
@@ -669,13 +828,16 @@ impl<E> GraphHost<E> {
             live_parameters: ParameterMailbox::new(),
             live_events: EventMailbox::new(),
             gui_midi: ArrayQueue::new(128),
+            live_node_commands: ArrayQueue::new(256),
             retired: WaitFreeRetirementRing::new(retire_capacity.max(1)),
             active: AtomicBool::new(false),
             processing: AtomicBool::new(false),
+            editor_open: AtomicBool::new(false),
             pending_mod_preset: AtomicI32::new(-1),
             active_mod_preset: AtomicI32::new(-1),
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
+            mod_telemetry: ModTelemetryMailbox::new(),
             output_rms: AtomicU32::new(0),
             runtime_meta: PublishedRuntimeMeta::new(),
             latency_changed: AtomicBool::new(false),
@@ -699,6 +861,141 @@ impl<E> GraphHost<E> {
     /// Push one editor MIDI event into the lock-free audio queue.
     pub fn push_gui_midi(&self, event: GuiMidiEvent) -> bool {
         self.gui_midi.push(event).is_ok()
+    }
+
+    /// Push one lock-free node or modulation command to be applied on the next
+    /// audio callback (zero locks/allocs on the audio thread).
+    pub fn push_live_node_command(&self, command: LiveNodeCommand) -> bool {
+        self.live_node_commands.push(command).is_ok()
+    }
+
+    /// Drain queued live node/modulation commands onto `runtime.prepared.processor`
+    /// on the audio thread with zero locks and zero heap allocations.
+    pub fn drain_live_node_commands(&self, runtime: &mut GraphRuntime<E>) -> bool {
+        let mut applied = false;
+        while let Some(cmd) = self.live_node_commands.pop() {
+            let len = (cmd.arg_len as usize).min(MAX_NODE_CMD_ARGS);
+            applied |=
+                runtime
+                    .prepared
+                    .processor
+                    .apply_command(cmd.node_id, cmd.opcode, &cmd.args[..len]);
+        }
+        applied
+    }
+
+    /// Persist a live modulation route edit into `self.state` and the committed
+    /// snapshot, and push the lock-free `ModSetRoute` command when active.
+    pub fn apply_mod_route_set(&self, edit: &editor::ModRouteEdit) -> bool {
+        let route_json = edit.to_json();
+        let slot = u64::from(edit.slot);
+        let update_bytes = |bytes: &[u8]| -> Option<Arc<Vec<u8>>> {
+            let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            upsert_mod_route_json(&mut doc, slot, route_json.clone());
+            serde_json::to_vec(&doc).ok().map(Arc::new)
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = update_bytes(state.as_slice())
+        {
+            *state = updated;
+        } else {
+            return false;
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) = update_bytes(publication.committed.bytes.as_slice())
+        {
+            publication.committed.bytes = updated;
+        }
+        self.clear_mod_preset_state();
+        if self.active.load(Ordering::Acquire) {
+            let _ =
+                self.push_live_node_command(LiveNodeCommand::mod_set_route(edit.to_command_args()));
+        }
+        true
+    }
+
+    /// Remove a modulation route slot from persisted state and push the lock-free
+    /// `ModRemoveRoute` command when active.
+    pub fn apply_mod_route_remove(&self, slot: u32) -> bool {
+        let slot_u64 = u64::from(slot);
+        let update_bytes = |bytes: &[u8]| -> Option<Arc<Vec<u8>>> {
+            let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            remove_mod_route_json(&mut doc, slot_u64);
+            serde_json::to_vec(&doc).ok().map(Arc::new)
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = update_bytes(state.as_slice())
+        {
+            *state = updated;
+        } else {
+            return false;
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) = update_bytes(publication.committed.bytes.as_slice())
+        {
+            publication.committed.bytes = updated;
+        }
+        self.clear_mod_preset_state();
+        if self.active.load(Ordering::Acquire) {
+            let _ = self.push_live_node_command(LiveNodeCommand::mod_remove_route(slot));
+        }
+        true
+    }
+
+    /// Clear all modulation routes from persisted state and push the lock-free
+    /// `ModClearRoutes` command when active.
+    pub fn apply_mod_routes_clear(&self) -> bool {
+        let update_bytes = |bytes: &[u8]| -> Option<Arc<Vec<u8>>> {
+            let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            apply_mod_routes_json(&mut doc, &[]);
+            serde_json::to_vec(&doc).ok().map(Arc::new)
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = update_bytes(state.as_slice())
+        {
+            *state = updated;
+        } else {
+            return false;
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) = update_bytes(publication.committed.bytes.as_slice())
+        {
+            publication.committed.bytes = updated;
+        }
+        self.clear_mod_preset_state();
+        if self.active.load(Ordering::Acquire) {
+            let _ = self.push_live_node_command(LiveNodeCommand::mod_clear_routes());
+        }
+        true
+    }
+
+    /// Patch `nodeResources` in a project JSON document with an uploaded custom
+    /// node resource (upserting per `(nodeId, slot)`), ready for off-audio
+    /// preparation through `NativeProject::prepare_with_state` -> `receive_resource`.
+    pub fn patch_node_resource_bytes(
+        bytes: &[u8],
+        upload: &editor::NodeResourceUpload,
+    ) -> Option<Vec<u8>> {
+        let mut doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let root = doc.as_object_mut()?;
+        let resources = root
+            .entry("nodeResources".to_owned())
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+            .as_array_mut()?;
+        for &node_id in &upload.node_ids {
+            resources.retain(|entry| {
+                !(entry["nodeId"].as_u64() == Some(u64::from(node_id))
+                    && entry["slot"].as_u64().unwrap_or(0) == u64::from(upload.slot))
+            });
+            resources.push(serde_json::json!({
+                "nodeId": node_id,
+                "slot": upload.slot,
+                "kind": upload.kind,
+                "meta": upload.meta,
+                "data": upload.data,
+            }));
+        }
+        serde_json::to_vec(&doc).ok()
     }
 
     /// Drain queued editor MIDI events onto `runtime.events` on the audio
@@ -790,9 +1087,42 @@ impl<E> GraphHost<E> {
             |buffers| buffers.output_stereo(frames),
         );
         runtime.spectrum.process(channels, &self.output_spectrum);
+        let editor_open = self.editor_open.load(Ordering::Relaxed);
+        if editor_open || runtime.prepared.processor.mod_route_count() > 0 {
+            if editor_open {
+                runtime.prepared.processor.set_mod_telemetry_active(true);
+            }
+            let mut meta = [0.0f32; 4];
+            if let Some((meta_len, _)) = runtime
+                .prepared
+                .processor
+                .export_mod_telemetry(&mut meta, &mut runtime.mod_telemetry_scratch)
+                && meta_len >= 4
+            {
+                let sc = meta[1].round().max(0.0) as usize;
+                let tc = meta[2].round().max(0.0) as usize;
+                let active_routes = meta[3].round().max(0.0) as u32;
+                self.mod_telemetry
+                    .publish(sc, tc, active_routes, &runtime.mod_telemetry_scratch);
+            }
+        }
         if let Some(worker) = runtime.capture_worker.as_mut() {
             worker.service(&mut runtime.prepared.processor);
         }
+    }
+
+    /// Snapshot live modulation telemetry (`sourceValues`, `targetData`, `activeRoutes`)
+    /// from the lock-free seqlocked mailbox for editor modulation rings & meters.
+    pub fn mod_telemetry_json(&self) -> Option<serde_json::Value> {
+        let snap = self.mod_telemetry.snapshot()?;
+        Some(serde_json::json!({
+            "version": 1,
+            "sourceCount": snap.source_values.len(),
+            "targetCount": snap.target_data.len() / 4,
+            "activeRoutes": snap.active_routes,
+            "sourceValues": snap.source_values,
+            "targetData": snap.target_data,
+        }))
     }
 
     /// Snapshot live audio analysis (`rms`, `peak`, `bands`, `waveform`, `peakHz`)
@@ -1057,6 +1387,50 @@ fn apply_mod_routes_json(document: &mut serde_json::Value, routes: &[serde_json:
     }
 }
 
+fn upsert_mod_route_json(document: &mut serde_json::Value, slot: u64, route: serde_json::Value) {
+    let mod_obj = if let Some(obj) = document
+        .get_mut("modulation")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        obj
+    } else if let Some(root) = document.as_object_mut() {
+        root.insert(
+            "modulation".to_owned(),
+            serde_json::json!({ "sources": [], "routes": [] }),
+        );
+        document
+            .get_mut("modulation")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("inserted modulation object")
+    } else {
+        return;
+    };
+    let routes = mod_obj
+        .entry("routes".to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if let Some(arr) = routes.as_array_mut() {
+        if let Some(existing) = arr
+            .iter_mut()
+            .find(|entry| entry["slot"].as_u64() == Some(slot))
+        {
+            *existing = route;
+        } else {
+            arr.push(route);
+        }
+    }
+}
+
+fn remove_mod_route_json(document: &mut serde_json::Value, slot: u64) {
+    if let Some(arr) = document
+        .get_mut("modulation")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|obj| obj.get_mut("routes"))
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        arr.retain(|entry| entry["slot"].as_u64() != Some(slot));
+    }
+}
+
 impl<E> GraphHost<E> {
     fn active_mod_preset_index(&self) -> Option<usize> {
         let idx = self.active_mod_preset.load(Ordering::Acquire);
@@ -1260,6 +1634,7 @@ pub fn prepare_runtime_with_registry<E>(
         slot_indices,
         slot_descriptors,
         preset_mod_commands,
+        mod_telemetry_scratch: vec![0.0f32; MOD_TELEMETRY_DATA_LEN].into_boxed_slice(),
         midi_node,
         midi_nodes,
         midi_out_nodes,

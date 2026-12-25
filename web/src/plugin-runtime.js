@@ -1,5 +1,50 @@
 // Project the native host's accepted, normalized controls onto the same named
 // endpoints the browser view reads. Slot numbers are host identities, not paths.
+
+const RESOURCE_CHUNK_BYTES = 2048;
+const MAX_MOD_ROUTES = 256;
+const MAX_MOD_SOURCES = 128;
+const MAX_NODE_CMD_ARGS = 64;
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function normalizeNodeIds(command, operation) {
+  const raw = command.nodeIds ?? (command.nodeId != null ? [command.nodeId] : null);
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new TypeError(`${operation} requires a non-empty nodeIds array`);
+  }
+  const out = [];
+  for (const id of raw) {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new RangeError(`${operation} invalid nodeId: ${id}`);
+    }
+    out.push(id);
+  }
+  return out;
+}
+
+function normalizeFiniteFloats(input, label) {
+  if (input == null) return [];
+  if (!Array.isArray(input) && !ArrayBuffer.isView(input)) {
+    throw new TypeError(`${label} must be an array or TypedArray`);
+  }
+  const out = new Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const v = Number(input[i]);
+    if (!Number.isFinite(v)) {
+      throw new RangeError(`${label}[${i}] must be finite`);
+    }
+    out[i] = v;
+  }
+  return out;
+}
+
 export function pluginRuntime(device, send) {
   const listeners = new Set();
   const endpoints = device.endpoints ?? [];
@@ -9,8 +54,15 @@ export function pluginRuntime(device, send) {
   const key = (node, id) => node + ':' + id;
   let state;
   let byPath = new Map();
+  let latestAnalysis = null;
+  let latestModulation = device.modulation ?? { sources: [], routes: [] };
+  let latestModTelemetry = null;
+  let latestPresets = device.presets ?? [];
+
   function receive(document) {
-    const controls = new Map(document.controls.map((c) => [key(c.nodeId, c.parameterId), c]));
+    const controls = new Map(
+      (document.controls ?? []).map((c) => [key(c.nodeId, c.parameterId), c]),
+    );
     const values = new Map((device.initialParameters ?? []).map((p) => [key(p.nodeId, p.id), p]));
     byPath = new Map();
     for (const ep of endpoints) {
@@ -25,8 +77,16 @@ export function pluginRuntime(device, send) {
         value: c.discrete ? Math.round(physical) : physical,
       });
     }
+    if (document.analysis !== undefined) latestAnalysis = document.analysis;
+    if (document.modulation !== undefined) latestModulation = document.modulation;
+    if (document.modTelemetry !== undefined) latestModTelemetry = document.modTelemetry;
+    if (document.presets !== undefined) latestPresets = document.presets;
     state = {
       view,
+      presets: latestPresets,
+      modulation: latestModulation,
+      modTelemetry: latestModTelemetry,
+      analysis: latestAnalysis,
       graph: {
         endpoints,
         signal: {
@@ -38,6 +98,7 @@ export function pluginRuntime(device, send) {
     };
     for (const listener of listeners) listener(state);
   }
+
   async function request(command) {
     if (command.operation === 'event.send') {
       const ev = command.event ?? {};
@@ -55,6 +116,163 @@ export function pluginRuntime(device, send) {
       }
       throw new Error('Unsupported native editor event: ' + ev.type);
     }
+
+    if (command.operation === 'modulation.setRoute') {
+      const r = command.route ?? command;
+      if (!Number.isInteger(r.slot) || r.slot < 0 || r.slot >= MAX_MOD_ROUTES) {
+        throw new RangeError('Invalid modulation route slot: ' + r.slot);
+      }
+      if (!Number.isInteger(r.srcSlot) || r.srcSlot < 0 || r.srcSlot >= MAX_MOD_SOURCES) {
+        throw new RangeError('Invalid modulation srcSlot: ' + r.srcSlot);
+      }
+      if (!Number.isInteger(r.dstNodeId) || r.dstNodeId <= 0) {
+        throw new RangeError('Invalid modulation dstNodeId: ' + r.dstNodeId);
+      }
+      if (!Number.isInteger(r.dstParamId) || r.dstParamId < 0) {
+        throw new RangeError('Invalid modulation dstParamId: ' + r.dstParamId);
+      }
+      const amount = Number(r.amount);
+      if (!Number.isFinite(amount) || Math.abs(amount) > 4) {
+        throw new RangeError('Invalid modulation amount: ' + r.amount);
+      }
+      const power = r.power != null ? Number(r.power) : 0;
+      if (!Number.isFinite(power) || Math.abs(power) > 4) {
+        throw new RangeError('Invalid modulation power: ' + r.power);
+      }
+      const min = r.min != null ? Number(r.min) : 0;
+      const max = r.max != null ? Number(r.max) : 1;
+      if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        throw new RangeError('Invalid modulation min/max');
+      }
+      const scale = r.scale === 'log' || r.scale === 1 ? 'log' : 'linear';
+      const msg = {
+        kind: 'mod-set-route',
+        slot: r.slot,
+        srcSlot: r.srcSlot,
+        dstNodeId: r.dstNodeId,
+        dstParamId: r.dstParamId,
+        amount,
+        active: r.active !== false,
+        bypass: Boolean(r.bypass),
+        bipolar: Boolean(r.bipolar),
+        stereo: Boolean(r.stereo),
+        power,
+        scale,
+        min,
+        max,
+      };
+      if (r.auxSrcSlot != null) {
+        if (
+          !Number.isInteger(r.auxSrcSlot) ||
+          r.auxSrcSlot < 0 ||
+          r.auxSrcSlot >= MAX_MOD_SOURCES
+        ) {
+          throw new RangeError('Invalid modulation auxSrcSlot: ' + r.auxSrcSlot);
+        }
+        const auxAmount = r.auxAmount != null ? Number(r.auxAmount) : 1;
+        if (!Number.isFinite(auxAmount) || Math.abs(auxAmount) > 4) {
+          throw new RangeError('Invalid modulation auxAmount: ' + r.auxAmount);
+        }
+        msg.auxSrcSlot = r.auxSrcSlot;
+        msg.auxAmount = auxAmount;
+      }
+      if (typeof r.id === 'string') msg.id = r.id;
+      if (typeof r.srcKey === 'string') msg.srcKey = r.srcKey;
+      if (typeof r.dstPath === 'string') msg.dstPath = r.dstPath;
+      send(msg);
+      return;
+    }
+
+    if (command.operation === 'modulation.removeRoute') {
+      const slots = Array.isArray(command.slots) ? command.slots : [command.slot];
+      for (const slot of slots) {
+        if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_MOD_ROUTES) {
+          throw new RangeError('Invalid modulation route slot: ' + slot);
+        }
+      }
+      for (const slot of slots) {
+        send({ kind: 'mod-remove-route', slot });
+      }
+      return;
+    }
+
+    if (command.operation === 'modulation.clearRoutes') {
+      send({ kind: 'mod-clear-routes' });
+      return;
+    }
+
+    if (command.operation === 'preset.apply') {
+      const hasIndex = Number.isInteger(command.index) && command.index >= 0;
+      const hasName = typeof command.name === 'string' && command.name.length > 0;
+      if (!hasIndex && !hasName) {
+        throw new RangeError(
+          'preset.apply requires a non-negative integer index or non-empty name',
+        );
+      }
+      const msg = { kind: 'preset-apply' };
+      if (hasIndex) msg.index = command.index;
+      if (hasName) msg.name = command.name;
+      send(msg);
+      return;
+    }
+
+    if (command.operation === 'resource.upload') {
+      const nodeIds = normalizeNodeIds(command, 'resource.upload');
+      const slot = command.slot ?? 0;
+      if (!Number.isInteger(slot) || slot < 0) {
+        throw new RangeError('Invalid resource slot: ' + slot);
+      }
+      const resourceKind = command.kind;
+      if (!Number.isInteger(resourceKind) || resourceKind < 0) {
+        throw new RangeError('Invalid resource kind: ' + resourceKind);
+      }
+      const meta = normalizeFiniteFloats(command.meta ?? [], 'resource.meta');
+      const dataInput = command.data ?? [];
+      if (!Array.isArray(dataInput) && !ArrayBuffer.isView(dataInput)) {
+        throw new TypeError('resource.data must be an array or TypedArray');
+      }
+      const f32 = new Float32Array(dataInput.length);
+      for (let i = 0; i < dataInput.length; i++) {
+        const v = Number(dataInput[i]);
+        if (!Number.isFinite(v)) {
+          throw new RangeError(`resource.data[${i}] must be finite`);
+        }
+        f32[i] = v;
+      }
+      const bytes = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
+      send({
+        kind: 'resource-start',
+        nodeIds,
+        slot,
+        resourceKind,
+        meta,
+        size: bytes.byteLength,
+      });
+      for (let offset = 0; offset < bytes.byteLength; offset += RESOURCE_CHUNK_BYTES) {
+        const slice = bytes.subarray(
+          offset,
+          Math.min(offset + RESOURCE_CHUNK_BYTES, bytes.byteLength),
+        );
+        send({ kind: 'resource-chunk', data: bytesToBase64(slice) });
+      }
+      send({ kind: 'resource-end' });
+      return;
+    }
+
+    if (command.operation === 'node.command') {
+      const nodeIds = normalizeNodeIds(command, 'node.command');
+      const op = command.op ?? command.opcode;
+      if (!Number.isInteger(op) || op < 0) {
+        throw new RangeError('Invalid node.command op: ' + op);
+      }
+      const args = normalizeFiniteFloats(command.args ?? [], 'node.command.args');
+      if (args.length > MAX_NODE_CMD_ARGS) {
+        throw new RangeError(`node.command args length exceeds ${MAX_NODE_CMD_ARGS}`);
+      }
+      send({ kind: 'node-command', nodeIds, op, args });
+      return;
+    }
+
     if (command.operation !== 'parameter.set' && command.operation !== 'parameter.batch')
       throw new Error('Unsupported native editor operation: ' + command.operation);
     const edits = command.operation === 'parameter.batch' ? command.edits : [command];
@@ -71,10 +289,12 @@ export function pluginRuntime(device, send) {
       send({ kind: 'gesture-end', id });
     }
   }
+
   return {
     receive,
     request,
     snapshot: () => state,
+    analysis: () => latestAnalysis,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

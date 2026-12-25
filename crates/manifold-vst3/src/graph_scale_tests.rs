@@ -42,7 +42,7 @@ fn host_surface_edits_automate_and_reopen() {
     );
     assert_eq!(
         unsafe { controller.getParameterCount() },
-        expected_count as i32 + 1
+        expected_count as i32 + 1 + crate::graph_contract::MIDI_PARAMS_PER_BUS as i32
     );
     let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
     assert_eq!(
@@ -103,7 +103,9 @@ fn host_surface_edits_automate_and_reopen() {
         );
         assert_eq!(
             unsafe { controller.getParameterCount() },
-            if exported { count as i32 } else { 2048 } + 1
+            if exported { count as i32 } else { 2048 }
+                + 1
+                + crate::graph_contract::MIDI_PARAMS_PER_BUS as i32
         );
         assert_eq!(
             NativeProject::parse(&component.capture_published_state().unwrap())

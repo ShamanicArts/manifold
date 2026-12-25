@@ -11,6 +11,8 @@ use std::f32::consts::PI;
 
 const SPEED_OF_SOUND_MPS: f32 = 343.0;
 const MAX_DOPPLER_SECONDS: f32 = 0.16; // ~55 meters
+const MAX_DOPPLER_DISTANCE_M: f32 = 50.0;
+pub const MAX_DISTANCE_M: f32 = 500.0;
 
 pub const PARAM_AZIMUTH: u32 = 0;
 pub const PARAM_ELEVATION: u32 = 1;
@@ -106,7 +108,7 @@ impl FoaEncoder {
         match id {
             PARAM_AZIMUTH => self.azimuth_deg = value.clamp(-180.0, 180.0),
             PARAM_ELEVATION => self.elevation_deg = value.clamp(-90.0, 90.0),
-            PARAM_DISTANCE => self.distance_m = value.clamp(0.25, 50.0),
+            PARAM_DISTANCE => self.distance_m = value.clamp(0.25, MAX_DISTANCE_M),
             PARAM_SPREAD => self.spread_deg = value.clamp(0.0, 180.0),
             PARAM_ROLLOFF => self.rolloff = value.clamp(0.0, 2.0),
             PARAM_AIR_ABSORPTION => self.air_absorption = value.clamp(0.0, 1.0),
@@ -155,12 +157,42 @@ impl FoaEncoder {
     }
 
     #[inline]
+    fn air_absorption_alpha(&self, dist: f32) -> Option<f32> {
+        if self.air_absorption <= 1e-4 || dist <= 1.0 + 1e-4 {
+            return None;
+        }
+        let near_frac =
+            ((dist.min(MAX_DOPPLER_DISTANCE_M) - 1.0).max(0.0)) / (MAX_DOPPLER_DISTANCE_M - 1.0);
+        let near_air = self.air_absorption * near_frac;
+        let base_cutoff = (20_000.0 * (1.0 - near_air * 0.92)).clamp(900.0, 20_000.0);
+        let cutoff = if dist > MAX_DOPPLER_DISTANCE_M {
+            // Continue outer-field air absorption smoothly from 50 m to 500 m.
+            let outer = ((dist - MAX_DOPPLER_DISTANCE_M)
+                / (MAX_DISTANCE_M - MAX_DOPPLER_DISTANCE_M))
+                .clamp(0.0, 1.0);
+            let far_floor = 450.0_f32;
+            let decay = (-2.0 * self.air_absorption * outer).exp();
+            (far_floor + (base_cutoff - far_floor) * decay).clamp(far_floor, 20_000.0)
+        } else {
+            base_cutoff
+        };
+        if near_air <= 1e-4 && dist <= MAX_DOPPLER_DISTANCE_M {
+            return None;
+        }
+        Some((1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0))
+    }
+
+    #[inline]
     fn target_delay_samples(&self) -> f32 {
         if self.doppler <= 1e-4 {
             return 0.0;
         }
+        // Keep Doppler delay cleanly bounded to the near-field ring buffer
+        // (<= 50 m) so outer distance attenuation/air absorption up to 500 m
+        // never overflows or double-delays the ring.
         let max_d = (self.delay_mask.saturating_sub(4)) as f32;
-        ((self.distance_m / SPEED_OF_SOUND_MPS) * self.sample_rate * self.doppler).clamp(0.0, max_d)
+        let doppler_dist = self.distance_m.min(MAX_DOPPLER_DISTANCE_M);
+        ((doppler_dist / SPEED_OF_SOUND_MPS) * self.sample_rate * self.doppler).clamp(0.0, max_d)
     }
 
     #[inline]
@@ -244,13 +276,7 @@ impl FoaEncoder {
             self.cur_order = self.order_weight;
             self.cur_delay_samples = target_delay;
 
-            let air = self.air_absorption * ((self.cur_dist_m - 1.0).max(0.0) / 49.0);
-            let air_alpha = if air > 1e-4 {
-                let cutoff = (20_000.0 * (1.0 - air * 0.92)).clamp(900.0, 20_000.0);
-                Some((1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0))
-            } else {
-                None
-            };
+            let air_alpha = self.air_absorption_alpha(self.cur_dist_m);
             let (sin_el, cos_el) = self.cur_el_rad.sin_cos();
             let ord = self.cur_order;
             let gain = self.cur_gain;
@@ -366,12 +392,8 @@ impl FoaEncoder {
                 };
                 self.write_pos = (wp + 1) & mask;
 
-                // Distance-coupled air absorption LPF
-                let air = self.air_absorption * ((self.cur_dist_m - 1.0).max(0.0) / 49.0);
-                if air > 1e-4 {
-                    let cutoff = (20_000.0 * (1.0 - air * 0.92)).clamp(900.0, 20_000.0);
-                    let alpha =
-                        (1.0 - (-2.0 * PI * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0);
+                // Distance-coupled air absorption LPF (near + outer field up to 500 m)
+                if let Some(alpha) = self.air_absorption_alpha(self.cur_dist_m) {
                     self.lp_l = flush_denormal(self.lp_l + (sl - self.lp_l) * alpha);
                     self.lp_r = flush_denormal(self.lp_r + (sr - self.lp_r) * alpha);
                     sl = self.lp_l;

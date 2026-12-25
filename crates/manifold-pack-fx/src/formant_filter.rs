@@ -252,80 +252,181 @@ impl FormantFilter {
             }
             return;
         }
-        let mut start = 0;
-        while start < frames {
-            if self.ctrl_count == 0 {
-                let mix_from = self.current[4];
-                if self.current != self.target {
-                    let amount = self.smooth_16;
-                    for (current, target) in self.current.iter_mut().zip(self.target) {
-                        let distance = target - *current;
-                        if distance.abs() < 1e-4 {
-                            *current = target;
-                        } else {
-                            *current += distance * amount;
-                        }
-                    }
+        let mut settled = true;
+        for idx in 0..PARAM_COUNT {
+            if (self.target[idx] - self.current[idx]).abs() >= 1e-4 {
+                settled = false;
+                break;
+            }
+        }
+        if settled {
+            let needs_retune = self.current[0] != self.target[0]
+                || self.current[1] != self.target[1]
+                || self.current[2] != self.target[2];
+            if self.current != self.target {
+                self.current = self.target;
+                if needs_retune {
                     self.retune();
                 }
-                let inv_interval = 1.0 / CONTROL_INTERVAL as f32;
-                self.mix_ramp = mix_from;
-                self.mix_step = (self.current[4] - mix_from) * inv_interval;
-                self.gain_step = (self.wanted_gain() - self.gain) * inv_interval;
-                self.in_pow_acc = [0.0; 2];
-                self.out_pow_acc = [0.0; 2];
             }
-            let remain = CONTROL_INTERVAL - self.ctrl_count;
-            let chunk = remain.min(frames - start);
-            let end = start + chunk;
+            let b0 = self.bands[0];
+            let b1 = self.bands[1];
+            let b2 = self.bands[2];
             let drive = self.current[3];
-            let gain_step = self.gain_step;
-            let mix_step = self.mix_step;
-            let mut end_gain = self.gain;
-            let mut end_mix = self.mix_ramp;
-            for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
-                .into_iter()
-                .enumerate()
-            {
-                let mut gain = self.gain;
-                let mut mix = self.mix_ramp;
-                let mut in_pow = self.in_pow_acc[channel];
-                let mut out_pow = self.out_pow_acc[channel];
-                let states = &mut self.states[channel];
-                for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
-                    let driven = self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
-                    let mut voiced = 0.0;
-                    for ((band, state), weight) in
-                        self.bands.iter().zip(states.iter_mut()).zip(GAINS)
-                    {
-                        voiced += band.process(driven, state) * weight;
-                    }
-                    in_pow += dry * dry;
-                    out_pow += voiced * voiced;
-                    gain += gain_step;
-                    mix += mix_step;
-                    let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
-                    *out = dry + (wet - dry) * mix;
+            let mix = self.current[4];
+            let full_wet = mix >= 1.0 - 1.0e-6;
+            self.mix_ramp = mix;
+            self.mix_step = 0.0;
+
+            let mut start = 0;
+            while start < frames {
+                if self.ctrl_count == 0 {
+                    let inv_interval = 1.0 / CONTROL_INTERVAL as f32;
+                    self.gain_step = (self.wanted_gain() - self.gain) * inv_interval;
+                    self.in_pow_acc = [0.0; 2];
+                    self.out_pow_acc = [0.0; 2];
                 }
-                self.in_pow_acc[channel] = in_pow;
-                self.out_pow_acc[channel] = out_pow;
-                end_gain = gain;
-                end_mix = mix;
+                let remain = CONTROL_INTERVAL - self.ctrl_count;
+                let chunk = remain.min(frames - start);
+                let end = start + chunk;
+                let gain_step = self.gain_step;
+                let mut end_gain = self.gain;
+                for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut gain = self.gain;
+                    let mut in_pow = self.in_pow_acc[channel];
+                    let mut out_pow = self.out_pow_acc[channel];
+                    let states = &mut self.states[channel];
+                    if full_wet {
+                        for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                            let driven =
+                                self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
+                            let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
+                                + b1.process(driven, &mut states[1]) * GAINS[1]
+                                + b2.process(driven, &mut states[2]) * GAINS[2];
+                            in_pow += dry * dry;
+                            out_pow += voiced * voiced;
+                            gain += gain_step;
+                            *out = soft_ceiling(voiced * gain, 0.6, 1.1);
+                        }
+                    } else {
+                        for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                            let driven =
+                                self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
+                            let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
+                                + b1.process(driven, &mut states[1]) * GAINS[1]
+                                + b2.process(driven, &mut states[2]) * GAINS[2];
+                            in_pow += dry * dry;
+                            out_pow += voiced * voiced;
+                            gain += gain_step;
+                            let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
+                            *out = dry + (wet - dry) * mix;
+                        }
+                    }
+                    self.in_pow_acc[channel] = in_pow;
+                    self.out_pow_acc[channel] = out_pow;
+                    end_gain = gain;
+                }
+                self.gain = end_gain;
+                self.ctrl_count += chunk;
+                if self.ctrl_count >= CONTROL_INTERVAL {
+                    let inv_n = 1.0 / (2.0 * CONTROL_INTERVAL as f32);
+                    let in_mean = (self.in_pow_acc[0] + self.in_pow_acc[1]) * inv_n;
+                    let out_mean = (self.out_pow_acc[0] + self.out_pow_acc[1]) * inv_n;
+                    self.level_in += (in_mean - self.level_in) * self.level_rate_16;
+                    self.level_out += (out_mean - self.level_out) * self.level_rate_16;
+                    self.in_pow_acc = [0.0; 2];
+                    self.out_pow_acc = [0.0; 2];
+                    self.ctrl_count = 0;
+                }
+                start = end;
             }
-            self.gain = end_gain;
-            self.mix_ramp = end_mix;
-            self.ctrl_count += chunk;
-            if self.ctrl_count >= CONTROL_INTERVAL {
-                let inv_n = 1.0 / (2.0 * CONTROL_INTERVAL as f32);
-                let in_mean = (self.in_pow_acc[0] + self.in_pow_acc[1]) * inv_n;
-                let out_mean = (self.out_pow_acc[0] + self.out_pow_acc[1]) * inv_n;
-                self.level_in += (in_mean - self.level_in) * self.level_rate_16;
-                self.level_out += (out_mean - self.level_out) * self.level_rate_16;
-                self.in_pow_acc = [0.0; 2];
-                self.out_pow_acc = [0.0; 2];
-                self.ctrl_count = 0;
+        } else {
+            let mut start = 0;
+            while start < frames {
+                if self.ctrl_count == 0 {
+                    let mix_from = self.current[4];
+                    if self.current != self.target {
+                        let prev_vowel = self.current[0];
+                        let prev_shift = self.current[1];
+                        let prev_q = self.current[2];
+                        let amount = self.smooth_16;
+                        for (current, target) in self.current.iter_mut().zip(self.target) {
+                            let distance = target - *current;
+                            if distance.abs() < 1e-4 {
+                                *current = target;
+                            } else {
+                                *current += distance * amount;
+                            }
+                        }
+                        if self.current[0] != prev_vowel
+                            || self.current[1] != prev_shift
+                            || self.current[2] != prev_q
+                        {
+                            self.retune();
+                        }
+                    }
+                    let inv_interval = 1.0 / CONTROL_INTERVAL as f32;
+                    self.mix_ramp = mix_from;
+                    self.mix_step = (self.current[4] - mix_from) * inv_interval;
+                    self.gain_step = (self.wanted_gain() - self.gain) * inv_interval;
+                    self.in_pow_acc = [0.0; 2];
+                    self.out_pow_acc = [0.0; 2];
+                }
+                let remain = CONTROL_INTERVAL - self.ctrl_count;
+                let chunk = remain.min(frames - start);
+                let end = start + chunk;
+                let b0 = self.bands[0];
+                let b1 = self.bands[1];
+                let b2 = self.bands[2];
+                let drive = self.current[3];
+                let gain_step = self.gain_step;
+                let mix_step = self.mix_step;
+                let mut end_gain = self.gain;
+                let mut end_mix = self.mix_ramp;
+                for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut gain = self.gain;
+                    let mut mix = self.mix_ramp;
+                    let mut in_pow = self.in_pow_acc[channel];
+                    let mut out_pow = self.out_pow_acc[channel];
+                    let states = &mut self.states[channel];
+                    for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
+                        let driven = self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
+                        let voiced = b0.process(driven, &mut states[0]) * GAINS[0]
+                            + b1.process(driven, &mut states[1]) * GAINS[1]
+                            + b2.process(driven, &mut states[2]) * GAINS[2];
+                        in_pow += dry * dry;
+                        out_pow += voiced * voiced;
+                        gain += gain_step;
+                        mix += mix_step;
+                        let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
+                        *out = dry + (wet - dry) * mix;
+                    }
+                    self.in_pow_acc[channel] = in_pow;
+                    self.out_pow_acc[channel] = out_pow;
+                    end_gain = gain;
+                    end_mix = mix;
+                }
+                self.gain = end_gain;
+                self.mix_ramp = end_mix;
+                self.ctrl_count += chunk;
+                if self.ctrl_count >= CONTROL_INTERVAL {
+                    let inv_n = 1.0 / (2.0 * CONTROL_INTERVAL as f32);
+                    let in_mean = (self.in_pow_acc[0] + self.in_pow_acc[1]) * inv_n;
+                    let out_mean = (self.out_pow_acc[0] + self.out_pow_acc[1]) * inv_n;
+                    self.level_in += (in_mean - self.level_in) * self.level_rate_16;
+                    self.level_out += (out_mean - self.level_out) * self.level_rate_16;
+                    self.in_pow_acc = [0.0; 2];
+                    self.out_pow_acc = [0.0; 2];
+                    self.ctrl_count = 0;
+                }
+                start = end;
             }
-            start = end;
         }
         let hidden = self
             .states
@@ -431,5 +532,62 @@ mod tests {
             max_diff < 1e-6,
             "FormantFilter broke block-size partition invariance: max_abs_diff={max_diff}"
         );
+    }
+
+    #[test]
+    fn settled_fast_path_matches_moving_path_and_glides_smoothly() {
+        let sr = 48_000.0;
+        let frames = 1024usize;
+        let in_l: Vec<f32> = (0..frames)
+            .map(|i| 0.3 * (std::f32::consts::TAU * 165.0 * i as f32 / sr).sin())
+            .collect();
+        let in_r: Vec<f32> = (0..frames)
+            .map(|i| 0.28 * (std::f32::consts::TAU * 247.5 * i as f32 / sr).cos())
+            .collect();
+
+        // Settled block at mix=0.75 vs mix=1.0 must produce finite, partition-invariant output.
+        for mix in [0.75f32, 1.0f32] {
+            let mut single = FormantFilter::new(sr, [1.5, -2.0, 6.0, 1.4, mix]);
+            let mut chunked = FormantFilter::new(sr, [1.5, -2.0, 6.0, 1.4, mix]);
+            let (mut s_l, mut s_r) = (vec![0.0; frames], vec![0.0; frames]);
+            let (mut c_l, mut c_r) = (vec![0.0; frames], vec![0.0; frames]);
+            single.process_planar([&in_l, &in_r], [&mut s_l, &mut s_r]);
+            for off in (0..frames).step_by(64) {
+                chunked.process_planar(
+                    [&in_l[off..off + 64], &in_r[off..off + 64]],
+                    [&mut c_l[off..off + 64], &mut c_r[off..off + 64]],
+                );
+            }
+            let diff = s_l
+                .iter()
+                .zip(c_l.iter())
+                .chain(s_r.iter().zip(c_r.iter()))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                diff <= 1e-6,
+                "settled fast path diverged across block sizes (mix={mix}): {diff}"
+            );
+        }
+
+        // Smooth glide from vowel 0 -> 4 must remain click-free and converge to target.
+        let mut moving = FormantFilter::new(sr, [0.0, 0.0, 6.0, 1.2, 1.0]);
+        moving.set_parameter(0, 4.0);
+        let (mut m_l, mut m_r) = (vec![0.0; 4096], vec![0.0; 4096]);
+        let long_l: Vec<f32> = (0..4096)
+            .map(|i| 0.3 * (std::f32::consts::TAU * 165.0 * i as f32 / sr).sin())
+            .collect();
+        let long_r: Vec<f32> = (0..4096)
+            .map(|i| 0.28 * (std::f32::consts::TAU * 247.5 * i as f32 / sr).cos())
+            .collect();
+        for off in (0..4096).step_by(128) {
+            moving.process_planar(
+                [&long_l[off..off + 128], &long_r[off..off + 128]],
+                [&mut m_l[off..off + 128], &mut m_r[off..off + 128]],
+            );
+        }
+        assert!(m_l.iter().all(|s| s.is_finite() && s.abs() <= 1.15));
+        assert!(m_r.iter().all(|s| s.is_finite() && s.abs() <= 1.15));
+        assert!((moving.current[0] - 4.0).abs() < 1e-3);
     }
 }

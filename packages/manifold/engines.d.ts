@@ -278,11 +278,13 @@ export {
   CHANNEL_STRIP_PRESETS,
   FREQUENCY_SHIFTER_PRESETS,
   TRANSIENT_SHAPER_PRESETS,
+  DYNAMIC_EQ_PRESETS,
   createDynamicsEngine,
   createMultibandDynamicsEngine,
   createChannelStripEngine,
   createFrequencyShifterEngine,
   createTransientShaperEngine,
+  createDynamicEqEngine,
 } from './fx-engines.js';
 export type {
   DynamicsPresetName,
@@ -290,11 +292,14 @@ export type {
   ChannelStripPresetName,
   FrequencyShifterPresetName,
   TransientShaperPresetName,
+  DynamicEqPresetName,
+  DynamicEqBandConfig,
   DynamicsEngineOptions,
   MultibandDynamicsEngineOptions,
   ChannelStripEngineOptions,
   FrequencyShifterEngineOptions,
   TransientShaperEngineOptions,
+  DynamicEqEngineOptions,
 } from './fx-engines.js';
 
 export {
@@ -317,3 +322,20 @@ export type {
   FlangerEngineOptions,
   TimeScrubEngineOptions,
 } from './modulation-engines.js';
+
+export {
+  VOCODER_PRESETS,
+  FILTER_BANK_PRESETS,
+  HARMONIC_SHIFTER_PRESETS,
+  createVocoderEngine,
+  createFilterBankEngine,
+  createHarmonicShifterEngine,
+} from './spectral-engines.js';
+export type {
+  VocoderPresetName,
+  FilterBankPresetName,
+  HarmonicShifterPresetName,
+  VocoderEngineOptions,
+  FilterBankEngineOptions,
+  HarmonicShifterEngineOptions,
+} from './spectral-engines.js';

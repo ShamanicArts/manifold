@@ -228,6 +228,50 @@ impl GraphProcessor {
         self.core.published_state_bytes()
     }
 
+    fn apply_preset_by_index(&self, index: usize) -> bool {
+        let Ok(state) = self.state.lock().map(|s| s.clone()) else {
+            return false;
+        };
+        let Ok(project) = self.core.parse_project(&state) else {
+            return false;
+        };
+        if index >= project.presets().len() {
+            return false;
+        }
+        let surface =
+            manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+        let Some(edits) = project.preset_host_values(index, surface) else {
+            return false;
+        };
+        if let Ok(bank) = self.values.lock() {
+            for &(slot, norm) in &edits {
+                bank.write_slot(slot, norm as f32);
+            }
+        }
+        if let Some(routes) = project.preset_mod_routes_by_index(index) {
+            let _ = self.core.apply_preset_mod_routes_to_state(index, routes);
+        }
+        true
+    }
+
+    fn apply_node_resource(
+        &self,
+        upload: &manifold_plugin_host::editor::NodeResourceUpload,
+    ) -> bool {
+        let Ok(_control) = self.control.lock() else {
+            return false;
+        };
+        let Some(current) = self.core.current_state_bytes() else {
+            return false;
+        };
+        let Some(updated) =
+            GraphHost::<Vst3RuntimeExtra>::patch_node_resource_bytes(&current, upload)
+        else {
+            return false;
+        };
+        self.restore_graph_locked(updated, true, PackageUpdate::Preserve, None, false) == kResultOk
+    }
+
     fn request_live_route(&self, to: u32, input: &str, from: Option<(u32, &str)>) -> Option<u64> {
         self.core.request_live_route(to, input, from, true)
     }
@@ -820,17 +864,8 @@ impl IComponentTrait for GraphProcessor {
             bytes.len(),
             bytes.get(..8)
         ));
-        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|doc| {
-                if doc["format"] == "manifold.package" {
-                    doc["state"]["vst3Bypass"].as_bool()
-                } else {
-                    doc["vst3Bypass"].as_bool()
-                }
-            })
-            .unwrap_or(false);
-        let result = self.restore_bytes_admission(bytes, true);
+        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(bytes);
+        let result = self.restore_bytes_admission(clean_bytes, true);
         if result == kResultOk {
             self.bypassed.store(restored_bypass, Ordering::Release);
         }
@@ -903,21 +938,188 @@ impl IConnectionPointTrait for GraphProcessor {
             return kResultOk;
         }
         if kind == b"manifold.graph.analysis.v1" {
+            self.core.editor_open.store(true, Ordering::Release);
             let Ok(bytes) = serde_json::to_vec(&self.core.analysis_json()) else {
                 return kResultFalse;
             };
-            return if unsafe {
+            if unsafe {
                 attributes.setBinary(
                     c"analysis".as_ptr(),
                     bytes.as_ptr().cast(),
                     bytes.len() as u32,
                 )
-            } == kResultOk
+            } != kResultOk
+            {
+                return kResultFalse;
+            }
+            if let Some(mod_tel) = self.core.mod_telemetry_json()
+                && let Ok(mod_bytes) = serde_json::to_vec(&mod_tel)
+            {
+                let _ = unsafe {
+                    attributes.setBinary(
+                        c"modTelemetry".as_ptr(),
+                        mod_bytes.as_ptr().cast(),
+                        mod_bytes.len() as u32,
+                    )
+                };
+            }
+            return kResultOk;
+        }
+        if kind == b"manifold.graph.mod.set.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"route".as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size == 0
+                || size > 4096
+            {
+                return kResultFalse;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return kResultFalse;
+            };
+            let Some(edit) = manifold_plugin_host::editor::ModRouteEdit::from_json(&value) else {
+                return kResultFalse;
+            };
+            return if self.core.apply_mod_route_set(&edit) {
+                kResultOk
+            } else {
+                kResultFalse
+            };
+        }
+        if kind == b"manifold.graph.mod.remove.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"slot".as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size != 4
+            {
+                return kResultFalse;
+            }
+            let slot = u32::from_le_bytes(
+                unsafe { std::slice::from_raw_parts(data.cast::<u8>(), 4) }
+                    .try_into()
+                    .unwrap(),
+            );
+            return if (slot as usize) < manifold_core::graph::MAX_MOD_ROUTES
+                && self.core.apply_mod_route_remove(slot)
             {
                 kResultOk
             } else {
                 kResultFalse
             };
+        }
+        if kind == b"manifold.graph.mod.clear.v1" {
+            return if self.core.apply_mod_routes_clear() {
+                kResultOk
+            } else {
+                kResultFalse
+            };
+        }
+        if kind == b"manifold.graph.preset.apply.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"index".as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size != 4
+            {
+                return kResultFalse;
+            }
+            let index = u32::from_le_bytes(
+                unsafe { std::slice::from_raw_parts(data.cast::<u8>(), 4) }
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            return if self.apply_preset_by_index(index) {
+                kResultOk
+            } else {
+                kResultFalse
+            };
+        }
+        if kind == b"manifold.graph.node.resource.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"resource".as_ptr(), &mut data, &mut size) }
+                != kResultOk
+                || data.is_null()
+                || size == 0
+            {
+                return kResultFalse;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            let Some(upload) =
+                manifold_plugin_host::editor::NodeResourceUpload::decode_binary(bytes)
+            else {
+                return kResultFalse;
+            };
+            return if self.apply_node_resource(&upload) {
+                kResultOk
+            } else {
+                kResultFalse
+            };
+        }
+        if kind == b"manifold.graph.node.command.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"command".as_ptr(), &mut data, &mut size) }
+                != kResultOk
+                || data.is_null()
+                || size < 12
+            {
+                return kResultFalse;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            let mut cur = 0usize;
+            let read_u32 = |c: &mut usize| -> Option<u32> {
+                let s = bytes.get(*c..*c + 4)?;
+                *c += 4;
+                Some(u32::from_le_bytes(s.try_into().ok()?))
+            };
+            let Some(node_count) = read_u32(&mut cur).map(|n| n as usize) else {
+                return kResultFalse;
+            };
+            if node_count == 0 || node_count > 64 {
+                return kResultFalse;
+            }
+            let mut node_ids = Vec::with_capacity(node_count);
+            for _ in 0..node_count {
+                let Some(id) = read_u32(&mut cur).filter(|&id| id > 0) else {
+                    return kResultFalse;
+                };
+                node_ids.push(id);
+            }
+            let Some(op) = read_u32(&mut cur) else {
+                return kResultFalse;
+            };
+            let Some(arg_len) = read_u32(&mut cur).map(|n| n as usize) else {
+                return kResultFalse;
+            };
+            if arg_len > manifold_plugin_host::MAX_NODE_CMD_ARGS {
+                return kResultFalse;
+            }
+            let mut args = Vec::with_capacity(arg_len);
+            for _ in 0..arg_len {
+                let Some(bits) = read_u32(&mut cur) else {
+                    return kResultFalse;
+                };
+                let f = f32::from_bits(bits);
+                if !f.is_finite() {
+                    return kResultFalse;
+                }
+                args.push(f);
+            }
+            if cur != bytes.len() {
+                return kResultFalse;
+            }
+            for node_id in node_ids {
+                if let Some(cmd) =
+                    manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
+                {
+                    let _ = self.core.push_live_node_command(cmd);
+                }
+            }
+            return kResultOk;
         }
         if kind == b"manifold.graph.capture.start.v1" || kind == b"manifold.graph.capture.bars.v1" {
             let mut data: *const std::ffi::c_void = std::ptr::null();
@@ -1369,6 +1571,8 @@ impl IAudioProcessorTrait for GraphProcessor {
             return kResultFalse;
         }
         let runtime = unsafe { &mut *pointer };
+        let _ = self.core.apply_pending_mod_preset(runtime);
+        let _ = self.core.drain_live_node_commands(runtime);
         if let Some((generation, accepted)) =
             self.live_routes.apply(&mut runtime.prepared.processor)
             && accepted

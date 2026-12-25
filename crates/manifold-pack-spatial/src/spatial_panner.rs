@@ -186,3 +186,95 @@ impl SpatialPanner {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outer_distance_decouples_attenuation_and_air_absorption_beyond_50m() {
+        let sr = 48_000.0;
+        let frames = 2048;
+        // High-frequency tone (8 kHz) exercises both inverse-distance attenuation and air absorption.
+        let inp: Vec<f32> = (0..frames)
+            .map(|i| 0.5 * (2.0 * PI * 8_000.0 * i as f32 / sr).sin())
+            .collect();
+
+        let render_at = |dist_m: f32, doppler: f32| -> (f32, f32) {
+            let mut panner = SpatialPanner::new(sr, frames);
+            assert!(panner.set_parameter(PARAM_SP_DISTANCE, dist_m));
+            assert!(panner.set_parameter(PARAM_SP_ROLLOFF, 1.0));
+            assert!(panner.set_parameter(PARAM_SP_AIR, 0.5));
+            assert!(panner.set_parameter(PARAM_SP_DOPPLER, doppler));
+            assert!(panner.set_parameter(PARAM_SP_BINAURAL, 0.0));
+            panner.reset();
+            assert!((panner.target_parameter(PARAM_SP_DISTANCE).unwrap() - dist_m).abs() < 1e-4);
+
+            let mut out_l = vec![0.0; frames];
+            let mut out_r = vec![0.0; frames];
+            panner.process_planar([&inp, &inp], [&mut out_l, &mut out_r]);
+            let rms = (out_l[frames / 2..].iter().map(|s| s * s).sum::<f32>()
+                / (frames / 2) as f32)
+                .sqrt();
+            (rms, panner.target_parameter(PARAM_SP_DISTANCE).unwrap())
+        };
+
+        let (rms_50, d50) = render_at(50.0, 0.0);
+        let (rms_80, d80) = render_at(80.0, 0.0);
+        let (rms_300, d300) = render_at(300.0, 0.0);
+
+        assert!((d50 - 50.0).abs() < 1e-4);
+        assert!((d80 - 80.0).abs() < 1e-4);
+        assert!((d300 - 300.0).abs() < 1e-4);
+        assert!(
+            rms_80 < rms_50 * 0.7,
+            "80 m ({rms_80}) must attenuate cleanly below 50 m ({rms_50})"
+        );
+        assert!(
+            rms_300 < rms_80 * 0.35,
+            "300 m ({rms_300}) must attenuate cleanly below 80 m ({rms_80})"
+        );
+
+        // With Doppler enabled at 80 m vs 50 m, delay stays cleanly bounded (no double-delay/wrap)
+        // while outer attenuation still differentiates 80 m from 50 m.
+        let impulse_len = 10_000;
+        let mut imp = vec![0.0f32; impulse_len];
+        imp[0] = 1.0;
+
+        let peak_index_and_gain = |dist_m: f32| -> (usize, f32) {
+            let mut enc = FoaEncoder::new(sr);
+            enc.set_parameter(PARAM_DISTANCE, dist_m);
+            enc.set_parameter(PARAM_ROLLOFF, 1.0);
+            enc.set_parameter(PARAM_AIR_ABSORPTION, 0.0);
+            enc.set_parameter(PARAM_DOPPLER, 1.0);
+            enc.reset();
+            let mut w = vec![0.0; impulse_len];
+            let mut y = vec![0.0; impulse_len];
+            let mut z = vec![0.0; impulse_len];
+            let mut x = vec![0.0; impulse_len];
+            enc.process_planar([&imp, &imp], [&mut w, &mut y, &mut z, &mut x]);
+            let (idx, _) = w
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap();
+            let dc_sum: f32 = w.iter().sum();
+            (idx, dc_sum)
+        };
+
+        let (idx_50, gain_50) = peak_index_and_gain(50.0);
+        let (idx_80, gain_80) = peak_index_and_gain(80.0);
+        assert_eq!(
+            idx_50, idx_80,
+            "Doppler delay should stay cleanly bounded at 50 m ceiling"
+        );
+        assert!(
+            (gain_50 - 0.02).abs() < 1e-4,
+            "expected 50 m gain 0.02, got {gain_50}"
+        );
+        assert!(
+            (gain_80 - 0.0125).abs() < 1e-4,
+            "expected 80 m gain 0.0125, got {gain_80}"
+        );
+    }
+}
