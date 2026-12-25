@@ -454,14 +454,21 @@ export function createVoicedShiftEngine(options = {}) {
     riseSamples: options.riseSamples ?? 240,
     fallSamples: options.fallSamples ?? 96,
   });
-  const blend = fx.add('blend', linearBlend, { mix: 0 });
+  // Audio-rate CV keeps the transition independent of host block splits.
+  // A scalar blend parameter would sample only the start of each span.
+  const direct = fx.add('direct', modulatedGain, { base: 1, depth: -1 });
+  const shifted = fx.add('voiced', modulatedGain, { base: 0, depth: 1 });
+  const blend = fx.add('blend', sum2);
   fx.connect(fx.inputs.audio, tracker.inputs.audio);
   fx.connect(fx.inputs.audio, shifter.inputs.audio);
   fx.connect(tracker.outputs.freqHz, shifter.inputs.detectedHz);
   fx.connect(tracker.outputs.gate, envelope.inputs.cv);
-  fx.connect(envelope.outputs.out, blend.inputs.mix);
-  fx.connect(fx.inputs.audio, blend.inputs.a);
-  fx.connect(shifter.outputs.out, blend.inputs.b);
+  fx.connect(envelope.outputs.out, direct.inputs.cv);
+  fx.connect(envelope.outputs.out, shifted.inputs.cv);
+  fx.connect(fx.inputs.audio, direct.inputs.audio);
+  fx.connect(shifter.outputs.out, shifted.inputs.audio);
+  fx.connect(direct.outputs.out, blend.inputs.a);
+  fx.connect(shifted.outputs.out, blend.inputs.b);
   fx.connect(blend.outputs.out, fx.outputs.audio);
   fx.expose('Voiced', {
     pitchSemitones: [shifter.parameters.pitchSemitones, { label: 'Pitch', unit: 'st' }],
