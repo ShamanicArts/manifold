@@ -4,7 +4,7 @@
 use std::ffi::CStr;
 use std::ops::Deref;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifold_core::events::{EventKind, TimedEvent};
@@ -182,10 +182,6 @@ pub(crate) struct GraphProcessor {
     sidechain_active: AtomicBool,
     sidechain_arrangement: AtomicU64,
     bypassed: AtomicBool,
-    selected_program: AtomicU32,
-    // Control thread only. A live host load can stage a new graph until the
-    // next audio block or stop. Keep the previous selection for saves meanwhile.
-    outgoing_program: Mutex<Option<(u64, u32)>>,
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
 }
 
@@ -222,8 +218,6 @@ impl GraphProcessor {
             sidechain_active: AtomicBool::new(false),
             sidechain_arrangement: AtomicU64::new(SpeakerArr::kStereo),
             bypassed: AtomicBool::new(false),
-            selected_program: AtomicU32::new(0),
-            outgoing_program: Mutex::new(None),
             peer: Mutex::new(None),
         };
         if crate::product::EXPORTED {
@@ -267,7 +261,7 @@ impl GraphProcessor {
             label,
             || self.capture_state(),
             |bytes| {
-                self.restore_graph_locked(bytes, true, PackageUpdate::Preserve, None, false)
+                self.restore_graph_locked(bytes, true, PackageUpdate::Preserve, None, None)
                     == kResultOk
             },
         )
@@ -296,15 +290,17 @@ impl GraphProcessor {
         let Some(edits) = project.preset_host_values(index, surface) else {
             return false;
         };
-        if let Ok(bank) = self.values.lock() {
-            for &(slot, norm) in &edits {
-                bank.write_slot(slot, norm as f32);
-            }
-        }
+        let Ok(bank) = self.values.lock() else {
+            return false;
+        };
+        bank.write_slots_and_program(
+            edits.into_iter().map(|(slot, norm)| (slot, norm as f32)),
+            Some(index as u32),
+        );
+        drop(bank);
         if let Some(routes) = project.preset_mod_routes_by_index(index) {
             let _ = self.core.apply_preset_mod_routes_to_state(index, routes);
         }
-        self.selected_program.store(index as u32, Ordering::Release);
         true
     }
 
@@ -323,7 +319,7 @@ impl GraphProcessor {
         else {
             return false;
         };
-        self.restore_graph_locked(updated, true, PackageUpdate::Preserve, None, false) == kResultOk
+        self.restore_graph_locked(updated, true, PackageUpdate::Preserve, None, None) == kResultOk
     }
 
     fn request_live_route(&self, to: u32, input: &str, from: Option<(u32, &str)>) -> Option<u64> {
@@ -336,7 +332,7 @@ impl GraphProcessor {
             false,
             PackageUpdate::Preserve,
             Some(baseline),
-            false,
+            None,
         ) == kResultOk
     }
 
@@ -363,26 +359,13 @@ impl GraphProcessor {
             })
     }
 
-    fn published_program(&self) -> (u64, u32) {
-        let generation = self.published_generation.load(Ordering::Acquire);
-        let index = self
-            .outgoing_program
-            .lock()
-            .ok()
-            .and_then(|previous| previous.filter(|&(id, _)| id == generation))
-            .map_or_else(
-                || self.selected_program.load(Ordering::Acquire),
-                |(_, index)| index,
-            );
-        (generation, index)
-    }
-
     fn host_state_bytes(&self) -> Option<Vec<u8>> {
-        let bytes = self.core.host_state_bytes(true, true, &|doc, base| {
-            self.replace_graph_from_script(doc, base)
-        })?;
+        let (bytes, program) =
+            self.core
+                .host_state_bytes_with_program(true, true, &|doc, base| {
+                    self.replace_graph_from_script(doc, base)
+                })?;
         let bypassed = self.bypassed.load(Ordering::Acquire);
-        let (_, program) = self.published_program();
         if !bypassed && program == 0 {
             return Some(bytes);
         }
@@ -414,10 +397,10 @@ impl GraphProcessor {
     }
 
     fn restore_bytes(&self, bytes: Vec<u8>) -> tresult {
-        self.restore_bytes_admission(bytes, false)
+        self.restore_bytes_admission(bytes, None)
     }
 
-    fn restore_bytes_admission(&self, bytes: Vec<u8>, allow_bus_restart: bool) -> tresult {
+    fn restore_bytes_admission(&self, bytes: Vec<u8>, recalled_program: Option<u32>) -> tresult {
         let packaged = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package");
@@ -445,7 +428,7 @@ impl GraphProcessor {
                 false,
                 PackageUpdate::Replace(Some(Arc::clone(&package_arc))),
                 None,
-                allow_bus_restart,
+                recalled_program,
             );
             if result == kResultOk {
                 #[cfg(feature = "scripting")]
@@ -476,7 +459,7 @@ impl GraphProcessor {
                 false,
                 PackageUpdate::Replace(None),
                 None,
-                allow_bus_restart,
+                recalled_program,
             );
             if result == kResultOk {
                 *script = None;
@@ -491,7 +474,7 @@ impl GraphProcessor {
         preserve_capture_history: bool,
         package_update: PackageUpdate,
         parameter_baseline: Option<&[u8]>,
-        allow_bus_restart: bool,
+        recalled_program: Option<u32>,
     ) -> tresult {
         let Ok(_control) = self.control.lock() else {
             return kResultFalse;
@@ -501,7 +484,7 @@ impl GraphProcessor {
             preserve_capture_history,
             package_update,
             parameter_baseline,
-            allow_bus_restart,
+            recalled_program,
         )
     }
 
@@ -512,7 +495,7 @@ impl GraphProcessor {
         preserve_capture_history: bool,
         package_update: PackageUpdate,
         parameter_baseline: Option<&[u8]>,
-        allow_bus_restart: bool,
+        recalled_program: Option<u32>,
     ) -> tresult {
         self.core.recover_rejected_live_edits();
         let Ok(project) = self.core.parse_project(&bytes) else {
@@ -527,7 +510,9 @@ impl GraphProcessor {
         let same_shape = ports.same_shape(project.io_layout());
         let restart = self.active.load(Ordering::Acquire)
             && (!same_shape || self.awaiting_io_restart.load(Ordering::Acquire));
-        if restart && !allow_bus_restart {
+        // Only host component state loads may renegotiate the I/O layout.
+        // Imports and live edits have no recalled program (even program 0).
+        if restart && recalled_program.is_none() {
             return kResultFalse;
         }
         let Some(next_ports) = io_ports::Ports::new(project.io_layout().cloned(), Some(&ports))
@@ -592,6 +577,15 @@ impl GraphProcessor {
         publication.acknowledge(self.published_generation.load(Ordering::Acquire));
         if publication.has_live_edit() {
             return kResultFalse;
+        }
+        // Initialize the replacement before publication. Only edits of the
+        // same project inherit a selection. Plain imports start at zero.
+        let program = match &package_update {
+            PackageUpdate::Preserve => current_bank.factory_program(),
+            PackageUpdate::Replace(_) => recalled_program.unwrap_or(0),
+        };
+        if program != 0 && (program as usize) < project.presets().len() {
+            bank.write_slots_and_program([], Some(program));
         }
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let state_bytes = Arc::new(bytes);
@@ -940,14 +934,9 @@ impl IComponentTrait for GraphProcessor {
         ));
         let (restored_bypass, program, clean_bytes) =
             crate::graph_contract::strip_vst3_state(bytes);
-        let outgoing = self.published_program();
-        let result = self.restore_bytes_admission(clean_bytes, true);
+        let result = self.restore_bytes_admission(clean_bytes, Some(program));
         if result == kResultOk {
             self.bypassed.store(restored_bypass, Ordering::Release);
-            if let Ok(mut previous) = self.outgoing_program.lock() {
-                *previous = Some(outgoing);
-            }
-            self.selected_program.store(program, Ordering::Release);
         }
         io_ports::trace(format_args!("setState result={result}"));
         result
@@ -1741,37 +1730,43 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         let frames = data.numSamples as usize;
         runtime.events.clear();
-        if !unsafe { collect_automation(data.inputParameterChanges, frames, runtime, self) }
-            || !unsafe { collect_events(data.inputEvents, frames, runtime) }
+        let mut program = None;
+        if !unsafe {
+            collect_automation(
+                data.inputParameterChanges,
+                frames,
+                runtime,
+                &self.bypassed,
+                &mut program,
+            )
+        } || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
             return kResultFalse;
         }
-        if frames == 0 {
-            if runtime
-                .prepared
-                .processor
-                .flush_host_automation(&runtime.automation)
-                .is_err()
-            {
-                return kResultFalse;
-            }
-            if !runtime.automation.is_empty() || runtime.automation_has_value {
-                self.publish_snapshot(runtime);
-            }
-            return kResultOk;
+        if let Some(index) = program {
+            let _ = self.core.apply_mod_preset_on_audio(runtime, index as usize);
         }
+        let changed =
+            !runtime.automation.is_empty() || runtime.automation_has_value || program.is_some();
         let bypassed_now = self.bypassed.load(Ordering::Acquire);
-        if bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0 {
-            if (!runtime.automation.is_empty() || runtime.automation_has_value)
+        let dry =
+            bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0;
+        if frames == 0 || dry {
+            if (frames == 0 || changed)
                 && runtime
                     .prepared
                     .processor
                     .flush_host_automation(&runtime.automation)
-                    .is_ok()
+                    .is_err()
             {
-                self.publish_snapshot(runtime);
+                return kResultFalse;
             }
-            unsafe { passthrough_bypass_audio(data, frames) };
+            if changed {
+                self.publish_snapshot_with_program(runtime, program);
+            }
+            if frames != 0 {
+                unsafe { passthrough_bypass_audio(data, frames) };
+            }
             return kResultOk;
         }
         let need_bypass_stage =
@@ -1948,8 +1943,8 @@ impl IAudioProcessorTrait for GraphProcessor {
         if let Some(worker) = runtime.loop_worker.as_mut() {
             worker.service(&runtime.prepared.processor);
         }
-        if !runtime.automation.is_empty() || runtime.automation_has_value {
-            self.publish_snapshot(runtime);
+        if changed {
+            self.publish_snapshot_with_program(runtime, program);
         }
         if data.numOutputs > 0 && !data.outputs.is_null() {
             for i in 0..data.numOutputs as usize {
@@ -2050,7 +2045,8 @@ unsafe fn collect_automation(
     changes: *mut IParameterChanges,
     frames: usize,
     runtime: &mut Runtime,
-    host: &GraphProcessor,
+    bypassed: &AtomicBool,
+    program: &mut Option<u32>,
 ) -> bool {
     runtime.automation.clear();
     runtime.automation_has_value = false;
@@ -2074,7 +2070,7 @@ unsafe fn collect_automation(
                 if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
                     && normalized.is_finite()
                 {
-                    host.bypassed.store(normalized >= 0.5, Ordering::Release);
+                    bypassed.store(normalized >= 0.5, Ordering::Release);
                 }
             }
             continue;
@@ -2119,9 +2115,7 @@ unsafe fn collect_automation(
                             });
                         }
                     }
-                    let _ = host.apply_mod_preset_on_audio(runtime, preset_idx);
-                    host.selected_program
-                        .store(preset_idx as u32, Ordering::Release);
+                    *program = Some(preset_idx as u32);
                 }
             }
             continue;

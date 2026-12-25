@@ -9,6 +9,11 @@ use crate::{GraphHost, GraphRuntime};
 
 impl<E> GraphHost<E> {
     pub fn publish_snapshot(&self, runtime: &GraphRuntime<E>) {
+        self.publish_snapshot_with_program(runtime, None);
+    }
+
+    /// Commit a successful factory selection and its slot values together.
+    pub fn publish_snapshot_with_program(&self, runtime: &GraphRuntime<E>, program: Option<u32>) {
         let parameters = runtime.prepared.processor.host_parameters();
         let physical = runtime.prepared.processor.current_parameter_values();
         let values = runtime.slot_indices.iter().map(|(&slot, index)| {
@@ -19,7 +24,7 @@ impl<E> GraphHost<E> {
                     .unwrap_or_else(|| runtime.values.read_slot(slot)),
             )
         });
-        runtime.values.write_slots(values);
+        runtime.values.write_slots_and_program(values, program);
     }
 
     pub fn retire_old(&self) {
