@@ -141,6 +141,9 @@ pub struct TapeDeck {
     master_length: usize,
     pos: f64,
     vel: f32,
+    acceleration: f32,
+    braking: f32,
+    scrub_response: f32,
     target_vel: f32,
     effective_vel: f32,
     speed_setting: f32,
@@ -177,6 +180,15 @@ impl TapeDeck {
         } else {
             48_000.0
         };
+        // Preserve the original 48 kHz flywheel poles in seconds. Keep the
+        // authored f32 coefficients unchanged at the reference rate.
+        let response = |step: f32| {
+            if sr == 48_000.0 {
+                step
+            } else {
+                (1.0 - (1.0 - f64::from(step)).powf(48_000.0 / f64::from(sr))) as f32
+            }
+        };
         let secs = if capture_seconds.is_finite() {
             capture_seconds.max(1.0)
         } else {
@@ -193,6 +205,9 @@ impl TapeDeck {
             master_length: 0,
             pos: 0.0,
             vel: 0.0,
+            acceleration: response(0.0045),
+            braking: response(0.0022),
+            scrub_response: response(0.18),
             target_vel: 0.0,
             effective_vel: 0.0,
             speed_setting: 1.0,
@@ -588,12 +603,12 @@ impl TapeDeck {
         for i in 0..n {
             // 1. Flywheel / capstan velocity inertia + analog wow
             if self.scrubbing {
-                self.vel += (self.scrub_vel - self.vel) * 0.18;
+                self.vel += (self.scrub_vel - self.vel) * self.scrub_response;
             } else {
                 let rate = if self.vel.abs() > self.target_vel.abs() {
-                    0.0022
+                    self.braking
                 } else {
-                    0.0045
+                    self.acceleration
                 };
                 self.vel += (self.target_vel - self.vel) * rate;
                 if !self.playing && self.vel.abs() < 0.002 {
@@ -721,6 +736,75 @@ impl TapeDeck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn advance(deck: &mut TapeDeck, mut frames: usize) -> f32 {
+        let silent = [0.0; 127];
+        let mut left = silent;
+        let mut right = silent;
+        while frames > 0 {
+            let n = frames.min(silent.len());
+            deck.process([&silent, &silent], [&mut left[..n], &mut right[..n]]);
+            frames -= n;
+        }
+        deck.velocity()
+    }
+
+    #[test]
+    fn transport_retains_the_48k_flywheel_trajectory() {
+        let mut deck = TapeDeck::new(48_000.0, 1.0, 1);
+        deck.wow_amt = 0.0;
+        let mut expected = 0.0_f32;
+        for (stage, target, rate, frames) in [
+            (0, 1.0_f32, 0.0045_f32, 960),
+            (1, -1.0, 0.0045, 480),
+            (2, 0.0, 0.0022, 500),
+            (3, 1.5, 0.18, 64),
+        ] {
+            match stage {
+                0 => deck.play(),
+                1 => deck.set_speed(target),
+                2 => deck.pause(),
+                _ => {
+                    deck.scrub_start();
+                    deck.scrub_velocity(target);
+                }
+            }
+            for _ in 0..frames {
+                expected += (target - expected) * rate;
+                assert_eq!(advance(&mut deck, 1), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn transport_follows_wall_time_through_start_reversal_braking_and_scrub() {
+        for sr in [8_000_u32, 44_100, 48_000, 96_000, 192_000] {
+            let mut deck = TapeDeck::new(sr as f32, 1.0, 1);
+            deck.wow_amt = 0.0;
+            let mut expected = 0.0_f64;
+            let mut check = |deck: &mut TapeDeck, frames: u32, target: f64, rate: f64| {
+                // Integrate the original 48 kHz pole over the actual elapsed time.
+                let steps = frames as f64 * 48_000.0 / sr as f64;
+                expected = target + (expected - target) * (1.0 - rate).powf(steps);
+                let got = advance(deck, frames as usize);
+                assert!(
+                    (got as f64 - expected).abs() < 1e-5,
+                    "{sr} Hz, target {target}, got {got}, expected {expected}"
+                );
+            };
+            deck.play();
+            check(&mut deck, sr / 200, 1.0, 0.0045);
+            deck.set_speed(-1.0);
+            check(&mut deck, sr / 100, -1.0, 0.0045);
+            deck.pause();
+            check(&mut deck, sr / 100, 0.0, 0.0022);
+            deck.scrub_start();
+            deck.scrub_velocity(1.75);
+            check(&mut deck, (sr / 8_000).max(1), 1.75, 0.18);
+            deck.scrub_end(Some(-1.0));
+            assert_eq!(advance(&mut deck, (sr / 10) as usize), 0.0);
+        }
+    }
 
     #[test]
     fn first_loop_infers_tempo_and_commits_clean_loop() {
