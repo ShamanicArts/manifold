@@ -1,5 +1,50 @@
 import { devices, fail, named, ownerOf, references } from './device-ports.js';
 
+export const MAX_MOD_ROUTES = 256;
+
+/**
+ * Atomically preflight slot allocation for a logical modulation route without
+ * mutating `slotOwners`. Reuses slots already owned by `id` first, then claims
+ * free slots up to `maxSlots`. Throws if the expanded voice/target count would
+ * exceed the available budget.
+ */
+export function preflightModRouteSlots(
+  slotOwners,
+  id,
+  needed,
+  reuseSlots = [],
+  maxSlots = slotOwners.length,
+) {
+  const limit = Math.min(slotOwners.length, maxSlots);
+  const slots = [];
+  const seen = new Set();
+  for (const s of reuseSlots) {
+    if (
+      slots.length < needed &&
+      Number.isInteger(s) &&
+      s >= 0 &&
+      s < limit &&
+      slotOwners[s] === id &&
+      !seen.has(s)
+    ) {
+      slots.push(s);
+      seen.add(s);
+    }
+  }
+  for (let s = 0; s < limit && slots.length < needed; s++) {
+    if (slotOwners[s] === null && !seen.has(s)) {
+      slots.push(s);
+      seen.add(s);
+    }
+  }
+  if (slots.length < needed) {
+    fail(
+      `Exceeded the ${limit} active modulation route slots (route "${id}" requires ${needed}, only ${slots.length} available)`,
+    );
+  }
+  return slots;
+}
+
 const VALID_REDUCTIONS = new Set([
   'first',
   'last',
@@ -372,8 +417,12 @@ export function lowerDeviceModulation(contexts, root, graph, { source, parameter
       const min = route.min ?? dst.min;
       const max = route.max ?? dst.max;
       if (dst.polyTargets) {
+        if (nextSlot + dst.polyTargets.length > MAX_MOD_ROUTES) {
+          fail(
+            `Device exceeded the ${MAX_MOD_ROUTES} modulation route slot limit (route "${id}" requires ${dst.polyTargets.length}, only ${MAX_MOD_ROUTES - nextSlot} available)`,
+          );
+        }
         for (const target of dst.polyTargets) {
-          if (nextSlot >= 256) fail('Device exceeded the 256 modulation route slot limit');
           const srcSlot =
             srcMeta.voiceSlots && srcMeta.voiceSlots[target.voiceIndex] !== undefined
               ? srcMeta.voiceSlots[target.voiceIndex]
@@ -403,8 +452,12 @@ export function lowerDeviceModulation(contexts, root, graph, { source, parameter
           });
         }
       } else {
+        if (nextSlot + dst.targets.length > MAX_MOD_ROUTES) {
+          fail(
+            `Device exceeded the ${MAX_MOD_ROUTES} modulation route slot limit (route "${id}" requires ${dst.targets.length}, only ${MAX_MOD_ROUTES - nextSlot} available)`,
+          );
+        }
         for (const target of dst.targets) {
-          if (nextSlot >= 256) fail('Device exceeded the 256 modulation route slot limit');
           lowered.push({
             slot: nextSlot++,
             id,
@@ -433,9 +486,13 @@ export function lowerDeviceModulation(contexts, root, graph, { source, parameter
   for (const context of contexts) {
     if (context.state.modRoutes.length) {
       const batch = expandRoutes(context, context.state.modRoutes);
+      if (allRoutes.length + batch.length > MAX_MOD_ROUTES) {
+        fail(
+          `Device exceeded the ${MAX_MOD_ROUTES} modulation route slot limit (${allRoutes.length + batch.length} requested)`,
+        );
+      }
       for (const r of batch) {
         r.slot = allRoutes.length;
-        if (r.slot >= 256) fail('Device exceeded the 256 modulation route slot limit');
         allRoutes.push(r);
       }
     }

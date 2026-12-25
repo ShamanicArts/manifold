@@ -786,4 +786,82 @@ describe('PC-018 core ModulationTable, opt-in stereo params, poly() lowering & S
       }
     });
   });
+
+  it('M10: polyphonic setModRoute preflights slot budget atomically without partially mutating previous patch', async () => {
+    const buildPolySynth = (voiceCount) => {
+      const synth = createInstrument({ id: `m10-poly-${voiceCount}`, name: 'M10 Poly' });
+      const lfo1 = synth.add('lfo1', lfo, { waveform: 'sine', rate: 2 });
+      const lfo2 = synth.add('lfo2', lfo, { waveform: 'triangle', rate: 3 });
+      const voices = synth.poly('voices', voiceCount, (v) => {
+        const osc = v.add('osc', wavetableOsc, { level: 0.4, unison: 1 });
+        const env = v.add('env', adsr, { attack: 0.005, decay: 0.1, sustain: 0.8, release: 0.1 });
+        const filt = v.add('filt', analogFilter, { cutoffHz: 800, resonance: 0.3, mix: 1 });
+        const vca = v.add('vca', gain, { level: 0 });
+        v.connect(v.inputs.pitch, osc.inputs.freqHz);
+        v.connect(v.inputs.gate, env.inputs.gate);
+        v.connect(env.outputs.level, vca.inputs.level);
+        v.chain(osc, filt, vca, v.outputs.audio);
+        v.level(env.outputs.level);
+        v.control('cutoff', filt.parameters.cutoffHz, { scale: 'log' });
+        v.control('res', filt.parameters.resonance);
+      });
+      synth.connect(synth.inputs.midi, voices.inputs.midi);
+      synth.chain(voices, synth.outputs.audio);
+      synth.control('cutoff', voices.controls.cutoff, { scale: 'log' });
+      synth.control('res', voices.controls.res);
+      synth.modSource('lfo1', lfo1.outputs.out, { bipolar: true, label: 'LFO 1' });
+      synth.modSource('lfo2', lfo2.outputs.out, { bipolar: true, label: 'LFO 2' });
+      return synth;
+    };
+
+    // 4-voice synth on a host with a 6-slot budget:
+    // First poly route takes 4 slots (fits). Second poly route needs 4 slots (only 2 left) ->
+    // MUST fail atomically before writing any of those 2 partial slots!
+    await withIframeAudioWorklet(async ({ ctx }) => {
+      const host = new BrowserDeviceHost(ctx, { execution: 'worklet', maxModRoutes: 6 });
+      try {
+        await host.prepare(buildPolySynth(4));
+        await host.setModRoute({
+          id: 'lfo1->cutoff',
+          src: 'lfo1',
+          dst: 'cutoff',
+          amount: 0.35,
+          scale: 'log',
+        });
+        const beforeSnapshot = host.modRoutes.map((r) => ({ ...r }));
+        const beforeJson = host.toProjectJson();
+
+        await assert.rejects(
+          () =>
+            host.setModRoute({
+              id: 'lfo2->res',
+              src: 'lfo2',
+              dst: 'res',
+              amount: 0.25,
+            }),
+          /Exceeded the 6 active modulation route slots/,
+        );
+
+        // Previous patch, published routes, and serialized routes must be completely untouched.
+        assert.deepEqual(
+          host.modRoutes.map((r) => ({ ...r })),
+          beforeSnapshot,
+        );
+        assert.equal(host.toProjectJson(), beforeJson);
+
+        // Updating the existing 4-slot route in-place still succeeds because it reuses its 4 slots.
+        await host.setModRoute({
+          id: 'lfo1->cutoff',
+          src: 'lfo1',
+          dst: 'cutoff',
+          amount: 0.5,
+          scale: 'log',
+        });
+        assert.equal(host.modRoutes.length, 1);
+        assert.equal(host.modRoutes[0].amount, 0.5);
+      } finally {
+        await host.close();
+      }
+    });
+  });
 });
