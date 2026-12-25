@@ -3365,3 +3365,222 @@ fn clap_preset_from_location_switches_mod_routes_live_and_persists_in_state() {
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_editor_ipc_parity_handles_mod_routes_presets_resources_commands_and_telemetry() {
+    use manifold_plugin_host::editor::{EditorRequest, ModRouteEdit, NodeResourceUpload};
+
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.add(5, "control-value").unwrap();
+    ws.add(6, "mseg").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.25).unwrap();
+    ws.set_parameter(5, 0, 1.0).unwrap();
+    ws.register_parameter("/gain", 4, 0, 0.0, 2.0, 0.25)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let mut project_json: serde_json::Value =
+        serde_json::from_slice(&ws.to_project_json().unwrap()).unwrap();
+    project_json["modulation"] = serde_json::json!({
+        "sources": [
+            { "slot": 0, "key": "cv1", "bipolar": false, "reduction": "first", "lanes": [{ "nodeId": 5, "outputPort": 0 }] },
+            { "slot": 1, "key": "mseg1", "bipolar": false, "reduction": "first", "lanes": [{ "nodeId": 6, "outputPort": 0 }] }
+        ],
+        "routes": []
+    });
+    project_json["presets"] = serde_json::json!([
+        {
+            "name": "Dry",
+            "values": { "/gain": 0.25 },
+            "modRoutes": []
+        },
+        {
+            "name": "Boosted",
+            "values": { "/gain": 0.5 },
+            "modRoutes": [
+                {
+                    "slot": 0,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 0,
+                    "amount": 0.5,
+                    "bipolar": false,
+                    "stereo": false,
+                    "scale": "linear",
+                    "min": 0.0,
+                    "max": 2.0
+                }
+            ]
+        }
+    ]);
+    let bytes = serde_json::to_vec(&project_json).unwrap();
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let render_block = |plugin: *const clap_plugin| -> f32 {
+        let mut in_l = [0.5f32; 128];
+        let mut in_r = [0.5f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 128,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: null(),
+            out_events: null(),
+        };
+        assert_eq!(
+            unsafe { (*plugin).process.unwrap()(plugin, &block) },
+            CLAP_PROCESS_CONTINUE
+        );
+        out_l[127]
+    };
+
+    // 1. Live modulation route set via EditorRequest -> audio changes + telemetry + state persisted.
+    crate::graph_gui::handle(&instance, EditorRequest::Ready);
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::ModRouteSet(Box::new(ModRouteEdit {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: false,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 4,
+            dst_param: 0,
+            amount: 0.5,
+            power: 0.0,
+            scale: 0,
+            min: 0.0,
+            max: 2.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+            id: Some("cv1->gain".into()),
+            src_key: Some("cv1".into()),
+            dst_path: Some("/gain".into()),
+        })),
+    );
+    unsafe { main_thread(plugin) };
+    let mut mod_out = 0.0;
+    for _ in 0..16 {
+        mod_out = render_block(plugin);
+    }
+    assert!(
+        (mod_out - 0.625).abs() < 0.02,
+        "expected live ModRouteSet output ~0.625, got {mod_out}"
+    );
+    let pres = instance.presentation().expect("presentation snapshot");
+    assert_eq!(pres["modulation"]["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(pres["presets"].as_array().unwrap().len(), 2);
+    assert_eq!(pres["modTelemetry"]["activeRoutes"], 1);
+    assert!(
+        !pres["modTelemetry"]["sourceValues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Remove route -> audio returns to dry 0.125.
+    crate::graph_gui::handle(&instance, EditorRequest::ModRouteRemove { slot: 0 });
+    unsafe { main_thread(plugin) };
+    let mut dry_out = 0.0;
+    for _ in 0..16 {
+        dry_out = render_block(plugin);
+    }
+    assert!(
+        (dry_out - 0.125).abs() < 0.02,
+        "expected ModRouteRemove dry output ~0.125, got {dry_out}"
+    );
+
+    // 2. PresetApply via EditorRequest applies both values & modRoutes.
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::PresetApply {
+            index: None,
+            name: Some("Boosted".into()),
+        },
+    );
+    unsafe { main_thread(plugin) };
+    let mut preset_out = 0.0;
+    for _ in 0..16 {
+        preset_out = render_block(plugin);
+    }
+    assert!(
+        preset_out > 0.5,
+        "expected Boosted preset modulated output > 0.5, got {preset_out}"
+    );
+
+    // Clear routes via EditorRequest.
+    crate::graph_gui::handle(&instance, EditorRequest::ModRoutesClear);
+    unsafe { main_thread(plugin) };
+    let saved_after_clear: serde_json::Value =
+        serde_json::from_slice(&instance.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(
+        saved_after_clear["modulation"]["routes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 3. ResourceUpload into manifold/mseg (MSEG_POINTS = 9) persists and swaps cleanly.
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
+            node_ids: vec![6],
+            slot: 0,
+            kind: 9,
+            meta: vec![],
+            data: vec![0.0, 0.25, 0.0, 1.0, 0.75, 0.0],
+        })),
+    );
+    unsafe { main_thread(plugin) };
+    let _ = render_block(plugin);
+    let saved_with_res: serde_json::Value =
+        serde_json::from_slice(&instance.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(saved_with_res["nodeResources"].as_array().unwrap().len(), 1);
+    assert_eq!(saved_with_res["nodeResources"][0]["nodeId"], 6);
+    assert_eq!(saved_with_res["nodeResources"][0]["kind"], 9);
+
+    // 4. NodeCommand queues lock-free and drains on process() without error.
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::NodeCommand {
+            node_ids: vec![6],
+            op: 1,
+            args: vec![0.0],
+        },
+    );
+    let _ = render_block(plugin);
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}

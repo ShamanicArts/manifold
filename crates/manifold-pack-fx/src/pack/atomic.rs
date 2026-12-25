@@ -2,8 +2,8 @@
 //! `manifold/biquad`, `manifold/gain-computer`, and `manifold/hilbert-transform`.
 
 use manifold_node::{
-    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
-    CustomProcessCtx, GraphError, NodeCapabilities,
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
+    CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
 use super::{LIVE_STATE_STEREO_CAPABILITIES, param, sibling};
@@ -176,32 +176,45 @@ pub fn biquad_factory() -> BiquadFactory {
 
 struct GainComputerNode {
     inner: crate::gain_computer::GainComputer,
-    out_buf: Vec<f32>,
 }
 
 impl CustomNode for GainComputerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames().min(self.out_buf.len());
+        const CHUNK: usize = 64;
+        let frames = ctx.frames();
         if frames == 0 {
             return;
         }
-        if let Some(level) = ctx.input_control(0) {
-            let n = frames.min(level.len());
-            self.inner
-                .process_control(&level[..n], &mut self.out_buf[..n]);
-        } else {
-            let zeros = [0.0_f32; 64];
-            let mut pos = 0;
-            while pos < frames {
-                let chunk = (frames - pos).min(zeros.len());
-                self.inner
-                    .process_control(&zeros[..chunk], &mut self.out_buf[pos..pos + chunk]);
-                pos += chunk;
+        let level = ctx.input_control(0);
+        let total = level.map_or(frames, |l| frames.min(l.len()));
+        let zeros = [0.0_f32; CHUNK];
+        let mut gain_buf = [0.0_f32; CHUNK];
+        let mut db_buf = [0.0_f32; CHUNK];
+        let mut pos = 0;
+        while pos < total {
+            let chunk = (total - pos).min(CHUNK);
+            let in_slice = match level {
+                Some(l) => &l[pos..pos + chunk],
+                None => &zeros[..chunk],
+            };
+            self.inner.process_control_with_db(
+                in_slice,
+                &mut gain_buf[..chunk],
+                Some(&mut db_buf[..chunk]),
+            );
+            if let Some(out) = ctx.output_control(0)
+                && pos < out.len()
+            {
+                let m = chunk.min(out.len() - pos);
+                out[pos..pos + m].copy_from_slice(&gain_buf[..m]);
             }
-        }
-        if let Some(out) = ctx.output_control(0) {
-            let m = frames.min(out.len());
-            out[..m].copy_from_slice(&self.out_buf[..m]);
+            if let Some(out_db) = ctx.output_control(1)
+                && pos < out_db.len()
+            {
+                let m = chunk.min(out_db.len() - pos);
+                out_db[pos..pos + m].copy_from_slice(&db_buf[..m]);
+            }
+            pos += chunk;
         }
     }
 
@@ -233,11 +246,10 @@ impl CustomNodeFactory for GainComputerFactory {
         &self,
         _config: &CustomNodeConfig,
         _sr: f32,
-        max_frames: usize,
+        _max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(GainComputerNode {
             inner: crate::gain_computer::GainComputer::new(),
-            out_buf: vec![1.0; max_frames.max(64)],
         }))
     }
 }
@@ -249,7 +261,10 @@ pub fn gain_computer_factory() -> GainComputerFactory {
         display_name: "Gain Computer".into(),
         version: "0.1.0".into(),
         inputs: vec![CustomPortSpec::control("level")],
-        outputs: vec![CustomPortSpec::control("gain")],
+        outputs: vec![
+            CustomPortSpec::control("gain"),
+            CustomPortSpec::control("gainDb"),
+        ],
         parameters: vec![
             param(0, "mode", 0.0, 4.0, d[0], true),
             param(1, "thresholdDb", -80.0, 0.0, d[1], false),
@@ -258,6 +273,7 @@ pub fn gain_computer_factory() -> GainComputerFactory {
             param(4, "hysteresisDb", 0.0, 18.0, d[4], false),
             param(5, "rangeDb", 0.0, 80.0, d[5], false),
             param(6, "makeupDb", -24.0, 24.0, d[6], false),
+            CustomParamSpec::float(7, "floorDb", "Floor", -120.0, 0.0, d[7], "dB"),
         ],
     })
 }
@@ -870,5 +886,81 @@ mod tests {
             sum_peak < 1e-2,
             "hilbert stereo 0/180 phase split must invert R relative to L (sum_peak={sum_peak})"
         );
+    }
+
+    #[test]
+    fn gain_computer_node_outputs_calibrated_linear_and_db_ports() {
+        let factory = gain_computer_factory();
+        let spec = factory.spec();
+        assert_eq!(spec.outputs.len(), 2);
+        assert_eq!(spec.outputs[0], CustomPortSpec::control("gain"));
+        assert_eq!(spec.outputs[1], CustomPortSpec::control("gainDb"));
+        let floor_param = spec.parameter_by_id(7).expect("floorDb param");
+        assert_eq!(floor_param.name, "floorDb");
+        assert_eq!(floor_param.label, "Floor");
+        assert_eq!(floor_param.unit, "dB");
+        assert_eq!(floor_param.min, -120.0);
+        assert_eq!(floor_param.max, 0.0);
+        assert_eq!(floor_param.default, -115.0);
+        assert!(!floor_param.discrete);
+
+        let frames = 128; // > CHUNK (64) to exercise chunked stack buffering
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, frames)
+            .expect("gain-computer prepare");
+        assert!(node.set_parameter(crate::gain_computer::PARAM_MODE, 0.0)); // DownwardComp
+        assert!(node.set_parameter(crate::gain_computer::PARAM_THRESHOLD_DB, -20.0));
+        assert!(node.set_parameter(crate::gain_computer::PARAM_RATIO, 4.0));
+        assert!(node.set_parameter(crate::gain_computer::PARAM_KNEE_DB, 0.0));
+        assert!(node.set_parameter(crate::gain_computer::PARAM_MAKEUP_DB, 3.0));
+
+        let level_in: Vec<f32> = (0..frames)
+            .map(|i| {
+                let db = if i < 64 { -8.0 } else { -24.0 };
+                10.0_f32.powf(db / 20.0)
+            })
+            .collect();
+        let empty = vec![0.0_f32; frames];
+        let mut in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        in_sigs[0] = SignalKind::Control;
+        let mut out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        out_sigs[0] = SignalKind::Control;
+        out_sigs[1] = SignalKind::Control;
+        let in_ls = [level_in.as_slice(); MAX_CUSTOM_PORTS];
+        let in_rs = [empty.as_slice(); MAX_CUSTOM_PORTS];
+        let mut out_gain = vec![0.0_f32; frames];
+        let mut out_unused_r = vec![0.0_f32; frames];
+        let mut extra = vec![vec![0.0_f32; frames]];
+        let mut ctx = CustomProcessCtx::new(
+            frames,
+            48_000.0,
+            frames,
+            1,
+            in_sigs,
+            in_ls,
+            in_rs,
+            2,
+            out_sigs,
+            &mut out_gain,
+            &mut out_unused_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+
+        let out_db = &extra[0];
+        // First 64 frames: -8 dBFS (+12 dB over -20 at 4:1 => -9 dB GR) + 3 dB makeup = -6 dB
+        assert!((out_db[0] - (-6.0)).abs() < 1e-3, "got {}", out_db[0]);
+        assert!((out_db[63] - (-6.0)).abs() < 1e-3, "got {}", out_db[63]);
+        // Second 64 frames: -24 dBFS (below -20 => 0 dB GR) + 3 dB makeup = +3 dB
+        assert!((out_db[64] - 3.0).abs() < 1e-3, "got {}", out_db[64]);
+        assert!((out_db[127] - 3.0).abs() < 1e-3, "got {}", out_db[127]);
+
+        for (&g, &db) in out_gain.iter().zip(out_db.iter()) {
+            let from_lin = 20.0 * f64::from(g).log10();
+            assert!(
+                (from_lin - f64::from(db)).abs() < 1e-4,
+                "port mismatch: gain={g} (={from_lin} dB) vs gainDb={db}"
+            );
+        }
     }
 }

@@ -20,6 +20,33 @@ export type FrequencyShifterPresetName =
   | 'dualSideband'
   | 'phaseRotator';
 export type TransientShaperPresetName = 'punch' | 'snap' | 'soften' | 'sustainLift';
+export type DynamicEqPresetName = 'resonanceTamer' | 'deEsser' | 'vocalClarity' | 'bassTightener';
+
+export interface DynamicEqBandConfig {
+  name?: string;
+  freqHz?: number;
+  q?: number;
+  detectorQ?: number;
+  filterMode?: 'Peak' | 'LowShelf' | 'HighShelf' | 'Lowpass' | 'Highpass' | 'Bandpass' | 'Notch';
+  mode?: 'DownwardComp' | 'UpwardComp' | 'Expander' | 'Gate' | 'Limiter';
+  thresholdDb?: number;
+  ratio?: number;
+  kneeDb?: number;
+  rangeDb?: number;
+  staticGainDb?: number;
+  floorDb?: number;
+  attackMs?: number;
+  releaseMs?: number;
+  detectorMode?: 'RMS' | 'Peak';
+}
+
+export interface DynamicEqEngineOptions {
+  id?: string;
+  name?: string;
+  preset?: DynamicEqPresetName;
+  bands?: readonly DynamicEqBandConfig[];
+  mix?: number;
+}
 
 type EffectDevice = Device<
   { audio: DevicePort<'audio', 'outputs'> },
@@ -154,6 +181,9 @@ export declare const FREQUENCY_SHIFTER_PRESETS: Readonly<
 export declare const TRANSIENT_SHAPER_PRESETS: Readonly<
   Record<TransientShaperPresetName, Readonly<Record<string, unknown>>>
 >;
+export declare const DYNAMIC_EQ_PRESETS: Readonly<
+  Record<DynamicEqPresetName, Readonly<Record<string, unknown>>>
+>;
 
 export declare function createDynamicsEngine(options?: DynamicsEngineOptions): EffectDevice;
 export declare function createMultibandDynamicsEngine(
@@ -166,3 +196,4 @@ export declare function createFrequencyShifterEngine(
 export declare function createTransientShaperEngine(
   options?: TransientShaperEngineOptions,
 ): EffectDevice;
+export declare function createDynamicEqEngine(options?: DynamicEqEngineOptions): EffectDevice;

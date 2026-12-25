@@ -322,9 +322,16 @@ const PROTOCOL_VERSION: u64 = 1;
 /// Lines above this are dropped unless they carry a creator request, whose
 /// command payload may legitimately be large.
 const MAX_LINE: usize = 4096;
-/// Base64 text per `import-chunk`; the editor sends 2 KiB raw slices.
+/// Base64 text per `import-chunk` / `resource-chunk`; the editor sends 2 KiB raw slices.
 const MAX_CHUNK: usize = 3000;
 const MAX_PORT_NAME: usize = 32;
+const MAX_MOD_STRING: usize = 128;
+const MAX_RESOURCE_NODES: usize = 64;
+const MAX_RESOURCE_META_FLOATS: usize = 256;
+/// 16 MiB = 4M f32 samples (covers 256-frame x 2048-sample wavetables or ~40s stereo PCM).
+const MAX_RESOURCE_DATA_BYTES: usize = 16 * 1024 * 1024;
+const MAX_NODE_CMD_NODES: usize = 64;
+const MAX_NODE_CMD_ARGS: usize = 64;
 
 pub const SHOW_COMMAND: &str = "{\"kind\":\"show\"}";
 pub const HIDE_COMMAND: &str = "{\"kind\":\"hide\"}";
@@ -348,6 +355,287 @@ pub enum CaptureLength {
 pub struct ProjectImport {
     pub name: String,
     pub bytes: Vec<u8>,
+}
+
+/// Validated live modulation route edit decoded from editor IPC or VST3 peer messages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModRouteEdit {
+    pub slot: u32,
+    pub active: bool,
+    pub bypass: bool,
+    pub bipolar: bool,
+    pub stereo: bool,
+    pub src_slot: u32,
+    pub dst_node: u32,
+    pub dst_param: u32,
+    pub amount: f32,
+    pub power: f32,
+    /// `0` = linear, `1` = log.
+    pub scale: u8,
+    pub min: f32,
+    pub max: f32,
+    pub aux_src_slot: Option<u32>,
+    pub aux_amount: f32,
+    pub id: Option<String>,
+    pub src_key: Option<String>,
+    pub dst_path: Option<String>,
+}
+
+impl ModRouteEdit {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let slot = value["slot"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| (v as usize) < manifold_core::graph::MAX_MOD_ROUTES)?;
+        let src_slot = value["srcSlot"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| (v as usize) < manifold_core::graph::MAX_MOD_SOURCES)?;
+        let dst_node = node_id(&value["dstNodeId"])?;
+        let dst_param = value["dstParamId"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())?;
+        let amount = value["amount"]
+            .as_f64()
+            .filter(|v| v.is_finite() && (-4.0..=4.0).contains(v))? as f32;
+        let active = value.get("active").and_then(Value::as_bool).unwrap_or(true);
+        let bypass = value
+            .get("bypass")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let bipolar = value
+            .get("bipolar")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let stereo = value
+            .get("stereo")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let power = match value.get("power") {
+            None | Some(Value::Null) => 0.0,
+            Some(v) => {
+                v.as_f64()
+                    .filter(|x| x.is_finite() && (-4.0..=4.0).contains(x))? as f32
+            }
+        };
+        let scale = match value.get("scale") {
+            None | Some(Value::Null) => 0,
+            Some(Value::String(s)) => match s.as_str() {
+                "linear" => 0,
+                "log" => 1,
+                _ => return None,
+            },
+            Some(v) => match v.as_u64()? {
+                0 => 0,
+                1 => 1,
+                _ => return None,
+            },
+        };
+        let min = match value.get("min") {
+            None | Some(Value::Null) => 0.0,
+            Some(v) => v.as_f64().filter(|x| x.is_finite())? as f32,
+        };
+        let max = match value.get("max") {
+            None | Some(Value::Null) => 1.0,
+            Some(v) => v.as_f64().filter(|x| x.is_finite())? as f32,
+        };
+        let aux_src_slot = match value.get("auxSrcSlot") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .filter(|&x| (x as usize) < manifold_core::graph::MAX_MOD_SOURCES)?,
+            ),
+        };
+        let aux_amount = match value.get("auxAmount") {
+            None | Some(Value::Null) => 1.0,
+            Some(v) => {
+                v.as_f64()
+                    .filter(|x| x.is_finite() && (-4.0..=4.0).contains(x))? as f32
+            }
+        };
+        let opt_str = |key: &str| -> Option<Option<String>> {
+            match value.get(key) {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => v
+                    .as_str()
+                    .filter(|s| s.len() <= MAX_MOD_STRING)
+                    .map(|s| Some(s.to_owned())),
+            }
+        };
+        let id = opt_str("id")?;
+        let src_key = opt_str("srcKey")?;
+        let dst_path = opt_str("dstPath")?;
+        Some(Self {
+            slot,
+            active,
+            bypass,
+            bipolar,
+            stereo,
+            src_slot,
+            dst_node,
+            dst_param,
+            amount,
+            power,
+            scale,
+            min,
+            max,
+            aux_src_slot,
+            aux_amount,
+            id,
+            src_key,
+            dst_path,
+        })
+    }
+
+    pub fn to_command_args(&self) -> [f32; 12] {
+        let spec = manifold_core::graph::ModRouteSpec {
+            slot: self.slot as usize,
+            active: self.active,
+            bypass: self.bypass,
+            bipolar: self.bipolar,
+            stereo: self.stereo,
+            src_slot: self.src_slot as usize,
+            dst_node: u64::from(self.dst_node),
+            dst_param: self.dst_param,
+            amount: self.amount,
+            power: self.power,
+            scale: if self.scale == 1 {
+                manifold_core::graph::ModScale::Log
+            } else {
+                manifold_core::graph::ModScale::Linear
+            },
+            min: self.min,
+            max: self.max,
+            aux_src_slot: self.aux_src_slot.map(|s| s as usize),
+            aux_amount: self.aux_amount,
+        };
+        spec.to_command_args()
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("slot".into(), json!(self.slot));
+        map.insert("srcSlot".into(), json!(self.src_slot));
+        map.insert("dstNodeId".into(), json!(self.dst_node));
+        map.insert("dstParamId".into(), json!(self.dst_param));
+        map.insert("amount".into(), json!(self.amount));
+        map.insert("active".into(), json!(self.active));
+        map.insert("bypass".into(), json!(self.bypass));
+        map.insert("bipolar".into(), json!(self.bipolar));
+        map.insert("stereo".into(), json!(self.stereo));
+        map.insert("power".into(), json!(self.power));
+        map.insert(
+            "scale".into(),
+            json!(if self.scale == 1 { "log" } else { "linear" }),
+        );
+        map.insert("min".into(), json!(self.min));
+        map.insert("max".into(), json!(self.max));
+        if let Some(aux) = self.aux_src_slot {
+            map.insert("auxSrcSlot".into(), json!(aux));
+            map.insert("auxAmount".into(), json!(self.aux_amount));
+        }
+        if let Some(id) = &self.id {
+            map.insert("id".into(), json!(id));
+        }
+        if let Some(src_key) = &self.src_key {
+            map.insert("srcKey".into(), json!(src_key));
+        }
+        if let Some(dst_path) = &self.dst_path {
+            map.insert("dstPath".into(), json!(dst_path));
+        }
+        Value::Object(map)
+    }
+}
+
+/// Validated chunked custom node resource payload (`manifold-node-v1` `receive_resource`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeResourceUpload {
+    pub node_ids: Vec<u32>,
+    pub slot: u32,
+    pub kind: u32,
+    pub meta: Vec<f32>,
+    pub data: Vec<f32>,
+}
+
+impl NodeResourceUpload {
+    /// Compact little-endian binary encoding for VST3 `IConnectionPoint` transfer.
+    pub fn encode_binary(&self) -> Vec<u8> {
+        let total = 4 * (5 + self.node_ids.len() + self.meta.len() + self.data.len());
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&(self.node_ids.len() as u32).to_le_bytes());
+        for &id in &self.node_ids {
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+        out.extend_from_slice(&self.slot.to_le_bytes());
+        out.extend_from_slice(&self.kind.to_le_bytes());
+        out.extend_from_slice(&(self.meta.len() as u32).to_le_bytes());
+        for &v in &self.meta {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
+        for &v in &self.data {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn decode_binary(bytes: &[u8]) -> Option<Self> {
+        let mut cursor = 0usize;
+        let read_u32 = |cur: &mut usize| -> Option<u32> {
+            let slice = bytes.get(*cur..*cur + 4)?;
+            *cur += 4;
+            Some(u32::from_le_bytes(slice.try_into().ok()?))
+        };
+        let node_count = read_u32(&mut cursor)? as usize;
+        if node_count == 0 || node_count > MAX_RESOURCE_NODES {
+            return None;
+        }
+        let mut node_ids = Vec::with_capacity(node_count);
+        for _ in 0..node_count {
+            let id = read_u32(&mut cursor)?;
+            if id == 0 {
+                return None;
+            }
+            node_ids.push(id);
+        }
+        let slot = read_u32(&mut cursor)?;
+        let kind = read_u32(&mut cursor)?;
+        let meta_len = read_u32(&mut cursor)? as usize;
+        if meta_len > MAX_RESOURCE_META_FLOATS {
+            return None;
+        }
+        let mut meta = Vec::with_capacity(meta_len);
+        for _ in 0..meta_len {
+            let v = f32::from_bits(read_u32(&mut cursor)?);
+            if !v.is_finite() {
+                return None;
+            }
+            meta.push(v);
+        }
+        let data_len = read_u32(&mut cursor)? as usize;
+        if data_len.saturating_mul(4) > MAX_RESOURCE_DATA_BYTES {
+            return None;
+        }
+        let mut data = Vec::with_capacity(data_len);
+        for _ in 0..data_len {
+            let v = f32::from_bits(read_u32(&mut cursor)?);
+            if !v.is_finite() {
+                return None;
+            }
+            data.push(v);
+        }
+        if cursor != bytes.len() {
+            return None;
+        }
+        Some(Self {
+            node_ids,
+            slot,
+            kind,
+            meta,
+            data,
+        })
+    }
 }
 
 /// One validated request from the editor. Ids, ports and values are already
@@ -398,6 +686,27 @@ pub enum EditorRequest {
     },
     /// Release all held notes from the editor.
     MidiPanic,
+    /// Add or update an additive modulation route in the core `ModulationTable`.
+    ModRouteSet(Box<ModRouteEdit>),
+    /// Remove an additive modulation route slot.
+    ModRouteRemove {
+        slot: u32,
+    },
+    /// Clear all additive modulation routes.
+    ModRoutesClear,
+    /// Apply a declared factory preset by index and/or name.
+    PresetApply {
+        index: Option<usize>,
+        name: Option<String>,
+    },
+    /// A finished chunked custom-node resource upload, or why the transfer failed.
+    ResourceUpload(Result<NodeResourceUpload, &'static str>),
+    /// Generic `manifold-node-v1` `apply_command` broadcast to one or more nodes.
+    NodeCommand {
+        node_ids: Vec<u32>,
+        op: u32,
+        args: Vec<f32>,
+    },
 }
 
 struct Assembly {
@@ -406,11 +715,21 @@ struct Assembly {
     bytes: Vec<u8>,
 }
 
-/// Decodes editor lines into requests. Holds the in-progress chunked import,
-/// so keep one per editor connection.
+struct ResourceAssembly {
+    node_ids: Vec<u32>,
+    slot: u32,
+    kind: u32,
+    meta: Vec<f32>,
+    expected: usize,
+    bytes: Vec<u8>,
+}
+
+/// Decodes editor lines into requests. Holds the in-progress chunked import and
+/// chunked node-resource upload, so keep one per editor connection.
 #[derive(Default)]
 pub struct EditorInbox {
     assembly: Option<Assembly>,
+    resource_assembly: Option<ResourceAssembly>,
 }
 
 fn node_id(value: &Value) -> Option<u32> {
@@ -574,6 +893,165 @@ impl EditorInbox {
                 Some(EditorRequest::MidiNote { on, note, velocity })
             }
             "midi-panic" => Some(EditorRequest::MidiPanic),
+            "mod-set-route" => ModRouteEdit::from_json(&message)
+                .map(|edit| EditorRequest::ModRouteSet(Box::new(edit))),
+            "mod-remove-route" => {
+                let slot = message["slot"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| (v as usize) < manifold_core::graph::MAX_MOD_ROUTES)?;
+                Some(EditorRequest::ModRouteRemove { slot })
+            }
+            "mod-clear-routes" => Some(EditorRequest::ModRoutesClear),
+            "preset-apply" => {
+                let index = match message.get("index") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(usize::try_from(v.as_u64()?).ok()?),
+                };
+                let name = match message.get("name") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= MAX_MOD_STRING)?
+                            .to_owned(),
+                    ),
+                };
+                (index.is_some() || name.is_some())
+                    .then_some(EditorRequest::PresetApply { index, name })
+            }
+            "resource-start" => {
+                self.resource_assembly = None;
+                let parsed = (|| -> Option<ResourceAssembly> {
+                    let node_ids_arr = message["nodeIds"].as_array()?;
+                    if node_ids_arr.is_empty() || node_ids_arr.len() > MAX_RESOURCE_NODES {
+                        return None;
+                    }
+                    let mut node_ids = Vec::with_capacity(node_ids_arr.len());
+                    for item in node_ids_arr {
+                        node_ids.push(node_id(item)?);
+                    }
+                    let slot = match message.get("slot") {
+                        None | Some(Value::Null) => 0,
+                        Some(v) => u32::try_from(v.as_u64()?).ok()?,
+                    };
+                    let resource_kind = message
+                        .get("resourceKind")
+                        .or_else(|| message.get("dataKind"))
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())?;
+                    let meta = match message.get("meta") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(v) => {
+                            let arr = v.as_array()?;
+                            if arr.len() > MAX_RESOURCE_META_FLOATS {
+                                return None;
+                            }
+                            let mut out = Vec::with_capacity(arr.len());
+                            for item in arr {
+                                let f = item.as_f64().filter(|x| x.is_finite())? as f32;
+                                if !f.is_finite() {
+                                    return None;
+                                }
+                                out.push(f);
+                            }
+                            out
+                        }
+                    };
+                    let size = usize::try_from(message["size"].as_u64()?).ok()?;
+                    if size > MAX_RESOURCE_DATA_BYTES || !size.is_multiple_of(4) {
+                        return None;
+                    }
+                    Some(ResourceAssembly {
+                        node_ids,
+                        slot,
+                        kind: resource_kind,
+                        meta,
+                        expected: size,
+                        bytes: Vec::with_capacity(size),
+                    })
+                })();
+                if let Some(assembly) = parsed {
+                    self.resource_assembly = Some(assembly);
+                    None
+                } else {
+                    Some(EditorRequest::ResourceUpload(Err(
+                        "invalid node resource description",
+                    )))
+                }
+            }
+            "resource-chunk" => {
+                let current = self.resource_assembly.as_mut()?;
+                let decoded = message["data"]
+                    .as_str()
+                    .filter(|chunk| chunk.len() <= MAX_CHUNK)
+                    .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok());
+                let failure = match decoded {
+                    None => "invalid node resource transfer",
+                    Some(bytes) if current.bytes.len() + bytes.len() <= current.expected => {
+                        current.bytes.extend_from_slice(&bytes);
+                        return None;
+                    }
+                    Some(_) => "node resource transfer exceeded its size",
+                };
+                self.resource_assembly = None;
+                Some(EditorRequest::ResourceUpload(Err(failure)))
+            }
+            "resource-end" => {
+                let current = self.resource_assembly.take()?;
+                if current.bytes.len() != current.expected || !current.bytes.len().is_multiple_of(4)
+                {
+                    return Some(EditorRequest::ResourceUpload(Err(
+                        "node resource transfer incomplete",
+                    )));
+                }
+                let mut data = Vec::with_capacity(current.bytes.len() / 4);
+                for &chunk in current.bytes.as_chunks::<4>().0 {
+                    let v = f32::from_le_bytes(chunk);
+                    if !v.is_finite() {
+                        return Some(EditorRequest::ResourceUpload(Err(
+                            "node resource contains non-finite values",
+                        )));
+                    }
+                    data.push(v);
+                }
+                Some(EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
+                    node_ids: current.node_ids,
+                    slot: current.slot,
+                    kind: current.kind,
+                    meta: current.meta,
+                    data,
+                })))
+            }
+            "node-command" => {
+                let node_ids_arr = message["nodeIds"].as_array()?;
+                if node_ids_arr.is_empty() || node_ids_arr.len() > MAX_NODE_CMD_NODES {
+                    return None;
+                }
+                let mut node_ids = Vec::with_capacity(node_ids_arr.len());
+                for item in node_ids_arr {
+                    node_ids.push(node_id(item)?);
+                }
+                let op = message["op"].as_u64().and_then(|v| u32::try_from(v).ok())?;
+                let args = match message.get("args") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(v) => {
+                        let arr = v.as_array()?;
+                        if arr.len() > MAX_NODE_CMD_ARGS {
+                            return None;
+                        }
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let f = item.as_f64().filter(|x| x.is_finite())? as f32;
+                            if !f.is_finite() {
+                                return None;
+                            }
+                            out.push(f);
+                        }
+                        out
+                    }
+                };
+                Some(EditorRequest::NodeCommand { node_ids, op, args })
+            }
             _ => None,
         }
     }
@@ -853,7 +1331,7 @@ impl EditorSession {
     ) -> Option<Self> {
         match backend {
             EditorBackend::Native => Self::native(parent, size, read),
-            EditorBackend::WebView => Self::spawn(bundle?, parent, creator, read),
+            EditorBackend::WebView => Self::spawn(bundle?, parent, size, creator, read),
         }
     }
 
@@ -910,16 +1388,23 @@ impl EditorSession {
     pub fn spawn(
         bundle: &EditorBundle,
         parent: usize,
+        size: (u32, u32),
         creator: bool,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
+        let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
         let mut child = Command::new(&bundle.program)
             .process_group(0)
             .arg(parent.to_string())
             .arg(&bundle.assets)
             .arg(if creator { "creator" } else { "graph" })
+            .arg("--width")
+            .arg(width.to_string())
+            .arg("--height")
+            .arg(height.to_string())
             .env("GDK_BACKEND", "x11")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1599,5 +2084,177 @@ mod tests {
             (MAX_WIDTH, MIN_HEIGHT)
         );
         assert_eq!(preferred_size(b"{}", false), (WIDTH, HEIGHT));
+    }
+
+    #[test]
+    fn modulation_preset_command_and_chunked_resource_protocol_validate_and_decode() {
+        let mut inbox = EditorInbox::new();
+
+        // 1. Live modulation routes: set, remove, clear, plus out-of-range rejection.
+        let req = inbox.decode(&line(json!({
+            "kind": "mod-set-route",
+            "slot": 2,
+            "srcSlot": 1,
+            "dstNodeId": 4,
+            "dstParamId": 0,
+            "amount": 0.5,
+            "bipolar": true,
+            "stereo": true,
+            "scale": "log",
+            "min": 20.0,
+            "max": 20000.0,
+            "auxSrcSlot": 3,
+            "auxAmount": 0.75,
+            "id": "lfo1->cutoff"
+        })));
+        match req {
+            Some(EditorRequest::ModRouteSet(edit)) => {
+                assert_eq!(edit.slot, 2);
+                assert_eq!(edit.src_slot, 1);
+                assert_eq!(edit.dst_node, 4);
+                assert_eq!(edit.dst_param, 0);
+                assert!((edit.amount - 0.5).abs() < 1e-6);
+                assert!(edit.bipolar && edit.stereo);
+                assert_eq!(edit.scale, 1);
+                assert_eq!(edit.aux_src_slot, Some(3));
+                assert_eq!(edit.id.as_deref(), Some("lfo1->cutoff"));
+            }
+            other => panic!("expected ModRouteSet, got {other:?}"),
+        }
+        assert!(
+            inbox
+                .decode(&line(json!({
+                    "kind": "mod-set-route",
+                    "slot": 999,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 0,
+                    "amount": 0.5
+                })))
+                .is_none()
+        );
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "mod-remove-route", "slot": 2}))),
+            Some(EditorRequest::ModRouteRemove { slot: 2 })
+        );
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "mod-clear-routes"}))),
+            Some(EditorRequest::ModRoutesClear)
+        );
+
+        // 2. Factory presets by index or name; reject empty.
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "preset-apply", "name": "Warm Pad"}))),
+            Some(EditorRequest::PresetApply {
+                index: None,
+                name: Some("Warm Pad".into())
+            })
+        );
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "preset-apply", "index": 3}))),
+            Some(EditorRequest::PresetApply {
+                index: Some(3),
+                name: None
+            })
+        );
+        assert!(
+            inbox
+                .decode(&line(json!({"kind": "preset-apply"})))
+                .is_none()
+        );
+
+        // 3. Chunked custom node resource transfer (> MAX_LINE total, chunked <= MAX_CHUNK).
+        let floats: Vec<f32> = (0..1500).map(|i| (i as f32) * 0.001).collect();
+        let mut raw = Vec::with_capacity(floats.len() * 4);
+        for f in &floats {
+            raw.extend_from_slice(&f.to_le_bytes());
+        }
+        assert!(
+            inbox
+                .decode(&line(json!({
+                    "kind": "resource-start",
+                    "nodeIds": [4, 5],
+                    "slot": 1,
+                    "resourceKind": 1,
+                    "meta": [1.0, 1500.0],
+                    "size": raw.len()
+                })))
+                .is_none()
+        );
+        for chunk in raw.chunks(2048) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+            let msg = line(json!({"kind": "resource-chunk", "data": b64}));
+            assert!(msg.len() <= MAX_LINE);
+            assert!(inbox.decode(&msg).is_none());
+        }
+        let finished = inbox.decode(&line(json!({"kind": "resource-end"})));
+        assert_eq!(
+            finished,
+            Some(EditorRequest::ResourceUpload(Ok(NodeResourceUpload {
+                node_ids: vec![4, 5],
+                slot: 1,
+                kind: 1,
+                meta: vec![1.0, 1500.0],
+                data: floats.clone(),
+            })))
+        );
+        if let Some(EditorRequest::ResourceUpload(Ok(upload))) = finished {
+            let encoded = upload.encode_binary();
+            assert_eq!(NodeResourceUpload::decode_binary(&encoded), Some(upload));
+        }
+
+        // Reject NaN payload inside resource chunks.
+        let nan_bytes = f32::NAN.to_le_bytes();
+        assert!(
+            inbox
+                .decode(&line(json!({
+                    "kind": "resource-start",
+                    "nodeIds": [4],
+                    "slot": 0,
+                    "resourceKind": 9,
+                    "meta": [],
+                    "size": 4
+                })))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(json!({
+                    "kind": "resource-chunk",
+                    "data": base64::engine::general_purpose::STANDARD.encode(nan_bytes)
+                })))
+                .is_none()
+        );
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "resource-end"}))),
+            Some(EditorRequest::ResourceUpload(Err(
+                "node resource contains non-finite values"
+            )))
+        );
+
+        // 4. Generic node command.
+        assert_eq!(
+            inbox.decode(&line(json!({
+                "kind": "node-command",
+                "nodeIds": [6, 7],
+                "op": 2,
+                "args": [0.0, 1.0, 0.5]
+            }))),
+            Some(EditorRequest::NodeCommand {
+                node_ids: vec![6, 7],
+                op: 2,
+                args: vec![0.0, 1.0, 0.5],
+            })
+        );
+        assert!(
+            inbox
+                .decode(&line(json!({
+                    "kind": "node-command",
+                    "nodeIds": [],
+                    "op": 2,
+                    "args": []
+                })))
+                .is_none()
+        );
     }
 }
