@@ -18,6 +18,9 @@ pub(crate) const MIDI_PARAM_BASE: u32 = 0x4000_0000;
 const MIDI_PARAM_MASK: u32 = 0xF000_0000;
 pub(crate) const MIDI_CTRL_AFTERTOUCH: i16 = 128;
 pub(crate) const MIDI_CTRL_PITCH_BEND: i16 = 129;
+pub(crate) const MIDI_CHANNELS: usize = 16;
+pub(crate) const MIDI_CONTROLLERS: usize = (MIDI_CTRL_PITCH_BEND as usize) + 1;
+pub(crate) const MIDI_PARAMS_PER_BUS: usize = MIDI_CHANNELS * MIDI_CONTROLLERS;
 
 pub(crate) fn encode_midi_param(bus: i32, channel: i16, ctrl: i16) -> Option<u32> {
     if !(0..16).contains(&bus)
@@ -27,6 +30,19 @@ pub(crate) fn encode_midi_param(bus: i32, channel: i16, ctrl: i16) -> Option<u32
         return None;
     }
     Some(MIDI_PARAM_BASE | ((bus as u32) << 12) | ((channel as u32) << 8) | (ctrl as u32))
+}
+
+pub(crate) fn decode_midi_param_coords(id: u32) -> Option<(i32, i16, i16)> {
+    if (id & MIDI_PARAM_MASK) != MIDI_PARAM_BASE {
+        return None;
+    }
+    let bus = ((id >> 12) & 0x0F) as i32;
+    let channel = ((id >> 8) & 0x0F) as i16;
+    let ctrl = (id & 0xFF) as i16;
+    if ctrl > MIDI_CTRL_PITCH_BEND {
+        return None;
+    }
+    Some((bus, channel, ctrl))
 }
 
 pub(crate) fn decode_midi_param(id: u32, normalized: f64) -> Option<(usize, EventKind)> {
@@ -55,6 +71,27 @@ pub(crate) fn decode_midi_param(id: u32, normalized: f64) -> Option<(usize, Even
         _ => return None,
     };
     Some((bus, kind))
+}
+
+pub(crate) fn strip_vst3_bypass(bytes: Vec<u8>) -> (bool, Vec<u8>) {
+    let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (false, bytes);
+    };
+    let top_bypass = doc
+        .as_object_mut()
+        .and_then(|map| map.remove("vst3Bypass"))
+        .and_then(|v| v.as_bool());
+    let state_bypass = doc
+        .get_mut("state")
+        .and_then(|state| state.as_object_mut())
+        .and_then(|map| map.remove("vst3Bypass"))
+        .and_then(|v| v.as_bool());
+    if top_bypass.is_none() && state_bypass.is_none() {
+        return (false, bytes);
+    }
+    let bypassed = state_bypass.or(top_bypass).unwrap_or(false);
+    let cleaned = serde_json::to_vec(&doc).unwrap_or(bytes);
+    (bypassed, cleaned)
 }
 
 pub(crate) const DEFAULT_PROJECT: &[u8] = crate::product::DEFAULT_GRAPH;
