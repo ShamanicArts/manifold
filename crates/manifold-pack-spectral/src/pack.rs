@@ -1298,6 +1298,43 @@ pub fn vocoder_factory() -> VocoderFactory {
     })
 }
 
+pub struct SpectralFeaturesFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for SpectralFeaturesFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        if !(sr.is_finite() && sr > 0.0) {
+            return Err(GraphError::InvalidPreparation);
+        }
+        Ok(Box::new(crate::spectral_features::SpectralFeatures::new(
+            sr,
+        )))
+    }
+}
+
+pub fn spectral_features_factory() -> SpectralFeaturesFactory {
+    use crate::spectral_features::{DEFAULTS, OUTPUTS};
+    SpectralFeaturesFactory(CustomNodeSpec {
+        type_id: "manifold/spectral-features".into(),
+        display_name: "Spectral Features".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: OUTPUTS.into_iter().map(CustomPortSpec::control).collect(),
+        parameters: vec![
+            param(0, "minimumRms", 1e-6, 1.0, DEFAULTS[0], false),
+            param(1, "rolloff", 0.01, 1.0, DEFAULTS[1], false),
+            param(2, "fluxThreshold", 0.001, 4096.0, DEFAULTS[2], false),
+        ],
+    })
+}
+
 struct PitchDetectorNode {
     dsp: crate::pitch_detector::PitchDetector,
     freq: Vec<f32>,
@@ -1639,6 +1676,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(pitch_sync_mangler_factory())?;
     registry.register_or_match(scanned_bank_factory())?;
     registry.register_or_match(sine_bank_factory())?;
+    registry.register_or_match(spectral_features_factory())?;
     registry.register_or_match(spectral_freeze_factory())?;
     registry.register_or_match(spectral_smear_factory())?;
     registry.register_or_match(spectrum_analyzer_factory())?;
@@ -1761,6 +1799,10 @@ manifold_node::export_node_module!(
     }),
     crate::warm::warm(scanned_bank_factory),
     crate::warm::warm(sine_bank_factory),
+    crate::warm::warm_for(
+        spectral_features_factory,
+        crate::spectral_features::WINDOW + crate::spectral_features::HOP
+    ),
     crate::warm::warm(spectral_freeze_factory),
     crate::warm::warm_with(spectral_smear_factory, |n| {
         n.set_parameter(0, 0.5);

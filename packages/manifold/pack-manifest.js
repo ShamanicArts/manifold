@@ -114,6 +114,7 @@ const SPECTRAL_TYPES = Object.freeze([
   'pitch-sync-mangler',
   'scanned-bank',
   'sine-bank',
+  'spectral-features',
   'spectral-freeze',
   'spectral-smear',
   'spectrum-analyzer',

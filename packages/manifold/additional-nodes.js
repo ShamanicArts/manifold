@@ -1459,6 +1459,14 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Mix' },
     ],
   },
+  'spectral-features': {
+    label: 'Spectral features',
+    parameters: [
+      { id: 0, label: 'Minimum RMS' },
+      { id: 1, label: 'Rolloff fraction' },
+      { id: 2, label: 'Flux threshold' },
+    ],
+  },
   'spectral-freeze': {
     label: 'Spectral freeze',
     parameters: [

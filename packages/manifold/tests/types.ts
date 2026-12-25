@@ -26,6 +26,13 @@ defineNetwork({}).onEvent('onNetwork');
 defineNetwork({ link: { tempo: 'fast' } });
 
 declare const host: BrowserGraphHost;
+const features = namespaceGraph.add(manifold.spectralFeatures.type, { id: 86 });
+features.parameter('minimumRms').set(0.01);
+features.output('centroidHz');
+features.output('novelty');
+manifold.WORKSPACE_TYPES['spectral-features'].analysis?.hopFrames;
+// @ts-expect-error The descriptor node produces control ports only.
+features.output('audio');
 const configuredGraph = createGraphWorkspace();
 const configuredMixer = configuredGraph.add('mixer', { id: 4, config: { inputs: 13 } });
 configuredMixer.input('in-13');

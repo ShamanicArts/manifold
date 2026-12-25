@@ -803,6 +803,19 @@ export const NODE_METADATA = {
     description:
       'Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, and freeze hold.',
   },
+  'spectral-features': {
+    category: 'Routing & Analysis',
+    description:
+      'Measures stereo spectral centroid, spread, rolloff, flatness, flux and crest. Holds control values between hops and emits one-sample tick and novelty pulses.',
+    analysis: Object.freeze({
+      window: 'periodic-hann',
+      windowFrames: 2048,
+      hopFrames: 512,
+      firstTickFrame: 2047,
+      centerAgeFrames: 1023,
+      channelPolicy: 'mean-stereo-power',
+    }),
+  },
   'spectral-freeze': {
     category: 'Spectral & Additive',
     description:

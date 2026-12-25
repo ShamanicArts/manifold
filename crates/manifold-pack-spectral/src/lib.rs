@@ -16,6 +16,7 @@ pub mod phase_vocoder;
 pub mod pitch_detector;
 pub mod pitch_sync_mangler;
 pub mod sine_bank;
+pub mod spectral_features;
 pub mod spectral_freeze;
 pub mod spectral_smear;
 pub mod spectral_targets;
