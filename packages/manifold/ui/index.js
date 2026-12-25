@@ -19,6 +19,7 @@ export {
   resolveSurfaceInk,
   resolveScopeAccent,
   resolvePalettePair,
+  drawCanvasTag,
   isLightColor,
   contrastInk,
 } from './theme.js';

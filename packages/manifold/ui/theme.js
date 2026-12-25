@@ -49,6 +49,96 @@ export function isLightColor(hex) {
   return relativeLuminance(hex) > 0.32;
 }
 
+function rgbToHex(r, g, b) {
+  return `#${[r, g, b]
+    .map((c) =>
+      Math.round(clamp(c, 0, 255))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+function isHexColor(value) {
+  return (
+    typeof value === 'string' && /^#[0-9a-f]{3}([0-9a-f]{3}([0-9a-f]{2})?)?$/i.test(value.trim())
+  );
+}
+
+function desaturateHex(hex, amount = 0.75) {
+  const [r, g, b] = hexToRgb(hex);
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const k = clamp(amount, 0, 1);
+  return rgbToHex(r + (luma - r) * k, g + (luma - g) * k, b + (luma - b) * k);
+}
+
+function contrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function solveContrastHex(startHex, targetHex, bgHexes, minRatio) {
+  const bgs = (Array.isArray(bgHexes) ? bgHexes : [bgHexes]).filter(isHexColor);
+  if (!isHexColor(startHex) || bgs.length === 0) return startHex;
+  const minCr = (c) => Math.min(...bgs.map((bg) => contrastRatio(c, bg)));
+  if (minCr(startHex) >= minRatio) return startHex;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (minCr(mixHex(startHex, targetHex, mid)) >= minRatio) hi = mid;
+    else lo = mid;
+  }
+  let resolved = mixHex(startHex, targetHex, hi);
+  let step = hi;
+  while (minCr(resolved) < minRatio && step < 1) {
+    step = Math.min(1, step + 0.004);
+    resolved = mixHex(startHex, targetHex, step);
+  }
+  return resolved;
+}
+
+function solveDisabledInk(inkHex, bgHex) {
+  if (!isHexColor(bgHex)) return inkHex ?? '#676b70';
+  const lightBg = isLightColor(bgHex);
+  const baseStart = desaturateHex(bgHex, 0.35);
+  let pole = isHexColor(inkHex) ? desaturateHex(inkHex, 0.8) : lightBg ? '#111317' : '#eef2f7';
+  if (contrastRatio(pole, bgHex) < 3.2 || isLightColor(pole) === lightBg) {
+    pole = lightBg ? '#111317' : '#eef2f7';
+  }
+  let solved = solveContrastHex(baseStart, pole, bgHex, 3.2);
+  if (contrastRatio(solved, bgHex) < 3.1) {
+    solved = solveContrastHex(baseStart, lightBg ? '#000000' : '#ffffff', bgHex, 3.2);
+  }
+  return solved;
+}
+
+function solvePaletteText(hueHex, surfaces, ink, mode, surface = 'panel') {
+  if (!isHexColor(hueHex)) return hueHex;
+  const inWell = surface === 'well';
+  const bgs = inWell ? [surfaces.well] : [surfaces.panel, surfaces.panelAlt].filter(isHexColor);
+  if (bgs.length === 0) return hueHex;
+  const minCr = (c) => Math.min(...bgs.map((bg) => contrastRatio(c, bg)));
+  if (minCr(hueHex) >= 4.5) return hueHex;
+  const lightBg = inWell
+    ? isLightColor(surfaces.well)
+    : mode === 'light' || isLightColor(surfaces.panel);
+  const primaryPole = lightBg ? '#0b1017' : '#ffffff';
+  const fallbackPole = lightBg
+    ? isHexColor(ink?.text) && !isLightColor(ink.text)
+      ? ink.text
+      : '#000000'
+    : '#ffffff';
+  let solved = solveContrastHex(hueHex, primaryPole, bgs, 4.55);
+  if (minCr(solved) < 4.5) {
+    solved = solveContrastHex(hueHex, fallbackPole, bgs, 4.55);
+  }
+  return solved;
+}
+
 export function contrastInk(bgHex, theme) {
   const lightBg = isLightColor(bgHex);
   if (theme) {
@@ -411,7 +501,8 @@ function deriveWellTokens(surfaces, ink) {
   const wellMuted =
     ink.wellMuted ?? (wellLight === panelLight ? ink.muted : wellLight ? '#4a505c' : '#a4b5c4');
   const wellDim = ink.wellDim ?? mixHex(wellMuted, surfaces.well, 0.36);
-  return { wellControl, wellBorder, wellText, wellMuted, wellDim };
+  const wellDisabled = ink.wellDisabled ?? solveDisabledInk(wellText, surfaces.well);
+  return { wellControl, wellBorder, wellText, wellMuted, wellDim, wellDisabled };
 }
 
 function buildThemePreset(raw, renderers = {}) {
@@ -421,13 +512,36 @@ function buildThemePreset(raw, renderers = {}) {
     raw.surfaces.elevated ?? mixHex(raw.surfaces.panel, '#ffffff', panelLight ? 0.4 : 0.05);
   const borderSubtle =
     raw.surfaces.borderSubtle ?? mixHex(raw.surfaces.panel, raw.surfaces.border, 0.55);
-  const { wellControl, wellBorder, wellText, wellMuted, wellDim } = deriveWellTokens(
+  const disabledSurface =
+    raw.surfaces.disabled ?? mixHex(raw.surfaces.panel, raw.surfaces.control, 0.45);
+  const { wellControl, wellBorder, wellText, wellMuted, wellDim, wellDisabled } = deriveWellTokens(
     raw.surfaces,
     raw.ink,
   );
-  const accentText = raw.ink.accentText ?? raw.accent;
+  const disabledInk = raw.ink.disabled ?? solveDisabledInk(raw.ink.text, raw.surfaces.panel);
+  const surfaces = Object.freeze({
+    ...raw.surfaces,
+    elevated,
+    borderSubtle,
+    disabled: disabledSurface,
+    wellControl,
+    wellBorder,
+  });
+  const accentText =
+    raw.ink.accentText ?? solvePaletteText(raw.accent, surfaces, raw.ink, mode, 'panel');
   const wellAccent = raw.ink.wellAccent ?? raw.accent;
   const inverse = raw.ink.inverse ?? '#ffffff';
+  const ink = Object.freeze({
+    ...raw.ink,
+    disabled: disabledInk,
+    wellText,
+    wellMuted,
+    wellDim,
+    wellDisabled,
+    accentText,
+    wellAccent,
+    inverse,
+  });
   const meter = raw.meter ?? {
     low: raw.status.live,
     mid: raw.status.warn,
@@ -438,22 +552,26 @@ function buildThemePreset(raw, renderers = {}) {
     mid: raw.palette.green?.colour ?? raw.status.live,
     high: raw.palette.cyan?.colour ?? raw.accent,
   };
+  const palette = Object.freeze(
+    Object.fromEntries(
+      Object.entries(raw.palette).map(([k, v]) => [
+        k,
+        Object.freeze({
+          ...v,
+          ink: v.ink ?? contrastInk(v.colour, { ink }),
+          text: v.text ?? solvePaletteText(v.colour, surfaces, ink, mode, 'panel'),
+        }),
+      ]),
+    ),
+  );
   return Object.freeze({
     id: raw.id,
     name: raw.name,
     category: raw.category ?? 'studio',
     mode,
     description: raw.description,
-    surfaces: Object.freeze({ ...raw.surfaces, elevated, borderSubtle, wellControl, wellBorder }),
-    ink: Object.freeze({
-      ...raw.ink,
-      wellText,
-      wellMuted,
-      wellDim,
-      accentText,
-      wellAccent,
-      inverse,
-    }),
+    surfaces,
+    ink,
     accent: raw.accent,
     accentAlt: raw.accentAlt,
     status: Object.freeze({ ...raw.status }),
@@ -466,9 +584,7 @@ function buildThemePreset(raw, renderers = {}) {
     trackStyle: raw.trackStyle,
     toggleStyle: raw.toggleStyle,
     knobStyle: raw.knobStyle,
-    palette: Object.freeze(
-      Object.fromEntries(Object.entries(raw.palette).map(([k, v]) => [k, Object.freeze({ ...v })])),
-    ),
+    palette,
     renderers: Object.freeze(renderers),
   });
 }
@@ -509,6 +625,7 @@ function normalizeOverrides(overrides = {}) {
     'control',
     'controlHover',
     'controlActive',
+    'disabled',
     'border',
     'borderSubtle',
     'borderStrong',
@@ -520,12 +637,14 @@ function normalizeOverrides(overrides = {}) {
   if (typeof overrides.text === 'string') ink.text = overrides.text;
   if (typeof overrides.textMuted === 'string') ink.muted = overrides.textMuted;
   if (typeof overrides.textDim === 'string') ink.dim = overrides.textDim;
+  if (typeof overrides.inkDisabled === 'string') ink.disabled = overrides.inkDisabled;
   if (typeof overrides.accentInk === 'string') ink.accentInk = overrides.accentInk;
   if (typeof overrides.accentText === 'string') ink.accentText = overrides.accentText;
   if (typeof overrides.wellAccent === 'string') ink.wellAccent = overrides.wellAccent;
   if (typeof overrides.wellText === 'string') ink.wellText = overrides.wellText;
   if (typeof overrides.wellMuted === 'string') ink.wellMuted = overrides.wellMuted;
   if (typeof overrides.wellDim === 'string') ink.wellDim = overrides.wellDim;
+  if (typeof overrides.wellDisabled === 'string') ink.wellDisabled = overrides.wellDisabled;
   if (typeof overrides.inkInverse === 'string') ink.inverse = overrides.inkInverse;
   const radii = { ...(overrides.radii ?? {}) };
   if (typeof overrides.radius === 'number') {
@@ -557,20 +676,19 @@ function normalizeOverrides(overrides = {}) {
 function mergeTheme(base, rawOverrides = {}) {
   if (!rawOverrides || typeof rawOverrides !== 'object') return base;
   const overrides = normalizeOverrides(rawOverrides);
-  const mergedPalette = { ...base.palette };
-  if (overrides.palette && typeof overrides.palette === 'object') {
-    for (const [k, v] of Object.entries(overrides.palette)) {
-      if (typeof v === 'string')
-        mergedPalette[k] = { colour: v, bg: overrides.surfaces.well ?? base.surfaces.well };
-      else if (v && typeof v === 'object')
-        mergedPalette[k] = {
-          colour: v.colour ?? v.color ?? base.palette[k]?.colour ?? base.accent,
-          bg: v.bg ?? base.palette[k]?.bg ?? base.surfaces.well,
-        };
-    }
-  }
+  const nextMode = overrides.mode ?? base.mode;
   const nextSurfaces = { ...base.surfaces, ...overrides.surfaces };
   const nextInk = { ...base.ink, ...overrides.ink };
+  if ((overrides.surfaces.panel || overrides.surfaces.control) && !overrides.surfaces.disabled) {
+    nextSurfaces.disabled = mixHex(nextSurfaces.panel, nextSurfaces.control, 0.45);
+  } else if (!nextSurfaces.disabled) {
+    nextSurfaces.disabled = mixHex(nextSurfaces.panel, nextSurfaces.control, 0.45);
+  }
+  if ((overrides.surfaces.panel || overrides.ink.text) && !overrides.ink.disabled) {
+    nextInk.disabled = solveDisabledInk(nextInk.text, nextSurfaces.panel);
+  } else if (!nextInk.disabled) {
+    nextInk.disabled = solveDisabledInk(nextInk.text, nextSurfaces.panel);
+  }
   if (overrides.surfaces.well) {
     const derived = deriveWellTokens(
       {
@@ -583,6 +701,7 @@ function mergeTheme(base, rawOverrides = {}) {
         wellText: overrides.ink.wellText,
         wellMuted: overrides.ink.wellMuted,
         wellDim: overrides.ink.wellDim,
+        wellDisabled: overrides.ink.wellDisabled,
       },
     );
     if (!overrides.surfaces.wellControl) nextSurfaces.wellControl = derived.wellControl;
@@ -590,13 +709,53 @@ function mergeTheme(base, rawOverrides = {}) {
     if (!overrides.ink.wellText) nextInk.wellText = derived.wellText;
     if (!overrides.ink.wellMuted) nextInk.wellMuted = derived.wellMuted;
     if (!overrides.ink.wellDim) nextInk.wellDim = derived.wellDim;
-  } else if (overrides.ink.wellMuted && !overrides.ink.wellDim) {
-    nextInk.wellDim = mixHex(nextInk.wellMuted, nextSurfaces.well, 0.36);
+    if (!overrides.ink.wellDisabled) nextInk.wellDisabled = derived.wellDisabled;
+  } else {
+    if (overrides.ink.wellMuted && !overrides.ink.wellDim) {
+      nextInk.wellDim = mixHex(nextInk.wellMuted, nextSurfaces.well, 0.36);
+    }
+    if ((overrides.ink.wellText || !nextInk.wellDisabled) && !overrides.ink.wellDisabled) {
+      nextInk.wellDisabled = solveDisabledInk(nextInk.wellText, nextSurfaces.well);
+    }
+  }
+  const surfaceOrModeChanged = Boolean(
+    overrides.mode || overrides.surfaces.panel || overrides.surfaces.panelAlt || overrides.ink.text,
+  );
+  const mergedPalette = {};
+  for (const [k, v] of Object.entries(base.palette)) {
+    mergedPalette[k] = surfaceOrModeChanged
+      ? {
+          ...v,
+          ink: contrastInk(v.colour, { ink: nextInk }),
+          text: solvePaletteText(v.colour, nextSurfaces, nextInk, nextMode, 'panel'),
+        }
+      : { ...v };
+  }
+  if (overrides.palette && typeof overrides.palette === 'object') {
+    for (const [k, v] of Object.entries(overrides.palette)) {
+      if (typeof v === 'string') {
+        mergedPalette[k] = {
+          colour: v,
+          bg: overrides.surfaces.well ?? base.surfaces.well,
+          ink: contrastInk(v, { ink: nextInk }),
+          text: solvePaletteText(v, nextSurfaces, nextInk, nextMode, 'panel'),
+        };
+      } else if (v && typeof v === 'object') {
+        const colour = v.colour ?? v.color ?? base.palette[k]?.colour ?? base.accent;
+        mergedPalette[k] = {
+          colour,
+          bg: v.bg ?? base.palette[k]?.bg ?? base.surfaces.well,
+          ink: v.ink ?? contrastInk(colour, { ink: nextInk }),
+          text: v.text ?? solvePaletteText(colour, nextSurfaces, nextInk, nextMode, 'panel'),
+        };
+      }
+    }
   }
   const nextStatus = { ...base.status, ...(overrides.status ?? {}) };
   return {
     ...base,
     ...overrides,
+    mode: nextMode,
     surfaces: nextSurfaces,
     ink: nextInk,
     status: nextStatus,
@@ -684,12 +843,23 @@ export function writeCssTokens(element, theme) {
     high: pal.cyan?.colour ?? theme.accent,
   };
 
+  const surfaceDisabled =
+    theme.surfaces.disabled ?? mixHex(theme.surfaces.panel, theme.surfaces.control, 0.45);
+  const inkDisabled = theme.ink.disabled ?? solveDisabledInk(theme.ink.text, theme.surfaces.panel);
+  const accentText =
+    theme.ink.accentText ??
+    solvePaletteText(theme.accent, theme.surfaces, theme.ink, theme.mode, 'panel');
+  const wellAccent =
+    theme.ink.wellAccent ??
+    solvePaletteText(theme.accent, theme.surfaces, theme.ink, theme.mode, 'well');
+
   // Core surfaces & borders
   s.setProperty('--mf-bg', theme.surfaces.canvas);
   s.setProperty('--mf-surface', theme.surfaces.panel);
   s.setProperty('--mf-surface-alt', theme.surfaces.panelAlt);
   s.setProperty('--mf-surface-elevated', surfaceRaised);
   s.setProperty('--mf-surface-raised', surfaceRaised);
+  s.setProperty('--mf-surface-disabled', surfaceDisabled);
   s.setProperty('--mf-surface-well', theme.surfaces.well);
   s.setProperty('--mf-well-control', wellTokens.wellControl);
   s.setProperty('--mf-well-border', wellTokens.wellBorder);
@@ -709,21 +879,24 @@ export function writeCssTokens(element, theme) {
   s.setProperty('--mf-border-width', '1px');
   s.setProperty('--mf-safe-gutter', `${Math.max(4, Math.round(theme.spacing?.gutter ?? 8))}px`);
 
-  // Ink (panel + contrast-safe well ink + inverse ink + surface-context restoration tokens)
+  // Ink (panel + contrast-safe well ink + disabled ink + inverse ink + surface-context restoration tokens)
   s.setProperty('--mf-text', theme.ink.text);
   s.setProperty('--mf-text-muted', theme.ink.muted);
   s.setProperty('--mf-text-dim', theme.ink.dim);
   s.setProperty('--mf-ink', theme.ink.text);
   s.setProperty('--mf-ink-muted', theme.ink.muted);
   s.setProperty('--mf-ink-dim', theme.ink.dim);
+  s.setProperty('--mf-ink-disabled', inkDisabled);
   s.setProperty('--mf-panel-text', theme.ink.text);
   s.setProperty('--mf-panel-muted', theme.ink.muted);
   s.setProperty('--mf-panel-dim', theme.ink.dim);
+  s.setProperty('--mf-panel-disabled', inkDisabled);
   s.setProperty('--mf-panel-control', theme.surfaces.control);
   s.setProperty('--mf-panel-border', theme.surfaces.border);
   s.setProperty('--mf-well-text', wellTokens.wellText);
   s.setProperty('--mf-well-text-muted', wellTokens.wellMuted);
   s.setProperty('--mf-well-dim', wellTokens.wellDim);
+  s.setProperty('--mf-well-ink-disabled', wellTokens.wellDisabled);
   s.setProperty('--mf-ink-inverse', theme.ink.inverse ?? '#ffffff');
 
   // Accents, container scope defaults, selection, focus & elevation
@@ -732,12 +905,15 @@ export function writeCssTokens(element, theme) {
   s.setProperty('--mf-mod', theme.accentAlt ?? theme.accent);
   s.setProperty('--mf-mod-stereo', pal.cyan?.colour ?? theme.accent);
   s.setProperty('--mf-accent-ink', theme.ink.accentInk);
-  s.setProperty('--mf-accent-text', theme.ink.accentText ?? theme.accent);
-  s.setProperty('--mf-well-accent', theme.ink.wellAccent ?? theme.accent);
+  s.setProperty('--mf-accent-text', accentText);
+  s.setProperty('--mf-well-accent', wellAccent);
   s.setProperty('--mf-accent-soft', accentSoft);
   s.setProperty('--mf-scope-accent', theme.accent);
   s.setProperty('--mf-scope-accent-soft', accentSoft);
   s.setProperty('--mf-scope-accent-ink', theme.ink.accentInk);
+  s.setProperty('--mf-scope-accent-text', accentText);
+  s.setProperty('--mf-scope-accent-panel-text', accentText);
+  s.setProperty('--mf-scope-accent-well-text', wellAccent);
   s.setProperty('--mf-accent-glow', withAlpha(theme.accent, glow));
   s.setProperty('--mf-selection', withAlpha(theme.accent, isLight ? 0.16 : 0.2));
   s.setProperty('--mf-selection-border', withAlpha(theme.accent, 0.45));
@@ -753,7 +929,9 @@ export function writeCssTokens(element, theme) {
   s.setProperty('--mf-warn', theme.status.warn);
   s.setProperty('--mf-err', theme.status.err);
 
-  // Full 7-color semantic palette + tinted backgrounds + palette scope soft/ink
+  // Full 7-color semantic palette + tinted backgrounds + palette scope soft/ink/text
+  const panelText = (c) => solvePaletteText(c, theme.surfaces, theme.ink, theme.mode, 'panel');
+  const wellText = (c) => solvePaletteText(c, theme.surfaces, theme.ink, theme.mode, 'well');
   const pBlue = pal.blue;
   const pCyan = pal.cyan;
   const pViolet = pal.violet;
@@ -767,6 +945,8 @@ export function writeCssTokens(element, theme) {
     s.setProperty('--mf-palette-blue', pBlue.colour);
     s.setProperty('--mf-palette-blue-soft', withAlpha(pBlue.colour, softAlpha));
     s.setProperty('--mf-palette-blue-ink', contrastInk(pBlue.colour, theme));
+    s.setProperty('--mf-palette-blue-text', panelText(pBlue.colour));
+    s.setProperty('--mf-palette-blue-well-text', wellText(pBlue.colour));
   }
   if (pCyan) {
     s.setProperty('--mf-cyan', pCyan.colour);
@@ -774,6 +954,8 @@ export function writeCssTokens(element, theme) {
     s.setProperty('--mf-palette-cyan', pCyan.colour);
     s.setProperty('--mf-palette-cyan-soft', withAlpha(pCyan.colour, softAlpha));
     s.setProperty('--mf-palette-cyan-ink', contrastInk(pCyan.colour, theme));
+    s.setProperty('--mf-palette-cyan-text', panelText(pCyan.colour));
+    s.setProperty('--mf-palette-cyan-well-text', wellText(pCyan.colour));
   }
   if (pViolet) {
     s.setProperty('--mf-violet', pViolet.colour);
@@ -781,6 +963,8 @@ export function writeCssTokens(element, theme) {
     s.setProperty('--mf-palette-violet', pViolet.colour);
     s.setProperty('--mf-palette-violet-soft', withAlpha(pViolet.colour, softAlpha));
     s.setProperty('--mf-palette-violet-ink', contrastInk(pViolet.colour, theme));
+    s.setProperty('--mf-palette-violet-text', panelText(pViolet.colour));
+    s.setProperty('--mf-palette-violet-well-text', wellText(pViolet.colour));
   }
   if (pPink) {
     s.setProperty('--mf-pink', pPink.colour);
@@ -788,24 +972,32 @@ export function writeCssTokens(element, theme) {
     s.setProperty('--mf-palette-pink', pPink.colour);
     s.setProperty('--mf-palette-pink-soft', withAlpha(pPink.colour, softAlpha));
     s.setProperty('--mf-palette-pink-ink', contrastInk(pPink.colour, theme));
+    s.setProperty('--mf-palette-pink-text', panelText(pPink.colour));
+    s.setProperty('--mf-palette-pink-well-text', wellText(pPink.colour));
   }
   if (pAmber) {
     s.setProperty('--mf-amber-bg', pAmber.bg);
     s.setProperty('--mf-palette-amber', pAmber.colour);
     s.setProperty('--mf-palette-amber-soft', withAlpha(pAmber.colour, softAlpha));
     s.setProperty('--mf-palette-amber-ink', contrastInk(pAmber.colour, theme));
+    s.setProperty('--mf-palette-amber-text', panelText(pAmber.colour));
+    s.setProperty('--mf-palette-amber-well-text', wellText(pAmber.colour));
   }
   if (pGreen) {
     s.setProperty('--mf-green-bg', pGreen.bg);
     s.setProperty('--mf-palette-green', pGreen.colour);
     s.setProperty('--mf-palette-green-soft', withAlpha(pGreen.colour, softAlpha));
     s.setProperty('--mf-palette-green-ink', contrastInk(pGreen.colour, theme));
+    s.setProperty('--mf-palette-green-text', panelText(pGreen.colour));
+    s.setProperty('--mf-palette-green-well-text', wellText(pGreen.colour));
   }
   if (pRed) {
     s.setProperty('--mf-red-bg', pRed.bg);
     s.setProperty('--mf-palette-red', pRed.colour);
     s.setProperty('--mf-palette-red-soft', withAlpha(pRed.colour, softAlpha));
     s.setProperty('--mf-palette-red-ink', contrastInk(pRed.colour, theme));
+    s.setProperty('--mf-palette-red-text', panelText(pRed.colour));
+    s.setProperty('--mf-palette-red-well-text', wellText(pRed.colour));
   }
 
   // Audio visualization tokens (VU/LUFS meters + 3-band spectral waveforms + analyzer reference)
@@ -922,20 +1114,25 @@ export function observeResize(element, fn) {
   };
 }
 
-export function resolvePalettePair(theme, key) {
-  const pal = theme?.palette ?? THEME_PRESETS['manifold-slate'].palette;
-  if (!key) return pal.blue;
+export function resolvePalettePair(theme, key, surface = 'panel') {
+  const t = theme ?? THEME_PRESETS['manifold-slate'];
+  const pal = t?.palette ?? THEME_PRESETS['manifold-slate'].palette;
+  const resolvedSurface = surface === 'well' ? 'well' : 'panel';
+  const formatPair = (colour, bg, existingInk) => ({
+    colour,
+    bg,
+    ink: existingInk ?? contrastInk(colour, t),
+    text: solvePaletteText(colour, t.surfaces, t.ink, t.mode, resolvedSurface),
+  });
+  if (!key) return formatPair(pal.blue.colour, pal.blue.bg, pal.blue.ink);
   if (typeof key === 'string') {
     const k = key.trim().toLowerCase();
     const mapped = pal[k] ?? pal[PALETTE_ALIASES[k]];
-    if (mapped) return mapped;
-    if (/^(#|rgb|hsl|oklch)/i.test(k)) return { colour: key, bg: theme.surfaces.well };
-    return pal.blue;
+    if (mapped) return formatPair(mapped.colour, mapped.bg, mapped.ink);
+    if (/^(#|rgb|hsl|oklch)/i.test(k)) return formatPair(key, t.surfaces.well);
+    return formatPair(pal.blue.colour, pal.blue.bg, pal.blue.ink);
   }
-  return {
-    colour: key.colour ?? key.color ?? pal.blue.colour,
-    bg: key.bg ?? theme.surfaces.well,
-  };
+  return formatPair(key.colour ?? key.color ?? pal.blue.colour, key.bg ?? t.surfaces.well, key.ink);
 }
 
 const SURFACE_TIERS = new Set(['well', 'panel', 'raised', 'inset', 'floating']);
@@ -980,6 +1177,7 @@ export function resolveSurfaceInk(element, theme) {
       text: derived.wellText,
       muted: derived.wellMuted,
       dim: derived.wellDim,
+      disabled: derived.wellDisabled,
       accent: t.ink.wellAccent ?? t.accent,
       cap,
       capHover,
@@ -992,6 +1190,7 @@ export function resolveSurfaceInk(element, theme) {
     text: t.ink.text,
     muted: t.ink.muted,
     dim: t.ink.dim,
+    disabled: t.ink.disabled ?? solveDisabledInk(t.ink.text, t.surfaces.panel),
     accent: t.accent,
     cap: t.surfaces.control,
     capHover: t.surfaces.controlHover,
@@ -1032,11 +1231,14 @@ export function resolveScopeAccent(element, theme) {
   const t = theme ?? resolveTheme(element);
   const isLight = t.mode === 'light';
   const softAlpha = isLight ? 0.14 : 0.16;
+  const rawSurface = findAncestorAttr(element, 'data-mf-surface', 'mfSurface')?.toLowerCase() ?? '';
+  const surface = SURFACE_TIERS.has(rawSurface) ? rawSurface : 'panel';
+  const inWell = surface === 'well';
   const rawPalette = findAncestorAttr(element, 'data-mf-palette', 'mfPalette');
   if (rawPalette) {
     const norm = rawPalette.toLowerCase();
     if (norm !== 'accent' && norm !== 'default' && norm !== 'none') {
-      const pair = resolvePalettePair(t, norm);
+      const pair = resolvePalettePair(t, norm, surface);
       const colour = pair.colour;
       const soft = withAlpha(colour, softAlpha);
       return {
@@ -1045,7 +1247,8 @@ export function resolveScopeAccent(element, theme) {
         color: colour,
         fill: soft,
         soft,
-        ink: contrastInk(colour, t),
+        ink: pair.ink,
+        text: pair.text,
       };
     }
   }
@@ -1059,10 +1262,14 @@ export function resolveScopeAccent(element, theme) {
       fill: soft,
       soft,
       ink: contrastInk(cssAccent, t),
+      text: solvePaletteText(cssAccent, t.surfaces, t.ink, t.mode, surface),
     };
   }
   const accentSoft = withAlpha(t.accent, softAlpha);
   const accentInk = t.ink?.accentInk ?? contrastInk(t.accent, t);
+  const accentText = inWell
+    ? (t.ink?.wellAccent ?? solvePaletteText(t.accent, t.surfaces, t.ink, t.mode, 'well'))
+    : (t.ink?.accentText ?? solvePaletteText(t.accent, t.surfaces, t.ink, t.mode, 'panel'));
   return {
     palette: null,
     colour: t.accent,
@@ -1070,5 +1277,117 @@ export function resolveScopeAccent(element, theme) {
     fill: accentSoft,
     soft: accentSoft,
     ink: accentInk,
+    text: accentText,
   };
+}
+
+function traceRoundedRectPath(ctx, rx, ry, w, h, r) {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  if (typeof ctx.beginPath === 'function') ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(rx, ry, w, h, rad);
+    return true;
+  }
+  if (
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.quadraticCurveTo === 'function'
+  ) {
+    ctx.moveTo(rx + rad, ry);
+    ctx.lineTo(rx + w - rad, ry);
+    ctx.quadraticCurveTo(rx + w, ry, rx + w, ry + rad);
+    ctx.lineTo(rx + w, ry + h - rad);
+    ctx.quadraticCurveTo(rx + w, ry + h, rx + w - rad, ry + h);
+    ctx.lineTo(rx + rad, ry + h);
+    ctx.quadraticCurveTo(rx, ry + h, rx, ry + h - rad);
+    ctx.lineTo(rx, ry + rad);
+    ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
+    ctx.closePath?.();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Draw a theme-aware solid rounded pill behind plot text so canvas readouts never collide
+ * with curves or waveforms. Safe in headless/mock 2D contexts without `roundRect`.
+ */
+export function drawCanvasTag(ctx, text, x, y, opts = {}) {
+  const rawX = Number(x) || 0;
+  const rawY = Number(y) || 0;
+  const label = String(text ?? '');
+  if (!ctx || !label) {
+    return { x: rawX, y: rawY, width: 0, height: 0 };
+  }
+  const theme = opts.theme ?? null;
+  const bg = opts.bg ?? theme?.surfaces?.well ?? '#0b1017';
+  const border =
+    opts.border ??
+    theme?.surfaces?.wellBorder ??
+    theme?.surfaces?.border ??
+    'rgba(148,163,184,0.35)';
+  const color = opts.color ?? theme?.ink?.wellText ?? '#e8f1f5';
+  const align = opts.align ?? 'left';
+  const baseline = opts.baseline ?? 'top';
+  const font = opts.font ?? '600 10px monospace';
+  const paddingX = Number.isFinite(opts.paddingX) ? Math.max(0, opts.paddingX) : 5;
+  const paddingY = Number.isFinite(opts.paddingY) ? Math.max(0, opts.paddingY) : 2;
+  const radius = Number.isFinite(opts.radius) ? Math.max(0, opts.radius) : 3;
+  const alpha = Number.isFinite(opts.alpha) ? clamp(opts.alpha, 0, 1) : 0.92;
+
+  const fontMatch = /(\d+(?:\.\d+)?)px/i.exec(font);
+  const fontPx = fontMatch ? Number.parseFloat(fontMatch[1]) : 10;
+
+  ctx.save?.();
+  const prevAlpha = Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+  ctx.font = font;
+  const measured = typeof ctx.measureText === 'function' ? ctx.measureText(label) : null;
+  const textW = Number.isFinite(measured?.width) ? measured.width : label.length * fontPx * 0.62;
+  const textH = Math.ceil(fontPx * 1.15);
+  const width = Math.ceil(textW + paddingX * 2);
+  const height = Math.ceil(textH + paddingY * 2);
+
+  let rx = rawX;
+  if (align === 'right') rx = rawX - width;
+  else if (align === 'center') rx = rawX - width / 2;
+
+  let ry = rawY;
+  if (baseline === 'bottom') ry = rawY - height;
+  else if (baseline === 'middle') ry = rawY - height / 2;
+
+  rx = Math.round(rx);
+  ry = Math.round(ry);
+
+  ctx.globalAlpha = prevAlpha * alpha;
+  ctx.fillStyle = bg;
+  if (traceRoundedRectPath(ctx, rx, ry, width, height, radius) && typeof ctx.fill === 'function') {
+    ctx.fill();
+  } else if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(rx, ry, width, height);
+  }
+
+  if (border && border !== 'none' && border !== 'transparent') {
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    const bw = Math.max(0, width - 1);
+    const bh = Math.max(0, height - 1);
+    if (
+      traceRoundedRectPath(ctx, rx + 0.5, ry + 0.5, bw, bh, Math.max(0, radius - 0.5)) &&
+      typeof ctx.stroke === 'function'
+    ) {
+      ctx.stroke();
+    } else if (typeof ctx.strokeRect === 'function') {
+      ctx.strokeRect(rx + 0.5, ry + 0.5, bw, bh);
+    }
+  }
+
+  ctx.globalAlpha = prevAlpha;
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText?.(label, rx + width / 2, ry + height / 2 + 0.5);
+  ctx.restore?.();
+
+  return { x: rx, y: ry, width, height };
 }

@@ -30,6 +30,7 @@ export {
   resolveSurfaceInk,
   resolveScopeAccent,
   resolvePalettePair,
+  drawCanvasTag,
   isLightColor,
   contrastInk,
 } from './theme.js';
@@ -42,6 +43,8 @@ export type {
   SurfaceKind,
   ResolvedSurfaceInk,
   ResolvedScopeAccent,
+  CanvasTagOptions,
+  CanvasTagRect,
   ThemeRadii,
   ThemeSpacing,
   ThemeRenderers,

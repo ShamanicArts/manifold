@@ -8,6 +8,7 @@
   --mf-surface-alt: #101622;
   --mf-surface-elevated: #202733;
   --mf-surface-raised: #202733;
+  --mf-surface-disabled: #18202e;
   --mf-surface-well: #0a0f18;
   --mf-well-control: #252931;
   --mf-well-border: #363a42;
@@ -30,14 +31,17 @@
   --mf-ink: #e6edf6;
   --mf-ink-muted: #8ea0b8;
   --mf-ink-dim: #5e7089;
+  --mf-ink-disabled: #676b70;
   --mf-panel-text: #e6edf6;
   --mf-panel-muted: #8ea0b8;
   --mf-panel-dim: #5e7089;
+  --mf-panel-disabled: #676b70;
   --mf-panel-control: #1c2536;
   --mf-panel-border: #253247;
   --mf-well-text: #e6edf6;
   --mf-well-text-muted: #8ea0b8;
   --mf-well-dim: #5e6c7e;
+  --mf-well-ink-disabled: #616468;
   --mf-ink-inverse: #ffffff;
   --mf-accent: #38bdf8;
   --mf-accent-alt: #a78bfa;
@@ -50,6 +54,9 @@
   --mf-scope-accent: var(--mf-accent);
   --mf-scope-accent-soft: var(--mf-accent-soft);
   --mf-scope-accent-ink: var(--mf-accent-ink);
+  --mf-scope-accent-text: var(--mf-accent-text, var(--mf-accent));
+  --mf-scope-accent-panel-text: var(--mf-accent-text, var(--mf-accent));
+  --mf-scope-accent-well-text: var(--mf-well-accent, var(--mf-accent));
   --mf-accent-glow: rgba(56, 189, 248, 0.22);
   --mf-selection: rgba(56, 189, 248, 0.2);
   --mf-selection-border: rgba(56, 189, 248, 0.45);
@@ -76,24 +83,38 @@
   --mf-palette-blue: #38bdf8;
   --mf-palette-blue-soft: rgba(56, 189, 248, 0.16);
   --mf-palette-blue-ink: #14171c;
+  --mf-palette-blue-text: #38bdf8;
+  --mf-palette-blue-well-text: #38bdf8;
   --mf-palette-cyan: #22d3ee;
   --mf-palette-cyan-soft: rgba(34, 211, 238, 0.16);
   --mf-palette-cyan-ink: #14171c;
+  --mf-palette-cyan-text: #22d3ee;
+  --mf-palette-cyan-well-text: #22d3ee;
   --mf-palette-violet: #a78bfa;
   --mf-palette-violet-soft: rgba(167, 139, 250, 0.16);
   --mf-palette-violet-ink: #14171c;
+  --mf-palette-violet-text: #a78bfa;
+  --mf-palette-violet-well-text: #a78bfa;
   --mf-palette-pink: #f472b6;
   --mf-palette-pink-soft: rgba(244, 114, 182, 0.16);
   --mf-palette-pink-ink: #14171c;
+  --mf-palette-pink-text: #f472b6;
+  --mf-palette-pink-well-text: #f472b6;
   --mf-palette-amber: #fbbf24;
   --mf-palette-amber-soft: rgba(251, 191, 36, 0.16);
   --mf-palette-amber-ink: #14171c;
+  --mf-palette-amber-text: #fbbf24;
+  --mf-palette-amber-well-text: #fbbf24;
   --mf-palette-green: #4ade80;
   --mf-palette-green-soft: rgba(74, 222, 128, 0.16);
   --mf-palette-green-ink: #14171c;
+  --mf-palette-green-text: #4ade80;
+  --mf-palette-green-well-text: #4ade80;
   --mf-palette-red: #f87171;
   --mf-palette-red-soft: rgba(248, 113, 113, 0.16);
   --mf-palette-red-ink: #14171c;
+  --mf-palette-red-text: #f87171;
+  --mf-palette-red-well-text: #f87171;
   --mf-meter-low: #4ade80;
   --mf-meter-mid: #fbbf24;
   --mf-meter-hot: #f87171;
@@ -626,8 +647,8 @@ body.mf-app {
   border: 1px solid var(--mf-border-strong);
   border-radius: 0 0 3px 3px;
   background: linear-gradient(180deg, #eceff4 0%, #d4dce7 100%);
-  color: #2c3545;
-  font: 700 9px var(--mf-mono);
+  color: #1d2430;
+  font: 700 9.5px var(--mf-mono);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -1874,12 +1895,23 @@ body.mf-app {
 
 .mf-mod-presence-dots {
   position: absolute;
-  top: 3px;
-  right: 3px;
+  top: 2px;
+  right: 2px;
   display: flex;
+  align-items: center;
   gap: 2px;
+  max-width: calc(100% - 4px);
   pointer-events: none;
   z-index: 5;
+}
+
+.mf-mod-presence-dots.is-ring-hug {
+  top: 2px;
+  right: 2px;
+  gap: 1.5px;
+  padding: 1px 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mf-surface-well) 72%, transparent);
 }
 
 .mf-mod-dot {
@@ -1988,6 +2020,7 @@ body.mf-app {
   --mf-ink: var(--mf-well-text);
   --mf-ink-muted: var(--mf-well-text-muted);
   --mf-ink-dim: var(--mf-well-dim);
+  --mf-ink-disabled: var(--mf-well-ink-disabled);
   --mf-text: var(--mf-well-text);
   --mf-text-muted: var(--mf-well-text-muted);
   --mf-text-dim: var(--mf-well-dim);
@@ -1995,6 +2028,7 @@ body.mf-app {
   --mf-border: var(--mf-well-border);
   --mf-border-strong: var(--mf-well-border);
   --mf-accent-text: var(--mf-well-accent);
+  --mf-scope-accent-text: var(--mf-scope-accent-well-text);
   color: var(--mf-well-text);
 }
 
@@ -2005,11 +2039,13 @@ body.mf-app {
   --mf-ink: var(--mf-panel-text);
   --mf-ink-muted: var(--mf-panel-muted);
   --mf-ink-dim: var(--mf-panel-dim);
+  --mf-ink-disabled: var(--mf-panel-disabled);
   --mf-text: var(--mf-panel-text);
   --mf-text-muted: var(--mf-panel-muted);
   --mf-text-dim: var(--mf-panel-dim);
   --mf-control: var(--mf-panel-control);
   --mf-border: var(--mf-panel-border);
+  --mf-scope-accent-text: var(--mf-scope-accent-panel-text);
   color: var(--mf-panel-text);
 }
 
@@ -2025,7 +2061,7 @@ body.mf-app {
   --mf-surface: var(--mf-surface-elevated);
 }
 
-/* ── Container Palette Scoping (PC-050) ───────────────────────────────────── */
+/* ── Container Palette Scoping (PC-050 + PC-062b) ─────────────────────────── */
 
 [data-mf-palette='blue'],
 [data-mf-palette='sky'],
@@ -2033,6 +2069,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-blue);
   --mf-scope-accent-soft: var(--mf-palette-blue-soft);
   --mf-scope-accent-ink: var(--mf-palette-blue-ink);
+  --mf-scope-accent-text: var(--mf-palette-blue-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-blue-text);
+  --mf-scope-accent-well-text: var(--mf-palette-blue-well-text);
 }
 
 [data-mf-palette='cyan'],
@@ -2041,6 +2080,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-cyan);
   --mf-scope-accent-soft: var(--mf-palette-cyan-soft);
   --mf-scope-accent-ink: var(--mf-palette-cyan-ink);
+  --mf-scope-accent-text: var(--mf-palette-cyan-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-cyan-text);
+  --mf-scope-accent-well-text: var(--mf-palette-cyan-well-text);
 }
 
 [data-mf-palette='green'],
@@ -2050,6 +2092,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-green);
   --mf-scope-accent-soft: var(--mf-palette-green-soft);
   --mf-scope-accent-ink: var(--mf-palette-green-ink);
+  --mf-scope-accent-text: var(--mf-palette-green-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-green-text);
+  --mf-scope-accent-well-text: var(--mf-palette-green-well-text);
 }
 
 [data-mf-palette='amber'],
@@ -2059,6 +2104,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-amber);
   --mf-scope-accent-soft: var(--mf-palette-amber-soft);
   --mf-scope-accent-ink: var(--mf-palette-amber-ink);
+  --mf-scope-accent-text: var(--mf-palette-amber-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-amber-text);
+  --mf-scope-accent-well-text: var(--mf-palette-amber-well-text);
 }
 
 [data-mf-palette='pink'],
@@ -2068,6 +2116,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-pink);
   --mf-scope-accent-soft: var(--mf-palette-pink-soft);
   --mf-scope-accent-ink: var(--mf-palette-pink-ink);
+  --mf-scope-accent-text: var(--mf-palette-pink-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-pink-text);
+  --mf-scope-accent-well-text: var(--mf-palette-pink-well-text);
 }
 
 [data-mf-palette='violet'],
@@ -2076,6 +2127,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-violet);
   --mf-scope-accent-soft: var(--mf-palette-violet-soft);
   --mf-scope-accent-ink: var(--mf-palette-violet-ink);
+  --mf-scope-accent-text: var(--mf-palette-violet-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-violet-text);
+  --mf-scope-accent-well-text: var(--mf-palette-violet-well-text);
 }
 
 [data-mf-palette='red'],
@@ -2084,6 +2138,9 @@ body.mf-app {
   --mf-scope-accent: var(--mf-palette-red);
   --mf-scope-accent-soft: var(--mf-palette-red-soft);
   --mf-scope-accent-ink: var(--mf-palette-red-ink);
+  --mf-scope-accent-text: var(--mf-palette-red-text);
+  --mf-scope-accent-panel-text: var(--mf-palette-red-text);
+  --mf-scope-accent-well-text: var(--mf-palette-red-well-text);
 }
 
 [data-mf-palette='accent'],
@@ -2091,6 +2148,172 @@ body.mf-app {
   --mf-scope-accent: var(--mf-accent);
   --mf-scope-accent-soft: var(--mf-accent-soft);
   --mf-scope-accent-ink: var(--mf-accent-ink);
+  --mf-scope-accent-text: var(--mf-accent-text);
+  --mf-scope-accent-panel-text: var(--mf-accent-text);
+  --mf-scope-accent-well-text: var(--mf-well-accent);
+}
+
+/* Dark/light well-aware palette text restoration when palette sits inside or on a well */
+[data-mf-surface='well']
+  :is([data-mf-palette='blue'], [data-mf-palette='sky'], [data-mf-palette='indigo']),
+[data-mf-surface='well']:is(
+  [data-mf-palette='blue'],
+  [data-mf-palette='sky'],
+  [data-mf-palette='indigo']
+),
+.mf-surface[data-tier='well']
+  :is([data-mf-palette='blue'], [data-mf-palette='sky'], [data-mf-palette='indigo']),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='blue'],
+    [data-mf-palette='sky'],
+    [data-mf-palette='indigo']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-blue-well-text);
+}
+
+[data-mf-surface='well']
+  :is([data-mf-palette='cyan'], [data-mf-palette='teal'], [data-mf-palette='aqua']),
+[data-mf-surface='well']:is(
+  [data-mf-palette='cyan'],
+  [data-mf-palette='teal'],
+  [data-mf-palette='aqua']
+),
+.mf-surface[data-tier='well']
+  :is([data-mf-palette='cyan'], [data-mf-palette='teal'], [data-mf-palette='aqua']),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='cyan'],
+    [data-mf-palette='teal'],
+    [data-mf-palette='aqua']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-cyan-well-text);
+}
+
+[data-mf-surface='well']
+  :is(
+    [data-mf-palette='green'],
+    [data-mf-palette='emerald'],
+    [data-mf-palette='mint'],
+    [data-mf-palette='lime']
+  ),
+[data-mf-surface='well']:is(
+  [data-mf-palette='green'],
+  [data-mf-palette='emerald'],
+  [data-mf-palette='mint'],
+  [data-mf-palette='lime']
+),
+.mf-surface[data-tier='well']
+  :is(
+    [data-mf-palette='green'],
+    [data-mf-palette='emerald'],
+    [data-mf-palette='mint'],
+    [data-mf-palette='lime']
+  ),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='green'],
+    [data-mf-palette='emerald'],
+    [data-mf-palette='mint'],
+    [data-mf-palette='lime']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-green-well-text);
+}
+
+[data-mf-surface='well']
+  :is(
+    [data-mf-palette='amber'],
+    [data-mf-palette='orange'],
+    [data-mf-palette='gold'],
+    [data-mf-palette='yellow']
+  ),
+[data-mf-surface='well']:is(
+  [data-mf-palette='amber'],
+  [data-mf-palette='orange'],
+  [data-mf-palette='gold'],
+  [data-mf-palette='yellow']
+),
+.mf-surface[data-tier='well']
+  :is(
+    [data-mf-palette='amber'],
+    [data-mf-palette='orange'],
+    [data-mf-palette='gold'],
+    [data-mf-palette='yellow']
+  ),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='amber'],
+    [data-mf-palette='orange'],
+    [data-mf-palette='gold'],
+    [data-mf-palette='yellow']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-amber-well-text);
+}
+
+[data-mf-surface='well']
+  :is(
+    [data-mf-palette='pink'],
+    [data-mf-palette='magenta'],
+    [data-mf-palette='rose'],
+    [data-mf-palette='fuchsia']
+  ),
+[data-mf-surface='well']:is(
+  [data-mf-palette='pink'],
+  [data-mf-palette='magenta'],
+  [data-mf-palette='rose'],
+  [data-mf-palette='fuchsia']
+),
+.mf-surface[data-tier='well']
+  :is(
+    [data-mf-palette='pink'],
+    [data-mf-palette='magenta'],
+    [data-mf-palette='rose'],
+    [data-mf-palette='fuchsia']
+  ),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='pink'],
+    [data-mf-palette='magenta'],
+    [data-mf-palette='rose'],
+    [data-mf-palette='fuchsia']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-pink-well-text);
+}
+
+[data-mf-surface='well']
+  :is([data-mf-palette='violet'], [data-mf-palette='purple'], [data-mf-palette='lavender']),
+[data-mf-surface='well']:is(
+  [data-mf-palette='violet'],
+  [data-mf-palette='purple'],
+  [data-mf-palette='lavender']
+),
+.mf-surface[data-tier='well']
+  :is([data-mf-palette='violet'], [data-mf-palette='purple'], [data-mf-palette='lavender']),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='violet'],
+    [data-mf-palette='purple'],
+    [data-mf-palette='lavender']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-violet-well-text);
+}
+
+[data-mf-surface='well']
+  :is([data-mf-palette='red'], [data-mf-palette='crimson'], [data-mf-palette='coral']),
+[data-mf-surface='well']:is(
+  [data-mf-palette='red'],
+  [data-mf-palette='crimson'],
+  [data-mf-palette='coral']
+),
+.mf-surface[data-tier='well']
+  :is([data-mf-palette='red'], [data-mf-palette='crimson'], [data-mf-palette='coral']),
+.mf-surface[data-tier='well']:is(
+    [data-mf-palette='red'],
+    [data-mf-palette='crimson'],
+    [data-mf-palette='coral']
+  ) {
+  --mf-scope-accent-text: var(--mf-palette-red-well-text);
+}
+
+[data-mf-surface='well'] :is([data-mf-palette='accent'], [data-mf-palette='default']),
+[data-mf-surface='well']:is([data-mf-palette='accent'], [data-mf-palette='default']),
+.mf-surface[data-tier='well'] :is([data-mf-palette='accent'], [data-mf-palette='default']),
+.mf-surface[data-tier='well']:is([data-mf-palette='accent'], [data-mf-palette='default']) {
+  --mf-scope-accent-text: var(--mf-well-accent);
 }
 
 /* ── Surface Material Tiers & Safe Gutter Helpers (PC-052) ────────────────── */
@@ -2131,11 +2354,14 @@ body.mf-app {
   --mf-ink: var(--mf-well-text);
   --mf-ink-muted: var(--mf-well-text-muted);
   --mf-ink-dim: var(--mf-well-dim);
+  --mf-ink-disabled: var(--mf-well-ink-disabled);
   --mf-text: var(--mf-well-text);
   --mf-text-muted: var(--mf-well-text-muted);
   --mf-text-dim: var(--mf-well-dim);
   --mf-control: var(--mf-well-control);
   --mf-border: var(--mf-well-border);
+  --mf-accent-text: var(--mf-well-accent);
+  --mf-scope-accent-text: var(--mf-scope-accent-well-text);
   background: var(--mf-surface-well);
   border-color: var(--mf-well-border);
   color: var(--mf-well-text);

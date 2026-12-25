@@ -42,6 +42,8 @@ export type ThemeId =
 export interface PalettePair {
   readonly colour: string;
   readonly bg: string;
+  readonly ink: string;
+  readonly text: string;
 }
 
 /** Type definition for Manifold UI theme surfaces. */
@@ -50,6 +52,7 @@ export interface ThemeSurfaces {
   readonly panel: string;
   readonly panelAlt: string;
   readonly elevated: string;
+  readonly disabled: string;
   readonly well: string;
   readonly wellControl: string;
   readonly wellBorder: string;
@@ -67,11 +70,13 @@ export interface ThemeInk {
   readonly text: string;
   readonly muted: string;
   readonly dim: string;
+  readonly disabled: string;
   readonly accentInk: string;
   readonly accentText: string;
   readonly wellText: string;
   readonly wellMuted: string;
   readonly wellDim: string;
+  readonly wellDisabled: string;
   readonly wellAccent: string;
   readonly inverse: string;
 }
@@ -85,6 +90,7 @@ export interface ResolvedSurfaceInk {
   readonly text: string;
   readonly muted: string;
   readonly dim: string;
+  readonly disabled: string;
   readonly accent: string;
   readonly cap: string;
   readonly capHover: string;
@@ -100,6 +106,30 @@ export interface ResolvedScopeAccent {
   readonly fill: string;
   readonly soft: string;
   readonly ink: string;
+  readonly text: string;
+}
+
+/** Options for `drawCanvasTag`. */
+export interface CanvasTagOptions {
+  readonly theme?: ManifoldTheme;
+  readonly bg?: string;
+  readonly border?: string;
+  readonly color?: string;
+  readonly align?: 'left' | 'right' | 'center';
+  readonly baseline?: 'top' | 'middle' | 'bottom';
+  readonly font?: string;
+  readonly paddingX?: number;
+  readonly paddingY?: number;
+  readonly radius?: number;
+  readonly alpha?: number;
+}
+
+/** Bounding rectangle returned by `drawCanvasTag`. */
+export interface CanvasTagRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 /** Type definition for Manifold UI theme radii. */
@@ -168,9 +198,11 @@ export interface ManifoldTheme {
 
 /** Type definition for Manifold UI theme overrides. */
 export type ThemeOverrides = {
-  [K in keyof ManifoldTheme]?: ManifoldTheme[K] extends object
-    ? Partial<ManifoldTheme[K]>
-    : ManifoldTheme[K];
+  [K in keyof ManifoldTheme]?: K extends 'palette'
+    ? Readonly<Record<string, string | Partial<PalettePair>>>
+    : ManifoldTheme[K] extends object
+      ? Partial<ManifoldTheme[K]>
+      : ManifoldTheme[K];
 };
 
 /** Constant `THEME_PRESETS` defining theme presets for Manifold. */
@@ -228,7 +260,16 @@ export function resolveScopeAccent(
 export function resolvePalettePair(
   theme: ManifoldTheme,
   key?: string | { readonly colour?: string; readonly color?: string; readonly bg?: string },
+  surface?: SurfaceKind,
 ): PalettePair;
+/** Draw a theme-aware solid rounded pill behind plot text on a 2D canvas and return its bounding rect. */
+export function drawCanvasTag(
+  ctx: CanvasRenderingContext2D | null | undefined,
+  text: string,
+  x: number,
+  y: number,
+  opts?: CanvasTagOptions,
+): CanvasTagRect;
 /** Manifold UI helper function `mixHex` (mix hex). */
 export function mixHex(a: string, b: string, t: number): string;
 /** Manifold UI helper function `withAlpha` (with alpha). */
