@@ -429,6 +429,8 @@ export class LiveGraphSession {
   snapshot(): GraphSnapshot;
   toProject(): GraphWorkspaceProject;
   forkGraph(): GraphWorkspace;
+  getModulation(): GraphWorkspaceProject['modulation'] | null;
+  setModulation(modulation: GraphWorkspaceProject['modulation'] | null): GraphWorkspaceProject;
   adoptPublishedParameters(edits: readonly ParameterEdit[]): Promise<GraphWorkspaceProject>;
   sampleAsset(
     nodeId: number,

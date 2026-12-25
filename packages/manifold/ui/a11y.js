@@ -65,6 +65,7 @@ export function createAnnouncer(root = globalThis.document?.body) {
 
   let tick = 0;
   let clearTimer = null;
+  let rafId = null;
 
   function announce(message, { priority = 'polite' } = {}) {
     const text = String(message ?? '').trim();
@@ -73,13 +74,22 @@ export function createAnnouncer(root = globalThis.document?.body) {
     // Clear and re-set across a micro-delay so identical consecutive messages re-announce.
     region.textContent = '';
     const stamp = ++tick;
-    if (clearTimer !== null) clearTimeout(clearTimer);
+    if (clearTimer !== null) {
+      clearTimeout(clearTimer);
+      clearTimer = null;
+    }
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     const apply = () => {
+      rafId = null;
+      clearTimer = null;
       if (stamp !== tick) return;
       region.textContent = text;
     };
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(apply);
+      rafId = requestAnimationFrame(apply);
     } else {
       clearTimer = setTimeout(apply, 16);
     }
@@ -87,12 +97,20 @@ export function createAnnouncer(root = globalThis.document?.body) {
 
   function clear() {
     tick += 1;
+    if (clearTimer !== null) {
+      clearTimeout(clearTimer);
+      clearTimer = null;
+    }
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     polite.textContent = '';
     assertive.textContent = '';
   }
 
   function destroy() {
-    if (clearTimer !== null) clearTimeout(clearTimer);
+    clear();
     container.remove();
   }
 

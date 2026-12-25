@@ -328,3 +328,91 @@ test('manifold init --blood and manifold build scaffold, compile, and render a B
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('renderDevice rejects NaN/Infinity/out-of-range MIDI notes, timings, and numeric controls instead of coercing to 0', async () => {
+  const synth = createInstrument({ id: 'nan-guard-synth', name: 'NaN Guard Synth' });
+  const voice = synth.add('voice', voiceSynth);
+  const filter = synth.add('filter', lowPassFilter, { cutoff: 1200, resonance: 0.3 });
+  synth.connect(synth.inputs.midi, voice.inputs.midi);
+  synth.connect(voice.outputs.out, filter.inputs.audio);
+  synth.connect(filter.outputs.out, synth.outputs.audio);
+  synth.control('cutoff', filter.parameters.cutoff, { min: 100, max: 12000, default: 1200 });
+
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: NaN, velocity: 100, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: Infinity, velocity: 100, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: 60, velocity: NaN, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: 60, velocity: 100, channel: NaN, start: 0.01, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: 60, velocity: 100, start: NaN, duration: 0.05 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: 60, velocity: 100, start: 0.01, duration: NaN }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        notes: [{ note: 60, velocity: 100, start: 0.01, duration: 0 }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () => renderDevice(synth, { seconds: 0.1, controls: { cutoff: NaN }, notes: [] }),
+    RangeError,
+  );
+  await assert.rejects(
+    () => renderDevice(synth, { seconds: 0.1, controls: { cutoff: Infinity }, notes: [] }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      renderDevice(synth, {
+        seconds: 0.1,
+        automation: [{ time: 0.02, control: 'cutoff', value: NaN }],
+      }),
+    RangeError,
+  );
+  await assert.rejects(() => renderDevice(synth, { seconds: NaN, notes: [] }), RangeError);
+  await assert.rejects(
+    () => renderDevice(synth, { sampleRate: NaN, seconds: 0.1, notes: [] }),
+    RangeError,
+  );
+});

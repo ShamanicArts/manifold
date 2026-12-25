@@ -520,6 +520,15 @@ export async function renderDevice(
     modules = [],
   } = {},
 ) {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    throw new RangeError(`sampleRate must be a positive finite number, got ${sampleRate}`);
+  }
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new RangeError(`seconds must be a positive finite number, got ${seconds}`);
+  }
+  if (notes != null && !Array.isArray(notes)) {
+    throw new TypeError('Expected notes to be an array');
+  }
   const lowered = isDevice(deviceOrProject) ? lowerDevice(deviceOrProject) : null;
   const project = lowered
     ? lowered.project
@@ -724,7 +733,7 @@ export async function renderDevice(
       choiceValues: paramMeta?.choiceValues ?? viewMeta?.choiceValues,
     };
     const value = resolveParameterValue(desc, rawValue, `Control "${key}"`);
-    if (value < endpoint.min || value > endpoint.max) {
+    if (!Number.isFinite(value) || !(value >= endpoint.min && value <= endpoint.max)) {
       throw new RangeError(
         `Control "${key}" value ${value} is outside [${endpoint.min}, ${endpoint.max}]`,
       );
@@ -784,6 +793,43 @@ export async function renderDevice(
   // Schedule MIDI events if the graph has a midi-input node.
   const midiNode = graph.nodes.find((n) => n.type === 'midi-input');
   const events = [];
+  const validateSchedule = (schedule) => {
+    for (let i = 0; i < schedule.length; i++) {
+      const item = schedule[i];
+      if (!item || typeof item !== 'object') {
+        throw new TypeError(`notes[${i}] must be an object`);
+      }
+      const note = item.note;
+      const velocity = item.velocity ?? 100;
+      const channel = item.channel ?? 0;
+      const start = item.start ?? 0;
+      const duration = item.duration ?? 0.5;
+      if (!Number.isInteger(note) || note < 0 || note > 127) {
+        throw new RangeError(`notes[${i}].note must be an integer in [0, 127], got ${note}`);
+      }
+      if (!Number.isFinite(velocity) || !(velocity >= 0 && velocity <= 127)) {
+        throw new RangeError(
+          `notes[${i}].velocity must be a finite number in [0, 127], got ${velocity}`,
+        );
+      }
+      if (!Number.isInteger(channel) || channel < 0 || channel > 15) {
+        throw new RangeError(`notes[${i}].channel must be an integer in [0, 15], got ${channel}`);
+      }
+      if (!Number.isFinite(start) || start < 0) {
+        throw new RangeError(
+          `notes[${i}].start must be a finite non-negative number, got ${start}`,
+        );
+      }
+      if (!Number.isFinite(duration) || duration <= 0) {
+        throw new RangeError(
+          `notes[${i}].duration must be a positive finite number, got ${duration}`,
+        );
+      }
+    }
+  };
+  if (notes != null) {
+    validateSchedule(notes);
+  }
   if (midiNode) {
     const schedule = notes ?? [
       { note: 60, velocity: 100, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
@@ -791,22 +837,26 @@ export async function renderDevice(
       { note: 67, velocity: 96, start: 0.02, duration: Math.min(0.6, seconds * 0.45) },
     ];
     for (const item of schedule) {
-      const onFrame = Math.max(0, Math.round((item.start ?? 0) * sampleRate));
+      const start = item.start ?? 0;
+      const duration = item.duration ?? 0.5;
+      const channel = item.channel ?? 0;
+      const velocity = Math.round(item.velocity ?? 100);
+      const onFrame = Math.max(0, Math.round(start * sampleRate));
       if (onFrame >= totalFrames) continue;
-      const offFrame = Math.round(((item.start ?? 0) + (item.duration ?? 0.5)) * sampleRate);
+      const offFrame = Math.round((start + duration) * sampleRate);
       events.push({
         frame: onFrame,
         nodeId: midiNode.id,
         kind: 0,
-        channel: item.channel ?? 0,
+        channel,
         note: item.note,
-        velocity: item.velocity ?? 100,
+        velocity,
       });
       events.push({
         frame: offFrame,
         nodeId: midiNode.id,
         kind: 1,
-        channel: item.channel ?? 0,
+        channel,
         note: item.note,
         velocity: 0,
       });

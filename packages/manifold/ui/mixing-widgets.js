@@ -30,8 +30,16 @@ function setupCanvas(element, className, paintFn) {
   enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
+  let disposed = false;
+  const listeners = [];
+  const on = (target, type, fn, options) => {
+    target.addEventListener(type, fn, options);
+    listeners.push([target, type, fn, options]);
+  };
   let resizeObserver = null;
-  const paint = () => paintFn(canvas);
+  const paint = () => {
+    if (!disposed) paintFn(canvas);
+  };
   if (typeof globalThis.ResizeObserver === 'function') {
     resizeObserver = new globalThis.ResizeObserver(() => paint());
     resizeObserver.observe(element);
@@ -43,7 +51,13 @@ function setupCanvas(element, className, paintFn) {
   return {
     canvas,
     paint,
+    on,
     cleanup() {
+      disposed = true;
+      for (const [target, type, fn, options] of listeners) {
+        target.removeEventListener(type, fn, options);
+      }
+      listeners.length = 0;
       unsubTheme();
       resizeObserver?.disconnect();
       element.replaceChildren();
@@ -181,7 +195,7 @@ export function mountFader(element, spec = {}) {
     return v <= minDb + 0.05 ? '-∞' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   };
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-fader', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-fader', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 68, 240);
     const theme = resolveTheme(element);
     const r = theme.radii.well;
@@ -372,7 +386,7 @@ export function mountFader(element, spec = {}) {
   }
 
   let faderPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -386,7 +400,7 @@ export function mountFader(element, spec = {}) {
     } catch {}
     paint();
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (!dragging || (faderPointerId !== null && e.pointerId !== faderPointerId)) return;
     e.preventDefault();
     const rect = element.getBoundingClientRect();
@@ -396,7 +410,7 @@ export function mountFader(element, spec = {}) {
     setValue(fromNorm(dragStartNorm + deltaNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (faderPointerId !== null && e.pointerId !== faderPointerId) return;
       if (dragging) {
         dragging = false;
@@ -405,16 +419,16 @@ export function mountFader(element, spec = {}) {
       }
     });
   }
-  element.addEventListener('pointerenter', () => {
+  on(element, 'pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hovered = false;
     paint();
   });
-  element.addEventListener('dblclick', () => setValue(defaultValue, true));
-  element.addEventListener('wheel', (e) => {
+  on(element, 'dblclick', () => setValue(defaultValue, true));
+  on(element, 'wheel', (e) => {
     e.preventDefault();
     const dir = e.deltaY < 0 ? 1 : -1;
     if (isLog) {
@@ -426,7 +440,7 @@ export function mountFader(element, spec = {}) {
     const step = stepSize > 0 ? stepSize : e.shiftKey ? baseStep * 0.2 : baseStep;
     setValue(value + dir * step, true);
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     const baseStep = stepSize > 0 ? stepSize : isLinear ? (maxDb - minDb) / 40 : 1.0;
     const step = stepSize > 0 ? stepSize : e.shiftKey ? baseStep * 0.25 : baseStep;
     const stepNorm = e.shiftKey ? 0.00625 : 0.025;
@@ -543,7 +557,7 @@ export function mountSpatialPanner(element, spec = {}) {
     py: box.cy - src.y * (box.rh * 0.44),
   });
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-spatial-panner', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-spatial-panner', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 320, 280);
     const theme = resolveTheme(element);
     const r = theme.radii.well;
@@ -746,7 +760,7 @@ export function mountSpatialPanner(element, spec = {}) {
   }
 
   let panPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -772,13 +786,13 @@ export function mountSpatialPanner(element, spec = {}) {
     } catch {}
     updateActiveFromPointer(e);
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (!dragging || (panPointerId !== null && e.pointerId !== panPointerId)) return;
     e.preventDefault();
     updateActiveFromPointer(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (panPointerId !== null && e.pointerId !== panPointerId) return;
       if (dragging) {
         dragging = false;
@@ -787,7 +801,7 @@ export function mountSpatialPanner(element, spec = {}) {
       }
     });
   }
-  element.addEventListener('wheel', (e) => {
+  on(element, 'wheel', (e) => {
     const src = sources[activeIdx];
     if (!src) return;
     e.preventDefault();

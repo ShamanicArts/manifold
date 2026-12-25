@@ -111,6 +111,7 @@ export class BrowserDeviceHost {
   #modRoutesSnapshot = Object.freeze([]);
   #modSlotOwners = new Array(256).fill(null);
   #modPreview = null;
+  #modTelemetryActive = undefined;
   #polyTargetsByPath = new Map();
   #controlSeq = 0;
   #latestControlSeq = new Map();
@@ -442,6 +443,7 @@ export class BrowserDeviceHost {
     this.#modRoutes.clear();
     this.#modSlotOwners.fill(null);
     this.#modPreview = null;
+    this.#modTelemetryActive = project.modulation?.telemetryActive;
     this.#polyTargetsByPath.clear();
 
     const nodesById = new Map((project.signal?.nodes ?? []).map((n) => [n.id, n]));
@@ -508,7 +510,9 @@ export class BrowserDeviceHost {
   #rebuildLogicalRoutes(rawRoutes) {
     this.#modRoutes.clear();
     this.#modSlotOwners.fill(null);
-    for (const r of rawRoutes) {
+    for (let i = 0; i < rawRoutes.length; i++) {
+      const r = rawRoutes[i];
+      const slot = Number.isInteger(r.slot) ? r.slot : i;
       const id =
         r.id ??
         `${r.srcKey ?? r.srcSlot}->${(r.dstPath ?? `${r.dstNodeId}:${r.dstParamId}`).replace(/^\//, '')}`;
@@ -529,15 +533,52 @@ export class BrowserDeviceHost {
           aux: r.auxSrcSlot !== undefined ? this.#findSourceKeyBySlot(r.auxSrcSlot) : null,
           auxAmount: r.auxAmount ?? 1,
           slots: [],
+          concreteRoutes: [],
         };
         this.#modRoutes.set(id, existing);
       }
-      if (Number.isInteger(r.slot) && r.slot >= 0 && r.slot < 256) {
-        existing.slots.push(r.slot);
-        this.#modSlotOwners[r.slot] = id;
+      if (Number.isInteger(slot) && slot >= 0 && slot < 256) {
+        existing.slots.push(slot);
+        existing.concreteRoutes.push({ ...r, slot });
+        this.#modSlotOwners[slot] = id;
       }
     }
     this.#publishModRoutes();
+  }
+
+  #committedConcreteRoutes() {
+    const routes = [];
+    for (const [id, entry] of this.#modRoutes) {
+      if (this.#modPreview?.id === id) {
+        if (this.#modPreview.previous?.concreteRoutes?.length) {
+          routes.push(...this.#modPreview.previous.concreteRoutes);
+        }
+        continue;
+      }
+      if (entry.concreteRoutes?.length) {
+        routes.push(...entry.concreteRoutes);
+      }
+    }
+    routes.sort((a, b) => a.slot - b.slot);
+    return routes;
+  }
+
+  #syncSessionModulation() {
+    if (!this.#session) return;
+    const current = this.#session.getModulation();
+    const sources = current?.sources ?? [];
+    const routes = this.#committedConcreteRoutes();
+    const telemetryActive =
+      this.#modTelemetryActive !== undefined ? this.#modTelemetryActive : current?.telemetryActive;
+    if (!sources.length && !routes.length && telemetryActive === undefined) {
+      this.#session.setModulation(null);
+      return;
+    }
+    this.#session.setModulation({
+      sources,
+      routes,
+      ...(telemetryActive !== undefined ? { telemetryActive } : {}),
+    });
   }
 
   #findSourceKeyBySlot(slot) {
@@ -630,10 +671,10 @@ export class BrowserDeviceHost {
     }
     await Promise.all(cmds);
     this.#rebuildLogicalRoutes(rawRoutes);
+    this.#syncSessionModulation();
   }
 
-  /** Add or update a live additive modulation route (auto-expands across poly() voices). */
-  async setModRoute(route) {
+  async #applyModRoute(route, { commit = true } = {}) {
     this.#requireReady();
     if (!route || typeof route !== 'object') fail('setModRoute expects a route object');
     const srcMeta = this.#resolveModSource(route.src);
@@ -668,6 +709,7 @@ export class BrowserDeviceHost {
       }
     }
 
+    const concreteRoutes = [];
     const cmds = dstMeta.targets.map((target, idx) => {
       const slot = slots[idx];
       this.#modSlotOwners[slot] = id;
@@ -680,25 +722,29 @@ export class BrowserDeviceHost {
           ? auxMeta.voiceSlots[idx]
           : auxMeta.slot
         : undefined;
+      const concrete = {
+        slot,
+        id,
+        srcKey: srcMeta.key,
+        dstPath: dstMeta.path,
+        srcSlot,
+        dstNodeId: target.nodeId,
+        dstParamId: target.paramId,
+        amount,
+        bipolar,
+        stereo,
+        bypass,
+        power,
+        scale,
+        min,
+        max,
+        ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
+      };
+      concreteRoutes.push(concrete);
       return this.#host.sendNodeCommand(
         0,
         GRAPH_CMD.MOD_SET_ROUTE,
-        encodeModRouteCommand({
-          slot,
-          active: true,
-          bypass,
-          bipolar,
-          stereo,
-          srcSlot,
-          dstNodeId: target.nodeId,
-          dstParamId: target.paramId,
-          amount,
-          power,
-          scale,
-          min,
-          max,
-          ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
-        }),
+        encodeModRouteCommand({ ...concrete, active: true }),
       );
     });
     const results = await Promise.all(cmds);
@@ -720,13 +766,22 @@ export class BrowserDeviceHost {
       aux: auxMeta ? auxMeta.key : null,
       auxAmount,
       slots,
+      concreteRoutes,
     };
     this.#modRoutes.set(id, stored);
-    if (this.#modPreview?.id === id) {
-      this.#modPreview = null;
+    if (commit) {
+      if (this.#modPreview?.id === id) {
+        this.#modPreview = null;
+      }
+      this.#syncSessionModulation();
     }
     this.#publishModRoutes();
     return this.#modRoutesSnapshot.find((r) => r.id === id);
+  }
+
+  /** Add or update a live additive modulation route (auto-expands across poly() voices). */
+  async setModRoute(route) {
+    return this.#applyModRoute(route, { commit: true });
   }
 
   /** Stage a temporary hover-audition modulation route (call `revertModPreview()` to undo). */
@@ -746,13 +801,16 @@ export class BrowserDeviceHost {
       const prior = this.#modRoutes.get(id);
       this.#modPreview = {
         id,
-        previous: prior ? { ...prior } : null,
+        previous: prior
+          ? {
+              ...prior,
+              slots: [...prior.slots],
+              concreteRoutes: (prior.concreteRoutes ?? []).map((r) => ({ ...r })),
+            }
+          : null,
       };
     }
-    const savedPreview = this.#modPreview;
-    const res = await this.setModRoute({ ...route, id });
-    this.#modPreview = savedPreview;
-    return res;
+    return this.#applyModRoute({ ...route, id }, { commit: false });
   }
 
   /** Revert the active hover-audition modulation preview, if any. */
@@ -761,7 +819,7 @@ export class BrowserDeviceHost {
     const { id, previous } = this.#modPreview;
     this.#modPreview = null;
     if (previous) {
-      await this.setModRoute(previous);
+      await this.#applyModRoute(previous, { commit: true });
     } else {
       await this.removeModRoute(id);
     }
@@ -781,6 +839,7 @@ export class BrowserDeviceHost {
     );
     this.#modRoutes.delete(id);
     if (this.#modPreview?.id === id) this.#modPreview = null;
+    this.#syncSessionModulation();
     this.#publishModRoutes();
     return true;
   }
@@ -792,6 +851,7 @@ export class BrowserDeviceHost {
     await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
     this.#modRoutes.clear();
     this.#modSlotOwners.fill(null);
+    this.#syncSessionModulation();
     this.#publishModRoutes();
     return true;
   }
@@ -799,7 +859,14 @@ export class BrowserDeviceHost {
   /** Keep registered modulation sources awake for UI meters even with zero active routes. */
   async setModTelemetryActive(active) {
     this.#requireReady();
-    return this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_SET_TELEMETRY_ACTIVE, [active ? 1 : 0]);
+    const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_SET_TELEMETRY_ACTIVE, [
+      active ? 1 : 0,
+    ]);
+    if (ok) {
+      this.#modTelemetryActive = Boolean(active);
+      this.#syncSessionModulation();
+    }
+    return ok;
   }
 
   #decorateModTelemetry(raw) {

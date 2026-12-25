@@ -1778,3 +1778,125 @@ test('PC-017 Layer 1: mountKnob, mountCompactSlider, and mountFader support setM
     dom.restore();
   }
 });
+
+test('mountKnob, mountCompactSlider, and mountFader remove keydown/pointer listeners on destroy (no remount leak)', () => {
+  const dom = installMiniDom();
+  try {
+    const cases = [
+      {
+        name: 'mountKnob',
+        mount: (el, onChange) =>
+          mountKnob(el, { label: 'Cutoff', min: 0, max: 100, value: 50, step: 1, onChange }),
+      },
+      {
+        name: 'mountCompactSlider',
+        mount: (el, onChange) =>
+          mountCompactSlider(el, { label: 'Cutoff', min: 0, max: 100, value: 50, step: 1, onChange }),
+      },
+      {
+        name: 'mountFader',
+        mount: (el, onChange) =>
+          mountFader(el, { label: 'Gain', min: 0, max: 100, value: 50, step: 1, onChange }),
+      },
+    ];
+
+    for (const { name, mount } of cases) {
+      const el = dom.createElement('div');
+      const oldCalls = [];
+      const newCalls = [];
+
+      const first = mount(el, (v) => oldCalls.push(v));
+      el.dispatch('keydown', { key: 'ArrowUp' });
+      assert.equal(oldCalls.length, 1, `${name}: initial mount fires onChange once on ArrowUp`);
+
+      first.destroy();
+
+      // Dispatching keydown/dblclick after destroy must not invoke the destroyed handler.
+      el.dispatch('keydown', { key: 'ArrowUp' });
+      el.dispatch('dblclick');
+      assert.equal(oldCalls.length, 1, `${name}: destroyed widget must not respond to keydown/dblclick`);
+
+      // Remount on the SAME DOM element and dispatch ArrowUp: ONLY the new handler fires once.
+      const second = mount(el, (v) => newCalls.push(v));
+      el.dispatch('keydown', { key: 'ArrowUp' });
+      assert.equal(oldCalls.length, 1, `${name}: old handler must not fire after remount`);
+      assert.equal(newCalls.length, 1, `${name}: new handler must fire exactly once on ArrowUp`);
+      assert.equal(second.getValue(), 51, `${name}: value increments once from 50 to 51`);
+
+      second.destroy();
+      el.dispatch('keydown', { key: 'ArrowUp' });
+      assert.equal(newCalls.length, 1, `${name}: second destroyed widget removes its listeners too`);
+    }
+  } finally {
+    dom.restore();
+  }
+});
+
+test('PC-020: mountOscilloscope prevents title/readout text overlap at narrow widths (< 210px)', () => {
+  const dom = installMiniDom();
+  try {
+    for (const width of [140, 180, 205, 420]) {
+      const el = dom.createElement('div');
+      el.clientWidth = width;
+      el.clientHeight = 160;
+      el.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 160, width, height: 160 });
+
+      const textDraws = [];
+      const origCreate = globalThis.document.createElement;
+      globalThis.document.createElement = (tag) => {
+        const node = origCreate(tag);
+        if (tag === 'canvas') {
+          node.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 160, width, height: 160 });
+          const baseCtx = node.getContext('2d');
+          const spyCtx = {
+            ...baseCtx,
+            textAlign: 'left',
+            measureText: (t) => ({ width: String(t).length * 6.5 }),
+            fillText(text, x, y) {
+              if (y <= 16) {
+                textDraws.push({
+                  text: String(text),
+                  x,
+                  y,
+                  align: this.textAlign,
+                  width: String(text).length * 6.5,
+                });
+              }
+            },
+          };
+          node.getContext = () => spyCtx;
+        }
+        return node;
+      };
+
+      const scope = mountOscilloscope(el, {
+        title: 'TRIGGERED OSCILLOSCOPE',
+        width,
+        height: 160,
+      });
+      globalThis.document.createElement = origCreate;
+
+      const leftDraw = textDraws.find((d) => d.align === 'left');
+      const rightDraw = textDraws.find((d) => d.align === 'right');
+      assert.ok(leftDraw, `width=${width}: title must be drawn`);
+      if (rightDraw) {
+        const leftRightEdge = leftDraw.x + leftDraw.width;
+        const rightLeftEdge = rightDraw.x - rightDraw.width;
+        assert.ok(
+          leftRightEdge + 7.5 <= rightLeftEdge,
+          `width=${width}: header texts overlap! left="${leftDraw.text}" ends at ${leftRightEdge}, right="${rightDraw.text}" starts at ${rightLeftEdge}`,
+        );
+      }
+      if (width < 210 && rightDraw) {
+        assert.equal(
+          rightDraw.text.includes('×'),
+          false,
+          `width=${width}: narrow scope should compact readout instead of full Hz/PK/zoom string`,
+        );
+      }
+      scope.destroy();
+    }
+  } finally {
+    dom.restore();
+  }
+});

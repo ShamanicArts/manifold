@@ -289,6 +289,7 @@ export class BrowserGraphHost {
               null,
               data.accepted
                 ? {
+                    ok: true,
                     meta: data.meta,
                     data: data.data,
                     metaLen: data.metaLen,

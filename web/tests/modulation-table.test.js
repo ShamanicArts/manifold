@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import {
   createEffect,
   createInstrument,
@@ -11,6 +13,8 @@ import {
   lfo,
   wavetableOsc,
 } from '../../packages/manifold/index.js';
+import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
+import { withIframeAudioWorklet } from './support/iframe-worklet.js';
 import { lowerDevice } from '../../packages/manifold/graph.js';
 import { PORT_CATALOG } from '../../packages/manifold/catalog.generated.js';
 import { GraphWorkspace } from '../../packages/manifold/graph-workspace.js';
@@ -386,5 +390,255 @@ describe('PC-018 core ModulationTable, opt-in stereo params, poly() lowering & S
     assert.equal(Atomics.load(bank.i32, 0), genBefore + 1);
     assert.equal(readMeterSlot(bank, 116, 4, 22), null);
     assert.equal(readTapSlot(bank, 999, 64, 22), null);
+  });
+
+  it('worklet-mode exportModTelemetry() returns parsed snapshot instead of null', async () => {
+    const fx = createEffect({ id: 'worklet-mod-telemetry', name: 'Worklet Mod Telemetry' });
+    const filt = fx.add('filt', analogFilter, { cutoffHz: 1000, resonance: 0.3, mix: 1 });
+    const modLfo = fx.add('lfo1', lfo, { waveform: 'sine', rate: 4.0 });
+    fx.chain(fx.inputs.audio, filt, fx.outputs.audio);
+    fx.control('cutoff', filt.parameters.cutoffHz, { scale: 'log' });
+    fx.modSource('lfo1', modLfo.outputs.out, { bipolar: true, label: 'LFO 1' });
+    fx.modRoute('lfo1', filt.parameters.cutoffHz, {
+      amount: 0.45,
+      bipolar: true,
+      stereo: true,
+      scale: 'log',
+    });
+
+    await withIframeAudioWorklet(async ({ ctx, renderBlocks }) => {
+      const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+      try {
+        await host.prepare(fx);
+        renderBlocks(32);
+        const snap = await host.exportModTelemetry();
+        assert.ok(snap, 'worklet exportModTelemetry() must return a snapshot, not null');
+        assert.equal(snap.version, 1);
+        assert.equal(snap.sourceCount, 1);
+        assert.equal(snap.targetCount, 1);
+        assert.equal(snap.activeRouteCount, 1);
+        assert.ok(
+          Math.abs(snap.sourceValue('lfo1')) > 0.05,
+          `expected active LFO CV, got ${snap.sourceValue('lfo1')}`,
+        );
+        const eff = snap.targetEffective('cutoff');
+        assert.ok(Array.isArray(eff) && eff.length === 2, 'targetEffective must return [effL, effR]');
+        assert.ok(
+          Math.abs(eff[0] - eff[1]) > 25,
+          `expected stereo cutoff split, got [${eff[0]}, ${eff[1]}]`,
+        );
+      } finally {
+        await host.close();
+      }
+    });
+  });
+
+  it('mirrors committed mod routes into toProjectJson() across add -> preview -> revert -> remove in both worklet and prepared modes', async () => {
+    const buildFx = () => {
+      const fx = createEffect({ id: 'live-mod-json', name: 'Live Mod JSON' });
+      const filt = fx.add('filt', analogFilter, { cutoffHz: 900, resonance: 0.35, mix: 1 });
+      const modLfo = fx.add('lfo1', lfo, { waveform: 'sine', rate: 3.0 });
+      fx.chain(fx.inputs.audio, filt, fx.outputs.audio);
+      fx.control('cutoff', filt.parameters.cutoffHz, { scale: 'log' });
+      fx.control('resonance', filt.parameters.resonance);
+      fx.modSource('lfo1', modLfo.outputs.out, { bipolar: true, label: 'LFO 1' });
+      return fx;
+    };
+
+    async function assertLifecycle(host) {
+      const readRoutes = () => {
+        const parsed = JSON.parse(host.toProjectJson());
+        // Must remain a valid GraphWorkspace project after every live edit.
+        GraphWorkspace.fromProject(parsed);
+        return parsed.modulation?.routes ?? [];
+      };
+
+      assert.deepEqual(readRoutes(), [], 'starts with zero modulation routes');
+
+      // 1. Add committed route
+      await host.setModRoute({
+        src: 'lfo1',
+        dst: 'cutoff',
+        amount: 0.4,
+        bipolar: true,
+        stereo: true,
+        scale: 'log',
+      });
+      let routes = readRoutes();
+      assert.equal(routes.length, 1);
+      assert.equal(routes[0].id, 'lfo1->cutoff');
+      assert.equal(routes[0].srcKey, 'lfo1');
+      assert.equal(routes[0].dstPath, '/cutoff');
+      assert.equal(routes[0].amount, 0.4);
+      assert.equal(routes[0].bipolar, true);
+      assert.equal(routes[0].stereo, true);
+      assert.equal(routes[0].scale, 'log');
+
+      // 2. Preview updating existing route — live modRoutes reflects preview, toProjectJson() skips it
+      await host.previewModRoute({
+        src: 'lfo1',
+        dst: 'cutoff',
+        amount: 0.85,
+        bipolar: true,
+        stereo: true,
+        scale: 'log',
+      });
+      assert.equal(host.modRoutes.find((r) => r.id === 'lfo1->cutoff')?.amount, 0.85);
+      routes = readRoutes();
+      assert.equal(routes.length, 1);
+      assert.equal(routes[0].amount, 0.4, 'preview of existing route must not leak into toProjectJson()');
+
+      // 3. Preview a brand-new route — still must not leak into toProjectJson()
+      await host.previewModRoute({
+        src: 'lfo1',
+        dst: 'resonance',
+        amount: 0.3,
+      });
+      assert.equal(host.modRoutes.length, 2);
+      routes = readRoutes();
+      assert.equal(routes.length, 1, 'preview of new route must not leak into toProjectJson()');
+      assert.equal(routes[0].id, 'lfo1->cutoff');
+      assert.equal(routes[0].amount, 0.4);
+
+      // 4. Revert preview — restores cleanly
+      assert.equal(await host.revertModPreview(), true);
+      assert.equal(host.modRoutes.length, 1);
+      assert.equal(host.modRoutes[0].amount, 0.4);
+      routes = readRoutes();
+      assert.equal(routes.length, 1);
+      assert.equal(routes[0].id, 'lfo1->cutoff');
+      assert.equal(routes[0].amount, 0.4);
+
+      // 5. Add a second route, remove the first, then clear all
+      await host.setModRoute({ src: 'lfo1', dst: 'resonance', amount: 0.25 });
+      routes = readRoutes();
+      assert.equal(routes.length, 2);
+      assert.deepEqual(
+        routes.map((r) => r.id).sort(),
+        ['lfo1->cutoff', 'lfo1->resonance'],
+      );
+
+      assert.equal(await host.removeModRoute('lfo1->cutoff'), true);
+      routes = readRoutes();
+      assert.equal(routes.length, 1);
+      assert.equal(routes[0].id, 'lfo1->resonance');
+
+      assert.equal(await host.clearModRoutes(), true);
+      assert.deepEqual(readRoutes(), []);
+    }
+
+    // Mode A: worklet (non-isolated)
+    await withIframeAudioWorklet(async ({ ctx }) => {
+      const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+      try {
+        await host.prepare(buildFx());
+        assert.equal(host.diagnostics, null, 'worklet execution has no prepared-mode SAB diagnostics');
+        await assertLifecycle(host);
+      } finally {
+        await host.close();
+      }
+    });
+
+    // Mode B: prepared (SharedArrayBuffer + compiler Worker)
+    const prev = {
+      crossOriginIsolated: globalThis.crossOriginIsolated,
+      currentFrame: globalThis.currentFrame,
+      AudioWorkletProcessor: globalThis.AudioWorkletProcessor,
+      registerProcessor: globalThis.registerProcessor,
+      AudioWorkletNode: globalThis.AudioWorkletNode,
+      Worker: globalThis.Worker,
+      fetch: globalThis.fetch,
+      self: globalThis.self,
+      postMessage: globalThis.postMessage,
+    };
+    const registered = new Map();
+    let nextPort = null;
+    let compilerImports = 0;
+    try {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', { value: true, configurable: true });
+      Object.defineProperty(globalThis, 'currentFrame', { value: 0, configurable: true });
+      globalThis.AudioWorkletProcessor = class {
+        constructor() {
+          this.port = nextPort;
+        }
+      };
+      globalThis.registerProcessor = (name, Ctor) => registered.set(name, Ctor);
+      globalThis.AudioWorkletNode = class {
+        constructor(_ctx, name, options) {
+          const { port1, port2 } = new MessageChannel();
+          const Processor = registered.get(name);
+          nextPort = port2;
+          const processor = new Processor(options);
+          this.port = port1;
+          this.processor = processor;
+        }
+        connect() {}
+        disconnect() {}
+      };
+      globalThis.Worker = class {
+        constructor(url) {
+          this.onmessage = null;
+          this.onerror = null;
+          this.loaded = (async () => {
+            globalThis.self = { close() {} };
+            globalThis.postMessage = (data) => setImmediate(() => this.onmessage?.({ data }));
+            await import(`${url}?mod_test_worker=${compilerImports++}`);
+            this.handler = globalThis.self.onmessage;
+          })();
+        }
+        postMessage(data) {
+          this.loaded.then(() => this.handler({ data }));
+        }
+        terminate() {}
+      };
+      const realFetch = prev.fetch;
+      globalThis.fetch = async (url, ...rest) => {
+        const href = String(url);
+        if (!href.startsWith('file:')) return realFetch(url, ...rest);
+        const bytes = readFileSync(fileURLToPath(href));
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        };
+      };
+      const fakeNode = () => ({ offset: { value: 0 }, connect() {}, disconnect() {}, start() {}, stop() {} });
+      const preparedCtx = {
+        sampleRate: 48000,
+        state: 'running',
+        destination: {},
+        createConstantSource: fakeNode,
+        createGain: fakeNode,
+        audioWorklet: {
+          async addModule(url) {
+            await import(`${String(url)}?mod_test_proc=${Math.random()}`);
+          },
+        },
+      };
+      const host = new BrowserDeviceHost(preparedCtx, { execution: 'prepared' });
+      try {
+        await host.prepare(buildFx());
+        assert.equal(host.diagnostics.execution, 'prepared');
+        await assertLifecycle(host);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        value: prev.crossOriginIsolated,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'currentFrame', {
+        value: prev.currentFrame,
+        configurable: true,
+      });
+      globalThis.AudioWorkletProcessor = prev.AudioWorkletProcessor;
+      globalThis.registerProcessor = prev.registerProcessor;
+      globalThis.AudioWorkletNode = prev.AudioWorkletNode;
+      globalThis.Worker = prev.Worker;
+      globalThis.fetch = prev.fetch;
+      globalThis.self = prev.self;
+      globalThis.postMessage = prev.postMessage;
+    }
   });
 });

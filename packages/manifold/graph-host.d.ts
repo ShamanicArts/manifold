@@ -167,10 +167,11 @@ export class BrowserGraphHost {
       maxData?: number;
     }>,
   ): Promise<{
+    readonly ok: boolean;
     readonly meta: Float32Array;
     readonly data: Float32Array;
-    readonly metaLen: number;
-    readonly dataLen: number;
+    readonly metaLen?: number;
+    readonly dataLen?: number;
   } | null>;
   captureWindow(
     captureId: number,

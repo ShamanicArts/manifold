@@ -339,8 +339,14 @@ export function mountCompactSlider(element, spec = {}) {
     setValue(clamp(snapped, min, max), true);
   }
 
+  let disposed = false;
+  const listeners = [];
+  const on = (target, type, fn, options) => {
+    target.addEventListener(type, fn, options);
+    listeners.push([target, type, fn, options]);
+  };
   let activePointerId = null;
-  element.addEventListener('pointerdown', (event) => {
+  on(element, 'pointerdown', (event) => {
     if (event.isPrimary === false) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     event.preventDefault?.();
@@ -355,29 +361,29 @@ export function mountCompactSlider(element, spec = {}) {
     valueFromPointer(event);
     paint();
   });
-  element.addEventListener('pointermove', (event) => {
+  on(element, 'pointermove', (event) => {
     if (!dragging || (activePointerId !== null && event.pointerId !== activePointerId)) return;
     event.preventDefault?.();
     valueFromPointer(event);
   });
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(name, (event) => {
+    on(element, name, (event) => {
       if (activePointerId !== null && event.pointerId !== activePointerId) return;
       dragging = false;
       activePointerId = null;
       paint();
     });
   }
-  element.addEventListener('pointerenter', () => {
+  on(element, 'pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hovered = false;
     paint();
   });
-  element.addEventListener('dblclick', () => setValue(defaultValue, true));
-  element.addEventListener('keydown', (event) => {
+  on(element, 'dblclick', () => setValue(defaultValue, true));
+  on(element, 'keydown', (event) => {
     const increment = step >= 1 ? step : (step || (max - min) / 100) / (event.shiftKey ? 10 : 1);
     const delta =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
@@ -400,13 +406,21 @@ export function mountCompactSlider(element, spec = {}) {
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-valuetext', formatValue());
   element.setAttribute('aria-label', label);
-  const unsubTheme = onThemeChange(() => paint());
+  const unsubTheme = onThemeChange(() => {
+    if (!disposed) paint();
+  });
   let resizeObserver = null;
   if (typeof globalThis.ResizeObserver === 'function') {
-    resizeObserver = new globalThis.ResizeObserver(() => paint());
+    resizeObserver = new globalThis.ResizeObserver(() => {
+      if (!disposed) paint();
+    });
     resizeObserver.observe(element);
   }
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => paint());
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (!disposed) paint();
+    });
+  }
   return finishMount(
     {
       getValue: () => value,
@@ -434,6 +448,11 @@ export function mountCompactSlider(element, spec = {}) {
       },
       paint,
       destroy() {
+        disposed = true;
+        for (const [target, type, fn, options] of listeners) {
+          target.removeEventListener(type, fn, options);
+        }
+        listeners.length = 0;
         unsubTheme();
         resizeObserver?.disconnect();
         canvas.remove();

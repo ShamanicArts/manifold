@@ -223,16 +223,68 @@ export function mountOscilloscope(element, spec = {}) {
     }
     const hz = hasSignal && peak > 1e-4 ? estimateFreq(samples, trigIdx) : 0;
 
-    // Header overlay
+    // Header overlay — measure & adapt so title and readout never collide at narrow widths
     ctx.font = `700 9.5px ${theme.typography.mono}`;
-    ctx.fillStyle = colA;
-    ctx.fillText(frozen ? `${title} · HOLD` : title, 8, 12);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
+    const measureW = (text) =>
+      typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 6;
+    const truncateText = (text, maxW) => {
+      if (maxW <= 0) return '';
+      if (measureW(text) <= maxW) return text;
+      const ellipsis = '…';
+      if (measureW(ellipsis) > maxW) return '';
+      let out = text;
+      while (out.length > 0 && measureW(out + ellipsis) > maxW) {
+        out = out.slice(0, -1);
+      }
+      return out ? out + ellipsis : '';
+    };
+
+    const rawLeft = frozen ? `${title} · HOLD` : title;
+    const availW = Math.max(0, w - 16);
+    const minGap = 8;
     const hzText = hz > 15 ? `${hz.toFixed(0)} Hz · ` : '';
-    const rightText =
-      hasSignal && peak > 1e-4 ? `${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×` : 'IDLE';
-    ctx.fillText(rightText, w - 8, 12);
+    const rightCandidates =
+      hasSignal && peak > 1e-4
+        ? w < 210
+          ? [`PK ${peak.toFixed(2)}`]
+          : [
+              `${hzText}PK ${peak.toFixed(2)} · ${zoom.toFixed(1)}×`,
+              `${hzText}PK ${peak.toFixed(2)}`,
+              `PK ${peak.toFixed(2)}`,
+            ]
+        : ['IDLE'];
+
+    const fullLeftW = measureW(rawLeft);
+    let rightText = '';
+    for (const candidate of rightCandidates) {
+      if (fullLeftW + minGap + measureW(candidate) <= availW) {
+        rightText = candidate;
+        break;
+      }
+    }
+    let leftText = rawLeft;
+    if (!rightText && rightCandidates.length > 0) {
+      const compact = rightCandidates.at(-1);
+      const compactW = measureW(compact);
+      const maxLeftW = availW - minGap - compactW;
+      if (maxLeftW >= 42) {
+        leftText = truncateText(rawLeft, maxLeftW);
+        rightText = compact;
+      } else {
+        leftText = truncateText(rawLeft, availW);
+      }
+    } else if (fullLeftW > availW) {
+      leftText = truncateText(rawLeft, availW);
+    }
+
+    ctx.fillStyle = colA;
+    ctx.textAlign = 'left';
+    if (leftText) ctx.fillText(leftText, 8, 12);
+    if (rightText) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
+      ctx.fillText(rightText, w - 8, 12);
+    }
     ctx.textAlign = 'left';
 
     ctx.strokeStyle = theme.surfaces.border;

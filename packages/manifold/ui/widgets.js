@@ -86,8 +86,16 @@ function setupCanvas(element, className, paintFn) {
   enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
+  let disposed = false;
+  const listeners = [];
+  const on = (target, type, fn, options) => {
+    target.addEventListener(type, fn, options);
+    listeners.push([target, type, fn, options]);
+  };
   let resizeObserver = null;
-  const paint = () => paintFn(canvas);
+  const paint = () => {
+    if (!disposed) paintFn(canvas);
+  };
   if (typeof globalThis.ResizeObserver === 'function') {
     resizeObserver = new globalThis.ResizeObserver(() => paint());
     resizeObserver.observe(element);
@@ -99,7 +107,13 @@ function setupCanvas(element, className, paintFn) {
   return {
     canvas,
     paint,
+    on,
     cleanup() {
+      disposed = true;
+      for (const [target, type, fn, options] of listeners) {
+        target.removeEventListener(type, fn, options);
+      }
+      listeners.length = 0;
       unsubTheme();
       resizeObserver?.disconnect();
       element.replaceChildren();
@@ -143,7 +157,7 @@ export function mountToggle(element, spec = {}) {
   element.setAttribute('aria-checked', String(value));
   element.setAttribute('aria-label', label || 'Toggle');
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-toggle', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-toggle', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 140, 24);
     const theme = resolveTheme(element);
     const accent = onColourOverride ?? theme.accent;
@@ -263,27 +277,27 @@ export function mountToggle(element, spec = {}) {
   }
 
   const toggleNow = () => setValue(!value, true);
-  element.addEventListener('click', toggleNow);
-  element.addEventListener('pointerdown', () => {
+  on(element, 'click', toggleNow);
+  on(element, 'pointerdown', () => {
     pressed = true;
     paint();
   });
   for (const ev of ['pointerup', 'pointercancel']) {
-    element.addEventListener(ev, () => {
+    on(element, ev, () => {
       pressed = false;
       paint();
     });
   }
-  element.addEventListener('pointerenter', () => {
+  on(element, 'pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hovered = false;
     pressed = false;
     paint();
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       toggleNow();
@@ -344,7 +358,7 @@ export function mountSegmented(element, spec = {}) {
   element.setAttribute('role', 'radiogroup');
   if (spec.label) element.setAttribute('aria-label', spec.label);
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-segmented', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-segmented', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 200, 24);
     const theme = resolveTheme(element);
     const n = Math.max(1, options.length);
@@ -419,7 +433,7 @@ export function mountSegmented(element, spec = {}) {
   };
 
   let choicePointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -430,7 +444,7 @@ export function mountSegmented(element, spec = {}) {
     } catch {}
     selectIndex(indexAt(e), true);
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (choicePointerId !== null && e.pointerId === choicePointerId) {
       e.preventDefault();
       selectIndex(indexAt(e), true);
@@ -443,16 +457,16 @@ export function mountSegmented(element, spec = {}) {
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (choicePointerId !== null && e.pointerId !== choicePointerId) return;
       choicePointerId = null;
     });
   }
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hoverIdx = -1;
     paint();
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
       for (let step = 1; step <= options.length; step++) {
@@ -517,7 +531,7 @@ export function mountRadio(element, spec = {}) {
   element.setAttribute('role', 'radiogroup');
   if (spec.label) element.setAttribute('aria-label', spec.label);
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-radio', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-radio', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 200, 24);
     const theme = resolveTheme(element);
     const n = Math.max(1, options.length);
@@ -598,7 +612,7 @@ export function mountRadio(element, spec = {}) {
   };
 
   let choicePointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -609,7 +623,7 @@ export function mountRadio(element, spec = {}) {
     } catch {}
     selectIndex(indexAt(e), true);
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (choicePointerId !== null && e.pointerId === choicePointerId) {
       e.preventDefault();
       selectIndex(indexAt(e), true);
@@ -622,16 +636,16 @@ export function mountRadio(element, spec = {}) {
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (choicePointerId !== null && e.pointerId !== choicePointerId) return;
       choicePointerId = null;
     });
   }
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hoverIdx = -1;
     paint();
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
       selectIndex((selected + 1) % options.length, true);
@@ -695,7 +709,7 @@ export function mountNumberBox(element, spec = {}) {
     return unit ? `${num} ${unit}` : num;
   };
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-numberbox', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-numberbox', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 128, 24);
     const theme = resolveTheme(element);
     const r = theme.radii.control;
@@ -809,7 +823,7 @@ export function mountNumberBox(element, spec = {}) {
   };
 
   let nbPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -833,7 +847,7 @@ export function mountNumberBox(element, spec = {}) {
     } catch {}
     paint();
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (dragging) {
       if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
       e.preventDefault();
@@ -850,7 +864,7 @@ export function mountNumberBox(element, spec = {}) {
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
       if (dragging) {
         dragging = false;
@@ -859,18 +873,18 @@ export function mountNumberBox(element, spec = {}) {
       }
     });
   }
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     if (!dragging) {
       hoveredPart = '';
       paint();
     }
   });
-  element.addEventListener('dblclick', () => setValue(defaultValue, true));
-  element.addEventListener('wheel', (e) => {
+  on(element, 'dblclick', () => setValue(defaultValue, true));
+  on(element, 'wheel', (e) => {
     e.preventDefault();
     setValue(value + (e.deltaY < 0 ? step : -step) * (e.shiftKey ? 10 : 1), true);
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     const mult = e.shiftKey ? 10 : 1;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -940,7 +954,7 @@ export function mountButton(element, spec = {}) {
   };
   syncButtonWidth();
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 96, 24);
     const theme = resolveTheme(element);
     const accent = bgOverride ?? (variant === 'danger' ? theme.status.err : theme.accent);
@@ -1023,23 +1037,23 @@ export function mountButton(element, spec = {}) {
     }
   });
 
-  element.addEventListener('click', () => onClick());
-  element.addEventListener('pointerdown', () => {
+  on(element, 'click', () => onClick());
+  on(element, 'pointerdown', () => {
     pressed = true;
     paint();
   });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
-    element.addEventListener(ev, () => {
+    on(element, ev, () => {
       if (ev === 'pointerleave') hovered = false;
       pressed = false;
       paint();
     });
   }
-  element.addEventListener('pointerenter', () => {
+  on(element, 'pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('keydown', (e) => {
+  on(element, 'keydown', (e) => {
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       onClick();
@@ -1131,7 +1145,7 @@ export function mountKnob(element, spec = {}) {
   const START_ANGLE = Math.PI * 0.75;
   const SWEEP = Math.PI * 1.5;
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 66, 76);
     const theme = resolveTheme(element);
     const colour = paletteKey
@@ -1266,7 +1280,7 @@ export function mountKnob(element, spec = {}) {
   }
 
   let knobPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -1280,7 +1294,7 @@ export function mountKnob(element, spec = {}) {
     } catch {}
     paint();
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (!dragging || (knobPointerId !== null && e.pointerId !== knobPointerId)) return;
     e.preventDefault();
     const dy = dragStartY - e.clientY;
@@ -1289,7 +1303,7 @@ export function mountKnob(element, spec = {}) {
     setValue(fromNorm(nextNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (knobPointerId !== null && e.pointerId !== knobPointerId) return;
       if (dragging) {
         dragging = false;
@@ -1298,16 +1312,16 @@ export function mountKnob(element, spec = {}) {
       }
     });
   }
-  element.addEventListener('pointerenter', () => {
+  on(element, 'pointerenter', () => {
     hovered = true;
     paint();
   });
-  element.addEventListener('pointerleave', () => {
+  on(element, 'pointerleave', () => {
     hovered = false;
     paint();
   });
-  element.addEventListener('dblclick', () => setValue(defaultValue, true));
-  element.addEventListener('keydown', (e) => {
+  on(element, 'dblclick', () => setValue(defaultValue, true));
+  on(element, 'keydown', (e) => {
     const inc = (step || (max - min) / 50) * (e.shiftKey ? 0.2 : 1);
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -1400,7 +1414,7 @@ export function mountDonut(element, spec = {}) {
   element.setAttribute('aria-label', label || 'Loop Donut');
   element.style.touchAction = 'none';
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-donut', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-donut', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 82, 82);
     const theme = resolveTheme(element);
     const colour = paletteKey
@@ -1487,7 +1501,7 @@ export function mountDonut(element, spec = {}) {
   };
 
   let donutPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -1498,13 +1512,13 @@ export function mountDonut(element, spec = {}) {
     } catch {}
     seekFromEvent(e);
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (!dragging || (donutPointerId !== null && e.pointerId !== donutPointerId)) return;
     e.preventDefault();
     seekFromEvent(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (donutPointerId !== null && e.pointerId !== donutPointerId) return;
       dragging = false;
       donutPointerId = null;
@@ -1559,7 +1573,7 @@ export function mountXYPad(element, spec = {}) {
   element.setAttribute('aria-label', `${title} ${xLabel}/${yLabel}`);
   element.style.touchAction = 'none';
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-xypad', (canvas) => {
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-xypad', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 180, 132);
     const theme = resolveTheme(element);
     const r = theme.radii.well;
@@ -1655,7 +1669,7 @@ export function mountXYPad(element, spec = {}) {
   };
 
   let xyPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  on(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -1667,13 +1681,13 @@ export function mountXYPad(element, spec = {}) {
     } catch {}
     updateFromEvent(e);
   });
-  element.addEventListener('pointermove', (e) => {
+  on(element, 'pointermove', (e) => {
     if (!dragging || (xyPointerId !== null && e.pointerId !== xyPointerId)) return;
     e.preventDefault();
     updateFromEvent(e);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    on(element, ev, (e) => {
       if (xyPointerId !== null && e.pointerId !== xyPointerId) return;
       if (dragging) {
         dragging = false;

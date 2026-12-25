@@ -53,6 +53,14 @@ export class LiveGraphSession {
   forkGraph() {
     return this.#graph.fork();
   }
+  getModulation() {
+    return this.#graph.getModulation();
+  }
+  setModulation(modulation) {
+    this.#graph.setModulation(modulation);
+    this.#revision++;
+    return this.#graph.toProject();
+  }
 
   /** Save new PCM only after the prepared host accepts the same shared source. */
   sampleAsset(nodeId, stereo, sourceRate, label, applySample) {
