@@ -29,6 +29,15 @@ type OutputSignal<T extends PrimitiveType, N extends string> = Extract<
 
 /** Type definition for Manifold parameter description. */
 export interface ParameterDescription {
+  /** Guaranteed delay bounds of this prepared instance. Global min/max remain the file contract. */
+  readonly prepared?: {
+    readonly min: number;
+    readonly max: number;
+    readonly default: number;
+    readonly parameterUpdate: 'live';
+    readonly capacityUpdate: 'reprepare';
+    readonly capacityField: 'maxDelayMs';
+  };
   readonly id: number;
   readonly name?: string;
   readonly label: string;
@@ -84,6 +93,8 @@ export interface PortRef<S extends SignalType = SignalType, D extends Direction 
 export class ParameterRef {
   readonly node: NodeHandle;
   readonly name: string;
+  /** Set a delay only if the instance guarantees its full range. */
+  setPrepared(value: number): this;
   readonly description: ParameterDescription;
   /** A number, a choice name ('lowpass', 'Low pass') or true/false for a two-state [0, 1] parameter. */
   set(value: ParameterInput): this;

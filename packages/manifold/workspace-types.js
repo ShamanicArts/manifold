@@ -937,6 +937,33 @@ export function configuredWorkspaceType(node) {
       ['midi', ...Array.from({ length: voices }, (_, voice) => `level-${voice + 1}`)],
     );
   }
+  // Keep the serialized catalog range compatible with projects made before
+  // instance bounds were visible. Editors can use the actual prepared range.
+  if (['allpass', 'comb', 'delay-tap', 'mod-delay'].includes(node.type)) {
+    const capacity = node.a ?? base.args.a;
+    // ModDelay::new clamps its constructor to at least 50 ms. DelayTap
+    // internally pads its ring to a power of two. Do not expose that padding
+    // as guaranteed storage because the exact capacity depends on rate.
+    const limit = node.type === 'mod-delay' ? Math.max(50, capacity) : capacity;
+    return {
+      ...base,
+      parameters: base.parameters.map((p) => {
+        if (p.id !== 0 && !(node.type === 'mod-delay' && p.id === 1)) return p;
+        const max = Math.min(p.max, limit);
+        return {
+          ...p,
+          prepared: {
+            min: p.min,
+            max,
+            default: Math.min(p.default, max),
+            parameterUpdate: 'live',
+            capacityUpdate: 'reprepare',
+            capacityField: 'maxDelayMs',
+          },
+        };
+      }),
+    };
+  }
   if (node.type !== 'mixer') return base;
   const count = node.a ?? base.args.a;
   if (!validMixerInputs(count))

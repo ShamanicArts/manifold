@@ -42,6 +42,18 @@ export class ParameterRef {
     return this;
   }
 
+  setPrepared(value) {
+    const description = this.description;
+    const range = description.prepared;
+    if (!range) fail('invalid-parameter', 'Parameter has no prepared capacity contract');
+    if (!Number.isFinite(value) || value < range.min || value > range.max)
+      fail(
+        'invalid-parameter',
+        `Requested value ${value} exceeds prepared range [${range.min}, ${range.max}]. Reprepare with ${range.capacityField}.`,
+      );
+    return this.set(value);
+  }
+
   expose({ path, min, max, default: initial }) {
     const id = this.description.id;
     // Validate the complete declaration on a candidate before changing this graph.
