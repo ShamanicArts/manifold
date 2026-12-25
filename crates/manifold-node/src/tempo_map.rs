@@ -853,7 +853,10 @@ impl TempoMap {
                     let end_cycle_left = cycle_index_left(end_time, loop_start_sec, cycle_sec);
                     if end_cycle_left > start_cycle_left {
                         let wrap_time = loop_start_sec + (start_cycle_left + 1.0) * cycle_sec;
-                        let offset_f = (wrap_time - start_time) * sample_rate;
+                        // Compute the absolute frame before subtracting the block
+                        // origin. Subtracting seconds first can turn an exact
+                        // one-frame lead into 0.99999999999989 and fire early.
+                        let offset_f = wrap_time * sample_rate - start_sample as f64;
                         if offset_f.is_finite() {
                             let max_offset = ((frames - 1) as f64).min(f64::from(i32::MAX));
                             offset_f.clamp(0.0, max_offset).floor() as i32
@@ -1726,6 +1729,39 @@ mod tests {
         assert_eq!(no_loop.loop_wrap_sample, -1);
         assert_close(no_loop.loop_start_ppq, 0.0, 0.0, "no loop start");
         assert_close(no_loop.loop_end_ppq, 0.0, 0.0, "no loop end");
+    }
+
+    #[test]
+    fn integer_loop_wrap_keeps_its_absolute_frame_across_block_partitions() {
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        for rate in [8_000, 44_100, 48_000, 96_000] {
+            for cycle in [1, 17, 999] {
+                let boundary: u64 = rate * cycle / 2;
+                for lead in [0, 1, 2, 7, 63, 113, 127, 255, 511] {
+                    let span =
+                        map.span_for_block(boundary - lead, 512, rate as f64, Some((0.0, 1.0)));
+                    assert_eq!(
+                        span.loop_wrap_sample, lead as i32,
+                        "rate={rate}, cycle={cycle}, lead={lead}"
+                    );
+                    assert_eq!(span.ppq_at_frame(lead as usize, 512), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn genuinely_fractional_loop_wrap_still_uses_the_containing_frame() {
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        for delta in [-0.25, -1e-8, 1e-8, 0.25] {
+            let loop_end = (4000.0 + delta) / 4000.0;
+            let span = map.span_for_block(3999, 16, 8_000.0, Some((0.0, loop_end)));
+            assert_eq!(
+                span.loop_wrap_sample,
+                if delta < 0.0 { 0 } else { 1 },
+                "delta={delta}"
+            );
+        }
     }
 
     #[test]
