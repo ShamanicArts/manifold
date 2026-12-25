@@ -14,6 +14,7 @@ import {
   finishMount,
 } from './theme.js';
 import { bindDialogFocus, getSharedAnnouncer } from './a11y.js';
+import { widgetEditor } from './widget-editor.js';
 import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -709,6 +710,7 @@ function signalColour(theme, signal) {
 }
 
 export function mountPatchbay(element, spec = {}) {
+  const editor = widgetEditor(element, spec.editor, `${spec.title ?? 'Modular'} cables`);
   const { canvas, measure } = setupCanvas(element, spec.width ?? 460, spec.height ?? 195);
   const jacks = (spec.jacks ?? DEFAULT_JACKS).map((j) => ({
     id: j.id,
@@ -754,7 +756,71 @@ export function mountPatchbay(element, spec = {}) {
   }
   syncPatchAria(false);
 
+  let syncCable = () => {};
+  function patch(from, to) {
+    const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
+    connections = connections.filter((c) => c.to !== to.id);
+    connections.push({
+      from: from.id,
+      to: to.id,
+      colour: paletteBySignal[from.signal] ?? 'cyan',
+    });
+  }
+
+  if (spec.editor) {
+    const outputs = jacks.filter((jack) => jack.direction === 'out');
+    const inputs = jacks.filter((jack) => jack.direction === 'in');
+    const source = editor.field('select', 'Source');
+    const destination = editor.field('select', 'Destination');
+    const option = (j) => [j.id, [j.group, j.label, `(${j.signal})`].filter(Boolean).join(' ')];
+    editor.options(source, outputs.map(option));
+    editor.options(destination, inputs.map(option));
+    const current = () => connections.find((c) => c.to === destination.value);
+    const connect = editor.button('Connect', () => {
+      const from = outputs.find((j) => j.id === source.value);
+      const to = inputs.find((j) => j.id === destination.value);
+      if (!from || !to || current()?.from === from.id) return;
+      patch(from, to);
+      commitCable(to);
+    });
+    const disconnect = editor.button('Disconnect input', () => {
+      const to = inputs.find((j) => j.id === destination.value);
+      if (!to || !current()) return;
+      connections = connections.filter((c) => c.to !== to.id);
+      commitCable(to);
+    });
+    function commitCable(to) {
+      pendingFromId = null;
+      focusedJackIdx = jacks.indexOf(to);
+      draw();
+      emit();
+    }
+    syncCable = () => {
+      const cable = current();
+      const to = inputs.find((j) => j.id === destination.value);
+      const from = outputs.find((j) => j.id === source.value);
+      const occupant = outputs.find((j) => j.id === cable?.from);
+      const active = document.activeElement;
+      connect.disabled = !from || !to || cable?.from === source.value;
+      disconnect.disabled = !to || !cable;
+      connect.textContent = cable && !connect.disabled ? 'Replace cable' : 'Connect';
+      editor.status.textContent =
+        !from || !to
+          ? 'Add at least one output and one input to patch a cable.'
+          : cable
+            ? `${to.label} receives ${occupant?.label ?? cable.from}.`
+            : `${to.label} is disconnected.`;
+      if (active === connect && connect.disabled && !disconnect.disabled) disconnect.focus();
+      if (active === disconnect && disconnect.disabled && !connect.disabled) connect.focus();
+    };
+    editor.listen(source, 'change', syncCable);
+    editor.listen(destination, 'change', syncCable);
+    syncCable();
+  }
+
   function emit() {
+    syncCable();
+    syncPatchAria(false);
     onChange(connections.map((c) => ({ ...c })));
   }
 
@@ -1015,7 +1081,7 @@ export function mountPatchbay(element, spec = {}) {
   }
 
   let patchPointerId = null;
-  canvas.addEventListener('pointerdown', (e) => {
+  editor.listen(canvas, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const { width: w, height: h } = measure();
@@ -1041,7 +1107,7 @@ export function mountPatchbay(element, spec = {}) {
     draw();
   });
 
-  canvas.addEventListener('pointermove', (e) => {
+  editor.listen(canvas, 'pointermove', (e) => {
     const { width: w, height: h } = measure();
     const posMap = jackPositions(w, h);
     const p = pointerCoords(e);
@@ -1071,24 +1137,18 @@ export function mountPatchbay(element, spec = {}) {
       if (target && target.id !== start.id && target.direction !== start.direction) {
         const from = start.direction === 'out' ? start : target;
         const to = start.direction === 'in' ? start : target;
-        const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
-        connections = connections.filter((c) => c.to !== to.id);
-        connections.push({
-          from: from.id,
-          to: to.id,
-          colour: paletteBySignal[from.signal] ?? 'cyan',
-        });
+        patch(from, to);
         emit();
       }
     }
     draw();
     syncPatchAria(false);
   };
-  canvas.addEventListener('pointerup', (e) => finishPatchDrag(e, true));
-  canvas.addEventListener('pointercancel', (e) => finishPatchDrag(e, false));
-  canvas.addEventListener('lostpointercapture', (e) => finishPatchDrag(e, false));
+  editor.listen(canvas, 'pointerup', (e) => finishPatchDrag(e, true));
+  editor.listen(canvas, 'pointercancel', (e) => finishPatchDrag(e, false));
+  editor.listen(canvas, 'lostpointercapture', (e) => finishPatchDrag(e, false));
 
-  canvas.addEventListener('keydown', (e) => {
+  editor.listen(canvas, 'keydown', (e) => {
     if (!jacks.length) return;
     focusedJackIdx = clamp(focusedJackIdx, 0, jacks.length - 1);
     const cur = jacks[focusedJackIdx];
@@ -1150,13 +1210,7 @@ export function mountPatchbay(element, spec = {}) {
             connections = connections.filter((c) => !(c.from === from.id && c.to === to.id));
             getSharedAnnouncer(element).announce(`Disconnected ${from.label} from ${to.label}`);
           } else {
-            const paletteBySignal = { audio: 'cyan', cv: 'violet', gate: 'amber', clock: 'green' };
-            connections = connections.filter((c) => c.to !== to.id);
-            connections.push({
-              from: from.id,
-              to: to.id,
-              colour: paletteBySignal[from.signal] ?? 'cyan',
-            });
+            patch(from, to);
             getSharedAnnouncer(element).announce(`Patched ${from.label} to ${to.label}`);
           }
           draw();
@@ -1180,6 +1234,8 @@ export function mountPatchbay(element, spec = {}) {
     {
       setConnections(next) {
         connections = (next ?? []).map((c) => ({ ...c }));
+        syncCable();
+        syncPatchAria(false);
         draw();
       },
       getConnections: () => connections.map((c) => ({ ...c })),
@@ -1189,6 +1245,7 @@ export function mountPatchbay(element, spec = {}) {
       },
       paint: draw,
       destroy() {
+        editor.destroy();
         unsub();
         stopResize();
       },

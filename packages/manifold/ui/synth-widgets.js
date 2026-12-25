@@ -6,6 +6,7 @@
 import { fillRoundedRect, mountCompactSlider, strokeRoundedRect } from './compact-slider.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { getSharedAnnouncer } from './a11y.js';
+import { widgetEditor } from './widget-editor.js';
 import { mountDropdown } from './dropdown.js';
 import { mountButton, mountToggle } from './widgets.js';
 import {
@@ -312,6 +313,8 @@ export function mountMseg(element, spec = {}) {
   let loopStart = Number.isInteger(spec.loopStart) ? spec.loopStart : 1;
   let loopEnd = Number.isInteger(spec.loopEnd) ? spec.loopEnd : Math.min(4, points.length - 1);
   const title = spec.title ?? 'MSEG 1';
+  const editor = widgetEditor(element, spec.editor, `${title} points`);
+  let syncEditor = () => {};
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'violet';
   let waveform = null; // Float32Array / number[] of live scrolling audio samples (-1..1)
   let playhead = -1; // 0..1 live playhead phase (<0 hides cursor)
@@ -335,6 +338,7 @@ export function mountMseg(element, spec = {}) {
       ? `Point ${selectedIdx + 1} of ${points.length}, time ${Math.round(p.x * 100)}%, level ${Math.round(p.y * 100)}%, curve ${p.curve.toFixed(2)}`
       : `${points.length} points`;
     element.setAttribute('aria-valuetext', text);
+    syncEditor();
     if (announce) getSharedAnnouncer(element).announce(`${title}: ${text}`);
   };
   syncMsegAria(false);
@@ -558,8 +562,140 @@ export function mountMseg(element, spec = {}) {
     );
   });
 
+  // A breakpoint owns the incoming curve. Keep both loop anchors attached
+  // to the same points when inserting or deleting an earlier neighbour.
+  function insertPoint(index, x, y) {
+    if (
+      points.length >= 16 ||
+      index <= 0 ||
+      index >= points.length ||
+      x < points[index - 1].x + 0.015 ||
+      x > points[index].x - 0.015
+    )
+      return false;
+    points.splice(index, 0, { x, y, curve: 0 });
+    if (loopStart >= index) loopStart++;
+    if (loopEnd >= index) loopEnd++;
+    selectedIdx = index;
+    return true;
+  }
+  function insertMidpoint() {
+    if (points.length < 2) return false;
+    const index = Math.min(points.length - 1, selectedIdx + 1);
+    const a = points[index - 1];
+    const b = points[index];
+    const mid = (a.x + b.x) * 0.5;
+    const x = snap ? Math.round(mid * gridDivs) / gridDivs : mid;
+    return insertPoint(index, x, (a.y + b.y) * 0.5);
+  }
+  function removePoint(index) {
+    if (index <= 0 || index >= points.length - 1) return false;
+    points.splice(index, 1);
+    if (loopStart > index) loopStart--;
+    if (loopEnd > index) loopEnd--;
+    selectedIdx = index;
+    return true;
+  }
+  function commitPoint() {
+    paint();
+    syncMsegAria(true);
+    onChange(points.map((p) => ({ ...p })));
+  }
+  if (spec.editor) {
+    const picker = editor.field('select', 'Point');
+    const time = editor.field('input', 'Time');
+    const level = editor.field('input', 'Level');
+    const curve = editor.field('input', 'Incoming curve');
+    level.min = '0';
+    level.max = '1';
+    curve.min = '-1';
+    curve.max = '1';
+    const apply = editor.button('Apply point', applyPoint);
+    const add = editor.button('Add point', () => {
+      if (insertMidpoint()) commitPoint();
+      else
+        editor.status.textContent =
+          'No space between these points. Select a wider segment or turn off snap.';
+    });
+    const remove = editor.button('Remove point', () => {
+      if (removePoint(selectedIdx)) commitPoint();
+    });
+    let optionCount = -1;
+    syncEditor = () => {
+      const p = points[selectedIdx];
+      const interior = selectedIdx > 0 && selectedIdx < points.length - 1;
+      if (optionCount !== points.length) {
+        editor.options(
+          picker,
+          points.map((_, i) => [i, `Point ${i + 1}`]),
+        );
+        optionCount = points.length;
+      }
+      picker.value = String(selectedIdx);
+      time.value = String(p?.x ?? '');
+      time.min = String(interior ? points[selectedIdx - 1].x + 0.015 : (p?.x ?? 0));
+      time.max = String(interior ? points[selectedIdx + 1].x - 0.015 : (p?.x ?? 1));
+      time.disabled = !interior;
+      level.value = String(p?.y ?? '');
+      level.disabled = !p;
+      curve.value = String(p?.curve ?? '');
+      curve.disabled = !selectedIdx;
+      apply.disabled = !p;
+      const active = document.activeElement;
+      add.disabled = points.length < 2 || points.length >= 16;
+      remove.disabled = !interior;
+      if ((active === add && add.disabled) || (active === remove && remove.disabled))
+        picker.focus();
+      editor.status.textContent = '';
+    };
+    function applyPoint() {
+      const p = points[selectedIdx];
+      if (!p) return;
+      const x = time.disabled ? p.x : Number(time.value);
+      const y = Number(level.value);
+      const c = curve.disabled ? p.curve : Number(curve.value);
+      if (
+        [time, level, curve].some((f) => !f.disabled && !f.value.trim()) ||
+        ![x, y, c].every(Number.isFinite) ||
+        y < 0 ||
+        y > 1 ||
+        c < -1 ||
+        c > 1
+      ) {
+        editor.status.textContent = 'Enter numeric time, level from 0 to 1 and curve from −1 to 1.';
+        return;
+      }
+      const at = snap && x !== p.x ? Math.round(x * gridDivs) / gridDivs : x;
+      if (x < 0 || x > 1 || (at !== p.x && (at < Number(time.min) || at > Number(time.max)))) {
+        editor.status.textContent = `Time must stay between ${time.min} and ${time.max} after snapping.`;
+        return;
+      }
+      if (at === p.x && y === p.y && c === p.curve) {
+        syncEditor();
+        return;
+      }
+      points[selectedIdx] = { x: at, y, curve: c };
+      commitPoint();
+    }
+    editor.listen(picker, 'change', () => {
+      selectedIdx = Number(picker.value);
+      syncMsegAria(true);
+      paint();
+    });
+    for (const field of [time, level, curve]) {
+      editor.listen(field, 'keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation?.();
+        if (e.key === 'Enter') applyPoint();
+        else syncEditor();
+      });
+    }
+    syncEditor();
+  }
+
   let msegPointerId = null;
-  element.addEventListener('pointerdown', (e) => {
+  editor.listen(element, 'pointerdown', (e) => {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     const rect = element.getBoundingClientRect();
@@ -572,6 +708,8 @@ export function mountMseg(element, spec = {}) {
         e.preventDefault();
         dragMode = 'point';
         dragIdx = i;
+        selectedIdx = dragIdx;
+        syncMsegAria(false);
         msegPointerId = e.pointerId;
         try {
           element.setPointerCapture?.(e.pointerId);
@@ -592,6 +730,8 @@ export function mountMseg(element, spec = {}) {
         e.preventDefault();
         dragMode = 'curve';
         dragIdx = i + 1;
+        selectedIdx = dragIdx;
+        syncMsegAria(false);
         msegPointerId = e.pointerId;
         try {
           element.setPointerCapture?.(e.pointerId);
@@ -601,7 +741,7 @@ export function mountMseg(element, spec = {}) {
       }
     }
   });
-  element.addEventListener('pointermove', (e) => {
+  editor.listen(element, 'pointermove', (e) => {
     if (dragIdx < 0 || (msegPointerId !== null && e.pointerId !== msegPointerId)) return;
     e.preventDefault();
     const rect = element.getBoundingClientRect();
@@ -625,10 +765,11 @@ export function mountMseg(element, spec = {}) {
       points[dragIdx].curve = clamp(((ny - midY) / 0.35) * dir, -1, 1);
     }
     paint();
+    syncMsegAria(false);
     onChange(points.map((p) => ({ ...p })));
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    element.addEventListener(ev, (e) => {
+    editor.listen(element, ev, (e) => {
       if (msegPointerId !== null && e.pointerId !== msegPointerId) return;
       if (dragIdx >= 0) {
         dragIdx = -1;
@@ -638,7 +779,7 @@ export function mountMseg(element, spec = {}) {
       }
     });
   }
-  element.addEventListener('dblclick', (e) => {
+  editor.listen(element, 'dblclick', (e) => {
     const rect = element.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -646,10 +787,7 @@ export function mountMseg(element, spec = {}) {
     for (let i = 1; i < points.length - 1; i++) {
       const pos = ptToPx(points[i], rect.width, rect.height);
       if (Math.hypot(mx - pos.px, my - pos.py) <= 10) {
-        points.splice(i, 1);
-        loopEnd = Math.min(loopEnd, points.length - 1);
-        paint();
-        onChange(points.map((p) => ({ ...p })));
+        if (removePoint(i)) commitPoint();
         return;
       }
     }
@@ -659,14 +797,11 @@ export function mountMseg(element, spec = {}) {
     let nx = clamp((mx - padL) / gw, 0.02, 0.98);
     if (snap) nx = Math.round(nx * gridDivs) / gridDivs;
     const ny = clamp(1 - (my - padT) / gh, 0, 1);
-    points.push({ x: nx, y: ny, curve: 0 });
-    points.sort((a, b) => a.x - b.x);
-    paint();
-    syncMsegAria(false);
-    onChange(points.map((p) => ({ ...p })));
+    const index = points.findIndex((p) => p.x >= nx);
+    if (insertPoint(index, nx, ny)) commitPoint();
   });
 
-  element.addEventListener('keydown', (e) => {
+  editor.listen(element, 'keydown', (e) => {
     if (!points.length) return;
     selectedIdx = clamp(selectedIdx, 0, points.length - 1);
     const fine = e.shiftKey;
@@ -701,31 +836,13 @@ export function mountMseg(element, spec = {}) {
       p.curve = clamp(p.curve + dir * step, -1, 1);
       changed = true;
     } else if (e.key === 'Insert' && points.length < 16) {
-      const nextIdx = Math.min(points.length - 1, selectedIdx + 1);
-      const prevIdx = nextIdx === selectedIdx ? Math.max(0, selectedIdx - 1) : selectedIdx;
-      const a = points[prevIdx];
-      const b = points[nextIdx];
-      const nx = clamp((a.x + b.x) * 0.5, 0.02, 0.98);
-      const ny = clamp((a.y + b.y) * 0.5, 0, 1);
-      points.push({ x: nx, y: ny, curve: 0 });
-      points.sort((u, v) => u.x - v.x);
-      selectedIdx = points.findIndex((pt) => pt.x === nx && pt.y === ny);
-      changed = true;
-    } else if (
-      (e.key === 'Delete' || e.key === 'Backspace') &&
-      selectedIdx > 0 &&
-      selectedIdx < points.length - 1
-    ) {
-      points.splice(selectedIdx, 1);
-      selectedIdx = Math.min(selectedIdx, points.length - 1);
-      loopEnd = Math.min(loopEnd, points.length - 1);
-      changed = true;
+      changed = insertMidpoint();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      changed = removePoint(selectedIdx);
     }
     if (!changed) return;
     e.preventDefault();
-    paint();
-    syncMsegAria(true);
-    onChange(points.map((pt) => ({ ...pt })));
+    commitPoint();
   });
 
   paint();
@@ -765,6 +882,7 @@ export function mountMseg(element, spec = {}) {
           y: clamp(Number(p.y), 0, 1),
           curve: clamp(Number(p.curve ?? 0), -1, 1),
         }));
+        syncMsegAria(false);
         paint();
       },
       setSnap(next) {
@@ -789,18 +907,17 @@ export function mountMseg(element, spec = {}) {
           .sort((a, b) => a.x - b.x);
         points[0].x = 0;
         points[points.length - 1].x = 1;
-        paint();
-        onChange(points.map((p) => ({ ...p })));
+        commitPoint();
       },
       flipVertical() {
         points = points.map((p) => ({ x: p.x, y: clamp(1 - p.y, 0, 1), curve: -p.curve }));
-        paint();
-        onChange(points.map((p) => ({ ...p })));
+        commitPoint();
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        editor.destroy();
         cleanup();
       },
     },

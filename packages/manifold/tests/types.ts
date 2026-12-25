@@ -274,12 +274,20 @@ import {
   mountCompactSlider as uiMountCompactSlider,
   mountFader as uiMountFader,
   mountKnob as uiMountKnob,
+  mountMseg as uiMountMseg,
+  mountPatchbay as uiMountPatchbay,
   mountPieDial as uiMountPieDial,
   createModulationSession as uiCreateModulationSession,
   attachPieModOverlay as uiAttachPieModOverlay,
   type ModulationInput as UiModulationInput,
   type StereoModulationInput as UiStereoModulationInput,
 } from '../ui/index.js';
+function checkCompoundEditors(canvas: HTMLElement, editor: HTMLElement) {
+  uiMountMseg(canvas, { editor }).destroy();
+  uiMountPatchbay(canvas, { editor, title: 'Studio' }).destroy();
+  // @ts-expect-error The editor must be a DOM element.
+  uiMountPatchbay(canvas, { editor: '#panel' });
+}
 function checkAtomicModulationTypes(el: HTMLElement) {
   const knob = uiMountKnob(el, {
     label: 'Cutoff',

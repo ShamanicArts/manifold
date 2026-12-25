@@ -42,6 +42,8 @@ export interface MsegPoint {
 
 /** Contract specification for Mseg. */
 export interface MsegSpec {
+  /** Optional separate container for numeric point and curve controls. */
+  editor?: HTMLElement;
   readonly title?: string;
   readonly points?: readonly MsegPoint[];
   readonly grid?: number;
