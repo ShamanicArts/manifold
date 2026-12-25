@@ -496,6 +496,12 @@ pub fn granulator_factory() -> GranulatorFactory {
     ))
 }
 
+// The revision occupies one f32. Skip zero at the 24-bit boundary rather
+// than publishing 1 for two consecutive changes.
+fn advance_revision(rev: &mut u32) {
+    *rev = if *rev >= 0x00ff_ffff { 1 } else { *rev + 1 };
+}
+
 /// Pack a [`PartialSet`] into the fixed `PARTIALS_BLOCK_FLOATS` wire slice.
 fn pack_partial_set(set: &PartialSet, revision: u32, out: &mut [f32]) {
     if out.len() < PARTIALS_BLOCK_FLOATS {
@@ -772,7 +778,7 @@ impl CustomNode for PartialSetNode {
             return false;
         };
         if self.inner.load(set) {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
             true
         } else {
             false
@@ -816,14 +822,17 @@ pub fn partial_set_factory() -> PartialSetFactory {
 struct PartialShapeNode {
     inner: PartialShape,
     rev: u32,
+    sources: [u32; 2],
 }
 impl CustomNode for PartialShapeNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let input = ctx
-            .input_partials(0)
-            .and_then(unpack_partial_set)
-            .map(|(_, s)| s);
-        let result = self.inner.process(input.as_ref());
+        let input = ctx.input_partials(0).and_then(unpack_partial_set);
+        let sources = [input.as_ref().map_or(0, |p| p.0), 0];
+        if self.sources != sources {
+            self.sources = sources;
+            advance_revision(&mut self.rev);
+        }
+        let result = self.inner.process(input.as_ref().map(|p| &p.1));
         let Some(out) = ctx.output_partials(0) else {
             return;
         };
@@ -832,7 +841,7 @@ impl CustomNode for PartialShapeNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
         if ok {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
         }
         ok
     }
@@ -855,6 +864,7 @@ impl CustomNodeFactory for PartialShapeFactory {
         Ok(Box::new(PartialShapeNode {
             inner: PartialShape::new(partial_nodes::SHAPE_DEFAULTS),
             rev: 1,
+            sources: [0; 2],
         }))
     }
 }
@@ -878,14 +888,17 @@ pub fn partial_shape_factory() -> PartialShapeFactory {
 struct PartialDriveNode {
     inner: PartialDrive,
     rev: u32,
+    sources: [u32; 2],
 }
 impl CustomNode for PartialDriveNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let input = ctx
-            .input_partials(0)
-            .and_then(unpack_partial_set)
-            .map(|(_, s)| s);
-        let result = self.inner.process(input.as_ref());
+        let input = ctx.input_partials(0).and_then(unpack_partial_set);
+        let sources = [input.as_ref().map_or(0, |p| p.0), 0];
+        if self.sources != sources {
+            self.sources = sources;
+            advance_revision(&mut self.rev);
+        }
+        let result = self.inner.process(input.as_ref().map(|p| &p.1));
         let Some(out) = ctx.output_partials(0) else {
             return;
         };
@@ -894,7 +907,7 @@ impl CustomNode for PartialDriveNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
         if ok {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
         }
         ok
     }
@@ -917,6 +930,7 @@ impl CustomNodeFactory for PartialDriveFactory {
         Ok(Box::new(PartialDriveNode {
             inner: PartialDrive::new(partial_nodes::DRIVE_DEFAULTS),
             rev: 1,
+            sources: [0; 2],
         }))
     }
 }
@@ -939,18 +953,20 @@ pub fn partial_drive_factory() -> PartialDriveFactory {
 struct PartialMorphNode {
     inner: PartialMorph,
     rev: u32,
+    sources: [u32; 2],
 }
 impl CustomNode for PartialMorphNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let a = ctx
-            .input_partials(0)
-            .and_then(unpack_partial_set)
-            .map(|(_, s)| s);
-        let b = ctx
-            .input_partials(1)
-            .and_then(unpack_partial_set)
-            .map(|(_, s)| s);
-        let result = self.inner.process(a.as_ref(), b.as_ref());
+        let a = ctx.input_partials(0).and_then(unpack_partial_set);
+        let b = ctx.input_partials(1).and_then(unpack_partial_set);
+        let sources = [a.as_ref().map_or(0, |p| p.0), b.as_ref().map_or(0, |p| p.0)];
+        if self.sources != sources {
+            self.sources = sources;
+            advance_revision(&mut self.rev);
+        }
+        let result = self
+            .inner
+            .process(a.as_ref().map(|p| &p.1), b.as_ref().map(|p| &p.1));
         let Some(out) = ctx.output_partials(0) else {
             return;
         };
@@ -959,7 +975,7 @@ impl CustomNode for PartialMorphNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
         if ok {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
         }
         ok
     }
@@ -982,6 +998,7 @@ impl CustomNodeFactory for PartialMorphFactory {
         Ok(Box::new(PartialMorphNode {
             inner: PartialMorph::new(partial_nodes::MORPH_DEFAULTS),
             rev: 1,
+            sources: [0; 2],
         }))
     }
 }
@@ -1005,6 +1022,7 @@ pub fn partial_morph_factory() -> PartialMorphFactory {
 struct TemporalResynthNode {
     inner: TemporalResynth,
     rev: u32,
+    sources: [u32; 2],
 }
 impl CustomNode for TemporalResynthNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -1012,6 +1030,11 @@ impl CustomNode for TemporalResynthNode {
             .input_control(0)
             .and_then(|c| c.first().copied())
             .unwrap_or(0.0);
+        let sources = [pos.to_bits(), 0];
+        if self.sources != sources {
+            self.sources = sources;
+            advance_revision(&mut self.rev);
+        }
         let result = self.inner.process(pos);
         let Some(out) = ctx.output_partials(0) else {
             return;
@@ -1021,7 +1044,7 @@ impl CustomNode for TemporalResynthNode {
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
         if ok {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
         }
         ok
     }
@@ -1039,7 +1062,7 @@ impl CustomNode for TemporalResynthNode {
             return false;
         };
         if self.inner.load_frame(slot as usize, set) {
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
             true
         } else {
             false
@@ -1048,7 +1071,7 @@ impl CustomNode for TemporalResynthNode {
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         if opcode == 1 && args.is_empty() {
             self.inner.clear();
-            self.rev = self.rev.wrapping_add(1).max(1);
+            advance_revision(&mut self.rev);
             true
         } else {
             false
@@ -1073,6 +1096,7 @@ impl CustomNodeFactory for TemporalResynthFactory {
         Ok(Box::new(TemporalResynthNode {
             inner: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS),
             rev: 1,
+            sources: [0; 2],
         }))
     }
 }
@@ -1679,6 +1703,56 @@ mod tests {
         assert!(host.meter(handle, 0).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS - 1).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS).is_nan());
+    }
+
+    #[test]
+    fn moving_temporal_source_survives_transform_chain_and_revision_wrap() {
+        let mut rev = 0x00ff_ffff;
+        advance_revision(&mut rev);
+        assert_eq!(rev, 1);
+        advance_revision(&mut rev);
+        assert_eq!(rev, 2);
+        let mut h = host();
+        let source = h.create("manifold/temporal-resynth", "{}", 48_000.0, 128);
+        assert_ne!(source, 0);
+        let chain = ["partial-shape", "partial-drive", "partial-morph"].map(|id| {
+            let handle = h.create(&format!("manifold/{id}"), "{}", 48_000.0, 128);
+            assert_ne!(handle, 0);
+            handle
+        });
+        for (slot, freq) in [220.0, 660.0].into_iter().enumerate() {
+            let ptr = h.resource_buffer(5);
+            unsafe { std::slice::from_raw_parts_mut(ptr, 5) }
+                .copy_from_slice(&[220.0, freq, 0.8, 0.0, 0.0]);
+            assert_eq!(
+                h.receive_resource(source, slot as u32, resource::PARTIAL_SET, 1, 4),
+                1
+            );
+        }
+        let mut pass = |pos: f32| {
+            unsafe {
+                *h.input_ptr(source, 0, 0) = pos;
+            }
+            assert_eq!(h.process(source, 128), 1);
+            let mut buf = h.output_ptr(source, 0, 0);
+            let mut ids = vec![unsafe { *buf }];
+            for (i, node) in chain.iter().copied().enumerate() {
+                let dst = h.input_ptr(node, usize::from(i == 2), 0);
+                assert!(!dst.is_null());
+                unsafe {
+                    std::ptr::copy_nonoverlapping(buf, dst, PARTIALS_BLOCK_FLOATS);
+                }
+                assert_eq!(h.process(node, 128), 1);
+                buf = h.output_ptr(node, 0, 0);
+                ids.push(unsafe { *buf });
+            }
+            ids
+        };
+        let before = pass(0.0);
+        assert_eq!(before, pass(0.0));
+        let after = pass(1.0);
+        assert!(before.iter().zip(&after).all(|(a, b)| a != b));
+        assert_eq!(after, pass(1.0));
     }
 
     #[test]
