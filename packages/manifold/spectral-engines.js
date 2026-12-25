@@ -21,6 +21,8 @@ import {
   mixer,
   modulatedGain,
   pitchDetector,
+  pitchSyncMangler,
+  slewControl,
   quadratureOsc,
   ringModulator,
   sum2,
@@ -423,5 +425,49 @@ export function createHarmonicShifterEngine(options = {}) {
       });
     }
   }
+  return fx;
+}
+
+/**
+ * Predict a single fundamental and fade the pitch-shifted branch in only
+ * while the detector considers it voiced. Keep the direct branch available
+ * for attacks, fricatives and uncertain pitch. Both paths run continuously.
+ */
+export function createVoicedShiftEngine(options = {}) {
+  const fx = createEffect({
+    id: options.id ?? 'manifold-voiced-shift',
+    name: options.name ?? 'Voiced Shift',
+  });
+  const tracker = fx.add('tracker', pitchDetector, {
+    minHz: options.minHz ?? 70,
+    maxHz: options.maxHz ?? 900,
+    threshold: options.threshold ?? 0.15,
+    glideMs: options.glideMs ?? 8,
+  });
+  const shifter = fx.add('shift', pitchSyncMangler, {
+    pitchSemitones: options.pitchSemitones ?? 7,
+    formantShift: options.formantShift ?? 0,
+    smoothGrains: options.smoothGrains ?? 0.25,
+    mix: 1,
+  });
+  const envelope = fx.add('transition', slewControl, {
+    riseSamples: options.riseSamples ?? 240,
+    fallSamples: options.fallSamples ?? 96,
+  });
+  const blend = fx.add('blend', linearBlend, { mix: 0 });
+  fx.connect(fx.inputs.audio, tracker.inputs.audio);
+  fx.connect(fx.inputs.audio, shifter.inputs.audio);
+  fx.connect(tracker.outputs.freqHz, shifter.inputs.detectedHz);
+  fx.connect(tracker.outputs.gate, envelope.inputs.cv);
+  fx.connect(envelope.outputs.out, blend.inputs.mix);
+  fx.connect(fx.inputs.audio, blend.inputs.a);
+  fx.connect(shifter.outputs.out, blend.inputs.b);
+  fx.connect(blend.outputs.out, fx.outputs.audio);
+  fx.expose('Voiced', {
+    pitchSemitones: [shifter.parameters.pitchSemitones, { label: 'Pitch', unit: 'st' }],
+    formantShift: [shifter.parameters.formantShift, { label: 'Formant', unit: 'st' }],
+    smoothGrains: [shifter.parameters.smoothGrains, { label: 'Smooth' }],
+    threshold: [tracker.parameters.threshold, { label: 'Pitch threshold' }],
+  });
   return fx;
 }

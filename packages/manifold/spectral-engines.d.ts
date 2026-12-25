@@ -56,6 +56,21 @@ export interface FilterBankEngineOptions {
   ) => DeviceStage | null | undefined;
 }
 
+export interface VoicedShiftEngineOptions {
+  readonly id?: string;
+  readonly name?: string;
+  readonly minHz?: number;
+  readonly maxHz?: number;
+  readonly threshold?: number;
+  readonly glideMs?: number;
+  readonly pitchSemitones?: number;
+  readonly formantShift?: number;
+  readonly smoothGrains?: number;
+  readonly riseSamples?: number;
+  readonly fallSamples?: number;
+}
+export declare function createVoicedShiftEngine(options?: VoicedShiftEngineOptions): EffectDevice;
+
 export interface HarmonicShifterEngineOptions {
   readonly id?: string;
   readonly name?: string;

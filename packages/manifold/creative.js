@@ -122,6 +122,7 @@ export {
   createTimeScrubEngine,
   createVocoderEngine,
   createFilterBankEngine,
+  createVoicedShiftEngine,
   createHarmonicShifterEngine,
   createTonewheelEngine,
   prepareTonewheelMap,
