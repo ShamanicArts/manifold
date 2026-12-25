@@ -117,6 +117,7 @@ export {
   createDynamicEqEngine,
   createPhaserEngine,
   createChorusEngine,
+  createRotaryCabinetEngine,
   createFlangerEngine,
   createTimeScrubEngine,
   createVocoderEngine,

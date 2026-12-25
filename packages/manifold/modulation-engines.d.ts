@@ -95,3 +95,41 @@ export declare function createPhaserEngine(options?: PhaserEngineOptions): Effec
 export declare function createChorusEngine(options?: ChorusEngineOptions): EffectDevice;
 export declare function createFlangerEngine(options?: FlangerEngineOptions): EffectDevice;
 export declare function createTimeScrubEngine(options?: TimeScrubEngineOptions): EffectDevice;
+
+/** The drum and horn each have their own free-running motor. */
+export interface RotaryRotorOptions {
+  /** Free-running rate in Hz, 0.05 to 20. */
+  readonly slowHz?: number;
+  /** Maximum rate from slowHz to 20 Hz. */
+  readonly fastHz?: number;
+  /** Asymmetric one-pole slide times in samples, each from 1 to 96000. */
+  readonly riseSamples?: number;
+  readonly fallSamples?: number;
+  /** Rotation radius, 0 to 1 metre. Zero disables motion of the delay taps. */
+  readonly radiusM?: number;
+  /** Centre-to-microphone distance. Both path extremes must be in [0.1, 4] m. */
+  readonly distanceM?: number;
+  /** Gain modulation depth, 0 to 0.5. Peak gain is one. */
+  readonly directivity?: number;
+  /** Band level, 0 to 1. */
+  readonly level?: number;
+}
+
+export interface RotaryCabinetEngineOptions {
+  readonly id?: string;
+  readonly name?: string;
+  /** Common target between slow (0, default) and fast (1). */
+  readonly speed?: number;
+  /** Fourth-order Linkwitz-Riley crossover, 80 to 4000 Hz. Default 800. */
+  readonly crossoverHz?: number;
+  readonly horn?: RotaryRotorOptions;
+  readonly drum?: RotaryRotorOptions;
+}
+
+/**
+ * Mono-summed input, opposed stereo microphones. Exposes speed, horn and drum.
+ * Motor rate and delay each use the preceding 32-frame modulation latch.
+ */
+export declare function createRotaryCabinetEngine(
+  options?: RotaryCabinetEngineOptions,
+): EffectDevice;

@@ -352,3 +352,14 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+
+import { createRotaryCabinetEngine, type RotaryCabinetEngineOptions } from '@shamanicarts/manifold';
+const cabinetSettings: RotaryCabinetEngineOptions = {
+  speed: 0.7,
+  horn: { fastHz: 6.5 },
+  drum: { fallSamples: 35000 },
+};
+const cabinet = wideEffect.add('cabinet', createRotaryCabinetEngine(cabinetSettings));
+wideEffect.chain(wideEffect.inputs.audio, cabinet, wideEffect.outputs.audio);
+// @ts-expect-error Rotor inertia uses samples.
+createRotaryCabinetEngine({ horn: { riseSeconds: 0.3 } });

@@ -12,12 +12,17 @@
 import { createEffect } from './device.js';
 import {
   biquad,
+  cvMix,
   delayTap,
   fixedGain,
+  gain,
   lfo,
   linearBlend,
   microLooper,
+  modulatedGain,
+  slewControl,
   spectralFreeze,
+  stereoWidener,
 } from './device-primitives.js';
 
 export const PHASER_PRESETS = Object.freeze({
@@ -540,5 +545,120 @@ export function createTimeScrubEngine(options = {}) {
       });
     }
   }
+  return fx;
+}
+
+// The route table scales amounts by the destination's full parameter span,
+// even when a tap reserves a smaller ring buffer than its 4000 ms maximum.
+const LFO_RATE_SPAN_HZ = 20 - 0.05;
+const TAP_SPAN_MS = 4000;
+const MS_PER_METRE = 1000 / 343;
+
+function bounded(key, value, min, max) {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new RangeError(`${key} must be between ${min} and ${max}`);
+  }
+  return value;
+}
+
+const hornDefaults = {
+  slowHz: 0.7,
+  fastHz: 7,
+  riseSamples: 7480,
+  fallSamples: 11760,
+  radiusM: 0.19,
+  distanceM: 1.28,
+  directivity: 0.23,
+  level: 1,
+};
+const drumDefaults = {
+  slowHz: 0.51,
+  fastHz: 5,
+  riseSamples: 23680,
+  fallSamples: 35840,
+  radiusM: 0.24,
+  distanceM: 1.51,
+  directivity: 0.15,
+  level: 1,
+};
+
+/**
+ * Split the mono input with a fourth-order Linkwitz-Riley crossover. Each
+ * rotor drives two opposite virtual microphones. First-order path lengths
+ * D ± r sin(θ) approximate far-field motion, with gain highest at the
+ * nearer mic. The shared speed command preserves both rotor phases.
+ * The two inertia filters use samples. Motor rate and tap delay each use
+ * the previous 32-frame CV latch, while amplitude follows the audio-rate sine.
+ */
+export function createRotaryCabinetEngine(options = {}) {
+  const fx = createEffect({
+    id: options.id ?? 'manifold-rotary-cabinet',
+    name: options.name ?? 'Manifold Rotary Cabinet',
+  });
+  const freqHz = bounded('crossoverHz', options.crossoverHz ?? 800, 80, 4000);
+  const offset = bounded('speed', options.speed ?? 0, 0, 1);
+  const command = fx.add('gear', cvMix, { offset });
+  const mono = fx.add('mono', stereoWidener, { width: 0, monoLow: 'Off' });
+  fx.chain(fx.inputs.audio, mono);
+  const paths = [];
+
+  function addRotor(id, mode, defaults) {
+    const settings = options[id] ?? {};
+    const read = (key, lo, hi) => bounded(`${id}.${key}`, settings[key] ?? defaults[key], lo, hi);
+    const slow = read('slowHz', 0.05, 20);
+    const fast = read('fastHz', slow, 20);
+    const radius = read('radiusM', 0, 1);
+    // Leave headroom in the fixed 12 ms ring at both extremes of motion.
+    const distance = read('distanceM', radius + 0.1, 4 - radius);
+    const depth = read('directivity', 0, 0.5);
+    const filter = { mode, freqHz, q: Math.SQRT1_2, mix: 1 };
+    const first = fx.add(id + 'Cut1', biquad, filter);
+    const second = fx.add(id + 'Cut2', biquad, filter);
+    const band = fx.add(id + 'Level', gain, { level: read('level', 0, 1) });
+    fx.chain(mono, first, second, band);
+
+    const mass = fx.add(id + 'Mass', slewControl, {
+      riseSamples: read('riseSamples', 1, 96000),
+      fallSamples: read('fallSamples', 1, 96000),
+    });
+    fx.connect(command.outputs.out, mass.inputs.cv);
+    const motor = fx.add(id + 'Rotor', lfo, { waveform: 'Sine', rate: slow });
+    fx.modSource(id + 'Target', mass.outputs.out, { bipolar: false, label: id + ' speed' });
+    fx.modRoute(id + 'Target', motor.parameters.rate, {
+      amount: (fast - slow) / LFO_RATE_SPAN_HZ,
+      bipolar: false,
+    });
+    fx.modSource(id + 'Angle', motor.outputs.out, { bipolar: true, label: id + ' direction' });
+    for (const [side, phase, pan] of [
+      ['Left', 'out', -1],
+      ['Right', 'inv', 1],
+    ]) {
+      const mic = fx.add(id + side + 'Mic', delayTap, {
+        config: { maxDelayMs: 12 },
+        delayMs: distance * MS_PER_METRE,
+        mode: 'Varispeed',
+        smoothMs: 0.62,
+        mix: 1,
+      });
+      fx.modRoute(id + 'Angle', mic.parameters.delayMs, {
+        amount: (pan * radius * MS_PER_METRE) / TAP_SPAN_MS,
+        bipolar: true,
+      });
+      const lobe = fx.add(id + side + 'Lobe', modulatedGain, { base: 1 - depth, depth });
+      fx.connect(motor.outputs[phase], lobe.inputs.cv);
+      fx.chain(band, mic, lobe);
+      paths.push([lobe, 1, pan]);
+    }
+    return band;
+  }
+
+  const horn = addRotor('horn', 'Highpass', hornDefaults);
+  const drum = addRotor('drum', 'Lowpass', drumDefaults);
+  fx.expose('Cabinet', {
+    speed: [command.parameters.offset, { label: 'Motor', min: 0, max: 1 }],
+    horn: [horn.parameters.level, { label: 'Horn', min: 0, max: 1 }],
+    drum: [drum.parameters.level, { label: 'Drum', min: 0, max: 1 }],
+  });
+  fx.chain(fx.mix('microphones', paths), fx.outputs.audio);
   return fx;
 }

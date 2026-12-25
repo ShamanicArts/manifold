@@ -309,6 +309,7 @@ export {
   TIME_SCRUB_PRESETS,
   createPhaserEngine,
   createChorusEngine,
+  createRotaryCabinetEngine,
   createFlangerEngine,
   createTimeScrubEngine,
 } from './modulation-engines.js';
@@ -319,6 +320,8 @@ export type {
   TimeScrubPresetName,
   PhaserEngineOptions,
   ChorusEngineOptions,
+  RotaryCabinetEngineOptions,
+  RotaryRotorOptions,
   FlangerEngineOptions,
   TimeScrubEngineOptions,
 } from './modulation-engines.js';

@@ -670,6 +670,7 @@ export {
   TIME_SCRUB_PRESETS,
   createPhaserEngine,
   createChorusEngine,
+  createRotaryCabinetEngine,
   createFlangerEngine,
   createTimeScrubEngine,
 } from './modulation-engines.js';
