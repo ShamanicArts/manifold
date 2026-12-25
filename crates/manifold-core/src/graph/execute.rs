@@ -213,7 +213,7 @@ impl ExecutionPlan {
                     if spec.outputs.iter().any(|p| p.signal == SignalKind::Midi) {
                         let mut custom_buf = [(0usize, EventKind::AllNotesOff); 32];
                         let emitted = node.drain_midi_output(&mut custom_buf);
-                        for &(port, ev) in &custom_buf[..emitted] {
+                        for &(port, ev) in custom_buf[..emitted].iter().rev() {
                             self.push_midi_children(index, port, &[ev]);
                         }
                     }
@@ -1791,7 +1791,8 @@ impl ExecutionPlan {
                     }
                     self.scratch_pool[current_slot] = current_scratch;
                     if custom_midi_count > 0 {
-                        for &(port, ev) in &custom_midi[..custom_midi_count] {
+                        self.midi_stack.clear();
+                        for &(port, ev) in custom_midi[..custom_midi_count].iter().rev() {
                             self.push_midi_children(index, port, &[ev]);
                         }
                         self.drain_midi_stack(0);
