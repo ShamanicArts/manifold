@@ -491,10 +491,16 @@ fn apply_warp(mode: usize, p: f32, warp: f32, dt: f32) -> (f32, f32) {
             };
             (wp, 1.0)
         }
-        // 4: Flip — mirror-flip phase trajectory around warp pivot
+        // 4: Flip — full-cycle bipolar mirror (traverses 0..1 forward on [0, pivot)
+        // and 1..0 backward on [pivot, 1): C0 continuous and zero-DC for every
+        // zero-mean wavetable, eliminating full-wave rectification DC rail lock).
         4 => {
-            let pivot = (0.5 + 0.45 * w).clamp(0.05, 0.95);
-            let wp = if p < pivot { p } else { (1.0 - p).max(0.0) };
+            let pivot = (0.5 + 0.42 * w).clamp(0.08, 0.92);
+            let wp = if p < pivot {
+                p / pivot
+            } else {
+                ((1.0 - p) / (1.0 - pivot)).clamp(0.0, 1.0)
+            };
             (wp, 1.0)
         }
         // 5: Fold — C-infinity periodic integer-harmonic phase fold (zero cycle-wrap discontinuity)
@@ -532,6 +538,9 @@ pub struct WavetableOsc {
     decimator: Decimator4x,
     prev_pm: f32,
     was_oversampled: bool,
+    dc_r: f32,
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
 }
 
 impl WavetableOsc {
@@ -540,6 +549,8 @@ impl WavetableOsc {
         let _ = builtin_bank();
         let sr = sample_rate.max(1.0);
         let smooth = (1.0 - (-1.0 / (0.005 * sr)).exp()).clamp(1e-5, 1.0);
+        // ~10 Hz 1-pole DC blocker for asymmetric warp/PM modes (prevents DC rail-locking downstream filters)
+        let dc_r = (1.0 - TAU * 10.0 / sr).clamp(0.95, 0.9999);
         let mut target = DEFAULTS;
         for (i, &v) in initial.iter().enumerate() {
             let _ = set_value(&mut target, i as u32, v);
@@ -560,6 +571,9 @@ impl WavetableOsc {
             decimator: Decimator4x::new(),
             prev_pm: 0.0,
             was_oversampled: false,
+            dc_r,
+            dc_x: [0.0; 2],
+            dc_y: [0.0; 2],
         };
         osc.seed_phases();
         osc
@@ -675,6 +689,8 @@ impl WavetableOsc {
         self.decimator.reset();
         self.prev_pm = 0.0;
         self.was_oversampled = false;
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
         self.seed_phases();
     }
 
@@ -750,6 +766,8 @@ impl WavetableOsc {
             if self.was_oversampled {
                 self.decimator.reset();
                 self.was_oversampled = false;
+                self.dc_x = [0.0; 2];
+                self.dc_y = [0.0; 2];
             }
             self.prev_pm = 0.0;
             out_l[..frames].fill(0.0);
@@ -760,6 +778,8 @@ impl WavetableOsc {
             || (pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4));
         if use_os4 != self.was_oversampled {
             self.decimator.reset();
+            self.dc_x = [0.0; 2];
+            self.dc_y = [0.0; 2];
             self.was_oversampled = use_os4;
         }
         let eval_sr = if use_os4 {
@@ -784,6 +804,10 @@ impl WavetableOsc {
                 1 => 1.0 / (1.0 - 0.88 * self.warp.abs()).max(0.12),
                 2 => 1.45 * (1.0 + self.warp.abs() * 6.0),
                 3 => 1.0 + self.warp.abs() * 5.0,
+                4 => {
+                    let pivot = (0.5 + 0.42 * self.warp).clamp(0.08, 0.92);
+                    1.0 / pivot.min(1.0 - pivot)
+                }
                 5 => PI * ((1.0 + self.warp.abs() * 2.5).floor() + 1.0),
                 _ => 1.0,
             };
@@ -854,8 +878,12 @@ impl WavetableOsc {
                     *slot = [acc_l * gain, acc_r * gain];
                 }
                 let [dl, dr] = self.decimator.process(sub);
-                out_l[i] = dl;
-                out_r[i] = dr;
+                let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                self.dc_x = [dl, dr];
+                self.dc_y = [yl, yr];
+                out_l[i] = yl;
+                out_r[i] = yr;
             }
         }
     }
@@ -955,20 +983,29 @@ mod tests {
             "5-voice stereo unison must create wide L/R field: diff_rms={diff_rms}"
         );
 
-        // All 7 warp modes stay finite and audible
-        for mode in 0..NUM_WARP_MODES {
-            let mut wi = DEFAULTS;
-            wi[2] = 0.5;
-            wi[3] = mode as f32;
-            wi[4] = 0.7;
-            let mut wosc = WavetableOsc::new(sr, wi);
-            let (mut wl, mut wr) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
-            wosc.process_planar(None, [&mut wl, &mut wr]);
-            let rms = (wl.iter().map(|s| s * s).sum::<f32>() / 1024.0).sqrt();
-            assert!(
-                rms > 0.1 && wl.iter().all(|s| s.is_finite()),
-                "Warp mode {mode} failed: rms={rms}"
-            );
+        // All 7 warp modes stay finite, audible, and DC-free across HollowGlass & BasicShapes
+        for table in [0.0f32, 6.0f32] {
+            for mode in 0..NUM_WARP_MODES {
+                let mut wi = DEFAULTS;
+                wi[0] = table;
+                wi[2] = 0.5;
+                wi[3] = mode as f32;
+                wi[4] = 0.4;
+                let mut wosc = WavetableOsc::new(sr, wi);
+                let (mut wl, mut wr) = (vec![0.0f32; 8192], vec![0.0f32; 8192]);
+                wosc.process_planar(None, [&mut wl, &mut wr]);
+                let tail = &wl[4096..];
+                let mean = tail.iter().copied().sum::<f32>() / tail.len() as f32;
+                let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+                assert!(
+                    rms > 0.1 && wl.iter().all(|s| s.is_finite()),
+                    "Table {table} warp mode {mode} failed: rms={rms}"
+                );
+                assert!(
+                    mean.abs() < 0.02,
+                    "Table {table} warp mode {mode} leaked DC: mean={mean}"
+                );
+            }
         }
 
         // Built-in & custom wavetable export_wavetable readback works chunked

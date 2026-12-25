@@ -2022,8 +2022,15 @@ impl ExecutionPlan {
                     }
                 }
             }
-            let sig_inputs = self.nodes[index].signal_inputs;
-            let num_ports = self.nodes[index].sources.len();
+            let node_ref = &self.nodes[index];
+            let param_modulated = |param_id: u32| -> bool {
+                node_ref
+                    .modulated
+                    .iter()
+                    .any(|&slot| node_ref.parameter_ports[slot].0 == param_id)
+            };
+            let sig_inputs = node_ref.signal_inputs;
+            let num_ports = node_ref.sources.len();
             for port in 0..num_ports {
                 let Some((src, _)) = self.nodes[index].sources[port] else {
                     continue;
@@ -2040,30 +2047,48 @@ impl ExecutionPlan {
                     true
                 } else {
                     match &self.nodes[index].kernel {
-                        Kernel::LinearBlend { mix } => match port {
-                            0 => *mix < 1.0 - 1e-6,
-                            1 => *mix > 1e-6,
-                            _ => true,
-                        },
+                        Kernel::LinearBlend { mix } => {
+                            if param_modulated(0) {
+                                true
+                            } else {
+                                match port {
+                                    0 => *mix < 1.0 - 1e-6,
+                                    1 => *mix > 1e-6,
+                                    _ => true,
+                                }
+                            }
+                        }
                         Kernel::AudioSwitch(sw) => {
-                            let m = sw.mix();
-                            let tgt = sw.target_parameter(0).unwrap_or(0.0);
-                            match port {
-                                0 => m < 1.0 - 1e-4 || tgt < 0.5,
-                                1 => m > 1e-4 || tgt >= 0.5,
-                                _ => true,
+                            let select_cv = self.nodes[index]
+                                .sources
+                                .get(2)
+                                .is_some_and(Option::is_some);
+                            if select_cv || param_modulated(0) {
+                                true
+                            } else {
+                                let m = sw.mix();
+                                let tgt = sw.target_parameter(0).unwrap_or(0.0);
+                                match port {
+                                    0 => m < 1.0 - 1e-4 || tgt < 0.5,
+                                    1 => m > 1e-4 || tgt >= 0.5,
+                                    _ => true,
+                                }
                             }
                         }
                         Kernel::Crossfader(st) => {
-                            let mix_zero = st.current[2] <= 1e-6 && st.target[2] <= 1e-6;
-                            let mix_full =
-                                st.current[2] >= 1.0 - 1e-6 && st.target[2] >= 1.0 - 1e-6;
-                            let full_a = st.current[0] <= -0.9999 && st.target[0] <= -0.9999;
-                            let full_b = st.current[0] >= 0.9999 && st.target[0] >= 0.9999;
-                            match port {
-                                0 => !(mix_full && full_b),
-                                1 => !(mix_zero || full_a),
-                                _ => true,
+                            if param_modulated(0) || param_modulated(2) {
+                                true
+                            } else {
+                                let mix_zero = st.current[2] <= 1e-6 && st.target[2] <= 1e-6;
+                                let mix_full =
+                                    st.current[2] >= 1.0 - 1e-6 && st.target[2] >= 1.0 - 1e-6;
+                                let full_a = st.current[0] <= -0.9999 && st.target[0] <= -0.9999;
+                                let full_b = st.current[0] >= 0.9999 && st.target[0] >= 0.9999;
+                                match port {
+                                    0 => !(mix_full && full_b),
+                                    1 => !(mix_zero || full_a),
+                                    _ => true,
+                                }
                             }
                         }
                         Kernel::Gain {
@@ -2071,18 +2096,31 @@ impl ExecutionPlan {
                             current,
                             muted,
                             ..
-                        } => !((*muted || target.abs() <= 1e-7) && current.abs() <= 1e-7),
+                        } => {
+                            if *muted {
+                                false
+                            } else if param_modulated(0) {
+                                true
+                            } else {
+                                !(target.abs() <= 1e-7 && current.abs() <= 1e-7)
+                            }
+                        }
                         Kernel::FixedGain { gain } => gain.abs() > 1e-7,
                         Kernel::Sum2 { gain_a, gain_b } => match port {
-                            0 => gain_a.abs() > 1e-7,
-                            1 => gain_b.abs() > 1e-7,
+                            0 => gain_a.abs() > 1e-7 || param_modulated(0),
+                            1 => gain_b.abs() > 1e-7 || param_modulated(1),
                             _ => true,
                         },
                         Kernel::Mixer(st) => {
-                            if st.master.abs() <= 1e-7 && st.target_master.abs() <= 1e-7 {
+                            let master_active = param_modulated(0)
+                                || st.master.abs() > 1e-7
+                                || st.target_master.abs() > 1e-7;
+                            if !master_active {
                                 false
                             } else if port < st.gains.len() {
-                                st.gains[port].abs() > 1e-7 || st.target_gains[port].abs() > 1e-7
+                                param_modulated((1 + port) as u32)
+                                    || st.gains[port].abs() > 1e-7
+                                    || st.target_gains[port].abs() > 1e-7
                             } else {
                                 true
                             }

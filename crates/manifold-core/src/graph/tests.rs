@@ -1863,3 +1863,144 @@ fn universal_idle_sleep_skips_silent_finite_tail_fx_and_wakes_on_audio() {
         "FX should wake immediately on non-silent audio (peak={peak})"
     );
 }
+
+#[test]
+fn idle_sleep_preserves_cv_only_adsr_envelope_across_blocks() {
+    // CV-only ADSR (inputs.audio unwired, outputs.level -> ModulatedGain.cv)
+    // must NEVER sleep or reset between blocks when idle_sleep is enabled.
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let build = || {
+        let graph = GraphDescription {
+            nodes: vec![
+                node(1, NodeKind::InputRaw),
+                node(2, NodeKind::ControlValue { value: 1.0 }),
+                node(3, NodeKind::AdsrEnvelope),
+                node(
+                    4,
+                    NodeKind::ModulatedGain {
+                        base: 0.0,
+                        depth: 1.0,
+                    },
+                ),
+                node(5, NodeKind::Output),
+            ],
+            connections: vec![
+                edge(2, 3, gate_port),
+                Connection {
+                    from: 3,
+                    output_port: 1, // level (Control)
+                    to: 4,
+                    input_port: 1, // cv
+                },
+                edge(1, 4, 0),
+                edge(4, 5, 0),
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 128).unwrap();
+        assert!(plan.set_parameter(3, 0, 0.15)); // 150 ms slow attack
+        assert!(plan.set_parameter(3, 2, 0.9)); // sustain 0.9
+        plan
+    };
+
+    let mut plan_off = build();
+    let mut plan_on = build();
+    plan_on.set_idle_sleep(true);
+
+    let dc = [1.0f32; 128];
+    let mut last_off = 0.0f32;
+    let mut last_on = 0.0f32;
+    for _ in 0..80 {
+        let [out_off, _] = process(&mut plan_off, &dc, &dc);
+        let [out_on, _] = process(&mut plan_on, &dc, &dc);
+        for (a, b) in out_off.iter().zip(out_on.iter()) {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "CV-only ADSR diverged under idle_sleep: off={a}, on={b}"
+            );
+        }
+        last_off = out_off[127];
+        last_on = out_on[127];
+    }
+    assert!(
+        last_on > 0.85 && (last_on - last_off).abs() < 1e-6,
+        "slow-attack CV-only ADSR must climb cleanly under idle_sleep: on={last_on}, off={last_off}"
+    );
+}
+
+#[test]
+fn idle_sleep_keeps_cv_modulated_linear_blend_and_mixer_branches_active() {
+    let blend_kind = NodeKind::LinearBlend { mix: 0.0 };
+    let blend_mix_port = blend_kind.signal_input_count()
+        + blend_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 0)
+            .unwrap();
+    let mixer_kind = NodeKind::Mixer {
+        inputs: 2,
+        gains: vec![0.0; 2],
+        pans: vec![0.0; 2],
+        master: 1.0,
+    };
+    let mix_gain_port = mixer_kind.signal_input_count()
+        + mixer_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 1)
+            .unwrap();
+    let build = || {
+        let graph = GraphDescription {
+            nodes: vec![
+                node(1, NodeKind::InputRaw),
+                node(2, NodeKind::Svf),
+                node(3, NodeKind::ControlValue { value: 1.0 }),
+                node(4, NodeKind::LinearBlend { mix: 0.0 }),
+                node(5, mixer_kind.clone()),
+                node(6, NodeKind::Output),
+            ],
+            connections: vec![
+                edge(1, 2, 0),
+                edge(1, 4, 0),
+                edge(2, 4, 1),
+                edge(3, 4, blend_mix_port),
+                edge(4, 5, 0),
+                edge(3, 5, mix_gain_port),
+                edge(5, 6, 0),
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 128).unwrap();
+        assert!(plan.set_parameter(2, 0, 220.0)); // lowpass cutoff
+        assert!(plan.set_parameter(5, 1, 0.0)); // static input1Gain = 0, overridden by CV
+        plan
+    };
+
+    let mut plan_off = build();
+    let mut plan_on = build();
+    plan_on.set_idle_sleep(true);
+
+    let tone: Vec<f32> = (0..128)
+        .map(|i| (std::f32::consts::TAU * 880.0 * i as f32 / 48_000.0).sin() * 0.5)
+        .collect();
+    let mut last_on = vec![0.0f32; 128];
+    for _ in 0..4 {
+        let [out_off, _] = process(&mut plan_off, &tone, &tone);
+        let [out_on, _] = process(&mut plan_on, &tone, &tone);
+        for (a, b) in out_off.iter().zip(out_on.iter()) {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "CV-modulated blend/mixer branch diverged under idle_sleep: off={a}, on={b}"
+            );
+        }
+        last_on = out_on;
+    }
+    let peak = last_on.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak > 0.02,
+        "CV-modulated blend/mixer branch must stay awake and audible (peak={peak})"
+    );
+}

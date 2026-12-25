@@ -273,14 +273,32 @@ impl GraphDescription {
             let signal_inputs = self.nodes[index].kind.signal_input_count();
             let modulated = Vec::with_capacity(parameter_ports.len());
             let input_aligners = (0..sources[index].len()).map(|_| None).collect();
-            let has_audio_in = (0..signal_inputs).any(|port| {
+            let has_connected_audio_in = (0..signal_inputs).any(|port| {
                 matches!(
                     self.nodes[index].kind.input_signal(port),
                     SignalKind::Audio | SignalKind::Ambisonics
-                )
+                ) && sources[index][port].is_some()
             });
             let has_midi_in = (0..signal_inputs)
                 .any(|port| self.nodes[index].kind.input_signal(port) == SignalKind::Midi);
+            let has_non_audio_out = (0..self.nodes[index].kind.output_port_count()).any(|port| {
+                matches!(
+                    self.nodes[index].kind.output_port_signal(port),
+                    Some(SignalKind::Control | SignalKind::Midi | SignalKind::Partials)
+                )
+            });
+            let is_generator_or_env = matches!(
+                self.nodes[index].kind,
+                NodeKind::AdsrEnvelope
+                    | NodeKind::AdEnvelope
+                    | NodeKind::Oscillator { .. }
+                    | NodeKind::PulseOscillator { .. }
+                    | NodeKind::ExtendedOscillator { .. }
+                    | NodeKind::VoiceSynth
+                    | NodeKind::FeedbackZone { .. }
+            );
+            let is_custom_without_tail = matches!(self.nodes[index].kind, NodeKind::Custom { .. })
+                && kernel.custom_tail_samples().is_none();
             let is_boundary = matches!(
                 self.nodes[index].kind,
                 NodeKind::InputRaw
@@ -304,8 +322,14 @@ impl GraphDescription {
                         .flatten()
                         .any(|b| b.node == self.nodes[index].id)
                 });
-            let is_audio_fx =
-                has_audio_in && !has_midi_in && !always_active && !processing_root && !is_boundary;
+            let is_audio_fx = has_connected_audio_in
+                && !has_midi_in
+                && !has_non_audio_out
+                && !is_generator_or_env
+                && !is_custom_without_tail
+                && !always_active
+                && !processing_root
+                && !is_boundary;
             let idle_tail_samples = if is_audio_fx {
                 match &self.nodes[index].kind {
                     NodeKind::Delay { max_delay_ms } => Some(
