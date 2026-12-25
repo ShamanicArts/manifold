@@ -75,6 +75,7 @@ export {
   createTimeScrubEngine,
   createVocoderEngine,
   createFilterBankEngine,
+  createVoicedShiftEngine,
   createHarmonicShifterEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,
@@ -129,6 +130,7 @@ export type {
   HarmonicShifterPresetName,
   VocoderEngineOptions,
   FilterBankEngineOptions,
+  VoicedShiftEngineOptions,
   HarmonicShifterEngineOptions,
 } from './engines.js';
 export { createRack } from './rack.js';

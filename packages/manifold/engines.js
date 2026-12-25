@@ -680,5 +680,6 @@ export {
   HARMONIC_SHIFTER_PRESETS,
   createVocoderEngine,
   createFilterBankEngine,
+  createVoicedShiftEngine,
   createHarmonicShifterEngine,
 } from './spectral-engines.js';

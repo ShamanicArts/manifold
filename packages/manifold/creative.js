@@ -121,6 +121,7 @@ export {
   createTimeScrubEngine,
   createVocoderEngine,
   createFilterBankEngine,
+  createVoicedShiftEngine,
   createHarmonicShifterEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,

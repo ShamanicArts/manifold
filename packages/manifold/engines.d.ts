@@ -329,6 +329,7 @@ export {
   HARMONIC_SHIFTER_PRESETS,
   createVocoderEngine,
   createFilterBankEngine,
+  createVoicedShiftEngine,
   createHarmonicShifterEngine,
 } from './spectral-engines.js';
 export type {
@@ -337,5 +338,6 @@ export type {
   HarmonicShifterPresetName,
   VocoderEngineOptions,
   FilterBankEngineOptions,
+  VoicedShiftEngineOptions,
   HarmonicShifterEngineOptions,
 } from './spectral-engines.js';
