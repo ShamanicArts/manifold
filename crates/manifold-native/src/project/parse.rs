@@ -738,6 +738,8 @@ impl NativeProject {
                     && !(kind == "modulated-svf" && id == 4)
                     && !(kind == "lfo" && (2..=5).contains(&id))
                     && !(kind == "compressor" && id == 11)
+                    && !(kind == "euclidean-seq" && id == 12)
+                    && !(kind == "turing-machine" && id == 10)
                     && !(kind == "phase-vocoder" && id == 5)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));
