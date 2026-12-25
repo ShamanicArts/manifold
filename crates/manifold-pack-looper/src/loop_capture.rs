@@ -820,4 +820,48 @@ mod tests {
         assert!((out_l[0] - 0.45).abs() < 1e-6);
         assert_eq!(out_l, out_r);
     }
+
+    #[test]
+    fn full_capacity_retrospective_staged_snapshot_with_32_frame_blocks() {
+        for capacity in [512usize, 4096] {
+            let mut capture = LoopCapture::new_retrospective(capacity as f32, 1.0).unwrap();
+            assert_eq!(capture.capacity(), capacity);
+            let mut out_l = [0.0_f32; 32];
+            let mut out_r = [0.0_f32; 32];
+            for block in 0..(capacity / 32) {
+                let mut in_l = [0.0_f32; 32];
+                let mut in_r = [0.0_f32; 32];
+                for i in 0..32 {
+                    let v = (block * 32 + i + 1) as f32;
+                    in_l[i] = v;
+                    in_r[i] = -v;
+                }
+                capture.process_planar([&in_l, &in_r], [&mut out_l, &mut out_r]);
+            }
+            assert!(capture.begin_staged_snapshot_recent(capacity));
+            let sentinel = [-9999.0_f32; 32];
+            for _ in 0..32 {
+                capture.process_planar([&sentinel, &sentinel], [&mut out_l, &mut out_r]);
+                if capture.staged_status() == Some(true) {
+                    break;
+                }
+            }
+            assert_eq!(capture.staged_status(), Some(true));
+            let staged = capture.take_staged().unwrap();
+            assert_eq!(staged.len(), capacity * 2);
+            for frame in 0..capacity {
+                let expected = (frame + 1) as f32;
+                assert_eq!(
+                    staged[frame * 2],
+                    expected,
+                    "cap={capacity} frame={frame} left overwritten"
+                );
+                assert_eq!(
+                    staged[frame * 2 + 1],
+                    -expected,
+                    "cap={capacity} frame={frame} right overwritten"
+                );
+            }
+        }
+    }
 }

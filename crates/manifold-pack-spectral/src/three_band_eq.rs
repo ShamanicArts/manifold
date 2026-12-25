@@ -49,6 +49,15 @@ struct Coeffs {
 
 impl Coeffs {
     fn normalized(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
+        if !a0.is_finite() || a0.abs() < 1e-12 {
+            return Self {
+                b0: 1.0,
+                b1: 0.0,
+                b2: 0.0,
+                a1: 0.0,
+                a2: 0.0,
+            };
+        }
         Self {
             b0: b0 / a0,
             b1: b1 / a0,
@@ -59,7 +68,9 @@ impl Coeffs {
     }
     fn peak(sr: f32, freq: f32, q: f32, db: f32) -> Self {
         let a = 10.0_f32.powf(db / 40.0);
-        let w0 = 2.0 * PI * freq.clamp(20.0, 20_000.0) / sr;
+        let max_freq = (0.49 * sr).min(20_000.0);
+        let min_freq = 20.0_f32.min(max_freq);
+        let w0 = 2.0 * PI * freq.clamp(min_freq, max_freq) / sr;
         let cos = w0.cos();
         let alpha = w0.sin() / (2.0 * q.clamp(0.2, 50.0));
         Self::normalized(
@@ -73,7 +84,9 @@ impl Coeffs {
     }
     fn shelf(sr: f32, freq: f32, db: f32, high: bool) -> Self {
         let a = 10.0_f32.powf(db / 40.0);
-        let w0 = 2.0 * PI * freq.clamp(20.0, 20_000.0) / sr;
+        let max_freq = (0.49 * sr).min(20_000.0);
+        let min_freq = 20.0_f32.min(max_freq);
+        let w0 = 2.0 * PI * freq.clamp(min_freq, max_freq) / sr;
         let cos = w0.cos();
         let alpha = w0.sin() / 2.0 * a.sqrt();
         if high {
@@ -97,9 +110,14 @@ impl Coeffs {
         }
     }
     fn process(self, x: f32, state: &mut State) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let y = self.b0 * x + self.b1 * state.x1 + self.b2 * state.x2
             - self.a1 * state.y1
             - self.a2 * state.y2;
+        if !y.is_finite() {
+            *state = State::default();
+            return 0.0;
+        }
         state.x2 = state.x1;
         state.x1 = x;
         state.y2 = state.y1;
@@ -337,5 +355,31 @@ mod tests {
         }
         assert_eq!(left, silence);
         assert!(eq.state[0].iter().all(|state| state.y1 == 0.0));
+    }
+
+    #[test]
+    fn high_shelf_near_or_above_nyquist_stays_finite_at_low_sample_rates() {
+        for sr in [22_050.0_f32, 32_000.0] {
+            let mut eq = LegacyEq::new(
+                sr,
+                [0.0, 120.0, 0.0, 8_000.0, 0.7, -10.97, 16_000.0, 0.0, 1.0],
+            );
+            let input: Vec<f32> = (0..1024)
+                .map(|i| (2.0 * PI * 440.0 * i as f32 / sr).sin() * 0.5)
+                .collect();
+            let mut out_l = vec![0.0_f32; 1024];
+            let mut out_r = vec![0.0_f32; 1024];
+            for _ in 0..8 {
+                eq.process_planar([&input, &input], [&mut out_l, &mut out_r]);
+                assert!(
+                    out_l.iter().all(|s| s.is_finite() && s.abs() < 4.0),
+                    "sr={sr}: non-finite or exploding left output"
+                );
+                assert!(
+                    out_r.iter().all(|s| s.is_finite() && s.abs() < 4.0),
+                    "sr={sr}: non-finite or exploding right output"
+                );
+            }
+        }
     }
 }

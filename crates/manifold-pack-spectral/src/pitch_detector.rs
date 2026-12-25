@@ -178,13 +178,14 @@ impl PitchDetector {
             return;
         }
 
+        let lo = f64::from(self.min_hz.min(self.max_hz));
+        let hi = f64::from(self.min_hz.max(self.max_hz));
         let rate = self.sample_rate / self.decimation as f64;
-        let min_tau = ((rate / f64::from(self.max_hz.max(self.min_hz + 20.0))).floor() as usize)
+        let min_tau = ((rate / hi.max(lo + 20.0)).floor() as usize)
             // One lag of margin, so a pitch at the limit still gets interpolated.
             .saturating_sub(1)
             .clamp(4, MAX_PERIOD - 3);
-        let max_tau =
-            ((rate / f64::from(self.min_hz)).ceil() as usize).clamp(min_tau + 2, MAX_PERIOD - 1);
+        let max_tau = ((rate / lo).ceil() as usize).clamp(min_tau + 2, MAX_PERIOD - 1);
 
         // Difference function + cumulative mean normalized difference (CMNDF)
         self.cmndf[0] = 1.0;
@@ -253,8 +254,7 @@ impl PitchDetector {
             best_tau as f64
         };
 
-        let hz =
-            (rate / refined_tau.max(2.0)).clamp(f64::from(self.min_hz), f64::from(self.max_hz));
+        let hz = (rate / refined_tau.max(2.0)).clamp(lo, hi);
         self.detected_hz = hz;
         self.confidence = (1.0 - self.cmndf[best_tau]).clamp(0.0, 1.0);
         self.voiced_gate = if self.confidence > 0.55 { 1.0 } else { 0.0 };
@@ -381,6 +381,41 @@ mod tests {
                     "{hz} Hz at {sample_rate}: {found}, {cents} cents"
                 );
                 assert_eq!(node.meter_band(3), Some(1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_min_max_hz_does_not_panic_at_48k_and_192k() {
+        for sample_rate in [48_000.0f32, 192_000.0] {
+            for (min_hz, max_hz) in [(250.0f32, 200.0f32), (250.0, 250.0)] {
+                let mut pd = PitchDetector::new(sample_rate, [min_hz, max_hz, 0.18, 2.0]);
+                let frames = 8192;
+                let sig: Vec<f32> = (0..frames)
+                    .map(|i| (std::f32::consts::TAU * 220.0 * i as f32 / sample_rate).sin() * 0.5)
+                    .collect();
+                let mut f_out = vec![0.0f32; frames];
+                let mut m_out = vec![0.0f32; frames];
+                let mut c_out = vec![0.0f32; frames];
+                let mut g_out = vec![0.0f32; frames];
+                pd.process_block(
+                    &[&sig],
+                    Some(&mut f_out),
+                    Some(&mut m_out),
+                    Some(&mut c_out),
+                    Some(&mut g_out),
+                );
+                assert!(f_out.iter().all(|v| v.is_finite()));
+                assert!(m_out.iter().all(|v| v.is_finite()));
+                assert!(c_out.iter().all(|v| v.is_finite()));
+                assert!(g_out.iter().all(|v| v.is_finite()));
+                let lo = min_hz.min(max_hz);
+                let hi = min_hz.max(max_hz);
+                assert!(
+                    (lo - 1.0..=hi + 1.0).contains(&f_out[frames - 1]),
+                    "sr={sample_rate}, range=({min_hz}, {max_hz}), got {}",
+                    f_out[frames - 1]
+                );
             }
         }
     }

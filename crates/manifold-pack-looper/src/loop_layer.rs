@@ -151,6 +151,7 @@ struct Commit {
     requested: usize,
     target: usize,
     copied: usize,
+    rescued: usize,
     start: usize,
     overdub: bool,
 }
@@ -257,11 +258,42 @@ impl LoopBuffer {
             requested,
             target,
             copied: 0,
+            rescued: 0,
             start: ring.start_of_recent(requested),
             overdub,
         });
         self.bars = bars;
         true
+    }
+    /// Copy any pending commit frames sourced from `ring.write_index()` before
+    /// a new capture sample overwrites that ring slot.
+    pub fn preserve_before_write(&mut self, ring: &CaptureRing) {
+        let Some(job) = self.commit.as_mut() else {
+            return;
+        };
+        let capacity = ring.capacity();
+        let write_idx = ring.write_index();
+        let offset = (write_idx + capacity - job.start) % capacity;
+        if offset >= job.requested || offset < job.rescued {
+            return;
+        }
+        let next = 1 - self.active;
+        let mut frame = offset;
+        while frame < job.target {
+            if frame >= job.copied {
+                for channel in 0..2 {
+                    let incoming = ring.sample(write_idx, channel);
+                    let previous = if job.overdub && self.length > 0 {
+                        self.loops[self.active][(frame % self.length) * 2 + channel]
+                    } else {
+                        0.0
+                    };
+                    self.loops[next][frame * 2 + channel] = previous + incoming;
+                }
+            }
+            frame += job.requested;
+        }
+        job.rescued = offset + 1;
     }
     /// Copy up to `COPY_PER_BLOCK` frames of a pending commit. Returns
     /// `Swapped` on the block that completes it.
@@ -273,6 +305,9 @@ impl LoopBuffer {
         let next = 1 - self.active;
         let capacity = ring.capacity();
         for frame in job.copied..end {
+            if frame % job.requested < job.rescued {
+                continue;
+            }
             let source = (job.start + frame % job.requested) % capacity;
             for channel in 0..2 {
                 let incoming = ring.sample(source, channel);
@@ -517,6 +552,7 @@ impl LoopLayer {
         }
     }
     pub fn write_capture(&mut self, left: f32, right: f32) {
+        self.buffer.preserve_before_write(&self.capture);
         self.capture.write(left, right);
     }
     pub fn capture_peak(&self, start_ago: usize, end_ago: usize) -> f32 {
@@ -1160,5 +1196,60 @@ mod tests {
             !other.transfer_from(&mut next),
             "different capacity keeps its own storage"
         );
+    }
+
+    #[test]
+    fn full_capacity_commit_on_32_frame_block_preserves_oldest_frames() {
+        // 1.0 s at 8 kHz = 8_000 frames; 120 bpm -> 16_000 frames/bar -> 0.5 bars = 8_000 frames (exact capacity).
+        let mut node = LoopLayerNode::new(8_000.0, 1.0).unwrap();
+        assert!(node.set_parameter(0, 120.0));
+        let cap = node.capacity();
+        assert_eq!(cap, 8_000);
+
+        // Fill the retrospective ring to exact capacity in 32-frame blocks.
+        let mut sample_idx = 0usize;
+        while sample_idx < cap {
+            node.begin_block();
+            for _ in 0..32 {
+                let v = (sample_idx + 1) as f32;
+                node.process_sample([v, -v], 0.0, 0.0, 0.0, 0.0);
+                sample_idx += 1;
+            }
+        }
+
+        // Fire a full-capacity retrospective commit on frame 0 of a 32-frame block
+        // while new sentinel audio (-9999.0) streams into the ring.
+        node.begin_block();
+        for frame in 0..32 {
+            let commit = if frame == 0 { 0.5 } else { 0.0 };
+            node.process_sample([-9999.0, -9999.0], commit, 0.0, 0.0, 0.0);
+        }
+
+        // Continue processing 32-frame blocks with sentinel audio until commit swaps.
+        for _ in 0..8 {
+            node.begin_block();
+            for _ in 0..32 {
+                node.process_sample([-9999.0, -9999.0], 0.0, 0.0, 0.0, 0.0);
+            }
+            if node.layer().length() == cap {
+                break;
+            }
+        }
+
+        assert_eq!(node.layer().length(), cap);
+        for frame in 0..cap {
+            let expected = (frame + 1) as f32;
+            let got_l = node.layer().buffer.sample(frame, 0);
+            let got_r = node.layer().buffer.sample(frame, 1);
+            assert_eq!(
+                got_l, expected,
+                "frame {frame} left was overwritten (expected {expected}, got {got_l})"
+            );
+            assert_eq!(
+                got_r, -expected,
+                "frame {frame} right was overwritten (expected {}, got {got_r})",
+                -expected
+            );
+        }
     }
 }

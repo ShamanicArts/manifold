@@ -673,6 +673,7 @@ impl CustomNode for SineBankNode {
         self.bank.target_parameter(id)
     }
     fn reset(&mut self) {
+        self.seen_rev = 0;
         self.bank.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
@@ -1583,5 +1584,83 @@ mod tests {
         assert!(host.meter(handle, 0).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS - 1).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS).is_nan());
+    }
+
+    #[test]
+    fn sine_bank_prepare_matches_spec_defaults_and_reset_invalidates_seen_rev() {
+        let factory = sine_bank_factory();
+        let node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        for p in &factory.spec().parameters {
+            let actual = node.parameter_target(p.id);
+            assert_eq!(
+                actual,
+                Some(p.default),
+                "sine-bank param {} ({}) mismatch",
+                p.id,
+                p.name
+            );
+        }
+
+        // Process rev=1 partial set (880 Hz) through ModuleHost, then overwrite via resource
+        // (zero partials -> silence), reset, and verify re-sending rev=1 is NOT skipped.
+        let mut host = host();
+        let handle = host.create("manifold/sine-bank", "{}", 48_000.0, 128);
+        assert_ne!(handle, 0);
+
+        let mut set_880 = PartialSet {
+            fundamental: 880.0,
+            count: 1,
+            ..PartialSet::default()
+        };
+        set_880.partials[0] = Partial {
+            frequency: 880.0,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
+        let write_partials = |h: &mut ModuleHost| {
+            let ptr = h.input_ptr(handle, 1, 0);
+            assert!(!ptr.is_null());
+            let buf = unsafe { std::slice::from_raw_parts_mut(ptr, PARTIALS_BLOCK_FLOATS) };
+            pack_partial_set(&set_880, 1, buf);
+        };
+
+        write_partials(&mut host);
+        assert_eq!(host.process(handle, 128), 1);
+        let first: Vec<f32> =
+            unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 128) }.to_vec();
+        assert!(first.iter().any(|s| s.abs() > 0.05));
+
+        // Replace bank partials directly via resource (zero partials -> silence).
+        let rptr = host.resource_buffer(2);
+        let rbuf = unsafe { std::slice::from_raw_parts_mut(rptr, 2) };
+        rbuf[0] = 440.0;
+        rbuf[1] = 0.0;
+        assert_eq!(
+            host.receive_resource(handle, 0, resource::PARTIAL_SET, 2, 0),
+            1
+        );
+
+        // Reset must invalidate seen_rev so the same rev=1 wire reloads 880 Hz.
+        host.reset(handle);
+        write_partials(&mut host);
+        assert_eq!(host.process(handle, 128), 1);
+        let after_reset: Vec<f32> =
+            unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 128) }.to_vec();
+        assert!(
+            after_reset.iter().any(|s| s.abs() > 0.05),
+            "expected re-sent rev=1 partials to reload after reset"
+        );
+        let max_diff = first
+            .iter()
+            .zip(after_reset.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "expected identical output after reset + rev=1 reload, max_diff={max_diff}"
+        );
     }
 }

@@ -299,8 +299,10 @@ impl CustomNodeFactory for SampleRegionFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let mut player = SampleRegion::new(sr);
+        player.set_parameter(8, 0.08);
         Ok(Box::new(SampleRegionNode {
-            player: SampleRegion::new(sr),
+            player,
             source_rate: sr,
             pending_upload: None,
             pos_buf: vec![0.0; max_frames],
@@ -498,8 +500,10 @@ impl CustomNodeFactory for SampleInstrumentFactory {
         sr: f32,
         _max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let mut instrument = SampleInstrument::new(sr);
+        instrument.set_parameter(9, 0.08);
         Ok(Box::new(SampleInstrumentNode {
-            instrument: SampleInstrument::new(sr),
+            instrument,
             pending_upload: None,
         }))
     }
@@ -923,3 +927,39 @@ manifold_node::export_node_module!(
     sample_instrument_factory,
     sample_slicer_factory
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_sampler_nodes_match_spec_defaults() {
+        let region_factory = sample_region_factory();
+        let region = region_factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        for p in &region_factory.spec().parameters {
+            assert_eq!(
+                region.parameter_target(p.id),
+                Some(p.default),
+                "sample-region param {} ({}) mismatch",
+                p.id,
+                p.name
+            );
+        }
+
+        let inst_factory = sample_instrument_factory();
+        let inst = inst_factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        for p in &inst_factory.spec().parameters {
+            assert_eq!(
+                inst.parameter_target(p.id),
+                Some(p.default),
+                "sample-instrument param {} ({}) mismatch",
+                p.id,
+                p.name
+            );
+        }
+    }
+}

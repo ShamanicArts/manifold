@@ -106,6 +106,11 @@ pub struct PitchSyncMangler {
     param_smooth: f64,
     diff_l: [AllpassStage; 4],
     diff_r: [AllpassStage; 4],
+    dc_r: f32,
+    dc_x1_l: f32,
+    dc_y1_l: f32,
+    dc_x1_r: f32,
+    dc_y1_r: f32,
 }
 
 impl PitchSyncMangler {
@@ -165,6 +170,11 @@ impl PitchSyncMangler {
                 AllpassStage::new(331, 0.54),
                 AllpassStage::new(463, 0.52),
             ],
+            dc_r: (-2.0 * PI * 12.0 / sr).exp() as f32,
+            dc_x1_l: 0.0,
+            dc_y1_l: 0.0,
+            dc_x1_r: 0.0,
+            dc_y1_r: 0.0,
         };
         for (id, &v) in params.iter().enumerate() {
             s.set_parameter(id as u32, v);
@@ -250,6 +260,10 @@ impl PitchSyncMangler {
         for ap in &mut self.diff_r {
             ap.reset();
         }
+        self.dc_x1_l = 0.0;
+        self.dc_y1_l = 0.0;
+        self.dc_x1_r = 0.0;
+        self.dc_y1_r = 0.0;
     }
 
     /// Sequentially track the fundamental glottal-pulse epoch on the 550 Hz low-passed
@@ -355,6 +369,10 @@ impl PitchSyncMangler {
                 // Keep ring clear on wake and skip all TD-PSOLA work while silent
                 let has_active_grain = self.grains.iter().any(|g| g.active);
                 if !has_active_grain {
+                    self.dc_x1_l = 0.0;
+                    self.dc_y1_l = 0.0;
+                    self.dc_x1_r = 0.0;
+                    self.dc_y1_r = 0.0;
                     out_l.fill(0.0);
                     if let Some(ref mut r) = out_r {
                         r.fill(0.0);
@@ -474,6 +492,10 @@ impl PitchSyncMangler {
                 }
                 self.smear_initialized = false;
                 self.epoch_initialized = false;
+                self.dc_x1_l = 0.0;
+                self.dc_y1_l = 0.0;
+                self.dc_x1_r = 0.0;
+                self.dc_y1_r = 0.0;
                 out_l[i] = xl;
                 if let Some(ref mut r) = out_r {
                     r[i] = xr;
@@ -641,6 +663,28 @@ impl PitchSyncMangler {
                 wr = wr * (1.0 - diff_amt * 0.65) + dr * (diff_amt * 0.65);
             }
 
+            // ~12 Hz 1-pole DC blocker on wet PSOLA output removes positive-crest Hann bias.
+            let dc_l = wl - self.dc_x1_l + self.dc_r * self.dc_y1_l;
+            if dc_l.is_finite() {
+                self.dc_x1_l = wl;
+                self.dc_y1_l = dc_l;
+                wl = dc_l;
+            } else {
+                self.dc_x1_l = 0.0;
+                self.dc_y1_l = 0.0;
+                wl = 0.0;
+            }
+            let dc_r = wr - self.dc_x1_r + self.dc_r * self.dc_y1_r;
+            if dc_r.is_finite() {
+                self.dc_x1_r = wr;
+                self.dc_y1_r = dc_r;
+                wr = dc_r;
+            } else {
+                self.dc_x1_r = 0.0;
+                self.dc_y1_r = 0.0;
+                wr = 0.0;
+            }
+
             out_l[i] = dry * xl + eff_mix * wl;
             if let Some(ref mut r) = out_r {
                 r[i] = dry * xr + eff_mix * wr;
@@ -744,7 +788,14 @@ mod tests {
         assert!(out_l.iter().all(|v| v.is_finite()));
         let steady = &out_l[4096..];
         let rms = (steady.iter().map(|v| v * v).sum::<f32>() / steady.len() as f32).sqrt();
-        assert!(rms > 0.1, "expected strong +24st output, rms={rms}");
+        // After DC blocking removes the positive-crest Hann DC bias, pure AC RMS at +24st
+        // (formant-preserving on a 220+440 Hz tone) is ~0.078.
+        assert!(rms > 0.05, "expected audible +24st AC output, rms={rms}");
+        let mean = steady.iter().copied().sum::<f32>() / steady.len() as f32;
+        assert!(
+            mean.abs() < 0.02,
+            "expected DC-clean +24st output, mean={mean}"
+        );
         // Measure 2nd-derivative click spikes (a hard grain steal creates d2 > 0.15)
         let mut max_d2 = 0.0f32;
         for w in steady.windows(3) {
@@ -874,5 +925,54 @@ mod tests {
                 "shift=+{shift_st}st HNR collapsed to {hnr:.2} dB (expected > 14 dB)"
             );
         }
+    }
+
+    #[test]
+    fn pitch_sync_mangler_extreme_pitch_formant_stays_dc_clean() {
+        let sr = 48_000.0;
+        let frames = 24_000;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr).sin() * 0.5)
+            .collect();
+        let det = vec![220.0f32; frames];
+
+        let mut m = PitchSyncMangler::new(sr, [23.44, -8.90, 0.928, 0.0, 1.0, 0.0, 60.0, 0.0, 1.0]);
+        let mut out_l = vec![0.0f32; frames];
+        let mut out_r = vec![0.0f32; frames];
+        {
+            let mut outs = [&mut out_l[..], &mut out_r[..]];
+            m.process_planar(
+                &[&input, &input],
+                Some(&det),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &mut outs,
+            );
+        }
+        assert!(out_l.iter().all(|v| v.is_finite()));
+        assert!(out_r.iter().all(|v| v.is_finite()));
+        let steady_l = &out_l[8192..];
+        let steady_r = &out_r[8192..];
+        let mean_l = steady_l.iter().copied().sum::<f32>() / steady_l.len() as f32;
+        let mean_r = steady_r.iter().copied().sum::<f32>() / steady_r.len() as f32;
+        let rms_l = (steady_l.iter().map(|v| v * v).sum::<f32>() / steady_l.len() as f32).sqrt();
+        assert!(
+            rms_l > 0.005,
+            "expected audible mangler AC output, rms={rms_l}"
+        );
+        assert!(
+            mean_l.abs() < 0.02 && mean_r.abs() < 0.02,
+            "pitch-sync-mangler leaked DC: mean_l={mean_l}, mean_r={mean_r}"
+        );
+
+        m.reset();
+        assert_eq!(m.dc_x1_l, 0.0);
+        assert_eq!(m.dc_y1_l, 0.0);
+        assert_eq!(m.dc_x1_r, 0.0);
+        assert_eq!(m.dc_y1_r, 0.0);
     }
 }

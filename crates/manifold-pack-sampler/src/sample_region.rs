@@ -465,12 +465,7 @@ impl SampleRegion {
         self.unison_voice_gains = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     }
 
-    fn read_at(&self, position: f64) -> [f32; 2] {
-        let frames = self.stereo.len() / 2;
-        let position = position.clamp(0.0, (frames - 1) as f64);
-        let first = position.floor() as usize;
-        let second = (first + 1).min(frames - 1);
-        let frac = (position - first as f64) as f32;
+    fn lerp_frames(&self, first: usize, second: usize, frac: f32) -> [f32; 2] {
         let mut output = [0.0; 2];
         for (channel, sample) in output.iter_mut().enumerate() {
             let a = self.stereo[first * 2 + channel];
@@ -480,6 +475,37 @@ impl SampleRegion {
         output
     }
 
+    fn read_in_region(
+        &self,
+        position: f64,
+        region_start: usize,
+        region_end: usize,
+        wrap_end: bool,
+    ) -> [f32; 2] {
+        if position < region_start as f64 {
+            // Pre-roll before loop_start in forward playback: stay within [0, region_start].
+            let pos = position.clamp(0.0, region_start as f64);
+            let first = (pos.floor() as usize).min(region_start);
+            let second = (first + 1).min(region_start);
+            let frac = (pos - first as f64) as f32;
+            return self.lerp_frames(first, second, frac);
+        }
+        let max_pos = if wrap_end {
+            (region_end + 1) as f64
+        } else {
+            region_end as f64
+        };
+        let pos = position.clamp(region_start as f64, max_pos);
+        let first = (pos.floor() as usize).min(region_end);
+        let frac = (pos - first as f64).clamp(0.0, 1.0) as f32;
+        let second = if first >= region_end {
+            if wrap_end { region_start } else { region_end }
+        } else {
+            first + 1
+        };
+        self.lerp_frames(first, second, frac)
+    }
+
     fn render_voice(&self, mut position: f64, increment: f64) -> ([f32; 2], f64, bool) {
         let frames = self.stereo.len() / 2;
         let region_start = ((frames - 1) as f64 * self.loop_start as f64).floor() as usize;
@@ -487,11 +513,18 @@ impl SampleRegion {
         if region_start >= region_end {
             return ([0.0; 2], position, false);
         }
-        position = position.clamp(0.0, (frames - 1) as f64);
+        let upper_bound = if self.one_shot {
+            (frames - 1) as f64
+        } else {
+            frames as f64
+        };
+        position = position.clamp(0.0, upper_bound);
         let window = region_end - region_start + 1;
         let fade = ((self.crossfade * window as f32).round() as usize).min(window - 1);
-        let seam = if self.reverse {
-            position < (region_start + fade) as f64
+        let seam = if fade == 0 {
+            false
+        } else if self.reverse {
+            position <= (region_start + fade - 1) as f64
         } else {
             position >= (region_end + 1 - fade) as f64
         };
@@ -509,14 +542,19 @@ impl SampleRegion {
             let mix = (seam_offset / fade as f64).clamp(0.0, 1.0) as f32;
             let tail_gain = (mix * std::f32::consts::FRAC_PI_2).cos();
             let head_gain = (mix * std::f32::consts::FRAC_PI_2).sin();
-            let tail = self.read_at(position);
-            let head = self.read_at(other_position);
+            let tail = self.read_in_region(position, region_start, region_end, false);
+            let head = self.read_in_region(other_position, region_start, region_end, false);
             [
                 tail[0] * tail_gain + head[0] * head_gain,
                 tail[1] * tail_gain + head[1] * head_gain,
             ]
         } else {
-            self.read_at(position)
+            self.read_in_region(
+                position,
+                region_start,
+                region_end,
+                !self.one_shot && fade == 0,
+            )
         };
         position += if self.reverse { -increment } else { increment };
         let mut active = true;
@@ -525,19 +563,19 @@ impl SampleRegion {
                 if self.one_shot {
                     active = false;
                 } else {
-                    position = region_end as f64
-                        - fade as f64
-                        - (region_start as f64 - position - 1.0).rem_euclid((window - fade) as f64);
+                    let period = (window - fade) as f64;
+                    position =
+                        region_start as f64 + (position - region_start as f64).rem_euclid(period);
                 }
             }
-        } else if position > region_end as f64 {
-            if self.one_shot {
+        } else if self.one_shot {
+            if position > region_end as f64 {
                 active = false;
-            } else {
-                position = region_start as f64
-                    + fade as f64
-                    + (position - region_end as f64 - 1.0).rem_euclid((window - fade) as f64);
             }
+        } else if position >= (region_end + 1) as f64 {
+            let period = (window - fade) as f64;
+            position = (region_start + fade) as f64
+                + (position - (region_end + 1) as f64).rem_euclid(period);
         }
         (output, position, active)
     }
@@ -750,5 +788,62 @@ mod tests {
         assert!((player.sample_peak(0, 2) - 0.8).abs() < 1e-6);
         assert!((player.sample_peak(2, 4) - 0.1).abs() < 1e-6);
         assert_eq!(player.sample_peak(4, 8), 0.0);
+    }
+
+    #[test]
+    fn half_rate_loop_stays_strictly_inside_loop_region() {
+        // 10 frames: sentinels outside [2..=5], gentle positive values inside [2..=5].
+        let mut pcm = Vec::with_capacity(20);
+        for frame in 0..10 {
+            let v = if frame < 2 {
+                -10.0
+            } else if frame <= 5 {
+                0.1 * (frame - 1) as f32 // 0.1, 0.2, 0.3, 0.4
+            } else {
+                10.0
+            };
+            pcm.push(v);
+            pcm.push(v);
+        }
+        let center = std::f32::consts::FRAC_1_SQRT_2;
+        let max_in_region = 0.4 * std::f32::consts::SQRT_2 * center; // allows equal-power seam gain
+
+        for &reverse in &[false, true] {
+            for &crossfade in &[0.0_f32, 0.25] {
+                let mut player = SampleRegion::new(8_000.0);
+                assert!(player.load_stereo(pcm.clone(), 8_000.0));
+                assert!(player.set_parameter(0, 0.5)); // 0.5x rate
+                assert!(player.set_parameter(1, if reverse { 1.0 } else { 0.0 }));
+                assert!(player.set_parameter(3, 2.0 / 9.0)); // play_start = frame 2
+                assert!(player.set_parameter(4, 2.0 / 9.0)); // loop_start = frame 2
+                assert!(player.set_parameter(5, 5.0 / 9.0)); // loop_end = frame 5
+                assert!(player.set_parameter(8, crossfade));
+                player.trigger();
+
+                for step in 0..48 {
+                    let s = player.process_sample();
+                    assert!(
+                        s[0] >= 0.0 && s[0] <= max_in_region + 1e-5,
+                        "reverse={reverse}, crossfade={crossfade}, step={step}: leaked out-of-region sample {}",
+                        s[0]
+                    );
+                    assert_eq!(s[0], s[1]);
+                }
+            }
+        }
+
+        // Full-sample loop (loop_end = 1.0) at 0.5x must wrap cleanly without sticking at frames - 1.
+        let mut full = SampleRegion::new(8_000.0);
+        assert!(full.load_stereo(vec![0., 0., 1., 1., 2., 2., 3., 3.], 8_000.0));
+        assert!(full.set_parameter(0, 0.5));
+        full.trigger();
+        let seq: Vec<f32> = (0..10).map(|_| full.process_sample()[0] / center).collect();
+        let expected = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 1.5, 0.0, 0.5];
+        for (idx, (a, b)) in seq.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "full-sample 0.5x step {idx}: got {a}, expected {b}"
+            );
+        }
     }
 }

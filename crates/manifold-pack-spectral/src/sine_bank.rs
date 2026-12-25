@@ -6,7 +6,7 @@ pub use manifold_node::protocol::partials::{MAX_PARTIALS, Partial, PartialSet};
 
 const MAX_UNISON: usize = 8;
 pub const PARAM_COUNT: usize = 11;
-pub const DEFAULTS: [f32; PARAM_COUNT] = [440.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+pub const DEFAULTS: [f32; PARAM_COUNT] = [440.0, 0.8, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 pub struct SineBank {
     sample_rate: f64,
@@ -27,6 +27,9 @@ pub struct SineBank {
     unison_gains: [f32; MAX_UNISON],
     last_requested_unison: usize,
     previous_sync: f32,
+    dc_r: f32,
+    dc_x1: [f32; 2],
+    dc_y1: [f32; 2],
 }
 
 impl SineBank {
@@ -61,6 +64,9 @@ impl SineBank {
             unison_gains: [0.0; MAX_UNISON],
             last_requested_unison: 1,
             previous_sync: 0.0,
+            dc_r: (-TAU * 12.0 / rate).exp() as f32,
+            dc_x1: [0.0; 2],
+            dc_y1: [0.0; 2],
         };
         node.reset();
         node
@@ -115,6 +121,22 @@ impl SineBank {
         }
         self.last_requested_unison = 1;
         self.current_partial_amplitudes.fill(0.0);
+        self.dc_x1 = [0.0; 2];
+        self.dc_y1 = [0.0; 2];
+    }
+
+    #[inline]
+    fn block_dc(&mut self, channel: usize, x: f32) -> f32 {
+        let y = x - self.dc_x1[channel] + self.dc_r * self.dc_y1[channel];
+        if y.is_finite() {
+            self.dc_x1[channel] = x;
+            self.dc_y1[channel] = y;
+            y
+        } else {
+            self.dc_x1[channel] = 0.0;
+            self.dc_y1[channel] = 0.0;
+            0.0
+        }
     }
 
     pub fn process_planar(&mut self, sync: Option<&[f32]>, output: [&mut [f32]; 2]) {
@@ -138,6 +160,8 @@ impl SineBank {
             }
         }
         if self.target[2] < 0.5 || active == 0 {
+            self.dc_x1 = [0.0; 2];
+            self.dc_y1 = [0.0; 2];
             left.fill(0.0);
             right.fill(0.0);
             return;
@@ -204,6 +228,8 @@ impl SineBank {
 
         if settled {
             if self.current_amplitude <= 1e-6 {
+                self.dc_x1 = [0.0; 2];
+                self.dc_y1 = [0.0; 2];
                 left.fill(0.0);
                 right.fill(0.0);
                 return;
@@ -296,11 +322,24 @@ impl SineBank {
             } else {
                 0.0
             };
-            for frame in 0..frames {
-                let l = left[frame] * scale;
-                let r = right[frame] * scale;
-                left[frame] = if l.is_finite() { l } else { 0.0 };
-                right[frame] = if r.is_finite() { r } else { 0.0 };
+            if drive_active {
+                for frame in 0..frames {
+                    let l = left[frame] * scale;
+                    let r = right[frame] * scale;
+                    let l = if l.is_finite() { l } else { 0.0 };
+                    let r = if r.is_finite() { r } else { 0.0 };
+                    left[frame] = self.block_dc(0, l);
+                    right[frame] = self.block_dc(1, r);
+                }
+            } else {
+                self.dc_x1 = [0.0; 2];
+                self.dc_y1 = [0.0; 2];
+                for frame in 0..frames {
+                    let l = left[frame] * scale;
+                    let r = right[frame] * scale;
+                    left[frame] = if l.is_finite() { l } else { 0.0 };
+                    right[frame] = if r.is_finite() { r } else { 0.0 };
+                }
             }
             return;
         }
@@ -403,14 +442,23 @@ impl SineBank {
             } else {
                 0.0
             };
-            left[frame] = stereo[0] * unison_normalizer * self.current_amplitude;
-            right[frame] = stereo[1] * unison_normalizer * self.current_amplitude;
-            if !left[frame].is_finite() {
-                left[frame] = 0.0;
+            let mut out_l = stereo[0] * unison_normalizer * self.current_amplitude;
+            let mut out_r = stereo[1] * unison_normalizer * self.current_amplitude;
+            if !out_l.is_finite() {
+                out_l = 0.0;
             }
-            if !right[frame].is_finite() {
-                right[frame] = 0.0;
+            if !out_r.is_finite() {
+                out_r = 0.0;
             }
+            if drive_active {
+                out_l = self.block_dc(0, out_l);
+                out_r = self.block_dc(1, out_r);
+            } else {
+                self.dc_x1 = [0.0; 2];
+                self.dc_y1 = [0.0; 2];
+            }
+            left[frame] = out_l;
+            right[frame] = out_r;
         }
     }
 }
@@ -507,5 +555,55 @@ mod tests {
         bank.process_planar(None, [&mut left, &mut right]);
         assert_eq!(left, right);
         assert!(left.iter().any(|value| value.abs() > 0.01));
+    }
+
+    #[test]
+    fn driven_biased_sine_bank_stays_dc_clean_and_resets_blocker() {
+        let sr = 48_000.0;
+        let mut params = DEFAULTS;
+        params[0] = 220.0;
+        params[1] = 0.8;
+        params[6] = 13.524; // drive
+        params[7] = 2.0; // hard-clip shape
+        params[8] = 0.228; // driveBias
+        params[9] = 0.964; // driveMix
+        let mut bank = SineBank::new(sr, params);
+        let mut set = PartialSet {
+            fundamental: 220.0,
+            count: 1,
+            ..PartialSet::default()
+        };
+        set.partials[0] = Partial {
+            frequency: 220.0,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
+        assert!(bank.load_partials(set));
+
+        let total = 24_000;
+        let mut out_l = vec![0.0_f32; total];
+        let mut out_r = vec![0.0_f32; total];
+        for start in (0..total).step_by(128) {
+            let end = (start + 128).min(total);
+            bank.process_planar(None, [&mut out_l[start..end], &mut out_r[start..end]]);
+        }
+        assert!(out_l.iter().all(|v| v.is_finite()));
+        assert!(out_r.iter().all(|v| v.is_finite()));
+        let steady_l = &out_l[8_000..];
+        let steady_r = &out_r[8_000..];
+        let mean_l = steady_l.iter().copied().sum::<f32>() / steady_l.len() as f32;
+        let mean_r = steady_r.iter().copied().sum::<f32>() / steady_r.len() as f32;
+        let rms_l = (steady_l.iter().map(|v| v * v).sum::<f32>() / steady_l.len() as f32).sqrt();
+        assert!(rms_l > 0.1, "expected audible driven output, rms={rms_l}");
+        assert!(
+            mean_l.abs() < 0.02 && mean_r.abs() < 0.02,
+            "driven biased sine-bank leaked DC: mean_l={mean_l}, mean_r={mean_r}"
+        );
+
+        // Reset clears DC blocker history cleanly.
+        bank.reset();
+        assert_eq!(bank.dc_x1, [0.0; 2]);
+        assert_eq!(bank.dc_y1, [0.0; 2]);
     }
 }
