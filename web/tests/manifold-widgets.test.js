@@ -3252,3 +3252,184 @@ test('PC-025: NODE_RESOURCE.STEREO_PCM JSDoc accurately specifies interleaved st
   );
   assert.equal(/Planar stereo PCM[\s\S]{0,80}STEREO_PCM/.test(jsSrc), false);
 });
+
+function editorControl(slot, label) {
+  const root = slot.children.find((el) => el.getAttribute('role') === 'group');
+  const controls = root.children.flatMap((node) => [node, ...node.children]);
+  const control = controls.find(
+    (node) =>
+      node.getAttribute('aria-label') === label ||
+      (node.tagName === 'BUTTON' && node.textContent === label) ||
+      node.getAttribute('role') === label,
+  );
+  assert.ok(control, `missing editor control ${label}`);
+  return control;
+}
+
+test('MSEG numeric editor validates a whole point, follows the canvas and preserves live drafts', () => {
+  const dom = installMiniDom();
+  try {
+    const el = dom.createElement('div');
+    const editor = dom.createElement('div');
+    const sibling = dom.createElement('p');
+    editor.append(sibling);
+    const edits = [];
+    const mseg = mountMseg(el, {
+      editor,
+      grid: 8,
+      snap: true,
+      loopStart: 1,
+      loopEnd: 2,
+      points: [
+        { x: 0, y: 0 },
+        { x: 0.5, y: 1 },
+        { x: 1, y: 0 },
+      ],
+      onChange: (points) => edits.push(points),
+    });
+    const picker = editorControl(editor, 'Point');
+    const x = editorControl(editor, 'Time');
+    const y = editorControl(editor, 'Level');
+    const curve = editorControl(editor, 'Incoming curve');
+    const apply = editorControl(editor, 'Apply point');
+    const add = editorControl(editor, 'Add point');
+    const remove = editorControl(editor, 'Remove point');
+    const status = editorControl(editor, 'status');
+    assert.equal(status.getAttribute('aria-live'), 'polite');
+    assert.ok(x.disabled && curve.disabled && remove.disabled);
+    picker.value = '1';
+    picker.dispatch('change');
+    assert.equal(x.disabled, false);
+    x.value = '0.62';
+    y.value = '0.25';
+    curve.value = '';
+    apply.click();
+    assert.equal(edits.length, 0);
+    assert.match(status.textContent, /numeric/);
+    curve.value = '-0.75';
+    x.value = '0.99'; // Snaps onto the right endpoint.
+    apply.click();
+    assert.match(status.textContent, /between/);
+    assert.equal(edits.length, 0);
+    x.value = '0.62';
+    mseg.setPlayhead(0.6);
+    mseg.setWaveform([0.4, 0.6]);
+    assert.equal(y.value, '0.25');
+    y.dispatch('keydown', { key: 'Enter' });
+    assert.equal(edits.length, 1);
+    assert.deepEqual(edits[0][1], { x: 0.625, y: 0.25, curve: -0.75 });
+    assert.equal(mseg.toResourceData().data[2], 0.75);
+    assert.equal(x.value, '0.625');
+    edits[0][1].y = 9;
+    assert.equal(mseg.getPoints()[1].y, 0.25);
+    apply.click();
+    assert.equal(edits.length, 1);
+    y.value = '0.75';
+    y.dispatch('keydown', { key: 'Escape' });
+    assert.equal(y.value, '0.25');
+    el.dispatch('keydown', { key: '[' });
+    assert.equal(picker.value, '0');
+    add.click();
+    assert.equal(edits.length, 2);
+    assert.equal(picker.children.length, 4);
+    assert.equal(picker.value, '1');
+    assert.deepEqual([...mseg.toResourceData().meta], [3, 2, 3]);
+    remove.click();
+    assert.deepEqual([...mseg.toResourceData().meta], [2, 1, 2]);
+    assert.equal(edits.length, 3);
+    mseg.setPoints(Array.from({ length: 16 }, (_, i) => ({ x: i / 15, y: i / 15 })));
+    assert.equal(add.disabled, true);
+    assert.equal(picker.children.length, 16);
+    assert.equal(edits.length, 3);
+    mseg.flipVertical();
+    assert.equal(Number(y.value), 1 - 1 / 15);
+    assert.equal(edits.length, 4);
+    mseg.destroy();
+    assert.deepEqual(editor.children, [sibling]);
+    y.value = '0.8';
+    apply.click();
+    el.dispatch('keydown', { key: 'ArrowDown' });
+    assert.equal(edits.length, 4);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('patch pickers connect, replace and disconnect one input while retaining fan-out', () => {
+  const dom = installMiniDom();
+  try {
+    const el = dom.createElement('div');
+    const editor = dom.createElement('div');
+    const edits = [];
+    const bay = mountPatchbay(el, {
+      editor,
+      jacks: [
+        { id: 'cv', label: 'Motion', group: 'A', direction: 'out', signal: 'cv' },
+        { id: 'clock', label: 'Pulse', direction: 'out', signal: 'clock' },
+        { id: 'rate', label: 'Rate', direction: 'in' },
+        { id: 'depth', label: 'Depth', direction: 'in' },
+      ],
+      connections: [],
+      onChange: (c) => edits.push(c),
+    });
+    const source = editorControl(editor, 'Source');
+    const destination = editorControl(editor, 'Destination');
+    const connect = editorControl(editor, 'Connect');
+    const disconnect = editorControl(editor, 'Disconnect input');
+    disconnect.focus = () => {
+      document.activeElement = disconnect;
+    };
+    document.activeElement = connect;
+    const status = editorControl(editor, 'status');
+    assert.equal(disconnect.disabled, true);
+    assert.deepEqual(
+      source.children.map((opt) => opt.value),
+      ['cv', 'clock'],
+    );
+    assert.deepEqual(
+      destination.children.map((opt) => opt.value),
+      ['rate', 'depth'],
+    );
+    assert.match(source.children[0].textContent, /A Motion/);
+    connect.click();
+    assert.equal(document.activeElement, disconnect);
+    connect.click();
+    assert.equal(edits.length, 1);
+    assert.deepEqual(edits[0], [{ from: 'cv', to: 'rate', colour: 'violet' }]);
+    destination.value = 'depth';
+    destination.dispatch('change');
+    connect.click();
+    source.value = 'clock';
+    source.dispatch('change');
+    assert.match(status.textContent, /Depth receives Motion/);
+    assert.equal(connect.textContent, 'Replace cable');
+    connect.click();
+    assert.equal(edits.length, 3);
+    assert.deepEqual(edits[2], [
+      { from: 'cv', to: 'rate', colour: 'violet' },
+      { from: 'clock', to: 'depth', colour: 'green' },
+    ]);
+    assert.match(el.children[0].getAttribute('aria-valuetext'), /Pulse/);
+    edits[2][1].from = 'other';
+    assert.equal(bay.getConnections()[1].from, 'clock');
+    disconnect.click();
+    assert.deepEqual(bay.getConnections(), edits[0]);
+    assert.equal(edits.length, 4);
+    bay.setConnections([{ from: 'clock', to: 'depth' }]);
+    assert.equal(connect.disabled, true);
+    assert.equal(edits.length, 4);
+    el.children[0].dispatch('keydown', { key: 'Delete' });
+    assert.equal(disconnect.disabled, true);
+    assert.equal(edits.length, 5);
+    bay.destroy();
+    assert.equal(editor.children.length, 0);
+    connect.click();
+    assert.equal(edits.length, 5);
+    const empty = mountPatchbay(el, { editor, jacks: [], connections: [] });
+    assert.equal(editorControl(editor, 'Connect').disabled, true);
+    assert.equal(editorControl(editor, 'Disconnect input').disabled, true);
+    empty.destroy();
+  } finally {
+    dom.restore();
+  }
+});

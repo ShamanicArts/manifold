@@ -58,6 +58,9 @@ export interface PatchbayConnection {
 
 /** Contract specification for Patchbay. */
 export interface PatchbaySpec {
+  /** Optional separate container for source and destination pickers. */
+  editor?: HTMLElement;
+  title?: string;
   width?: number;
   height?: number;
   jacks?: readonly PatchbayJack[];
