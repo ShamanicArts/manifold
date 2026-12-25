@@ -2921,3 +2921,121 @@ fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_typed_note_on_zero_velocity_releases_cleanly_and_tiny_velocity_triggers() {
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "midi-input").unwrap();
+    ws.add(5, "midi-output").unwrap();
+    ws.connect(1, "out", 3, "in").unwrap();
+    ws.connect(4, "out", 5, "midi").unwrap();
+    let bytes = ws.to_project_json().unwrap();
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000., 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let make_note_on = |time: u32, key: i16, velocity: f64| clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key,
+        velocity,
+    };
+
+    let on_normal = make_note_on(0, 60, 0.8);
+    let on_zero = make_note_on(16, 60, 0.0);
+    let on_tiny = make_note_on(32, 64, 0.001);
+    let ptrs = vec![
+        &on_normal.header as *const clap_event_header,
+        &on_zero.header as *const clap_event_header,
+        &on_tiny.header as *const clap_event_header,
+    ];
+    let in_events = clap_input_events {
+        ctx: &ptrs as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+
+    let mut captured: Vec<(u16, u32, i16, f64)> = Vec::new();
+    unsafe extern "C" fn capture_all_notes(
+        list: *const clap_output_events,
+        header: *const clap_event_header,
+    ) -> bool {
+        let out = unsafe { &mut *((*list).ctx as *mut Vec<(u16, u32, i16, f64)>) };
+        let h = unsafe { &*header };
+        if h.type_ == CLAP_EVENT_NOTE_ON || h.type_ == CLAP_EVENT_NOTE_OFF {
+            let note = unsafe { &*(header as *const clap_event_note) };
+            out.push((h.type_, h.time, note.key, note.velocity));
+        }
+        true
+    }
+    let out_events = clap_output_events {
+        ctx: &mut captured as *mut _ as *mut c_void,
+        try_push: Some(capture_all_notes),
+    };
+    let in_l = [0.0f32; 128];
+    let in_r = [0.0f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 128,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: &out_events,
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+
+    assert_eq!(captured.len(), 3, "captured={captured:?}");
+    assert_eq!(captured[0].0, CLAP_EVENT_NOTE_ON);
+    assert_eq!(captured[0].1, 0);
+    assert_eq!(captured[0].2, 60);
+    assert!(captured[0].3 > 0.7);
+    // Velocity-0 NoteOn normalizes consistently to NoteOff (no stuck note).
+    assert_eq!(captured[1].0, CLAP_EVENT_NOTE_OFF);
+    assert_eq!(captured[1].1, 16);
+    assert_eq!(captured[1].2, 60);
+    assert_eq!(captured[1].3, 0.0);
+    // Tiny positive velocity (0.001) must clamp to >= 1/127 and remain NoteOn.
+    assert_eq!(captured[2].0, CLAP_EVENT_NOTE_ON);
+    assert_eq!(captured[2].1, 32);
+    assert_eq!(captured[2].2, 64);
+    assert!(captured[2].3 > 0.0);
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}

@@ -409,11 +409,57 @@ fn segment_curve_at(points: &[AutomationPoint], ppq: f64) -> AutomationCurveKind
     curve
 }
 
+const BAKE_TOLERANCE: f32 = 5e-5;
+const BAKE_MAX_DEPTH: u8 = 6;
+
+fn bake_clipped_segment(
+    a: AutomationPoint,
+    b: AutomationPoint,
+    from_ppq: f64,
+    to_ppq: f64,
+    out: &mut Vec<AutomationPoint>,
+) {
+    if !from_ppq.is_finite() || !to_ppq.is_finite() || to_ppq <= from_ppq + 1e-12 {
+        return;
+    }
+    let y_from = sanitize_normalized(eval_curve(&a, &b, from_ppq));
+    let y_to = sanitize_normalized(eval_curve(&a, &b, to_ppq));
+    let mut stack = vec![(from_ppq, y_from, to_ppq, y_to, 0u8)];
+    let mut interior = Vec::new();
+    while let Some((x0, y0, x1, y1, depth)) = stack.pop() {
+        if depth >= BAKE_MAX_DEPTH {
+            continue;
+        }
+        let mid = 0.5 * (x0 + x1);
+        let y_mid = sanitize_normalized(eval_curve(&a, &b, mid));
+        let q1 = 0.5 * (x0 + mid);
+        let q3 = 0.5 * (mid + x1);
+        let err_mid = (y_mid - 0.5 * (y0 + y1)).abs();
+        let err_q1 = (sanitize_normalized(eval_curve(&a, &b, q1)) - (0.75 * y0 + 0.25 * y1)).abs();
+        let err_q3 = (sanitize_normalized(eval_curve(&a, &b, q3)) - (0.25 * y0 + 0.75 * y1)).abs();
+        if err_mid.max(err_q1).max(err_q3) > BAKE_TOLERANCE {
+            interior.push(AutomationPoint::new(
+                mid,
+                y_mid,
+                AutomationCurveKind::Linear,
+            ));
+            stack.push((mid, y_mid, x1, y1, depth + 1));
+            stack.push((x0, y0, mid, y_mid, depth + 1));
+        }
+    }
+    interior.sort_by(|p, q| p.ppq.total_cmp(&q.ppq));
+    out.extend_from_slice(&interior);
+}
+
 /// Replace the span `[pass.first().ppq, pass.last().ppq]` of `existing` with the
 /// recorded `pass`, preserving existing automation outside that span.
 ///
 /// Boundary guard points pin the old curve value at both edges so removing the
-/// old points inside the pass cannot tilt the untouched outside segments.
+/// old points inside the pass cannot tilt the untouched outside segments. When a
+/// punch boundary splits a non-linear segment (`SCurve` on either edge, or `Exp`
+/// on the trailing edge) whose clipped sub-curve cannot be represented exactly by
+/// a single breakpoint curve, the exterior sub-segment is adaptively baked to
+/// linear breakpoints so exterior evaluation matches the original lane.
 pub fn merge_pass_into_lane(
     existing: &[AutomationPoint],
     pass: &[AutomationPoint],
@@ -442,6 +488,19 @@ pub fn merge_pass_into_lane(
     let mut out = Vec::with_capacity(left.len() + pass.len() + right.len() + 2);
     out.extend_from_slice(&left);
     if !left.is_empty() {
+        if let Some(&b) = existing.get(left.len()) {
+            let a = left[left.len() - 1];
+            if a.ppq < start
+                && start < b.ppq
+                && a.curve == AutomationCurveKind::SCurve
+                && (b.value - a.value).abs() > 1e-7
+            {
+                if let Some(last) = out.last_mut() {
+                    last.curve = AutomationCurveKind::Linear;
+                }
+                bake_clipped_segment(a, b, a.ppq, start, &mut out);
+            }
+        }
         out.push(AutomationPoint::new(
             start,
             sanitize_normalized(eval_lane(&existing, start)),
@@ -450,11 +509,39 @@ pub fn merge_pass_into_lane(
     }
     out.extend_from_slice(&pass);
     if !right.is_empty() {
-        out.push(AutomationPoint::new(
-            end,
-            sanitize_normalized(eval_lane(&existing, end)),
-            segment_curve_at(&existing, end),
-        ));
+        let first_right_idx = existing.len() - right.len();
+        let split_right = if first_right_idx > 0 {
+            let a = existing[first_right_idx - 1];
+            let b = existing[first_right_idx];
+            if a.ppq < end
+                && end < b.ppq
+                && matches!(
+                    a.curve,
+                    AutomationCurveKind::SCurve | AutomationCurveKind::Exp
+                )
+                && (b.value - a.value).abs() > 1e-7
+            {
+                Some((a, b))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((a, b)) = split_right {
+            out.push(AutomationPoint::new(
+                end,
+                sanitize_normalized(eval_lane(&existing, end)),
+                AutomationCurveKind::Linear,
+            ));
+            bake_clipped_segment(a, b, end, b.ppq, &mut out);
+        } else {
+            out.push(AutomationPoint::new(
+                end,
+                sanitize_normalized(eval_lane(&existing, end)),
+                segment_curve_at(&existing, end),
+            ));
+        }
     }
     out.extend_from_slice(&right);
     out.sort_by(|a, b| a.ppq.total_cmp(&b.ppq));
@@ -881,5 +968,57 @@ mod tests {
         assert_eq!(decoded[0].curve, AutomationCurveKind::Step);
         assert_eq!(decoded[1].ppq, 2.0);
         assert_eq!(decoded[1].curve, AutomationCurveKind::Step);
+    }
+
+    #[test]
+    fn punch_merge_into_scurve_and_exp_preserves_exterior_curve_evaluation() {
+        let existing = vec![
+            AutomationPoint::new(0.0, 0.0, AutomationCurveKind::SCurve),
+            AutomationPoint::new(4.0, 1.0, AutomationCurveKind::Linear),
+        ];
+        let pass = vec![
+            AutomationPoint::new(2.0, 0.75, AutomationCurveKind::Linear),
+            AutomationPoint::new(3.0, 0.25, AutomationCurveKind::Linear),
+        ];
+        let merged = merge_pass_into_lane(&existing, &pass);
+
+        // P06b: exterior PPQ 1.0 on 0..4 S-curve must remain 0.15625 (not tilt to 0.25).
+        let at_1 = eval_lane(&merged, 1.0);
+        assert!(
+            (at_1 - 0.15625).abs() < 1e-6,
+            "expected PPQ 1.0 == 0.15625, got {at_1}"
+        );
+        // Check probes across both exterior edges (leading and trailing).
+        for probe in [
+            0.0, 0.25, 0.5, 0.75, 1.0, 1.33, 1.5, 1.9, 3.1, 3.5, 3.77, 4.0,
+        ] {
+            let expected = eval_lane(&existing, probe);
+            let actual = eval_lane(&merged, probe);
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "SCurve exterior probe {probe}: expected {expected}, got {actual}"
+            );
+        }
+        // Interior punch follows pass.
+        assert!((eval_lane(&merged, 2.5) - 0.5).abs() < 1e-6);
+
+        // Exp curve trailing exterior segment must also stay accurate after punch.
+        let exp_existing = vec![
+            AutomationPoint::new(0.0, 0.0, AutomationCurveKind::Exp),
+            AutomationPoint::new(4.0, 1.0, AutomationCurveKind::Linear),
+        ];
+        let exp_merged = merge_pass_into_lane(&exp_existing, &pass);
+        for probe in [0.5, 1.0, 1.5, 3.25, 3.5, 3.75] {
+            let expected = eval_lane(&exp_existing, probe);
+            let actual = eval_lane(&exp_merged, probe);
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "Exp exterior probe {probe}: expected {expected}, got {actual}"
+            );
+        }
+        for window in merged.windows(2) {
+            assert!(window[0].ppq <= window[1].ppq);
+        }
+        assert!(merged.len() <= AUTOMATION_LANE_MAX_POINTS);
     }
 }

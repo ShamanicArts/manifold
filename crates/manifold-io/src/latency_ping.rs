@@ -97,7 +97,7 @@ impl DuplexLatencyPing {
     /// Strictly zero-allocation, zero-lock, and panic-free.
     pub fn process_block(&mut self, input: &[f32], output: &mut [f32]) {
         if self.pipeline_shift.is_none() && !output.is_empty() {
-            self.pipeline_shift = Some(output.len());
+            self.pipeline_shift = Some(self.input_frame.saturating_add(input.len()));
         }
         for (index, sample) in output.iter_mut().enumerate() {
             let global = self.output_frame.saturating_add(index);
@@ -105,19 +105,20 @@ impl DuplexLatencyPing {
                 *sample += self.probe[global];
             }
         }
-        let shift = self.pipeline_shift.unwrap_or(0);
-        let capture_len = self.capture.len();
-        for (index, &sample) in input.iter().enumerate() {
-            let Some(global) = self.input_frame.checked_add(index) else {
-                break;
-            };
-            if let Some(position) = global.checked_sub(shift)
-                && position < capture_len
-            {
-                self.capture[position] = sample;
-                let end = position + 1;
-                if end > self.capture_filled {
-                    self.capture_filled = end;
+        if let Some(shift) = self.pipeline_shift {
+            let capture_len = self.capture.len();
+            for (index, &sample) in input.iter().enumerate() {
+                let Some(global) = self.input_frame.checked_add(index) else {
+                    break;
+                };
+                if let Some(position) = global.checked_sub(shift)
+                    && position < capture_len
+                {
+                    self.capture[position] = sample;
+                    let end = position + 1;
+                    if end > self.capture_filled {
+                        self.capture_filled = end;
+                    }
                 }
             }
         }

@@ -21,8 +21,8 @@ pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=Acid
 
 pub const CMD_SET_NOTES: u32 = 1;
 const MAX_NOTES: usize = 1024;
-const MAX_ACTIVE: usize = 32;
-const MAX_QUEUE: usize = 64;
+const MAX_ACTIVE: usize = 128;
+const MAX_QUEUE: usize = 1024;
 
 #[derive(Clone, Copy, Default)]
 pub struct ClipNote {
@@ -104,31 +104,35 @@ impl MidiClip {
     }
 
     #[inline]
-    fn push_event_at(&mut self, offset: usize, ev: EventKind) {
+    fn push_event_at(&mut self, offset: usize, ev: EventKind) -> bool {
         if self.out_count < MAX_QUEUE {
             self.out_queue[self.out_count] = ev;
             self.out_offsets[self.out_count] = offset;
             self.out_count += 1;
+            true
+        } else {
+            false
         }
     }
 
     #[inline]
-    fn push_event(&mut self, ev: EventKind) {
-        self.push_event_at(0, ev);
+    fn push_event(&mut self, ev: EventKind) -> bool {
+        self.push_event_at(0, ev)
     }
 
     fn release_all_active_at(&mut self, offset: usize) {
         for slot_index in 0..MAX_ACTIVE {
             if self.active[slot_index].active {
                 let n = self.active[slot_index].note;
-                self.active[slot_index].active = false;
-                self.push_event_at(
+                if self.push_event_at(
                     offset,
                     EventKind::NoteOff {
                         channel: 0,
                         note: n,
                     },
-                );
+                ) {
+                    self.active[slot_index].active = false;
+                }
             }
         }
     }
@@ -319,6 +323,27 @@ impl MidiClip {
         n
     }
 
+    /// Drain queued MIDI events directly into `(port_index, sample_offset, event)`
+    /// tuples for `CustomNode::drain_midi_output_timed` without an intermediate cap.
+    pub fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let n = self.out_count.min(out.len());
+        for (dst, (&ev, &offset)) in out
+            .iter_mut()
+            .zip(self.out_queue[..n].iter().zip(&self.out_offsets[..n]))
+        {
+            *dst = (0, offset, ev);
+        }
+        if n < self.out_count {
+            let rem = self.out_count - n;
+            self.out_queue.copy_within(n..self.out_count, 0);
+            self.out_offsets.copy_within(n..self.out_count, 0);
+            self.out_count = rem;
+        } else {
+            self.out_count = 0;
+        }
+        n
+    }
+
     #[inline]
     fn swung_beat(&self, beat: f32) -> f64 {
         // Apply classic 16th/8th offbeat swing
@@ -351,28 +376,45 @@ impl MidiClip {
             .clamp(1.0, 127.0) as u8;
         let dur = (n.duration as f64) * (self.gate_scale as f64);
         let dur = if dur.is_finite() { dur.max(0.02) } else { 0.02 };
-        for slot_index in 0..MAX_ACTIVE {
-            if self.active[slot_index].active && self.active[slot_index].note == pitched {
-                self.active[slot_index].active = false;
-                self.push_event_at(
-                    offset,
-                    EventKind::NoteOff {
-                        channel: 0,
-                        note: pitched,
-                    },
-                );
-            }
-        }
-        let mut slot_index = MAX_ACTIVE;
+
+        let mut same_pitch_slot: Option<usize> = None;
+        let mut free_slot: Option<usize> = None;
         for (index, slot) in self.active.iter().enumerate() {
-            if !slot.active {
-                slot_index = index;
-                break;
+            if slot.active {
+                if slot.note == pitched && same_pitch_slot.is_none() {
+                    same_pitch_slot = Some(index);
+                }
+            } else if free_slot.is_none() {
+                free_slot = Some(index);
             }
         }
-        if slot_index == MAX_ACTIVE {
-            let old_note = self.active[0].note;
-            self.active[0].active = false;
+        let steal_slot = if same_pitch_slot.is_none() && free_slot.is_none() {
+            Some(0usize)
+        } else {
+            None
+        };
+        let needed_events =
+            1 + usize::from(same_pitch_slot.is_some()) + usize::from(steal_slot.is_some());
+        if self.out_count + needed_events > MAX_QUEUE {
+            return;
+        }
+
+        let slot_index = if let Some(idx) = same_pitch_slot {
+            self.active[idx].active = false;
+            self.push_event_at(
+                offset,
+                EventKind::NoteOff {
+                    channel: 0,
+                    note: pitched,
+                },
+            );
+            idx
+        } else if let Some(idx) = free_slot {
+            idx
+        } else {
+            let idx = steal_slot.unwrap_or(0);
+            let old_note = self.active[idx].note;
+            self.active[idx].active = false;
             self.push_event_at(
                 offset,
                 EventKind::NoteOff {
@@ -380,8 +422,9 @@ impl MidiClip {
                     note: old_note,
                 },
             );
-            slot_index = 0;
-        }
+            idx
+        };
+
         self.push_event_at(
             offset,
             EventKind::NoteOn {
@@ -405,6 +448,7 @@ impl MidiClip {
         inclusive_start: bool,
         len: f64,
     ) {
+        const EPS: f64 = 1e-12;
         let count = self.note_count;
         for index in 0..count {
             let note = self.notes[index];
@@ -418,30 +462,35 @@ impl MidiClip {
                     continue;
                 }
                 let occ = pos + k * len;
-                if (occ - upper).abs() <= 1e-12 {
+                if (occ - upper).abs() <= EPS {
                     self.fire_note_at(offset, note);
                 }
                 continue;
             }
-            if !upper.is_finite() || !lower.is_finite() || upper <= lower {
+            if !lower.is_finite() || upper <= lower {
                 continue;
             }
-            let kf = ((lower - pos) / len).floor();
+            // Use identical shifted half-open bounds `(lower + EPS, upper + EPS]`
+            // across consecutive samples so exact beat boundaries fire once and
+            // never double-fire when floating-point rounding lands just below a beat.
+            let low_bound = lower + EPS;
+            let high_bound = upper + EPS;
+            let kf = ((low_bound - pos) / len).floor();
             if !kf.is_finite() {
                 continue;
             }
             let mut k = kf as i64;
             let mut occ = pos + k as f64 * len;
-            if occ <= lower + 1e-12 {
-                k += 1;
+            let mut advance_guard = 0usize;
+            while occ <= low_bound && advance_guard < 4 {
+                k = k.saturating_add(1);
                 occ = pos + k as f64 * len;
+                advance_guard += 1;
             }
             let mut guard = 0usize;
-            while occ <= upper + 1e-12 && guard < 64 {
-                if occ > lower {
-                    self.fire_note_at(offset, note);
-                }
-                k += 1;
+            while occ > low_bound && occ <= high_bound && guard < 64 {
+                self.fire_note_at(offset, note);
+                k = k.saturating_add(1);
                 occ = pos + k as f64 * len;
                 guard += 1;
             }
@@ -528,8 +577,9 @@ impl MidiClip {
                             self.active[slot_index].remaining_beats -= dppq;
                             if self.active[slot_index].remaining_beats <= 0.0 {
                                 let note = self.active[slot_index].note;
-                                self.active[slot_index].active = false;
-                                self.push_event_at(i, EventKind::NoteOff { channel: 0, note });
+                                if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
+                                    self.active[slot_index].active = false;
+                                }
                             }
                         }
                     }
@@ -599,8 +649,9 @@ impl MidiClip {
                 self.active[i].remaining_beats -= block_beats;
                 if self.active[i].remaining_beats <= 0.0 {
                     let note = self.active[i].note;
-                    self.active[i].active = false;
-                    self.push_event(EventKind::NoteOff { channel: 0, note });
+                    if self.push_event(EventKind::NoteOff { channel: 0, note }) {
+                        self.active[i].active = false;
+                    }
                 }
             }
         }
@@ -619,38 +670,8 @@ impl MidiClip {
             } else {
                 pos >= start_beat || pos < (end_beat - len)
             };
-            if hit && (n.prob >= 0.999 || self.next_rand() <= n.prob) {
-                let pitched = (n.note as i32 + self.transpose).clamp(0, 127) as u8;
-                let vel = ((n.velocity as f32) * self.vel_scale)
-                    .round()
-                    .clamp(1.0, 127.0) as u8;
-                let dur = (n.duration as f64) * (self.gate_scale as f64);
-                // If same pitch is already active, release it cleanly first
-                for slot in &mut self.active {
-                    if slot.active && slot.note == pitched {
-                        slot.active = false;
-                        if self.out_count < MAX_QUEUE {
-                            self.out_queue[self.out_count] = EventKind::NoteOff {
-                                channel: 0,
-                                note: pitched,
-                            };
-                            self.out_offsets[self.out_count] = 0;
-                            self.out_count += 1;
-                        }
-                    }
-                }
-                self.push_event(EventKind::NoteOn {
-                    channel: 0,
-                    note: pitched,
-                    velocity: vel,
-                });
-                if let Some(slot) = self.active.iter_mut().find(|s| !s.active) {
-                    *slot = ActiveNote {
-                        active: true,
-                        note: pitched,
-                        remaining_beats: dur.max(0.02),
-                    };
-                }
+            if hit {
+                self.fire_note_at(0, n);
             }
         }
 

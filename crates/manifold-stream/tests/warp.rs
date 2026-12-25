@@ -493,3 +493,98 @@ fn varispeed_loop_wrap_and_mode_switch_are_click_free() {
         "varispeed loop wrap or mode switch clicked with max_step={max_step:.5}"
     );
 }
+
+#[test]
+fn varispeed_positioned_high_speed_plays_cleanly_and_crossfades_on_seek() {
+    let source_frames = 32_000usize;
+    let mut src_l = Vec::with_capacity(source_frames);
+    let mut src_r = Vec::with_capacity(source_frames);
+    for i in 0..source_frames {
+        let phase = 2.0 * std::f64::consts::PI * 10.0 * (i as f64 / f64::from(SAMPLE_RATE));
+        src_l.push((0.7 * phase.sin()) as f32);
+        src_r.push((0.6 * phase.cos()) as f32);
+    }
+
+    let rate = 20.0f64;
+    let block = 128usize;
+    let mut engine = WarpEngine::new(CHANNELS, f64::from(SAMPLE_RATE), block).unwrap();
+    let src_views: [&[f32]; 2] = [&src_l, &src_r];
+
+    let mut cursor = 0.0f64;
+    for blk in 0..4usize {
+        let mut out_l = vec![0.0f32; block];
+        let mut out_r = vec![0.0f32; block];
+        let mut out_views: [&mut [f32]; 2] = [&mut out_l, &mut out_r];
+        engine
+            .process_block_positioned(
+                &src_views,
+                0.0,
+                &mut out_views,
+                block,
+                cursor,
+                rate,
+                WarpMode::Varispeed,
+            )
+            .unwrap();
+        for i in 0..block {
+            let pos = (cursor + i as f64 * rate) as usize;
+            let expected_l = src_l[pos];
+            let expected_r = src_r[pos];
+            assert!(
+                (out_l[i] - expected_l).abs() < 1e-4,
+                "block {blk} frame {i}: left got {}, expected {expected_l}",
+                out_l[i]
+            );
+            assert!(
+                (out_r[i] - expected_r).abs() < 1e-4,
+                "block {blk} frame {i}: right got {}, expected {expected_r}",
+                out_r[i]
+            );
+        }
+        cursor += block as f64 * rate;
+    }
+
+    // Genuine seek jump at 20.0x must still trigger the de-click crossfader and
+    // finish cleanly into the target waveform.
+    let mut seek_l = vec![0.0f32; block];
+    let mut seek_r = vec![0.0f32; block];
+    let last_l = src_l[(cursor - rate) as usize];
+    let jump_target = 25_000.0f64;
+    let mut out_views: [&mut [f32]; 2] = [&mut seek_l, &mut seek_r];
+    engine
+        .process_block_positioned(
+            &src_views,
+            0.0,
+            &mut out_views,
+            block,
+            jump_target,
+            rate,
+            WarpMode::Varispeed,
+        )
+        .unwrap();
+    assert!(
+        (seek_l[0] - last_l).abs() < (src_l[jump_target as usize] - last_l).abs() + 0.05,
+        "expected crossfade smoothing on genuine seek at 20x"
+    );
+    // Continue for another block so the 4 ms crossfade completes and tracks target exactly.
+    let next_cursor = jump_target + block as f64 * rate;
+    let mut settle_l = vec![0.0f32; block];
+    let mut settle_r = vec![0.0f32; block];
+    let mut out_views: [&mut [f32]; 2] = [&mut settle_l, &mut settle_r];
+    engine
+        .process_block_positioned(
+            &src_views,
+            0.0,
+            &mut out_views,
+            block,
+            next_cursor,
+            rate,
+            WarpMode::Varispeed,
+        )
+        .unwrap();
+    let tail_pos = (next_cursor + (block - 1) as f64 * rate) as usize;
+    assert!(
+        (settle_l[block - 1] - src_l[tail_pos]).abs() < 1e-4,
+        "crossfade after seek at 20x must complete cleanly"
+    );
+}

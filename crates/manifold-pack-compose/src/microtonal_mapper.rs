@@ -50,6 +50,7 @@ pub struct MicrotonalMapper {
 
     next_mpe_ch: u8,
     note_channel: [u8; 128],
+    note_mapped: [u8; 128],
     note_active: [bool; 128],
     cur_freq_hz: f32,
     cur_gate: f32,
@@ -76,6 +77,7 @@ impl MicrotonalMapper {
             custom_period: 1200.0,
             next_mpe_ch: 1,
             note_channel: [0; 128],
+            note_mapped: [0; 128],
             note_active: [false; 128],
             cur_freq_hz: 440.0,
             cur_gate: 0.0,
@@ -180,6 +182,29 @@ impl MicrotonalMapper {
         self.push(EventKind::AllNotesOff);
     }
 
+    fn release_note(&mut self, note: u8) {
+        let idx = (note & 0x7F) as usize;
+        let ch = self.note_channel[idx];
+        let out_note = if self.note_active[idx] {
+            self.note_mapped[idx]
+        } else {
+            let hz = self.note_to_hz(note);
+            (69.0 + 12.0 * (hz / 440.0).log2())
+                .round()
+                .clamp(0.0, 127.0) as u8
+        };
+        self.note_active[idx] = false;
+        self.cur_gate = if self.note_active.iter().any(|&a| a) {
+            1.0
+        } else {
+            0.0
+        };
+        self.push(EventKind::NoteOff {
+            channel: ch,
+            note: out_note,
+        });
+    }
+
     pub fn send_event(&mut self, event: EventKind) {
         match event {
             EventKind::NoteOn {
@@ -188,15 +213,12 @@ impl MicrotonalMapper {
                 velocity,
             } => {
                 if velocity == 0 {
-                    let ch = self.note_channel[note as usize];
-                    self.note_active[note as usize] = false;
-                    self.cur_gate = if self.note_active.iter().any(|&a| a) {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    self.push(EventKind::NoteOff { channel: ch, note });
+                    self.release_note(note);
                     return;
+                }
+                let idx = (note & 0x7F) as usize;
+                if self.note_active[idx] {
+                    self.release_note(note);
                 }
                 let hz = self.note_to_hz(note);
                 self.cur_freq_hz = hz;
@@ -216,8 +238,9 @@ impl MicrotonalMapper {
                 } else {
                     channel
                 };
-                self.note_channel[note as usize] = out_ch;
-                self.note_active[note as usize] = true;
+                self.note_channel[idx] = out_ch;
+                self.note_mapped[idx] = base_note;
+                self.note_active[idx] = true;
 
                 self.push(EventKind::PitchBend {
                     channel: out_ch,
@@ -230,21 +253,7 @@ impl MicrotonalMapper {
                 });
             }
             EventKind::NoteOff { note, .. } => {
-                let ch = self.note_channel[note as usize];
-                self.note_active[note as usize] = false;
-                self.cur_gate = if self.note_active.iter().any(|&a| a) {
-                    1.0
-                } else {
-                    0.0
-                };
-                let hz = self.note_to_hz(note);
-                let base_note = (69.0 + 12.0 * (hz / 440.0).log2())
-                    .round()
-                    .clamp(0.0, 127.0) as u8;
-                self.push(EventKind::NoteOff {
-                    channel: ch,
-                    note: base_note,
-                });
+                self.release_note(note);
             }
             EventKind::AllNotesOff => self.reset(),
             other => self.push(other),
@@ -298,5 +307,72 @@ mod tests {
         // Bohlen-Pierce: +13 steps = exact 3:1 tritave = 1320.0 Hz!
         m.set_parameter(PARAM_TUNING, 6.0);
         assert!((m.note_to_hz(73) - 1320.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn edo_24_velocity_zero_note_on_releases_mapped_note_identically_to_note_off() {
+        let mut m = MicrotonalMapper::new();
+        m.set_parameter(PARAM_TUNING, 4.0); // 24-EDO
+        m.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 81,
+            velocity: 100,
+        });
+        let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+        let n = m.drain_midi_output(&mut buf);
+        let (on_ch, on_note) = buf[..n]
+            .iter()
+            .find_map(|&(_, ev)| match ev {
+                EventKind::NoteOn { channel, note, .. } => Some((channel, note)),
+                _ => None,
+            })
+            .expect("mapped NoteOn must be emitted");
+        assert_eq!(on_note, 75);
+
+        // Velocity-0 NoteOn must release the mapped note 75 on the exact same channel.
+        m.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 81,
+            velocity: 0,
+        });
+        let n_off = m.drain_midi_output(&mut buf);
+        assert_eq!(n_off, 1);
+        assert_eq!(
+            buf[0].1,
+            EventKind::NoteOff {
+                channel: on_ch,
+                note: 75,
+            }
+        );
+
+        // Explicit NoteOff produces the exact same mapped release.
+        m.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 81,
+            velocity: 100,
+        });
+        let n2 = m.drain_midi_output(&mut buf);
+        let on_ch2 = buf[..n2]
+            .iter()
+            .find_map(|&(_, ev)| match ev {
+                EventKind::NoteOn {
+                    channel, note: 75, ..
+                } => Some(channel),
+                _ => None,
+            })
+            .expect("second mapped NoteOn");
+        m.send_event(EventKind::NoteOff {
+            channel: 0,
+            note: 81,
+        });
+        let n_off2 = m.drain_midi_output(&mut buf);
+        assert_eq!(n_off2, 1);
+        assert_eq!(
+            buf[0].1,
+            EventKind::NoteOff {
+                channel: on_ch2,
+                note: 75,
+            }
+        );
     }
 }

@@ -443,7 +443,7 @@ impl WarpEngine {
             let beat = span.ppq_at_frame(index, frames);
             warp.beat_to_source_frame(beat)
         };
-        self.process_with_mapper(source, 0.0, out, frames, mode, mapper)
+        self.process_with_mapper(source, 0.0, out, frames, mode, None, mapper)
     }
 
     /// Renders `frames` output frames using a linear source cursor, useful for
@@ -472,9 +472,18 @@ impl WarpEngine {
             return Err(WarpError::NonFinite);
         }
         let mapper = |index: usize| start_source_frame + index as f64 * frames_per_output;
-        self.process_with_mapper(source, source_base_frame, out, frames, mode, mapper)
+        self.process_with_mapper(
+            source,
+            source_base_frame,
+            out,
+            frames,
+            mode,
+            Some(frames_per_output),
+            mapper,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_with_mapper<F>(
         &mut self,
         source: &[&[f32]],
@@ -482,6 +491,7 @@ impl WarpEngine {
         out: &mut [&mut [f32]],
         frames: usize,
         mode: WarpMode,
+        expected_step: Option<f64>,
         mapper: F,
     ) -> Result<(), WarpError>
     where
@@ -532,8 +542,22 @@ impl WarpEngine {
                     let abs_pos = mapper(index);
                     if self.varispeed_has_prev {
                         let delta = abs_pos - self.varispeed_prev_pos;
-                        if !delta.is_finite() || delta < -0.5 || delta > 16.0 {
-                            let step = self.varispeed_prev_step.clamp(0.0, 8.0);
+                        let discontinuous = match expected_step {
+                            Some(rate) => {
+                                let step_ref = if index == 0 {
+                                    self.varispeed_prev_step
+                                } else {
+                                    rate
+                                };
+                                let expected_pos = self.varispeed_prev_pos + step_ref;
+                                !delta.is_finite()
+                                    || delta < -0.5
+                                    || (abs_pos - expected_pos).abs() > 16.0
+                            }
+                            None => !delta.is_finite() || delta < -0.5 || delta > 16.0,
+                        };
+                        if discontinuous {
+                            let step = self.varispeed_prev_step.clamp(0.0, 64.0);
                             self.varispeed_old_pos = self.varispeed_prev_pos + step;
                             self.varispeed_old_step = step;
                             self.varispeed_old_last = self.last_out;
@@ -579,6 +603,9 @@ impl WarpEngine {
                     }
                     if abs_pos.is_finite() {
                         self.varispeed_prev_pos = abs_pos;
+                        if let Some(rate) = expected_step {
+                            self.varispeed_prev_step = rate;
+                        }
                         self.varispeed_has_prev = true;
                     }
                 }

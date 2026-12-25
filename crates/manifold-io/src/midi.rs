@@ -447,10 +447,9 @@ impl MidiBlockAligner {
         self.sustain_held
     }
 
-    fn frame_offset_for_timestamp(&self, hardware_timestamp_ns: u64, block_start_ns: u64) -> i128 {
+    fn relative_ns_for_timestamp(&self, hardware_timestamp_ns: u64, block_start_ns: u64) -> i128 {
         let host_timestamp_ns = hardware_timestamp_ns as i128 + self.clock.offset_ns_i128();
-        let relative_ns = host_timestamp_ns - block_start_ns as i128;
-        ns_to_frames_round(relative_ns, self.sample_rate)
+        host_timestamp_ns - block_start_ns as i128
     }
 
     fn set_note_held(&mut self, channel: u8, note: u8) {
@@ -467,8 +466,10 @@ impl MidiBlockAligner {
 
     /// Drain all packets that belong to the current block into `out`, returning
     /// the number of events written. Packets scheduled past `block_frames` are
-    /// left at the head of the peekable queue for the next block. Late packets
-    /// clamp to offset `0`.
+    /// left at the head of the peekable queue for the next block, unless their
+    /// timestamp is absurdly far in the future (`> block_end + 5s`), in which
+    /// case the corrupted packet is dropped so it cannot head-of-line block
+    /// valid events. Late packets clamp to offset `0`.
     pub fn drain_into_block(
         &mut self,
         consumer: &mut MidiInputConsumer,
@@ -476,15 +477,26 @@ impl MidiBlockAligner {
         block_frames: usize,
         out: &mut [TimedEvent],
     ) -> usize {
+        const MAX_FUTURE_SCHEDULE_NS: i128 = 5_000_000_000;
         if block_frames == 0 {
             return 0;
         }
+        let block_duration_ns =
+            (block_frames as i128).saturating_mul(1_000_000_000i128) / (self.sample_rate as i128);
+        let max_future_ns = block_duration_ns.saturating_add(MAX_FUTURE_SCHEDULE_NS);
         let mut written = 0usize;
         while written < out.len() {
             let Some(packet) = consumer.try_peek() else {
                 break;
             };
-            let frame_offset = self.frame_offset_for_timestamp(packet.timestamp_ns, block_start_ns);
+            let relative_ns = self.relative_ns_for_timestamp(packet.timestamp_ns, block_start_ns);
+            if relative_ns > max_future_ns {
+                if consumer.try_pop().is_none() {
+                    break;
+                }
+                continue;
+            }
+            let frame_offset = ns_to_frames_round(relative_ns, self.sample_rate);
             if frame_offset >= block_frames as i128 {
                 break;
             }
@@ -524,19 +536,19 @@ impl MidiBlockAligner {
         let channel = status & 0x0F;
         let kind = match status & 0xF0 {
             0x80 => {
-                if len < 3 {
+                if len < 3 || bytes[1] >= 0x80 || bytes[2] >= 0x80 {
                     return None;
                 }
-                let note = bytes[1] & 0x7F;
+                let note = bytes[1];
                 self.clear_note_held(channel, note);
                 EventKind::NoteOff { channel, note }
             }
             0x90 => {
-                if len < 3 {
+                if len < 3 || bytes[1] >= 0x80 || bytes[2] >= 0x80 {
                     return None;
                 }
-                let note = bytes[1] & 0x7F;
-                let velocity = bytes[2] & 0x7F;
+                let note = bytes[1];
+                let velocity = bytes[2];
                 if velocity == 0 {
                     self.clear_note_held(channel, note);
                     EventKind::NoteOff { channel, note }
@@ -550,21 +562,21 @@ impl MidiBlockAligner {
                 }
             }
             0xA0 => {
-                if len < 3 {
+                if len < 3 || bytes[1] >= 0x80 || bytes[2] >= 0x80 {
                     return None;
                 }
                 EventKind::PolyPressure {
                     channel,
-                    note: bytes[1] & 0x7F,
-                    pressure: bytes[2] & 0x7F,
+                    note: bytes[1],
+                    pressure: bytes[2],
                 }
             }
             0xB0 => {
-                if len < 3 {
+                if len < 3 || bytes[1] >= 0x80 || bytes[2] >= 0x80 {
                     return None;
                 }
-                let controller = bytes[1] & 0x7F;
-                let value = bytes[2] & 0x7F;
+                let controller = bytes[1];
+                let value = bytes[2];
                 if controller == 64 {
                     if value >= 64 {
                         self.sustain_held |= 1u16 << channel;
@@ -585,19 +597,19 @@ impl MidiBlockAligner {
                 }
             }
             0xD0 => {
-                if len < 2 {
+                if len < 2 || bytes[1] >= 0x80 {
                     return None;
                 }
                 EventKind::ChannelPressure {
                     channel,
-                    pressure: bytes[1] & 0x7F,
+                    pressure: bytes[1],
                 }
             }
             0xE0 => {
-                if len < 3 {
+                if len < 3 || bytes[1] >= 0x80 || bytes[2] >= 0x80 {
                     return None;
                 }
-                let value = (bytes[1] & 0x7F) as u16 | (((bytes[2] & 0x7F) as u16) << 7);
+                let value = bytes[1] as u16 | ((bytes[2] as u16) << 7);
                 EventKind::PitchBend { channel, value }
             }
             _ => return None,

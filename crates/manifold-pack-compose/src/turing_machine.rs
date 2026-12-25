@@ -20,6 +20,9 @@ pub const PARAM_DIVISION: u32 = 7; // 0..5
 pub const PARAM_TEMPO: u32 = 8; // 40..240 BPM
 pub const PARAM_GATE: u32 = 9; // 0.1..0.95
 
+const INITIAL_REG: u16 = 0b1011_0100_1101_0010;
+const INITIAL_RNG: u32 = 0xFACE_B00C;
+
 pub struct TuringMachine {
     sample_rate: f32,
     play: bool,
@@ -61,7 +64,7 @@ impl TuringMachine {
             division: 3,
             tempo_bpm: 120.0,
             gate: 0.55,
-            reg: 0b1011_0100_1101_0010,
+            reg: INITIAL_REG,
             beat_phase: 0.0,
             last_step: -1,
             sounding_note: None,
@@ -72,7 +75,7 @@ impl TuringMachine {
             q_len: 0,
             span_last_ppq: 0.0,
             span_has_last: false,
-            rng: 0xFACE_B00C,
+            rng: INITIAL_RNG,
         }
     }
 
@@ -137,17 +140,18 @@ impl TuringMachine {
     }
 
     pub fn reset(&mut self) {
-        if let Some(n) = self.sounding_note.take() {
-            self.push(EventKind::NoteOff {
-                channel: 0,
-                note: n,
-            });
-        }
+        self.reg = INITIAL_REG;
         self.beat_phase = 0.0;
         self.last_step = -1;
+        self.sounding_note = None;
         self.gate_rem = 0.0;
+        self.cur_pitch_cv = 0.0;
+        self.queue = [EventKind::AllNotesOff; 16];
+        self.q_offsets = [0; 16];
+        self.q_len = 0;
         self.span_last_ppq = 0.0;
         self.span_has_last = false;
+        self.rng = INITIAL_RNG;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -498,5 +502,70 @@ impl TuringMachine {
         if let Some(ref mut gv) = gate_cv {
             gv[..frames].fill(g);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::TempoMap;
+
+    #[test]
+    fn reset_restores_register_rng_and_clears_queue_deterministically() {
+        let sr = 48_000.0f32;
+        let run = |tm: &mut TuringMachine| -> (Vec<EventKind>, Vec<f32>, Vec<f32>) {
+            let mut events = Vec::new();
+            let mut pitch_all = Vec::new();
+            let mut gate_all = Vec::new();
+            let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+            for _ in 0..64 {
+                let mut p = [0.0f32; 256];
+                let mut g = [0.0f32; 256];
+                tm.process_block(256, TransportState::inactive(), Some(&mut p), Some(&mut g));
+                let n = tm.drain_midi_output(&mut buf);
+                for &(_, ev) in &buf[..n] {
+                    events.push(ev);
+                }
+                pitch_all.extend_from_slice(&p);
+                gate_all.extend_from_slice(&g);
+            }
+            (events, pitch_all, gate_all)
+        };
+
+        let mut tm = TuringMachine::new(sr);
+        tm.set_parameter(PARAM_LOCK, 0.35);
+        let first = run(&mut tm);
+        assert!(!first.0.is_empty());
+
+        // Leave undrained events and a sounding note before resetting.
+        tm.process_block(256, TransportState::inactive(), None, None);
+        tm.reset();
+        let mut leftover = [(0usize, EventKind::AllNotesOff); 16];
+        assert_eq!(tm.drain_midi_output(&mut leftover), 0);
+
+        let second = run(&mut tm);
+        assert_eq!(first.0, second.0);
+        assert_eq!(first.1, second.1);
+        assert_eq!(first.2, second.2);
+
+        // Also verify span-driven replay determinism after reset.
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let run_span = |tm: &mut TuringMachine| -> Vec<(usize, EventKind)> {
+            let mut out = Vec::new();
+            let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+            for blk in 0..32u64 {
+                let span = map.span_for_block(blk * 256, 256, f64::from(sr), None);
+                tm.process_block_with_span(256, span, None, None);
+                let n = tm.drain_midi_output_with_offsets(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+            }
+            out
+        };
+        tm.reset();
+        let span_first = run_span(&mut tm);
+        assert!(!span_first.is_empty());
+        tm.reset();
+        let span_second = run_span(&mut tm);
+        assert_eq!(span_first, span_second);
     }
 }

@@ -546,3 +546,106 @@ fn midi_clip_inclusive_start_boundary_does_not_double_trigger_before_onset() {
     );
     assert_eq!(note_ons[0].0, 1);
 }
+
+#[test]
+fn midi_clip_49_note_burst_balances_note_on_and_note_off() {
+    let notes: Vec<(f32, f32, u8, u8)> = (0..49u8)
+        .map(|idx| (0.0f32, 0.25f32, 36 + idx, 100u8))
+        .collect();
+    let map = TempoMap::constant(120.0, 4, 4).unwrap();
+
+    // Span-driven path: onset at sample 0, expiry well before 24_000 samples (1 beat).
+    let events = run_midi_clip(&map, None, 0, 24_000, &[256], &notes);
+    let mut balance = [0i32; 128];
+    let mut ons = 0usize;
+    let mut offs = 0usize;
+    for &(_, ev) in &events {
+        match ev {
+            EventKind::NoteOn { note, .. } => {
+                ons += 1;
+                balance[note as usize] += 1;
+            }
+            EventKind::NoteOff { note, .. } => {
+                offs += 1;
+                balance[note as usize] -= 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(ons, 49, "all 49 burst NoteOns must fire");
+    assert_eq!(offs, 49, "all 49 burst NoteOffs must fire");
+    assert!(
+        balance.iter().all(|&b| b == 0),
+        "unbalanced note counts: {balance:?}"
+    );
+
+    // Legacy TransportState path must also balance all 49 notes without loss.
+    let mut legacy = configure_midi_clip(&notes);
+    let mut legacy_ons = 0usize;
+    let mut legacy_offs = 0usize;
+    let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+    for blk in 0..100usize {
+        let mut phase = vec![0.0f32; 256];
+        let tr = TransportState {
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: (blk * 256) as f64 * (120.0 / 60.0) / SR,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        };
+        legacy.process_block(256, tr, Some(&mut phase));
+        loop {
+            let n = legacy.drain_midi_output(&mut buf);
+            if n == 0 {
+                break;
+            }
+            for &(_, ev) in &buf[..n] {
+                match ev {
+                    EventKind::NoteOn { .. } => legacy_ons += 1,
+                    EventKind::NoteOff { .. } => legacy_offs += 1,
+                    _ => {}
+                }
+            }
+            if n < buf.len() {
+                break;
+            }
+        }
+    }
+    assert_eq!(legacy_ons, 49);
+    assert_eq!(legacy_offs, 49);
+}
+
+#[test]
+fn midi_clip_exact_beat_0_25_at_48khz_120bpm_fires_once_across_block_sizes() {
+    let map = TempoMap::constant(120.0, 4, 4).unwrap();
+    let notes = [(0.25f32, 0.25f32, 60u8, 100u8)];
+    // Beat 0.25 at 48 kHz / 120 BPM is exact sample 6000; run through sample 12_000 (0.5 beat).
+    for block_size in [1usize, 36, 256] {
+        let events = run_midi_clip(&map, None, 0, 12_000, &[block_size], &notes);
+        let ons: Vec<usize> = events
+            .iter()
+            .filter_map(|&(sample, ev)| {
+                matches!(ev, EventKind::NoteOn { note: 60, .. }).then_some(sample)
+            })
+            .collect();
+        let offs: Vec<usize> = events
+            .iter()
+            .filter_map(|&(sample, ev)| {
+                matches!(ev, EventKind::NoteOff { note: 60, .. }).then_some(sample)
+            })
+            .collect();
+        assert_eq!(
+            ons,
+            vec![6_000],
+            "block_size={block_size}: expected single onset at sample 6000, got {events:?}"
+        );
+        assert_eq!(
+            offs.len(),
+            1,
+            "block_size={block_size}: expected single expiry, got {events:?}"
+        );
+        assert!(offs[0] > 6_000);
+    }
+}

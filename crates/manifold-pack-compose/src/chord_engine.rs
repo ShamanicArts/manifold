@@ -19,6 +19,7 @@ pub const PARAM_VEL_SPREAD: u32 = 6; // 0..1
 
 const MAX_CHORD_VOICES: usize = 5;
 const MAX_HELD_KEYS: usize = 16;
+const MAX_QUEUE: usize = 512;
 
 #[derive(Clone, Copy, Default)]
 struct HeldChord {
@@ -27,6 +28,7 @@ struct HeldChord {
     channel: u8,
     notes: [u8; MAX_CHORD_VOICES],
     count: usize,
+    seq: u64,
 }
 
 pub struct ChordEngine {
@@ -40,7 +42,8 @@ pub struct ChordEngine {
 
     last_center: f32,
     held: [HeldChord; MAX_HELD_KEYS],
-    queue: [EventKind; 32],
+    next_seq: u64,
+    queue: [EventKind; MAX_QUEUE],
     q_len: usize,
 }
 
@@ -62,7 +65,8 @@ impl ChordEngine {
             vel_spread: 0.18,
             last_center: 64.0,
             held: [HeldChord::default(); MAX_HELD_KEYS],
-            queue: [EventKind::AllNotesOff; 32],
+            next_seq: 0,
+            queue: [EventKind::AllNotesOff; MAX_QUEUE],
             q_len: 0,
         }
     }
@@ -120,6 +124,7 @@ impl ChordEngine {
                 slot.active = false;
             }
         }
+        self.next_seq = 0;
     }
 
     fn build_chord(&mut self, trigger_note: u8) -> ([u8; MAX_CHORD_VOICES], usize) {
@@ -220,6 +225,37 @@ impl ChordEngine {
                 }
                 self.release_trigger(channel, note);
                 let (chord, count) = self.build_chord(note);
+                // Select a free slot, or steal the oldest active slot and release
+                // its notes before emitting the new chord so no NoteOn is ever orphaned.
+                let slot_index = match self.held.iter().position(|s| !s.active) {
+                    Some(idx) => idx,
+                    None => {
+                        let victim = self
+                            .held
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, s)| s.seq)
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        if self.q_len + self.held[victim].count + count > self.queue.len() {
+                            return;
+                        }
+                        let v_ch = self.held[victim].channel;
+                        let v_count = self.held[victim].count;
+                        let v_notes = self.held[victim].notes;
+                        for &cn in &v_notes[..v_count] {
+                            self.push(EventKind::NoteOff {
+                                channel: v_ch,
+                                note: cn,
+                            });
+                        }
+                        self.held[victim].active = false;
+                        victim
+                    }
+                };
+                if self.q_len + count > self.queue.len() {
+                    return;
+                }
                 for (k, &cn) in chord[..count].iter().enumerate() {
                     let v_scale = 1.0 - (k as f32 / count.max(1) as f32) * self.vel_spread * 0.35;
                     let vel = ((velocity as f32) * v_scale).round().clamp(1.0, 127.0) as u8;
@@ -229,15 +265,16 @@ impl ChordEngine {
                         velocity: vel,
                     });
                 }
-                if let Some(slot) = self.held.iter_mut().find(|s| !s.active) {
-                    *slot = HeldChord {
-                        active: true,
-                        trigger_note: note,
-                        channel,
-                        notes: chord,
-                        count,
-                    };
-                }
+                let seq = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                self.held[slot_index] = HeldChord {
+                    active: true,
+                    trigger_note: note,
+                    channel,
+                    notes: chord,
+                    count,
+                    seq,
+                };
             }
             EventKind::NoteOff { channel, note } => {
                 self.release_trigger(channel, note);
@@ -276,5 +313,72 @@ impl ChordEngine {
             self.q_len = 0;
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn twenty_four_simultaneous_triggers_leave_zero_orphaned_notes() {
+        let mut engine = ChordEngine::new();
+        let mut emitted = Vec::new();
+        let drain_all = |eng: &mut ChordEngine, dst: &mut Vec<EventKind>| {
+            let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+            loop {
+                let n = eng.drain_midi_output(&mut buf);
+                if n == 0 {
+                    break;
+                }
+                for &(_, ev) in &buf[..n] {
+                    dst.push(ev);
+                }
+                if n < buf.len() {
+                    break;
+                }
+            }
+        };
+
+        // Fire 24 distinct trigger notes without releasing (exceeds MAX_HELD_KEYS=16).
+        for key in 48u8..72u8 {
+            engine.send_event(EventKind::NoteOn {
+                channel: 0,
+                note: key,
+                velocity: 100,
+            });
+            drain_all(&mut engine, &mut emitted);
+        }
+        // Release all 24 triggers.
+        for key in 48u8..72u8 {
+            engine.send_event(EventKind::NoteOff {
+                channel: 0,
+                note: key,
+            });
+            drain_all(&mut engine, &mut emitted);
+        }
+
+        let mut note_ons = 0usize;
+        let mut note_offs = 0usize;
+        let mut pitch_balance = [0i32; 128];
+        for ev in &emitted {
+            match *ev {
+                EventKind::NoteOn { note, .. } => {
+                    note_ons += 1;
+                    pitch_balance[note as usize] += 1;
+                }
+                EventKind::NoteOff { note, .. } => {
+                    note_offs += 1;
+                    pitch_balance[note as usize] -= 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(note_ons, 24 * 4);
+        assert_eq!(note_offs, 24 * 4);
+        assert!(
+            pitch_balance.iter().all(|&b| b == 0),
+            "orphaned pitch balance: {pitch_balance:?}"
+        );
     }
 }

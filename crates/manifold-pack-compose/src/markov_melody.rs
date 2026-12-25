@@ -21,6 +21,7 @@ pub const PARAM_TEMPO: u32 = 9; // 40..240 BPM
 
 pub const CMD_SET_MATRIX: u32 = 1;
 const STATES: usize = 8;
+const INITIAL_RNG: u32 = 0x1337_BEEF;
 
 pub struct MarkovMelody {
     sample_rate: f32,
@@ -72,7 +73,7 @@ impl MarkovMelody {
             cur_pitch_cv: 0.0,
             queue: [EventKind::AllNotesOff; 16],
             q_len: 0,
-            rng: 0x1337_BEEF,
+            rng: INITIAL_RNG,
         }
     }
 
@@ -143,17 +144,16 @@ impl MarkovMelody {
     }
 
     pub fn reset(&mut self) {
-        if let Some(n) = self.sounding_note.take() {
-            self.push(EventKind::NoteOff {
-                channel: 0,
-                note: n,
-            });
-        }
         self.cur_state = 0;
         self.step_in_phrase = 0;
         self.beat_phase = 0.0;
         self.last_step = -1;
+        self.sounding_note = None;
         self.gate_rem = 0.0;
+        self.cur_pitch_cv = 0.0;
+        self.queue = [EventKind::AllNotesOff; 16];
+        self.q_len = 0;
+        self.rng = INITIAL_RNG;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -305,5 +305,48 @@ impl MarkovMelody {
         if let Some(ref mut gv) = gate_cv {
             gv[..frames].fill(g);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_restores_rng_state_and_clears_queue_deterministically() {
+        let sr = 48_000.0f32;
+        let run = |mm: &mut MarkovMelody| -> (Vec<EventKind>, Vec<f32>, Vec<f32>) {
+            let mut events = Vec::new();
+            let mut pitch_all = Vec::new();
+            let mut gate_all = Vec::new();
+            let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+            for _ in 0..64 {
+                let mut p = [0.0f32; 256];
+                let mut g = [0.0f32; 256];
+                mm.process_block(256, TransportState::inactive(), Some(&mut p), Some(&mut g));
+                let n = mm.drain_midi_output(&mut buf);
+                for &(_, ev) in &buf[..n] {
+                    events.push(ev);
+                }
+                pitch_all.extend_from_slice(&p);
+                gate_all.extend_from_slice(&g);
+            }
+            (events, pitch_all, gate_all)
+        };
+
+        let mut mm = MarkovMelody::new(sr);
+        let first = run(&mut mm);
+        assert!(!first.0.is_empty());
+
+        // Leave undrained queue items and active sounding state before reset.
+        mm.process_block(256, TransportState::inactive(), None, None);
+        mm.reset();
+        let mut leftover = [(0usize, EventKind::AllNotesOff); 16];
+        assert_eq!(mm.drain_midi_output(&mut leftover), 0);
+
+        let second = run(&mut mm);
+        assert_eq!(first.0, second.0);
+        assert_eq!(first.1, second.1);
+        assert_eq!(first.2, second.2);
     }
 }

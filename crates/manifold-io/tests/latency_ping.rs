@@ -314,3 +314,31 @@ fn correlation_curve_matches_analyze_peak_and_polarity() {
         "expected sharp MLS autocorrelation peak, max sidelobe={max_sidelobe}"
     );
 }
+
+#[test]
+fn empty_output_initial_callback_does_not_bias_round_trip_latency() {
+    let mut ping = DuplexLatencyPing::new(512);
+    // First callback delivers 64 input frames with an empty output slice.
+    let pre_input = vec![0.25f32; 64];
+    let mut empty_out: Vec<f32> = Vec::new();
+    ping.process_block(&pre_input, &mut empty_out);
+    assert_eq!(ping.capture_filled_frames(), 0);
+
+    // Subsequent 128-frame zero-latency duplex loopback: each block's output
+    // becomes the next block's input.
+    let block = 128usize;
+    let mut prev_out = vec![0.0f32; block];
+    let mut cur_out = vec![0.0f32; block];
+    for _ in 0..8 {
+        cur_out.fill(0.0);
+        ping.process_block(&prev_out, &mut cur_out);
+        std::mem::swap(&mut prev_out, &mut cur_out);
+    }
+    assert!(ping.is_capture_complete());
+    let result = ping
+        .analyze()
+        .expect("zero-latency loopback after empty-output callback should correlate");
+    assert_eq!(result.round_trip_frames, 0);
+    assert!(!result.polarity_inverted);
+    assert!(result.peak_correlation > 0.99);
+}

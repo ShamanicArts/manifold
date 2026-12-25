@@ -501,3 +501,108 @@ fn all_notes_off_and_all_sound_off_clear_ownership_and_controllers() {
     assert_eq!(aligner.sustain_held(), 0);
     assert_eq!(aligner.on_device_disconnected(&mut released), 0);
 }
+
+#[test]
+fn corrupted_far_future_timestamp_does_not_head_of_line_block_valid_packets() {
+    let sample_rate = 48_000u32;
+    let block_frames = 128usize;
+    let base = 10_000_000_000u64;
+    let (mut producer, mut consumer) = MidiInputQueue::new(16);
+    let mut aligner = MidiBlockAligner::new(sample_rate, 17);
+
+    // Corrupted u64::MAX timestamp at head of queue, followed by a valid
+    // packet inside the current block, followed by a legitimate next-block packet.
+    producer
+        .try_push(RawMidiPacket::from_bytes(u64::MAX, &[0x90, 60, 100]))
+        .unwrap();
+    producer
+        .try_push(RawMidiPacket::from_bytes(
+            base + frame_to_ns(19, sample_rate),
+            &[0x90, 64, 110],
+        ))
+        .unwrap();
+    producer
+        .try_push(RawMidiPacket::from_bytes(
+            base + frame_to_ns(140, sample_rate),
+            &[0x80, 64, 0],
+        ))
+        .unwrap();
+
+    let mut out = [empty_event(); 8];
+    let written = aligner.drain_into_block(&mut consumer, base, block_frames, &mut out);
+    assert_eq!(written, 1);
+    assert_eq!(out[0].offset, 19);
+    assert_eq!(
+        out[0].kind,
+        EventKind::NoteOn {
+            channel: 0,
+            note: 64,
+            velocity: 110,
+        }
+    );
+    // The corrupted NoteOn 60 must have been dropped rather than held.
+    assert_eq!(aligner.held_note_count(), 1);
+    // The legitimate near-future packet remains deferred for the next block.
+    assert_eq!(consumer.len(), 1);
+
+    let next_base = base + frame_to_ns(block_frames as u64, sample_rate);
+    let written_next = aligner.drain_into_block(&mut consumer, next_base, block_frames, &mut out);
+    assert_eq!(written_next, 1);
+    assert_eq!(out[0].offset, 12);
+    assert_eq!(
+        out[0].kind,
+        EventKind::NoteOff {
+            channel: 0,
+            note: 64,
+        }
+    );
+    assert_eq!(aligner.held_note_count(), 0);
+    assert!(consumer.is_empty());
+}
+
+#[test]
+fn rejects_midi_channel_messages_with_high_bit_data_bytes() {
+    let sample_rate = 48_000u32;
+    let block_frames = 128usize;
+    let base = 2_000_000_000u64;
+    let (mut producer, mut consumer) = MidiInputQueue::new(16);
+    let mut aligner = MidiBlockAligner::new(sample_rate, 23);
+
+    let bad_packets: [&[u8]; 6] = [
+        &[0x90, 0xFE, 0xFF],
+        &[0x80, 0x80, 0x00],
+        &[0xA0, 60, 0x80],
+        &[0xB0, 0x80, 64],
+        &[0xD0, 0x81],
+        &[0xE0, 0x00, 0x80],
+    ];
+    for (idx, bytes) in bad_packets.iter().enumerate() {
+        producer
+            .try_push(RawMidiPacket::from_bytes(
+                base + frame_to_ns(idx as u64, sample_rate),
+                bytes,
+            ))
+            .unwrap();
+    }
+    producer
+        .try_push(RawMidiPacket::from_bytes(
+            base + frame_to_ns(10, sample_rate),
+            &[0x90, 60, 96],
+        ))
+        .unwrap();
+
+    let mut out = [empty_event(); 16];
+    let written = aligner.drain_into_block(&mut consumer, base, block_frames, &mut out);
+    assert_eq!(written, 1);
+    assert_eq!(out[0].offset, 10);
+    assert_eq!(
+        out[0].kind,
+        EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 96,
+        }
+    );
+    assert_eq!(aligner.held_note_count(), 1);
+    assert!(consumer.is_empty());
+}
