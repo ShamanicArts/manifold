@@ -268,3 +268,56 @@ const modeChoices: readonly string[] | undefined = chained.controls.mode.choices
 const modeDiscrete: boolean = chained.controls.mode.discrete;
 // @ts-expect-error Inline values only name declared parameters.
 chained.add('filter2', chainFilter, { frequency: 3 });
+
+// PC-017 Layer 1: Atomic modulation visuals (`setModulationRange` + stereo `setModulation`)
+import {
+  mountCompactSlider as uiMountCompactSlider,
+  mountFader as uiMountFader,
+  mountKnob as uiMountKnob,
+  type ModulationInput as UiModulationInput,
+  type StereoModulationInput as UiStereoModulationInput,
+} from '../ui/index.js';
+function checkAtomicModulationTypes(el: HTMLElement) {
+  const knob = uiMountKnob(el, {
+    label: 'Cutoff',
+    value: 0.5,
+    modDepth: [0.2, -0.15],
+    modRange: [0.2, 0.85],
+  });
+  const slider = uiMountCompactSlider(el, {
+    label: 'Morph',
+    value: 0.4,
+    modRange: [0.1, 0.9],
+  });
+  const fader = uiMountFader(el, {
+    label: 'Gain',
+    value: 0,
+    modRange: [0.25, 0.75],
+  });
+  const stereoEffective: UiStereoModulationInput = {
+    left: 0.72,
+    right: 0.34,
+    mode: 'effective',
+    color: 'var(--mf-cyan)',
+  };
+  const modPayloads: readonly UiModulationInput[] = [
+    0.25,
+    null,
+    [0.2, -0.2],
+    { left: 0.1, right: -0.1, mode: 'delta', colour: 'amber' },
+    stereoEffective,
+  ];
+  for (const ctrl of [knob, slider, fader]) {
+    ctrl.setModulationRange(0.2, 0.8);
+    ctrl.setModulationRange(0.8, 0.2, 'cyan');
+    ctrl.setModulationRange(0.2, 0.8, { color: 'var(--mf-mod)' });
+    ctrl.setModulationRange(null);
+    for (const payload of modPayloads) ctrl.setModulation(payload);
+    ctrl.setModulation([0.15, -0.15], 'pink');
+    ctrl.setModulation(0.2, 'var(--mf-mod)');
+    ctrl.setModulation(0);
+  }
+  // @ts-expect-error mode must be 'delta' or 'effective'.
+  knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
+}
+void checkAtomicModulationTypes;

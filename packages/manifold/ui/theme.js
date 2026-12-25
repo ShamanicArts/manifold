@@ -106,6 +106,11 @@ const EURORACK_RENDERERS = Object.freeze({
       bidirectional,
       modDepth = 0,
       modColour,
+      modColourR,
+      modRightAlpha = 0.72,
+      modRange = null,
+      modRangeColour,
+      modLive = null,
     } = state;
     // Recessed aluminum fader cavity
     const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
@@ -159,8 +164,39 @@ const EURORACK_RENDERERS = Object.freeze({
     ctx.fillStyle = colour;
     ctx.fillRect(capX + Math.floor(capW / 2) - 0.5, capY + 1, 1.5, capH - 2);
 
-    // Modulation range bar along top rim when modulated
-    if (Math.abs(modDepth) > 0.005) {
+    // Static modulation range preview + live mono/stereo modulation bars along top rim
+    if (modRange) {
+      const rx1 = Math.round(6 + trackW * modRange.min);
+      const rx2 = Math.round(6 + trackW * modRange.max);
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = modRangeColour || modColour || colour;
+      ctx.fillRect(rx1, 1, Math.max(2, rx2 - rx1), 3.5);
+      ctx.restore();
+    }
+    if (modLive?.active) {
+      const startX = Math.round(6 + trackW * unit);
+      if (!modLive.stereo) {
+        const endX = Math.round(6 + trackW * modLive.endL);
+        ctx.fillStyle = modColour || colour;
+        ctx.fillRect(Math.min(startX, endX), 1, Math.max(2, Math.abs(endX - startX)), 2.5);
+      } else {
+        ctx.save();
+        if (Math.abs(modLive.endL - unit) >= 1e-3) {
+          const endXL = Math.round(6 + trackW * modLive.endL);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = modColour || colour;
+          ctx.fillRect(Math.min(startX, endXL), 1, Math.max(2, Math.abs(endXL - startX)), 1.5);
+        }
+        if (Math.abs(modLive.endR - unit) >= 1e-3) {
+          const endXR = Math.round(6 + trackW * modLive.endR);
+          ctx.globalAlpha = modRightAlpha;
+          ctx.fillStyle = modColourR || modColour || colour;
+          ctx.fillRect(Math.min(startX, endXR), 3, Math.max(2, Math.abs(endXR - startX)), 1.5);
+        }
+        ctx.restore();
+      }
+    } else if (Math.abs(modDepth) > 0.005) {
       const targetT = clamp(unit + modDepth, 0, 1);
       const x1 = Math.round(6 + trackW * Math.min(unit, targetT));
       const x2 = Math.round(6 + trackW * Math.max(unit, targetT));
@@ -625,6 +661,8 @@ function writeCssTokens(element, theme) {
   // Accents, selection, focus & elevation
   s.setProperty('--mf-accent', theme.accent);
   s.setProperty('--mf-accent-alt', theme.accentAlt);
+  s.setProperty('--mf-mod', theme.accentAlt ?? theme.accent);
+  s.setProperty('--mf-mod-stereo', pal.cyan?.colour ?? theme.accent);
   s.setProperty('--mf-accent-ink', theme.ink.accentInk);
   s.setProperty('--mf-accent-text', theme.ink.accentText ?? theme.accent);
   s.setProperty('--mf-well-accent', theme.ink.wellAccent ?? theme.accent);

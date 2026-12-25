@@ -23,6 +23,8 @@
   --mf-ink-inverse: #ffffff;
   --mf-accent: #38bdf8;
   --mf-accent-alt: #a78bfa;
+  --mf-mod: var(--mf-accent-alt);
+  --mf-mod-stereo: var(--mf-band-high);
   --mf-accent-ink: #09111a;
   --mf-accent-text: #38bdf8;
   --mf-well-accent: #38bdf8;

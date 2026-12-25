@@ -5,6 +5,11 @@ import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { attachContextMenu } from './context-menu.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
+  drawVerticalFaderModulation,
+  parseModulationInput,
+  parseModulationRange,
+} from './modulation-visuals.js';
+import {
   mixHex,
   onThemeChange,
   resolvePalettePair,
@@ -140,6 +145,15 @@ export function mountFader(element, spec = {}) {
   let peakR = levelR;
   const showMeter = spec.showMeter !== false;
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'blue';
+  const defaultModColour = spec.modColour ?? spec.modColor ?? null;
+  let modState = parseModulationInput(spec.modDepth ?? 0, defaultModColour, defaultModColour);
+  let modRange = Array.isArray(spec.modRange)
+    ? parseModulationRange(
+        spec.modRange[0],
+        spec.modRange[1],
+        spec.modRangeColour ?? spec.modRangeColor ?? null,
+      )
+    : null;
   let hovered = false;
   let dragging = false;
   let dragStartY = 0;
@@ -312,6 +326,22 @@ export function mountFader(element, spec = {}) {
     ctx.fillStyle = accent;
     ctx.fillRect(cx + 2, Math.round(capY) - 0.5, capW - 4, 2);
 
+    // Static modulation range preview + live mono/stereo modulation micro-bars
+    const railX =
+      showMeter && w >= 58
+        ? Math.max(trackX + 4, Math.min(meterX - 5, Math.round(cx + capW - 1)))
+        : Math.min(w - 6, Math.round(cx + capW + 2));
+    drawVerticalFaderModulation(ctx, {
+      element,
+      theme,
+      railX,
+      travelTop,
+      travelHeight: travelH,
+      norm,
+      modRange,
+      modState,
+    });
+
     // Top dB readout + bottom channel label
     ctx.font = `600 9px ${theme.typography.mono}`;
     ctx.textAlign = 'center';
@@ -428,6 +458,14 @@ export function mountFader(element, spec = {}) {
         levelR = clamp(Number(r) || 0, 0, 1);
         peakL = Math.max(levelL, peakL * 0.95);
         peakR = Math.max(levelR, peakR * 0.95);
+        paint();
+      },
+      setModulation(depth, colour) {
+        modState = parseModulationInput(depth, colour, defaultModColour);
+        paint();
+      },
+      setModulationRange(minNorm, maxNorm, colour) {
+        modRange = parseModulationRange(minNorm, maxNorm, colour);
         paint();
       },
       onChange(cb) {

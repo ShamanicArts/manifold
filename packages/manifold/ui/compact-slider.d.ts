@@ -3,6 +3,14 @@
  * @module
  */
 
+import type {
+  ModulationColourOption,
+  ModulationInput,
+  StereoModulationInput,
+} from './modulation-visuals.js';
+
+export type { ModulationColourOption, ModulationInput, StereoModulationInput };
+
 /** Contract specification for Slider. */
 export interface SliderSpec {
   label?: string;
@@ -18,8 +26,12 @@ export interface SliderSpec {
   scale?: 'linear' | 'log' | 'exp';
   palette?: string;
   preserveBg?: boolean;
-  modDepth?: number;
+  modDepth?: ModulationInput;
   modColour?: string;
+  modColor?: string;
+  modRange?: readonly [number, number] | null;
+  modRangeColour?: string;
+  modRangeColor?: string;
   format?: (value: number) => string;
   onChange?: (value: number) => void;
   style?: { colour?: string; color?: string; bg?: string; text?: string };
@@ -32,7 +44,12 @@ export interface CompactSliderHandle {
   setValue(value: number, emit?: boolean): void;
   setLabel(label: string): void;
   setStyle(style: NonNullable<SliderSpec['style']> | null): void;
-  setModulation(depth: number, colour?: string | null): void;
+  setModulation(depth: ModulationInput, colour?: string | null): void;
+  setModulationRange(
+    minNorm: number | null | undefined,
+    maxNorm?: number | null,
+    colour?: ModulationColourOption,
+  ): void;
   onChange(callback: (value: number) => void): void;
   paint(): void;
   destroy(): void;

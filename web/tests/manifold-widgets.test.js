@@ -16,6 +16,7 @@ import {
 import {
   MANIFOLD_PALETTE,
   mountButton,
+  mountCompactSlider,
   mountDonut,
   mountDropdown,
   mountKnob,
@@ -1388,6 +1389,390 @@ test('mountProjectView spatial-panner reaches exact (0,0) centroid without radia
       `expected az=0 at centroid, got ${azEdit?.value}`,
     );
     mounted.destroy();
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    dom.restore();
+  }
+});
+
+test('PC-017 Layer 1: mountKnob, mountCompactSlider, and mountFader support setModulationRange and mono/stereo setModulation', async () => {
+  const dom = installMiniDom();
+  const prevRO = globalThis.ResizeObserver;
+  const resizeCallbacks = [];
+  globalThis.ResizeObserver = class {
+    constructor(cb) {
+      this._cb = cb;
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {
+      const idx = resizeCallbacks.indexOf(this._cb);
+      if (idx >= 0) resizeCallbacks.splice(idx, 1);
+    }
+  };
+
+  function makeRecordingCanvasEl(w, h) {
+    const el = dom.createElement('div');
+    el.clientWidth = w;
+    el.clientHeight = h;
+    el.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: w,
+      height: h,
+      bottom: h,
+      right: w,
+    });
+    const ops = [];
+    const origCreate = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+      const node = origCreate(tag);
+      if (tag === 'canvas') {
+        const stateStack = [];
+        let state = {
+          strokeStyle: '',
+          fillStyle: '',
+          lineWidth: 1,
+          globalAlpha: 1,
+          lineCap: 'butt',
+        };
+        let lastArc = null;
+        const ctx = {
+          get strokeStyle() {
+            return state.strokeStyle;
+          },
+          set strokeStyle(v) {
+            state.strokeStyle = v;
+          },
+          get fillStyle() {
+            return state.fillStyle;
+          },
+          set fillStyle(v) {
+            state.fillStyle = v;
+          },
+          get lineWidth() {
+            return state.lineWidth;
+          },
+          set lineWidth(v) {
+            state.lineWidth = v;
+          },
+          get globalAlpha() {
+            return state.globalAlpha;
+          },
+          set globalAlpha(v) {
+            state.globalAlpha = v;
+          },
+          get lineCap() {
+            return state.lineCap;
+          },
+          set lineCap(v) {
+            state.lineCap = v;
+          },
+          save() {
+            stateStack.push({ ...state });
+          },
+          restore() {
+            state = stateStack.pop() ?? state;
+          },
+          setTransform() {},
+          scale() {},
+          clearRect() {
+            ops.length = 0;
+          },
+          fillRect(x, y, rw, rh) {
+            ops.push({
+              op: 'fillRect',
+              x,
+              y,
+              w: rw,
+              h: rh,
+              fillStyle: state.fillStyle,
+              globalAlpha: state.globalAlpha,
+            });
+          },
+          strokeRect() {},
+          fillText() {},
+          beginPath() {
+            lastArc = null;
+          },
+          rect() {},
+          roundRect() {},
+          arc(cx, cy, r, a0, a1) {
+            lastArc = { cx, cy, r, a0, a1 };
+          },
+          moveTo() {},
+          lineTo() {},
+          bezierCurveTo() {},
+          translate() {},
+          rotate() {},
+          closePath() {},
+          setLineDash() {},
+          createLinearGradient: () => ({ addColorStop() {} }),
+          createRadialGradient: () => ({ addColorStop() {} }),
+          fill() {},
+          stroke() {
+            if (lastArc) {
+              ops.push({
+                op: 'arcStroke',
+                ...lastArc,
+                strokeStyle: state.strokeStyle,
+                lineWidth: state.lineWidth,
+                globalAlpha: state.globalAlpha,
+              });
+            }
+          },
+          clip() {},
+          measureText: (t) => ({ width: String(t).length * 7 }),
+        };
+        node.getContext = () => ctx;
+      }
+      return node;
+    };
+    return {
+      el,
+      ops,
+      restoreCreate: () => {
+        globalThis.document.createElement = origCreate;
+      },
+    };
+  }
+
+  try {
+    const root = dom.createElement('div');
+    applyTheme(root, 'manifold-slate');
+    const slate = THEME_PRESETS['manifold-slate'];
+
+    // ── 1. mountKnob ───────────────────────────────────────────────────────
+    const knobRec = makeRecordingCanvasEl(66, 76);
+    root.append(knobRec.el);
+    const knob = mountKnob(knobRec.el, { label: 'Cutoff', min: 0, max: 1, value: 0.5 });
+    knobRec.restoreCreate();
+
+    const START = Math.PI * 0.75;
+    const SWEEP = Math.PI * 1.5;
+    const baseR = Math.max(12, Math.min(66 * 0.36, (76 - 24) * 0.44));
+    const modArcs = () => knobRec.ops.filter((o) => o.op === 'arcStroke' && o.r > baseR + 1.5);
+
+    // Baseline: zero modulation arcs
+    assert.equal(modArcs().length, 0);
+
+    // setModulationRange with minNorm > maxNorm and out-of-bounds clamping
+    knob.setModulationRange(1.2, 0.25);
+    let arcs = modArcs();
+    assert.equal(arcs.length, 1, 'static range should draw 1 translucent outer arc');
+    assert.ok(arcs[0].globalAlpha > 0.15 && arcs[0].globalAlpha < 0.5);
+    assert.ok(Math.abs(arcs[0].a0 - (START + 0.25 * SWEEP)) < 1e-4);
+    assert.ok(Math.abs(arcs[0].a1 - (START + 1.0 * SWEEP)) < 1e-4);
+    assert.equal(arcs[0].strokeStyle, slate.accentAlt);
+
+    // Clearing range with < 1e-4 span, non-finite, or null
+    knob.setModulationRange(0.4, 0.40005);
+    assert.equal(modArcs().length, 0, 'range narrower than 1e-4 should clear');
+    knob.setModulationRange(0.2, 0.8, 'amber');
+    assert.equal(modArcs()[0].strokeStyle, slate.palette.amber.colour);
+    knob.setModulationRange(Number.NaN, 0.8);
+    assert.equal(modArcs().length, 0, 'non-finite range should clear');
+    knob.setModulationRange(0.1, 0.9);
+    assert.equal(modArcs().length, 1);
+    knob.setModulationRange(null);
+    assert.equal(modArcs().length, 0, 'setModulationRange(null) should clear');
+
+    // Back-compatible scalar setModulation(delta, colour?)
+    knob.setModulation(0.25);
+    arcs = modArcs();
+    assert.equal(arcs.length, 1);
+    assert.equal(arcs[0].globalAlpha, 1);
+    assert.ok(Math.abs(arcs[0].a0 - (START + 0.5 * SWEEP)) < 1e-4);
+    assert.ok(Math.abs(arcs[0].a1 - (START + 0.75 * SWEEP)) < 1e-4);
+
+    // Stereo tuple [deltaL, deltaR] draws concentric outer (L) and inner (R) arcs
+    knob.setModulation([0.3, -0.2]);
+    arcs = modArcs();
+    assert.equal(arcs.length, 2, 'distinct L/R deltas should draw 2 concentric arcs');
+    assert.ok(arcs[0].r > arcs[1].r, 'L arc should sit outside R arc');
+    assert.ok(Math.abs(arcs[0].a1 - (START + 0.8 * SWEEP)) < 1e-4);
+    assert.ok(Math.abs(arcs[1].a0 - (START + 0.3 * SWEEP)) < 1e-4);
+    assert.notEqual(
+      arcs[0].strokeStyle,
+      arcs[1].strokeStyle,
+      'default stereo L/R use distinct tokens',
+    );
+
+    // Stereo tuple with |deltaL - deltaR| < 1e-4 collapses cleanly to single mono arc
+    knob.setModulation([0.2, 0.20005]);
+    arcs = modArcs();
+    assert.equal(arcs.length, 1, 'nearly equal L/R deltas should collapse to single mono arc');
+
+    // Object effective mode `{ left, right, mode: 'effective', color }`
+    knob.setModulation({ left: 0.85, right: 0.15, mode: 'effective', color: 'var(--mf-pink)' });
+    arcs = modArcs();
+    assert.equal(arcs.length, 2);
+    assert.equal(arcs[0].strokeStyle, slate.palette.pink.colour);
+    assert.equal(arcs[1].strokeStyle, slate.palette.pink.colour);
+    assert.ok(Math.abs(arcs[0].a1 - (START + 0.85 * SWEEP)) < 1e-4);
+    assert.ok(Math.abs(arcs[1].a0 - (START + 0.15 * SWEEP)) < 1e-4);
+
+    // Moving knob value while effective mode is active updates delta = effective - norm live
+    knob.setValue(0.85, false);
+    arcs = modArcs();
+    assert.equal(arcs.length, 1, 'when norm reaches left effective pos, only right arc remains');
+    assert.ok(Math.abs(arcs[0].a0 - (START + 0.15 * SWEEP)) < 1e-4);
+    assert.ok(Math.abs(arcs[0].a1 - (START + 0.85 * SWEEP)) < 1e-4);
+    knob.setValue(0.5, false);
+
+    // Both static range + stereo live arcs layer together cleanly
+    knob.setModulationRange(0.1, 0.9);
+    knob.setModulation([0.25, -0.25]);
+    assert.equal(modArcs().length, 3, 'static range + L + R should render 3 outer arcs');
+
+    // Theme change redraws with updated theme tokens (zero hardcoded hex)
+    applyTheme(root, 'phosphor');
+    const phosphor = THEME_PRESETS.phosphor;
+    arcs = modArcs();
+    assert.equal(arcs[0].strokeStyle, phosphor.accentAlt);
+
+    // Clearing live modulation leaves static range intact
+    knob.setModulation(0);
+    assert.equal(modArcs().length, 1);
+    knob.setModulation(null);
+    assert.equal(modArcs().length, 1);
+    knob.setModulationRange(null);
+    assert.equal(modArcs().length, 0);
+
+    // ResizeObserver triggers clean repaint without layout shift
+    knob.setModulationRange(0.2, 0.7);
+    assert.ok(resizeCallbacks.length >= 1);
+    for (const cb of resizeCallbacks) cb();
+    assert.equal(modArcs().length, 1);
+
+    // Eurorack custom skin renderer also paints static range + stereo live arcs
+    applyTheme(root, 'eurorack');
+    knob.setModulation([0.2, -0.2]);
+    assert.equal(modArcs().length, 3, 'eurorack knob skin should render range + stereo live arcs');
+    applyTheme(root, 'manifold-slate');
+    knob.destroy();
+
+    // ── 2. mountCompactSlider ──────────────────────────────────────────────
+    const sliderRec = makeRecordingCanvasEl(200, 24);
+    root.append(sliderRec.el);
+    const slider = mountCompactSlider(sliderRec.el, {
+      label: 'Morph',
+      min: 0,
+      max: 1,
+      value: 0.5,
+    });
+    sliderRec.restoreCreate();
+
+    const sliderModRects = () => sliderRec.ops.filter((o) => o.op === 'fillRect' && o.y <= 3.5);
+    assert.equal(sliderModRects().length, 0);
+
+    // Static range preview (inverted order normalized cleanly)
+    slider.setModulationRange(0.8, 0.2);
+    let sRects = sliderModRects();
+    assert.equal(sRects.length, 1);
+    assert.equal(sRects[0].x, 40);
+    assert.equal(sRects[0].w, 120);
+    assert.ok(sRects[0].globalAlpha < 0.5);
+    assert.equal(sRects[0].fillStyle, slate.accentAlt);
+
+    // Stereo split dual micro-bars on top rim
+    slider.setModulation([0.25, -0.2]);
+    sRects = sliderModRects();
+    assert.equal(sRects.length, 3, 'range + stereo L + stereo R micro-bars');
+    assert.equal(sRects[1].x, 100);
+    assert.equal(sRects[1].w, 50);
+    assert.equal(sRects[2].x, 60);
+    assert.equal(sRects[2].w, 40);
+    assert.ok(sRects[2].y > sRects[1].y, 'R micro-bar sits cleanly below L micro-bar');
+
+    // Stereo collapse when |deltaL - deltaR| < 1e-4
+    slider.setModulation([0.2, 0.20004]);
+    assert.equal(sliderModRects().length, 2, 'range + single collapsed mono bar');
+
+    // Effective mode object with colour override
+    slider.setModulationRange(null);
+    slider.setModulation({ left: 0.9, right: 0.1, mode: 'effective', colour: 'cyan' });
+    sRects = sliderModRects();
+    assert.equal(sRects.length, 2);
+    assert.equal(sRects[0].fillStyle, slate.palette.cyan.colour);
+    assert.equal(sRects[0].x, 100);
+    assert.equal(sRects[0].w, 80);
+    assert.equal(sRects[1].x, 20);
+    assert.equal(sRects[1].w, 80);
+
+    // Clear live modulation
+    slider.setModulation(null);
+    assert.equal(sliderModRects().length, 0);
+
+    // Eurorack skin slider also supports static range + stereo live bars
+    applyTheme(root, 'eurorack');
+    slider.setModulationRange(0.15, 0.85);
+    slider.setModulation([0.2, -0.25]);
+    const euroModRects = sliderRec.ops.filter((o) => o.op === 'fillRect' && o.y <= 3.5);
+    assert.equal(euroModRects.length, 3, 'eurorack slider renders range + stereo L/R bars');
+    applyTheme(root, 'manifold-slate');
+    slider.destroy();
+
+    // ── 3. mountFader ──────────────────────────────────────────────────────
+    const faderRec = makeRecordingCanvasEl(68, 240);
+    root.append(faderRec.el);
+    const fader = mountFader(faderRec.el, {
+      label: 'GAIN',
+      min: 0,
+      max: 1,
+      value: 0.5,
+      showMeter: true,
+    });
+    faderRec.restoreCreate();
+
+    // Cap center notch is wide (capW - 4 >= 12); modulation rail bars have width <= 4.
+    const faderModRects = () =>
+      faderRec.ops.filter((o) => o.op === 'fillRect' && o.w <= 4.1 && o.x >= 38 && o.x <= 47);
+    assert.equal(faderModRects().length, 0);
+
+    // Static range preview
+    fader.setModulationRange(0.2, 0.8);
+    let fRects = faderModRects();
+    assert.equal(fRects.length, 1);
+    assert.ok(fRects[0].globalAlpha < 0.5);
+    assert.equal(fRects[0].fillStyle, slate.accentAlt);
+    assert.ok(fRects[0].h > 80, 'range band spans 60% of vertical fader travel');
+
+    // Back-compat scalar delta
+    fader.setModulation(0.25);
+    fRects = faderModRects();
+    assert.equal(fRects.length, 2, 'static range + mono vertical bar');
+
+    // Stereo split dual vertical micro-bars
+    fader.setModulation({ left: 0.8, right: 0.2, mode: 'effective', colour: 'var(--mf-amber)' });
+    fRects = faderModRects();
+    assert.equal(fRects.length, 3, 'static range + stereo L + stereo R vertical micro-bars');
+    assert.equal(fRects[1].fillStyle, slate.palette.amber.colour);
+    assert.equal(fRects[2].fillStyle, slate.palette.amber.colour);
+    assert.ok(fRects[2].x > fRects[1].x, 'R micro-bar sits cleanly to the right of L micro-bar');
+    assert.ok(fRects[1].y < fRects[2].y, 'L (0.8) extends upward while R (0.2) extends downward');
+
+    // Stereo collapse when |deltaL - deltaR| < 1e-4
+    fader.setModulation([0.15, 0.15002]);
+    assert.equal(faderModRects().length, 2, 'nearly equal L/R collapses to mono on fader');
+
+    // Clear both live and range cleanly
+    fader.setModulation(0);
+    assert.equal(faderModRects().length, 1);
+    fader.setModulationRange(null);
+    assert.equal(faderModRects().length, 0);
+    fader.destroy();
+
+    // Audit: modulation-visuals.js contains ZERO hardcoded hex colours
+    const modVisSrc = await readFile(
+      join(REPO_ROOT, 'packages/manifold/ui/modulation-visuals.js'),
+      'utf8',
+    );
+    assert.equal(
+      /#[0-9a-fA-F]{3,8}\b/.test(modVisSrc),
+      false,
+      'modulation-visuals.js must not hardcode raw hex colours',
+    );
   } finally {
     globalThis.ResizeObserver = prevRO;
     dom.restore();

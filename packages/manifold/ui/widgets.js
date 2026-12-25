@@ -12,6 +12,13 @@ import { attachContextMenu } from './context-menu.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { drawIcon } from './icons.js';
 import {
+  drawKnobModulation,
+  parseModulationInput,
+  parseModulationRange,
+  resolveLiveModulation,
+  resolveModColour,
+} from './modulation-visuals.js';
+import {
   THEME_PRESETS,
   mixHex,
   onThemeChange,
@@ -1082,8 +1089,15 @@ export function mountKnob(element, spec = {}) {
   const colourOverride = spec.colour ?? spec.color ?? null;
   let value = clamp(Number(defaultValue), min, max);
   let label = spec.label ?? '';
-  let modDepth = clamp(Number(spec.modDepth ?? 0), -1, 1);
-  let modColour = spec.modColour ?? null;
+  const defaultModColour = spec.modColour ?? spec.modColor ?? null;
+  let modState = parseModulationInput(spec.modDepth ?? 0, defaultModColour, defaultModColour);
+  let modRange = Array.isArray(spec.modRange)
+    ? parseModulationRange(
+        spec.modRange[0],
+        spec.modRange[1],
+        spec.modRangeColour ?? spec.modRangeColor ?? null,
+      )
+    : null;
   let hovered = false;
   let dragging = false;
   let dragStartY = 0;
@@ -1126,6 +1140,7 @@ export function mountKnob(element, spec = {}) {
     const norm = toNorm(value);
 
     if (typeof theme.renderers?.knob === 'function') {
+      const modLive = resolveLiveModulation(modState, norm);
       theme.renderers.knob(ctx, {
         width: w,
         height: h,
@@ -1140,21 +1155,28 @@ export function mountKnob(element, spec = {}) {
         dragging,
         startAngle: START_ANGLE,
         sweepAngle: SWEEP,
-        modDepth,
-        modColour: modColour ?? theme.accentAlt ?? theme.accent,
+        modDepth: modLive.active ? modLive.deltaL : 0,
+        modColour: resolveModColour(element, theme, modState.colour, '--mf-mod'),
+        modRange,
+        modLive,
         theme,
       });
-      if (Math.abs(modDepth) > 0.005) {
+      if (modRange || modLive.active) {
         const cx = w / 2;
         const cy = Math.min(w, h - 20) * 0.48 + 3;
         const r = Math.max(12, Math.min(w * 0.34, (h - 24) * 0.42)) + 7.5;
-        const a0 = START_ANGLE + norm * SWEEP;
-        const a1 = START_ANGLE + clamp(norm + modDepth, 0, 1) * SWEEP;
-        ctx.strokeStyle = modColour ?? theme.accentAlt ?? theme.accent;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, Math.min(a0, a1), Math.max(a0, a1));
-        ctx.stroke();
+        drawKnobModulation(ctx, {
+          element,
+          theme,
+          cx,
+          cy,
+          radius: r,
+          startAngle: START_ANGLE,
+          sweepAngle: SWEEP,
+          norm,
+          modRange,
+          modState,
+        });
       }
       return;
     }
@@ -1180,16 +1202,19 @@ export function mountKnob(element, spec = {}) {
       ctx.stroke();
     }
 
-    // Optional outer wavetable synth modulation range ring
-    if (Math.abs(modDepth) > 0.005) {
-      const a0 = START_ANGLE + norm * SWEEP;
-      const a1 = START_ANGLE + clamp(norm + modDepth, 0, 1) * SWEEP;
-      ctx.strokeStyle = modColour ?? theme.accentAlt ?? theme.accent;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 3.8, Math.min(a0, a1), Math.max(a0, a1));
-      ctx.stroke();
-    }
+    // Static modulation range preview + live mono/stereo modulation rings
+    drawKnobModulation(ctx, {
+      element,
+      theme,
+      cx,
+      cy,
+      radius: r + 3.8,
+      startAngle: START_ANGLE,
+      sweepAngle: SWEEP,
+      norm,
+      modRange,
+      modState,
+    });
 
     // Center cap
     ctx.fillStyle = dragging
@@ -1321,9 +1346,12 @@ export function mountKnob(element, spec = {}) {
         element.setAttribute('aria-label', label || 'Knob');
         paint();
       },
-      setModulation(depth, colour = null) {
-        modDepth = clamp(Number(depth) || 0, -1, 1);
-        if (colour !== undefined) modColour = colour;
+      setModulation(depth, colour) {
+        modState = parseModulationInput(depth, colour, defaultModColour);
+        paint();
+      },
+      setModulationRange(minNorm, maxNorm, colour) {
+        modRange = parseModulationRange(minNorm, maxNorm, colour);
         paint();
       },
       onChange(cb) {

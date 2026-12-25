@@ -10,6 +10,14 @@ import {
   finishMount,
 } from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
+import {
+  drawHorizontalSliderModulation,
+  parseModulationInput,
+  parseModulationRange,
+  resolveLiveModulation,
+  resolveModColour,
+  resolveStereoModColours,
+} from './modulation-visuals.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
@@ -88,8 +96,15 @@ export function mountCompactSlider(element, spec = {}) {
   const defaultValue = spec.value ?? min;
   let value = defaultValue;
   let label = spec.label ?? '';
-  let modDepth = clamp(Number(spec.modDepth ?? 0), -1, 1);
-  let modColour = spec.modColour ?? null;
+  const defaultModColour = spec.modColour ?? spec.modColor ?? null;
+  let modState = parseModulationInput(spec.modDepth ?? 0, defaultModColour, defaultModColour);
+  let modRange = Array.isArray(spec.modRange)
+    ? parseModulationRange(
+        spec.modRange[0],
+        spec.modRange[1],
+        spec.modRangeColour ?? spec.modRangeColor ?? null,
+      )
+    : null;
   let hovered = false;
   let dragging = false;
   let pointerAnchor;
@@ -159,6 +174,8 @@ export function mountCompactSlider(element, spec = {}) {
     const valueText = spec.showValue !== false ? formatValue() : '';
 
     if (typeof theme.renderers?.slider === 'function') {
+      const modLive = resolveLiveModulation(modState, baseT);
+      const stereoCols = resolveStereoModColours(element, theme, modState.colour);
       theme.renderers.slider(ctx, {
         width,
         height,
@@ -174,8 +191,17 @@ export function mountCompactSlider(element, spec = {}) {
         dragging,
         fontSize,
         bidirectional: Boolean(spec.bidirectional),
-        modDepth,
-        modColour: modColour || theme.accentAlt || theme.accent,
+        modDepth: modLive.active ? modLive.deltaL : 0,
+        modColour: modLive.stereo
+          ? stereoCols.left
+          : resolveModColour(element, theme, modState.colour, '--mf-mod'),
+        modColourR: stereoCols.right,
+        modRightAlpha: stereoCols.rightAlpha,
+        modRange,
+        modRangeColour: modRange
+          ? resolveModColour(element, theme, modRange.colour, '--mf-mod')
+          : null,
+        modLive,
         theme,
       });
       return;
@@ -272,13 +298,17 @@ export function mountCompactSlider(element, spec = {}) {
         );
       drawText(ctx, valueText, 3, 0, Math.max(1, width - 6), height, valColor, 'right', fontSize);
     }
-    if (Math.abs(modDepth) > 0.005) {
-      const mCol = modColour ?? theme.accentAlt ?? theme.accent;
-      const startX = round(width * baseT);
-      const endX = round(width * clamp(baseT + modDepth, 0, 1));
-      ctx.fillStyle = mCol;
-      ctx.fillRect(Math.min(startX, endX), 0, Math.max(2, Math.abs(endX - startX)), 2.5);
-    }
+    drawHorizontalSliderModulation(ctx, {
+      element,
+      theme,
+      x: 0,
+      y: 0,
+      width,
+      norm: baseT,
+      modRange,
+      modState,
+      trackIsLight,
+    });
   }
 
   function setValue(next, emit = false) {
@@ -391,9 +421,12 @@ export function mountCompactSlider(element, spec = {}) {
         element.setAttribute('aria-label', label);
         paint();
       },
-      setModulation(depth, colour = null) {
-        modDepth = clamp(Number(depth) || 0, -1, 1);
-        if (colour !== undefined) modColour = colour;
+      setModulation(depth, colour) {
+        modState = parseModulationInput(depth, colour, defaultModColour);
+        paint();
+      },
+      setModulationRange(minNorm, maxNorm, colour) {
+        modRange = parseModulationRange(minNorm, maxNorm, colour);
         paint();
       },
       onChange(callback) {

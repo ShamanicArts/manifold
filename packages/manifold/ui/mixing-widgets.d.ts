@@ -4,6 +4,13 @@
  */
 
 import type { ContextMenuSpec } from './context-menu.js';
+import type {
+  ModulationColourOption,
+  ModulationInput,
+  StereoModulationInput,
+} from './modulation-visuals.js';
+
+export type { ModulationColourOption, ModulationInput, StereoModulationInput };
 
 /** Contract specification for Fader. */
 export interface FaderSpec {
@@ -21,6 +28,12 @@ export interface FaderSpec {
   readonly showMeter?: boolean;
   readonly palette?: string;
   readonly height?: number;
+  readonly modDepth?: ModulationInput;
+  readonly modColour?: string;
+  readonly modColor?: string;
+  readonly modRange?: readonly [number, number] | null;
+  readonly modRangeColour?: string;
+  readonly modRangeColor?: string;
   readonly onChange?: (db: number) => void;
   readonly contextMenu?:
     | ContextMenuSpec
@@ -38,6 +51,12 @@ export interface FaderHandle {
   getValue(): number;
   setValue(db: number, emit?: boolean): void;
   setLevel(left: number, right?: number): void;
+  setModulation(depth: ModulationInput, colour?: string | null): void;
+  setModulationRange(
+    minNorm: number | null | undefined,
+    maxNorm?: number | null,
+    colour?: ModulationColourOption,
+  ): void;
   onChange(cb: (db: number) => void): void;
   destroy(): void;
 }

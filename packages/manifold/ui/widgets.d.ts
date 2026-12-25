@@ -6,11 +6,24 @@
 import type { CompactSliderSpec } from './compact-slider.js';
 import type { ContextMenuSpec } from './context-menu.js';
 import type { DropdownOption, DropdownSpec, DropdownHandle } from './dropdown.js';
+import type {
+  ModulationColourOption,
+  ModulationInput,
+  StereoModulationInput,
+} from './modulation-visuals.js';
 import type { PalettePair } from './theme.js';
 
 export { mountCompactSlider } from './compact-slider.js';
 export { mountDropdown } from './dropdown.js';
-export type { CompactSliderSpec, DropdownOption, DropdownSpec, DropdownHandle };
+export type {
+  CompactSliderSpec,
+  DropdownOption,
+  DropdownSpec,
+  DropdownHandle,
+  ModulationColourOption,
+  ModulationInput,
+  StereoModulationInput,
+};
 
 /** Constant `MANIFOLD_PALETTE` defining manifold palette for Manifold. */
 export const MANIFOLD_PALETTE: Readonly<Record<string, PalettePair>>;
@@ -162,8 +175,12 @@ export interface KnobSpec {
   readonly palette?: string;
   readonly colour?: string;
   readonly color?: string;
-  readonly modDepth?: number;
+  readonly modDepth?: ModulationInput;
   readonly modColour?: string;
+  readonly modColor?: string;
+  readonly modRange?: readonly [number, number] | null;
+  readonly modRangeColour?: string;
+  readonly modRangeColor?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
   readonly contextMenu?:
@@ -182,7 +199,12 @@ export interface KnobHandle {
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
   setLabel(next: string): void;
-  setModulation(depth: number, colour?: string | null): void;
+  setModulation(depth: ModulationInput, colour?: string | null): void;
+  setModulationRange(
+    minNorm: number | null | undefined,
+    maxNorm?: number | null,
+    colour?: ModulationColourOption,
+  ): void;
   onChange(cb: (value: number) => void): void;
   destroy(): void;
 }

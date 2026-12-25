@@ -5,7 +5,14 @@
 
 export { mountProjectView, mountDeviceView } from './project-view.js';
 export { mountCompactSlider } from './compact-slider.js';
-export type { SliderSpec, CompactSliderSpec, CompactSliderHandle } from './compact-slider.js';
+export type {
+  SliderSpec,
+  CompactSliderSpec,
+  CompactSliderHandle,
+  ModulationInput,
+  StereoModulationInput,
+  ModulationColourOption,
+} from './compact-slider.js';
 export { mountControlPanel, placeProjectedPanel } from './control-panel.js';
 export { mountFilterResponse } from './filter.js';
 export { mountKeyboard } from './keyboard.js';
