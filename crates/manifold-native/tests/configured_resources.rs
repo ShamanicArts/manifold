@@ -16,6 +16,24 @@ fn rust_imports_the_actual_eight_voice_rack_sample_graph_and_shared_pcm() {
     let exported = graph.to_project().unwrap();
     assert_eq!(exported, doc);
     assert_eq!(graph.clone().to_project().unwrap(), doc);
+    // Existing voice 4 predates sample-region ping-pong. An explicit edit
+    // must emit that one value without materializing the other seven.
+    let mut edited = graph.clone();
+    edited.set_parameter(4, 12, 1.).unwrap();
+    let updated = edited.to_project().unwrap();
+    let entries = updated["signal"]["initialParameters"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        doc["signal"]["initialParameters"].as_array().unwrap().len() + 1
+    );
+    assert!(entries.contains(&serde_json::json!({"nodeId":4,"id":12,"value":1})));
+    assert_eq!(
+        GraphWorkspace::from_project(&updated)
+            .unwrap()
+            .to_project()
+            .unwrap(),
+        updated
+    );
     let source = doc["assets"][0]["nodeId"].as_u64().unwrap() as u32;
     let target = doc["sampleBindings"][0]["nodeId"].as_u64().unwrap() as u32;
     assert_eq!(
