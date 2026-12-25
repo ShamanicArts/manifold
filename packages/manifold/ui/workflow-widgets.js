@@ -6,6 +6,8 @@
 // Zero external dependencies. Theme-reactive via getTheme() / subscribeTheme().
 
 import {
+  applyTheme,
+  listThemes,
   mixHex,
   observeResize,
   onThemeChange,
@@ -1660,6 +1662,277 @@ export function mountPresetBar(element, spec = {}) {
         removeDrawer();
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsub();
+      },
+    },
+    spec,
+  );
+}
+
+// ── 4. Theme Switcher (live onThemeChange sync across all 28 themes) ─────────
+
+export function mountThemeSwitcher(element, spec = {}) {
+  const target = spec.target ?? null;
+  const resolveTarget = () => target ?? globalThis.document?.documentElement ?? element;
+  const normalizeThemes = (items) => {
+    const list = items?.length ? items : listThemes();
+    const catalog = new Map(listThemes().map((t) => [t.id, t]));
+    return list.map((entry) => {
+      if (typeof entry === 'string') {
+        const found = catalog.get(entry);
+        return found ?? { id: entry, name: entry, category: 'studio', mode: 'dark' };
+      }
+      const found = catalog.get(entry.id);
+      return {
+        id: entry.id,
+        name: entry.name ?? found?.name ?? entry.id,
+        category: entry.category ?? found?.category ?? 'studio',
+        mode: entry.mode ?? found?.mode ?? 'dark',
+      };
+    });
+  };
+
+  let themes = normalizeThemes(spec.themes);
+  const prefixLabel = spec.label ?? '';
+  const onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+  let drawerOpen = false;
+  let activeTheme = resolveTheme(resolveTarget());
+  let activeId = activeTheme?.id ?? themes[0]?.id ?? '';
+  let activeName = themes.find((t) => t.id === activeId)?.name ?? activeTheme?.name ?? activeId;
+  let disposed = false;
+
+  const root = document.createElement('div');
+  root.className = 'mf-theme-switcher';
+  root.style.position = 'relative';
+  root.style.display = 'inline-flex';
+  root.style.alignItems = 'center';
+  root.style.fontFamily = 'var(--mf-font)';
+  element.replaceChildren(root);
+
+  let cleanupDialogFocus = null;
+  let activeDrawer = null;
+  function removeDrawer() {
+    cleanupDialogFocus?.();
+    cleanupDialogFocus = null;
+    activeDrawer?.remove?.();
+    activeDrawer = null;
+  }
+
+  function syncActiveFromResolved() {
+    activeTheme = resolveTheme(resolveTarget());
+    activeId = activeTheme?.id ?? activeId;
+    activeName = themes.find((t) => t.id === activeId)?.name ?? activeTheme?.name ?? activeId;
+    root.dataset.themeId = activeId;
+    root.dataset.themeName = activeName;
+    if (element.dataset) {
+      element.dataset.themeId = activeId;
+      element.dataset.themeName = activeName;
+    }
+  }
+
+  function selectTheme(id) {
+    drawerOpen = false;
+    const applied = applyTheme(resolveTarget(), id);
+    root.querySelector?.('.mf-theme-switcher-trigger')?.focus?.({ preventScroll: true });
+    getSharedAnnouncer(element).announce(`Theme: ${activeName}`);
+    onChange(activeId, applied);
+    return applied;
+  }
+
+  function render() {
+    if (disposed) return;
+    removeDrawer();
+    root.replaceChildren();
+    syncActiveFromResolved();
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'mf-theme-switcher-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', String(drawerOpen));
+    trigger.setAttribute(
+      'aria-label',
+      prefixLabel ? `${prefixLabel}: ${activeName}` : `Theme: ${activeName}`,
+    );
+    trigger.setAttribute('aria-valuetext', activeName);
+    trigger.style.height = 'var(--mf-control-h, 24px)';
+    trigger.style.padding = '0 9px';
+    trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
+    trigger.style.border = '1px solid var(--mf-border)';
+    trigger.style.background = 'var(--mf-control)';
+    trigger.style.color = 'var(--mf-ink, var(--mf-text))';
+    trigger.style.display = 'inline-flex';
+    trigger.style.alignItems = 'center';
+    trigger.style.justifyContent = 'space-between';
+    trigger.style.gap = '6px';
+    trigger.style.cursor = 'pointer';
+    trigger.style.fontSize = 'var(--mf-type-value, 11.5px)';
+    trigger.style.fontFamily = 'var(--mf-font)';
+    trigger.style.boxSizing = 'border-box';
+
+    if (prefixLabel) {
+      const prefixEl = document.createElement('span');
+      prefixEl.className = 'mf-theme-switcher-prefix';
+      prefixEl.textContent = prefixLabel;
+      prefixEl.style.fontSize = 'var(--mf-type-label, 10.5px)';
+      prefixEl.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
+      trigger.append(prefixEl);
+    }
+
+    const swatch = document.createElement('span');
+    swatch.className = 'mf-theme-switcher-swatch';
+    swatch.style.width = '7px';
+    swatch.style.height = '7px';
+    swatch.style.borderRadius = '50%';
+    swatch.style.background = activeTheme?.accent ?? 'var(--mf-accent)';
+    swatch.style.flexShrink = '0';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'mf-theme-switcher-label';
+    labelEl.textContent = activeName;
+    labelEl.style.fontWeight = '600';
+
+    const caret = document.createElement('span');
+    caret.className = 'mf-theme-switcher-caret';
+    caret.textContent = drawerOpen ? '▴' : '▾';
+    caret.style.fontSize = '9.5px';
+    caret.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
+
+    trigger.append(swatch, labelEl, caret);
+    trigger.addEventListener('click', () => {
+      drawerOpen = !drawerOpen;
+      render();
+    });
+    root.append(trigger);
+
+    if (drawerOpen) {
+      const rect = trigger.getBoundingClientRect?.() ?? {
+        left: 0,
+        top: 0,
+        bottom: 28,
+        width: 180,
+      };
+      const vw = globalThis.innerWidth || 1280;
+      const vh = globalThis.innerHeight || 800;
+      const drawerW = Math.min(
+        280,
+        Math.max(180, Math.round(rect.width || 180)),
+        Math.max(140, vw - 16),
+      );
+      const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
+
+      const drawer = document.createElement('div');
+      drawer.className = 'mf-theme-switcher-drawer';
+      drawer.setAttribute('role', 'listbox');
+      drawer.setAttribute('aria-label', prefixLabel || 'Theme');
+      drawer.style.position = 'fixed';
+      drawer.style.left = `${left}px`;
+      drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
+      drawer.style.width = `${drawerW}px`;
+      drawer.style.maxHeight = '260px';
+      drawer.style.overflowY = 'auto';
+      drawer.style.zIndex = '9999';
+      drawer.style.boxSizing = 'border-box';
+      drawer.style.background = `var(--mf-surface-elevated, ${activeTheme.surfaces.elevated})`;
+      drawer.style.border = `1px solid var(--mf-border-strong, ${activeTheme.surfaces.borderStrong})`;
+      drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
+      drawer.style.padding = '4px';
+      drawer.style.boxShadow = 'var(--mf-float-shadow, 0 10px 28px rgba(0, 0, 0, 0.58))';
+      drawer.style.display = 'flex';
+      drawer.style.flexDirection = 'column';
+      drawer.style.gap = '2px';
+
+      for (const item of themes) {
+        const isCurrent = item.id === activeId;
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = isCurrent
+          ? 'mf-theme-switcher-option is-active'
+          : 'mf-theme-switcher-option';
+        opt.setAttribute('role', 'option');
+        opt.setAttribute('aria-selected', String(isCurrent));
+        opt.dataset.themeId = item.id;
+        opt.style.width = '100%';
+        opt.style.display = 'flex';
+        opt.style.alignItems = 'center';
+        opt.style.justifyContent = 'space-between';
+        opt.style.gap = '8px';
+        opt.style.padding = '4px 7px';
+        opt.style.border = '1px solid transparent';
+        opt.style.borderRadius = 'var(--mf-radius-control, 2px)';
+        opt.style.background = isCurrent ? 'var(--mf-accent)' : 'transparent';
+        opt.style.color = isCurrent
+          ? 'var(--mf-accent-ink)'
+          : 'var(--mf-panel-text, var(--mf-text))';
+        opt.style.fontSize = 'var(--mf-type-value, 11.5px)';
+        opt.style.fontWeight = isCurrent ? '700' : '500';
+        opt.style.cursor = 'pointer';
+        opt.style.textAlign = 'left';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = item.name;
+        const modeSpan = document.createElement('span');
+        modeSpan.textContent = item.mode;
+        modeSpan.style.fontSize = 'var(--mf-type-caption, 9.5px)';
+        modeSpan.style.fontFamily = 'var(--mf-mono)';
+        modeSpan.style.opacity = isCurrent ? '0.9' : '0.68';
+        opt.append(nameSpan, modeSpan);
+        opt.addEventListener('click', () => selectTheme(item.id));
+        drawer.append(opt);
+      }
+
+      const portalHost = document.body ?? root;
+      portalHost.append(drawer);
+      activeDrawer = drawer;
+      cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
+        label: prefixLabel || 'Theme',
+        onClose: () => {
+          drawerOpen = false;
+          render();
+          root.querySelector?.('.mf-theme-switcher-trigger')?.focus?.({ preventScroll: true });
+        },
+      });
+    }
+  }
+
+  const onDocPointer = (e) => {
+    if (drawerOpen && !root.contains?.(e.target) && !activeDrawer?.contains?.(e.target)) {
+      drawerOpen = false;
+      render();
+    }
+  };
+  document.addEventListener?.('pointerdown', onDocPointer);
+  const unsubTheme = onThemeChange(() => {
+    if (disposed) return;
+    render();
+  });
+  render();
+
+  return finishMount(
+    {
+      element,
+      getThemeId: () => activeId,
+      getThemeLabel: () => activeName,
+      setTheme(id) {
+        return selectTheme(id);
+      },
+      setThemes(next) {
+        themes = normalizeThemes(next);
+        render();
+      },
+      open() {
+        drawerOpen = true;
+        render();
+      },
+      close() {
+        drawerOpen = false;
+        render();
+      },
+      destroy() {
+        disposed = true;
+        removeDrawer();
+        document.removeEventListener?.('pointerdown', onDocPointer);
+        unsubTheme();
+        element.replaceChildren();
       },
     },
     spec,

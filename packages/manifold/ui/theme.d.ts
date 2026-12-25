@@ -51,6 +51,8 @@ export interface ThemeSurfaces {
   readonly panelAlt: string;
   readonly elevated: string;
   readonly well: string;
+  readonly wellControl: string;
+  readonly wellBorder: string;
   readonly control: string;
   readonly controlHover: string;
   readonly controlActive: string;
@@ -69,8 +71,35 @@ export interface ThemeInk {
   readonly accentText: string;
   readonly wellText: string;
   readonly wellMuted: string;
+  readonly wellDim: string;
   readonly wellAccent: string;
   readonly inverse: string;
+}
+
+/** Surface tier recognized by `data-mf-surface` and `resolveSurfaceInk`. */
+export type SurfaceKind = 'well' | 'panel' | 'raised' | 'inset' | 'floating';
+
+/** Resolved surface-context ink and control palette returned by `resolveSurfaceInk`. */
+export interface ResolvedSurfaceInk {
+  readonly surface: SurfaceKind;
+  readonly text: string;
+  readonly muted: string;
+  readonly dim: string;
+  readonly accent: string;
+  readonly cap: string;
+  readonly capHover: string;
+  readonly track: string;
+  readonly border: string;
+}
+
+/** Resolved container-scoped accent returned by `resolveScopeAccent`. */
+export interface ResolvedScopeAccent {
+  readonly palette: string | null;
+  readonly colour: string;
+  readonly color: string;
+  readonly fill: string;
+  readonly soft: string;
+  readonly ink: string;
 }
 
 /** Type definition for Manifold UI theme radii. */
@@ -183,6 +212,18 @@ export function resolveTheme(element?: HTMLElement | null): ManifoldTheme;
 export function onThemeChange(fn: () => void): () => void;
 /** Observe element resize with requestAnimationFrame coalescing and safe cleanup. */
 export function observeResize(element: Element | null | undefined, fn: () => void): () => void;
+/** Write all Manifold `--mf-*` CSS custom properties for a theme onto an element. */
+export function writeCssTokens(element: HTMLElement | null | undefined, theme: ManifoldTheme): void;
+/** Resolve surface-context ink and control colors from nearest `[data-mf-surface]`. */
+export function resolveSurfaceInk(
+  element?: Element | null,
+  theme?: ManifoldTheme,
+): ResolvedSurfaceInk;
+/** Resolve container-scoped palette accent from nearest `[data-mf-palette]` or `--mf-scope-accent`. */
+export function resolveScopeAccent(
+  element?: Element | null,
+  theme?: ManifoldTheme,
+): ResolvedScopeAccent;
 /** Resolve Palette Pair for a Manifold graph or package. */
 export function resolvePalettePair(
   theme: ManifoldTheme,

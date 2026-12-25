@@ -2,7 +2,15 @@
 // Direct browser port of manifold/ui/widgets/dropdown.lua's retained main and
 // overlay display lists, driven live by Manifold ThemeTokens.
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { observeResize, onThemeChange, resolveTheme, finishMount } from './theme.js';
+import {
+  contrastInk,
+  finishMount,
+  observeResize,
+  onThemeChange,
+  resolveScopeAccent,
+  resolveSurfaceInk,
+  resolveTheme,
+} from './theme.js';
 import { getSharedAnnouncer } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 
@@ -110,16 +118,43 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     const height = element.clientHeight || 24;
     if (!width || !height) return;
     const theme = resolveTheme(element);
+    const surfaceInk = resolveSurfaceInk(element, theme);
+    const scopeAccent = resolveScopeAccent(element, theme);
+    const hasScopedAccent =
+      scopeAccent.palette !== null ||
+      scopeAccent.colour.toLowerCase() !== String(theme.accent).toLowerCase();
     const radius = explicitRadius ?? theme.radii.control;
-    const accent = accentOverride ?? theme.accent;
-    const onWell = !backgroundOverride && !hovered;
-    const bg = backgroundOverride ?? (hovered ? theme.surfaces.controlHover : theme.surfaces.well);
-    const inkText = onWell ? (theme.ink.wellText ?? theme.ink.text) : theme.ink.text;
-    const inkMuted = onWell ? (theme.ink.wellMuted ?? theme.ink.muted) : theme.ink.muted;
-    const inkAccent = onWell ? (theme.ink.wellAccent ?? accent) : accent;
+    const accent = accentOverride ?? (hasScopedAccent ? scopeAccent.colour : surfaceInk.accent);
+    const inWellContext = surfaceInk.surface === 'well';
+    const onWell = !backgroundOverride && !hovered && !inWellContext;
+    const bg =
+      backgroundOverride ??
+      (inWellContext
+        ? hovered
+          ? surfaceInk.capHover
+          : surfaceInk.cap
+        : hovered
+          ? surfaceInk.capHover
+          : theme.surfaces.well);
+    const inkText = onWell ? (theme.ink.wellText ?? surfaceInk.text) : surfaceInk.text;
+    const inkMuted = onWell ? (theme.ink.wellMuted ?? surfaceInk.muted) : surfaceInk.muted;
+    const inkAccent =
+      accentOverride ??
+      (hasScopedAccent
+        ? scopeAccent.colour
+        : onWell
+          ? (theme.ink.wellAccent ?? surfaceInk.accent)
+          : surfaceInk.accent);
     const borderColor = opened
       ? accent
-      : (borderOverride ?? (hovered ? theme.surfaces.borderStrong : theme.surfaces.border));
+      : (borderOverride ??
+        (inWellContext
+          ? hovered
+            ? accent
+            : surfaceInk.border
+          : hovered
+            ? theme.surfaces.borderStrong
+            : surfaceInk.border));
     const ctx = contextFor(canvas, width, height, scaleOf(element));
     fillRoundedRect(ctx, 0.5, 0.5, width - 1, height - 1, radius, bg);
     strokeRoundedRect(ctx, 0.5, 0.5, width - 1, height - 1, radius, borderColor, borderWidth);
@@ -191,8 +226,17 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   function paintOverlay() {
     if (!opened) return;
     const theme = resolveTheme(element);
+    const scopeAccent = resolveScopeAccent(element, theme);
+    const hasScopedAccent =
+      scopeAccent.palette !== null ||
+      scopeAccent.colour.toLowerCase() !== String(theme.accent).toLowerCase();
     const radius = explicitRadius ?? theme.radii.control;
-    const accent = accentOverride ?? theme.accent;
+    const accent = accentOverride ?? scopeAccent.colour;
+    const activeInk = accentOverride
+      ? contrastInk(accent, theme)
+      : hasScopedAccent
+        ? scopeAccent.ink
+        : theme.ink.accentInk;
     const width = overlay.clientWidth || 200;
     const height = overlay.clientHeight || itemHeight + 4;
     const visibleRows = Math.max(1, Math.min(options.length, maxRows));
@@ -238,7 +282,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
           theme.surfaces.controlHover,
         );
       }
-      const textCol = opt.disabled ? theme.ink.dim : active ? theme.ink.accentInk : theme.ink.text;
+      const textCol = opt.disabled ? theme.ink.dim : active ? activeInk : theme.ink.text;
       drawText(ctx, opt.label, 9, y, Math.max(0, textWidth), itemHeight, textCol, 'left', 11.5);
     }
 

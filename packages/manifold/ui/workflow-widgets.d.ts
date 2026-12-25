@@ -110,9 +110,44 @@ export interface PresetBarHandle {
   destroy(): void;
 }
 
+import type { ManifoldTheme, ThemeId } from './theme.js';
+
+/** Option entry accepted by `mountThemeSwitcher`. */
+export interface ThemeSwitcherEntry {
+  id: ThemeId;
+  name?: string;
+  category?: string;
+  mode?: 'dark' | 'light';
+}
+
+/** Contract specification for Theme Switcher. */
+export interface ThemeSwitcherSpec {
+  target?: HTMLElement | null;
+  themes?: ReadonlyArray<ThemeId | ThemeSwitcherEntry>;
+  label?: string;
+  onChange?: (themeId: ThemeId, theme: ManifoldTheme) => void;
+}
+
+/** Live control handle for Theme Switcher. */
+export interface ThemeSwitcherHandle {
+  readonly element: HTMLElement;
+  getThemeId(): ThemeId;
+  getThemeLabel(): string;
+  setTheme(id: ThemeId): ManifoldTheme;
+  setThemes(themes: ReadonlyArray<ThemeId | ThemeSwitcherEntry>): void;
+  open(): void;
+  close(): void;
+  destroy(): void;
+}
+
 /** Mount a Manifold Piano Roll widget into a DOM container. */
 export function mountPianoRoll(element: HTMLElement, spec?: PianoRollSpec): PianoRollHandle;
 /** Mount a Manifold Patchbay widget into a DOM container. */
 export function mountPatchbay(element: HTMLElement, spec?: PatchbaySpec): PatchbayHandle;
 /** Mount a Manifold Preset Bar widget into a DOM container. */
 export function mountPresetBar(element: HTMLElement, spec?: PresetBarSpec): PresetBarHandle;
+/** Mount a live-synced Manifold Theme Switcher into a DOM container. */
+export function mountThemeSwitcher(
+  element: HTMLElement,
+  spec?: ThemeSwitcherSpec,
+): ThemeSwitcherHandle;
