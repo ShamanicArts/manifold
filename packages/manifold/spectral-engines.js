@@ -12,6 +12,7 @@
 import { audio, createDevice, createEffect } from './device.js';
 import {
   biquad,
+  controlValue,
   cvMath,
   envelopeControl,
   fixedGain,
@@ -178,8 +179,18 @@ export function createVocoderEngine(options = {}) {
   const sum = dev.add('band_sum', mixer, sumInit);
   const wetDry = dev.add('wet_dry', linearBlend, { mix: options.mix ?? preset.mix });
 
-  let firstDet = null;
-  let firstCar = null;
+  // One published value per bank parameter. Drive every lane in physical
+  // units so a saved control change is equivalent to the constructor option.
+  const attack = dev.add('bank_attack', controlValue, { value: attackMs });
+  const release = dev.add('bank_release', controlValue, { value: releaseMs });
+  const sense = dev.add('bank_sensitivity', controlValue, { value: sensitivity });
+  const width = dev.add('bank_q', controlValue, { value: q });
+  const controls = {};
+  function link(name, source, target, label, unit) {
+    dev.connect(source.outputs.out, target.inputs[name]);
+    const { min, max } = target.parameters[name];
+    return [source.parameters.value, { label, min, max, ...(unit ? { unit, scale: 'log' } : {}) }];
+  }
   for (let i = 0; i < bandCount; i += 1) {
     const hz = freqs[i];
     const modBp = dev.add(`mod_bp_${i + 1}`, biquad, {
@@ -215,8 +226,11 @@ export function createVocoderEngine(options = {}) {
       if (inserted) stage = inserted;
     }
     dev.connect(stage, sum.inputs[`in-${i + 1}`]);
-    if (!firstDet) firstDet = det;
-    if (!firstCar) firstCar = carBp;
+    controls.attackMs = link('attackMs', attack, det, 'Attack', 'ms');
+    controls.releaseMs = link('releaseMs', release, det, 'Release', 'ms');
+    controls.sensitivity = link('sensitivity', sense, det, 'Sensitivity');
+    controls.bandQ = link('q', width, carBp, 'Band Q');
+    dev.connect(width.outputs.out, modBp.inputs.q);
   }
 
   // Unvoiced sibilance highpass feed from modulator.
@@ -234,10 +248,7 @@ export function createVocoderEngine(options = {}) {
   dev.connect(wetDry.outputs.out, dev.outputs.audio);
 
   dev.expose('Vocoder', {
-    attackMs: [firstDet.parameters.attackMs, { label: 'Attack', unit: 'ms', scale: 'log' }],
-    releaseMs: [firstDet.parameters.releaseMs, { label: 'Release', unit: 'ms', scale: 'log' }],
-    sensitivity: [firstDet.parameters.sensitivity, { label: 'Sensitivity' }],
-    bandQ: [firstCar.parameters.q, { label: 'Band Q' }],
+    ...controls,
     sibilanceHz: [sibHpf.parameters.freqHz, { label: 'Sibilance Hz', unit: 'Hz', scale: 'log' }],
     sibilanceLevel: [sum.parameters[`input${bandCount + 1}Gain`], { label: 'Sibilance' }],
     mix: [wetDry.parameters.mix, { label: 'Mix' }],
