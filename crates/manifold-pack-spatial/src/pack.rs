@@ -355,7 +355,7 @@ impl CustomNode for FoaDecoderNode {
             } else {
                 None
             };
-            self.0.process_planar_51(input, front, rear_buf, clfe_buf);
+            self.0.process_planar(input, front, rear_buf, clfe_buf);
         }
         if has_rear && let Some([rl, rr]) = ctx.output_audio(1) {
             rl.copy_from_slice(&rear_l[..frames]);
