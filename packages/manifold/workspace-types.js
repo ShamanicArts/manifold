@@ -691,6 +691,7 @@ const NODE_PRESENTATION = {
       },
       { id: 10, label: 'Detune' },
       { id: 11, label: 'Spread' },
+      { id: 12, label: 'Ping-pong', choices: ['Off', 'On'] },
     ],
   },
   'sample-slicer': {

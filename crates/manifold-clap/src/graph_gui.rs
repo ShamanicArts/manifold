@@ -621,9 +621,16 @@ unsafe extern "C" fn set_size(plugin: *const clap_plugin, width: u32, height: u3
     if backend(instance.has_creator()) != EditorBackend::Native {
         let mut expected_w = 0;
         let mut expected_h = 0;
-        return unsafe { size(plugin, &mut expected_w, &mut expected_h) }
-            && width == expected_w
-            && height == expected_h;
+        if !unsafe { size(plugin, &mut expected_w, &mut expected_h) }
+            || width != expected_w
+            || height != expected_h
+        {
+            return false;
+        }
+        if instance.gui.link.is_open() {
+            instance.gui.link.resize(width, height);
+        }
+        return true;
     }
     let w = width.clamp(MIN_WIDTH, MAX_WIDTH);
     let h = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
