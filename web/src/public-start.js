@@ -19,222 +19,9 @@ import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
 import { mountProjectView } from '@shamanicarts/manifold/ui/project-view';
 
 import manifoldSkillMd from '../../skills/manifold/SKILL.md?raw';
-import reactiveToneSource from '../../packages/manifold/examples/reactive-tone.js?raw';
+import { WORKBENCH_PRESETS } from './workbench-presets.js';
 
-// 100% source of truth across ALL 6 presets: every processor, control, group,
-// hex accent, live readout, curve, and keyboard rendered on the right-hand
-// Device Face is explicitly declared in the script on the left.
-const DUB_ARP_SOURCE = `import {
-  createInstrument, midiArpeggiator, voiceSynth,
-  lowPassFilter, stereoDelay, reverb,
-} from '@shamanicarts/manifold';
-
-const synth = createInstrument({ id: 'dub-echo-arp', name: 'Dub Echo Arp' });
-const arp = synth.add('arp', midiArpeggiator);
-const voice = synth.add('voice', voiceSynth);
-const filter = synth.add('filter', lowPassFilter);
-const delay = synth.add('delay', stereoDelay);
-const space = synth.add('space', reverb);
-
-// Sample-accurate Rust arpeggiator (0 Up, 1 Down, 2 UpDown, 3 Random; hold: 1 latches)
-arp.configure({ rateHz: 5.5, direction: 2, octaves: 2, gate: 0.55, hold: 1 });
-voice.configure({ waveform: 1, attack: 0.008, decay: 0.22, sustain: 0.32, release: 0.38, level: 0.22 });
-filter.configure({ cutoff: 2100, resonance: 0.55 });
-delay.configure({ leftTimeMs: 254, rightTimeMs: 381, feedback: 0.46, cutoffHz: 3200, mix: 0.36, pingPong: 1 });
-space.configure({ roomSize: 0.68, damping: 0.45, wet: 0.24, dry: 0.92 });
-
-const arpRate = synth.control('arpRate', arp.parameters.rateHz,
-  { label: 'Arp Rate', min: 1, max: 16, default: 5.5 });
-const arpGate = synth.control('arpGate', arp.parameters.gate,
-  { label: 'Arp Gate', min: 0.1, max: 0.95, default: 0.55 });
-const brightness = synth.control('brightness', filter.parameters.cutoff,
-  { label: 'Brightness', min: 140, max: 8500, default: 2100 });
-const resonance = synth.control('resonance', filter.parameters.resonance,
-  { label: 'Resonance', min: 0.1, max: 0.92, default: 0.55 });
-const echoMix = synth.control('echoMix', delay.parameters.mix,
-  { label: 'Echo Mix', min: 0, max: 0.85, default: 0.36 });
-const wet = synth.control('space', space.parameters.wet,
-  { label: 'Reverb Wet', min: 0, max: 0.8, default: 0.24 });
-
-synth.connect(synth.inputs.midi, arp.inputs.midi);
-synth.connect(arp.outputs.out, voice.inputs.midi);
-synth.connect(voice.outputs.out, filter.inputs.audio);
-synth.connect(filter.outputs.out, delay.inputs.audio);
-synth.connect(delay.outputs.out, space.inputs.audio);
-synth.connect(space.outputs.out, synth.outputs.audio);
-
-synth.present((ui, live) => {
-  const hz = Math.round(live.value(brightness));
-  const rate = live.value(arpRate).toFixed(1);
-  ui.control(arpRate, { group: 'Arpeggiator', style: { accent: '#f7768e', background: '#222638' } });
-  ui.control(arpGate, { group: 'Arpeggiator', style: { accent: '#7dcfff', background: '#222638' } });
-  ui.control(brightness, { group: 'Filter', style: { accent: '#7aa2f7', background: '#222638' } });
-  ui.control(resonance, { group: 'Filter', style: { accent: '#ff9e64', background: '#222638' } });
-  ui.control(echoMix, { group: 'Delay & Space', style: { accent: '#bb9af7', background: '#222638' } });
-  ui.control(wet, { group: 'Delay & Space', style: { accent: '#9ece6a', background: '#222638' } });
-  ui.label(\`Arp \${rate} Hz · Cutoff \${hz} Hz · Click keys (hold: 1 latches)\`, { id: 'readout', group: 'Play' });
-  ui.keyboard({ id: 'keyboard', firstNote: 48, noteCount: 25, group: 'Play' });
-});
-
-export default synth;
-`;
-
-const INSTRUMENT_SOURCE = `import { createInstrument, voiceSynth, lowPassFilter } from '@shamanicarts/manifold';
-
-const instrument = createInstrument({ id: 'soft-keys', name: 'Soft Keys' });
-const voice = instrument.add('voice', voiceSynth);
-const filter = instrument.add('filter', lowPassFilter);
-
-voice.configure({ attack: 0.012, decay: 0.18, sustain: 0.65, release: 0.35, level: 0.16 });
-filter.configure({ resonance: 0.6 });
-
-const brightness = instrument.control('brightness', filter.parameters.cutoff, {
-  label: 'Brightness', min: 100, max: 8000, default: 1800, unit: 'Hz',
-});
-const release = instrument.control('release', voice.parameters.release, {
-  label: 'Release', min: 0.02, max: 2, default: 0.35, unit: 's',
-});
-
-instrument.connect(instrument.inputs.midi, voice.inputs.midi);
-instrument.connect(voice.outputs.out, filter.inputs.audio);
-instrument.connect(filter.outputs.out, instrument.outputs.audio);
-
-instrument.present((ui, live) => {
-  ui.control(brightness, { group: 'Voice', style: { accent: '#7aa2f7', background: '#222638' } });
-  ui.control(release, { group: 'Voice', style: { accent: '#bb9af7', background: '#222638' } });
-  ui.label(\`Cutoff \${Math.round(live.value(brightness))} Hz · Release \${live.value(release).toFixed(2)} s\`, {
-    id: 'readout', group: 'Play',
-  });
-  ui.keyboard({ id: 'keyboard', firstNote: 48, noteCount: 25, group: 'Play' });
-});
-
-export default instrument;
-`;
-
-const RING_SOURCE = `import { createDevice, audio, oscillator, ringModulator, gain } from '@shamanicarts/manifold';
-
-const device = createDevice({ id: 'sideband-laboratory', name: 'Sideband laboratory' });
-const output = device.output('audio', audio.stereo);
-
-const carrier = device.add('carrier', oscillator);
-carrier.configure({ level: 0.3 });
-const modulator = device.add('modulator', oscillator);
-modulator.configure({ level: 0.8 });
-const ring = device.add('ring', ringModulator);
-const outputLevel = device.add('output-level', gain);
-outputLevel.configure({ level: 0.35 });
-
-const carrierHz = device.control('carrier', carrier.parameters.frequency, {
-  label: 'Carrier', min: 80, max: 880, default: 220, unit: 'Hz',
-});
-const modHz = device.control('modulator', modulator.parameters.frequency, {
-  label: 'Modulator', min: 20, max: 880, default: 110, unit: 'Hz',
-});
-const mix = device.control('mix', ring.parameters.wetMix, {
-  label: 'Wet mix', min: 0, max: 1, default: 1,
-});
-
-device.connect(carrier.outputs.out, ring.inputs.carrier);
-device.connect(modulator.outputs.out, ring.inputs.modulator);
-device.connect(ring.outputs.out, outputLevel.inputs.audio);
-device.connect(outputLevel.outputs.out, output);
-
-device.present((ui, live) => {
-  const fc = live.value(carrierHz);
-  const fm = live.value(modHz);
-  ui.control(carrierHz, { group: 'Oscillators', style: { accent: '#7aa2f7', background: '#222638' } });
-  ui.control(modHz, { group: 'Oscillators', style: { accent: '#f7768e', background: '#222638' } });
-  ui.control(mix, { group: 'Ring Mod', style: { accent: '#bb9af7', background: '#222638' } });
-  ui.label(\`Sidebands: \${Math.round(Math.abs(fc - fm))} Hz & \${Math.round(fc + fm)} Hz\`, {
-    id: 'sidebands', group: 'Ring Mod',
-  });
-});
-
-export default device;
-`;
-
-const SPECTRAL_SOURCE = `import { createDevice, audio, sawOscillator, phaseVocoder } from '@shamanicarts/manifold';
-
-const device = createDevice({ id: 'spectral-shift', name: 'Spectral transposition' });
-const output = device.output('audio', audio.stereo);
-const tone = device.add('tone', sawOscillator);
-tone.configure({ frequency: 220, level: 0.12 });
-const spectral = device.add('spectral', phaseVocoder);
-spectral.configure({ fftOrder: 11 });
-
-const pitch = device.control('pitch', spectral.parameters.pitchSemitones, {
-  label: 'Pitch', min: -12, max: 12, default: 7, unit: 'semitones',
-});
-const mix = device.control('mix', spectral.parameters.wetMix, {
-  label: 'Wet mix', min: 0, max: 1, default: 1,
-});
-
-device.connect(tone.outputs.out, spectral.inputs.audio);
-device.connect(spectral.outputs.out, output);
-
-device.present((ui, live) => {
-  const st = live.value(pitch);
-  const ratio = Math.pow(2, st / 12).toFixed(3);
-  ui.control(pitch, { group: 'Phase Vocoder', style: { accent: '#7dcfff', background: '#222638' } });
-  ui.control(mix, { group: 'Phase Vocoder', style: { accent: '#bb9af7', background: '#222638' } });
-  ui.label(\`Shift \${st >= 0 ? '+' : ''}\${st.toFixed(1)} st · Ratio \${ratio}x · FFT 2048\`, {
-    id: 'ratio', group: 'Phase Vocoder',
-  });
-});
-
-export default device;
-`;
-
-const GAIN_SOURCE = `import { createDevice, audio, sineOscillator, gain } from '@shamanicarts/manifold';
-
-const device = createDevice({ id: 'gain-stage', name: 'Gain stage' });
-const output = device.output('audio', audio.stereo);
-const tone = device.add('tone', sineOscillator);
-tone.configure({ frequency: 220, level: 0.12 });
-const level = device.add('level', gain);
-
-export const volume = device.control('level', level.parameters.level, {
-  label: 'Gain', min: 0, max: 1, default: 0.65, unit: '×',
-});
-
-device.connect(tone.outputs.out, level.inputs.audio);
-device.connect(level.outputs.out, output);
-
-device.present((ui, live) => {
-  const v = live.value(volume);
-  const db = v > 1e-4 ? (20 * Math.log10(v)).toFixed(1) + ' dB' : '-inf dB';
-  ui.control(volume, { group: 'Output', style: { accent: '#9ece6a', background: '#222638' } });
-  ui.label(\`220 Hz sine · \${v.toFixed(2)}× (\${db})\`, { id: 'readout', group: 'Output' });
-});
-
-export default device;
-`;
-
-const PRESETS = [
-  {
-    id: 'dub-echo-arp',
-    file: 'dub-echo-arp.mjs',
-    label: 'Dub Echo Arp',
-    source: DUB_ARP_SOURCE,
-    midi: true,
-  },
-  {
-    id: 'reactive-tone',
-    file: 'reactive-tone.js',
-    label: 'Reactive Tone',
-    source: reactiveToneSource,
-  },
-  {
-    id: 'instrument',
-    file: 'instrument.mjs',
-    label: 'Playable Synth',
-    source: INSTRUMENT_SOURCE,
-    midi: true,
-  },
-  { id: 'ring', file: 'ring.mjs', label: 'Ring Mod', source: RING_SOURCE },
-  { id: 'spectral', file: 'spectral.mjs', label: 'Spectral Pitch', source: SPECTRAL_SOURCE },
-  { id: 'gain', file: 'gain.mjs', label: 'Gain Stage', source: GAIN_SOURCE },
-];
+const PRESETS = WORKBENCH_PRESETS;
 
 const THEMES = [
   { id: 'tokyo', label: 'Tokyo' },
@@ -900,12 +687,22 @@ function parseNoteToken(tok) {
   return idx >= 0 ? (Number(m[3]) + 1) * 12 + idx : null;
 }
 
+let presetSelectEl = null;
+let presetCountEl = null;
+let presetSummaryEl = null;
+
 function selectPreset(p) {
   activePreset = p;
+  const idx = PRESETS.indexOf(p);
   fileNameEl.textContent = p.file;
-  presetBar
-    .querySelectorAll('.preset-tab')
-    .forEach((x) => x.classList.toggle('on', x.dataset.id === p.id));
+  if (presetSelectEl) presetSelectEl.value = p.id;
+  if (presetCountEl && idx >= 0) presetCountEl.textContent = `${idx + 1} / ${PRESETS.length}`;
+  if (presetSummaryEl) presetSummaryEl.textContent = p.summary ?? '';
+  if (typeof window !== 'undefined' && window.history?.replaceState) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('preset', p.id);
+    window.history.replaceState(null, '', url);
+  }
   setSource(p.source);
   void applySource(p.source);
 }
@@ -1244,25 +1041,74 @@ btnExport.addEventListener('click', () => {
   URL.revokeObjectURL(url);
 });
 
-// Preset tabs
-PRESETS.forEach((p, idx) => {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.role = 'tab';
-  b.dataset.id = p.id;
-  b.className = `preset-tab${idx === 0 ? ' on' : ''}`;
-  b.textContent = p.label;
-  b.addEventListener('click', () => selectPreset(p));
-  presetBar.appendChild(b);
+// Categorized Mini-VST preset picker (prev/next + optgroup dropdown + summary)
+const prevBtn = document.createElement('button');
+prevBtn.type = 'button';
+prevBtn.className = 'preset-nav-btn';
+prevBtn.title = 'Previous mini-VST';
+prevBtn.textContent = '◀';
+prevBtn.addEventListener('click', () => {
+  const idx = PRESETS.indexOf(activePreset);
+  selectPreset(PRESETS[(idx - 1 + PRESETS.length) % PRESETS.length]);
 });
+
+const nextBtn = document.createElement('button');
+nextBtn.type = 'button';
+nextBtn.className = 'preset-nav-btn';
+nextBtn.title = 'Next mini-VST';
+nextBtn.textContent = '▶';
+nextBtn.addEventListener('click', () => {
+  const idx = PRESETS.indexOf(activePreset);
+  selectPreset(PRESETS[(idx + 1) % PRESETS.length]);
+});
+
+presetSelectEl = document.createElement('select');
+presetSelectEl.className = 'preset-select';
+presetSelectEl.setAttribute('aria-label', 'Mini-VST preset');
+const byCategory = new Map();
+for (const p of PRESETS) {
+  const cat = p.category ?? 'Devices';
+  if (!byCategory.has(cat)) byCategory.set(cat, []);
+  byCategory.get(cat).push(p);
+}
+for (const [cat, list] of byCategory) {
+  const grp = document.createElement('optgroup');
+  grp.label = cat;
+  for (const p of list) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = `${p.label}`;
+    grp.appendChild(opt);
+  }
+  presetSelectEl.appendChild(grp);
+}
+presetSelectEl.addEventListener('change', () => {
+  const found = PRESETS.find((p) => p.id === presetSelectEl.value);
+  if (found) selectPreset(found);
+});
+
+presetCountEl = document.createElement('span');
+presetCountEl.className = 'preset-count';
+presetSummaryEl = document.createElement('span');
+presetSummaryEl.className = 'preset-summary';
+presetBar.append(prevBtn, presetSelectEl, nextBtn, presetCountEl, presetSummaryEl);
+
+const requestedId = new URLSearchParams(window.location.search).get('preset');
+const initialPreset = PRESETS.find((p) => p.id === requestedId) ?? PRESETS[0];
+activePreset = initialPreset;
+fileNameEl.textContent = initialPreset.file;
+presetSelectEl.value = initialPreset.id;
+presetCountEl.textContent = `${PRESETS.indexOf(initialPreset) + 1} / ${PRESETS.length}`;
+presetSummaryEl.textContent = initialPreset.summary ?? '';
+setSource(initialPreset.source);
 
 // Boot initial preset + concise welcome line
 logLine(
-  'Manifold experiment bench ready. Device Face above is rendered live from the ES module via @shamanicarts/manifold/ui/project-view.',
+  `Manifold live workbench ready (${PRESETS.length} playable mini-VSTs across UI Kit, New Instruments, FX/Spectral, Atomic DSP & Routing).`,
   { tag: 'INFO', cls: 'dim' },
 );
 logLine(
-  'Type `help` for interactive commands, `primitives delay` to browse 160 DSP nodes, `skill` for agent setup, or `mcp` for WebMCP tools.',
+  'Use the top dropdown or ◀ / ▶ to step through every new primitive + its live script, or press ▶ PLAY.',
   { cls: 'dim' },
 );
 void applySource(activePreset.source);
