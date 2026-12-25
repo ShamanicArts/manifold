@@ -141,6 +141,8 @@ export const gain: AuthorPrimitive<'gain'>;
 export const gainComputer: AuthorPrimitive<'gain-computer'>;
 /** Manifold DSP primitive `granulator`. Inputs: audio(audio). Outputs: out(audio). Parameters: grainSize, density, position, pitch, spray, wetMix, freeze, envelope, …. */
 export const granulator: AuthorPrimitive<'granulator'>;
+/** Manifold DSP primitive `hammer-bank`. Inputs: midi(midi). Outputs: out(audio). Parameters: ringSec, damperSec, coupling, hardness, strikePosition, pedal, soft, level. */
+export const hammerBank: AuthorPrimitive<'hammer-bank'>;
 /** Manifold DSP primitive `harmonic-fm-shifter`. Inputs: audio(audio), detectedHz(control), harmonicsCv(control), ratioCv(control), fmCv(control). Outputs: out(audio). Parameters: harmonics, ratio, fmDepth, mix. */
 export const harmonicFmShifter: AuthorPrimitive<'harmonic-fm-shifter'>;
 /** Manifold DSP primitive `hilbert-transform`. Inputs: audio(audio). Outputs: inPhase(audio), quadrature(audio). Parameters: phaseDeg. */

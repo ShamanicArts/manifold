@@ -654,6 +654,11 @@ export const NODE_METADATA = {
     description:
       'Physical-modeling Helmholtz stick-slip bowed string waveguide with nut/bridge reflection filters, wooden body formant resonators, and expressive vibrato.',
   },
+  'hammer-bank': {
+    category: 'Sources',
+    description:
+      'Shared 88-key modal keyboard with finite hammer contact, sympathetic bridge coupling, variable dampers, sostenuto and soft pedal.',
+  },
   'membrane-drum': {
     category: 'Sources',
     description:

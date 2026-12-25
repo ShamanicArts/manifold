@@ -566,6 +566,15 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
     readonly capabilities: { readonly acceptsPcmAsset: true; readonly supportsAtomicParameterCommit: true; readonly transfersState: true };
   };
+  readonly "hammer-bank": {
+    readonly code: 191;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly supportsNoteOccurrenceId: true; readonly supportsPanic: true; readonly transfersLiveState: true };
+  };
   readonly "harmonic-fm-shifter": {
     readonly code: 166;
     readonly args: {  };

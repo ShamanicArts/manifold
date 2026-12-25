@@ -277,6 +277,8 @@ export interface NamedParameters {
   'vocoder': 'formantShift' | 'attackMs' | 'releaseMs' | 'bandwidth' | 'sibilance' | 'level' | 'mix';
   /** freqHz [32..4200, def 220], bowForce [0.5..8, def 3.2], bowVelocity [0..1, def 0.55], bowPosition [0.05..0.45, def 0.14], brightness [0..1, def 0.65], bodyResonance [0..1, def 0.55], vibratoRate [0.5..10, def 5.4], vibratoDepth [0..1, def 0.18], level [0..1.5, def 0.5] */
   'bowed-string': 'freqHz' | 'bowForce' | 'bowVelocity' | 'bowPosition' | 'brightness' | 'bodyResonance' | 'vibratoRate' | 'vibratoDepth' | 'level';
+  /** ringSec [0.3..12, def 3.4], damperSec [0.015..1, def 0.14], coupling [0..1, def 0.28], hardness [0..1, def 0.54], strikePosition [0.04..0.45, def 0.18], pedal [0..1, def 0], soft [0..1, def 0], level [0..1, def 0.65] */
+  'hammer-bank': 'ringSec' | 'damperSec' | 'coupling' | 'hardness' | 'strikePosition' | 'pedal' | 'soft' | 'level';
   /** pitchHz [30..800, def 110], decayS [0.04..4, def 0.45], pitchDrop [0..24, def 8], pitchDecayMs [5..300, def 45], strikePos [0..1, def 0.3], hardness [0..1, def 0.65], inharmonic [0..2, def 1], snareBuzz [0..1, def 0], level [0..1.5, def 0.7], trigger [int 0..1, def 0] */
   'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger';
   /** mode [int 0..3, def 0], rateHz [0.05..4000, def 110], chaos [0..1, def 0.65], stereoSpread [0..1, def 0.85], level [0..1.5, def 0.45] */

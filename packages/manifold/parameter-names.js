@@ -1107,6 +1107,16 @@ export const PARAMETER_NAMES = {
     7: 'vibratoDepth',
     8: 'level',
   },
+  'hammer-bank': {
+    0: 'ringSec',
+    1: 'damperSec',
+    2: 'coupling',
+    3: 'hardness',
+    4: 'strikePosition',
+    5: 'pedal',
+    6: 'soft',
+    7: 'level',
+  },
   'membrane-drum': {
     0: 'pitchHz',
     1: 'decayS',

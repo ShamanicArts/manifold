@@ -497,6 +497,80 @@ pub fn bowed_string_factory() -> BowedStringFactory {
     })
 }
 
+struct HammerBankNode(crate::hammer_bank::HammerBank);
+impl CustomNode for HammerBankNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(output) = ctx.output_audio(0) else {
+            return;
+        };
+        self.0.process_planar(output);
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+    fn send_event(&mut self, event: manifold_node::events::EventKind) {
+        self.0.send_event(event);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub const HAMMER_BANK_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    supports_panic: true,
+    supports_note_occurrence_id: true,
+    ..LIVE_STATE_CAPABILITIES
+};
+
+pub struct HammerBankFactory(CustomNodeSpec);
+impl CustomNodeFactory for HammerBankFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        HAMMER_BANK_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(HammerBankNode(
+            crate::hammer_bank::HammerBank::new(sr),
+        )))
+    }
+}
+
+pub fn hammer_bank_factory() -> HammerBankFactory {
+    HammerBankFactory(CustomNodeSpec {
+        type_id: "manifold/hammer-bank".into(),
+        display_name: "Hammer Bank".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::midi("midi")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: crate::hammer_bank::PARAMETERS
+            .iter()
+            .enumerate()
+            .map(|(id, &(name, min, max, default))| {
+                param(id as u32, name, min, max, default, false)
+            })
+            .collect(),
+    })
+}
+
 struct MembraneDrumNode(crate::membrane_drum::MembraneDrum);
 impl CustomNode for MembraneDrumNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -1269,6 +1343,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(chaos_osc_factory())?;
     registry.register_or_match(cv_quantizer_factory())?;
     registry.register_or_match(fm_operator_factory())?;
+    registry.register_or_match(hammer_bank_factory())?;
     registry.register_or_match(membrane_drum_factory())?;
     registry.register_or_match(mod_matrix_factory())?;
     registry.register_or_match(mseg_factory())?;
@@ -1291,6 +1366,13 @@ manifold_node::export_node_module!(
     crate::warm::warm(chaos_osc_factory),
     crate::warm::warm(cv_quantizer_factory),
     crate::warm::warm(fm_operator_factory),
+    crate::warm::warm_with(hammer_bank_factory, |n| {
+        n.send_event(manifold_node::EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 100,
+        });
+    }),
     crate::warm::warm_with(membrane_drum_factory, |n| {
         n.set_parameter(9, 1.0);
     }),

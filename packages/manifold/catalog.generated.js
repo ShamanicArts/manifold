@@ -6569,6 +6569,126 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "hammer-bank": {
+    "args": {},
+    "capabilities": {
+      "supportsNoteOccurrenceId": true,
+      "supportsPanic": true,
+      "transfersLiveState": true
+    },
+    "code": 191,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "midi",
+        "signal": "midi"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 3.4,
+        "discrete": false,
+        "id": 0,
+        "max": 12.0,
+        "min": 0.3
+      },
+      {
+        "default": 0.14,
+        "discrete": false,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.015
+      },
+      {
+        "default": 0.28,
+        "discrete": false,
+        "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.54,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.18,
+        "discrete": false,
+        "id": 4,
+        "max": 0.45,
+        "min": 0.04
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.65,
+        "discrete": false,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "harmonic-fm-shifter": {
     "args": {},
     "code": 166,

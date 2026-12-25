@@ -70,6 +70,7 @@ export const frequencyShift = getPrimitive('frequency-shift');
 export const gain = getPrimitive('gain');
 export const gainComputer = getPrimitive('gain-computer');
 export const granulator = getPrimitive('granulator');
+export const hammerBank = getPrimitive('hammer-bank');
 export const harmonicFmShifter = getPrimitive('harmonic-fm-shifter');
 export const hilbertTransform = getPrimitive('hilbert-transform');
 export const inputRaw = getPrimitive('input.raw');
