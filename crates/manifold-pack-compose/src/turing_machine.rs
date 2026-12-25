@@ -31,20 +31,18 @@ enum PitchTap {
     Endpoints,
 }
 
-impl PitchTap {
-    // Keep the velocity tap and the mutation process independent of pitch scaling.
-    fn degree(self, register: u16, length: usize, count: usize) -> usize {
-        let width = match self {
-            Self::FixedByte => 8,
-            Self::ActiveWidth | Self::Endpoints => length.min(8),
-        };
-        let states = 1usize << width;
-        let value = usize::from(register) & (states - 1);
-        match self {
-            Self::FixedByte | Self::ActiveWidth => value * count / states,
-            // Round to nearest so both extremes are reachable even with two bits.
-            Self::Endpoints => (value * (count - 1) + (states - 1) / 2) / (states - 1),
-        }
+// Keep the velocity tap and the mutation process independent of pitch scaling.
+fn pitch_degree(tap: PitchTap, register: u16, length: usize, count: usize) -> usize {
+    let width = match tap {
+        PitchTap::FixedByte => 8,
+        PitchTap::ActiveWidth | PitchTap::Endpoints => length.min(8),
+    };
+    let states = 1usize << width;
+    let value = register as usize & (states - 1);
+    match tap {
+        PitchTap::FixedByte | PitchTap::ActiveWidth => value * count / states,
+        // Round to nearest so both extremes are reachable even with two bits.
+        PitchTap::Endpoints => (value * (count - 1) + (states - 1) / 2) / (states - 1),
     }
 }
 
@@ -127,7 +125,7 @@ impl TuringMachine {
         self.reg = ((self.reg << 1) | lsb) & mask;
 
         let deg_count = (scale_degrees(self.scale).len() * self.range_oct as usize).max(1);
-        let deg = self.pitch_tap.degree(self.reg, len, deg_count);
+        let deg = pitch_degree(self.pitch_tap, self.reg, len, deg_count);
         let note = degree_to_midi(self.root, self.scale, self.base_octave, deg as i32);
         let vel = 76 + ((self.reg >> 3) & 0x1F) as u8;
 
@@ -549,9 +547,9 @@ mod tests {
                     let mut previous = 0;
                     for value in 0..states {
                         let reg = value as u16;
-                        let fixed = PitchTap::FixedByte.degree(reg, length, count);
-                        let scaled = PitchTap::ActiveWidth.degree(reg, length, count);
-                        let ends = PitchTap::Endpoints.degree(reg, length, count);
+                        let fixed = pitch_degree(PitchTap::FixedByte, reg, length, count);
+                        let scaled = pitch_degree(PitchTap::ActiveWidth, reg, length, count);
+                        let ends = pitch_degree(PitchTap::Endpoints, reg, length, count);
                         assert_eq!(fixed, value * count / 256);
                         if length >= 8 {
                             assert_eq!(scaled, fixed);

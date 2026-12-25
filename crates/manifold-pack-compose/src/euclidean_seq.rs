@@ -185,7 +185,7 @@ impl EuclideanSeq {
         let grid = position + GRID_EPSILON;
         let step = grid.floor() as i64;
         if (step & 1) != 0 && grid - (step as f64) < f64::from(self.swing) * 0.45 {
-            step.saturating_sub(1)
+            step - 1 // Only odd steps reach this branch, so i64::MIN is excluded.
         } else {
             step
         }
@@ -201,7 +201,7 @@ impl EuclideanSeq {
         // after seeks, loop wraps or edits to earlier pulses.
         let mut x = (step as u64)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            .wrapping_add(u64::from(self.seed));
+            .wrapping_add(self.seed as u64);
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         let roll = ((x ^ (x >> 31)) >> 40) as f32 / 16_777_216.0;
