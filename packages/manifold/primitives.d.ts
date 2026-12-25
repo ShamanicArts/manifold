@@ -101,6 +101,8 @@ export const envelopeFollower: AuthorPrimitive<'envelope-follower'>;
 export const eq8: AuthorPrimitive<'eq8'>;
 /** Manifold DSP primitive `euclidean-seq`. Outputs: midi(midi), gate(control), velocity(control). Parameters: play, steps, pulses, rotation, note, velocity, accent, gate, …. */
 export const euclideanSeq: AuthorPrimitive<'euclidean-seq'>;
+/** Manifold DSP primitive `event-counter`. Inputs: clock(control), reset(control). Outputs: index(control), wrap(control). Parameters: length, step. */
+export const eventCounter: AuthorPrimitive<'event-counter'>;
 /** Manifold DSP primitive `extended-oscillator`. Inputs: sync(audio). Outputs: out(audio). Parameters: waveform, frequency, level, syncEnabled, pulseWidth, drive, driveShape, driveBias, …. */
 export const extendedOscillator: AuthorPrimitive<'extended-oscillator'>;
 /** Manifold DSP primitive `fdn-tank`. Inputs: audio(audio), insert(audio). Outputs: out(audio), send(audio). Parameters: topology, decaySec, size, highDampHz, highMult, lowCrossHz, bassMult, modRateHz, …. */
@@ -273,6 +275,8 @@ export const ramp: AuthorPrimitive<'ramp'>;
 export const recordModePolicy: AuthorPrimitive<'record-mode-policy'>;
 /** Manifold DSP primitive `record-state`. Inputs: record(control), stop(control). Outputs: recording(control), recorded(control), take(control). */
 export const recordState: AuthorPrimitive<'record-state'>;
+/** Manifold DSP primitive `region-selector`. Inputs: midi(midi). Outputs: region1(midi), region2(midi), region3(midi), region4(midi), region5(midi), region6(midi), region7(midi), region8(midi). Parameters: articulation, trigger1, keyMin1, keyMax1, velMin1, velMax1, articulation1, gain1, …. */
+export const regionSelector: AuthorPrimitive<'region-selector'>;
 /** Manifold DSP primitive `resonator`. Inputs: audio(audio). Outputs: out(audio). Parameters: gain, frequencyHz, q. */
 export const resonator: AuthorPrimitive<'resonator'>;
 /** Manifold DSP primitive `retrospective-capture`. Inputs: audio(audio). Outputs: out(audio). */
@@ -313,6 +317,8 @@ export const spectralSmear: AuthorPrimitive<'spectral-smear'>;
 export const spectrumAnalyzer: AuthorPrimitive<'spectrum-analyzer'>;
 /** Manifold DSP primitive `step-sequencer`. Outputs: midi(midi), pitchCv(control), gate(control). Parameters: play, length, direction, division, tempo, swing, transpose, preset. */
 export const stepSequencer: AuthorPrimitive<'step-sequencer'>;
+/** Manifold DSP primitive `step-sequencer-v2`. Outputs: midi(midi), pitchCv(control), gate(control), trigger(control). Parameters: play, length, direction, division, tempo, swing, transpose, preset. */
+export const stepSequencerV2: AuthorPrimitive<'step-sequencer-v2'>;
 /** Manifold DSP primitive `stereo-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: leftTimeMs, rightTimeMs, feedback, crossfeed, lowpassEnabled, cutoffHz, mix, pingPong, …. */
 export const stereoDelay: AuthorPrimitive<'stereo-delay'>;
 /** Manifold DSP primitive `stereo-widener`. Inputs: audio(audio). Outputs: out(audio). Parameters: width, monoLowCutoff, monoLow. */

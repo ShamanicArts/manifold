@@ -1,12 +1,11 @@
 use super::*;
+use crate::pack::register_all;
 use crate::pack::sample_region_factory;
 use manifold_node::{NodeRegistry, SignalKind};
 
 fn prepare() -> Box<dyn CustomNode> {
     let mut registry = NodeRegistry::new();
-    registry
-        .register_or_match(region_selector_factory())
-        .unwrap();
+    register_all(&mut registry).unwrap();
     let factory = registry.get("manifold/region-selector").unwrap();
     let spec = factory.spec();
     assert!(spec.valid());
@@ -52,6 +51,16 @@ fn off(note_id: i32) -> EventKind {
     }
 }
 
+fn pressure(note_id: i32) -> EventKind {
+    EventKind::NoteExpressionId {
+        channel: 255,
+        note: 255,
+        note_id,
+        expression_id: 6,
+        value: 0.71,
+    }
+}
+
 fn send(node: &mut dyn CustomNode, event: EventKind) -> Vec<(usize, EventKind)> {
     node.send_event(event);
     let mut buf = [(0, EventKind::AllNotesOff); manifold_node::node_abi::MAX_MIDI_OUT_EVENTS];
@@ -85,12 +94,12 @@ fn linked_midi_layers_preserve_owner_and_held_release_across_edit() {
     );
     set(node, "articulation", 0.0);
     assert_eq!(send(node, on(21, 0.75)), [(0, on(21, 0.75))]);
-    let pressure = EventKind::PolyPressure {
-        channel: 2,
-        note: 54,
-        pressure: 90,
-    };
-    assert_eq!(send(node, pressure), [(0, pressure), (1, pressure)]);
+    assert_eq!(
+        send(node, pressure(20)),
+        [(0, pressure(20)), (1, pressure(20))]
+    );
+    assert_eq!(send(node, pressure(21)), [(0, pressure(21))]);
+    assert!(send(node, pressure(22)).is_empty());
     assert!(
         send(
             node,
@@ -106,14 +115,13 @@ fn linked_midi_layers_preserve_owner_and_held_release_across_edit() {
     assert!(next.transfer_state_from(node, &[]));
     let next = next.as_mut();
     assert_eq!(send(next, off(21)), [(0, off(21))]);
-    assert_eq!(send(next, pressure), [(0, pressure), (1, pressure)]);
+    assert!(send(next, pressure(21)).is_empty());
     let events = send(next, off(20));
     assert_eq!(
         events,
         [(0, off(20)), (1, off(20)), (7, on(20, 0.375)), (7, off(20))]
     );
     assert!(send(next, off(20)).is_empty());
-    assert!(send(next, pressure).is_empty());
     assert_eq!(next.meter(0), Some(0.0));
 
     // A same-frame release pair launches actual PCM. The default region
@@ -130,10 +138,13 @@ fn linked_midi_layers_preserve_owner_and_held_release_across_edit() {
             &[48_000.0],
             &[0.5; 128]
         ));
-        // SampleRegion's existing numeric one-shot control. The pack's
-        // name for this parameter is corrected at registration in #53.
+        let param = spec
+            .parameters
+            .iter()
+            .find(|p| p.name == "oneShot")
+            .unwrap();
         if one_shot {
-            assert!(player.set_parameter(2, 1.0));
+            assert!(player.set_parameter(param.id, 1.0));
         }
         for &(port, event) in &events {
             if port == 7 {

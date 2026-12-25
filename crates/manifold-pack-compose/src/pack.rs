@@ -866,6 +866,8 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(chord_engine_factory())?;
     registry.register_or_match(markov_melody_factory())?;
     registry.register_or_match(microtonal_mapper_factory())?;
+    registry.register_or_match(step_sequencer_v2_factory())?;
+    registry.register_or_match(event_counter_factory())?;
     Ok(())
 }
 
@@ -877,6 +879,8 @@ manifold_node::export_node_module!(
     crate::warm::warm(chord_engine_factory),
     crate::warm::warm(markov_melody_factory),
     crate::warm::warm(microtonal_mapper_factory),
+    crate::warm::warm(step_sequencer_v2_factory),
+    crate::warm::warm(event_counter_factory),
 );
 
 #[cfg(all(feature = "module", not(target_arch = "wasm32")))]
@@ -887,4 +891,6 @@ manifold_node::export_node_module!(
     chord_engine_factory,
     markov_melody_factory,
     microtonal_mapper_factory,
+    step_sequencer_v2_factory,
+    event_counter_factory,
 );

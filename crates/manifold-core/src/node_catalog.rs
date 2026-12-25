@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 172] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 175] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1201,6 +1201,27 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 172] = [
         arg_count: 0,
     },
     // Codes 174..=176 reserved for PR #53 (step-v2, event-counter, region-selector).
+    WorkspaceType {
+        id: "step-sequencer-v2",
+        code: 174,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "event-counter",
+        code: 175,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "region-selector",
+        code: 176,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
     WorkspaceType {
         id: "delay-tap",
         code: 177,

@@ -295,7 +295,7 @@ test(
 async function checkScopedPerformance(execution) {
   installBrowserShells();
   globalThis.sampleRate = 48000;
-  const { createInstrument, midiTranspose, voiceSynth } = await import(
+  const { createInstrument, midiTranspose, voiceSynth, regionSelector } = await import(
     '../../packages/manifold/index.js'
   );
   const instrument = createInstrument({ id: 'scoped-performance', name: 'Scoped performance' });
@@ -307,7 +307,14 @@ async function checkScopedPerformance(execution) {
     release: 0.001,
     level: 0.3,
   });
-  instrument.connect(instrument.inputs.midi, transpose.inputs.midi);
+  const zones = instrument.add('zones', regionSelector, {
+    trigger1: 'Off',
+    trigger3: 'Attack',
+    keyMin3: 60,
+    keyMax3: 60,
+  });
+  instrument.connect(instrument.inputs.midi, zones.inputs.midi);
+  instrument.connect(zones.outputs.region3, transpose.inputs.midi);
   instrument.connect(transpose.outputs.out, voice.inputs.midi);
   instrument.connect(voice.outputs.out, instrument.outputs.audio);
   const host = new BrowserDeviceHost(fakeContext(), { execution });
@@ -329,6 +336,13 @@ async function checkScopedPerformance(execution) {
   try {
     await host.prepare(instrument);
     const processor = processors.at(-1);
+    if (prepared) {
+      assert.equal(
+        processor.nodeModules.slots.size,
+        1,
+        'the sampler selector crosses the dynamic ABI',
+      );
+    }
     const ids = prepared ? processor.eventVelocities : processor.pendingVelocity;
     const addresses = prepared ? processor.eventChannels : processor.pendingChannel;
     const dimensions = prepared ? processor.eventNotes : processor.pendingNote;

@@ -22,6 +22,7 @@ use crate::region_selector::{MAX_HELD, MAX_LAYERS, Region, Strike, Trigger, sele
 pub const REGION_SELECTOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     transfers_live_state: true,
     supports_note_occurrence_id: true,
+    supports_note_expression_id: true,
     supports_note_expression: true,
     supports_panic: true,
     supports_poly_pressure: true,
@@ -377,6 +378,12 @@ impl CustomNode for Router {
                 note,
                 note_id,
             } => self.release(channel, note, Some(note_id)),
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                note_id,
+                ..
+            } => self.expression(channel, note, note_id, event),
             EventKind::NoteExpression { channel, note, .. }
             | EventKind::PolyPressure { channel, note, .. } => {
                 self.expression(channel, note, -1, event)

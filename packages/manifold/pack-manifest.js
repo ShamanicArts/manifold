@@ -90,6 +90,8 @@ const COMPOSE_TYPES = Object.freeze([
   'markov-melody',
   'microtonal-mapper',
   'step-sequencer',
+  'step-sequencer-v2',
+  'event-counter',
   'turing-machine',
 ]);
 
@@ -122,7 +124,12 @@ const MAIN_TYPES = Object.freeze(['main-voice-bank']);
 
 // Sampler nodes (`manifold/sample-region`, `manifold/sample-instrument`, `manifold/sample-slicer`)
 // served by `packs/manifold-sampler.wasm` over `manifold-node-v1` resource/command ports.
-const SAMPLER_TYPES = Object.freeze(['sample-instrument', 'sample-region', 'sample-slicer']);
+const SAMPLER_TYPES = Object.freeze([
+  'sample-instrument',
+  'sample-region',
+  'sample-slicer',
+  'region-selector',
+]);
 
 // Looper & retrospective-capture nodes served by `packs/manifold-looper.wasm`
 // over `manifold-node-v1` resource/command/meter/transfer ports.

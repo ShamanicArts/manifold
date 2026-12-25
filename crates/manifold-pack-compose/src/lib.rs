@@ -1,6 +1,6 @@
 //! Algorithmic, generative, harmonic, and microtonal composition pack for Manifold.
 //!
-//! Exports 6 real-time-safe MIDI + CV composition primitives through
+//! Exports 8 real-time-safe MIDI + CV composition primitives through
 //! `manifold-node-v1` (`manifold-compose.wasm`) and exposes raw structs for native hosts.
 
 mod attack_gate;
