@@ -1,5 +1,5 @@
 import { createGraphWorkspace } from '../graph-workspace.js';
-import { BrowserGraphHost } from '../browser.js';
+import { BrowserGraphHost, createKitSession } from '../browser.js';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
 import { defineNetwork } from '../host-services.js';
 import * as manifold from '../graph.js';
@@ -352,3 +352,12 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+
+declare const kitHost: import('../browser.js').BrowserDeviceHost;
+const kits = createKitSession(kitHost, { A: { rhythm: { fill: 2 }, kit: { decay: 0.2 } } });
+const snapshot = await kits.launch('A');
+await kits.reloadKit({ expectedRevision: snapshot.revision });
+const storedKit = await kits.checkpoint();
+await kits.restore(storedKit, { section: 'kit' });
+// @ts-expect-error Device transport state is outside kit recall.
+await kits.restore(storedKit, { section: 'transport' });
