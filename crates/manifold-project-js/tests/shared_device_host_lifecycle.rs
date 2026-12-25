@@ -740,3 +740,185 @@ fn concurrent_two_thread_dual_device_lifecycle_isolation() {
     drop(retired_velvet_audio);
     drop(velvet_ctrl);
 }
+
+#[test]
+fn repeated_activate_swap_backpressure_and_retire_leaves_zero_residual_ledger() {
+    let registry = full_registry();
+    let koto_pkg = ProjectPackage::parse_with_registry(KOTO_FIXTURE, &registry).expect("koto pkg");
+    let velvet_pkg =
+        ProjectPackage::parse_with_registry(VELVET_FIXTURE, &registry).expect("velvet pkg");
+
+    // Measure single-device charges up front so the aggregate ledger fits one active +
+    // one staged replacement generation cleanly without ever growing across cycles.
+    let (_, probe_koto) = koto_pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("probe koto");
+    let (_, probe_velvet) = velvet_pkg
+        .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+        .expect("probe velvet");
+    let koto_charge = probe_koto.resource_charge(4, 4 * 32 * 1024, 256 * 1024);
+    let velvet_charge = probe_velvet.resource_charge(0, 0, 256 * 1024);
+    let max_single_total = koto_charge
+        .checked_total_bytes()
+        .unwrap()
+        .max(velvet_charge.checked_total_bytes().unwrap());
+    drop(probe_koto);
+    drop(probe_velvet);
+
+    let per_instance = ResourceLimits::with_total_bytes(max_single_total * 2)
+        .max_voices(8)
+        .max_retained_generations_bytes(max_single_total * 2);
+    let aggregate = ResourceLimits::with_total_bytes(max_single_total * 3)
+        .max_voices(12)
+        .max_retained_generations_bytes(max_single_total * 2);
+    let mut ledger = ResourceLedger::new(per_instance, aggregate);
+
+    let cycles = 16usize;
+    let mut backpressure_stage_refusals = 0usize;
+    let mut backpressure_release_refusals = 0usize;
+    let mut first_cycle_peak = 0usize;
+    let (in_l, in_r) = deterministic_stereo_input(BLOCK_FRAMES * 5);
+
+    for cycle in 0..cycles {
+        let id = (cycle + 1) as u64;
+        let is_koto = cycle.is_multiple_of(2);
+        let (pkg, charge) = if is_koto {
+            (&koto_pkg, koto_charge)
+        } else {
+            (&velvet_pkg, velvet_charge)
+        };
+
+        // 1. Activate and admit into the ledger, then render an audible block.
+        let (mut ctrl, mut audio) = pkg
+            .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+            .expect("prepare cycle device");
+        ledger.admit(id, charge).expect("admit cycle device");
+        let midi = if is_koto {
+            Some(midi_input_node_id(ctrl.current_project()))
+        } else {
+            None
+        };
+        let mut pre_pcm = Vec::new();
+        for b in 0..4 {
+            if let Some(m) = midi {
+                step_koto_block(&mut audio, m, b, &mut pre_pcm);
+            } else {
+                step_velvet_block(&mut audio, &in_l, &in_r, b, &mut pre_pcm);
+            }
+        }
+        assert!(
+            rms(&pre_pcm) > 1e-3,
+            "cycle {cycle}: active device must render audible PCM before swap"
+        );
+
+        // 2. Stage a real live swap, execute audio block to commit swap, then lock in retirement.
+        ledger
+            .stage_replacement(id, charge)
+            .expect("stage cycle replacement");
+        ctrl.begin_load_script(&pkg.bundle, pkg.state())
+            .expect("begin live swap");
+        let mut swap_pcm = Vec::new();
+        if let Some(m) = midi {
+            step_koto_block(&mut audio, m, 4, &mut swap_pcm);
+        } else {
+            step_velvet_block(&mut audio, &in_l, &in_r, 4, &mut swap_pcm);
+        }
+        let after_commit = ledger.commit_swap(id).expect("commit swap");
+        assert!(
+            after_commit.retained_generations_bytes > 0,
+            "cycle {cycle}: committed swap must hold retired generation bytes until reclaimed"
+        );
+
+        // 3. Under active retirement backpressure: both a second staged swap AND premature
+        //    release must fail closed with `RetirementBackpressure(id)`.
+        assert_eq!(
+            ledger.stage_replacement(id, charge),
+            Err(ResourceBudgetError::RetirementBackpressure(id)),
+            "cycle {cycle}: second replacement before reclaim must hit RetirementBackpressure"
+        );
+        backpressure_stage_refusals += 1;
+        assert_eq!(
+            ledger.release(id),
+            Err(ResourceBudgetError::RetirementBackpressure(id)),
+            "cycle {cycle}: premature release before reclaim must hit RetirementBackpressure"
+        );
+        backpressure_release_refusals += 1;
+
+        // 4. Off-audio poll + reclaim clears retired generation cleanly; device continues sounding.
+        let swapped = ctrl
+            .poll()
+            .expect("poll swap completion")
+            .expect("swap must return updated project bytes");
+        assert!(!swapped.is_empty());
+        assert!(!ctrl.is_pending());
+        let after_reclaim = ledger.reclaim_retired(id).expect("reclaim retired");
+        assert_eq!(after_reclaim, charge);
+        assert_eq!(after_reclaim.retained_generations_bytes, 0);
+
+        let mut post_pcm = Vec::new();
+        for b in 0..4 {
+            if let Some(m) = midi {
+                step_koto_block(&mut audio, m, b, &mut post_pcm);
+            } else {
+                step_velvet_block(&mut audio, &in_l, &in_r, b, &mut post_pcm);
+            }
+        }
+        assert!(
+            rms(&post_pcm) > 1e-3,
+            "cycle {cycle}: post-reclaim swapped device must remain audible"
+        );
+
+        // 5. Stop, snapshot, drop handles, and release from ledger -> exact ZERO residual balance.
+        let _snap = audio.stop_and_snapshot().expect("stop_and_snapshot");
+        drop(audio);
+        drop(ctrl);
+        let after_release = ledger.release(id).expect("release after reclaim");
+        assert_eq!(
+            ledger.active_instance_count(),
+            0,
+            "cycle {cycle}: active count must return to 0"
+        );
+        assert_eq!(
+            after_release,
+            ResourceCharge::default(),
+            "cycle {cycle}: aggregate ResourceCharge must return to exact zero"
+        );
+        assert_eq!(
+            ledger.current_aggregate().unwrap().checked_total_bytes(),
+            Ok(0),
+            "cycle {cycle}: aggregate total bytes must return to 0"
+        );
+        assert_eq!(
+            ledger.current_reserved_post_swap_aggregate().unwrap(),
+            ResourceCharge::default(),
+            "cycle {cycle}: post-swap reserved aggregate must return to exact zero"
+        );
+
+        if cycle == 0 {
+            first_cycle_peak = ledger.high_water().peak_total_bytes;
+        }
+    }
+
+    // Peak bytes must stay flat (bounded by single active + retired pair, never leaking with cycles).
+    assert_eq!(
+        ledger.high_water().peak_total_bytes,
+        first_cycle_peak,
+        "peak_total_bytes must not drift upward across {cycles} activate/retire cycles"
+    );
+    // Each cycle performs 1 initial admit + 1 staged replacement = 2 admissions.
+    assert_eq!(ledger.high_water().admitted_count, (cycles * 2) as u64);
+    assert_eq!(backpressure_stage_refusals, cycles);
+    assert_eq!(backpressure_release_refusals, cycles);
+    assert!(
+        ledger.high_water().rejected_count >= cycles as u64,
+        "ledger high_water must record every backpressure stage refusal (got {})",
+        ledger.high_water().rejected_count
+    );
+
+    println!(
+        "[#45-BACKPRESSURE] PASS: cycles={cycles} | admitted={} | rejected={} | stage_refusals={backpressure_stage_refusals} | release_refusals={backpressure_release_refusals} | flat_peak_bytes={first_cycle_peak}B | residual_active={} | residual_bytes=0",
+        ledger.high_water().admitted_count,
+        ledger.high_water().rejected_count,
+        ledger.active_instance_count()
+    );
+}
