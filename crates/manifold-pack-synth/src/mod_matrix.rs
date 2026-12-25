@@ -11,9 +11,9 @@
 
 pub const MAX_SOURCES: usize = 8;
 pub const MAX_TARGETS: usize = 16;
-const MAX_ROUTES: usize = MAX_SOURCES * MAX_TARGETS; // 128
-const MAX_XMODS: usize = MAX_SOURCES * MAX_SOURCES; // 64
-const ROUTE_EPS: f32 = 1e-5;
+pub(crate) const MAX_ROUTES: usize = MAX_SOURCES * MAX_TARGETS; // 128
+pub(crate) const MAX_XMODS: usize = MAX_SOURCES * MAX_SOURCES; // 64
+pub(crate) const ROUTE_EPS: f32 = 1e-5;
 
 /// Command opcodes accepted by `apply_command(opcode, args)`.
 pub const CMD_SET_TARGET: u32 = 1; // [dst, base, span, min, max]
@@ -24,11 +24,11 @@ pub const CMD_SET_TARGET_RANGE: u32 = 5; // [dst, span, min, max] (keeps base)
 pub const CMD_CLEAR_XMODS: u32 = 6; // []
 
 #[derive(Clone, Copy)]
-struct TargetConfig {
-    base: f32,
-    span: f32,
-    min: f32,
-    max: f32,
+pub(crate) struct TargetConfig {
+    pub(crate) base: f32,
+    pub(crate) span: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
 }
 
 impl Default for TargetConfig {
@@ -46,13 +46,13 @@ pub struct ModMatrix {
     sample_rate: f32,
     smooth_ms: f32,
     smooth_coeff: f32,
-    targets: [TargetConfig; MAX_TARGETS],
-    routes: [[f32; MAX_TARGETS]; MAX_SOURCES],
-    xmods: [[f32; MAX_SOURCES]; MAX_SOURCES],
-    active_routes: [(u8, u8, f32); MAX_ROUTES],
-    active_route_count: usize,
-    active_xmods: [(u8, u8, f32); MAX_XMODS],
-    active_xmod_count: usize,
+    pub(crate) targets: [TargetConfig; MAX_TARGETS],
+    pub(crate) routes: [[f32; MAX_TARGETS]; MAX_SOURCES],
+    pub(crate) xmods: [[f32; MAX_SOURCES]; MAX_SOURCES],
+    pub(crate) active_routes: [(u8, u8, f32); MAX_ROUTES],
+    pub(crate) active_route_count: usize,
+    pub(crate) active_xmods: [(u8, u8, f32); MAX_XMODS],
+    pub(crate) active_xmod_count: usize,
     smoothed: [f32; MAX_TARGETS],
     smoothed_init: [bool; MAX_TARGETS],
     last_eff_src: [f32; MAX_SOURCES],
@@ -96,7 +96,7 @@ impl ModMatrix {
         };
     }
 
-    fn rebuild_active_routes(&mut self) {
+    pub(crate) fn rebuild_active_routes(&mut self) {
         let mut n = 0usize;
         for src in 0..MAX_SOURCES {
             for dst in 0..MAX_TARGETS {
@@ -110,7 +110,7 @@ impl ModMatrix {
         self.active_route_count = n;
     }
 
-    fn rebuild_active_xmods(&mut self) {
+    pub(crate) fn rebuild_active_xmods(&mut self) {
         let mut n = 0usize;
         for a in 0..MAX_SOURCES {
             for b in 0..MAX_SOURCES {
@@ -240,205 +240,6 @@ impl ModMatrix {
             }
             _ => false,
         }
-    }
-
-    pub fn apply_config(&mut self, values: &[(String, f64)]) {
-        for (key, raw) in values {
-            if !raw.is_finite() {
-                continue;
-            }
-            let val = *raw as f32;
-            if key == "smoothMs" {
-                let _ = self.set_parameter(0, val);
-                continue;
-            }
-            if let Some(rest) = key.strip_prefix('t') {
-                if let Some((idx_s, field)) = rest.split_once('_')
-                    && let Ok(dst) = idx_s.parse::<usize>()
-                    && dst < MAX_TARGETS
-                {
-                    match field {
-                        "base" => self.targets[dst].base = val.clamp(-1e6, 1e6),
-                        "span" => self.targets[dst].span = val.clamp(-1e6, 1e6),
-                        "min" => {
-                            self.targets[dst].min = val;
-                            if self.targets[dst].max < self.targets[dst].min {
-                                self.targets[dst].max = self.targets[dst].min;
-                            }
-                        }
-                        "max" => {
-                            self.targets[dst].max = val;
-                            if self.targets[dst].min > self.targets[dst].max {
-                                self.targets[dst].min = self.targets[dst].max;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                continue;
-            }
-            if let Some(rest) = key.strip_prefix('r')
-                && let Some((src_s, dst_s)) = rest.split_once('_')
-                && let (Ok(src), Ok(dst)) = (src_s.parse::<usize>(), dst_s.parse::<usize>())
-                && src < MAX_SOURCES
-                && dst < MAX_TARGETS
-            {
-                let d = val.clamp(-4.0, 4.0);
-                self.routes[src][dst] = if d.abs() <= ROUTE_EPS { 0.0 } else { d };
-                continue;
-            }
-            if let Some(rest) = key.strip_prefix('x')
-                && let Some((a_s, b_s)) = rest.split_once('_')
-                && let (Ok(a), Ok(b)) = (a_s.parse::<usize>(), b_s.parse::<usize>())
-                && a < MAX_SOURCES
-                && b < MAX_SOURCES
-                && a != b
-            {
-                let d = val.clamp(-4.0, 4.0);
-                self.xmods[a][b] = if d.abs() <= ROUTE_EPS { 0.0 } else { d };
-            }
-        }
-        self.rebuild_active_routes();
-        self.rebuild_active_xmods();
-    }
-
-    /// Serialize full target ranges, routes, and xmods into a versioned,
-    /// finite-float `OPAQUE_STATE` resource (`meta = [1, targets, routes, xmods]`).
-    /// Zero heap allocation.
-    pub fn export_opaque_state(
-        &self,
-        offset: u32,
-        meta_out: &mut [f32],
-        data_out: &mut [f32],
-    ) -> Option<(usize, usize)> {
-        let rc = self.active_route_count;
-        let xc = self.active_xmod_count;
-        let total = MAX_TARGETS * 4 + rc * 3 + xc * 3;
-        if meta_out.is_empty() && data_out.is_empty() {
-            return Some((4, total));
-        }
-        let meta = [1.0, MAX_TARGETS as f32, rc as f32, xc as f32];
-        let meta_written = meta.len().min(meta_out.len());
-        meta_out[..meta_written].copy_from_slice(&meta[..meta_written]);
-
-        let start = offset as usize;
-        if start >= total || data_out.is_empty() {
-            return Some((meta_written, 0));
-        }
-        let count = (total - start).min(data_out.len());
-        let targets_end = MAX_TARGETS * 4;
-        let routes_end = targets_end + rc * 3;
-        for (i, dst_slot) in data_out[..count].iter_mut().enumerate() {
-            let pos = start + i;
-            *dst_slot = if pos < targets_end {
-                let t = &self.targets[pos / 4];
-                match pos % 4 {
-                    0 => t.base,
-                    1 => t.span,
-                    2 => t.min,
-                    _ => t.max,
-                }
-            } else if pos < routes_end {
-                let rel = pos - targets_end;
-                let (s, d, depth) = self.active_routes[rel / 3];
-                match rel % 3 {
-                    0 => f32::from(s),
-                    1 => f32::from(d),
-                    _ => depth,
-                }
-            } else {
-                let rel = pos - routes_end;
-                let (a, b, depth) = self.active_xmods[rel / 3];
-                match rel % 3 {
-                    0 => f32::from(a),
-                    1 => f32::from(b),
-                    _ => depth,
-                }
-            };
-        }
-        Some((meta_written, count))
-    }
-
-    /// Restore full target ranges, routes, and xmods from an `OPAQUE_STATE`
-    /// v1 payload atomically (invalid payloads fail closed without mutating state).
-    pub fn receive_opaque_state(&mut self, meta: &[f32], data: &[f32]) -> bool {
-        if meta.len() < 4 || !meta.iter().take(4).all(|v| v.is_finite()) {
-            return false;
-        }
-        if meta[0].round() != 1.0 {
-            return false;
-        }
-        let target_count = meta[1].round() as isize;
-        let route_count = meta[2].round() as isize;
-        let xmod_count = meta[3].round() as isize;
-        if !(0..=MAX_TARGETS as isize).contains(&target_count)
-            || !(0..=MAX_ROUTES as isize).contains(&route_count)
-            || !(0..=MAX_XMODS as isize).contains(&xmod_count)
-        {
-            return false;
-        }
-        let tc = target_count as usize;
-        let rc = route_count as usize;
-        let xc = xmod_count as usize;
-        let expected = tc * 4 + rc * 3 + xc * 3;
-        if data.len() < expected || !data[..expected].iter().all(|v| v.is_finite()) {
-            return false;
-        }
-
-        let keep_bases = meta.get(4).is_some_and(|v| v.is_finite() && *v >= 0.5);
-        let mut next_targets = self.targets;
-        for (i, slot) in next_targets.iter_mut().enumerate().take(tc) {
-            let base = if keep_bases {
-                slot.base
-            } else {
-                data[i * 4].clamp(-1e6, 1e6)
-            };
-            let span = data[i * 4 + 1].clamp(-1e6, 1e6);
-            let a = data[i * 4 + 2];
-            let b = data[i * 4 + 3];
-            *slot = TargetConfig {
-                base,
-                span,
-                min: a.min(b),
-                max: a.max(b),
-            };
-        }
-
-        let mut next_routes = [[0.0f32; MAX_TARGETS]; MAX_SOURCES];
-        let routes_base = tc * 4;
-        for i in 0..rc {
-            let src = data[routes_base + i * 3].round() as isize;
-            let dst = data[routes_base + i * 3 + 1].round() as isize;
-            if !(0..MAX_SOURCES as isize).contains(&src)
-                || !(0..MAX_TARGETS as isize).contains(&dst)
-            {
-                return false;
-            }
-            let d = data[routes_base + i * 3 + 2].clamp(-4.0, 4.0);
-            next_routes[src as usize][dst as usize] = if d.abs() <= ROUTE_EPS { 0.0 } else { d };
-        }
-
-        let mut next_xmods = [[0.0f32; MAX_SOURCES]; MAX_SOURCES];
-        let xmods_base = routes_base + rc * 3;
-        for i in 0..xc {
-            let a = data[xmods_base + i * 3].round() as isize;
-            let b = data[xmods_base + i * 3 + 1].round() as isize;
-            if !(0..MAX_SOURCES as isize).contains(&a)
-                || !(0..MAX_SOURCES as isize).contains(&b)
-                || a == b
-            {
-                return false;
-            }
-            let d = data[xmods_base + i * 3 + 2].clamp(-4.0, 4.0);
-            next_xmods[a as usize][b as usize] = if d.abs() <= ROUTE_EPS { 0.0 } else { d };
-        }
-
-        self.targets = next_targets;
-        self.routes = next_routes;
-        self.xmods = next_xmods;
-        self.rebuild_active_routes();
-        self.rebuild_active_xmods();
-        true
     }
 
     pub fn reset(&mut self) {
@@ -611,57 +412,6 @@ mod tests {
         assert_eq!(m.active_xmod_count, 0);
         m.process_block(srcs, 64);
         assert!((m.out_slice(1, 64)[63] - 2.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn opaque_state_and_config_round_trip_routes_targets_and_xmods() {
-        let mut a = ModMatrix::new(48_000.0, 128);
-        a.apply_config(&[
-            ("smoothMs".into(), 0.0),
-            ("t0_base".into(), 440.0),
-            ("t0_span".into(), 2000.0),
-            ("t0_min".into(), 20.0),
-            ("t0_max".into(), 20_000.0),
-            ("r0_0".into(), 0.5),
-            ("x1_0".into(), 0.4),
-        ]);
-        let (meta_len, data_len) = a.export_opaque_state(0, &mut [], &mut []).unwrap();
-        assert_eq!(meta_len, 4);
-        assert_eq!(data_len, MAX_TARGETS * 4 + 3 + 3);
-
-        let mut meta = vec![0.0f32; meta_len];
-        let mut data = vec![0.0f32; data_len];
-        // Chunked export round-trip
-        let (mw, dw1) = a
-            .export_opaque_state(0, &mut meta, &mut data[..20])
-            .unwrap();
-        assert_eq!((mw, dw1), (4, 20));
-        let (_, dw2) = a.export_opaque_state(20, &mut [], &mut data[20..]).unwrap();
-        assert_eq!(dw1 + dw2, data_len);
-
-        let mut b = ModMatrix::new(48_000.0, 128);
-        assert!(b.set_parameter(0, 0.0));
-        assert!(b.receive_opaque_state(&meta, &data));
-        // Invalid payload must fail closed without clobbering state
-        assert!(!b.receive_opaque_state(&[99.0, 16.0, 0.0, 0.0], &data));
-
-        let s0 = [0.5f32; 32];
-        let s1 = [0.5f32; 32];
-        let srcs = [
-            Some(&s0[..]),
-            Some(&s1[..]),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        ];
-        a.process_block(srcs, 32);
-        b.process_block(srcs, 32);
-        // eff_s0 = 0.5 * (1 + 0.5 * 0.4) = 0.6; out0 = 440 + 0.6 * 0.5 * 2000 = 1040
-        assert!((a.out_slice(0, 32)[31] - 1040.0).abs() < 1e-3);
-        assert!((b.out_slice(0, 32)[31] - 1040.0).abs() < 1e-3);
     }
 
     #[test]
