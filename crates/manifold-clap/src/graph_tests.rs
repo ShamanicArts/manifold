@@ -3584,3 +3584,74 @@ fn clap_editor_ipc_parity_handles_mod_routes_presets_resources_commands_and_tele
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_presentation_snapshot_includes_node_meters_for_metered_nodes() {
+    use manifold_plugin_host::editor::EditorRequest;
+
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.set_input_source(manifold_native::author::InputSource::External);
+    ws.add(4, "loudness-meter").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "audio", 3, "in").unwrap();
+    let bytes = ws.to_project_json().unwrap();
+
+    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    crate::graph_gui::handle(&instance, EditorRequest::Ready);
+    unsafe { main_thread(plugin) };
+
+    let mut in_l = [0.25f32; 128];
+    let mut in_r = [0.25f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    for _ in 0..8 {
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 128,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: null(),
+            out_events: null(),
+        };
+        assert_eq!(
+            unsafe { (*plugin).process.unwrap()(plugin, &block) },
+            CLAP_PROCESS_CONTINUE
+        );
+    }
+
+    let pres = instance.presentation().expect("presentation snapshot");
+    let slots = pres["nodeMeters"]["4"]
+        .as_array()
+        .expect("CLAP presentation must include nodeMeters for node 4");
+    assert_eq!(slots.len(), 8);
+    assert!(slots.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)));
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
