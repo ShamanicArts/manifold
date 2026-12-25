@@ -655,10 +655,8 @@ impl Convolver {
 
     fn wanted(&self) -> usize {
         // Custom with nothing loaded keeps whatever was playing.
-        if self.preset == 0
-            && self.responses[0].tail.is_empty()
-            && self.responses[0].head[0] == [0.0; BLOCK_SIZE]
-        {
+        // Silent and cross-only kernels are valid, even without an FFT tail.
+        if self.preset == 0 && self.responses[0].frames == 0 {
             self.active
         } else {
             self.preset as usize
@@ -896,6 +894,39 @@ mod tests {
     fn noise(seed: &mut u32) -> f32 {
         *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (*seed >> 8) as f32 / 8_388_608.0 - 1.0
+    }
+
+    #[test]
+    fn custom_recall_uses_loaded_frames_including_silent_or_cross_only_heads() {
+        let mut node = Convolver::new(48_000.);
+        let mut l = [0.; 1024];
+        let mut r = [0.; 1024];
+        let left = [0.5; 1024];
+        let right = [0.25; 1024];
+        node.set_parameter(PARAM_MIX, 1.);
+        node.set_parameter(PARAM_PRESET, 0.);
+        node.reset();
+        assert_eq!(node.active, 1, "no file yet");
+        for (ir, expected) in [
+            (&[0., 1.][..], [0., 0.25]),
+            (&[0., 1., 0., 0.][..], [0., 0.5]),
+            (&[0., 0., 1., 0.][..], [0.25, 0.]),
+            (&[0., 0.][..], [0., 0.]),
+        ] {
+            if ir.len() == 2 {
+                assert!(node.load_stereo_interleaved(ir));
+            } else {
+                assert!(node.load_true_stereo_interleaved(ir));
+            }
+            node.set_parameter(PARAM_PRESET, 4.);
+            node.reset();
+            assert_eq!(node.active, 4);
+            node.set_parameter(PARAM_PRESET, 0.);
+            node.process_planar([&left, &right], [&mut l, &mut r]);
+            assert_eq!(node.active_ir_frames(), 1);
+            assert!((l[1023] - expected[0]).abs() < 1e-5);
+            assert!((r[1023] - expected[1]).abs() < 1e-5);
+        }
     }
 
     #[test]
