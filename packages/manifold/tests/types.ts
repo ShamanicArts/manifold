@@ -62,6 +62,16 @@ lfo.output('missing');
 graph.connect(lfo.output('inv'), gain.input('audio'));
 // @ts-expect-error The type ID must be in the generated Rust catalog.
 graph.add('unlisted-processor', { id: 10 });
+import { compileTracker } from '@shamanicarts/manifold/tracker';
+const phrase = compileTracker({
+  instruments: ['a'],
+  rows: [[{ id: 'one', kind: 'attack', instrument: 'a', note: 60 }]],
+});
+const columnPitch: number | undefined = phrase.stateAt(1).memory[0]?.note;
+const tupleWords: number[] = phrase.midiNotes('a');
+// @ts-expect-error Compiled note timings are immutable.
+phrase.notes[0].tick = 256;
+
 import { instantiateProjectPackage, type PackageController } from '../package.js';
 async function eventOnlyPackage(host: BrowserGraphHost, bytes: string) {
   interface InstrumentController extends PackageController {
