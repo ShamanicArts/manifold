@@ -14,8 +14,8 @@ name = "manifold_pack_tape"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.2.53", path = "../manifold-node" }
-manifold-pack-looper = { version = "0.2.53", path = "../manifold-pack-looper", default-features = false }
+manifold-node = { version = "0.2.58", path = "../manifold-node" }
+manifold-pack-looper = { version = "0.2.58", path = "../manifold-pack-looper", default-features = false }
 
 [features]
 default = ["module"]

@@ -1,6 +1,6 @@
 Package {
     name: "manifold_node",
-    version: "0.2.53",
+    version: "0.2.58",
     caps: [],
     ffi: Ffi {
         symbols: [
