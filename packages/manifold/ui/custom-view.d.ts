@@ -24,6 +24,8 @@ export interface CustomViewAPI {
   /** Resolve an embedded image or SVG to a URL in browser and native hosts. */
   assetUrl(path: string): Promise<string>;
   analysis(): AudioAnalysis | null;
+  nodeMeters(): Record<string, number[]>;
+  readMeter(nodeIdOrPath: number | string, slot?: number): number | null;
 }
 /** Live control handle for Custom View. */
 export interface CustomViewInstance {
@@ -36,7 +38,10 @@ export function mountCustomView(
   element: HTMLElement,
   definition: WebView,
   runtime: Pick<LiveProjectRuntime, 'snapshot' | 'subscribe'> &
-    Partial<Pick<LiveProjectRuntime, 'request'>>,
+    Partial<Pick<LiveProjectRuntime, 'request'>> & {
+      nodeMeters?: () => Record<string, number[]>;
+      readMeter?: (nodeIdOrPath: number | string, slot?: number) => number | null;
+    },
   options?: {
     modules?: Record<string, { version: string; load: () => Promise<Record<string, unknown>> }>;
     request?: (command: LiveRequest) => Promise<unknown>;
