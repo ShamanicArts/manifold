@@ -1,0 +1,58 @@
+v24.24.0
+analysis 6b22cd0c020b2c197b53b5ae053a193ed41c9b5b785d7f62cc290407a147cf56
+spectral afe21c993bed5bcf7e5311b687bf311e8b7783e3deb22cd9283a79a43c9b9450
+reference {"worker":{"rms":0.3536,"hz":330.003,"score":0.9998,"globalHz":330.003,"globalScore":0.9998,"mode":0,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0.3527,"firstCount":1},"live":{"hz":330.0019,"midi":64.0208,"score":0.9997,"gate":1,"firstVoiced":1407,"lastVoiced":11999}}
+inverted R {"worker":{"rms":0.3536,"hz":330.003,"score":0.9998,"globalHz":0,"globalScore":0.9998,"mode":1,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0,"firstCount":0},"live":{"hz":220,"midi":57,"score":0,"gate":0,"firstVoiced":null,"lastVoiced":null}}
+quiet {"worker":{"rms":0.0057,"hz":0,"score":0,"globalHz":329.6918,"globalScore":0,"mode":1,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0.0056,"firstCount":7},"live":{"hz":330.0019,"midi":64.0208,"score":0.9997,"gate":1,"firstVoiced":1407,"lastVoiced":11999}}
+missing 110 {"worker":{"rms":0.25,"hz":110.0002,"score":0.9999,"globalHz":110.0002,"globalScore":0.9999,"mode":0,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0.246,"firstCount":2},"live":{"hz":110.0004,"midi":45.0001,"score":0.9999,"gate":1,"firstVoiced":1791,"lastVoiced":11999}}
+100 ms burst {"worker":{"rms":0.2236,"hz":330.003,"score":0.9998,"globalHz":330.003,"globalScore":0.9998,"mode":0,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0.3527,"firstCount":1},"live":{"hz":337.8233,"midi":64.4267,"score":0,"gate":0,"firstVoiced":1407,"lastVoiced":7038}}
+silence {"worker":{"rms":0,"hz":0,"score":0,"globalHz":0,"globalScore":0,"mode":1,"hop":1421,"starts":[0,1421,2843,4265,5686,7108,8530,9952],"firstRms":0,"firstCount":0},"live":{"hz":220,"midi":57,"score":0,"gate":0,"firstVoiced":null,"lastVoiced":null}}
+44100/40 {"worker":{"rms":0.3536,"hz":40,"score":1},"live":{"hz":39.9982,"midi":27.4868,"score":1,"gate":1,"firstVoiced":1663,"lastVoiced":8819}}
+44100/41.2 {"worker":{"rms":0.3533,"hz":41.2,"score":1},"live":{"hz":41.1974,"midi":27.9986,"score":1,"gate":1,"firstVoiced":1663,"lastVoiced":8819}}
+44100/55 {"worker":{"rms":0.3536,"hz":55,"score":1},"live":{"hz":55,"midi":33,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":8819}}
+44100/82.4 {"worker":{"rms":0.3538,"hz":82.4001,"score":1},"live":{"hz":82.3949,"midi":39.9986,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":8819}}
+44100/110 {"worker":{"rms":0.3536,"hz":110.0003,"score":1},"live":{"hz":110.0005,"midi":45.0001,"score":0.9999,"gate":1,"firstVoiced":1663,"lastVoiced":8819}}
+44100/220 {"worker":{"rms":0.3536,"hz":220.0011,"score":0.9999},"live":{"hz":220.01,"midi":57.0008,"score":0.9999,"gate":1,"firstVoiced":1535,"lastVoiced":8819}}
+48000/40 {"worker":{"wasmError":"unreachable"},"live":{"hz":39.9983,"midi":27.4868,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":9599}}
+48000/41.2 {"worker":{"rms":0.3533,"hz":41.2,"score":1},"live":{"hz":41.1974,"midi":27.9986,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":9599}}
+48000/55 {"worker":{"rms":0.3536,"hz":55,"score":1},"live":{"hz":55.0001,"midi":33,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":9599}}
+48000/82.4 {"worker":{"rms":0.3538,"hz":82.4,"score":1},"live":{"hz":82.3949,"midi":39.9986,"score":1,"gate":1,"firstVoiced":1791,"lastVoiced":9599}}
+48000/110 {"worker":{"rms":0.3536,"hz":110.0002,"score":1},"live":{"hz":110.0014,"midi":45.0002,"score":1,"gate":1,"firstVoiced":1663,"lastVoiced":9599}}
+48000/220 {"worker":{"rms":0.3536,"hz":220.002,"score":1},"live":{"hz":220.0087,"midi":57.0007,"score":1,"gate":1,"firstVoiced":1535,"lastVoiced":9599}}
+96000/40 {"worker":{"rms":0.3536,"hz":0,"score":0},"live":{"hz":39.9983,"midi":27.4868,"score":1,"gate":1,"firstVoiced":3583,"lastVoiced":19199}}
+96000/41.2 {"worker":{"rms":0.3533,"hz":0,"score":0},"live":{"hz":41.1974,"midi":27.9986,"score":1,"gate":1,"firstVoiced":3583,"lastVoiced":19199}}
+96000/55 {"worker":{"rms":0.3536,"hz":55,"score":1},"live":{"hz":55.0001,"midi":33,"score":1,"gate":1,"firstVoiced":3583,"lastVoiced":19199}}
+96000/82.4 {"worker":{"rms":0.3538,"hz":82.4,"score":1},"live":{"hz":82.3949,"midi":39.9986,"score":1,"gate":1,"firstVoiced":3583,"lastVoiced":19199}}
+96000/110 {"worker":{"rms":0.3536,"hz":110.0001,"score":1},"live":{"hz":110.0014,"midi":45.0002,"score":1,"gate":1,"firstVoiced":3327,"lastVoiced":19199}}
+96000/220 {"worker":{"rms":0.3536,"hz":220.0003,"score":1},"live":{"hz":220.0088,"midi":57.0007,"score":1,"gate":1,"firstVoiced":3071,"lastVoiced":19199}}
+192000/40 {"worker":{"rms":0.3536,"hz":0,"score":0},"live":{"hz":39.9983,"midi":27.4868,"score":1,"gate":1,"firstVoiced":7167,"lastVoiced":38399}}
+192000/41.2 {"worker":{"rms":0.3533,"hz":0,"score":0},"live":{"hz":41.1974,"midi":27.9986,"score":1,"gate":1,"firstVoiced":7167,"lastVoiced":38399}}
+192000/55 {"worker":{"rms":0.3536,"hz":0,"score":0},"live":{"hz":55.0001,"midi":33,"score":1,"gate":1,"firstVoiced":7167,"lastVoiced":38399}}
+192000/82.4 {"worker":{"rms":0.3538,"hz":0,"score":0},"live":{"hz":82.3949,"midi":39.9986,"score":1,"gate":1,"firstVoiced":7167,"lastVoiced":38399}}
+192000/110 {"worker":{"rms":0.3536,"hz":110,"score":1},"live":{"hz":110.0014,"midi":45.0002,"score":1,"gate":1,"firstVoiced":6655,"lastVoiced":38399}}
+192000/220 {"worker":{"rms":0.3536,"hz":220.0002,"score":1},"live":{"hz":220.0088,"midi":57.0007,"score":1,"gate":1,"firstVoiced":6143,"lastVoiced":38399}}
+late 330 {"rms":0.1225,"hz":0,"score":0}
+burst block=64 {"hz":337.8233,"midi":64.4267,"score":0,"gate":0,"firstVoiced":1407,"lastVoiced":7038}
+burst block=127 {"hz":337.8233,"midi":64.4267,"score":0,"gate":0,"firstVoiced":1407,"lastVoiced":7038}
+burst block=128 {"hz":337.8233,"midi":64.4267,"score":0,"gate":0,"firstVoiced":1407,"lastVoiced":7038}
+burst block=256 {"hz":337.8233,"midi":64.4267,"score":0,"gate":0,"firstVoiced":1407,"lastVoiced":7038}
+sampler 41e677be8c499e2f90f347b6f910cbaefc4f750133cb2a03c1d510db127a0157
+slicer count=3 {"peaks":[5456,18612],"auto":[0,5120,18176],"equal":[0,8533,17067]}
+slicer count=4 {"peaks":[5456,18612],"auto":[0,6400,12800,19200],"equal":[0,6400,12800,19200]}
+core 48000/55 {"first":2504,"lastHz":54.9997}
+core 48000/82.4 {"first":2504,"lastHz":82.4004}
+core 48000/110 {"first":2504,"lastHz":110.0003}
+core 48000/330 {"first":2003,"lastHz":329.9996}
+core 96000/55 {"first":-1,"lastHz":0}
+core 96000/82.4 {"first":-1,"lastHz":0}
+core 96000/110 {"first":2444,"lastHz":109.9991}
+core 96000/330 {"first":1955,"lastHz":330.0008}
+graph R sign=1 {"last":{"rms":0.3524,"peak":0.4987,"pitch":330,"clarity":0.9998},"firstGate":1407,"offline":[{"startSec":0,"hz":330,"midi":64,"note":"E4","clarity":1,"rmsDb":-9.03}]}
+graph R sign=-1 {"last":{"rms":0.3524,"peak":0.4987,"pitch":0,"clarity":0},"firstGate":-1,"offline":[{"startSec":0,"hz":null,"midi":null,"note":null,"clarity":0,"rmsDb":null}]}
+envelope R scale=1 mode=0 {"meanLast50ms":0.3178}
+envelope R scale=1 mode=1 {"meanLast50ms":0.3178}
+envelope R scale=0 mode=0 {"meanLast50ms":0.1589}
+envelope R scale=0 mode=1 {"meanLast50ms":0.2248}
+same pitch, silent middle {"hz":[330,null,330],"pitchSequence":[64]}
+edge-detector {"impacts":[4111,8317],"runs":[{"start":4111,"frames":1},{"start":8317,"frames":1}]}
+cv-compare {"impacts":[4111,8317],"runs":[{"start":8192,"frames":256}]}

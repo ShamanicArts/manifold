@@ -1,0 +1,51 @@
+AND 0001
+OR 0111
+XOR 0110
+NAND 1110
+SEL 0101
+doubled edge 0 [ 23, 47, 123, 129, 254, 382 ]
+doubled edge 1 [ 23, 123, 254, 382 ]
+threshold 0.499 direct -1
+threshold 0.499 shaped -1
+threshold 0.499 edge -1
+threshold 0.499 ramp -1
+threshold 0.5 direct -1
+threshold 0.5 shaped 127
+threshold 0.5 edge 127
+threshold 0.5 ramp 606
+threshold 0.501 direct 127
+threshold 0.501 shaped 127
+threshold 0.501 edge 127
+threshold 0.501 ramp 606
+one second 44100 [ 44099 ]
+one second 48000 [ 47999 ]
+one second 96000 [ 95999 ]
+one second 192000 [ 191999 ]
+index 0 [
+  0, 1, 1, 2, 4,
+  6, 7, 7, 7, 7
+]
+index -0.4999990463256836 [
+  0, 0, 1, 2, 4,
+  6, 7, 7, 7, 7
+]
+phase bins scaled [
+  4096,  8192, 8192,
+  8192,  8192, 8192,
+  8192, 12288
+] wrong 28672
+phase bins floor [
+  8192, 8192, 8192,
+  8192, 8192, 8192,
+  8192, 8192
+] wrong 0
+serial holds same [ 0.25, 0.25, 0.75, 0.75, 0.5, 0.5 ]
+serial holds fall [ 0, 0.25, 0.25, 0.75, 0.75, 0.5 ]
+hysteresis 0 errors 1619 prefix 00111111000000110
+hysteresis 1 errors 0 prefix 00111111010100110
+feedback step 128 1100110011001100
+feedback step 97 1100110011001100
+feedback step 64 1010101010101010
+feedback step 47 1010101010101010
+feedback step 1 1010101010101010
+registered [ 0, 0, 0.25, 0.25, 0.75, 0.75 ]
