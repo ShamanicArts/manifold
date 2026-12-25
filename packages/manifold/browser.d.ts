@@ -22,6 +22,7 @@ export type {
 export * from './graph-host.js';
 export * from './sab-ring.js';
 export * from './kit-session.js';
+export type { VoiceFocus, VoiceSelector, VoiceTelemetrySnapshot } from './device-browser.js';
 export { BrowserDeviceHost } from './device-browser.js';
 export type { BrowserDeviceOptions } from './device-browser.js';
 
@@ -79,6 +80,7 @@ export interface StartedDevice
     | 'setModTelemetryActive'
     | 'readModTelemetry'
     | 'exportModTelemetry'
+    | 'exportVoiceTelemetry'
     | 'readMeters'
     | 'readMetersBatch'
     | 'sendCommand'

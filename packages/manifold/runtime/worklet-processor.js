@@ -696,6 +696,7 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
             const redMap = {
               first: 0,
               last: 1,
+              newest: 6,
               maxAbs: 2,
               'max-abs': 2,
               average: 3,

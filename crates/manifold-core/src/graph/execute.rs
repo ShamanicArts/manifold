@@ -1858,6 +1858,17 @@ impl ExecutionPlan {
         }
         let index = self.find_node(node)?;
         match &self.nodes[index].kernel {
+            Kernel::VoiceAllocator(_)
+                if slot == 0 && kind == manifold_node::resource::VOICE_TELEMETRY =>
+            {
+                self.modulation.export_voice_telemetry(
+                    index,
+                    &self.nodes,
+                    offset,
+                    meta_out,
+                    data_out,
+                )
+            }
             Kernel::Custom { node, .. } => {
                 node.export_resource(slot, kind, offset, meta_out, data_out)
             }
@@ -2730,7 +2741,7 @@ impl ExecutionPlan {
                 midi_offset,
             );
         }
-        self.modulation.advance_frames(frames);
+        self.modulation.advance_frames(frames, &self.nodes);
         for bus in &mut self.feedback_buses {
             if !bus.has_written {
                 for i in 0..frames {

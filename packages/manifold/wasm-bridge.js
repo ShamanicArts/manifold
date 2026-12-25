@@ -557,6 +557,7 @@ export const NODE_RESOURCE = Object.freeze({
   OPAQUE_STATE: 10,
   /** Flat modulation telemetry snapshot exported from graph-level `nodeId = 0`. */
   MOD_TELEMETRY: 11,
+  VOICE_TELEMETRY: 12,
 });
 
 /** Graph-level command opcodes addressed to `nodeId = 0` (`manifold_node::graph_cmd`). */
@@ -580,6 +581,7 @@ export const MOD_FLAG = Object.freeze({
 export const MOD_REDUCTION = Object.freeze({
   first: 0,
   last: 1,
+  newest: 6,
   maxAbs: 2,
   'max-abs': 2,
   average: 3,

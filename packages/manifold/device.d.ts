@@ -330,6 +330,7 @@ export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceN
 export type ModReduction =
   | 'first'
   | 'last'
+  | 'newest'
   | 'maxAbs'
   | 'max-abs'
   | 'average'

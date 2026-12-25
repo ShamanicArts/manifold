@@ -12,7 +12,8 @@
 
 use manifold_node::{NodeId, graph_cmd};
 
-use super::{CONTROL_SUB_BLOCK, CompiledNode};
+use super::{CONTROL_SUB_BLOCK, CompiledNode, Kernel};
+use crate::voice_allocator::VoiceAllocator;
 
 pub const MAX_MOD_SOURCES: usize = 128;
 pub const MAX_MOD_SOURCE_LANES: usize = 16;
@@ -43,6 +44,9 @@ pub enum ModReduction {
     Max = 4,
     /// Minimum value across all lanes.
     Min = 5,
+    /// Most recently triggered active voice from one allocator. A zero-valued
+    /// lane retains ownership until the voice becomes inactive or is stolen.
+    Newest = 6,
 }
 
 impl ModReduction {
@@ -54,6 +58,7 @@ impl ModReduction {
             3 => Self::Average,
             4 => Self::Max,
             5 => Self::Min,
+            6 => Self::Newest,
             _ => Self::First,
         }
     }
@@ -303,6 +308,7 @@ struct CompiledModSource {
     active: bool,
     reduction: ModReduction,
     bipolar: bool,
+    newest_lane: Option<usize>,
     lane_count: usize,
     lanes: [(usize, usize); MAX_MOD_SOURCE_LANES],
 }
@@ -313,6 +319,7 @@ impl Default for CompiledModSource {
             active: false,
             reduction: ModReduction::First,
             bipolar: false,
+            newest_lane: None,
             lane_count: 0,
             lanes: [(0, 0); MAX_MOD_SOURCE_LANES],
         }
@@ -382,6 +389,7 @@ pub(super) struct CompiledModTarget {
     pub(super) sum_log_r: f32,
     pub(super) eff_l: f32,
     pub(super) eff_r: f32,
+    voice_generation: u64,
 }
 
 impl CompiledModTarget {
@@ -602,7 +610,13 @@ impl ModulationTable {
             }
             compiled_lanes[i] = (idx, output_port);
         }
+        if spec.reduction == ModReduction::Newest
+            && !single_allocator(nodes, &compiled_lanes[..count])
+        {
+            return false;
+        }
         self.sources[spec.slot] = CompiledModSource {
+            newest_lane: None,
             active: true,
             reduction: spec.reduction,
             bipolar: spec.bipolar,
@@ -734,7 +748,13 @@ impl ModulationTable {
                     }
                     *lane = (idx, port_usize);
                 }
+                if reduction == ModReduction::Newest
+                    && !single_allocator(nodes, &compiled_lanes[..pair_count])
+                {
+                    return false;
+                }
                 self.sources[slot] = CompiledModSource {
+                    newest_lane: None,
                     active: true,
                     reduction,
                     bipolar,
@@ -915,6 +935,18 @@ impl ModulationTable {
 
         // 4. Apply accumulated deltas onto each target's authored base value.
         for t in &mut self.targets[..self.target_count] {
+            t.voice_generation = nodes[t.dst_idx]
+                .voice_owner
+                .and_then(|(owner, lane)| {
+                    let Kernel::VoiceAllocator(allocator) = &nodes[owner].kernel else {
+                        return None;
+                    };
+                    allocator
+                        .lane(lane)
+                        .filter(|voice| voice.active)
+                        .map(|voice| voice.stamp)
+                })
+                .unwrap_or(0);
             let node = &mut nodes[t.dst_idx];
             let base = if let Some(slot) = t.dst_param_slot {
                 node.parameter_ports[slot].1
@@ -942,13 +974,20 @@ impl ModulationTable {
     /// Advance the fixed 32-sample CV latch clock by `frames` and swap latches
     /// strictly on exact `CONTROL_SUB_BLOCK` boundaries.
     #[inline]
-    pub(super) fn advance_frames(&mut self, frames: usize) {
+    pub(super) fn advance_frames(&mut self, frames: usize, nodes: &[CompiledNode]) {
         if frames == 0 {
             return;
         }
         if frames < self.sub_block_remaining {
             self.sub_block_remaining -= frames;
             return;
+        }
+        // Capture ownership with the values. A note arriving exactly at the
+        // next boundary must not reassign the preceding quantum's CV.
+        for src in &mut self.sources[..self.source_slot_count] {
+            if src.active && src.reduction == ModReduction::Newest {
+                src.newest_lane = newest_lane(nodes, &src.lanes[..src.lane_count]);
+            }
         }
         std::mem::swap(&mut self.cv_latch_prev, &mut self.cv_latch_next);
         let rem = (frames - self.sub_block_remaining) % CONTROL_SUB_BLOCK;
@@ -960,6 +999,9 @@ impl ModulationTable {
         self.cv_latch_prev.fill(0.0);
         self.cv_latch_next.fill(0.0);
         self.source_values.fill(0.0);
+        for src in &mut self.sources[..self.source_slot_count] {
+            src.newest_lane = None;
+        }
         self.sub_block_remaining = CONTROL_SUB_BLOCK;
         self.needs_apply = true;
         for t in &mut self.targets[..self.target_count] {
@@ -1001,6 +1043,7 @@ impl ModulationTable {
             if !src.active {
                 continue;
             }
+            src.newest_lane = None;
             for lane in &mut src.lanes[..src.lane_count] {
                 if lane.0 < old_to_new.len() {
                     lane.0 = old_to_new[lane.0];
@@ -1059,6 +1102,88 @@ impl ModulationTable {
             };
         }
         Some((meta_written, count))
+    }
+
+    /// One coherent allocator snapshot, including only targets applied to
+    /// the same active generation. Splitting integer identifiers into 16-bit
+    /// words preserves exactness across the generic f32 resource port.
+    pub(super) fn export_voice_telemetry(
+        &self,
+        owner: usize,
+        nodes: &[CompiledNode],
+        offset: u32,
+        meta: &mut [f32],
+        data: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        let Kernel::VoiceAllocator(allocator) = &nodes.get(owner)?.kernel else {
+            return None;
+        };
+        let mut pos = 0usize;
+        let mut written = 0usize;
+        let mut emit = |row: &[f32]| {
+            for &value in row {
+                if pos >= offset as usize && written < data.len() {
+                    data[written] = value;
+                    written += 1;
+                }
+                pos += 1;
+            }
+        };
+        let word = |value: u64, shift: u32| ((value >> shift) & 0xffff) as f32;
+        for index in 0..allocator.voices() {
+            let v = allocator.lane(index)?;
+            let flags = u8::from(v.active)
+                | (u8::from(v.gate) << 1)
+                | (u8::from(v.sustained) << 2)
+                | (u8::from(v.note_id.is_some()) << 3);
+            let id = v.note_id.unwrap_or_default() as u64;
+            emit(&[
+                f32::from(v.channel),
+                f32::from(v.note),
+                word(id, 0),
+                word(id, 16),
+                f32::from(flags),
+                v.velocity,
+                word(v.stamp, 0),
+                word(v.stamp, 16),
+                word(v.stamp, 32),
+                word(v.stamp, 48),
+            ]);
+        }
+        let mut targets = 0;
+        for t in &self.targets[..self.target_count] {
+            let Some((idx, lane)) = nodes[t.dst_idx].voice_owner else {
+                continue;
+            };
+            if owner != idx {
+                continue;
+            }
+            let v = allocator.lane(lane)?;
+            if !v.active || v.stamp != t.voice_generation {
+                continue;
+            }
+            let node = t.dst_node_id;
+            let param = u64::from(t.dst_param);
+            emit(&[
+                lane as f32,
+                word(node, 0),
+                word(node, 16),
+                word(node, 32),
+                word(node, 48),
+                word(param, 0),
+                word(param, 16),
+                t.eff_l,
+                t.eff_r,
+            ]);
+            targets += 1;
+        }
+        let header = [1.0, allocator.voices() as f32, targets as f32];
+        if meta.is_empty() && data.is_empty() {
+            return Some((header.len(), pos));
+        }
+        let n = header.len().min(meta.len());
+        meta[..n].copy_from_slice(&header[..n]);
+        Some((n, written))
     }
 
     fn recompute_source_slot_count(&mut self) {
@@ -1138,6 +1263,7 @@ impl ModulationTable {
                     sum_log_r: 0.0,
                     eff_l: base,
                     eff_r: base,
+                    voice_generation: 0,
                 };
                 self.target_count += 1;
                 idx
@@ -1173,6 +1299,46 @@ impl ModulationTable {
     }
 }
 
+fn voice_owner(nodes: &[CompiledNode], (node, port): (usize, usize)) -> Option<(usize, usize)> {
+    match &nodes.get(node)?.kernel {
+        Kernel::VoiceAllocator(alloc) => {
+            VoiceAllocator::voice_for_output_port(alloc.voices(), port).map(|lane| (node, lane))
+        }
+        _ => nodes[node].voice_owner,
+    }
+}
+
+fn single_allocator(nodes: &[CompiledNode], lanes: &[(usize, usize)]) -> bool {
+    let Some((first, _)) = lanes.first().and_then(|&lane| voice_owner(nodes, lane)) else {
+        return false;
+    };
+    lanes
+        .iter()
+        .all(|&lane| voice_owner(nodes, lane).is_some_and(|(owner, _)| owner == first))
+}
+
+fn newest_lane(nodes: &[CompiledNode], lanes: &[(usize, usize)]) -> Option<usize> {
+    let mut newest = None;
+    let mut stamp = 0;
+    let mut source = None;
+    for (index, &lane) in lanes.iter().enumerate() {
+        let (owner, voice) = voice_owner(nodes, lane)?;
+        if source.is_some_and(|id| id != owner) {
+            return None;
+        }
+        source = Some(owner);
+        let Kernel::VoiceAllocator(allocator) = &nodes[owner].kernel else {
+            return None;
+        };
+        let voice = allocator.lane(voice)?;
+        if voice.active && voice.stamp > stamp {
+            newest = Some(index);
+            stamp = voice.stamp;
+        }
+    }
+    newest
+}
+
 #[inline]
 fn reduce_source(src: &CompiledModSource, offsets: &[usize], latch: &[f32]) -> f32 {
     let n = src.lane_count;
@@ -1184,11 +1350,12 @@ fn reduce_source(src: &CompiledModSource, offsets: &[usize], latch: &[f32]) -> f
         let v = latch.get(pos).copied().unwrap_or(0.0);
         if v.is_finite() { v } else { 0.0 }
     };
-    if n == 1 || src.reduction == ModReduction::First {
+    if src.reduction == ModReduction::First {
         return read(src.lanes[0]);
     }
     match src.reduction {
         ModReduction::First => read(src.lanes[0]),
+        ModReduction::Newest => src.newest_lane.map_or(0.0, |i| read(src.lanes[i])),
         ModReduction::Last => {
             let mut chosen = read(src.lanes[0]);
             for &lane in &src.lanes[..n] {

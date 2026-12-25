@@ -59,6 +59,12 @@ pub mod resource {
     /// - `meta = [version (1), source_count, target_count, active_route_count]`
     /// - `data = [src_val[0..source_count], (dst_node, dst_param, eff_l, eff_r)[0..target_count]]`
     pub const MOD_TELEMETRY: u32 = 11;
+    /// Allocator snapshot. Header [version, lane count, target count].
+    /// Each lane is [channel, note, note ID (2 words), flags, velocity, onset (4 words)].
+    /// Flags 1/2/4/8 mean active, gated, sustained, has note ID.
+    /// Each active target is [lane, node (4 words), parameter (2 words), left, right].
+    /// Words are low-to-high 16-bit integers encoded exactly as finite f32.
+    pub const VOICE_TELEMETRY: u32 = 12;
 
     /// Number of `f32` elements needed to pack `byte_len` bytes into [`OPAQUE_STATE`].
     #[inline]
