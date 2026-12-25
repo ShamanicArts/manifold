@@ -365,14 +365,13 @@ impl BowedString {
                 1.0
             };
             let f0 = (self.freq_hz * vib_mul).max(30.0);
-            // Exact frequency-dependent phase delay of the 1-pole bridge lowpass at 2x rate
-            // plus small low-register Helmholtz stick-slip flattening compensation.
+            // The two delay lines and bridge lowpass form one round trip at 2x rate.
+            // Compensate the filter phase in samples. Shortening the whole period
+            // by a fixed fraction would transpose the fundamental in the bass.
             let w0 = (2.0 * PI * f0 / sr2).clamp(1e-4, PI * 0.9);
             let (sin_w, cos_w) = w0.sin_cos();
             let lp_delay = ((lp_b * sin_w).atan2(1.0 - lp_b * cos_w) / w0).clamp(0.0, 8.0);
-            let helmholtz_pull = (1.0 - 0.010 * (67.0 / f0).min(1.15).powi(8)).clamp(0.975, 1.0);
-            let total_delay =
-                (sr2 / f0 * helmholtz_pull - lp_delay + 0.04).clamp(16.0, self.max_total_delay);
+            let total_delay = (sr2 / f0 - lp_delay + 0.04).clamp(16.0, self.max_total_delay);
             let d_bridge = (total_delay * self.bow_position).max(4.0);
             let d_nut = (total_delay - d_bridge).max(4.0);
             let bow_v = self.bow_velocity * self.gate_env * 0.32;
@@ -556,6 +555,52 @@ mod tests {
             mean_l.abs() < 0.02 && mean_r.abs() < 0.02,
             "BowedString post-clip DC too high: mean_l={mean_l}, mean_r={mean_r}"
         );
+    }
+
+    #[test]
+    fn bass_round_trip_stays_in_tune_across_rates_and_velocities() {
+        // A 5% frequency bound lets a 44-cent error pass. Compare actual cycles
+        // after the attack, independently of the reported frequency parameter.
+        for (rate, note, velocity) in [
+            (44_100, 24, 110),
+            (48_000, 27, 64),
+            (96_000, 32, 127),
+            (192_000, 36, 110),
+            (48_000, 69, 110),
+        ] {
+            let mut s = BowedString::new(rate as f32);
+            assert!(s.set_parameter(PARAM_VIBRATO_DEPTH, 0.0));
+            assert!(s.set_parameter(PARAM_BODY_RESONANCE, 0.0));
+            s.send_event(EventKind::NoteOn {
+                channel: 0,
+                note,
+                velocity,
+            });
+            let mut left = vec![0.0; rate];
+            let mut right = vec![0.0; rate];
+            s.process_planar([&mut left, &mut right]);
+            let tail = &left[rate / 2..];
+            let power = tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32;
+            assert!(power.is_finite() && power > 0.02_f32.powi(2));
+
+            let target = 440.0 * 2.0_f64.powf((f64::from(note) - 69.0) / 12.0);
+            let period = rate as f64 / target;
+            // Find the lag minimizing squared difference over the same window
+            // for every candidate. The search spans a semitone on either side.
+            let error = |lag: usize| {
+                (0..rate / 4)
+                    .step_by(rate / 12_000)
+                    .map(|i| (tail[i] - tail[i + lag]).powi(2))
+                    .sum::<f32>()
+            };
+            let lag = ((period * 0.94) as usize..=(period * 1.06).ceil() as usize)
+                .map(|lag| (lag, error(lag)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0;
+            let cents = 1200.0 * (period / lag as f64).log2();
+            assert!(cents.abs() < 5.0, "MIDI {note} at {rate} Hz: {cents} cents");
+        }
     }
 
     #[test]
