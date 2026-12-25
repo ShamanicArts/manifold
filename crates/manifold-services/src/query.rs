@@ -19,6 +19,7 @@ impl QueryServer {
         address: SocketAddr,
         endpoints: Arc<Mutex<Value>>,
         osc_port: u16,
+        host_name: String,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(address).map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
@@ -26,16 +27,21 @@ impl QueryServer {
         let active = Arc::new(AtomicBool::new(true));
         let alive = active.clone();
         let count = Arc::new(AtomicUsize::new(0));
+        let host_name = Arc::new(host_name);
         let worker = std::thread::spawn(move || {
             let mut clients = vec![];
             while alive.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) if count.load(Ordering::Relaxed) < 16 => {
-                        let (alive, endpoints, count) =
-                            (alive.clone(), endpoints.clone(), count.clone());
+                        let (alive, endpoints, count, host_name) = (
+                            alive.clone(),
+                            endpoints.clone(),
+                            count.clone(),
+                            host_name.clone(),
+                        );
                         count.fetch_add(1, Ordering::Relaxed);
                         clients.push(std::thread::spawn(move || {
-                            serve(stream, endpoints, osc_port, alive);
+                            serve(stream, endpoints, osc_port, &host_name, alive);
                             count.fetch_sub(1, Ordering::Relaxed);
                         }));
                     }
@@ -79,6 +85,7 @@ fn serve(
     mut stream: TcpStream,
     endpoints: Arc<Mutex<Value>>,
     osc_port: u16,
+    host_name: &str,
     active: Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
@@ -187,7 +194,7 @@ fn serve(
     let (path, attribute) = url.split_once('?').unwrap_or((url, ""));
     let current = endpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let result = if attribute == "HOST_INFO" {
-        json!({"NAME":"Manifold live project","OSC_IP":"127.0.0.1","OSC_PORT":osc_port,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true,"RANGE":true,"LISTEN":true,"PATH_CHANGED":true}})
+        json!({"NAME":host_name,"OSC_IP":"127.0.0.1","OSC_PORT":osc_port,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true,"RANGE":true,"UNIT":true,"LISTEN":true,"PATH_CHANGED":true}})
     } else {
         node(path, &current).unwrap_or(Value::Null)
     };
@@ -215,9 +222,23 @@ fn node(path: &str, entries: &Value) -> Option<Value> {
         return None;
     }
     if let Some(entry) = entries.as_array()?.iter().find(|e| e["path"] == path) {
-        return Some(
-            json!({"FULL_PATH":path,"DESCRIPTION":entry["name"].as_str().unwrap_or(path),"TYPE":"f","ACCESS":3,"VALUE":[entry["value"]],"RANGE":[{"MIN":entry["min"],"MAX":entry["max"]}]}),
-        );
+        let description = entry["label"]
+            .as_str()
+            .or_else(|| entry["name"].as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(path);
+        let mut obj = json!({
+            "FULL_PATH": path,
+            "DESCRIPTION": description,
+            "TYPE": "f",
+            "ACCESS": 3,
+            "VALUE": [entry["value"]],
+            "RANGE": [{"MIN": entry["min"], "MAX": entry["max"]}],
+        });
+        if let Some(unit) = entry["unit"].as_str().filter(|s| !s.is_empty()) {
+            obj["UNIT"] = json!([unit]);
+        }
+        return Some(obj);
     }
     let prefix = if path == "/" {
         "/".to_string()

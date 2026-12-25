@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub struct LinkService {
-    link: Link,
+    /// Lazily instantiated only when Link is explicitly enabled, so disabled
+    /// sessions never bind Link sockets or spawn Link worker threads.
+    link: Option<Link>,
+    tempo: f64,
     quantum: f64,
     tempo_sync: bool,
     /// `ablink` always exchanges transport state with peers. The official SDK
@@ -15,10 +18,18 @@ pub struct LinkService {
     local_playing: bool,
     last: Instant,
 }
+impl Drop for LinkService {
+    fn drop(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.set_enabled(false);
+        }
+    }
+}
 impl LinkService {
     pub fn new() -> Self {
         Self {
-            link: Link::new(120.),
+            link: None,
+            tempo: 120.,
             quantum: 4.,
             tempo_sync: true,
             start_stop_sync: false,
@@ -48,54 +59,87 @@ impl LinkService {
         if let Some(v) = command["tempoSync"].as_bool() {
             self.tempo_sync = v;
         }
+        if let Some(v) = command["tempo"].as_f64() {
+            self.tempo = v;
+        }
         if let Some(v) = command["startStopSync"].as_bool() {
-            if v && !self.start_stop_sync {
+            if v && !self.start_stop_sync
+                && let Some(link) = self.link.as_ref()
+            {
                 // Joining transport sync adopts the session's transport.
-                self.local_playing = self.link.is_playing();
+                self.local_playing = link.is_playing();
             }
             self.start_stop_sync = v;
         }
-        if let Some(v) = command["enabled"].as_bool() {
-            self.link.set_enabled(v);
-        }
-        let now = self.link.now();
-        let mut state = self.link.capture_session_state();
-        if let Some(v) = command["tempo"].as_f64() {
-            state.set_tempo(v, now);
+        if let Some(enabled) = command["enabled"].as_bool() {
+            if enabled {
+                let link = self.link.get_or_insert_with(|| Link::new(self.tempo));
+                link.set_enabled(true);
+            } else if let Some(link) = self.link.take() {
+                let state = link.capture_session_state();
+                self.tempo = state.tempo();
+                link.set_enabled(false);
+            }
         }
         if let Some(v) = command["playing"].as_bool() {
             self.local_playing = v;
-            if self.start_stop_sync {
+        }
+        if let Some(link) = self.link.as_ref() {
+            let now = link.now();
+            let mut state = link.capture_session_state();
+            if let Some(v) = command["tempo"].as_f64() {
+                state.set_tempo(v, now);
+            }
+            if let Some(v) = command["playing"].as_bool()
+                && self.start_stop_sync
+            {
                 state.set_is_playing(v, now);
             }
+            link.commit_session_state(state);
         }
-        self.link.commit_session_state(state);
         Ok(self.snapshot())
     }
     pub fn snapshot(&mut self) -> Value {
-        let now = self.link.now();
-        let state = self.link.capture_session_state();
-        let quantum = Beats::from_f64(self.quantum);
-        let playing = if self.start_stop_sync {
-            state.is_playing()
+        if let Some(link) = self.link.as_ref() {
+            let now = link.now();
+            let state = link.capture_session_state();
+            self.tempo = state.tempo();
+            let quantum = Beats::from_f64(self.quantum);
+            let playing = if self.start_stop_sync {
+                state.is_playing()
+            } else {
+                self.local_playing
+            };
+            json!({
+                "enabled": link.is_enabled(),
+                "peers": link.num_peers(),
+                "tempo": self.tempo,
+                "beat": state.beat_at_time(now, quantum).to_f64(),
+                "phase": state.phase_at_time(now, quantum).to_f64(),
+                "quantum": self.quantum,
+                "playing": playing,
+                "tempoSync": self.tempo_sync,
+                "startStopSync": self.start_stop_sync,
+                "clockMicros": now.micros(),
+            })
         } else {
-            self.local_playing
-        };
-        json!({
-            "enabled": self.link.is_enabled(),
-            "peers": self.link.num_peers(),
-            "tempo": state.tempo(),
-            "beat": state.beat_at_time(now, quantum).to_f64(),
-            "phase": state.phase_at_time(now, quantum).to_f64(),
-            "quantum": self.quantum,
-            "playing": playing,
-            "tempoSync": self.tempo_sync,
-            "startStopSync": self.start_stop_sync,
-            "clockMicros": now.micros(),
-        })
+            json!({
+                "enabled": false,
+                "peers": 0,
+                "tempo": self.tempo,
+                "beat": 0.0,
+                "phase": 0.0,
+                "quantum": self.quantum,
+                "playing": self.local_playing,
+                "tempoSync": self.tempo_sync,
+                "startStopSync": self.start_stop_sync,
+                "clockMicros": 0,
+            })
+        }
     }
     pub fn poll(&mut self) -> Option<Value> {
-        if self.last.elapsed() < Duration::from_millis(50) || !self.link.is_enabled() {
+        let enabled = self.link.as_ref().is_some_and(Link::is_enabled);
+        if self.last.elapsed() < Duration::from_millis(50) || !enabled {
             return None;
         }
         self.last = Instant::now();

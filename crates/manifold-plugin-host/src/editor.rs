@@ -24,8 +24,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
+use manifold_core::custom_node::QualityMode;
 use manifold_native::parameters::HOST_SLOT_BASE;
 use serde_json::{Value, json};
+
+use crate::network::{NetworkConfig, NetworkStatus};
 
 /// Default editor size for WebView/Studio; native egui faces auto-fit height
 /// via [`preferred_size`] and support dynamic resizing + HiDPI scaling.
@@ -707,6 +710,41 @@ pub enum EditorRequest {
         op: u32,
         args: Vec<f32>,
     },
+    /// Configure or disable the opt-in network/OSC/OSCQuery/Link bridge (`network.configure`).
+    NetworkConfigure(NetworkConfig),
+    /// Request a fresh opt-in network bridge status snapshot (`network.status`).
+    NetworkStatus,
+    /// Set the host performance quality mode (`quality.setMode`).
+    QualitySetMode(QualityMode),
+}
+
+/// Decode a `QualityMode` value from editor IPC (`"auto"|"studio"|"live"|"eco"` or `0..=3`).
+pub fn parse_quality_mode(value: &Value) -> Option<QualityMode> {
+    if let Some(s) = value.as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(QualityMode::Auto),
+            "studio" => Some(QualityMode::Studio),
+            "live" => Some(QualityMode::Live),
+            "eco" => Some(QualityMode::Eco),
+            _ => None,
+        }
+    } else if let Some(n) = value.as_u64() {
+        match n {
+            0 => Some(QualityMode::Auto),
+            1 => Some(QualityMode::Studio),
+            2 => Some(QualityMode::Live),
+            3 => Some(QualityMode::Eco),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// Format a [`NetworkStatus`] for CLAP/VST3/editor state snapshots
+/// (`{ active, oscPort, oscQueryUrl, linkPeers, linkTempo, paramCount, error }`).
+pub fn network_status_json(status: &NetworkStatus) -> Value {
+    status.to_json()
 }
 
 struct Assembly {
@@ -1051,6 +1089,13 @@ impl EditorInbox {
                     }
                 };
                 Some(EditorRequest::NodeCommand { node_ids, op, args })
+            }
+            "network.configure" | "network-configure" => {
+                NetworkConfig::from_json(&message).map(EditorRequest::NetworkConfigure)
+            }
+            "network.status" | "network-status" => Some(EditorRequest::NetworkStatus),
+            "quality.setMode" | "quality-set-mode" => {
+                parse_quality_mode(&message["mode"]).map(EditorRequest::QualitySetMode)
             }
             _ => None,
         }
@@ -1748,6 +1793,14 @@ impl EditorLink {
         self.command(&json!({"kind": "capture-result", "ok": ok, "message": message}).to_string());
     }
 
+    pub fn network_status(&self, status: &NetworkStatus) -> bool {
+        self.command(&json!({"kind": "network-status", "network": status.to_json()}).to_string())
+    }
+
+    pub fn quality_status(&self, quality: &Value) -> bool {
+        self.command(&json!({"kind": "quality-status", "quality": quality}).to_string())
+    }
+
     /// Send the immutable, compiled-in editor definition once per attach.
     pub fn send_state(&self, mut document: Value, editor: &[u8]) -> bool {
         let initial = !editor.is_empty()
@@ -2256,5 +2309,102 @@ mod tests {
                 })))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn network_and_quality_ipc_decode_and_validate() {
+        let mut inbox = EditorInbox::new();
+
+        // 1. network.configure with all fields
+        assert_eq!(
+            inbox.decode(&line(json!({
+                "kind": "network.configure",
+                "oscEnabled": true,
+                "oscPort": 9000,
+                "oscQueryEnabled": true,
+                "oscQueryPort": 9001,
+                "oscFeedbackTarget": "127.0.0.1:9002",
+                "linkEnabled": true,
+                "linkTempoSync": true
+            }))),
+            Some(EditorRequest::NetworkConfigure(NetworkConfig {
+                osc_enabled: true,
+                osc_port: 9000,
+                osc_query_enabled: true,
+                osc_query_port: 9001,
+                osc_feedback_target: Some("127.0.0.1:9002".into()),
+                link_enabled: true,
+                link_tempo_sync: true,
+            }))
+        );
+
+        // Omitted fields default strictly to OFF and ephemeral port 0.
+        assert_eq!(
+            inbox.decode(&line(
+                json!({"kind": "network.configure", "oscFeedbackTarget": ""})
+            )),
+            Some(EditorRequest::NetworkConfigure(NetworkConfig::default()))
+        );
+
+        // Invalid types or out-of-range ports are rejected.
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind": "network.configure", "oscPort": 70000})
+                ))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind": "network.configure", "oscEnabled": "yes"})
+                ))
+                .is_none()
+        );
+
+        // 2. network.status
+        assert_eq!(
+            inbox.decode(&line(json!({"kind": "network.status"}))),
+            Some(EditorRequest::NetworkStatus)
+        );
+        assert_eq!(
+            network_status_json(&NetworkStatus::default()),
+            json!({
+                "active": false,
+                "oscPort": 0,
+                "oscQueryUrl": null,
+                "linkPeers": 0,
+                "linkTempo": null,
+                "paramCount": 0,
+                "error": null
+            })
+        );
+
+        // 3. quality.setMode accepts strings ("auto"|"studio"|"live"|"eco") and 0..=3.
+        for (raw, expected) in [
+            (json!("auto"), QualityMode::Auto),
+            (json!("studio"), QualityMode::Studio),
+            (json!("LIVE"), QualityMode::Live),
+            (json!("eco"), QualityMode::Eco),
+            (json!(0), QualityMode::Auto),
+            (json!(1), QualityMode::Studio),
+            (json!(2), QualityMode::Live),
+            (json!(3), QualityMode::Eco),
+        ] {
+            assert_eq!(
+                inbox.decode(&line(json!({"kind": "quality.setMode", "mode": raw}))),
+                Some(EditorRequest::QualitySetMode(expected))
+            );
+        }
+
+        // Invalid quality modes are rejected cleanly.
+        for bad in [json!(4), json!(-1), json!(1.5), json!("ultra"), json!(null)] {
+            assert!(
+                inbox
+                    .decode(&line(json!({"kind": "quality.setMode", "mode": bad})))
+                    .is_none(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 }

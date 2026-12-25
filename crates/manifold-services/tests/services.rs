@@ -100,7 +100,8 @@ fn real_osc_and_query_http_websocket_use_accepted_snapshot() {
     let event = until(&host, "osc");
     assert_eq!(event["path"], "/tone");
     assert_eq!(event["args"], json!([440.0]));
-    let endpoint = json!({"path":"/tone","min":40,"max":2000,"value":220});
+    let endpoint =
+        json!({"path":"/tone","label":"Osc Tone","unit":"Hz","min":40,"max":2000,"value":220});
     call(&host, "endpoints.publish", json!({"endpoints":[endpoint]}));
     let query = call(
         &host,
@@ -115,6 +116,8 @@ fn real_osc_and_query_http_websocket_use_accepted_snapshot() {
     let mut response = String::new();
     http.read_to_string(&mut response).unwrap();
     assert!(response.contains("\"VALUE\":[220]"));
+    assert!(response.contains("\"DESCRIPTION\":\"Osc Tone\""));
+    assert!(response.contains("\"UNIT\":[\"Hz\"]"));
     let (mut ws, _) = tungstenite::connect(format!("ws://{address}/")).unwrap();
     if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
         stream

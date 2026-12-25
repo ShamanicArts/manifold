@@ -15,6 +15,7 @@ use std::time::Duration;
 pub const MAX_PAYLOAD: usize = 16_384;
 const MAX_RESOURCES: usize = 32;
 const MAX_EVENTS: usize = 128;
+const MAX_ENDPOINTS: usize = 2048;
 
 enum Resource {
     Udp(UdpSocket, Option<osc::LatePolicy>),
@@ -156,7 +157,7 @@ impl ServiceSession {
                 let entries = command["endpoints"]
                     .as_array()
                     .ok_or("Expected endpoints")?;
-                if entries.len() > 256 {
+                if entries.len() > MAX_ENDPOINTS {
                     return Err("Endpoint capacity reached".into());
                 }
                 for e in entries {
@@ -178,10 +179,16 @@ impl ServiceSession {
                 if self.query.is_some() {
                     return Err("OSCQuery already running".into());
                 }
+                let host_name = command["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .unwrap_or("Manifold live project")
+                    .to_owned();
                 let server = query::QueryServer::start(
                     address()?,
                     self.endpoints.clone(),
                     command["oscPort"].as_u64().unwrap_or(0) as u16,
+                    host_name,
                 )?;
                 let local = server.address;
                 self.query = Some(server);
@@ -387,6 +394,30 @@ pub fn encode_osc(path: &str, args: &Value) -> Result<Vec<u8>, String> {
         args,
     }))
     .map_err(|e| e.to_string())
+}
+
+/// Decode a single UDP OSC message into `(path, args)`.
+pub fn decode_osc(bytes: &[u8]) -> Result<(String, Vec<Value>), String> {
+    let (_, packet) = rosc::decoder::decode_udp(bytes).map_err(|e| e.to_string())?;
+    match packet {
+        OscPacket::Message(message) => {
+            let args = message
+                .args
+                .into_iter()
+                .map(|a| match a {
+                    OscType::Float(v) => json!(v),
+                    OscType::Double(v) => json!(v),
+                    OscType::Int(v) => json!(v),
+                    OscType::Long(v) => json!(v),
+                    OscType::Bool(v) => json!(v),
+                    OscType::String(v) => json!(v),
+                    _ => Value::Null,
+                })
+                .collect();
+            Ok((message.addr, args))
+        }
+        OscPacket::Bundle(_) => Err("Expected OSC message, got bundle".into()),
+    }
 }
 
 struct Job {

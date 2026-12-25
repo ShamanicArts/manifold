@@ -9,12 +9,20 @@ pub mod capture;
 pub mod editor;
 pub mod lifecycle;
 pub mod live_edits;
+pub mod network;
 pub mod product;
 pub mod script;
 
+pub use manifold_core::custom_node::{QualityMode, QualityTier};
+pub use network::{
+    LinkTransportMailbox, NetworkBridge, NetworkConfig, NetworkParamEdit, NetworkStatus,
+};
+
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering, fence,
+};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crossbeam_queue::ArrayQueue;
@@ -857,6 +865,14 @@ pub struct GraphHost<E> {
     pub output_rms: AtomicU32,
     pub runtime_meta: PublishedRuntimeMeta,
     pub latency_changed: AtomicBool,
+    /// User-selected performance mode (`QualityMode::as_u8()`); defaults to `Auto` (`0`).
+    pub quality_mode: AtomicU8,
+    /// Whether the DAW host is performing an offline bounce/freeze render.
+    pub offline_rendering: AtomicBool,
+    /// Active per-block quality tier (`QualityTier::as_u8()`) published by runtime hysteresis.
+    pub effective_quality_tier: AtomicU8,
+    /// Opt-in off-audio-thread OSC, OSCQuery, and MIT Link bridge (strictly OFF by default).
+    pub network: NetworkBridge,
     pub control: Mutex<()>,
     pub script: Mutex<Option<InstalledScript>>,
     pub configuration: Mutex<Option<(f32, usize)>>,
@@ -898,6 +914,12 @@ impl<E> GraphHost<E> {
         let descriptors = host_slots(&project, HostSurface::for_product(product.exported));
         let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&descriptors)));
         let state = Arc::new(default_bytes.to_vec());
+        let initial_network_catalog = network::ParamCatalog::build(
+            state.as_slice(),
+            &descriptors,
+            Arc::clone(&bank),
+            &registry,
+        );
         let host = Self {
             product,
             current: AtomicPtr::new(null_mut()),
@@ -935,6 +957,10 @@ impl<E> GraphHost<E> {
             output_rms: AtomicU32::new(0),
             runtime_meta: PublishedRuntimeMeta::new(),
             latency_changed: AtomicBool::new(false),
+            quality_mode: AtomicU8::new(QualityMode::Auto.as_u8()),
+            offline_rendering: AtomicBool::new(false),
+            effective_quality_tier: AtomicU8::new(QualityTier::Studio.as_u8()),
+            network: NetworkBridge::new(product.name, initial_network_catalog),
             control: Mutex::new(()),
             script: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -950,6 +976,173 @@ impl<E> GraphHost<E> {
 
     pub fn registry(&self) -> &Arc<NodeRegistry> {
         &self.registry
+    }
+
+    fn build_network_catalog(&self) -> network::ParamCatalog {
+        let bytes = self
+            .state
+            .lock()
+            .map(|state| Arc::clone(&state))
+            .unwrap_or_else(|_| Arc::new(Vec::new()));
+        let descriptors = self
+            .descriptors
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default();
+        let values = self
+            .values
+            .lock()
+            .map(|v| Arc::clone(&v))
+            .unwrap_or_else(|_| Arc::new(ValueBank::from_slots([])));
+        network::ParamCatalog::build(bytes.as_slice(), &descriptors, values, &self.registry)
+    }
+
+    /// Configure or disable the opt-in off-audio OSC, OSCQuery, and Link bridge.
+    ///
+    /// Strictly off by default; passing a config with all services disabled tears
+    /// down every socket and worker thread synchronously before returning.
+    pub fn set_network_config(&self, config: NetworkConfig) -> NetworkStatus {
+        let catalog = self.build_network_catalog();
+        self.network.configure(config, catalog)
+    }
+
+    /// Snapshot the current opt-in network bridge status.
+    pub fn network_status(&self) -> NetworkStatus {
+        self.network.status()
+    }
+
+    /// Snapshot the current opt-in network bridge status as editor-ready JSON
+    /// (`{ active, oscPort, oscQueryUrl, linkPeers, linkTempo, paramCount, error }`).
+    pub fn network_status_json(&self) -> serde_json::Value {
+        self.network.status_json()
+    }
+
+    /// Re-sync declared host parameters onto the opt-in network bridge after a
+    /// control-thread graph/state swap (off the audio thread).
+    pub fn sync_network_parameters(&self) {
+        let catalog = self.build_network_catalog();
+        self.network.sync_catalog(catalog);
+    }
+
+    /// Wait-free audio-thread read of Link's latest [`manifold_core::TransportState`].
+    /// Returns `None` unless `link_enabled && link_tempo_sync` is active.
+    #[inline]
+    pub fn link_transport_state(&self) -> Option<manifold_core::TransportState> {
+        self.network.link_transport_state()
+    }
+
+    /// Wait-free pop of one `(slot, normalized)` host parameter edit applied via OSC.
+    #[inline]
+    pub fn pop_network_host_edit(&self) -> Option<(usize, f32)> {
+        self.network.pop_applied_host_edit()
+    }
+
+    /// Drain queued inbound OSC parameter edits onto `runtime.prepared.processor`
+    /// on the audio thread with zero locks and zero heap allocations.
+    pub fn drain_network_parameters(&self, runtime: &mut GraphRuntime<E>) -> bool {
+        let mut applied = false;
+        while let Some(edit) = self.network.pop_param_edit() {
+            if runtime.prepared.processor.set_parameter(
+                u64::from(edit.node),
+                edit.local_id,
+                edit.physical,
+            ) {
+                if let Some(slot) = edit.slot {
+                    if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten()
+                        && index < runtime.param_base.len()
+                    {
+                        runtime.param_base[index] = edit.normalized;
+                    }
+                    self.network.record_applied_host_edit(slot, edit.normalized);
+                }
+                applied = true;
+            } else if let Some(slot) = edit.slot
+                && runtime.slot_descriptors.contains_key(&slot)
+            {
+                runtime.values.write_slot(slot, edit.normalized);
+                self.network.record_applied_host_edit(slot, edit.normalized);
+                applied = true;
+            }
+        }
+        applied
+    }
+
+    /// Set the user-selected performance quality mode (`PC-064`, atomic / lock-free).
+    pub fn set_quality_mode(&self, mode: QualityMode) {
+        self.quality_mode.store(mode.as_u8(), Ordering::Release);
+        match mode {
+            QualityMode::Studio => {
+                self.effective_quality_tier
+                    .store(QualityTier::Studio.as_u8(), Ordering::Release);
+            }
+            QualityMode::Live => {
+                self.effective_quality_tier
+                    .store(QualityTier::Live.as_u8(), Ordering::Release);
+            }
+            QualityMode::Eco => {
+                self.effective_quality_tier
+                    .store(QualityTier::Eco.as_u8(), Ordering::Release);
+            }
+            QualityMode::Auto => {
+                if self.is_offline_rendering() {
+                    self.effective_quality_tier
+                        .store(QualityTier::Studio.as_u8(), Ordering::Release);
+                }
+            }
+        }
+    }
+
+    /// Read the active user-selected [`QualityMode`] (wait-free, audio-thread safe).
+    #[inline]
+    pub fn quality_mode(&self) -> QualityMode {
+        QualityMode::from_u8(self.quality_mode.load(Ordering::Acquire))
+    }
+
+    /// Record whether the DAW host is currently rendering offline (wait-free).
+    #[inline]
+    pub fn set_offline_rendering(&self, offline: bool) {
+        self.offline_rendering.store(offline, Ordering::Release);
+    }
+
+    /// Whether the DAW host is currently rendering offline (wait-free, audio-thread safe).
+    #[inline]
+    pub fn is_offline_rendering(&self) -> bool {
+        self.offline_rendering.load(Ordering::Acquire)
+    }
+
+    /// Publish the active per-block [`QualityTier`] resolved by `ExecutionPlan`
+    /// hysteresis on the audio thread (wait-free).
+    #[inline]
+    pub fn set_effective_quality_tier(&self, tier: QualityTier) {
+        self.effective_quality_tier
+            .store(tier.as_u8(), Ordering::Release);
+    }
+
+    /// Resolve the active effective [`QualityTier`] from [`Self::quality_mode`],
+    /// [`Self::is_offline_rendering`], and published runtime hysteresis (wait-free).
+    #[inline]
+    pub fn effective_quality_tier(&self) -> QualityTier {
+        match self.quality_mode() {
+            QualityMode::Studio => QualityTier::Studio,
+            QualityMode::Live => QualityTier::Live,
+            QualityMode::Eco => QualityTier::Eco,
+            QualityMode::Auto => {
+                if self.is_offline_rendering() {
+                    QualityTier::Studio
+                } else {
+                    QualityTier::from_u8(self.effective_quality_tier.load(Ordering::Acquire))
+                }
+            }
+        }
+    }
+
+    /// Snapshot quality state as editor-ready JSON (`{ mode, effectiveTier, offline }`).
+    pub fn quality_status_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "mode": self.quality_mode().as_str(),
+            "effectiveTier": self.effective_quality_tier().as_str(),
+            "offline": self.is_offline_rendering(),
+        })
     }
 
     /// Push one editor MIDI event into the lock-free audio queue.
@@ -1141,6 +1334,7 @@ impl<E> GraphHost<E> {
         runtime: &mut GraphRuntime<E>,
         mut on_snapshot: impl FnMut(&GraphRuntime<E>),
     ) -> (bool, bool) {
+        self.network.set_audio_active(true);
         let mut route_changed = false;
         if let Some((generation, accepted)) =
             self.live_routes.apply(&mut runtime.prepared.processor)
@@ -1163,6 +1357,11 @@ impl<E> GraphHost<E> {
             on_snapshot(runtime);
             self.published_generation
                 .store(generation, Ordering::Release);
+            param_changed = true;
+        }
+        if self.drain_network_parameters(runtime) {
+            self.publish_snapshot(runtime);
+            on_snapshot(runtime);
             param_changed = true;
         }
         (route_changed, param_changed)
@@ -1313,6 +1512,8 @@ impl<E> GraphHost<E> {
 
     /// Publish runtime metadata from the control/lifecycle thread (serialized).
     pub fn record_published_runtime_meta_control(&self, runtime: &GraphRuntime<E>) {
+        self.network.set_audio_active(true);
+        self.network.mark_graph_swapped();
         let meta = RuntimeMetaSnapshot {
             latency_samples: runtime
                 .prepared
@@ -1363,7 +1564,7 @@ impl<E> GraphHost<E> {
         extra: E,
         validate: impl FnOnce(&NativeProject) -> bool,
     ) -> Option<Box<GraphRuntime<E>>> {
-        prepare_runtime_with_registry(
+        let runtime = prepare_runtime_with_registry(
             bytes,
             rate,
             max_frames,
@@ -1371,7 +1572,15 @@ impl<E> GraphHost<E> {
             extra,
             validate,
             &self.registry,
-        )
+        )?;
+        let catalog = network::ParamCatalog::build(
+            bytes,
+            &runtime.slot_descriptors,
+            Arc::clone(&runtime.values),
+            &self.registry,
+        );
+        self.network.stage_catalog(catalog);
+        Some(runtime)
     }
 
     pub fn slots_for(&self, project: &NativeProject) -> HostSlots {

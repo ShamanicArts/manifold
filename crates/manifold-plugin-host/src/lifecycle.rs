@@ -82,6 +82,7 @@ impl<E> GraphHost<E> {
         self.record_published_runtime_meta(next_ref);
         self.publish_snapshot(next_ref);
         on_snapshot(next_ref);
+        self.network.mark_graph_swapped();
         self.published_generation
             .store(next_ref.generation, Ordering::Release);
         if !old.is_null() {
@@ -157,6 +158,7 @@ impl<E> GraphHost<E> {
             }
         }
         self.retire_old();
+        self.network.set_audio_active(false);
 
         let mut had_staged = false;
         let mut staged_state = None;
