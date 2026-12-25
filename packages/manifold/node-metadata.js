@@ -754,6 +754,11 @@ export const NODE_METADATA = {
     description:
       'Stereo double-precision sine/cosine quadrature oscillator supporting signed frequency (-20 kHz to +20 kHz, including 0 Hz static hold) for SSB shifters and barberpole modulation.',
   },
+  'through-zero-osc': {
+    category: 'Sources',
+    description:
+      'Signed sine oscillator with separate stereo audio inputs for linear FM, phase, rising-edge sync and amplitude. Choose independent or averaged PM. Four substeps per frame and 18 frames of fixed latency.',
+  },
   'schmitt-trigger': {
     category: 'Control & Modulation',
     description:

@@ -15450,6 +15450,124 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "through-zero-osc": {
+    "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
+    "code": 190,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "fm",
+        "signal": "audio"
+      },
+      {
+        "name": "pm",
+        "signal": "audio"
+      },
+      {
+        "name": "sync",
+        "signal": "audio"
+      },
+      {
+        "name": "am",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 220.0,
+        "discrete": false,
+        "id": 0,
+        "max": 20000.0,
+        "min": 0.0
+      },
+      {
+        "default": 440.0,
+        "discrete": false,
+        "id": 1,
+        "max": 20000.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 12.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 3,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.5,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 6,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "time-shaper": {
     "args": {},
     "code": 162,

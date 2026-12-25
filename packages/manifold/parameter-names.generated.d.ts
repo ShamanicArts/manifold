@@ -317,6 +317,8 @@ export interface NamedParameters {
   'hilbert-transform': 'phaseDeg';
   /** freqHz [-20000..20000, def 5], phase [0..1, def 0], level [0..2, def 1] */
   'quadrature-osc': 'freqHz' | 'phase' | 'level';
+  /** freqHz [0..20000, def 220], deviationHz [0..20000, def 440], pmIndex [0..12, def 1], amDepth [0..2, def 1], level [0..1, def 0.5], pmMode [int 0..1, def 0], direction [int 0..1, def 0] */
+  'through-zero-osc': 'freqHz' | 'deviationHz' | 'pmIndex' | 'amDepth' | 'level' | 'pmMode' | 'direction';
   /** highThreshold [-10..10, def 0.6], lowThreshold [-10..10, def 0.4], refractoryMs [0..1000, def 0], invert [int 0..1, def 0] */
   'schmitt-trigger': 'highThreshold' | 'lowThreshold' | 'refractoryMs' | 'invert';
   /** delayMs [0..4000, def 20], mode [int 0..1, def 0], smoothMs [0.1..200, def 8], freeze [int 0..1, def 0], mix [0..1, def 1] */

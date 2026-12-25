@@ -164,6 +164,7 @@ export const svf = getPrimitive('svf');
 export const tempoInference = getPrimitive('tempo-inference');
 export const temporalResynth = getPrimitive('temporal-resynth');
 export const threeBandEq = getPrimitive('three-band-eq');
+export const throughZeroOsc = getPrimitive('through-zero-osc');
 export const timeShaper = getPrimitive('time-shaper');
 export const transientShaper = getPrimitive('transient-shaper');
 export const transportState = getPrimitive('transport-state');

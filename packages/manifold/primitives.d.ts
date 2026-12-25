@@ -329,6 +329,8 @@ export const tempoInference: AuthorPrimitive<'tempo-inference'>;
 export const temporalResynth: AuthorPrimitive<'temporal-resynth'>;
 /** Manifold DSP primitive `three-band-eq`. Inputs: audio(audio). Outputs: out(audio). Parameters: lowGainDb, lowFrequencyHz, midGainDb, midFrequencyHz, midQ, highGainDb, highFrequencyHz, outputDb, …. */
 export const threeBandEq: AuthorPrimitive<'three-band-eq'>;
+/** Manifold DSP primitive `through-zero-osc`. Inputs: fm(audio), pm(audio), sync(audio), am(audio). Outputs: out(audio). Parameters: freqHz, deviationHz, pmIndex, amDepth, level, pmMode, direction. */
+export const throughZeroOsc: AuthorPrimitive<'through-zero-osc'>;
 /** Manifold DSP primitive `time-shaper`. Inputs: audio(audio), timeCv(control), stopCv(control). Outputs: out(audio). Parameters: mode, tempo, windowBeats, timeOffset, stop, brakeMs, mix. */
 export const timeShaper: AuthorPrimitive<'time-shaper'>;
 /** Manifold DSP primitive `transient-shaper`. Inputs: audio(audio). Outputs: out(audio). Parameters: attack, sustain, sensitivity, mix. */
