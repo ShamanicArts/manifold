@@ -8,7 +8,7 @@ import subprocess
 
 STUDIES = Path(__file__).resolve().parent
 ATLAS = STUDIES.parent / "capability-atlas"
-SNAPSHOT = "00f7284ece3eb17f2550fa5b56ca2a7a8e113274"
+SNAPSHOT = "7fd790f72825ce967195e1a7b7da8c11d2b17af3"
 
 
 def require(condition, label):
@@ -51,8 +51,8 @@ def check_tables():
         number = int(re.search(r"/pull/(\d+)\)", row[0])[1])
         require(number not in heads and row[0].startswith(f"[#{number}]"), f"PR {number}")
         heads[number] = re.search(r"/commit/([0-9a-f]{40})\)", row[2])[1]
-    require(set(heads) == set(range(53, 117)), "review snapshot range")
-    print("154 decisions, 34 plug-ins, 68 class IDs and 64 implementation rows agree.")
+    require(set(heads) == set(range(53, 119)), "review snapshot range")
+    print("154 decisions, 34 plug-ins, 68 class IDs and 66 implementation rows agree.")
     return heads
 
 
@@ -89,7 +89,7 @@ def check_checkout(root, heads):
             "authoring distribution")
     require(all(r["lowered"] and r["rendered"] for r in surface), "fixture construction")
     subprocess.run(["node", STUDIES / "recheck/terminal-peak.mjs"], cwd=root, check=True)
-    print("64 review heads are ancestors. R13, R14 and D04 match the combined run.")
+    print("66 review heads are ancestors. R13, R14 and D04 match the combined run.")
 
 
 if __name__ == "__main__":
