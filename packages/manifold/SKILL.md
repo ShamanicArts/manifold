@@ -11,6 +11,7 @@ Read focused references only when you need them:
 - Browser embedding, iframes, Manifold UI Kit (`manifold-ui.css`, `theme`, `widgets`, `dsp-widgets`, `analysis-widgets`, `mixing-widgets`, `synth-widgets`, `workflow-widgets`, `sampler-widgets`, `scope-widgets`, `generative-widgets`, `daw-widgets`, `control-panel`, `mountDeviceView`), `LiveProjectRuntime`: `references/browser-ui.md` (visual reference: `references/house-reference.png`)
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
+- Preserve retriggers over held gates with [Step V2 and AttackGate](references/step-v2.md) in Rust.
 
 ## 1. Install
 

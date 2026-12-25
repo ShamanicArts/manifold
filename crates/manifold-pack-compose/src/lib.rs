@@ -3,6 +3,9 @@
 //! Exports 6 real-time-safe MIDI + CV composition primitives through
 //! `manifold-node-v1` (`manifold-compose.wasm`) and exposes raw structs for native hosts.
 
+mod attack_gate;
+pub use attack_gate::AttackGate;
+
 pub mod chord_engine;
 pub mod euclidean_seq;
 pub mod markov_melody;

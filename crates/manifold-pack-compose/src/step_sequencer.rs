@@ -1,11 +1,13 @@
 //! 16-step polymetric MIDI + CV sequencer (`manifold/step-sequencer`).
 //!
-//! Supports per-step pitch, velocity, gate, probability, and 1-4x ratchet repeats
-//! editable live via `apply_command(1, [pitch, vel, gate, prob, ratchet, ...])`,
+//! Per-step pitch, velocity, gate, probability and (V2 only) 1–4 attacks
+//! editable live via `apply_command(1, [pitch, vel, gate, prob, ratchets, ...])`,
 //! plus 4 built-in musical presets, Forward/Reverse/Pendulum/Random playback
 //! directions, swing, transpose, and host-PPQ sync.
 
-use manifold_node::{EventKind, TransportSpan, TransportState};
+mod timed;
+
+use manifold_node::{EventKind, TransportState};
 
 use crate::scales::{division_beats, midi_to_cv_1voct};
 
@@ -19,7 +21,7 @@ pub const PARAM_TRANSPOSE: u32 = 6; // -24..24
 pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BerlinSeq, 2=Polyrhythm5, 3=TechnoStab, 4=AmbientPluck
 
 pub const CMD_SET_STEPS: u32 = 1;
-const MAX_STEPS: usize = 16;
+pub(crate) const MAX_STEPS: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Step {
@@ -27,6 +29,7 @@ struct Step {
     velocity: u8,
     gate: f32,
     prob: f32,
+    ratchets: u8,
     active: bool,
 }
 
@@ -37,6 +40,7 @@ impl Default for Step {
             velocity: 100,
             gate: 0.5,
             prob: 1.0,
+            ratchets: 1,
             active: true,
         }
     }
@@ -55,15 +59,23 @@ pub struct StepSequencer {
 
     steps: [Step; MAX_STEPS],
     beat_phase: f64,
+    // V2 measures free-running position from a fixed origin to avoid
+    // accumulating different rounding errors at different block sizes.
+    free_origin: f64,
+    free_frames: u64,
     last_tick: i64,
+    scheduled: Step,
+    next_ratchet: u8,
     pendulum_idx: usize,
     pendulum_dir: i32,
     sounding_note: Option<u8>,
     gate_rem: f64,
     cur_pitch_cv: f32,
-    queue: [EventKind; 16],
-    q_offsets: [usize; 16],
+    queue: [EventKind; 64],
+    q_offsets: [usize; 64],
     q_len: usize,
+    midi_held: bool,
+    dropped_attacks: u32,
     span_last_ppq: f64,
     span_has_last: bool,
     rng: u32,
@@ -83,15 +95,21 @@ impl StepSequencer {
             preset: 1,
             steps: [Step::default(); MAX_STEPS],
             beat_phase: 0.0,
+            free_origin: 0.0,
+            free_frames: 0,
             last_tick: -1,
+            scheduled: Step::default(),
+            next_ratchet: 4,
             pendulum_idx: 0,
             pendulum_dir: 1,
             sounding_note: None,
             gate_rem: 0.0,
             cur_pitch_cv: 0.0,
-            queue: [EventKind::AllNotesOff; 16],
-            q_offsets: [0; 16],
+            queue: [EventKind::AllNotesOff; 64],
+            q_offsets: [0; 64],
             q_len: 0,
+            midi_held: false,
+            dropped_attacks: 0,
             span_last_ppq: 0.0,
             span_has_last: false,
             rng: 0xC0DE_CAFE,
@@ -122,6 +140,7 @@ impl StepSequencer {
                 velocity: if i % 4 == 0 { 114 } else { 90 },
                 gate: 0.55,
                 prob: 1.0,
+                ratchets: 1,
                 active: n > 0,
             };
         }
@@ -150,6 +169,7 @@ impl StepSequencer {
                 velocity: vel.max(1),
                 gate: chunk[2].clamp(0.05, 0.95),
                 prob: chunk[3].clamp(0.0, 1.0),
+                ratchets: chunk[4].round().clamp(1.0, 4.0) as u8,
                 active: vel > 0,
             };
             count = i + 1;
@@ -169,9 +189,36 @@ impl StepSequencer {
         }
     }
 
-    #[inline]
-    fn push(&mut self, ev: EventKind) {
-        self.push_at(0, ev);
+    // A previous block may have left a note sounding. Its release
+    // consumes one slot, so a full queue need not contain complete pairs.
+    // Reserve the release before publishing any attack. CV remains usable
+    // even in a host that never consumes MIDI.
+    fn midi_attack(&mut self, offset: usize, note: u8, velocity: u8) {
+        self.midi_held = self.q_len + 1 < self.queue.len();
+        if self.midi_held {
+            self.push_at(
+                offset,
+                EventKind::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity,
+                },
+            );
+        } else {
+            self.dropped_attacks = self.dropped_attacks.saturating_add(1);
+        }
+    }
+
+    fn midi_release(&mut self, offset: usize, note: u8) {
+        if self.midi_held {
+            self.push_at(offset, EventKind::NoteOff { channel: 0, note });
+            self.midi_held = false;
+        }
+    }
+
+    /// Number of dropped MIDI attacks since reset, also on meter zero.
+    pub fn dropped_midi_attacks(&self) -> u32 {
+        self.dropped_attacks
     }
 
     #[inline]
@@ -193,7 +240,13 @@ impl StepSequencer {
             PARAM_LENGTH => self.length = value.round().clamp(1.0, 16.0) as usize,
             PARAM_DIRECTION => self.direction = value.round().clamp(0.0, 3.0) as u32,
             PARAM_DIVISION => self.division = value.round().clamp(0.0, 5.0) as u32,
-            PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
+            PARAM_TEMPO => {
+                let tempo = value.clamp(40.0, 240.0);
+                if self.tempo_bpm != tempo {
+                    self.tempo_bpm = tempo;
+                    self.free_frames = 0;
+                }
+            }
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
             PARAM_TRANSPOSE => self.transpose = value.round().clamp(-24.0, 24.0) as i32,
             PARAM_PRESET => {
@@ -226,13 +279,13 @@ impl StepSequencer {
 
     pub fn reset(&mut self) {
         if let Some(n) = self.sounding_note.take() {
-            self.push(EventKind::NoteOff {
-                channel: 0,
-                note: n,
-            });
+            self.midi_release(0, n);
         }
         self.beat_phase = 0.0;
+        self.dropped_attacks = 0;
+        self.free_frames = 0;
         self.last_tick = -1;
+        self.next_ratchet = 4;
         self.pendulum_idx = 0;
         self.pendulum_dir = 1;
         self.gate_rem = 0.0;
@@ -274,245 +327,6 @@ impl StepSequencer {
         n
     }
 
-    #[inline]
-    fn span_is_playing(span: TransportSpan) -> bool {
-        span.valid
-            && span.start_ppq.is_finite()
-            && span.end_ppq.is_finite()
-            && (span.end_ppq > span.start_ppq || span.loop_wrap_sample >= 0)
-    }
-
-    /// Span-driven block processing with sample-accurate in-block MIDI offsets
-    /// and per-sample pitch/gate CV across tempo ramps and loop wraps.
-    pub fn process_block_with_span(
-        &mut self,
-        frames: usize,
-        span: TransportSpan,
-        mut pitch_cv: Option<&mut [f32]>,
-        mut gate_cv: Option<&mut [f32]>,
-    ) {
-        if !span.valid {
-            self.process_block(frames, TransportState::inactive(), pitch_cv, gate_cv);
-            return;
-        }
-        if frames == 0 {
-            return;
-        }
-        if !self.play {
-            if let Some(n) = self.sounding_note.take() {
-                self.push_at(
-                    0,
-                    EventKind::NoteOff {
-                        channel: 0,
-                        note: n,
-                    },
-                );
-            }
-            if let Some(p) = pitch_cv.as_deref_mut() {
-                {
-                    let n = frames.min(p.len());
-                    p[..n].fill(self.cur_pitch_cv);
-                }
-            }
-            if let Some(g) = gate_cv.as_deref_mut() {
-                {
-                    let n = frames.min(g.len());
-                    g[..n].fill(0.0);
-                }
-            }
-            self.span_has_last = false;
-            return;
-        }
-        if !Self::span_is_playing(span) {
-            if let Some(n) = self.sounding_note.take() {
-                self.push_at(
-                    0,
-                    EventKind::NoteOff {
-                        channel: 0,
-                        note: n,
-                    },
-                );
-            }
-            self.gate_rem = 0.0;
-            self.span_has_last = false;
-            self.beat_phase = if span.start_ppq.is_finite() {
-                span.start_ppq
-            } else {
-                self.beat_phase
-            };
-            if let Some(p) = pitch_cv.as_deref_mut() {
-                {
-                    let n = frames.min(p.len());
-                    p[..n].fill(self.cur_pitch_cv);
-                }
-            }
-            if let Some(g) = gate_cv.as_deref_mut() {
-                {
-                    let n = frames.min(g.len());
-                    g[..n].fill(0.0);
-                }
-            }
-            return;
-        }
-
-        let step_beats = division_beats(self.division).max(1e-9);
-        let wrap = if span.loop_wrap_sample >= 0 {
-            (span.loop_wrap_sample as usize).min(frames)
-        } else {
-            usize::MAX
-        };
-        let start_ppq = if span.start_ppq.is_finite() {
-            span.start_ppq
-        } else {
-            0.0
-        };
-        let mut has_prev = self.span_has_last;
-        let mut prev_ppq = if has_prev {
-            self.span_last_ppq
-        } else {
-            start_ppq
-        };
-        if has_prev && start_ppq + 1e-9 < prev_ppq {
-            if let Some(n) = self.sounding_note.take() {
-                self.push_at(
-                    0,
-                    EventKind::NoteOff {
-                        channel: 0,
-                        note: n,
-                    },
-                );
-            }
-            self.last_tick = i64::MIN;
-            self.gate_rem = 0.0;
-            has_prev = false;
-            prev_ppq = start_ppq;
-        }
-
-        for i in 0..frames {
-            let is_wrap = wrap != usize::MAX && i == wrap;
-            let ppq = span.ppq_at_frame(i, frames);
-            let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
-            let dppq;
-            if is_wrap {
-                if let Some(n) = self.sounding_note.take() {
-                    self.push_at(
-                        i,
-                        EventKind::NoteOff {
-                            channel: 0,
-                            note: n,
-                        },
-                    );
-                }
-                self.last_tick = i64::MIN;
-                self.gate_rem = 0.0;
-                has_prev = true;
-                dppq = 0.0;
-            } else if !has_prev {
-                has_prev = true;
-                dppq = 0.0;
-            } else {
-                dppq = (ppq - prev_ppq).max(0.0);
-            }
-
-            if dppq > 0.0 && self.sounding_note.is_some() {
-                self.gate_rem -= dppq;
-                if self.gate_rem <= 0.0
-                    && let Some(n) = self.sounding_note.take()
-                {
-                    self.push_at(
-                        i,
-                        EventKind::NoteOff {
-                            channel: 0,
-                            note: n,
-                        },
-                    );
-                }
-            }
-
-            let raw_step = (ppq / step_beats).floor() as i64;
-            let step_frac = (ppq / step_beats) - raw_step as f64;
-            let tick = if (raw_step & 1) != 0 && step_frac < (self.swing as f64) * 0.45 {
-                raw_step - 1
-            } else {
-                raw_step
-            };
-            if tick != self.last_tick && tick >= 0 {
-                self.last_tick = tick;
-                let len = self.length.clamp(1, MAX_STEPS);
-                let idx = match self.direction {
-                    0 => (tick as usize) % len,
-                    1 => (len - 1) - ((tick as usize) % len),
-                    2 => {
-                        let cur = self.pendulum_idx.min(len - 1);
-                        if len > 1 {
-                            let next = cur as i32 + self.pendulum_dir;
-                            if next >= len as i32 {
-                                self.pendulum_dir = -1;
-                                self.pendulum_idx = len.saturating_sub(2);
-                            } else if next < 0 {
-                                self.pendulum_dir = 1;
-                                self.pendulum_idx = 1.min(len - 1);
-                            } else {
-                                self.pendulum_idx = next as usize;
-                            }
-                        }
-                        cur
-                    }
-                    _ => (self.next_u32() as usize) % len,
-                };
-                let st = self.steps[idx];
-                let roll = self.next_u32() as f32 / u32::MAX as f32;
-                if st.active && (st.prob >= 0.999 || roll <= st.prob) {
-                    if let Some(prev) = self.sounding_note.take() {
-                        self.push_at(
-                            i,
-                            EventKind::NoteOff {
-                                channel: 0,
-                                note: prev,
-                            },
-                        );
-                    }
-                    let note = (st.note as i32 + self.transpose).clamp(0, 127) as u8;
-                    self.cur_pitch_cv = midi_to_cv_1voct(note);
-                    self.sounding_note = Some(note);
-                    self.gate_rem = step_beats * (st.gate as f64);
-                    self.push_at(
-                        i,
-                        EventKind::NoteOn {
-                            channel: 0,
-                            note,
-                            velocity: st.velocity,
-                        },
-                    );
-                }
-            }
-
-            let g = if self.sounding_note.is_some() {
-                1.0
-            } else {
-                0.0
-            };
-            if let Some(p) = pitch_cv.as_deref_mut()
-                && i < p.len()
-            {
-                p[i] = self.cur_pitch_cv;
-            }
-            if let Some(gv) = gate_cv.as_deref_mut()
-                && i < gv.len()
-            {
-                gv[i] = g;
-            }
-            prev_ppq = ppq;
-        }
-        self.beat_phase = if span.end_ppq.is_finite() {
-            span.end_ppq
-        } else {
-            prev_ppq
-        };
-        self.span_last_ppq = prev_ppq;
-        self.span_has_last = true;
-    }
-
     pub fn process_block(
         &mut self,
         frames: usize,
@@ -520,12 +334,11 @@ impl StepSequencer {
         mut pitch_cv: Option<&mut [f32]>,
         mut gate_cv: Option<&mut [f32]>,
     ) {
+        self.free_frames = 0;
+        self.next_ratchet = 4;
         if !self.play {
             if let Some(n) = self.sounding_note.take() {
-                self.push(EventKind::NoteOff {
-                    channel: 0,
-                    note: n,
-                });
+                self.midi_release(0, n);
             }
             if let Some(p) = pitch_cv {
                 p[..frames].fill(self.cur_pitch_cv);
@@ -554,10 +367,7 @@ impl StepSequencer {
             if self.gate_rem <= 0.0
                 && let Some(n) = self.sounding_note.take()
             {
-                self.push(EventKind::NoteOff {
-                    channel: 0,
-                    note: n,
-                });
+                self.midi_release(0, n);
             }
         }
 
@@ -598,20 +408,13 @@ impl StepSequencer {
             let roll = self.next_u32() as f32 / u32::MAX as f32;
             if st.active && (st.prob >= 0.999 || roll <= st.prob) {
                 if let Some(prev) = self.sounding_note.take() {
-                    self.push(EventKind::NoteOff {
-                        channel: 0,
-                        note: prev,
-                    });
+                    self.midi_release(0, prev);
                 }
                 let note = (st.note as i32 + self.transpose).clamp(0, 127) as u8;
                 self.cur_pitch_cv = midi_to_cv_1voct(note);
                 self.sounding_note = Some(note);
                 self.gate_rem = step_beats * (st.gate as f64);
-                self.push(EventKind::NoteOn {
-                    channel: 0,
-                    note,
-                    velocity: st.velocity,
-                });
+                self.midi_attack(0, note, st.velocity);
             }
         }
 
