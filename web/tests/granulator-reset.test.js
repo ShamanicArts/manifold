@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInstrument, granulator, gain } from '../../packages/manifold/index.js';
@@ -44,4 +45,21 @@ test('portable grain configuration uses exact seed words and switching flags', (
   for (const v of [-1, 1.2, 16777216, Infinity]) assert.throws(() => project(v, true));
   for (const v of [-1, 0.5, 2]) assert.throws(() => project(2, v));
   assert.doesNotThrow(() => project(16777215, true));
+});
+
+test('legacy granular resources preserve their file shape until a seed is chosen', () => {
+  const old = JSON.parse(
+    readFileSync(new URL('../../projects/graph-workspace/granular-source.json', import.meta.url)),
+  );
+  const g = GraphWorkspace.fromProject(old);
+  const node = (doc) => doc.signal.nodes.find((n) => n.type === 'granulator');
+  assert.deepEqual(node(g.toProject()), node(old));
+  const id = node(old).id;
+  g.configure(g.find(id), { resetSeed: 33 });
+  assert.deepEqual(node(g.toProject()), { type: 'granulator', id, a: 33, b: 0 });
+  const malformed = structuredClone(g.toProject());
+  delete node(malformed).b;
+  assert.throws(() => GraphWorkspace.fromProject(malformed));
+  node(malformed).b = 0.5;
+  assert.throws(() => GraphWorkspace.fromProject(malformed));
 });

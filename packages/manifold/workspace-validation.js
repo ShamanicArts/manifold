@@ -139,6 +139,7 @@ export const validArguments = (type, node) =>
       ? Number.isFinite(node[key]) &&
           node[key] >= field.min &&
           node[key] <= (field.max ?? Infinity) &&
+          (type !== 'granulator' || Number.isInteger(node[key])) &&
           (type !== 'mixer' || key !== 'a' || validMixerInputs(node[key])) &&
           (!nodeCapabilities(type).captureRing || key !== 'a' || node[key] > 0)
       : node[key] === value;
@@ -152,7 +153,7 @@ export const configuredNode = (type, node, config) => {
       fail('invalid-configuration', error.message);
     }
   }
-  const result = { ...node };
+  const result = type === 'granulator' ? { ...PORT_CATALOG[type].args, ...node } : { ...node };
   for (const [name, rawValue] of Object.entries(config)) {
     const field = PORT_CATALOG[type].configuration[name];
     const value =

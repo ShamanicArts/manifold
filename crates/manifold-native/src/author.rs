@@ -52,6 +52,7 @@ struct AuthoredNode {
     spec: Option<&'static WorkspaceType>,
     kind: NodeKind,
     arguments: [f64; 2],
+    implicit_arguments: bool,
 }
 
 impl AuthoredNode {
@@ -552,7 +553,11 @@ impl GraphWorkspace {
                 graph.add_with_config(id, kind, &config)?;
                 continue;
             };
-            let expected_keys = 2 + spec.arg_count as usize;
+            let expected_keys = if kind == "granulator" && node.len() == 2 {
+                2
+            } else {
+                2 + spec.arg_count as usize
+            };
             let arguments = [
                 node.get("a").and_then(Value::as_f64).unwrap_or(spec.a),
                 node.get("b").and_then(Value::as_f64).unwrap_or(spec.b),
@@ -567,6 +572,13 @@ impl GraphWorkspace {
             } else {
                 graph.add(id, kind)?;
                 graph.set_arguments(id, arguments)?;
+                if expected_keys == 2 && spec.arg_count != 0 {
+                    graph
+                        .nodes
+                        .get_mut(&id)
+                        .ok_or(AuthorError::MissingNode)?
+                        .implicit_arguments = true;
+                }
             }
         }
         if entries.len() != graph.nodes.len() {
@@ -821,6 +833,7 @@ impl GraphWorkspace {
                 spec: Some(spec),
                 kind,
                 arguments: [spec.a, spec.b],
+                implicit_arguments: false,
             },
         );
         if let Some(params) = custom_params {
@@ -854,6 +867,7 @@ impl GraphWorkspace {
                 spec: None,
                 kind: NodeKind::Custom { spec, config },
                 arguments: [0.0; 2],
+                implicit_arguments: false,
             },
         );
         Ok(())
@@ -1028,6 +1042,7 @@ impl GraphWorkspace {
             }
         }
         node.arguments = arguments;
+        node.implicit_arguments = false;
         node.kind = kind;
         Ok(())
     }
@@ -1470,6 +1485,9 @@ impl GraphWorkspace {
                     if !config.values.is_empty() {
                         value["config"] = config.to_json();
                     }
+                    return value;
+                }
+                if node.implicit_arguments {
                     return value;
                 }
                 let arg_count = node.spec.map_or(0, |spec| spec.arg_count);

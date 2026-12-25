@@ -500,9 +500,11 @@ impl NativeProject {
                 });
                 continue;
             };
-            if entry.len() != 2 + usize::from(spec.arg_count)
-                || spec.arg_count >= 1 && !entry.contains_key("a")
-                || spec.arg_count >= 2 && !entry.contains_key("b")
+            let legacy_grains = kind == "granulator" && entry.len() == 2;
+            if !legacy_grains
+                && (entry.len() != 2 + usize::from(spec.arg_count)
+                    || spec.arg_count >= 1 && !entry.contains_key("a")
+                    || spec.arg_count >= 2 && !entry.contains_key("b"))
             {
                 return Err(ProjectError::Invalid("node arguments"));
             }
