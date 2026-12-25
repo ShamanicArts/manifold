@@ -1,0 +1,382 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.embedded-sampler-damaged",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "rootNote",
+        "type": "parameter",
+        "path": "/rootNote",
+        "label": "Root Note",
+        "group": "Sampler"
+      },
+      {
+        "id": "speed",
+        "type": "parameter",
+        "path": "/speed",
+        "label": "Playback Speed",
+        "group": "Sampler"
+      },
+      {
+        "id": "release",
+        "type": "parameter",
+        "path": "/release",
+        "label": "Release",
+        "unit": "s",
+        "group": "Sampler",
+        "scale": "log"
+      },
+      {
+        "id": "toneCutoff",
+        "type": "parameter",
+        "path": "/toneCutoff",
+        "label": "Tone Cutoff",
+        "unit": "Hz",
+        "group": "Sampler",
+        "scale": "log"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Output Level",
+        "group": "Sampler"
+      },
+      {
+        "id": "keyboard",
+        "group": "Play",
+        "type": "keyboard"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 0,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "midi-input"
+        },
+        {
+          "id": 5,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 6,
+          "type": "sample-instrument"
+        },
+        {
+          "id": 7,
+          "type": "svf"
+        }
+      ],
+      "connections": [
+        {
+          "from": 7,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 5,
+          "id": 0,
+          "value": 0.9
+        },
+        {
+          "nodeId": 6,
+          "id": 0,
+          "value": 60
+        },
+        {
+          "nodeId": 6,
+          "id": 1,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 2,
+          "value": 0.42
+        },
+        {
+          "nodeId": 6,
+          "id": 3,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 4,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 5,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 6,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 7,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 8,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 9,
+          "value": 0.05
+        },
+        {
+          "nodeId": 6,
+          "id": 10,
+          "value": 0.08
+        },
+        {
+          "nodeId": 6,
+          "id": 11,
+          "value": 1
+        },
+        {
+          "nodeId": 6,
+          "id": 12,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 13,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 1,
+          "value": 9600
+        },
+        {
+          "nodeId": 7,
+          "id": 2,
+          "value": 0.15
+        },
+        {
+          "nodeId": 7,
+          "id": 3,
+          "value": 0
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.9
+      },
+      {
+        "path": "/release",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 10,
+        "min": 0.005,
+        "max": 0.2,
+        "default": 0.08
+      },
+      {
+        "path": "/rootNote",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 0,
+        "min": 36,
+        "max": 84,
+        "default": 60
+      },
+      {
+        "path": "/speed",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 3,
+        "min": 0.25,
+        "max": 2,
+        "default": 1
+      },
+      {
+        "path": "/toneCutoff",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 1,
+        "min": 300,
+        "max": 16000,
+        "default": 9600
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 5,
+        "id": 0
+      },
+      {
+        "slot": 1,
+        "nodeId": 6,
+        "id": 10
+      },
+      {
+        "slot": 2,
+        "nodeId": 6,
+        "id": 0
+      },
+      {
+        "slot": 3,
+        "nodeId": 6,
+        "id": 3
+      },
+      {
+        "slot": 4,
+        "nodeId": 7,
+        "id": 1
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 1,
+        "path": "/release"
+      },
+      {
+        "slot": 2,
+        "path": "/rootNote"
+      },
+      {
+        "slot": 3,
+        "path": "/speed"
+      },
+      {
+        "slot": 4,
+        "path": "/toneCutoff"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/embedded-sampler/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/embedded-sampler/processors/master",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/embedded-sampler/processors/sampler",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/embedded-sampler/processors/tone",
+        "nodeId": 7
+      }
+    ],
+    "presets": [
+      {
+        "name": "Pure Generated Bell",
+        "values": {
+          "/rootNote": 60,
+          "/speed": 1,
+          "/release": 0.08,
+          "/toneCutoff": 9600,
+          "/outputLevel": 0.9
+        }
+      }
+    ],
+    "assets": [
+      {
+        "nodeId": 6,
+        "sourceRate": 48000,
+        "frames": 8192,
+        "label": "Generated C4 Bell Pluck",
+        "pcmF32Base64": "AAAAAAAAAAA6WsQ6XliZO4zIwzurykg8XjxbPOFkuTyxosE89ycSPWoNFj1/9FE9ZfNVPXavjT3U6489B8u2PXR6uT2X2eM9RjfnPTgvCj7XVAw+hOojPhmoJj5L2T4+AVFCPuGzWj5PCF8+KzF3PsWEfD7BA4o+AT6NPsV2mD4="
+      }
+    ]
+  }
+}
