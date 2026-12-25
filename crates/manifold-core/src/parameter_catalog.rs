@@ -259,7 +259,7 @@ const CONTROL_INPUT: [ParameterSpec; 2] = [
     p(0, -1_000_000.0, 1_000_000.0, 0.0, false),
     p(1, 0.0, 500.0, 5.0, false),
 ];
-const LINK_CLOCK: [ParameterSpec; 1] = [p(0, 1.0, 16.0, 4.0, true)];
+const LINK_CLOCK: [ParameterSpec; 1] = [p(0, 0.25, 64.0, 4.0, false)];
 const MIDI_BEND: [ParameterSpec; 2] = [p(0, 0.0, 16.0, 16.0, true), p(1, 0.0, 500.0, 5.0, false)];
 const CV_RANGE: [ParameterSpec; 3] = [
     p(0, 0.0, 1.0, 0.0, false),

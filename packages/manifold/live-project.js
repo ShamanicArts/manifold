@@ -645,27 +645,57 @@ export class LiveProjectRuntime {
       // A new or replaced clock node starts from its defaults: resend everything.
       const previous = this.#lastLink?.nodes === nodes ? this.#lastLink : { nodes };
       const next = { ...previous };
+      const settings = this.#network?.link;
+      const enabled = settings?.enabled !== false && state.enabled !== false;
+      const grid = enabled && settings?.tempoSync !== false && state.tempoSync !== false;
+      const run = enabled && settings?.startStopSync !== false && state.startStopSync !== false;
       const sends = [];
+      // Source release must also work when disabling the network stops polling.
+      let release = 0;
+      if (
+        !grid &&
+        (previous.beatAt !== undefined ||
+          previous.tempo !== undefined ||
+          previous.quantum !== undefined)
+      ) {
+        release |= 1;
+        delete next.beatAt;
+        delete next.tempo;
+        delete next.quantum;
+      }
+      if (!run && previous.playing !== undefined) {
+        release |= 2;
+        delete next.playing;
+      }
+      if (release) sends.push([4, release]);
       for (const [index, key, value] of [
-        [0, 'tempo', state.tempo],
-        [2, 'playing', state.playing ? 1 : 0],
-        [3, 'quantum', state.quantum],
-      ])
+        [0, 'tempo', grid ? state.tempo : undefined],
+        [
+          2,
+          'playing',
+          run && typeof state.playing === 'boolean' ? Number(state.playing) : undefined,
+        ],
+        [3, 'quantum', grid ? state.quantum : undefined],
+      ]) {
         if (Number.isFinite(value) && previous[key] !== value) {
           sends.push([index, value]);
           next[key] = value;
         }
-      if (Number.isFinite(state.beat) && now - (previous.beatAt ?? -Infinity) >= 250) {
+      }
+      if (grid && Number.isFinite(state.beat) && now - (previous.beatAt ?? -Infinity) >= 250) {
         sends.push([1, state.beat]);
         next.beatAt = now;
       }
       if (!sends.length) return 0;
+      // A rejected command is not a delivered observation. Retry the complete
+      // change on the next snapshot, including releases, even for the same IDs.
+      let complete = true;
       for (const node of clocks)
         for (const [index, value] of sends) {
-          await send(node.id, index, value);
-          routed++;
+          if ((await send(node.id, index, value)) === false) complete = false;
+          else routed++;
         }
-      this.#lastLink = next;
+      if (complete) this.#lastLink = next;
       return routed;
     }
     const path = event.type === 'osc' ? event.path : event.message?.path;
@@ -1178,6 +1208,9 @@ export class LiveProjectRuntime {
       const next = { ...this.#network, ...args.settings };
       if (args.settings?.link) next.link = { ...this.#network.link, ...args.settings.link };
       this.#network = networkSettings(next);
+      if (args.settings?.link && this.#lastLink) {
+        await this.#routeNetworkEvent({ type: 'link', state: {} });
+      }
       this.#revision++;
       this.#emit({ origin, operation, publicationMs: performance.now() - started });
       return this.snapshot();

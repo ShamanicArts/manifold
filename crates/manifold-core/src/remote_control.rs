@@ -97,6 +97,8 @@ pub const LINK_TEMPO: u8 = 0;
 pub const LINK_BEAT: u8 = 1;
 pub const LINK_PLAYING: u8 = 2;
 pub const LINK_QUANTUM: u8 = 3;
+/// Control bit mask. 1 releases tempo and position, 2 releases run state.
+pub const LINK_RELEASE: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LinkClockFrame {
@@ -119,6 +121,9 @@ pub struct LinkClock {
     beat: f64,
     playing: bool,
     synced: bool,
+    play_override: bool,
+    origin: f64,
+    beat_error: f64,
     has_host_anchor: bool,
     last_beat_idx: i64,
     last_bar_idx: i64,
@@ -141,6 +146,9 @@ impl LinkClock {
             beat: 0.0,
             playing: false,
             synced: false,
+            play_override: false,
+            origin: 0.0,
+            beat_error: 0.0,
             has_host_anchor: false,
             last_beat_idx: 0,
             last_bar_idx: 0,
@@ -166,12 +174,33 @@ impl LinkClock {
         if !value.is_finite() || id != 0 {
             return false;
         }
-        self.quantum = value.clamp(1.0, 16.0).round();
+        self.set_grid(value.clamp(0.25, 64.0), 0.0);
         true
     }
 
-    pub fn reset(&mut self) {
+    fn set_grid(&mut self, quantum: f32, origin: f64) {
+        if self.quantum != quantum || (self.origin - origin).abs() > 1e-9 {
+            self.quantum = quantum;
+            self.origin = origin;
+            self.last_bar_idx = ((self.beat - origin) / f64::from(quantum)).floor() as i64;
+            self.pending_bar_tick = false;
+        }
+    }
+
+    fn release_grid(&mut self) {
+        self.synced = false;
         self.has_host_anchor = false;
+        self.bias = 0.0;
+        self.beat_error = 0.0;
+        self.pending_beat_tick = false;
+        self.pending_bar_tick = false;
+    }
+
+    pub fn reset(&mut self) {
+        self.release_grid();
+        self.play_override = false;
+        self.playing = false;
+        self.origin = 0.0;
         self.last_beat_idx = self.beat.floor() as i64;
         self.last_bar_idx = (self.beat / f64::from(self.quantum)).floor() as i64;
         self.pending_beat_tick = false;
@@ -186,22 +215,35 @@ impl LinkClock {
     /// Lock `LinkClock` to DAW host transport when explicit Link events have
     /// not taken ownership.
     pub fn apply_host_transport(&mut self, transport: crate::TransportState) {
-        if self.synced || !transport.valid {
+        if !transport.valid {
+            return;
+        }
+        if !self.play_override {
+            self.playing = transport.playing;
+        }
+        if self.synced {
             return;
         }
         if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
             self.tempo = transport.tempo_bpm.clamp(20.0, 999.0);
         }
-        if transport.time_sig_num > 0 {
-            self.quantum = f32::from(transport.time_sig_num).clamp(1.0, 16.0);
+        if transport.time_sig_num > 0 && transport.time_sig_den > 0 {
+            let q = (4.0 * f32::from(transport.time_sig_num) / f32::from(transport.time_sig_den))
+                .clamp(0.25, 64.0);
+            let origin = if transport.bar_start_ppq.is_finite() {
+                transport.bar_start_ppq.rem_euclid(f64::from(q))
+            } else {
+                0.0
+            };
+            self.set_grid(q, origin);
         }
         let quantum = f64::from(self.quantum);
         if transport.ppq_position.is_finite() {
             let next_beat = transport.ppq_position;
             let next_beat_idx = next_beat.floor() as i64;
-            let next_bar_idx = (next_beat / quantum).floor() as i64;
+            let next_bar_idx = ((next_beat - self.origin) / quantum).floor() as i64;
             let delta = next_beat - self.beat;
-            if self.has_host_anchor && transport.playing && delta.abs() < 0.5 {
+            if self.has_host_anchor && self.playing && delta.abs() < 0.5 {
                 // Preserve exact integer beat/bar crossings that land on a block
                 // or event-split boundary without double-firing when the previous
                 // sub-span already crossed the boundary.
@@ -221,8 +263,8 @@ impl LinkClock {
             }
             self.beat = next_beat;
             self.has_host_anchor = true;
+            self.beat_error = 0.0;
         }
-        self.playing = transport.playing;
     }
 
     pub fn event(&mut self, event: EventKind) {
@@ -245,6 +287,8 @@ impl LinkClock {
                 let error = beat - self.beat;
                 if !self.synced || error.abs() > 0.5 {
                     self.beat = beat;
+                    self.origin = 0.0;
+                    self.beat_error = 0.0;
                     self.last_beat_idx = beat.floor() as i64;
                     self.last_bar_idx = (beat / f64::from(self.quantum)).floor() as i64;
                     self.pending_beat_tick = false;
@@ -259,7 +303,19 @@ impl LinkClock {
                     self.beat += (error - self.bias) * 0.1;
                 }
             }
-            LINK_PLAYING => self.playing = value >= 0.5,
+            LINK_PLAYING => {
+                self.play_override = true;
+                self.playing = value >= 0.5;
+            }
+            LINK_RELEASE if matches!(value, 1.0 | 2.0 | 3.0) => {
+                if value as u8 & 1 != 0 {
+                    self.release_grid();
+                }
+                if value as u8 & 2 != 0 {
+                    self.play_override = false;
+                    self.playing = false;
+                }
+            }
             LINK_QUANTUM => {
                 self.set_parameter(0, value);
             }
@@ -271,9 +327,14 @@ impl LinkClock {
         let quantum = f64::from(self.quantum);
         let should_advance = !self.has_host_anchor || self.synced || self.playing;
         let (beat_tick, bar_tick) = if should_advance {
-            self.beat += self.tempo / 60.0 / self.sample_rate;
+            // Compensated accumulation keeps exact fractional-meter boundaries
+            // from slipping one sample on long blocks without host anchors.
+            let increment = self.tempo / 60.0 / self.sample_rate - self.beat_error;
+            let next = self.beat + increment;
+            self.beat_error = (next - self.beat) - increment;
+            self.beat = next;
             let after_beat_idx = self.beat.floor() as i64;
-            let after_bar_idx = (self.beat / quantum).floor() as i64;
+            let after_bar_idx = ((self.beat - self.origin) / quantum).floor() as i64;
             let b_tick = self.pending_beat_tick || after_beat_idx > self.last_beat_idx;
             let r_tick = self.pending_bar_tick || after_bar_idx > self.last_bar_idx;
             if after_beat_idx > self.last_beat_idx {
@@ -290,7 +351,7 @@ impl LinkClock {
             self.pending_bar_tick = false;
             (false, false)
         };
-        let within = self.beat.rem_euclid(quantum);
+        let within = (self.beat - self.origin).rem_euclid(quantum);
         self.last = LinkClockFrame {
             phase: (within / quantum) as f32,
             beat: f32::from(beat_tick),
@@ -306,6 +367,88 @@ impl LinkClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn odd_meter(ppq: f64, origin: f64) -> crate::TransportState {
+        crate::TransportState {
+            valid: true,
+            playing: true,
+            tempo_bpm: 120.0,
+            ppq_position: ppq,
+            bar_start_ppq: origin,
+            time_sig_num: 7,
+            time_sig_den: 8,
+        }
+    }
+
+    #[test]
+    fn fractional_grid_preserves_meter_origin_and_period_across_splits() {
+        for block in [1, 17, 63, 128, 511, 200_000] {
+            let mut node = LinkClock::new(48000.0, [4.0]);
+            let mut bars = Vec::new();
+            for i in 0..168_002usize {
+                if i % block == 0 {
+                    let ppq = i as f64 / 24_000.0;
+                    node.apply_host_transport(odd_meter(ppq, (ppq / 3.5).floor() * 3.5));
+                }
+                if node.process_sample().bar > 0.0 {
+                    bars.push(i + 1);
+                }
+            }
+            assert_eq!(node.target_parameter(0), Some(3.5));
+            assert_eq!(bars.len(), 2, "block={block} {bars:?}");
+            for (&frame, expected) in bars.iter().zip([84_000, 168_000]) {
+                assert_eq!(frame, expected, "block={block}");
+            }
+        }
+        let mut node = LinkClock::new(48_000.0, [4.0]);
+        node.apply_host_transport(odd_meter(5.25, 3.5 + 0.75));
+        assert!((node.process_sample().phase - 1.0 / 3.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn explicit_play_and_grid_return_independently_to_the_host() {
+        let mut n = LinkClock::new(48_000.0, [4.0]);
+        for value in [0.25, 3.5, 4.0, 32.0, 64.0] {
+            n.event(EventKind::Control {
+                index: LINK_QUANTUM,
+                value,
+            });
+            assert_eq!(n.target_parameter(0), Some(value));
+        }
+        let host = odd_meter(0.0, 0.0);
+        for (index, value) in [(LINK_TEMPO, 123.0), (LINK_BEAT, 10.0), (LINK_PLAYING, 0.0)] {
+            n.event(EventKind::Control { index, value });
+        }
+        n.apply_host_transport(host);
+        let f = n.process_sample();
+        assert_eq!((f.tempo, f.playing), (123.0, 0.0));
+        n.event(EventKind::Control {
+            index: LINK_RELEASE,
+            value: 2.0,
+        });
+        n.apply_host_transport(host);
+        let f = n.process_sample();
+        assert_eq!((f.tempo, f.playing), (123.0, 1.0));
+        n.event(EventKind::Control {
+            index: LINK_PLAYING,
+            value: 0.0,
+        });
+        n.event(EventKind::Control {
+            index: LINK_RELEASE,
+            value: 1.0,
+        });
+        n.apply_host_transport(host);
+        let f = n.process_sample();
+        assert_eq!((f.tempo, f.playing, f.phase), (120.0, 0.0, 0.0));
+        n.event(EventKind::Control {
+            index: LINK_BEAT,
+            value: 81.0,
+        });
+        n.reset();
+        n.apply_host_transport(host);
+        let f = n.process_sample();
+        assert_eq!((f.tempo, f.playing, f.beat, f.bar), (120.0, 1.0, 0.0, 0.0));
+    }
 
     #[test]
     fn control_input_follows_events_and_the_parameter_with_smoothing() {

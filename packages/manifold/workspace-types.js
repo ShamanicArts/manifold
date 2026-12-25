@@ -483,7 +483,7 @@ const NODE_PRESENTATION = {
   },
   'link-clock': {
     label: 'Link clock',
-    parameters: [{ id: 0, label: 'Quantum (beats)', discrete: true }],
+    parameters: [{ id: 0, label: 'Quantum (beats)' }],
   },
   'pitch-motion': {
     label: 'Pitch motion',
