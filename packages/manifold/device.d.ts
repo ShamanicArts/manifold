@@ -429,6 +429,7 @@ export interface PolyVoiceScope {
   };
   readonly outputs: {
     readonly audio: DevicePort<'audio', 'inputs'>;
+    readonly [outName: string]: DevicePort<'audio', 'inputs'>;
   };
   add: Device['add'];
   connect: Device['connect'];
@@ -670,13 +671,17 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly inputs?:
         | readonly string[]
         | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
+      readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
       readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
     },
-    { readonly audio: DevicePort<'audio', 'inputs'> }
+    {
+      readonly audio: DevicePort<'audio', 'inputs'>;
+      readonly [outName: string]: DevicePort<'audio', 'inputs'>;
+    }
   > & {
     readonly voiceCount: number;
     voiceKey(index: number, processorName: string): string;
@@ -694,13 +699,17 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly inputs?:
         | readonly string[]
         | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
+      readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
       readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
     },
-    { readonly audio: DevicePort<'audio', 'inputs'> }
+    {
+      readonly audio: DevicePort<'audio', 'inputs'>;
+      readonly [outName: string]: DevicePort<'audio', 'inputs'>;
+    }
   > & {
     readonly voiceCount: number;
     voiceKey(index: number, processorName: string): string;

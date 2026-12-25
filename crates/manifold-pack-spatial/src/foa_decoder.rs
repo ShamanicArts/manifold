@@ -40,7 +40,8 @@ struct LowpassBiquad {
 impl LowpassBiquad {
     fn new(sr: f32, freq: f32, q: f32) -> Self {
         let w0 = 2.0 * PI * freq.clamp(20.0, sr * 0.42) / sr;
-        let (s, c) = w0.sin_cos();
+        let s = w0.sin();
+        let c = w0.cos();
         let alpha = s / (2.0 * q);
         let inv = 1.0 / (1.0 + alpha);
         let b1 = (1.0 - c) * inv;
@@ -169,15 +170,6 @@ impl FoaDecoder {
         &mut self,
         input: [&[f32]; 4],
         front: [&mut [f32]; 2],
-        rear: Option<[&mut [f32]; 2]>,
-    ) {
-        self.process_planar_51(input, front, rear, None);
-    }
-
-    pub fn process_planar_51(
-        &mut self,
-        input: [&[f32]; 4],
-        front: [&mut [f32]; 2],
         mut rear: Option<[&mut [f32]; 2]>,
         mut center_lfe: Option<[&mut [f32]; 2]>,
     ) {
@@ -215,24 +207,24 @@ impl FoaDecoder {
             let g = self.cur_gain;
             let lfe_sample = self.lfe_lp.process(w * 0.5);
 
-            let (l, r, rl, rr, center, lfe) = match layout {
+            let (l, r, rl, rr) = match layout {
                 // Stereo Cardioid (±45°)
                 0 => {
                     let l = 0.5 * (w + FRAC_1_SQRT_2 * (x + y));
                     let r = 0.5 * (w + FRAC_1_SQRT_2 * (x - y));
-                    (l, r, 0.0, 0.0, 0.0, 0.0)
+                    (l, r, 0.0, 0.0)
                 }
                 // Stereo Blumlein (crossed figure-8s at ±45°)
                 1 => {
                     let l = FRAC_1_SQRT_2 * (x + y);
                     let r = FRAC_1_SQRT_2 * (x - y);
-                    (l, r, 0.0, 0.0, 0.0, 0.0)
+                    (l, r, 0.0, 0.0)
                 }
                 // Stereo Mid-Side (W ± Y)
                 2 => {
                     let mid = FRAC_1_SQRT_2 * w + (1.0 - FRAC_1_SQRT_2) * x;
                     let side = y * FRAC_1_SQRT_2;
-                    (mid + side, mid - side, 0.0, 0.0, 0.0, 0.0)
+                    (mid + side, mid - side, 0.0, 0.0)
                 }
                 // Quad (±45° front, ±135° rear)
                 3 => {
@@ -240,7 +232,7 @@ impl FoaDecoder {
                     let r = 0.3536 * (w + FRAC_1_SQRT_2 * (x - y));
                     let ls = 0.3536 * (w + FRAC_1_SQRT_2 * (-x + y));
                     let rs = 0.3536 * (w + FRAC_1_SQRT_2 * (-x - y));
-                    (l, r, ls, rs, 0.0, 0.0)
+                    (l, r, ls, rs)
                 }
                 // 5.1 Surround (ITU-R BS.775: ±30° front, 0° center, ±110° surround, 120 Hz LFE)
                 _ => {
@@ -252,10 +244,11 @@ impl FoaDecoder {
                     let r = 0.3536 * (w + c30 * x - s30 * y);
                     let ls = 0.3536 * (w + c110 * x + s110 * y);
                     let rs = 0.3536 * (w + c110 * x - s110 * y);
-                    let ctr = 0.3536 * (w + x);
-                    (l, r, ls, rs, ctr, lfe_sample)
+                    (l, r, ls, rs)
                 }
             };
+            let center = if layout >= 4 { 0.3536 * (w + x) } else { 0.0 };
+            let lfe = if layout >= 4 { lfe_sample } else { 0.0 };
 
             fl[i] = l * g;
             fr[i] = r * g;
@@ -319,7 +312,7 @@ mod tests {
             let mut c = vec![0.0_f32; n];
             let mut lfe = vec![0.0_f32; n];
 
-            dec.process_planar_51(
+            dec.process_planar(
                 [&w, &y, &z, &x],
                 [&mut fl, &mut fr],
                 Some([&mut rl, &mut rr]),
@@ -372,7 +365,7 @@ mod tests {
         let mut rr = vec![0.0_f32; n];
         let mut c = vec![0.0_f32; n];
         let mut lfe = vec![0.0_f32; n];
-        dec.process_planar_51(
+        dec.process_planar(
             [&sub_60, &zeros, &zeros, &zeros],
             [&mut fl, &mut fr],
             Some([&mut rl, &mut rr]),
@@ -404,7 +397,7 @@ mod tests {
             let mut rr = vec![0.0_f32; n];
             let mut c = vec![1.0_f32; n];
             let mut lfe = vec![1.0_f32; n];
-            dec.process_planar_51(
+            dec.process_planar(
                 [&w, &y, &z, &x],
                 [&mut fl, &mut fr],
                 Some([&mut rl, &mut rr]),
