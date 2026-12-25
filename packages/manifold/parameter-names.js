@@ -1432,6 +1432,11 @@ export const PARAMETER_NAMES = {
     1: 'rolloff',
     2: 'fluxThreshold',
   },
+  'spectral-mask': {
+    0: 'amount',
+    1: 'strength',
+    2: 'floorDb',
+  },
   'spectral-freeze': {
     0: 'freeze',
     1: 'decay',

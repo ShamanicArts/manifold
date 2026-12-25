@@ -18,6 +18,7 @@ pub mod pitch_sync_mangler;
 pub mod sine_bank;
 pub mod spectral_features;
 pub mod spectral_freeze;
+pub mod spectral_mask;
 pub mod spectral_smear;
 pub mod spectral_targets;
 pub mod spectrum_analyzer;

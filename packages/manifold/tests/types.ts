@@ -34,6 +34,12 @@ manifold.WORKSPACE_TYPES['spectral-features'].analysis?.hopFrames;
 // @ts-expect-error The descriptor node produces control ports only.
 features.output('audio');
 const configuredGraph = createGraphWorkspace();
+const mask = configuredGraph.add(manifold.spectralMask.type, { id: 33 });
+mask.input('key');
+mask.parameter('floorDb').set(-30);
+mask.output('out');
+// @ts-expect-error The independent key is a stereo audio input.
+mask.output('key');
 const configuredMixer = configuredGraph.add('mixer', { id: 4, config: { inputs: 13 } });
 configuredMixer.input('in-13');
 configuredGraph.describeNode(configuredMixer).outputs;

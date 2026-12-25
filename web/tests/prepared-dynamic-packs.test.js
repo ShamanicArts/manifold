@@ -205,6 +205,43 @@ test('prepared graph replacement adds a pack node on the audio owner and retires
   } finally { await host.close(); }
 });
 
+test('prepared spectral mask keeps the dry path aligned across a dynamic pack boundary', async () => {
+  installBrowserShells();
+  const { spectralMask, linearBlend } = await import('../../packages/manifold/index.js');
+  const fx = createEffect({ id: 'prepared-mask', name: 'Prepared spectral mask' });
+  const mask = fx.add('mask', spectralMask);
+  const mix = fx.add('mix', linearBlend, { mix: 0.5 });
+  fx.connect(fx.inputs.audio, mask.inputs.audio);
+  fx.connect(fx.inputs.audio, mix.inputs.a);
+  fx.connect(mask.outputs.out, mix.inputs.b);
+  fx.connect(mix.outputs.out, fx.outputs.audio);
+  const host = new BrowserDeviceHost(fakeContext());
+  try {
+    await host.prepare(fx);
+    const processor = processors.at(-1);
+    const memory = processor.nodeModules.modules[0].exports.memory;
+    const bytes = memory.buffer.byteLength;
+    const input = new Float32Array(128);
+    const output = [[new Float32Array(128), new Float32Array(128)]];
+    for (let block = 0; block < 36; block++) {
+      input[73] = block === 4 ? 0.75 : 0;
+      assert.equal(processor.process([[input, input], []], output), true);
+      for (const channel of output[0]) {
+        for (let i = 0; i < channel.length; i++) {
+          const delayed = block === 20 && i === 73 ? 0.75 : 0;
+          assert(Math.abs(channel[i] - delayed) < 1e-5, `frame ${block * 128 + i}`);
+        }
+      }
+    }
+    assert.equal(host.diagnostics.rustProcessingFailures, 0);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+    assert.equal(host.diagnostics.rustCallbackDeallocations, 0);
+    assert.equal(memory.buffer.byteLength, bytes);
+  } finally {
+    await host.close();
+  }
+});
+
 test('BrowserDeviceHost runs caller `modules` (manifold-node-v1) in prepared mode', async () => {
   installBrowserShells();
   const bytes = readFileSync(new URL('../../packages/manifold/runtime/packs/manifold-fx.wasm', import.meta.url));

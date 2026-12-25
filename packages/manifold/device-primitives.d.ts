@@ -157,6 +157,7 @@ export {
   spatialPanner,
   spectralFeatures,
   spectralFreeze,
+  spectralMask,
   spectralSmear,
   spectrumAnalyzer,
   stepSequencer,

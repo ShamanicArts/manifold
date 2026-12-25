@@ -816,6 +816,11 @@ export const NODE_METADATA = {
       channelPolicy: 'mean-stereo-power',
     }),
   },
+  'spectral-mask': {
+    category: 'Spectral & Additive',
+    description:
+      'Attenuates overlapping programme frequencies using a stereo key and a shared gain per bin. Retains programme phase with 2048 samples of fixed latency, including at zero amount.',
+  },
   'spectral-freeze': {
     category: 'Spectral & Additive',
     description:
