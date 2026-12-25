@@ -3,6 +3,7 @@ use super::*;
 // The test owns both endpoints, so an I/O stall is reproducible without
 // sleeping the audio thread or racing a timer.
 struct Probe {
+    sample_rate: u32,
     frames: u64,
     max_read: usize,
     sample: fn(u64) -> f32,
@@ -11,7 +12,7 @@ struct Probe {
 impl StreamReadBackend for Probe {
     fn format(&self) -> StreamFormat {
         StreamFormat {
-            sample_rate: 48_000,
+            sample_rate: self.sample_rate,
             channels: 2,
             total_frames: self.frames,
             bits_per_sample: 32,
@@ -39,6 +40,7 @@ impl StreamReadBackend for Probe {
 
 fn source(frames: u64) -> Probe {
     Probe {
+        sample_rate: 48000,
         frames,
         max_read: usize::MAX,
         sample: |frame| (frame + 1) as f32,
@@ -259,3 +261,5 @@ fn pluck_reversal_matches_resident_reference_before_and_after_loop_seam() {
         );
     }
 }
+
+mod warp;

@@ -140,3 +140,44 @@ fn worker_budget_reclamation_and_audio_path_no_allocation() {
     drop(worker);
     assert!(cache.is_closed());
 }
+
+#[test]
+fn warped_prefetch_and_render_never_allocate_or_free() {
+    use manifold_node::TempoMap;
+    use manifold_stream::{PagedWarp, WarpMap, WarpMode, WarpRead};
+    let worker = StreamIoWorker::new(StreamIoConfig {
+        chunk_frames: 1024,
+        ..StreamIoConfig::default()
+    })
+    .unwrap();
+    let mut cache = worker
+        .register_paged(
+            Stereo,
+            PageConfig {
+                pages: 4,
+                pinned_attack_frames: 2048,
+            },
+        )
+        .unwrap();
+    let mut warp = PagedWarp::new(2, 48000., 1024).unwrap();
+    let map = WarpMap::from_bpm(120., 48000., 8192).unwrap();
+    let span = TempoMap::constant(120., 4, 4)
+        .unwrap()
+        .span_for_block(0, 1024, 48000., None);
+    let mut l = [0.; 1024];
+    let mut r = l;
+    until(|| cache.attack_ready());
+    DEALLOCATIONS.with(|n| n.set(0));
+    ALLOCATIONS.with(|n| n.set(Some(0)));
+    for mode in [WarpMode::Varispeed, WarpMode::Wsola] {
+        assert!(warp.prefetch(&mut cache, 1024, &span, &map, mode).unwrap());
+        let report = warp
+            .process_block(&mut cache, &mut [&mut l, &mut r], 1024, &span, &map, mode)
+            .unwrap();
+        assert_eq!(report, WarpRead::default());
+        assert!(l[511] > 0.);
+    }
+    warp.reset();
+    assert_eq!(ALLOCATIONS.with(|n| n.replace(None)), Some(0));
+    assert_eq!(DEALLOCATIONS.with(Cell::get), 0);
+}

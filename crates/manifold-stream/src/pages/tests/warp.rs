@@ -1,0 +1,239 @@
+use super::*;
+use crate::{PagedWarp, WarpEngine, WarpError, WarpMap, WarpMarker, WarpMode, WarpRead};
+use manifold_node::{MeterPoint, TempoCurve, TempoMap, TempoPoint};
+
+fn markers() -> WarpMap {
+    WarpMap::new(
+        [
+            (0., 0.),
+            (1., 18000.),
+            (2., 54000.),
+            (4., 96000.),
+            (5., 97000.),
+        ]
+        .into_iter()
+        .map(|(beat, source_frame)| WarpMarker { beat, source_frame })
+        .collect(),
+        97000,
+    )
+    .unwrap()
+}
+
+#[test]
+fn paged_impulses_land_on_warp_markers_across_unequal_blocks() {
+    let map = markers();
+    let tempo = TempoMap::constant(120.0, 4, 4).unwrap();
+    let impulses = |frame| match frame {
+        0 => 0.25,
+        18000 => -0.5,
+        54000 => 0.75,
+        96000 => -1.0,
+        _ => 0.0,
+    };
+    let (mut job, mut player) = prepare(
+        Probe {
+            sample: impulses,
+            ..source(97000)
+        },
+        257,
+        6,
+        0,
+    );
+    let mut warp = PagedWarp::new(2, 48000., 511).unwrap();
+    let mut l = vec![0.; 96001];
+    let mut r = l.clone();
+    let mut first = 0;
+    for block in [1, 17, 32, 63, 128, 511].into_iter().cycle() {
+        if first == l.len() {
+            break;
+        }
+        let frames = block.min(l.len() - first);
+        let span = tempo.span_for_block(first as u64, frames, 48000., None);
+        let mode = WarpMode::Varispeed;
+        warp.prefetch(&mut player, frames, &span, &map, mode)
+            .unwrap();
+        fill(&mut job);
+        let report = warp
+            .process_block(
+                &mut player,
+                &mut [&mut l[first..], &mut r[first..]],
+                frames,
+                &span,
+                &map,
+                mode,
+            )
+            .unwrap();
+        assert_eq!(report, WarpRead::default());
+        first += frames;
+    }
+    for (output, input) in [(0, 0), (24000, 18000), (48000, 54000), (96000, 96000)] {
+        assert_eq!(l[output], impulses(input));
+        assert_eq!(r[output], -impulses(input));
+        if output > 0 {
+            assert!(l[output - 1].abs() < l[output].abs());
+        }
+        if output + 1 < l.len() {
+            assert!(l[output + 1].abs() < l[output].abs());
+        }
+    }
+}
+
+#[test]
+fn tempo_ramp_long_jump_and_loop_match_resident_render_in_both_modes() {
+    let ramp = TempoMap::new(
+        vec![
+            TempoPoint {
+                ppq: 0.,
+                bpm: 90.,
+                curve: TempoCurve::Linear,
+            },
+            TempoPoint {
+                ppq: 4.,
+                bpm: 150.,
+                curve: TempoCurve::Step,
+            },
+        ],
+        vec![MeterPoint {
+            ppq: 0.,
+            numerator: 4,
+            denominator: 4,
+        }],
+    )
+    .unwrap();
+    let tempo = TempoMap::constant(120., 4, 4).unwrap();
+    let map = markers();
+    let tone = |i: u64| ((i as f64 * 0.042).sin() * 0.45 + (i as f64 * 0.013).cos() * 0.25) as f32;
+    let source_l: Vec<_> = (0..97000).map(tone).collect();
+    let source_r: Vec<_> = source_l.iter().map(|x| -x).collect();
+    let (mut job, mut player) = prepare(
+        Probe {
+            sample: tone,
+            ..source(97000)
+        },
+        257,
+        14,
+        0,
+    );
+    let mut warp = PagedWarp::new(2, 48000., 1024).unwrap();
+    let mut resident = WarpEngine::new(2, 48000., 1024).unwrap();
+    let wrap = tempo.span_for_block(95897, 1024, 48000., Some((0., 4.)));
+    assert!(wrap.loop_wrap_sample > 0 && wrap.loop_wrap_sample < 1024);
+    for mode in [WarpMode::Varispeed, WarpMode::Wsola, WarpMode::Varispeed] {
+        for (n, span) in [
+            (511, ramp.span_for_block(19500, 511, 48000., None)),
+            (71, ramp.span_for_block(20011, 71, 48000., None)),
+            (1024, wrap),
+            (353, tempo.span_for_block(921, 353, 48000., None)),
+            (37, ramp.span_for_block(80170, 37, 48000., None)),
+        ] {
+            warp.prefetch(&mut player, n, &span, &map, mode).unwrap();
+            fill(&mut job);
+            assert!(warp.prefetch(&mut player, n, &span, &map, mode).unwrap());
+            let mut a = vec![0.; n];
+            let mut b = a.clone();
+            let mut expected_l = a.clone();
+            let mut expected_r = a.clone();
+            resident
+                .process_block(
+                    &[&source_l, &source_r],
+                    &mut [&mut expected_l, &mut expected_r],
+                    n,
+                    &span,
+                    &map,
+                    mode,
+                )
+                .unwrap();
+            let report = warp
+                .process_block(&mut player, &mut [&mut a, &mut b], n, &span, &map, mode)
+                .unwrap();
+            assert_eq!(report, WarpRead::default());
+            for i in 0..n {
+                assert_eq!(
+                    a[i], expected_l[i],
+                    "{mode:?} left frame {i}, start {}",
+                    span.start_ppq
+                );
+                assert_eq!(b[i], expected_r[i], "{mode:?} right frame {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_grains_skip_without_moving_anchors_or_replaying_stale_content() {
+    let tempo = TempoMap::constant(120., 4, 4).unwrap();
+    let map = WarpMap::from_bpm(120., 48000., 4096).unwrap();
+    let (mut job, mut player) = prepare(source(4096), 512, 6, 0);
+    let mut warp = PagedWarp::new(2, 48000., 512).unwrap();
+    let mut l = [0.; 512];
+    let mut r = l;
+    let span = tempo.span_for_block(0, 512, 48000., None);
+    let wrong = WarpMap::from_bpm(120., 48000., 4095).unwrap();
+    assert_eq!(
+        warp.prefetch(&mut player, 512, &span, &wrong, WarpMode::Varispeed),
+        Err(WarpError::OutOfBounds)
+    );
+    for mode in [WarpMode::Varispeed, WarpMode::Wsola] {
+        warp.reset();
+        let missed = warp
+            .process_block(&mut player, &mut [&mut l, &mut r], 512, &span, &map, mode)
+            .unwrap();
+        match mode {
+            WarpMode::Varispeed => assert_eq!(missed.starved_frames, 512),
+            WarpMode::Wsola => assert_eq!(missed.missed_grains, 1),
+        }
+        assert_eq!(l, [0.; 512]);
+        assert_eq!(r, [0.; 512]);
+    }
+    let span = tempo.span_for_block(512, 512, 48000., None);
+    let mode = WarpMode::Wsola;
+    warp.prefetch(&mut player, 512, &span, &map, mode).unwrap();
+    fill(&mut job);
+    let report = warp
+        .process_block(&mut player, &mut [&mut l, &mut r], 512, &span, &map, mode)
+        .unwrap();
+    assert_eq!(report, WarpRead::default());
+    assert!(l[511] > 1022. && l[511] < 1025.);
+}
+
+#[test]
+fn source_rate_belongs_to_the_map_and_wsola_refuses_unconverted_pcm() {
+    let tempo = TempoMap::constant(120., 4, 4).unwrap();
+    let map = WarpMap::from_bpm(120., 44100., 48000).unwrap();
+    let span = tempo.span_for_block(23984, 32, 48000., None);
+    let (mut job, mut player) = prepare(
+        Probe {
+            sample_rate: 44100,
+            sample: |i| if i == 22050 { 1. } else { 0. },
+            ..source(48000)
+        },
+        64,
+        2,
+        0,
+    );
+    let mut warp = PagedWarp::new(2, 48000., 32).unwrap();
+    let mut l = [0.; 32];
+    let mut r = l;
+    let mode = WarpMode::Varispeed;
+    warp.prefetch(&mut player, 32, &span, &map, mode).unwrap();
+    fill(&mut job);
+    assert_eq!(
+        warp.process_block(&mut player, &mut [&mut l, &mut r], 32, &span, &map, mode)
+            .unwrap(),
+        WarpRead::default()
+    );
+    assert_eq!(l[16], 1.);
+    assert_eq!(r[16], -1.);
+    assert_eq!(
+        warp.process_block(
+            &mut player,
+            &mut [&mut l, &mut r],
+            32,
+            &span,
+            &map,
+            WarpMode::Wsola
+        ),
+        Err(WarpError::InvalidSampleRate)
+    );
+    assert_eq!(l[16], 1.);
+}

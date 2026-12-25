@@ -34,8 +34,8 @@ pub use record::{
 };
 pub use ring::{AudioRingBuffer, AudioRingConsumer, AudioRingProducer};
 pub use warp::{
-    WSOLA_HOP_FRAMES, WSOLA_SEARCH_RADIUS, WSOLA_WINDOW_FRAMES, WarpEngine, WarpError, WarpMap,
-    WarpMarker, WarpMode,
+    PagedWarp, WSOLA_HOP_FRAMES, WSOLA_SEARCH_RADIUS, WSOLA_WINDOW_FRAMES, WarpEngine, WarpError,
+    WarpMap, WarpMarker, WarpMode, WarpRead,
 };
 pub use wav::{WavReader, WavSampleFormat, WavWriter};
 pub use worker::{
