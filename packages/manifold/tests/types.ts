@@ -352,3 +352,11 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+import { analyzeLandmarks, slicerCuts } from '../analysis.js';
+const landmarks = analyzeLandmarks([new Float32Array(2000)], 48000, {
+  sourceId: 'stem',
+  revision: '1',
+});
+const cutPositions: number[] = slicerCuts(landmarks);
+// @ts-expect-error An edit must identify the source and its revision.
+analyzeLandmarks([new Float32Array(80)], 44100, { sourceId: 'stem' });
