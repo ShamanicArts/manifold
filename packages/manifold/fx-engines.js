@@ -10,9 +10,10 @@
  * with zero audio-thread JS.
  */
 
-import { createEffect } from './device.js';
+import { audio, createDevice, createEffect } from './device.js';
 import {
   biquad,
+  controlValue,
   cvMath,
   envelopeControl,
   fixedGain,
@@ -1093,10 +1094,20 @@ export function createDynamicEqEngine(options = {}) {
     throw new RangeError(`createDynamicEqEngine supports 1..8 bands, received ${bands.length}`);
   }
 
-  const fx = createEffect({
+  if (options.externalKey !== undefined && typeof options.externalKey !== 'boolean') {
+    throw new TypeError('externalKey must be a boolean');
+  }
+  const config = {
     id: options.id ?? `manifold-dynamic-eq-${presetKey}`,
     name: options.name ?? `Manifold ${preset.label}`,
-  });
+  };
+  const fx = options.externalKey ? createDevice(config) : createEffect(config);
+  if (options.externalKey) {
+    fx.input('audio', audio.stereo);
+    fx.input('key', audio.stereo);
+    fx.output('audio', audio.stereo);
+  }
+  const detectorInput = options.externalKey ? fx.inputs.key : fx.inputs.audio;
 
   const wetDry = fx.add('wet_dry', linearBlend, { mix: options.mix ?? preset.mix });
   let chainNode = fx.inputs.audio;
@@ -1123,7 +1134,7 @@ export function createDynamicEqEngine(options = {}) {
 
     const scFilter = fx.add(`b${n}_sc`, biquad, {
       mode: 'Bandpass',
-      freqHz: band.freqHz,
+      freqHz: rawBand.detectorHz ?? band.freqHz,
       q: band.detectorQ,
       gainDb: 0,
       mix: 1,
@@ -1153,7 +1164,12 @@ export function createDynamicEqEngine(options = {}) {
       mix: 1,
     });
 
-    fx.chain(fx.inputs.audio, scFilter, detector);
+    // By default a swept band must listen at the same frequency it cuts.
+    // A separately tuned key (e.g. bass triggering a presence dip) stays fixed.
+    const center = fx.add(`b${n}_center`, controlValue, { value: band.freqHz });
+    fx.connect(center.outputs.out, eqBand.inputs.freqHz);
+    if (rawBand.detectorHz == null) fx.connect(center.outputs.out, scFilter.inputs.freqHz);
+    fx.chain(detectorInput, scFilter, detector);
     fx.connect(detector.outputs.out, computer.inputs.level);
     fx.connect(computer.outputs.gainDb, eqBand.parameters.gainDb);
 
@@ -1162,8 +1178,14 @@ export function createDynamicEqEngine(options = {}) {
 
     fx.expose(band.name, {
       [`band${n}FreqHz`]: [
-        eqBand.parameters.freqHz,
-        { label: `${band.name} Freq`, unit: 'Hz', scale: 'log' },
+        center.parameters.value,
+        {
+          label: `${band.name} Freq`,
+          unit: 'Hz',
+          scale: 'log',
+          min: eqBand.parameters.freqHz.min,
+          max: eqBand.parameters.freqHz.max,
+        },
       ],
       [`band${n}Q`]: [eqBand.parameters.q, { label: `${band.name} Q`, scale: 'log' }],
       [`band${n}ThresholdDb`]: [

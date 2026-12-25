@@ -26,6 +26,8 @@ export interface DynamicEqBandConfig {
   name?: string;
   freqHz?: number;
   q?: number;
+  /** Fixed key frequency. Omit to follow band frequency automation. */
+  detectorHz?: number;
   detectorQ?: number;
   filterMode?: 'Peak' | 'LowShelf' | 'HighShelf' | 'Lowpass' | 'Highpass' | 'Bandpass' | 'Notch';
   mode?: 'DownwardComp' | 'UpwardComp' | 'Expander' | 'Gate' | 'Limiter';
@@ -45,6 +47,8 @@ export interface DynamicEqEngineOptions {
   name?: string;
   preset?: DynamicEqPresetName;
   bands?: readonly DynamicEqBandConfig[];
+  /** Add a stereo key input in place of internal programme detection. */
+  externalKey?: boolean;
   mix?: number;
 }
 
@@ -196,4 +200,10 @@ export declare function createFrequencyShifterEngine(
 export declare function createTransientShaperEngine(
   options?: TransientShaperEngineOptions,
 ): EffectDevice;
+export declare function createDynamicEqEngine(
+  options: DynamicEqEngineOptions & { externalKey: true },
+): Device<
+  { audio: DevicePort<'audio', 'outputs'>; key: DevicePort<'audio', 'outputs'> },
+  { audio: DevicePort<'audio', 'inputs'> }
+>;
 export declare function createDynamicEqEngine(options?: DynamicEqEngineOptions): EffectDevice;
