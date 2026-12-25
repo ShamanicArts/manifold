@@ -2322,4 +2322,390 @@ mod tests {
         assert!(l[..4].iter().all(|&s| (s - 0.5).abs() < 1e-6));
         assert!(l[4..].iter().all(|&s| (s - 1.5).abs() < 1e-6));
     }
+
+    struct BurstMidiNode {
+        burst_count: usize,
+        on_process: bool,
+        phase: usize,
+        queue: Vec<(usize, EventKind)>,
+        non_empty_drains: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl BurstMidiNode {
+        fn enqueue_phase(&mut self) {
+            match self.phase {
+                0 => {
+                    // Phase 0: hold 17 distinct notes (48..65) so subsequent release/retrigger
+                    // bursts of 31, 32, or 33 events are all active in MidiMerge.
+                    for n in 48u8..65 {
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note: n,
+                                velocity: 100,
+                            },
+                        ));
+                    }
+                    self.phase = 1;
+                }
+                1 => {
+                    // Phase 1: emit `burst_count` events:
+                    // - 31: 15 (NoteOff, NoteOn) retriggers on 48..63 + 1 NoteOff(63) = 31 events
+                    // - 32: 16 (NoteOff, NoteOn) retriggers on 48..64 = 32 events
+                    // - 33: 16 (NoteOff, NoteOn) retriggers on 48..64 + 1 NoteOff(64) = 33 events
+                    let pairs = self.burst_count / 2;
+                    for i in 0..pairs {
+                        let note = 48 + i as u8;
+                        self.queue
+                            .push((0, EventKind::NoteOff { channel: 0, note }));
+                        self.queue.push((
+                            0,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note,
+                                velocity: 108,
+                            },
+                        ));
+                    }
+                    if self.burst_count % 2 == 1 {
+                        let note = 48 + pairs as u8;
+                        self.queue
+                            .push((0, EventKind::NoteOff { channel: 0, note }));
+                    }
+                    self.phase = 2;
+                }
+                _ => {
+                    // Phase 2+: no new events pushed; any queued overflow drains cleanly.
+                }
+            }
+        }
+    }
+
+    impl CustomNode for BurstMidiNode {
+        fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {
+            if self.on_process {
+                self.enqueue_phase();
+            }
+        }
+
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+
+        fn send_event(&mut self, event: EventKind) {
+            if !self.on_process
+                && matches!(event, EventKind::NoteOn { velocity, .. } if velocity > 0)
+            {
+                self.enqueue_phase();
+            }
+        }
+
+        fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+            let n = self.queue.len().min(out.len());
+            if n > 0 {
+                self.non_empty_drains
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            out[..n].copy_from_slice(&self.queue[..n]);
+            self.queue.drain(..n);
+            n
+        }
+
+        fn reset(&mut self) {
+            self.phase = 0;
+            self.queue.clear();
+        }
+    }
+
+    struct BurstMidiFactory {
+        spec: CustomNodeSpec,
+        non_empty_drains: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl BurstMidiFactory {
+        fn new(
+            type_id: &str,
+            with_midi_input: bool,
+            non_empty_drains: Arc<std::sync::atomic::AtomicUsize>,
+        ) -> Self {
+            Self {
+                spec: CustomNodeSpec {
+                    type_id: type_id.into(),
+                    display_name: "Burst MIDI Node".into(),
+                    version: "0.1.0".into(),
+                    inputs: if with_midi_input {
+                        vec![CustomPortSpec::midi("midi")]
+                    } else {
+                        vec![]
+                    },
+                    outputs: vec![CustomPortSpec::midi("midi")],
+                    parameters: vec![],
+                },
+                non_empty_drains,
+            }
+        }
+    }
+
+    impl CustomNodeFactory for BurstMidiFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+
+        fn prepare(
+            &self,
+            config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            let burst_count = config.get_f32("burst_count").unwrap_or(32.0) as usize;
+            let on_process = config.get_f32("on_process").unwrap_or(1.0) >= 0.5;
+            Ok(Box::new(BurstMidiNode {
+                burst_count,
+                on_process,
+                phase: 0,
+                queue: Vec::new(),
+                non_empty_drains: Arc::clone(&self.non_empty_drains),
+            }))
+        }
+    }
+
+    #[test]
+    fn custom_midi_31_32_33_event_drain_boundaries_preserve_exact_releases() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gen_drains = Arc::new(AtomicUsize::new(0));
+        let resp_drains = Arc::new(AtomicUsize::new(0));
+        let mut reg = NodeRegistry::new();
+        reg.register(BurstMidiFactory::new(
+            "test/burst-gen",
+            false,
+            Arc::clone(&gen_drains),
+        ))
+        .unwrap();
+        reg.register(BurstMidiFactory::new(
+            "test/burst-resp",
+            true,
+            Arc::clone(&resp_drains),
+        ))
+        .unwrap();
+        let gen_spec = Arc::new(reg.get("test/burst-gen").unwrap().spec().clone());
+        let resp_spec = Arc::new(reg.get("test/burst-resp").unwrap().spec().clone());
+        let zeros = [0.0f32; 64];
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+
+        let expected_burst = |burst_count: usize| -> Vec<EventKind> {
+            let mut v = Vec::with_capacity(burst_count);
+            let pairs = burst_count / 2;
+            for i in 0..pairs {
+                let note = 48 + i as u8;
+                v.push(EventKind::NoteOff { channel: 0, note });
+                v.push(EventKind::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity: 108,
+                });
+            }
+            if burst_count % 2 == 1 {
+                v.push(EventKind::NoteOff {
+                    channel: 0,
+                    note: 48 + pairs as u8,
+                });
+            }
+            v
+        };
+
+        // Test BOTH 32-slot drain paths in `execute.rs`:
+        // - `on_process = true`  -> block-level `custom_midi[32]`
+        // - `on_process = false` -> event-driven `custom_buf[32]` inside `drain_midi_stack`
+        for on_process in [true, false] {
+            for burst_count in [31usize, 32, 33] {
+                let cfg = CustomNodeConfig::new()
+                    .with("burst_count", burst_count as f64)
+                    .with("on_process", if on_process { 1.0 } else { 0.0 });
+                let graph = if on_process {
+                    GraphDescription {
+                        nodes: vec![
+                            NodeSpec {
+                                id: 1,
+                                kind: NodeKind::Custom {
+                                    spec: gen_spec.clone(),
+                                    config: cfg,
+                                },
+                            },
+                            NodeSpec {
+                                id: 2,
+                                kind: NodeKind::MidiMerge,
+                            },
+                            NodeSpec {
+                                id: 3,
+                                kind: NodeKind::MidiOutput,
+                            },
+                            NodeSpec {
+                                id: 4,
+                                kind: NodeKind::Output,
+                            },
+                        ],
+                        connections: vec![
+                            Connection {
+                                from: 1,
+                                output_port: 0,
+                                to: 2,
+                                input_port: 0,
+                            },
+                            Connection {
+                                from: 2,
+                                output_port: 0,
+                                to: 3,
+                                input_port: 0,
+                            },
+                        ],
+                    }
+                } else {
+                    GraphDescription {
+                        nodes: vec![
+                            NodeSpec {
+                                id: 1,
+                                kind: NodeKind::MidiInput,
+                            },
+                            NodeSpec {
+                                id: 2,
+                                kind: NodeKind::Custom {
+                                    spec: resp_spec.clone(),
+                                    config: cfg,
+                                },
+                            },
+                            NodeSpec {
+                                id: 3,
+                                kind: NodeKind::MidiMerge,
+                            },
+                            NodeSpec {
+                                id: 4,
+                                kind: NodeKind::MidiOutput,
+                            },
+                            NodeSpec {
+                                id: 5,
+                                kind: NodeKind::Output,
+                            },
+                        ],
+                        connections: vec![
+                            Connection {
+                                from: 1,
+                                output_port: 0,
+                                to: 2,
+                                input_port: 0,
+                            },
+                            Connection {
+                                from: 2,
+                                output_port: 0,
+                                to: 3,
+                                input_port: 0,
+                            },
+                            Connection {
+                                from: 3,
+                                output_port: 0,
+                                to: 4,
+                                input_port: 0,
+                            },
+                        ],
+                    }
+                };
+                let mut plan = graph
+                    .compile_with_registry(48_000.0, 64, true, None, &reg)
+                    .unwrap();
+
+                // Use offset 0 so all block outputs stay strictly monotonic (mid-block split
+                // `render_audio_span` hardcoded `drain_midi_stack(0)` is tracked for separate core fix).
+                let trig = [TimedEvent {
+                    offset: 0,
+                    node: 1,
+                    kind: EventKind::NoteOn {
+                        channel: 0,
+                        note: 36,
+                        velocity: 100,
+                    },
+                }];
+
+                let mut step = |p: &mut crate::graph::ExecutionPlan| -> Vec<(usize, EventKind)> {
+                    if on_process {
+                        p.process([&zeros, &zeros], [&mut l, &mut r]);
+                    } else {
+                        p.process_with_events([&zeros, &zeros], [&mut l, &mut r], &trig)
+                            .unwrap();
+                    }
+                    let evs: Vec<(usize, EventKind)> = p
+                        .midi_output_events()
+                        .iter()
+                        .map(|e| (e.offset, e.kind))
+                        .collect();
+                    assert!(
+                        evs.windows(2).all(|w| w[0].0 <= w[1].0),
+                        "MIDI output timestamps must stay monotonically non-decreasing"
+                    );
+                    evs
+                };
+
+                let drain_counter = if on_process {
+                    &gen_drains
+                } else {
+                    &resp_drains
+                };
+
+                // Block 0: 17 initial NoteOns (48..65).
+                let b0 = step(&mut plan);
+                assert_eq!(b0.len(), 17);
+                drain_counter.store(0, Ordering::Relaxed);
+
+                // Block 1: burst of 31, 32, or 33 events.
+                let b1 = step(&mut plan);
+                // Block 2: drain any overflow event beyond 32-slot buffer.
+                let b2 = step(&mut plan);
+                // Block 3: must be strictly empty (no duplicated releases).
+                let b3 = step(&mut plan);
+                let drains_used = drain_counter.load(Ordering::Relaxed);
+
+                let expected = expected_burst(burst_count);
+                if burst_count <= 32 {
+                    assert_eq!(
+                        drains_used, 1,
+                        "on_process={on_process} burst={burst_count}: must fit in exactly 1 drain call"
+                    );
+                    assert_eq!(
+                        b1.len(),
+                        burst_count,
+                        "on_process={on_process} burst={burst_count}: must drain all {burst_count} in 1 call"
+                    );
+                    let b1_kinds: Vec<EventKind> = b1.iter().map(|&(_, k)| k).collect();
+                    assert_eq!(b1_kinds, expected);
+                    assert!(
+                        b2.is_empty(),
+                        "on_process={on_process} burst={burst_count}: zero spillover expected"
+                    );
+                } else if on_process {
+                    // Block-level 33-event overflow (> 32-slot `custom_midi`): 2 drains across
+                    // blocks 1 (32 events) and 2 (1 queued NoteOff(64)) — zero missing or duplicated.
+                    assert_eq!(drains_used, 2);
+                    let b1_kinds: Vec<EventKind> = b1.iter().map(|&(_, k)| k).collect();
+                    let b2_kinds: Vec<EventKind> = b2.iter().map(|&(_, k)| k).collect();
+                    assert_eq!(b1_kinds, expected[..32]);
+                    assert_eq!(b2_kinds, expected[32..]);
+                } else {
+                    // Event-driven 33-event overflow (> 32-slot `custom_buf`): 2 drains inside
+                    // block 1 (32 via `custom_buf`, remaining 1 via post-`process()` `custom_midi`)
+                    // — zero missing or duplicated releases!
+                    assert_eq!(drains_used, 2);
+                    let b1_kinds: Vec<EventKind> = b1.iter().map(|&(_, k)| k).collect();
+                    assert_eq!(b1_kinds, expected);
+                    assert!(b2.is_empty());
+                }
+                assert!(
+                    b3.is_empty(),
+                    "on_process={on_process} burst={burst_count}: block 3 must emit zero duplicate releases"
+                );
+            }
+        }
+    }
 }
