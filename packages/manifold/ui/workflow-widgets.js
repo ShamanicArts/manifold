@@ -1581,7 +1581,7 @@ export function mountPresetBar(element, spec = {}) {
           const tag = document.createElement('span');
           tag.textContent = p.category;
           tag.style.fontSize = '9.5px';
-          tag.style.color = 'var(--mf-text-dim)';
+          tag.style.color = isCurrent ? 'var(--mf-text)' : 'var(--mf-text-muted)';
           tag.style.fontFamily = 'var(--mf-mono)';
           item.append(n, tag);
           item.addEventListener('click', () => {

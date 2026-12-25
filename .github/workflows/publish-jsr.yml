@@ -213,6 +213,7 @@ jobs:
           tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
 
       - name: Upload prebuilt shell archive to GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
