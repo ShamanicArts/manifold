@@ -75,6 +75,31 @@ On [bec79d89](https://github.com/ShamanicArts/manifold/commit/bec79d89) the comb
 
 Host renders used offline scheduling through the real-time entry point. They do not certify live deadlines, editor interaction, commercial DAW behaviour, macOS or Windows VST3 loading or an Apple AUv3 host. The private browser player separately uses six live Rust instruments. Its VST3 panel plays recordings. The browser source archive pins the player build at [f8bb81af](https://github.com/ShamanicArts/manifold/commit/f8bb81af).
 
+## Final combined verification
+
+At [193fce09](https://github.com/ShamanicArts/manifold/commit/193fce09c182988f2fd26e6aa2f2ad3d0c646e03), all implementation heads through [#115](https://github.com/ShamanicArts/manifold/pull/115) were present. On Linux, 1,173 Rust tests and 8 documentation tests passed across 18 crates, with 3 documentation examples ignored. The 362 web tests, formatting and strict Clippy passed. The original [#53](https://github.com/ShamanicArts/manifold/pull/53) checkout at f99b50c9 independently passed 253 web tests and formatting. These are local results. Use the PR checks for the current cross-platform status.
+
+The last change came from exporting Keel with declared audio buses. OfflineRenderer rejected an otherwise valid stereo graph. [#115](https://github.com/ShamanicArts/manifold/pull/115) prepares the required silent inputs and output routing before processing. Mono export can use one mono bus or downmix a stereo bus. Stereo export uses one stereo bus. Ambiguous output layouts are rejected before opening the destination. Across the complete instrument, the wheel-driven bow and the isolated bow, the fixed 12-second release and the −90 and −120 dBFS stops each produced byte-identical WAV files with declared outputs and legacy bindings.
+
+To repeat the combined checks from this integration snapshot, use the repository toolchain and install the normal web and package dependencies. The actual CLAP binary must be built before running the host test. The commands below assume Linux and a dedicated target directory.
+
+```bash
+export CARGO_TARGET_DIR="$PWD/target"
+set -- -p manifold-blood -p manifold-core -p manifold-host-clap -p manifold-io \
+  -p manifold-native -p manifold-node -p manifold-pack-compose -p manifold-pack-daw \
+  -p manifold-pack-fx -p manifold-pack-looper -p manifold-pack-sampler \
+  -p manifold-pack-spatial -p manifold-pack-spectral -p manifold-pack-synth \
+  -p manifold-pack-tape -p manifold-services -p manifold-stream -p manifold-web
+cargo build -p manifold-clap --no-default-features --features all-packs,export-symbols
+export MANIFOLD_CLAP_LIB="$CARGO_TARGET_DIR/debug/libmanifold_clap.so"
+cargo fmt --all --check
+cargo test --no-fail-fast --lib --tests "$@"
+cargo clippy "$@" --all-targets -- -D warnings
+cargo test --doc "$@"
+node --test --test-concurrency=1 web/tests/*.test.js
+npm --prefix web run format:check
+```
+
 ## Individual changes
 
 The table records review snapshots. Open the PR to see live status, approvals and subsequent commits. The head hashes can differ from the original instrument builds above.
@@ -143,3 +168,4 @@ The table records review snapshots. Open the PR to see live status, approvals an
 | [#112](https://github.com/ShamanicArts/manifold/pull/112) | D07 · Add peak and power envelopes with independent and linked stereo outputs | [`4dd4168a`](https://github.com/ShamanicArts/manifold/commit/4dd4168a9383218905a3dbda5cce01dcd1b1c273) |
 | [#113](https://github.com/ShamanicArts/manifold/pull/113) | O10 · Restore bass pitch without shifting the upper bowed register | [`141f84db`](https://github.com/ShamanicArts/manifold/commit/141f84db26bbeb25916a0bb0403d6c6ef0df856a) |
 | [#114](https://github.com/ShamanicArts/manifold/pull/114) | O14 · Let bowed notes decay past the cached offline tail estimate | [`2bb94bb1`](https://github.com/ShamanicArts/manifold/commit/2bb94bb19863ddc436c863d693e76f7aec22e32c) |
+| [#115](https://github.com/ShamanicArts/manifold/pull/115) | Honor declared main output buses during offline bounce | [`2280c2cc`](https://github.com/ShamanicArts/manifold/commit/2280c2cc396a4f88435ed614334aa37452e4e463) |
