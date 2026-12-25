@@ -78,7 +78,12 @@ unsafe extern "C" {
         meta_ptr: *const f32,
         meta_len: usize,
     ) -> u32;
-    fn ext_drain_midi(handle: u32, out_words: *mut u32, max_events: usize) -> usize;
+    fn ext_drain_midi(
+        handle: u32,
+        out_words: *mut u32,
+        max_events: usize,
+        offsets: *mut u32,
+    ) -> usize;
 }
 
 // Native fallback bridge (allows full native unit tests via ModuleHost).
@@ -244,6 +249,7 @@ mod native_bridge {
         handle: u32,
         out_words: *mut u32,
         max_events: usize,
+        offsets: *mut u32,
     ) -> usize {
         NATIVE_HOST.with_borrow_mut(|h| {
             let count = h.drain_midi(handle, max_events);
@@ -254,6 +260,9 @@ mod native_bridge {
                         out_words,
                         count * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT,
                     );
+                    if !offsets.is_null() {
+                        std::ptr::copy_nonoverlapping(h.midi_out_offsets_ptr(), offsets, count);
+                    }
                 }
             }
             count
@@ -523,6 +532,17 @@ impl CustomNode for DynamicWasmNode {
     }
 
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let mut scratch =
+            [(0, 0, EventKind::AllNotesOff); manifold_core::node_abi::MAX_MIDI_OUT_EVENTS];
+        let len = out.len().min(scratch.len());
+        let count = self.drain_midi_output_timed(&mut scratch[..len]);
+        for (dst, &(port, _, event)) in out.iter_mut().zip(&scratch[..count]) {
+            *dst = (port, event);
+        }
+        count
+    }
+
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
         let cap = out.len().min(manifold_core::node_abi::MAX_MIDI_OUT_EVENTS);
         if cap == 0 {
             return 0;
@@ -530,9 +550,14 @@ impl CustomNode for DynamicWasmNode {
         let mut words = [0u32;
             manifold_core::node_abi::MAX_MIDI_OUT_EVENTS
                 * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT];
-        let count = unsafe { ext_drain_midi(self.handle, words.as_mut_ptr(), cap) }.min(cap);
+        // Older bridges ignore the optional final argument. A new buffer
+        // initialized to zero gives their events the historical block start.
+        let mut offsets = [0u32; manifold_core::node_abi::MAX_MIDI_OUT_EVENTS];
+        let count =
+            unsafe { ext_drain_midi(self.handle, words.as_mut_ptr(), cap, offsets.as_mut_ptr()) }
+                .min(cap);
         let mut written = 0usize;
-        for i in 0..count {
+        for (i, &offset) in offsets[..count].iter().enumerate() {
             let base = i * manifold_core::node_abi::MIDI_OUT_WORDS_PER_EVENT;
             let port = words[base] as usize;
             let kind = words[base + 1];
@@ -541,7 +566,7 @@ impl CustomNode for DynamicWasmNode {
             let c = words[base + 4];
             let value = f32::from_bits(words[base + 5]);
             if let Some(ev) = manifold_core::node_abi::decode_event(kind, a, b, c, value) {
-                out[written] = (port, ev);
+                out[written] = (port, offset as usize, ev);
                 written += 1;
             }
         }

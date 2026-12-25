@@ -110,6 +110,7 @@ class PreparedNodeModules {
       entry.buffer = buffer;
       entry.f32 = new Float32Array(buffer);
       entry.u8 = new Uint8Array(buffer);
+      entry.u32 = new Uint32Array(buffer);
     }
     return entry;
   }
@@ -308,17 +309,24 @@ class PreparedNodeModules {
         const slot = this.slots.get(handle);
         if (slot) slot.mod.manifold_node_send_event(slot.local, kind, a, b, c, value);
       },
-      ext_drain_midi: (handle, outPtr, maxEvents) => {
+      ext_drain_midi: (handle, outPtr, maxEvents, offsetsPtr) => {
         const slot = this.slots.get(handle);
         if (!slot || typeof slot.mod.manifold_node_drain_midi !== 'function') return 0;
         const count = slot.mod.manifold_node_drain_midi(slot.local, maxEvents) >>> 0;
-        if (!count) return 0;
+        if (!count || count > maxEvents) return 0;
         this.syncCore();
-        const modU32 = new Uint32Array(slot.mod.memory.buffer);
+        const modU32 = this.views(slot.entry).u32;
         const src = slot.mod.manifold_node_midi_out_ptr() >>> 2;
         const dst = outPtr >>> 2;
         const words = count * 6;
         for (let i = 0; i < words; i++) this.coreU32[dst + i] = modU32[src + i];
+        if (offsetsPtr && typeof slot.mod.manifold_node_midi_out_offsets_ptr === 'function') {
+          const times = slot.mod.manifold_node_midi_out_offsets_ptr() >>> 2;
+          const offsets = offsetsPtr >>> 2;
+          if (times && times + count <= modU32.length) {
+            for (let i = 0; i < count; i++) this.coreU32[offsets + i] = modU32[times + i];
+          }
+        }
         return count;
       },
       ext_reset: (handle) => {

@@ -28,37 +28,46 @@ test('prepared banks reject oversized or missing resources before changing a dev
   assert.throws(() => trackerSlot(a, { instrument: 'voice', slot: 'C' }), /slot/);
 });
 
-test('a real MIDI Clip resource survives lowering and waits for the grid in Wasm', async () => {
-  const d = createInstrument({ id: 'launch-test', name: 'Launch' });
-  // The dynamic v1 bridge drains untimed MIDI, so align this integration
-  // test to its 128-frame blocks. Rust tests cover off-block scheduling.
-  const clip = d.add('clip', midiClip, { preset: 'Custom', tempo: 117.1875 });
-  clip.resource(trackerBank(a, b, options));
-  const v = d.add('voice', voiceSynth, {
-    waveform: 'sine',
-    attack: 0.002,
-    decay: 0.03,
-    sustain: 1,
-    release: 0.01,
+// 24,000 lands halfway through a 128-frame callback. 24,576 is aligned.
+for (const [tempo, grid] of [
+  [120, 24000],
+  [117.1875, 24576],
+]) {
+  test(`a prepared MIDI Clip changes on the exact launch grid at frame ${grid}`, async () => {
+    const d = createInstrument({ id: 'launch-test', name: 'Launch' });
+    const clip = d.add('clip', midiClip, { preset: 'Custom', tempo });
+    clip.resource(trackerBank(a, b, options));
+    const v = d.add('voice', voiceSynth, {
+      waveform: 'sine',
+      attack: 0.002,
+      decay: 0.03,
+      sustain: 1,
+      release: 0.01,
+    });
+    d.connect(clip.outputs.midi, v.inputs.midi);
+    d.connect(v, d.outputs.audio);
+    d.expose({ launch: clip.parameters.patternSlot });
+    const project = JSON.parse(d.toProjectJson());
+    const run = async (automation) =>
+      (await renderDevice(project, { seconds: 0.81, notes: [], automation })).outputs[0];
+    const steady = await run([]);
+    const request = { time: 0.256, control: 'launch', value: 'B' };
+    const switched = await run([request]);
+    const cancelled = await run([request, { time: 0.48, control: 'launch', value: 'A' }]);
+    assert.ok(steady.some((x) => Math.abs(x) > 0.01));
+    assert.deepEqual(switched.slice(0, grid), steady.slice(0, grid));
+    const firstDifference = switched.findIndex((sample, i) => sample !== steady[i]);
+    assert.ok(
+      firstDifference >= grid && firstDifference <= grid + 1,
+      `first change at ${firstDifference}`,
+    );
+    assert.deepEqual(cancelled, steady);
+    const crossings = (x) =>
+      x.slice(28800, 33600).reduce((n, s, i, samples) => n + (s > 0 && samples[i - 1] <= 0), 0);
+    assert.ok(Math.abs(crossings(steady) - 20) <= 1);
+    assert.ok(Math.abs(crossings(switched) - 78) <= 1);
   });
-  d.connect(clip.outputs.midi, v.inputs.midi);
-  d.connect(v, d.outputs.audio);
-  d.expose({ launch: clip.parameters.patternSlot });
-  const project = JSON.parse(d.toProjectJson());
-  const run = async (automation) =>
-    (await renderDevice(project, { seconds: 0.81, notes: [], automation })).outputs[0];
-  const steady = await run([]);
-  const request = { time: 0.256, control: 'launch', value: 'B' };
-  const switched = await run([request]);
-  const cancelled = await run([request, { time: 0.48, control: 'launch', value: 'A' }]);
-  assert.ok(steady.some((x) => Math.abs(x) > 0.01));
-  assert.deepEqual(switched.slice(0, 24576), steady.slice(0, 24576));
-  assert.deepEqual(cancelled, steady);
-  const crossings = (x) =>
-    x.slice(28800, 33600).reduce((n, s, i, samples) => n + (s > 0 && samples[i - 1] <= 0), 0);
-  assert.ok(Math.abs(crossings(steady) - 20) <= 1);
-  assert.ok(Math.abs(crossings(switched) - 78) <= 1);
-});
+}
 
 test('persistent slot refreshes keep the full bank when reopened', async () => {
   const d = createInstrument({ id: 'bank-restore', name: 'Bank restore' });
