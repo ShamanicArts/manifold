@@ -660,3 +660,14 @@ export {
   createFrequencyShifterEngine,
   createTransientShaperEngine,
 } from './fx-engines.js';
+
+export {
+  PHASER_PRESETS,
+  CHORUS_PRESETS,
+  FLANGER_PRESETS,
+  TIME_SCRUB_PRESETS,
+  createPhaserEngine,
+  createChorusEngine,
+  createFlangerEngine,
+  createTimeScrubEngine,
+} from './modulation-engines.js';

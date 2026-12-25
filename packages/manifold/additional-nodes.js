@@ -1330,4 +1330,33 @@ export const ADDITIONAL_NODES = {
       { id: 3, label: 'Invert', choices: ['Normal', 'Invert'] },
     ],
   },
+  'delay-tap': {
+    label: 'Delay tap',
+    parameters: [
+      { id: 0, label: 'Delay', unit: 'ms' },
+      { id: 1, label: 'Mode', choices: ['Varispeed', 'Crossfade'] },
+      { id: 2, label: 'Smooth', unit: 'ms' },
+      { id: 3, label: 'Freeze', choices: ['Off', 'On'] },
+      { id: 4, label: 'Mix' },
+    ],
+  },
+  'micro-looper': {
+    label: 'Micro looper',
+    parameters: [
+      { id: 0, label: 'Loop', unit: 'ms' },
+      { id: 1, label: 'Speed' },
+      { id: 2, label: 'Freeze', choices: ['Off', 'On'] },
+      { id: 3, label: 'Crossfade' },
+      { id: 4, label: 'Mix' },
+    ],
+  },
+  'spectral-freeze': {
+    label: 'Spectral freeze',
+    parameters: [
+      { id: 0, label: 'Freeze', choices: ['Off', 'On'] },
+      { id: 1, label: 'Decay' },
+      { id: 2, label: 'Tilt', unit: 'dB' },
+      { id: 3, label: 'Mix' },
+    ],
+  },
 };

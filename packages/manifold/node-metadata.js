@@ -759,4 +759,19 @@ export const NODE_METADATA = {
     description:
       'Per-sample hysteretic CV comparator with configurable high/low thresholds and refractory blanking window, outputting gate, rise, and fall triggers.',
   },
+  'delay-tap': {
+    category: 'Time & Space',
+    description:
+      'Atomic CV-addressed fractional circular delay and scrub buffer with Varispeed (cubic Hermite) and Crossfade modes, stereo parameter modulation, and ring freeze.',
+  },
+  'micro-looper': {
+    category: 'Time & Space',
+    description:
+      'Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, and freeze hold.',
+  },
+  'spectral-freeze': {
+    category: 'Spectral & Additive',
+    description:
+      'Phase-coherent 512-point 4x Hann COLA STFT spectral freezer and bin-persistence smear with brightness tilt and latency-compensated dry/wet mix.',
+  },
 };

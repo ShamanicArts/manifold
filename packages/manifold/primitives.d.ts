@@ -83,6 +83,8 @@ export const cvSelect: AuthorPrimitive<'cv-select'>;
 export const dcBlocker: AuthorPrimitive<'dc-blocker'>;
 /** Manifold DSP primitive `delay`. Inputs: audio(audio), cv(control). Outputs: out(audio). Parameters: timeMs, feedback, mix, cvDepthMs. */
 export const delay: AuthorPrimitive<'delay'>;
+/** Manifold DSP primitive `delay-tap`. Inputs: audio(audio). Outputs: out(audio). Parameters: delayMs, mode, smoothMs, freeze, mix. */
+export const delayTap: AuthorPrimitive<'delay-tap'>;
 /** Manifold DSP primitive `diffuser`. Inputs: audio(audio). Outputs: out(audio). Parameters: size, diffusion, stages, modRateHz, modDepth, width, mix, warp, …. */
 export const diffuser: AuthorPrimitive<'diffuser'>;
 /** Manifold DSP primitive `distortion`. Inputs: audio(audio). Outputs: out(audio). Parameters: drive, wetMix, output. */
@@ -169,6 +171,8 @@ export const mainVoiceBank: AuthorPrimitive<'main-voice-bank'>;
 export const markovMelody: AuthorPrimitive<'markov-melody'>;
 /** Manifold DSP primitive `membrane-drum`. Inputs: midi(midi). Outputs: out(audio). Parameters: pitchHz, decayS, pitchDrop, pitchDecayMs, strikePos, hardness, inharmonic, snareBuzz, …. */
 export const membraneDrum: AuthorPrimitive<'membrane-drum'>;
+/** Manifold DSP primitive `micro-looper`. Inputs: audio(audio). Outputs: out(audio). Parameters: loopMs, speed, freeze, crossfade, mix. */
+export const microLooper: AuthorPrimitive<'micro-looper'>;
 /** Manifold DSP primitive `microtonal-mapper`. Inputs: midi(midi). Outputs: midi(midi), freqHz(control), gate(control). Parameters: tuning, refNote, refHz, bendRange, mpeRotate. */
 export const microtonalMapper: AuthorPrimitive<'microtonal-mapper'>;
 /** Manifold DSP primitive `mid-side`. Inputs: audio(audio). Outputs: out(audio). Parameters: mode, width. */
@@ -301,6 +305,8 @@ export const slewAudio: AuthorPrimitive<'slew-audio'>;
 export const slewControl: AuthorPrimitive<'slew-control'>;
 /** Manifold DSP primitive `spatial-panner`. Inputs: audio(audio). Outputs: audio(audio). Parameters: azimuth, elevation, distance, rolloff, airAbsorption, occlusion, doppler, binaural. */
 export const spatialPanner: AuthorPrimitive<'spatial-panner'>;
+/** Manifold DSP primitive `spectral-freeze`. Inputs: audio(audio). Outputs: out(audio). Parameters: freeze, decay, tiltDb, mix. */
+export const spectralFreeze: AuthorPrimitive<'spectral-freeze'>;
 /** Manifold DSP primitive `spectral-smear`. Inputs: audio(audio), detectedHz(control), smearCv(control), morphCv(control). Outputs: out(audio). Parameters: smear, morph, loopMs, decay, mix, freeze. */
 export const spectralSmear: AuthorPrimitive<'spectral-smear'>;
 /** Manifold DSP primitive `spectrum-analyzer`. Inputs: audio(audio). Outputs: out(audio). Parameters: sensitivity, smoothing, floorDb. */

@@ -319,4 +319,10 @@ export interface NamedParameters {
   'quadrature-osc': 'freqHz' | 'phase' | 'level';
   /** highThreshold [-10..10, def 0.6], lowThreshold [-10..10, def 0.4], refractoryMs [0..1000, def 0], invert [int 0..1, def 0] */
   'schmitt-trigger': 'highThreshold' | 'lowThreshold' | 'refractoryMs' | 'invert';
+  /** delayMs [0..4000, def 20], mode [int 0..1, def 0], smoothMs [0.1..200, def 8], freeze [int 0..1, def 0], mix [0..1, def 1] */
+  'delay-tap': 'delayMs' | 'mode' | 'smoothMs' | 'freeze' | 'mix';
+  /** loopMs [1..500, def 40], speed [-2..4, def 1], freeze [int 0..1, def 0], crossfade [0.02..0.5, def 0.2], mix [0..1, def 1] */
+  'micro-looper': 'loopMs' | 'speed' | 'freeze' | 'crossfade' | 'mix';
+  /** freeze [int 0..1, def 0], decay [0..0.995, def 0.85], tiltDb [-12..12, def 0], mix [0..1, def 1] */
+  'spectral-freeze': 'freeze' | 'decay' | 'tiltDb' | 'mix';
 }

@@ -1501,12 +1501,103 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(pitch_detector_factory())?;
     registry.register_or_match(pitch_sync_mangler_factory())?;
     registry.register_or_match(sine_bank_factory())?;
+    registry.register_or_match(spectral_freeze_factory())?;
     registry.register_or_match(spectral_smear_factory())?;
     registry.register_or_match(spectrum_analyzer_factory())?;
     registry.register_or_match(temporal_resynth_factory())?;
     registry.register_or_match(three_band_eq_factory())?;
     registry.register_or_match(vocoder_factory())?;
     Ok(())
+}
+
+struct SpectralFreezeNode {
+    inner: crate::spectral_freeze::SpectralFreeze,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+}
+
+impl CustomNode for SpectralFreezeNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let n = frames
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(self.scratch_l.len());
+        if n == 0 {
+            return;
+        }
+        self.inner.process_planar(
+            [&input[0][..n], &input[1][..n]],
+            [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
+        );
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            let m = n.min(out_l.len()).min(out_r.len());
+            out_l[..m].copy_from_slice(&self.scratch_l[..m]);
+            out_r[..m].copy_from_slice(&self.scratch_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.inner.latency_samples()
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.inner.tail_samples())
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+pub struct SpectralFreezeFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for SpectralFreezeFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(SpectralFreezeNode {
+            inner: crate::spectral_freeze::SpectralFreeze::new(sr),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+        }))
+    }
+}
+
+pub fn spectral_freeze_factory() -> SpectralFreezeFactory {
+    let d = crate::spectral_freeze::DEFAULTS;
+    SpectralFreezeFactory(CustomNodeSpec {
+        type_id: "manifold/spectral-freeze".into(),
+        display_name: "Spectral Freeze".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "freeze", 0.0, 1.0, d[0], true),
+            param(1, "decay", 0.0, 0.995, d[1], false),
+            param(2, "tiltDb", -12.0, 12.0, d[2], false),
+            param(3, "mix", 0.0, 1.0, d[3], false),
+        ],
+    })
 }
 
 #[cfg(all(feature = "module", target_arch = "wasm32"))]
@@ -1531,6 +1622,7 @@ manifold_node::export_node_module!(
         n.set_parameter(0, 5.0);
     }),
     crate::warm::warm(sine_bank_factory),
+    crate::warm::warm(spectral_freeze_factory),
     crate::warm::warm_with(spectral_smear_factory, |n| {
         n.set_parameter(0, 0.5);
         n.set_parameter(1, 0.5);

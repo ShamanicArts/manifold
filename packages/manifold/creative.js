@@ -114,6 +114,10 @@ export {
   createChannelStripEngine,
   createFrequencyShifterEngine,
   createTransientShaperEngine,
+  createPhaserEngine,
+  createChorusEngine,
+  createFlangerEngine,
+  createTimeScrubEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,
@@ -124,5 +128,9 @@ export {
   CHANNEL_STRIP_PRESETS,
   FREQUENCY_SHIFTER_PRESETS,
   TRANSIENT_SHAPER_PRESETS,
+  PHASER_PRESETS,
+  CHORUS_PRESETS,
+  FLANGER_PRESETS,
+  TIME_SCRUB_PRESETS,
 } from './engines.js';
 export { createRack } from './rack.js';

@@ -1287,4 +1287,24 @@ export const PARAMETER_NAMES = {
     2: 'refractoryMs',
     3: 'invert',
   },
+  'delay-tap': {
+    0: 'delayMs',
+    1: 'mode',
+    2: 'smoothMs',
+    3: 'freeze',
+    4: 'mix',
+  },
+  'micro-looper': {
+    0: 'loopMs',
+    1: 'speed',
+    2: 'freeze',
+    3: 'crossfade',
+    4: 'mix',
+  },
+  'spectral-freeze': {
+    0: 'freeze',
+    1: 'decay',
+    2: 'tiltDb',
+    3: 'mix',
+  },
 };

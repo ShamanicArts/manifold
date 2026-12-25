@@ -68,6 +68,10 @@ export {
   createChannelStripEngine,
   createFrequencyShifterEngine,
   createTransientShaperEngine,
+  createPhaserEngine,
+  createChorusEngine,
+  createFlangerEngine,
+  createTimeScrubEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,
@@ -78,6 +82,10 @@ export {
   CHANNEL_STRIP_PRESETS,
   FREQUENCY_SHIFTER_PRESETS,
   TRANSIENT_SHAPER_PRESETS,
+  PHASER_PRESETS,
+  CHORUS_PRESETS,
+  FLANGER_PRESETS,
+  TIME_SCRUB_PRESETS,
 } from './engines.js';
 export type {
   ReverbPresetName,
@@ -100,6 +108,14 @@ export type {
   ChannelStripEngineOptions,
   FrequencyShifterEngineOptions,
   TransientShaperEngineOptions,
+  PhaserPresetName,
+  ChorusPresetName,
+  FlangerPresetName,
+  TimeScrubPresetName,
+  PhaserEngineOptions,
+  ChorusEngineOptions,
+  FlangerEngineOptions,
+  TimeScrubEngineOptions,
 } from './engines.js';
 export { createRack } from './rack.js';
 export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';

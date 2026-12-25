@@ -1,7 +1,7 @@
 //! Dual-character pre-chain vocal and harmonic audio smear (`manifold/spectral-smear`).
 //!
 //! Continuously morphs (`morph: 0..1`) between two click-free smear engines:
-//! - **0.0 — Pitch-Locked Micro-Loop (*I Wish* style):** captures stereo input
+//! - **0.0 — Pitch-Locked Micro-Loop:** captures stereo input
 //!   anchored to the rising zero-crossing preceding the local positive peak
 //!   (`detectedHz` pitch-synced or `loopMs` fallback) and crossfades dual Hann
 //!   loop heads so even a short drum transient stretches cleanly into a pitched tone.

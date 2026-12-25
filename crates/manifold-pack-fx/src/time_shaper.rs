@@ -1,8 +1,8 @@
 //! Real-time varispeed time-curve scrub, Vinyl Brake / Tape Stop, Half-Time,
 //! and Reverse buffer FX (`manifold/time-shaper`).
 //!
-//! Enables rhythmic time-remapping, half-time, speed-ramp, and reverse-buffer effects,
-//! and Endlesss Vinyl Brake / Tape Stop on live stereo audio streams with zero
+//! Enables rhythmic time-remapping, half-time, speed-ramp, reverse-buffer,
+//! and vinyl brake / tape stop effects on live stereo audio streams with zero
 //! allocations in `process()`.
 
 use std::f64::consts::PI;

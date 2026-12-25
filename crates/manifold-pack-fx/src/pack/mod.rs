@@ -166,6 +166,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(comb_factory())?;
     registry.register_or_match(compressor_factory())?;
     registry.register_or_match(convolver_factory())?;
+    registry.register_or_match(delay_tap_factory())?;
     registry.register_or_match(diffuser_factory())?;
     registry.register_or_match(distortion_factory())?;
     registry.register_or_match(early_reflections_factory())?;
@@ -175,6 +176,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(gain_computer_factory())?;
     registry.register_or_match(hilbert_transform_factory())?;
     registry.register_or_match(limiter_factory())?;
+    registry.register_or_match(micro_looper_factory())?;
     registry.register_or_match(mid_side_factory())?;
     registry.register_or_match(mod_delay_factory())?;
     registry.register_or_match(modal_bank_factory())?;
@@ -208,6 +210,7 @@ manifold_node::export_node_module!(
     warm::warm(comb_factory),
     warm::warm(compressor_factory),
     warm::warm(convolver_factory),
+    warm::warm(delay_tap_factory),
     warm::warm(diffuser_factory),
     warm::warm(distortion_factory),
     warm::warm(early_reflections_factory),
@@ -217,6 +220,7 @@ manifold_node::export_node_module!(
     warm::warm(gain_computer_factory),
     warm::warm(hilbert_transform_factory),
     warm::warm(limiter_factory),
+    warm::warm(micro_looper_factory),
     warm::warm(mid_side_factory),
     warm::warm(mod_delay_factory),
     warm::warm(modal_bank_factory),

@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 169] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 172] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1200,6 +1200,28 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 169] = [
         b: 0.0,
         arg_count: 0,
     },
+    // Codes 174..=176 reserved for PR #53 (step-v2, event-counter, region-selector).
+    WorkspaceType {
+        id: "delay-tap",
+        code: 177,
+        a: 2000.0,
+        b: 0.0,
+        arg_count: 1,
+    },
+    WorkspaceType {
+        id: "micro-looper",
+        code: 178,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "spectral-freeze",
+        code: 179,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
@@ -1211,7 +1233,7 @@ pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {
 /// `PACK_CONSTRUCTOR_ARGS` in `packages/manifold/pack-manifest.js`.
 pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
-        "allpass" | "comb" | "mod-delay" => &["maxDelayMs"],
+        "allpass" | "comb" | "delay-tap" | "mod-delay" => &["maxDelayMs"],
         "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &["oversample"],
         "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
@@ -1452,6 +1474,12 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             argument: 0,
             min: 0.1,
             max: Some(2000.0_f64),
+        }],
+        "delay-tap" => &[ConstructorField {
+            name: "maxDelayMs",
+            argument: 0,
+            min: 10.0,
+            max: Some(8000.0_f64),
         }],
         "mod-delay" => &[ConstructorField {
             name: "maxDelayMs",

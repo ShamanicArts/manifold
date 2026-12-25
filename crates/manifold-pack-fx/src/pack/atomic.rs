@@ -432,6 +432,335 @@ pub fn hilbert_transform_factory() -> HilbertTransformFactory {
     })
 }
 
+// ============================================================================
+// 4. manifold/delay-tap
+// ============================================================================
+
+struct DelayTapNode {
+    inner: crate::delay_tap::DelayTap,
+    inner_r: crate::delay_tap::DelayTap,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
+
+impl CustomNode for DelayTapNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let n = frames
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(self.scratch_l.len());
+        if n == 0 {
+            return;
+        }
+        if !self.stereo_split_active {
+            self.inner.process_planar(
+                [&input[0][..n], &input[1][..n]],
+                [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
+            );
+        } else {
+            let mut tmp_l = [0.0_f32; 64];
+            let mut tmp_r = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < n {
+                let chunk = (n - pos).min(64);
+                self.inner.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                );
+                self.inner_r.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            let m = n.min(out_l.len()).min(out_r.len());
+            out_l[..m].copy_from_slice(&self.scratch_l[..m]);
+            out_r[..m].copy_from_slice(&self.scratch_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.inner.tail_samples().max(self.inner_r.tail_samples()))
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct DelayTapFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for DelayTapFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_STEREO_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let max_ms = config.get_f32("maxDelayMs").unwrap_or(2000.0);
+        let cap = max_frames.max(64);
+        Ok(Box::new(DelayTapNode {
+            inner: crate::delay_tap::DelayTap::new(sr, max_ms),
+            inner_r: crate::delay_tap::DelayTap::new(sr, max_ms),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
+    }
+}
+
+pub fn delay_tap_factory() -> DelayTapFactory {
+    let d = crate::delay_tap::DEFAULTS;
+    DelayTapFactory(CustomNodeSpec {
+        type_id: "manifold/delay-tap".into(),
+        display_name: "Delay Tap".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "delayMs", 0.0, 4000.0, d[0], false),
+            param(1, "mode", 0.0, 1.0, d[1], true),
+            param(2, "smoothMs", 0.1, 200.0, d[2], false),
+            param(3, "freeze", 0.0, 1.0, d[3], true),
+            param(4, "mix", 0.0, 1.0, d[4], false),
+        ],
+    })
+}
+
+// ============================================================================
+// 5. manifold/micro-looper
+// ============================================================================
+
+struct MicroLooperNode {
+    inner: crate::micro_looper::MicroLooper,
+    inner_r: crate::micro_looper::MicroLooper,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
+
+impl CustomNode for MicroLooperNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let n = frames
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(self.scratch_l.len());
+        if n == 0 {
+            return;
+        }
+        if !self.stereo_split_active {
+            self.inner.process_planar(
+                [&input[0][..n], &input[1][..n]],
+                [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
+            );
+        } else {
+            let mut tmp_l = [0.0_f32; 64];
+            let mut tmp_r = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < n {
+                let chunk = (n - pos).min(64);
+                self.inner.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                );
+                self.inner_r.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            let m = n.min(out_l.len()).min(out_r.len());
+            out_l[..m].copy_from_slice(&self.scratch_l[..m]);
+            out_r[..m].copy_from_slice(&self.scratch_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct MicroLooperFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for MicroLooperFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_STEREO_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(MicroLooperNode {
+            inner: crate::micro_looper::MicroLooper::new(sr),
+            inner_r: crate::micro_looper::MicroLooper::new(sr),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
+    }
+}
+
+pub fn micro_looper_factory() -> MicroLooperFactory {
+    let d = crate::micro_looper::DEFAULTS;
+    MicroLooperFactory(CustomNodeSpec {
+        type_id: "manifold/micro-looper".into(),
+        display_name: "Micro Looper".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "loopMs", 1.0, 500.0, d[0], false),
+            param(1, "speed", -2.0, 4.0, d[1], false),
+            param(2, "freeze", 0.0, 1.0, d[2], true),
+            param(3, "crossfade", 0.02, 0.5, d[3], false),
+            param(4, "mix", 0.0, 1.0, d[4], false),
+        ],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,17 +4,24 @@ import test from 'node:test';
 import {
   biquad,
   createChannelStripEngine,
+  createChorusEngine,
   createDynamicsEngine,
   createEffect,
+  createFlangerEngine,
   createFrequencyShifterEngine,
   createMultibandDynamicsEngine,
+  createPhaserEngine,
+  createTimeScrubEngine,
   createTransientShaperEngine,
+  delayTap,
   gain,
   gainComputer,
   hilbertTransform,
   lfo,
+  microLooper,
   quadratureOsc,
   schmittTrigger,
+  spectralFreeze,
 } from '../../packages/manifold/creative.js';
 import { renderDevice } from '../../packages/manifold/headless.js';
 
@@ -165,11 +172,16 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
     `composed compressor must meaningfully reduce loud tone (in=${inRms}, out=${outRms})`,
   );
 
-  // 3. createMultibandDynamicsEngine, createChannelStripEngine, createTransientShaperEngine all render finite non-silent audio.
+  // 3. createMultibandDynamicsEngine, createChannelStripEngine, createTransientShaperEngine,
+  //    and Wave 2 composed modulation/scrub engines all render finite non-silent audio.
   for (const [label, dev] of [
     ['multiband', createMultibandDynamicsEngine({ preset: 'balanced' })],
     ['channelStrip', createChannelStripEngine({ preset: 'console' })],
     ['transientShaper', createTransientShaperEngine({ preset: 'punch' })],
+    ['phaser', createPhaserEngine({ preset: 'stereoJet' })],
+    ['chorus', createChorusEngine({ preset: 'ensemble' })],
+    ['flanger', createFlangerEngine({ preset: 'hollow' })],
+    ['timeScrub', createTimeScrubEngine({ preset: 'spectralHold' })],
   ]) {
     const res = await renderDevice(dev, {
       sampleRate: sr,
@@ -182,4 +194,20 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
       `${label} must produce finite non-silent audio (rms=${r})`,
     );
   }
+
+  // 4. Wave 2 atomic primitives (delayTap, microLooper, spectralFreeze) smoke directly through Wasm.
+  const wave2Dev = createEffect({ id: 'test-wave2-atomic', name: 'Wave 2 Atomic Test' });
+  const dt = wave2Dev.add('dt', delayTap, { delayMs: 5, mode: 'Varispeed', mix: 1 });
+  const ml = wave2Dev.add('ml', microLooper, { loopMs: 25, speed: 1, freeze: 'Off', mix: 0.5 });
+  const sf = wave2Dev.add('sf', spectralFreeze, { freeze: 'Off', decay: 0.5, tiltDb: 0, mix: 0.5 });
+  wave2Dev.chain(wave2Dev.inputs.audio, dt, ml, sf, wave2Dev.outputs.audio);
+  const w2Res = await renderDevice(wave2Dev, {
+    sampleRate: sr,
+    seconds: 4096 / sr,
+    input: [tone400.subarray(0, 4096), tone400.subarray(0, 4096)],
+  });
+  assert.ok(
+    rms(w2Res.outputs[0], 1024) > 0.1,
+    'delayTap + microLooper + spectralFreeze chain must render',
+  );
 });
