@@ -339,3 +339,11 @@ export type {
   FilterBankEngineOptions,
   HarmonicShifterEngineOptions,
 } from './spectral-engines.js';
+
+export { createTonewheelEngine, prepareTonewheelMap } from './tonewheel-engine.js';
+export type {
+  TonewheelStop,
+  TonewheelMapOptions,
+  TonewheelMap,
+  TonewheelEngineOptions,
+} from './tonewheel-engine.js';

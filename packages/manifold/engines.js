@@ -682,3 +682,5 @@ export {
   createFilterBankEngine,
   createHarmonicShifterEngine,
 } from './spectral-engines.js';
+
+export { createTonewheelEngine, prepareTonewheelMap } from './tonewheel-engine.js';

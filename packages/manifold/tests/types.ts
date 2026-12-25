@@ -1,3 +1,5 @@
+import { createTonewheelEngine, prepareTonewheelMap } from '../index.js';
+import type { TonewheelEngineOptions } from '../engines.js';
 import { createGraphWorkspace } from '../graph-workspace.js';
 import { BrowserGraphHost } from '../browser.js';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
@@ -378,3 +380,13 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+
+const organOptions: TonewheelEngineOptions = {
+  lowNote: 48,
+  highNote: 72,
+  stops: [{ semitones: 0 }, { semitones: 12, gain: 0.75 }],
+};
+createTonewheelEngine(organOptions).inputs.midi;
+const wheel: number = prepareTonewheelMap(organOptions).keys[0].terminals[1];
+// @ts-expect-error A stop needs a semitone offset.
+prepareTonewheelMap({ stops: [{ gain: 1 }] });

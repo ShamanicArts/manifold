@@ -122,6 +122,8 @@ export {
   createVocoderEngine,
   createFilterBankEngine,
   createHarmonicShifterEngine,
+  createTonewheelEngine,
+  prepareTonewheelMap,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,

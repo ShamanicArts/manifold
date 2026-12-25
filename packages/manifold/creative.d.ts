@@ -76,6 +76,8 @@ export {
   createVocoderEngine,
   createFilterBankEngine,
   createHarmonicShifterEngine,
+  createTonewheelEngine,
+  prepareTonewheelMap,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,
@@ -130,6 +132,10 @@ export type {
   VocoderEngineOptions,
   FilterBankEngineOptions,
   HarmonicShifterEngineOptions,
+  TonewheelStop,
+  TonewheelMapOptions,
+  TonewheelMap,
+  TonewheelEngineOptions,
 } from './engines.js';
 export { createRack } from './rack.js';
 export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';
