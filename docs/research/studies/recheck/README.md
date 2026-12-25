@@ -1,5 +1,7 @@
 # Rechecking tuning, levels and note identity
 
+See also [terminal peaks and delivery after rate conversion](delivery.md).
+
 ## Low bowed notes
 
 Different notes can produce different pitches and still be out of tune. After the delay capacity fix, notes 24, 27 and 32 were about 44 cents sharp. The multiplier that shortened the requested period still reached 0.975. The predicted offset is 1200 log₂(1 / 0.975), or 43.83 cents. [#113](https://github.com/ShamanicArts/manifold/pull/113) removes the empirical low-end adjustment. It keeps the bridge compensation and small delay correction.

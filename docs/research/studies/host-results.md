@@ -1,6 +1,6 @@
 # Linux VST3 render matrix · 34 plug-ins, 102 rate runs
 
-34 plug-ins ran through the VST3 processing API at 44.1, 48 and 96 kHz. The 48 kHz sweeps read back 279 automated controls and 88 factory program selections without a reported value mismatch. The largest default-state reload difference across all rates was 2.831e-07 on Cirrus. The largest difference between fixed 128-frame and uneven callbacks was 0.004656 on Belfry.
+34 plug-ins ran through the VST3 processing API at 44.1, 48 and 96 kHz. At 48 kHz, all 279 edited controls and the parameter sets from 88 factory selections reloaded within 0.002 normalized units. The waveform checks compare the first second of default playback. The selected program index and ongoing DSP history were outside the recall check. The largest default-state reload difference across all rates was 2.831e-07 on Cirrus. The largest difference between fixed 128-frame and uneven callbacks was 0.004656 on Belfry.
 
 Peak and RMS are linear amplitudes from the normal 48 kHz render. The two difference columns report maximum absolute differences across all three rates. The last column does not impose a pass threshold. Changes to timing, parameter initialization or DSP history can yield measurable waveform differences. A successful control readback establishes persistence. Some controls require special stimuli, prescribed key combinations or later events to affect a render.
 
