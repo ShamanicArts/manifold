@@ -162,8 +162,8 @@ const LFO: [ParameterSpec; 6] = [
 const MODULATED_GAIN: [ParameterSpec; 2] =
     [p(0, 0.0, 2.0, 0.5, false), p(1, -2.0, 2.0, 0.4, false)];
 const SLEW_CONTROL: [ParameterSpec; 2] = [
-    p(0, 1.0, 1024.0, 16.0, false),
-    p(1, 1.0, 1024.0, 16.0, false),
+    p(0, 1.0, 96000.0, 16.0, false),
+    p(1, 1.0, 96000.0, 16.0, false),
 ];
 const ATTENUVERTER_BIAS: [ParameterSpec; 2] =
     [p(0, -1.0, 1.0, 1.0, false), p(1, -1.0, 1.0, 0.0, false)];

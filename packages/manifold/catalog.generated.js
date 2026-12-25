@@ -13741,14 +13741,14 @@ export const PORT_CATALOG = {
         "default": 16.0,
         "discrete": false,
         "id": 0,
-        "max": 1024.0,
+        "max": 96000.0,
         "min": 1.0
       },
       {
         "default": 16.0,
         "discrete": false,
         "id": 1,
-        "max": 1024.0,
+        "max": 96000.0,
         "min": 1.0
       }
     ]

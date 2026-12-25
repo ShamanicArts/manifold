@@ -45,7 +45,7 @@ export interface NamedParameters {
   'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset';
   /** base [0..2, def 0.5], depth [-2..2, def 0.4] */
   'modulated-gain': 'base' | 'depth';
-  /** riseSamples [1..1024, def 16], fallSamples [1..1024, def 16] */
+  /** riseSamples [1..96000, def 16], fallSamples [1..96000, def 16] */
   'slew-control': 'riseSamples' | 'fallSamples';
   /** amount [-1..1, def 1], bias [-1..1, def 0] */
   'attenuverter-bias': 'amount' | 'bias';
