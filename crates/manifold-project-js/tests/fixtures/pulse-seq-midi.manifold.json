@@ -1,0 +1,574 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.pulse-seq-midi",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "play",
+        "type": "parameter",
+        "path": "/play",
+        "label": "Play",
+        "discrete": true,
+        "choices": [
+          "Stop",
+          "Play"
+        ],
+        "choiceValues": [
+          0,
+          1
+        ],
+        "disabledChoices": [],
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "length",
+        "type": "parameter",
+        "path": "/length",
+        "label": "Steps",
+        "discrete": true,
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "direction",
+        "type": "parameter",
+        "path": "/direction",
+        "label": "Direction",
+        "discrete": true,
+        "choices": [
+          "Forward",
+          "Reverse",
+          "Pendulum",
+          "Random"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "disabledChoices": [],
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "division",
+        "type": "parameter",
+        "path": "/division",
+        "label": "Division",
+        "discrete": true,
+        "choices": [
+          "1/4",
+          "1/8",
+          "1/8T",
+          "1/16",
+          "1/16T",
+          "1/32"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "disabledChoices": [],
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "tempo",
+        "type": "parameter",
+        "path": "/tempo",
+        "label": "Tempo",
+        "unit": "BPM",
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "swing",
+        "type": "parameter",
+        "path": "/swing",
+        "label": "Swing",
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "transpose",
+        "type": "parameter",
+        "path": "/transpose",
+        "label": "Transpose",
+        "discrete": true,
+        "unit": "st",
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "preset",
+        "type": "parameter",
+        "path": "/preset",
+        "label": "Pattern",
+        "discrete": true,
+        "choices": [
+          "Custom",
+          "BerlinSeq",
+          "Polyrhythm5",
+          "TechnoStab",
+          "AmbientPluck"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "disabledChoices": [],
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Preview Level",
+        "group": "Step Sequencer"
+      },
+      {
+        "id": "keyboard",
+        "type": "keyboard",
+        "firstNote": 48,
+        "noteCount": 25,
+        "group": "Play"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 0,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "midi-input"
+        },
+        {
+          "id": 5,
+          "type": "midi-output"
+        },
+        {
+          "id": 6,
+          "type": "midi-merge"
+        },
+        {
+          "id": 7,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 8,
+          "type": "bowed-string"
+        },
+        {
+          "id": 9,
+          "type": "step-sequencer"
+        }
+      ],
+      "connections": [
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 9,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 1
+        },
+        {
+          "from": 8,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 8,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 0.65
+        },
+        {
+          "nodeId": 8,
+          "id": 0,
+          "value": 220
+        },
+        {
+          "nodeId": 8,
+          "id": 1,
+          "value": 2.5
+        },
+        {
+          "nodeId": 8,
+          "id": 2,
+          "value": 0.45
+        },
+        {
+          "nodeId": 8,
+          "id": 3,
+          "value": 0.2
+        },
+        {
+          "nodeId": 8,
+          "id": 4,
+          "value": 0.65
+        },
+        {
+          "nodeId": 8,
+          "id": 5,
+          "value": 0.35
+        },
+        {
+          "nodeId": 8,
+          "id": 6,
+          "value": 4.5
+        },
+        {
+          "nodeId": 8,
+          "id": 7,
+          "value": 0.08
+        },
+        {
+          "nodeId": 8,
+          "id": 8,
+          "value": 0.5
+        },
+        {
+          "nodeId": 9,
+          "id": 0,
+          "value": 1
+        },
+        {
+          "nodeId": 9,
+          "id": 1,
+          "value": 8
+        },
+        {
+          "nodeId": 9,
+          "id": 2,
+          "value": 0
+        },
+        {
+          "nodeId": 9,
+          "id": 3,
+          "value": 3
+        },
+        {
+          "nodeId": 9,
+          "id": 4,
+          "value": 120
+        },
+        {
+          "nodeId": 9,
+          "id": 5,
+          "value": 0
+        },
+        {
+          "nodeId": 9,
+          "id": 6,
+          "value": 0
+        },
+        {
+          "nodeId": 9,
+          "id": 7,
+          "value": 1
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/direction",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 2,
+        "min": 0,
+        "max": 3,
+        "default": 0
+      },
+      {
+        "path": "/division",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 3,
+        "min": 0,
+        "max": 5,
+        "default": 3
+      },
+      {
+        "path": "/length",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 1,
+        "min": 1,
+        "max": 16,
+        "default": 8
+      },
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.65
+      },
+      {
+        "path": "/play",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 0,
+        "min": 0,
+        "max": 1,
+        "default": 1
+      },
+      {
+        "path": "/preset",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 7,
+        "min": 0,
+        "max": 4,
+        "default": 1
+      },
+      {
+        "path": "/swing",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 5,
+        "min": 0,
+        "max": 0.75,
+        "default": 0
+      },
+      {
+        "path": "/tempo",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 4,
+        "min": 40,
+        "max": 240,
+        "default": 120
+      },
+      {
+        "path": "/transpose",
+        "kind": "parameter",
+        "nodeId": 9,
+        "id": 6,
+        "min": -24,
+        "max": 24,
+        "default": 0
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 9,
+        "id": 2
+      },
+      {
+        "slot": 1,
+        "nodeId": 9,
+        "id": 3
+      },
+      {
+        "slot": 2,
+        "nodeId": 9,
+        "id": 1
+      },
+      {
+        "slot": 3,
+        "nodeId": 7,
+        "id": 0
+      },
+      {
+        "slot": 4,
+        "nodeId": 9,
+        "id": 0
+      },
+      {
+        "slot": 5,
+        "nodeId": 9,
+        "id": 7
+      },
+      {
+        "slot": 6,
+        "nodeId": 9,
+        "id": 5
+      },
+      {
+        "slot": 7,
+        "nodeId": 9,
+        "id": 4
+      },
+      {
+        "slot": 8,
+        "nodeId": 9,
+        "id": 6
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/direction"
+      },
+      {
+        "slot": 1,
+        "path": "/division"
+      },
+      {
+        "slot": 2,
+        "path": "/length"
+      },
+      {
+        "slot": 3,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 4,
+        "path": "/play"
+      },
+      {
+        "slot": 5,
+        "path": "/preset"
+      },
+      {
+        "slot": 6,
+        "path": "/swing"
+      },
+      {
+        "slot": 7,
+        "path": "/tempo"
+      },
+      {
+        "slot": 8,
+        "path": "/transpose"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/pulse-seq-midi/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/pulse-seq-midi/outputs/midi",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/pulse-seq-midi/processors/merge",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/pulse-seq-midi/processors/outGain",
+        "nodeId": 7
+      },
+      {
+        "path": "/device/pulse-seq-midi/processors/preview",
+        "nodeId": 8
+      },
+      {
+        "path": "/device/pulse-seq-midi/processors/seq",
+        "nodeId": 9
+      }
+    ],
+    "presets": [
+      {
+        "name": "Eight-Step Minor",
+        "values": {
+          "/play": 1,
+          "/length": 8,
+          "/direction": 0,
+          "/division": 3,
+          "/tempo": 120,
+          "/swing": 0,
+          "/transpose": 0,
+          "/preset": 1,
+          "/outputLevel": 0.65
+        }
+      },
+      {
+        "name": "Pendulum Fifths",
+        "values": {
+          "/play": 1,
+          "/length": 6,
+          "/direction": 2,
+          "/division": 2,
+          "/tempo": 132,
+          "/swing": 0.15,
+          "/transpose": 7,
+          "/preset": 2,
+          "/outputLevel": 0.65
+        }
+      }
+    ]
+  }
+}
