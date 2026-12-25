@@ -1,5 +1,7 @@
 # Manifold instrument and DSP atlas
 
+Follow the [implementation and verification register](../implementation.md) for subsequent changes, review links and remaining experiments.
+
 **Which sounds can we build today, where does a real patch fall apart, and what new primitives are worth their cost?**
 
 Start with the [four comparison tables below](#what-recurs-across-instruments), [five hardware experiments](hardware.md), [154 engineering decisions](decisions.md) or [latest rechecks](checkpoint-g.md). This branch starts at v0.2.50 and follows eight snapshots through [fa690a9](https://github.com/ShamanicArts/manifold/commit/fa690a95f720b4ce5bdb41b4105da676d93f9667). **31 specific cases now have successful rechecks.** The implementation team changed the engine on main. This branch adds the research and test harnesses. Use the named revision to reproduce a measurement.

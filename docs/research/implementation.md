@@ -1,0 +1,242 @@
+# Implementation follow-up
+
+This is a working index for the 154 [research decisions](capability-atlas/decisions.md). It preserves the original classification and acceptance condition. The main baseline here is [31bdbc2b](https://github.com/ShamanicArts/manifold/commit/31bdbc2b). The research branches are independent proposals. A review link does not imply a merge or a released binary.
+
+## How to read the evidence
+
+“On main” identifies a relevant source change. It does not imply that the full instrument experiment was repeated. “Baseline” retains an original keep or recheck with the recorded snapshot as evidence. An open study can still require a measurement before it warrants a new API. “In progress” and “Partial” are unfinished.
+
+**Baseline** 38 | **In progress** 7 | **In review** 11 | **On main** 39 | **Open** 53 | **Partial** 5 | **Patch tested** 1
+
+## Integration
+
+[#53](https://github.com/ShamanicArts/manifold/pull/53) connects the component proposals to stock device authoring and dynamic packs. At cb5ce115 all 249 web tests passed locally. The sequence adapter replays three takes through paired, signed impulses after a project round trip. Ownership transfer and sequence snapshots are separate from saving live PCM. The VST3 smoke host tested native loading, sound, controls and state at 44.1, 48 and 96 kHz, with detailed control sweeps at 48 kHz. Editor interaction and Apple host verification remain separate.
+
+## Runtime and hosts
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| R01 | Repair | On main | [A recorded take collapses a dropped interval](capability-atlas/hosts.md) · [`2b77c8b8`](https://github.com/ShamanicArts/manifold/commit/2b77c8b8) · Recording spans, cache leases and delayed bounce tails. | Reopen a forced 8 + lost 4 + 4 take on a 16-frame timeline |
+| R02 | Repair | On main | [One freeze deletes another's cache](capability-atlas/hosts.md) · [`2b77c8b8`](https://github.com/ShamanicArts/manifold/commit/2b77c8b8) · Recording spans, cache leases and delayed bounce tails. | Delete A while B streams the same content, reopen B |
+| R03 | Rechecked | Baseline | [Retrospective copy can include overwritten data](capability-atlas/performance.md) · Original F check retained. Revisit if the relevant path changes. | Copy at full ring while recording and compare sequence numbers |
+| R04 | Rechecked | Baseline | [Serial tails truncate later echoes](capability-atlas/hosts.md) · Original D check retained. Revisit if the relevant path changes. | PlanTail retains all three taps at 0, 64 and 128 |
+| R05 | Repair | On main | [Quiet early gap hides future feedback](capability-atlas/hosts.md) · [`2b77c8b8`](https://github.com/ShamanicArts/manifold/commit/2b77c8b8) · Recording spans, cache leases and delayed bounce tails. | A quiet gap before a known return must not erase it |
+| R06 | Rechecked | Baseline | [Explicit VST3 stereo bypass can mute input](capability-atlas/hosts.md) · Original D check retained. Revisit if the relevant path changes. | Fifth bypass block matches both channels after the fade |
+| R07 | Extend | In progress | [Two output channels can carry different delay](capability-atlas/hosts.md) · Declared bus compensation and host automation duration. | Align a 37-frame split on paired channels without changing artistic delays |
+| R08 | Study | Open | [Render allocation test includes unrelated activity](capability-atlas/hosts.md) · Use callback and calling-thread counters. | Report independent count distributions under repeated launches |
+| R09 | Keep | Baseline | [Real CLAP self-hosting](capability-atlas/hosts.md) · Original D check retained. Revisit if the relevant path changes. | Measure nonzero output and restore plugin state |
+| R10 | Extend | In progress | [Ramped automation crossing a plug-in boundary](capability-atlas/hosts.md) · Declared bus compensation and host automation duration. | Compare a ramp spanning two unequal callbacks against the reference trace |
+| R11 | Study | Open | [Live input and device clock divergence](capability-atlas/hosts.md) · Estimate offset and drift independently. | Sweep 100 ppm drift and timestamp cadence, plot residual frames |
+| R12 | Extend | Open | [Instance ranges shorter than catalog ranges](capability-atlas/verification.md) · Expose prepared bounds and update class. | Round-trip 2 s delay on both default and enlarged storage |
+| R13 | Keep | Baseline | [DSP pack shape and target readback](capability-atlas/verification.md) · Original A/E check retained. Revisit if the relevant path changes. | Explain all exceptions by ID, instance state or prepare class |
+| R14 | Keep | Baseline | [Stock engine and DSL construction](capability-atlas/verification.md) · Original A/E check retained. Revisit if the relevant path changes. | Distinguish independent pass-through from audible node output |
+
+## Modulation and interaction
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| M01 | Rechecked | Baseline | [Mixed modulation ranges depend on insertion order](capability-atlas/runtime.md) · Original C check retained. Revisit if the relevant path changes. | Both permutations settle at 2.25 |
+| M02 | Rechecked | Baseline | [Unrelated automation changes modulation timing](capability-atlas/runtime.md) · Original C check retained. Revisit if the relevant path changes. | No sample differs for a same-value event at 31 |
+| M03 | Rechecked | Baseline | [Shared memory meter and tap layout](capability-atlas/runtime.md) · Original B check retained. Revisit if the relevant path changes. | 64 simultaneous meters and tap 900 survive reset |
+| M04 | Rechecked | Baseline | [Readback based on wrong cabled base](capability-atlas/interaction.md) · Original D/E check retained. Revisit if the relevant path changes. | Actual and reported 1.25, 2.25, 1.25 |
+| M05 | Rechecked | Baseline | [Worklet resource envelope loses success](capability-atlas/interaction.md) · Original E check retained. Revisit if the relevant path changes. | Async worklet returns matching active targets |
+| M06 | Rechecked | Baseline | [Live route and saved route disagree](capability-atlas/interaction.md) · Original E check retained. Revisit if the relevant path changes. | Save while previewing .25 keeps .125 |
+| M07 | Rechecked | Baseline | [Reused element retains a dead knob](capability-atlas/interaction.md) · Original E check retained. Revisit if the relevant path changes. | One new and zero stale callbacks |
+| M08 | Extend | On main | [Two touches share one edit origin](capability-atlas/interaction.md) · [`78756fd8`](https://github.com/ShamanicArts/manifold/commit/78756fd8) · Touch origins, log stepping, modulation capacity, spatial distance and frame alignment. | First release does not accidentally commit both |
+| M09 | Extend | On main | [Keyboard jumps fivefold on log frequency control](capability-atlas/interaction.md) · [`78756fd8`](https://github.com/ShamanicArts/manifold/commit/78756fd8) · Touch origins, log stepping, modulation capacity, spatial distance and frame alignment. | Start at 100 Hz, verify documented increment and reset |
+| M10 | Extend | On main | [Polyphonic route allocation exhausts slots](capability-atlas/runtime.md) · [`78756fd8`](https://github.com/ShamanicArts/manifold/commit/78756fd8) · Touch origins, log stepping, modulation capacity, spatial distance and frame alignment. | Fail the last voice allocation without changing previous patch |
+| M11 | Extend | Open | [First voice does not describe a chord](capability-atlas/interaction.md) · Expose note focus and range with generation. | Steal a voice and retire the stale indicator |
+| M12 | Extend | Open | [Latest lane and latest note can diverge](capability-atlas/runtime.md) · Track onset generation independent of current value. | Oscillator zero crossing does not transfer ownership |
+| M13 | Rechecked | Baseline | [Removing stereo modulation interrupts right filter](capability-atlas/stereo.md) · Original F check retained. Revisit if the relevant path changes. | Silent modulator, differential stereo then equal amount, no imbalance |
+| M14 | Patch | Open | [Variation recall with protected controls](capability-atlas/interaction.md) · Snapshot committed paths with exclusion set. | Recall leaves live gain untouched, undo restores previous state |
+| M15 | Extend | Open | [Compound editors depend on dragging](capability-atlas/interaction.md) · Offer numeric points and source/target pickers. | Complete a cable and point edit with keyboard and single taps |
+
+## Notes and musical time
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| N01 | Rechecked | Baseline | [Same-key release cancels both occurrences](capability-atlas/performance.md) · Original D check retained. Revisit if the relevant path changes. | Releasing 101 leaves 102 active |
+| N02 | Rechecked | Baseline | [Typed note onset leaves two instruments silent](capability-atlas/physical.md) · Original F check retained. Revisit if the relevant path changes. | Typed and legacy onsets sound in the graph at 13, then test offset 0 separately |
+| N03 | Rechecked | Baseline | [Seventeenth chord generates unowned notes](capability-atlas/performance.md) · Original F check retained. Revisit if the relevant path changes. | Every emitted voice has exactly one release |
+| N04 | Rechecked | Baseline | [Microtonal velocity-zero release uses wrong key](capability-atlas/performance.md) · Original F check retained. Revisit if the relevant path changes. | 24-EDO input 81 releases emitted 75 |
+| N05 | Rechecked | Baseline | [Dense clip leaves an unmatched release](capability-atlas/performance.md) · Original F check retained. Revisit if the relevant path changes. | 49 simultaneous notes return to zero active voices |
+| N06 | Extend | In review | [Performance expression falls through transformations](capability-atlas/performance.md) · [#57](https://github.com/ShamanicArts/manifold/pull/57) · Occurrence-scoped expression across native and browser hosts. Check individual receiving nodes before assuming per-note support. | Overlap same note twice and modulate just one |
+| N07 | Extend | In review | [Tuning is more than one scalar reference](capability-atlas/performance.md) · [#58](https://github.com/ShamanicArts/manifold/pull/58) · Non-octave keyboard maps and morph. Native 42-point test below 0.015 cent worst error. Gate sampling needs a new rising edge. | Round-trip a non-octave period and held-note retune |
+| N08 | Repair | On main | [A seek replays a skipped past attack](capability-atlas/performance.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | Jump past a short note without firing it |
+| N09 | Repair | On main | [A stepped value arrives one sample late](capability-atlas/performance.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | Compare exactly at step minus one, step, step plus one |
+| N10 | Rechecked | Baseline | [Punch changes an untouched S-curve](capability-atlas/performance.md) · Original F check retained. Revisit if the relevant path changes. | Compare every pre-punch sample against original |
+| N11 | Repair | In review | [Ratchet setting leaves one attack](capability-atlas/performance.md) · [#55](https://github.com/ShamanicArts/manifold/pull/55) · Separate retrigger lane and 1–4 swung subdivisions. Oversized event batches remain bounded. | Count one and four onsets at the two settings |
+| N12 | Rechecked | Baseline | [Clip row fires twice at a floating boundary](capability-atlas/composition.md) · Original F check retained. Revisit if the relevant path changes. | Sweep 256 block sizes, one attack at frame 6000 |
+| N13 | Repair | On main | [Adjacent notes reverse under swing](capability-atlas/composition.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | Compare 0.549 and 0.551 beats before and after |
+| N14 | Extend | In review | [Overlapping gates conceal retriggers](capability-atlas/composition.md) · [#55](https://github.com/ShamanicArts/manifold/pull/55) · Separate retrigger lane and 1–4 swung subdivisions. Oversized event batches remain bounded. | 16 MIDI attacks yield 16 trigger edges |
+| N15 | Repair | On main | [Quantized launch differs on a fresh node](capability-atlas/composition.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | Cold and primed nodes launch on same chosen bar |
+| N16 | Repair | On main | [Clip tail sentinel disappears beyond capacity](capability-atlas/composition.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Pack and resource regression fixes. | Test 204/205 and 1024/1025 across Wasm and native |
+| N17 | Patch | Open | [Euclidean orientation differs by convention](capability-atlas/composition.md) · Translate phase at import. | Compare every mask including fills 0 and N |
+| N18 | Extend | In review | [Chance decisions change on replay](capability-atlas/composition.md) · [#61](https://github.com/ShamanicArts/manifold/pull/61) · Seeded replay and short-register pitch policies. Legacy pitch remains the default. | Render with varied block boundaries and after seek |
+| N19 | Extend | In review | [Short shift registers can collapse pitch variety](capability-atlas/composition.md) · [#61](https://github.com/ShamanicArts/manifold/pull/61) · Seeded replay and short-register pitch policies. Legacy pitch remains the default. | Each length spans the intended weighted degrees |
+| N20 | Repair | On main | [Closest chord degree across the octave](capability-atlas/composition.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | 71 can choose allowed 72 over 68 |
+| N21 | Extend | In progress | [Tracker effects and instrument memory](capability-atlas/composition.md) · Tracker memory, seek and quantised replacement. | Jump into a row and compare restored state |
+| N22 | Extend | In progress | [Live pattern replacement](capability-atlas/composition.md) · Tracker memory, seek and quantised replacement. | Swap before a downbeat under sustain and verify no duplicate offs |
+| N23 | Repair | On main | [Stopped host still emits a Markov attack](capability-atlas/performance.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | Stopped host produces no events in follow mode |
+| N24 | Repair | On main | [Mid-block tempo jump shifts beat crossing](capability-atlas/performance.md) · [`f210d093`](https://github.com/ShamanicArts/manifold/commit/f210d093) · Composition and transport regression tests. | 60 to 180 BPM step crosses halfway through each test span |
+
+## Oscillators and physical models
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| O01 | Repair | On main | [Unison hard sync depends on prehistory](capability-atlas/synthesis.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Two incoming phases converge after the edge at 1,2,4,8 voices |
+| O02 | Rechecked | Baseline | [Zero PM input still causes an index-dependent jump](capability-atlas/synthesis.md) · Original F check retained. Revisit if the relevant path changes. | Vary index with a silent cable and compare continuity |
+| O03 | Rechecked | Baseline | [Imported harmonic 1000 reappears as 24](capability-atlas/synthesis.md) · Original F check retained. Revisit if the relevant path changes. | Project each mip onto unwanted alias bins |
+| O04 | Extend | In progress | [Stereo PM can implicitly sum to mono](capability-atlas/synthesis.md) · Independent stereo and signed modulation. Compare anti-phase inputs and hard-sync offsets. | Invert R modulator and measure L invariance |
+| O05 | Patch | Patch tested | [Configurable operator algorithms](capability-atlas/synthesis.md) · Dual FM topologies on six voices. Native 3-rate stress and control restoration. No new scheduler required for this case. | Compare two topologies at equal perceived level and modulation index |
+| O06 | Extend | In progress | [Through-zero FM, PM, hard sync and audio rate gain](capability-atlas/synthesis.md) · Independent stereo and signed modulation. Compare anti-phase inputs and hard-sync offsets. | Negative increments reverse direction continuously, no hidden rectification |
+| O07 | Extend | Partial | [Table authoring and interpolation](capability-atlas/synthesis.md) · Wavetable capacity grew at 11e398a0. Frame-phase alignment still needs its own test. | Morph opposing phases without unintended midpoint cancellation |
+| O08 | Extend | Open | [Stable partial identity](capability-atlas/synthesis.md) · Keep track IDs and continuity through sorting. | Cross amplitudes without exchanging trajectories |
+| O09 | Repair | On main | [Long modal decay contracts at high rates](capability-atlas/synthesis.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Modal decay. A 15 s target measured 15.000325 s at 44.1, 48 and 96 kHz in the follow-up. | One and fifteen second fits at 44.1, 48 and 96 kHz |
+| O10 | Rechecked | Baseline | [Two low bowed notes share a strongest spectral line](capability-atlas/synthesis.md) · Original F check retained. Revisit if the relevant path changes. | Track fundamentals and cent errors at fixed pitch across rates |
+| O11 | Repair | On main | [Zero pluck stiffness retunes by about 21 Hz at 1 kHz](capability-atlas/physical.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Sweep through the cutoff for enabling dispersion |
+| O12 | Repair | On main | [Previous loud pluck colours a quiet pluck after silence](capability-atlas/physical.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Match quiet impulses after long silent gaps |
+| O13 | Repair | In review | [Drum decay and second hit vary by rate or callback size](capability-atlas/physical.md) · [#60](https://github.com/ShamanicArts/manifold/pull/60) · Rate-dependent strike gain remained after decay repair. Measured −40.16 dBFS across 44.1, 48 and 96 kHz after calibration. | Compare 16 and 127 frame renders with a second hit after five seconds |
+| O14 | Repair | On main | [A ringing pluck reports zero tail](capability-atlas/physical.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Pack and resource regression fixes. | One-second continuation survives a plan-driven export |
+| O15 | Study | Open | [Velocity-dependent hammer contact](capability-atlas/physical.md) · Keep the eight-mode energy reference offline. | Compare finite-contact model and impulse at centre and off-axis |
+| O16 | Extend | Partial | [Piano pedal, re-strike and sympathetic ringing](capability-atlas/physical.md) · Separate contact, damper and body envelopes tested. Pedal ownership and sympathetic coupling still need a witness. | Lift pedal across overlapping re-strikes without losing held energy |
+| O17 | Study | Open | [Wind instruments with vents and valve motion](capability-atlas/physical.md) · Couple a reusable exciter to a scattering junction. | Compare register transitions under a pressure ramp with fixed pitch input |
+| O18 | Study | Open | [Membrane or plate as a distributed system](capability-atlas/physical.md) · Compare sparse modes against a spatial grid. | Move strike and pickup independently under equal cost |
+
+## Filters and nonlinear circuits
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| F01 | Repair | On main | [Oversampled filter dry latency differs from wet](capability-atlas/circuits.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Measure at 2,4,8× and during crossfade |
+| F02 | Repair | On main | [FM side input arrives at a different internal phase](capability-atlas/circuits.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Scan pulse offset against the zero-FM reference |
+| F03 | Rechecked | Baseline | [Inactive ladder state returns after a silent topology change](capability-atlas/circuits.md) · Original F check retained. Revisit if the relevant path changes. | Switch through SEM in silence and measure residual |
+| F04 | Repair | On main | [Sustained oscillation outlives reported tail](capability-atlas/circuits.md) · [`3ee02762`](https://github.com/ShamanicArts/manifold/commit/3ee02762) · Model tuning, excitation and oversampled filter fixes. | Compare quiet threshold, hard cap and declared tail |
+| F05 | Study | Open | [Nonlinear aliasing depends on signal and history](capability-atlas/circuits.md) · Use coherent projections and high-rate references. | Sweep drive, bias, two tones, fold and feedback with latency matched |
+| F06 | Study | Open | [Diode stage convergence](capability-atlas/circuits.md) · Compare bounded solver to scalar reference. | Report worst residual and iteration ceiling for abrupt drive |
+| F07 | Patch | Open | [Amp and cabinet](capability-atlas/circuits.md) · Split preamp, power behaviour and loaded response. | Bypass stages separately and measure harmonic transfer |
+| F08 | Study | Open | [Tape motion, hysteresis and history](capability-atlas/circuits.md) · Ablate transport, magnetization and electronics. | Repeat ramps after opposite magnetic and speed histories |
+
+## Spectral and sample playback
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| S01 | Repair | On main | [First and last temporal analysis frame disagree with playback](capability-atlas/sampling.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Pack and resource regression fixes. | Load two distinct partial sets and inspect both ends |
+| S02 | Rechecked | Baseline | [Interpolation leaks across a loop boundary](capability-atlas/sampling.md) · Original F check retained. Revisit if the relevant path changes. | Put an outlier just beyond the loop and listen for leakage |
+| S03 | Repair | On main | [Granulator preload aliases on rate conversion](capability-atlas/sampling.md) · [`3465ea4e`](https://github.com/ShamanicArts/manifold/commit/3465ea4e) · Spectral, analysis, true-peak and reverb regressions. | An out-of-band sine should not reappear at the folded frequency |
+| S04 | Repair | On main | [Neutral spectral mix creates separated transients](capability-atlas/sampling.md) · [`3465ea4e`](https://github.com/ShamanicArts/manifold/commit/3465ea4e) · Spectral, analysis, true-peak and reverb regressions. | Compare the two impulse arrival times at 50 percent |
+| S05 | Extend | In review | [Layered sampler articulation](capability-atlas/sampling.md) · [#56](https://github.com/ShamanicArts/manifold/pull/56) · Attack and release ownership across articulation edits. See #53 for graph and one-shot playback. | Overlapping zones trigger correct layer count and note-off samples |
+| S06 | Extend | In review | [Round robin with phase-coherent microphones](capability-atlas/sampling.md) · [#59](https://github.com/ShamanicArts/manifold/pull/59) · Cursor snapshot and mask oracle. #53 adds linked mic playback, transfer, ownership and save/reopen checks. PCM residency remains separate. | Save and replay with stable sequence across voice stealing |
+| S07 | Extend | Open | [Large instruments without a full resident bank](capability-atlas/sampling.md) · Pin attacks, prefetch pages, specify starvation. | Inject worker stalls during dense chords and inspect fallback |
+| S08 | Extend | Open | [Reverse and variable-rate streamed playback](capability-atlas/sampling.md) · Infer page demand from source-time trajectories. | Reverse at loop boundaries with a cold cache |
+| S09 | Extend | Open | [Warp markers separate pitch and musical time](capability-atlas/sampling.md) · Prepare a monotone beat-to-frame map. | Move one transient without changing its neighbouring pitch |
+| S10 | Patch | Open | [Playable grain cloud](capability-atlas/sampling.md) · Coordinate position, density, window and seeded spread. | Recall the same seed, then test a deliberately different one |
+| S11 | Study | Open | [Percussive versus sustained stretching](capability-atlas/sampling.md) · Compare transient resets and phase locking under equal delay. | Score doubled attacks and interchannel phase drift |
+| S12 | Study | Open | [Partial resynthesis with noisy residual](capability-atlas/sampling.md) · Separate tracked sinusoidal energy and stochastic envelope. | Mute each path and quantify reconstruction error |
+
+## Analysis
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| A01 | Patch | Open | [Detect an attack at the exact input sample](capability-atlas/analysis.md) · Subtract fast and slow envelopes then use edge-detector. | Two impulses cause two one-sample events at 4111 and 8317 |
+| A02 | Extend | On main | [Schmitt trigger and refractory interval](capability-atlas/analysis.md) · [`86295a9b`](https://github.com/ShamanicArts/manifold/commit/86295a9b) · Sample-rate Schmitt node with refractory period. Check exact blanking boundary separately. | Reject chatter while resolving two sufficiently spaced transients |
+| A03 | Repair | On main | [Low pitch disappears at high sample rates](capability-atlas/analysis.md) · [`3465ea4e`](https://github.com/ShamanicArts/manifold/commit/3465ea4e) · Spectral, analysis, true-peak and reverb regressions. | 55 and 82.4 Hz received correctly or explicitly marked outside range |
+| A04 | Extend | Open | [Stereo cancellation changes analysis result](capability-atlas/analysis.md) · Attach channel and weighting policy to feature stream. | Compare mono, hard-left, opposite polarity and independent tones |
+| A05 | Repair | On main | [Temporal frame start disagrees with implied hop](capability-atlas/analysis.md) · [`78756fd8`](https://github.com/ShamanicArts/manifold/commit/78756fd8) · Touch origins, log stepping, modulation capacity, spatial distance and frame alignment. | Map frame seven and last frame to original PCM |
+| A06 | Extend | Open | [Consecutive notes share a pitch](capability-atlas/analysis.md) · Combine pitch confidence, onsets and releases. | Two separated attacks at one frequency become two owned notes |
+| A07 | Patch | Open | [Spectral features drive a device](capability-atlas/analysis.md) · Calibrate units and smooth a mapped control. | Level-match two different spectra and test response |
+| A08 | Extend | Open | [Editable slicing and beat analysis](capability-atlas/analysis.md) · Retain candidate score, time, algorithm and manual edits. | Re-analyze without losing a corrected downbeat or slice |
+| A09 | Study | Open | [Vocal pitch versus formant motion](capability-atlas/analysis.md) · Compare source-filter and pitch-synchronous approaches. | Hold vowel identity through a pitch sweep and leave fricatives unvoiced |
+
+## Dynamics and space
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| D01 | Rechecked | Baseline | [Compressor 5 s release becomes 208 ms at 48 kHz](capability-atlas/effects.md) · Original F check retained. Revisit if the relevant path changes. | Measure one-e-fold time across four sample rates |
+| D02 | Rechecked | Baseline | [Noise gate 120 ms default collapses at high rates](capability-atlas/effects.md) · Original F check retained. Revisit if the relevant path changes. | Test distance above floor independently of hold |
+| D03 | Repair | On main | [Integrated loudness depends on section order](capability-atlas/effects.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Pack and resource regression fixes. | Match both reconstructed gate results within declared tolerance |
+| D04 | Repair | On main | [Meter understates a known intersample peak](capability-atlas/effects.md) · [`3465ea4e`](https://github.com/ShamanicArts/manifold/commit/3465ea4e) · Spectral, analysis, true-peak and reverb regressions. | Quarter-rate sinusoid plus independent phase sweep |
+| D05 | Keep | Baseline | [True-peak limiting improves the steady tone](capability-atlas/effects.md) · Original A check retained. Revisit if the relevant path changes. | Inspect final peaks after rate conversion and bypass |
+| D06 | Patch | Open | [De-ess or duck by external key](capability-atlas/effects.md) · Filter the key and enable sidechain. | Mute the key, then resume from a silent programme |
+| D07 | Extend | Partial | [Shared calibrated detector and gain computer](capability-atlas/effects.md) · Gain computer on main. Check detector calibration, hold and hysteresis independently. | Compare matched time constants at four rates with two-channel input |
+| D08 | Extend | Open | [Dynamic EQ per band](capability-atlas/effects.md) · Use bounded detector-driven gain before changing filter topology. | Isolated resonance moves one bell without excess gain elsewhere |
+| D09 | Study | Open | [Selective spectral masking](capability-atlas/effects.md) · Prototype a dual-input STFT ratio mask. | Suppress one of two nearby tones and null a unity mask |
+| D10 | Keep | Baseline | [True stereo convolution works at partition edges](capability-atlas/effects.md) · Original A check retained. Revisit if the relevant path changes. | Cross-channel ratios 2 and 4/3 at all four taps |
+| D11 | Repair | On main | [IR upload silently drops a late reflection](capability-atlas/effects.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Pack and resource regression fixes. | Frame 65536 cannot disappear behind unqualified success |
+| D12 | Study | Open | [Long IRs with bounded peak CPU](capability-atlas/effects.md) · Stagger late tiers and share immutable spectra. | Profile tier collisions and live IR replacement |
+| D13 | Repair | On main | [Small diffused room overshoots requested decay](capability-atlas/effects.md) · [`3465ea4e`](https://github.com/ShamanicArts/manifold/commit/3465ea4e) · Spectral, analysis, true-peak and reverb regressions. | Fit all three matrices across size and diffusion |
+| D14 | Patch | Open | [Hybrid room, plate and pitched tails](capability-atlas/effects.md) · Combine early IR, FDN and attenuated insert. | Match first arrival and compare freeze, mute and mono sum |
+
+## Spatial playback
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| W01 | Keep | Baseline | [World field and listener yaw](capability-atlas/spatial.md) · Original A check retained. Revisit if the relevant path changes. | Five bearings at positive and negative yaw |
+| W02 | Rechecked | Baseline | [Front and rear binaural responses nearly cancel](capability-atlas/spatial.md) · Original F check retained. Revisit if the relevant path changes. | Both pairs separate without breaking lateral symmetry |
+| W03 | Extend | On main | [Distance saturates at 50 m](capability-atlas/spatial.md) · [`78756fd8`](https://github.com/ShamanicArts/manifold/commit/78756fd8) · Touch origins, log stepping, modulation capacity, spatial distance and frame alignment. | 80 m differs from 50 m without double delay |
+| W04 | Extend | Open | [5.1 speaker angles yield four feeds](capability-atlas/spatial.md) · Label buses and define center and LFE explicitly. | One impulse per negotiated channel at export |
+| W05 | Study | Open | [Measured binaural impulse responses](capability-atlas/spatial.md) · Prepare licensed SOFA decoder offline. | Compare held-out directions and moving human listeners |
+| W06 | Study | Open | [Higher-order sound fields](capability-atlas/spatial.md) · Version the signal descriptor before expanding strides. | Order 3 negotiates 16 planes or explicit fallback |
+| W07 | Extend | Open | [Many emitters, few rendered voices](capability-atlas/spatial.md) · Virtualize playheads and share world-space room sends. | Bound callbacks during promotions, door changes and teleportation |
+
+## Learning
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| L01 | Keep | Baseline | [Two editable matrix layers implement a nonlinear map](capability-atlas/learning.md) · Original A check retained. Revisit if the relevant path changes. | Evaluate absolute difference including exact ties |
+| L02 | Patch | Open | [Nearest prototype without a new backend](capability-atlas/learning.md) · Compile a fixed affine discrimination and threshold. | Compare all labelled synthetic decisions before and after reload |
+| L03 | Patch | Open | [Match a filter to a reference](capability-atlas/learning.md) · Align, search using real renders, validate on held-out input. | Compare aligned and four-frame shifted fits with equal budgets |
+| L04 | Study | Open | [Small-sample gesture classification](capability-atlas/learning.md) · Split by performer and session before training. | Beat simple prototypes on held-out sessions and reject unknowns |
+| L05 | Study | Open | [Differentiable parameter proposal](capability-atlas/learning.md) · Verify every candidate with actual Manifold rendering. | Reject proxy-only gains that vanish on real output |
+| L06 | Study | Open | [Streaming neural effects](capability-atlas/learning.md) · Pick stateful kernels or bounded buffered inference deliberately. | Include state reset, deadline miss and bypass recovery |
+
+## Performance
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| B01 | Patch | Open | [Wide pitch range through bipolar sample-and-hold](capability-atlas/hardware.md) · Scale by one sixth then six around the hold. | All 128 MIDI pitches survive the saved graph |
+| B02 | Extend | Open | [Drum sound survives pattern changes](capability-atlas/hardware.md) · Separate drum voice memory, per-step overrides and performance state. | Change pattern while a fill plays, restore only requested values |
+| B03 | Patch | Open | [Scene fader leaves old echoes sounding](capability-atlas/hardware.md) · Control send level and keep returns alive. | Move to opposite scene with feedback ringing |
+| B04 | Extend | Partial | [Independent pressure, pitch and retrigger](capability-atlas/hardware.md) · New trigger and expression routes are available. Test pitch, pressure and repeated same-key hits together. | Three fingers hold, bend and retrigger independently |
+| B05 | Extend | Partial | [Edits and splices generate clock events](capability-atlas/hardware.md) · Live clip replacement work overlaps this. Verify the actual edit-to-clock contract separately. | Reverse across a splice at non-unit speed and check event count |
+
+## Gate logic
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| G01 | Patch | On main | [A two-threshold state at sample cadence](capability-atlas/logic.md) · [`86295a9b`](https://github.com/ShamanicArts/manifold/commit/86295a9b) · Sample-rate Schmitt node with refractory period. Check exact blanking boundary separately. | 0 errors on 4,113 samples including adjacent reversals |
+| G02 | Patch | Open | [Exact half-level and merged trigger pulses](capability-atlas/logic.md) · Normalize edges once and stretch only where required. | Half-level fires consistently downstream and all six short pulses arrive |
+| G03 | Patch | Open | [Boolean gate combinations](capability-atlas/logic.md) · Use min, max, subtraction and product on normalized states. | Four truth rows survive project JSON and rendering |
+| G04 | Patch | Open | [Equal time on eight inputs](capability-atlas/logic.md) · Subtract positive unit remainder before rounding selection. | 8,192 visits per input in a 65,536-sample scan |
+| G05 | Patch | Open | [Remember a previous event](capability-atlas/logic.md) · Capture on rise, copy on fall and publish the copy on the next rise. | Three strikes expose initial zero and both previous values |
+| G06 | Extend | In review | [Count irregular events independently of block size](capability-atlas/logic-panel.md) · [#54](https://github.com/ShamanicArts/manifold/pull/54) · Edge history, wrap and reset. Clock division exercised by the integration graph. | Dividing the same 16 triggers by two is invariant to all five render partitions |
+| G07 | Rechecked | Baseline | [Ten-minute ramp stalls before done](capability-atlas/checkpoint-g.md) · Original G check retained. Revisit if the relevant path changes. | One done at the declared boundary at all four rates |
+| G08 | Rechecked | Baseline | [Large slide divisor leaves pitch flat](capability-atlas/checkpoint-g.md) · Original G check retained. Revisit if the relevant path changes. | Meet the requested residual on both channels and reverse without a step |
+| G09 | Rechecked | Baseline | [Free-running ramps lose fractional periods](capability-atlas/checkpoint-g.md) · Original H check retained. Revisit if the relevant path changes. | Each of six periods produces the expected total frame count after 10,000 wraps |
+
+## Organ and drawbars
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| J01 | Repair | On main | [Adding an overtone steps the running fundamental](capability-atlas/organ.md) · [`5e5404c6`](https://github.com/ShamanicArts/manifold/commit/5e5404c6) · Split clock ticks, continuous harmonic gain and vocoder state and tails. | Crest edit under 0.005 first-sample deviation from steady control with settled gain preserved |
+| J02 | Rechecked | Baseline | [First chorus split drops a channel](capability-atlas/checkpoint-g.md) · Original G check retained. Revisit if the relevant path changes. | Zero-depth split across 16, 127 and 128 frames stays matched within 1e-6 |
+| J03 | Extend | In review | [Tonewheel and divider contacts share continuously running sources](capability-atlas/organ.md) · [#62](https://github.com/ShamanicArts/manifold/pull/62) · Shared terminals, foldback and key lift. Paired unison contact measured +6.02 dB. | Duplicate terminal adds 6.02 dB at equal gain then returns on release |
+| J04 | Study | Open | [Rotating cabinet and ensemble](capability-atlas/organ.md) · Compare coupled moving taps with independent rotor inertia. | Phase offsets, speed ramps and sidebands match declared geometry |
+
+## Vocoder
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| V01 | Repair | On main | [Vocoder restores stale energy after dry interval](capability-atlas/vocoder.md) · [`5e5404c6`](https://github.com/ShamanicArts/manifold/commit/5e5404c6) · Split clock ticks, continuous harmonic gain and vocoder state and tails. | Two seconds of silent modulation agree on return across block splits |
+| V02 | Extend | On main | [Consonant feed can bypass level](capability-atlas/vocoder.md) · [`c644aa36`](https://github.com/ShamanicArts/manifold/commit/c644aa36) · Consonant path gain correction. Retest with a separate noise carrier. | Zero explicit master gives silence including high-frequency feed |
+| V03 | Study | Open | [Band coverage depends on carrier and analysis](capability-atlas/vocoder.md) · Measure side-by-side sweeps before widening filters. | Resolve midpoint valleys separately from carrier spectral tilt |
+| V04 | Repair | On main | [Vocoder declares zero tail while ringing](capability-atlas/vocoder.md) · [`5e5404c6`](https://github.com/ShamanicArts/manifold/commit/5e5404c6) · Split clock ticks, continuous harmonic gain and vocoder state and tails. | Retain at least the measured 16,710-frame offset for the narrow test |
+
+## Synchronisation
+
+| ID | Original | State | Evidence or next action | Acceptance |
+|---|---|---|---|---|
+| T01 | Repair | On main | [LinkClock pulse count changes with host slices](capability-atlas/sync.md) · [`5e5404c6`](https://github.com/ShamanicArts/manifold/commit/5e5404c6) · Split clock ticks, continuous harmonic gain and vocoder state and tails. | Eight beats, two bars across every tested partition and redundant event |
+| T02 | Repair | In progress | [Clock authority and meter conversion](capability-atlas/sync.md) · 7/8 quantum and explicit source release. | 7/8 bar is 84,000 frames at 48 kHz and 120 quarter notes per minute |
+| T03 | Extend | Open | [Late beat updates and clock drift](capability-atlas/sync.md) · Carry capture timestamp and clock-rate estimate to presentation. | Under one sample peak after acquisition with exact reference times and known rate |
+| T04 | Extend | Open | [MIDI transport and OSC bundle timing](capability-atlas/sync.md) · Separate system timing from note stream and preserve bundle time. | Clock, start, stop, continue and song position survive alongside note timing |
+| T05 | Rechecked | Baseline | [Typed CLAP zero-velocity attack treated as release](capability-atlas/checkpoint-g.md) · Original G check retained. Revisit if the relevant path changes. | Native note ID 102 remains a zero attack while raw 0x90 velocity 0 releases |
