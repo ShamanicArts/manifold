@@ -263,8 +263,12 @@ impl PhaseVocoder {
                 self.current_mix += (self.target[3] - self.current_mix) * self.smoothing;
                 pitch_ratio = 2.0_f32.powf(self.current_pitch * (1.0 / 12.0));
             }
-            let dry = [left[frame], right[frame]];
-            for (ring, sample) in self.input.iter_mut().zip(dry) {
+            let dry_in = [left[frame], right[frame]];
+            // Read the latency-matched dry sample (`self.size` frames ago) from the
+            // preallocated input ring before writing the incoming frame.
+            let dry_pos = self.input_write.wrapping_sub(self.size) & input_mask;
+            let delayed_dry = [self.input[0][dry_pos], self.input[1][dry_pos]];
+            for (ring, sample) in self.input.iter_mut().zip(dry_in) {
                 ring[self.input_write] = if sample.is_finite() { sample } else { 0.0 };
             }
             self.input_write = (self.input_write + 1) & input_mask;
@@ -275,9 +279,13 @@ impl PhaseVocoder {
                 self.read_resampled(pitch_ratio)
             };
             let mix = self.current_mix;
-            out_left[frame] = dry[0] * (1.0 - mix) + wet[0] * mix;
-            out_right[frame] = dry[1] * (1.0 - mix) + wet[1] * mix;
-            out_peak = out_peak.max(wet[0].abs()).max(wet[1].abs());
+            out_left[frame] = delayed_dry[0] * (1.0 - mix) + wet[0] * mix;
+            out_right[frame] = delayed_dry[1] * (1.0 - mix) + wet[1] * mix;
+            out_peak = out_peak
+                .max(wet[0].abs())
+                .max(wet[1].abs())
+                .max(delayed_dry[0].abs())
+                .max(delayed_dry[1].abs());
 
             self.elapsed += 1;
             self.until_hop -= 1;
@@ -1126,6 +1134,53 @@ mod tests {
         assert!(
             max_ola_err < 1e-6,
             "ola_segment_simd max_err={max_ola_err:.2e}"
+        );
+    }
+
+    #[test]
+    fn neutral_half_mix_aligns_dry_and_wet_impulses_without_double_transient() {
+        let mut params = DEFAULTS;
+        params[0] = 0.0; // pitch mode
+        params[1] = 0.0; // 0 semitones
+        params[2] = 1.0; // unit stretch
+        params[3] = 0.5; // 50/50 dry/wet mix
+        params[4] = 11.0; // N = 2048
+        let mut vocoder = PhaseVocoder::new(48_000.0, params);
+        let lat = vocoder.latency_samples();
+        assert_eq!(lat, 2048);
+
+        let impulse_at = 4096usize;
+        let total = impulse_at + lat * 2;
+        let mut in_l = vec![0.0f32; total];
+        let in_r = vec![0.0f32; total];
+        in_l[impulse_at] = 1.0;
+        let mut out_l = vec![0.0f32; total];
+        let mut out_r = vec![0.0f32; total];
+        vocoder.process_planar([&in_l, &in_r], [&mut out_l, &mut out_r]);
+
+        // Uncompensated early dry spike must not exist at `impulse_at`.
+        assert!(
+            out_l[impulse_at].abs() < 1e-4,
+            "uncompensated early dry impulse leaked at {impulse_at}: {}",
+            out_l[impulse_at]
+        );
+        // Dry and wet impulses must coincide at `impulse_at + lat` with combined amplitude ~1.0.
+        let expected_idx = impulse_at + lat;
+        assert!(
+            (out_l[expected_idx] - 1.0).abs() < 0.05,
+            "aligned 50/50 impulse at {expected_idx} should be ~1.0, got {}",
+            out_l[expected_idx]
+        );
+        // No secondary transient (> 0.1) anywhere outside the aligned peak neighborhood.
+        let stray_peaks: Vec<(usize, f32)> = out_l
+            .iter()
+            .enumerate()
+            .filter(|&(idx, &v)| idx.abs_diff(expected_idx) > 2 && v.abs() > 0.1)
+            .map(|(idx, &v)| (idx, v))
+            .collect();
+        assert!(
+            stray_peaks.is_empty(),
+            "unexpected secondary transient(s): {stray_peaks:?}"
         );
     }
 }

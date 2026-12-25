@@ -12,7 +12,8 @@ pub const DEFAULTS: [f32; 4] = [65.0, 1000.0, 0.18, 12.0];
 const MAX_PERIOD: usize = 640;
 const COMPARED: usize = 512;
 const HISTORY: usize = MAX_PERIOD + COMPARED;
-const HOP_SIZE: usize = 128;
+/// Analysis-rate hop size (~2.67 ms at 24 kHz analysis rate, constant in time across sample rates).
+const ANALYSIS_HOP: usize = 64;
 const REFERENCE_HZ: f64 = 440.0;
 
 pub struct PitchDetector {
@@ -25,9 +26,8 @@ pub struct PitchDetector {
     history: [f32; HISTORY],
     cmndf: [f32; MAX_PERIOD + 1],
     /// Analysis samples gathered since the last hop.
-    pending: [f32; HOP_SIZE + 1],
+    pending: [f32; ANALYSIS_HOP + 1],
     filled: usize,
-    hop_counter: usize,
 
     min_hz: f32,
     max_hz: f32,
@@ -56,7 +56,12 @@ fn squared_difference(a: &[f32], b: &[f32]) -> f32 {
 impl PitchDetector {
     pub fn new(sample_rate: f32, params: [f32; 4]) -> Self {
         let sample_rate = (sample_rate as f64).max(8_000.0);
-        let decimation = ((sample_rate / 24_000.0).round() as usize).max(1);
+        // Ceiling guarantees `analysis_rate = sample_rate / decimation <= 24 kHz`
+        // for every sample rate (including 32..36, 44.1, 48, 88.2, 96, 176.4, 192 kHz),
+        // so the full 40 Hz..2000 Hz range always fits inside `MAX_PERIOD = 640`.
+        let decimation = ((sample_rate / 24_000.0).ceil() as usize).max(1);
+        let analysis_rate = sample_rate / decimation as f64;
+        let lpf_hz = (0.22 * analysis_rate).min(5_000.0);
         let mut s = Self {
             sample_rate,
             decimation,
@@ -65,15 +70,14 @@ impl PitchDetector {
             low_pass_gain: if decimation == 1 {
                 1.0
             } else {
-                // Four poles at 5 kHz: the fundamental and the partials that define
-                // the period pass, what would fold back does not.
-                (1.0 - (-std::f64::consts::TAU * 5_000.0 / sample_rate).exp()) as f32
+                // Four poles below analysis Nyquist: the fundamental and defining
+                // partials pass while higher content is attenuated before decimation.
+                (1.0 - (-std::f64::consts::TAU * lpf_hz / sample_rate).exp()) as f32
             },
             history: [0.0; HISTORY],
             cmndf: [1.0; MAX_PERIOD + 1],
-            pending: [0.0; HOP_SIZE + 1],
+            pending: [0.0; ANALYSIS_HOP + 1],
             filled: 0,
-            hop_counter: 0,
             min_hz: 65.0,
             max_hz: 1000.0,
             threshold: 0.18,
@@ -130,7 +134,6 @@ impl PitchDetector {
         self.low_pass = [0.0; 4];
         self.skipped = 0;
         self.filled = 0;
-        self.hop_counter = 0;
         self.detected_hz = 220.0;
         self.octaves = -1.0;
         self.confidence = 0.0;
@@ -185,7 +188,7 @@ impl PitchDetector {
             // One lag of margin, so a pitch at the limit still gets interpolated.
             .saturating_sub(1)
             .clamp(4, MAX_PERIOD - 3);
-        let max_tau = ((rate / lo).ceil() as usize).clamp(min_tau + 2, MAX_PERIOD - 1);
+        let max_tau = (((rate / lo).ceil() as usize) + 1).clamp(min_tau + 2, MAX_PERIOD - 1);
 
         // Difference function + cumulative mean normalized difference (CMNDF)
         self.cmndf[0] = 1.0;
@@ -285,9 +288,7 @@ impl PitchDetector {
         for i in 0..frames {
             let mono = 0.5 * (in_l[i] + in_r[i]);
             self.feed(if mono.is_finite() { mono } else { 0.0 });
-            self.hop_counter += 1;
-            if self.hop_counter >= HOP_SIZE {
-                self.hop_counter = 0;
+            if self.filled >= ANALYSIS_HOP {
                 self.run_yin();
                 target = (self.detected_hz / REFERENCE_HZ).log2();
             }
@@ -415,6 +416,34 @@ mod tests {
                     (lo - 1.0..=hi + 1.0).contains(&f_out[frames - 1]),
                     "sr={sample_rate}, range=({min_hz}, {max_hz}), got {}",
                     f_out[frames - 1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn low_pitches_detect_accurately_across_44k_48k_96k_and_192k() {
+        for sample_rate in [44_100.0f32, 48_000.0, 96_000.0, 192_000.0] {
+            for target_hz in [40.0f32, 55.0, 82.4, 440.0] {
+                let mut pd = PitchDetector::new(sample_rate, [40.0, 1000.0, 0.18, 0.0]);
+                // 250 ms steady sinusoid at amplitude 0.5
+                let frames = (sample_rate * 0.25) as usize;
+                let sig: Vec<f32> = (0..frames)
+                    .map(|i| {
+                        (std::f32::consts::TAU * target_hz * i as f32 / sample_rate).sin() * 0.5
+                    })
+                    .collect();
+                pd.process_block(&[&sig], None, None, None, None);
+                let found = pd.meter_band(0).unwrap();
+                let gate = pd.meter_band(3).unwrap();
+                let cents = 1200.0 * (found / target_hz).log2();
+                assert!(
+                    cents.abs() < 5.0,
+                    "sr={sample_rate}, target={target_hz} Hz: got {found:.3} Hz ({cents:+.2} cents)"
+                );
+                assert!(
+                    gate > 0.5,
+                    "sr={sample_rate}, target={target_hz} Hz: expected voiced gate high, got {gate}"
                 );
             }
         }

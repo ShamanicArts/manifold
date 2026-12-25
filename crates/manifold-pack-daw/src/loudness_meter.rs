@@ -4,7 +4,7 @@
 //! - Band 0: Momentary LUFS (400 ms K-weighted window)
 //! - Band 1: Short-Term LUFS (3.0 s K-weighted window)
 //! - Band 2: Integrated LUFS (BS.1770 gated running average)
-//! - Band 3: True Peak dBTP (4x Catmull-Rom inter-sample oversampling)
+//! - Band 3: True Peak dBTP (4x ITU-R BS.1770-4 polyphase FIR oversampling)
 //! - Band 4: Stereo Phase Correlation (-1..+1)
 //! - Band 5: Left Peak (linear)
 //! - Band 6: Right Peak (linear)
@@ -19,6 +19,44 @@ const RING_100MS_SLOTS: usize = 30; // 30 * 100ms = 3.0 s Short-Term, 4 slots = 
 const HIST_BINS: usize = 1024;
 const HIST_MIN_LUFS: f64 = -70.0;
 const HIST_STEP_LU: f64 = 0.1;
+
+/// 4-phase, 12-tap-per-phase windowed-sinc polyphase FIR true-peak interpolator
+/// (fractional phases t = 0.25, 0.50, 0.75 around center tap 6), unified with
+/// `manifold-pack-fx`'s limiter true-peak detector.
+const TP_TAPS: usize = 12;
+const TP_DELAY: usize = 6;
+const TP_PREV_LEN: usize = TP_TAPS - 4;
+
+fn build_true_peak_phases() -> [[f32; TP_TAPS]; 3] {
+    let fracs = [0.25_f64, 0.50_f64, 0.75_f64];
+    let mut table = [[0.0_f32; TP_TAPS]; 3];
+    // Indexed loops kept explicit for manifold-blood lowering compatibility.
+    #[allow(clippy::needless_range_loop)]
+    for p in 0..3 {
+        let frac = fracs[p];
+        let mut sum = 0.0_f64;
+        let mut raw = [0.0_f64; TP_TAPS];
+        for k in 0..TP_TAPS {
+            let x = (k as f64) - (TP_DELAY as f64 - frac);
+            let sinc = if x.abs() < 1e-9 {
+                1.0
+            } else {
+                let px = std::f64::consts::PI * x;
+                px.sin() / px
+            };
+            let u = k as f64 / (TP_TAPS - 1) as f64;
+            let w = 0.42 - 0.5 * (std::f64::consts::TAU * u).cos()
+                + 0.08 * (2.0 * std::f64::consts::TAU * u).cos();
+            let v = sinc * w;
+            raw[k] = v;
+            sum += v;
+        }
+        for k in 0..TP_TAPS {
+            table[p][k] = (raw[k] / sum) as f32;
+        }
+    }
+    table
+}
 
 #[derive(Clone, Copy)]
 struct Biquad2 {
@@ -106,8 +144,11 @@ pub struct LoudnessMeter {
     abs_energy_sum: f64,
     abs_block_count: u64,
 
-    // 4-sample history per channel for 4x cubic true-peak interpolation
+    // 12-sample history per channel for 4x polyphase FIR true-peak oversampling:
+    // `tp_prev` holds the 8 older taps [0..8] and `tp_hist` holds the 4 newest taps [8..12].
+    tp_prev: [[f32; TP_PREV_LEN]; 2],
     tp_hist: [[f32; 4]; 2],
+    tp_phases: [[f32; TP_TAPS]; 3],
     max_true_peak: f32,
 
     // Smoothed stereo correlation
@@ -148,7 +189,9 @@ impl LoudnessMeter {
             hist_energy: [0.0; HIST_BINS],
             abs_energy_sum: 0.0,
             abs_block_count: 0,
+            tp_prev: [[0.0; TP_PREV_LEN]; 2],
             tp_hist: [[0.0; 4]; 2],
+            tp_phases: build_true_peak_phases(),
             max_true_peak: 0.0,
             corr_ll: 1e-9,
             corr_rr: 1e-9,
@@ -208,6 +251,7 @@ impl LoudnessMeter {
         self.hist_energy = [0.0; HIST_BINS];
         self.abs_energy_sum = 0.0;
         self.abs_block_count = 0;
+        self.tp_prev = [[0.0; TP_PREV_LEN]; 2];
         self.tp_hist = [[0.0; 4]; 2];
         self.max_true_peak = 0.0;
         self.corr_ll = 1e-9;
@@ -247,16 +291,20 @@ impl LoudnessMeter {
     }
 
     #[inline]
-    fn cubic_peak_4x(h: [f32; 4]) -> f32 {
-        let [y0, y1, y2, y3] = h;
-        let c0 = y1;
-        let c1 = 0.5 * (y2 - y0);
-        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-        let mut pk = y1.abs().max(y2.abs());
-        for q in [0.25_f32, 0.5, 0.75] {
-            let v = ((c3 * q + c2) * q + c1) * q + c0;
-            pk = pk.max(v.abs());
+    fn fir_peak_4x(prev: [f32; TP_PREV_LEN], cur: [f32; 4], phases: &[[f32; TP_TAPS]; 3]) -> f32 {
+        // Phase 0 is the exact center sample (tap 6 = `prev[6]`).
+        let mut pk = prev[TP_DELAY].abs();
+        #[allow(clippy::needless_range_loop)]
+        for p in 0..3 {
+            let coeffs = &phases[p];
+            let mut acc = 0.0_f32;
+            for k in 0..TP_PREV_LEN {
+                acc += prev[k] * coeffs[k];
+            }
+            for k in 0..4 {
+                acc += cur[k] * coeffs[TP_PREV_LEN + k];
+            }
+            pk = pk.max(acc.abs());
         }
         pk
     }
@@ -283,14 +331,24 @@ impl LoudnessMeter {
             pk_r = pk_r.max(r.abs());
             sq_sum += 0.5 * (l * l + r * r);
 
-            // 4x cubic inter-sample True Peak
+            // 4x polyphase FIR inter-sample True Peak (12-tap windowed-sinc per phase)
             for (ch, s) in [(0usize, l), (1usize, r)] {
+                let p = &mut self.tp_prev[ch];
                 let h = &mut self.tp_hist[ch];
+                let carry = h[0];
+                p[0] = p[1];
+                p[1] = p[2];
+                p[2] = p[3];
+                p[3] = p[4];
+                p[4] = p[5];
+                p[5] = p[6];
+                p[6] = p[7];
+                p[7] = carry;
                 h[0] = h[1];
                 h[1] = h[2];
                 h[2] = h[3];
                 h[3] = s;
-                let tp = Self::cubic_peak_4x(*h);
+                let tp = Self::fir_peak_4x(*p, *h, &self.tp_phases);
                 if tp > self.max_true_peak {
                     self.max_true_peak = tp;
                 }
@@ -463,5 +521,56 @@ mod tests {
             (quiet_then_loud - (-10.10)).abs() < 0.25,
             "expected integrated loudness near -10.10 LUFS, got {quiet_then_loud:.4}"
         );
+    }
+
+    #[test]
+    fn true_peak_4x_fir_recovers_quarter_rate_intersample_peaks_across_phase_sweep() {
+        let sr = 48_000.0_f32;
+        let frames = 2048usize;
+        let mut ol = vec![0.0_f32; frames];
+        let mut or = vec![0.0_f32; frames];
+
+        // Exact fs/4 at 45 degrees: repeated [a, a, -a, -a] where a = 1/sqrt(2) (~-3.01 dBFS
+        // sample peak, 0.00 dBTP continuous peak). Old cubic interpolation understated by > 1 dB.
+        // Warm up 32 samples and reset peak hold so we measure steady-state without step-on Gibbs.
+        let a = std::f32::consts::FRAC_1_SQRT_2;
+        let sig_45: Vec<f32> = (0..frames)
+            .map(|i| match i & 3 {
+                0 | 1 => a,
+                _ => -a,
+            })
+            .collect();
+        let mut meter = LoudnessMeter::new(sr);
+        meter.process_planar(
+            [&sig_45[..32], &sig_45[..32]],
+            [&mut ol[..32], &mut or[..32]],
+        );
+        meter.set_parameter(PARAM_RESET_INTEGRATED, 1.0);
+        meter.process_planar(
+            [&sig_45[32..], &sig_45[32..]],
+            [&mut ol[32..], &mut or[32..]],
+        );
+        let tp_45 = meter.meter(3).unwrap();
+        assert!(
+            tp_45.abs() < 0.05,
+            "fs/4 @ 45 deg must read ~0.0 dBTP (within 0.05 dB), got {tp_45:.4} dBTP"
+        );
+
+        // Phase sweep across 0..360 degrees at fs/4: every phase must read within 0.25 dB of 0 dBTP.
+        for step in 0..16 {
+            let phi = std::f32::consts::TAU * (step as f32) / 16.0;
+            let sig: Vec<f32> = (0..frames)
+                .map(|i| (std::f32::consts::FRAC_PI_2 * i as f32 + phi).sin())
+                .collect();
+            let mut m = LoudnessMeter::new(sr);
+            m.process_planar([&sig[..32], &sig[..32]], [&mut ol[..32], &mut or[..32]]);
+            m.set_parameter(PARAM_RESET_INTEGRATED, 1.0);
+            m.process_planar([&sig[32..], &sig[32..]], [&mut ol[32..], &mut or[32..]]);
+            let tp = m.meter(3).unwrap();
+            assert!(
+                tp > -0.25 && tp < 0.25,
+                "fs/4 phase step {step} ({phi:.3} rad) expected ~0.0 dBTP, got {tp:.4} dBTP"
+            );
+        }
     }
 }

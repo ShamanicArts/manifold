@@ -164,8 +164,8 @@ impl Glides {
 /// Per-line decay gains derived from the decay controls and line lengths.
 #[derive(Clone, Copy, Default)]
 struct Decay {
-    /// `[size, warp, decay, high multiplier, bass multiplier, high Hz, low Hz]`.
-    key: [f32; 7],
+    /// `[size, warp, decay, high multiplier, bass multiplier, high Hz, low Hz, tankDiffuse]`.
+    key: [f32; 8],
     length_ms: [f32; LINES],
     mid: [f32; LINES],
     high: [f32; LINES],
@@ -175,7 +175,7 @@ struct Decay {
 }
 
 impl Decay {
-    fn resolve(&mut self, key: [f32; 7], sample_rate: f32) {
+    fn resolve(&mut self, key: [f32; 8], sample_rate: f32) {
         if key
             .iter()
             .zip(self.key)
@@ -184,13 +184,29 @@ impl Decay {
             return;
         }
         self.key = key;
-        let [size, warp, decay, high_mult, bass_mult, high_hz, low_hz] = key.map(f64::from);
+        let [
+            size,
+            warp,
+            decay,
+            high_mult,
+            bass_mult,
+            high_hz,
+            low_hz,
+            tank_diffuse,
+        ] = key.map(f64::from);
         let sr = f64::from(sample_rate);
         self.high_coefficient = (1.0 - (-TAU * high_hz / sr).exp()) as f32;
         self.low_coefficient = (1.0 - (-TAU * low_hz / sr).exp()) as f32;
-        for line in 0..LINES {
+        let ap_g = (tank_diffuse * 0.65).clamp(0.0, 0.65);
+        // When the internal Schroeder allpass diffuser is active (`ap_g > 1e-4`), it adds
+        // `TANK_AP_MS[line]` mean group delay plus dispersion (`1 + g^2`) to the round-trip
+        // loop time. Accounting for that effective delay in the Jot RT60 gain law prevents
+        // small diffused rooms from overshooting the requested decay time.
+        let ap_scale = if ap_g > 1e-4 { 1.0 + ap_g * ap_g } else { 0.0 };
+        for (line, &ap_ms) in TANK_AP_MS.iter().enumerate() {
             let ms = warped_delay_ms(line, size, warp);
-            let gain = |seconds: f64| 10.0f64.powf(-3.0 * ms * 0.001 / seconds);
+            let effective_ms = ms + ap_ms * ap_scale;
+            let gain = |seconds: f64| 10.0f64.powf(-3.0 * effective_ms * 0.001 / seconds);
             let mid = gain(decay).min(0.9995);
             self.length_ms[line] = ms as f32;
             self.mid[line] = mid as f32;
@@ -449,6 +465,7 @@ impl FdnTank {
                 self.target[6],
                 self.target[3].min(nyquist),
                 self.target[5].min(nyquist),
+                self.glides.tank_diffuse,
             ],
             self.sample_rate,
         );
@@ -770,6 +787,27 @@ mod tests {
     }
 
     #[test]
+    fn small_diffused_room_preserves_rt60_across_all_three_topologies() {
+        for topology in [0.0f32, 1.0, 2.0] {
+            let rt_dry = measure_rt60_sec(2.0, 0.25, topology, 0.0, 0.0);
+            let rt_diff = measure_rt60_sec(2.0, 0.25, topology, 0.0, 1.0);
+            let rt_unit_diff = measure_rt60_sec(2.0, 1.0, topology, 0.0, 1.0);
+            assert!(
+                (rt_dry - 2.0).abs() < 0.25,
+                "topology={topology} size=0.25 tankDiffuse=0: expected ~2.0s, got {rt_dry:.3}s"
+            );
+            assert!(
+                (rt_diff - 2.0).abs() < 0.35,
+                "topology={topology} size=0.25 tankDiffuse=1: expected ~2.0s, got {rt_diff:.3}s"
+            );
+            assert!(
+                (rt_unit_diff - 2.0).abs() < 0.35,
+                "topology={topology} size=1.0 tankDiffuse=1: expected ~2.0s, got {rt_unit_diff:.3}s"
+            );
+        }
+    }
+
+    #[test]
     fn fdn_tank_width_and_ducking_shape_wet_tail() {
         let sr = 48_000.0;
         // 1) Width = 0 collapses stereo tank to pure mono (L == R)
@@ -913,7 +951,7 @@ mod tests {
         init[6] = 1.25;
         let mut tank = FdnTank::new(48_000.0, init);
         tank.decay
-            .resolve([1.0, 0.0, 3.2, 0.4, 1.25, 4200.0, 220.0], 48_000.0);
+            .resolve([1.0, 0.0, 3.2, 0.4, 1.25, 4200.0, 220.0, 0.0], 48_000.0);
 
         let mut rows_simd: Rows = std::array::from_fn(|line| {
             std::array::from_fn(|i| ((line * 13 + i) as f32 * 0.17).sin() * 0.8)

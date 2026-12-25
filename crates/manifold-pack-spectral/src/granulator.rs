@@ -103,17 +103,33 @@ impl SharedStereoSource {
                 max_frames,
             });
         }
-        let mut converted = vec![0.0f32; output_frames * 2];
-        for frame in 0..output_frames {
-            let position = frame as f64 * source_rate as f64 / target_rate as f64;
-            let first = (position as usize).min(input_frames - 1);
-            let second = (first + 1).min(input_frames - 1);
-            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
-            for ch in 0..2 {
-                let a = interleaved[first * 2 + ch];
-                converted[frame * 2 + ch] = a + (interleaved[second * 2 + ch] - a) * fraction;
+        let converted = if target_rate < source_rate {
+            resample_down_sinc(
+                input_frames,
+                output_frames,
+                f64::from(source_rate),
+                f64::from(target_rate),
+                |idx| {
+                    (
+                        f64::from(interleaved[idx * 2]),
+                        f64::from(interleaved[idx * 2 + 1]),
+                    )
+                },
+            )
+        } else {
+            let mut out = vec![0.0f32; output_frames * 2];
+            for frame in 0..output_frames {
+                let position = frame as f64 * source_rate as f64 / target_rate as f64;
+                let first = (position as usize).min(input_frames - 1);
+                let second = (first + 1).min(input_frames - 1);
+                let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+                for ch in 0..2 {
+                    let a = interleaved[first * 2 + ch];
+                    out[frame * 2 + ch] = a + (interleaved[second * 2 + ch] - a) * fraction;
+                }
             }
-        }
+            out
+        };
         Ok(Self {
             samples: Arc::from(converted),
             sample_rate: target_rate,
@@ -183,17 +199,28 @@ impl SharedStereoSource {
                 max_frames,
             });
         }
-        let mut converted = vec![0.0f32; output_frames * 2];
-        for frame in 0..output_frames {
-            let position = frame as f64 * source_rate as f64 / target_rate as f64;
-            let first = (position as usize).min(input_frames - 1);
-            let second = (first + 1).min(input_frames - 1);
-            let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
-            let al = left[first];
-            let ar = right[first];
-            converted[frame * 2] = al + (left[second] - al) * fraction;
-            converted[frame * 2 + 1] = ar + (right[second] - ar) * fraction;
-        }
+        let converted = if target_rate < source_rate {
+            resample_down_sinc(
+                input_frames,
+                output_frames,
+                f64::from(source_rate),
+                f64::from(target_rate),
+                |idx| (f64::from(left[idx]), f64::from(right[idx])),
+            )
+        } else {
+            let mut out = vec![0.0f32; output_frames * 2];
+            for frame in 0..output_frames {
+                let position = frame as f64 * source_rate as f64 / target_rate as f64;
+                let first = (position as usize).min(input_frames - 1);
+                let second = (first + 1).min(input_frames - 1);
+                let fraction = (position - first as f64).clamp(0.0, 1.0) as f32;
+                let al = left[first];
+                let ar = right[first];
+                out[frame * 2] = al + (left[second] - al) * fraction;
+                out[frame * 2 + 1] = ar + (right[second] - ar) * fraction;
+            }
+            out
+        };
         Ok(Self {
             samples: Arc::from(converted),
             sample_rate: target_rate,
@@ -254,6 +281,71 @@ impl SharedStereoSource {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.samples, &other.samples)
     }
+}
+
+/// 4-term Blackman-Harris window over `u in [0, 1]` (~92 dB sidelobe rejection).
+#[inline]
+fn blackman_harris_4(u: f64) -> f64 {
+    let a = std::f64::consts::TAU * u;
+    0.35875 - 0.48829 * a.cos() + 0.14128 * (2.0 * a).cos() - 0.01168 * (3.0 * a).cos()
+}
+
+/// Bandlimited windowed-sinc downsampler (`target_rate < source_rate`), executed
+/// off the audio thread during preload so ultrasonic content does not alias back
+/// into the audible passband.
+fn resample_down_sinc<F>(
+    input_frames: usize,
+    output_frames: usize,
+    source_rate: f64,
+    target_rate: f64,
+    read_frame: F,
+) -> Vec<f32>
+where
+    F: Fn(usize) -> (f64, f64),
+{
+    let ratio = target_rate / source_rate;
+    let cutoff = 0.45 * ratio;
+    let half_width = (32.0 / ratio).ceil().clamp(32.0, 256.0) as isize;
+    let inv_span = 1.0 / (2 * half_width) as f64;
+    let step = source_rate / target_rate;
+    let last_in = (input_frames - 1) as isize;
+    let mut converted = vec![0.0f32; output_frames * 2];
+    for frame in 0..output_frames {
+        let center = frame as f64 * step;
+        let base = center.floor() as isize;
+        let mut acc_l = 0.0f64;
+        let mut acc_r = 0.0f64;
+        let mut w_sum = 0.0f64;
+        for tap in -half_width..=half_width {
+            let src_i = base + tap;
+            let dx = src_i as f64 - center;
+            let u = (dx + half_width as f64) * inv_span;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let x = 2.0 * cutoff * dx;
+            let sinc = if x.abs() < 1e-12 {
+                1.0
+            } else {
+                let px = std::f64::consts::PI * x;
+                px.sin() / px
+            };
+            let w = sinc * blackman_harris_4(u);
+            let clamped = src_i.clamp(0, last_in) as usize;
+            let (l, r) = read_frame(clamped);
+            acc_l += l * w;
+            acc_r += r * w;
+            w_sum += w;
+        }
+        let inv_w = if w_sum.abs() > 1e-12 {
+            1.0 / w_sum
+        } else {
+            0.0
+        };
+        converted[frame * 2] = (acc_l * inv_w) as f32;
+        converted[frame * 2 + 1] = (acc_r * inv_w) as f32;
+    }
+    converted
 }
 
 fn validate_finite_interleaved(samples: &[f32]) -> Result<(), GranularSourceError> {
@@ -1286,6 +1378,98 @@ mod tests {
         assert!(
             max_s - min_s > 0.5,
             "rendered audio froze at constant sample: min={min_s} max={max_s}"
+        );
+    }
+
+    #[test]
+    fn preloaded_downconversion_rejects_ultrasonic_aliasing_and_preserves_passband() {
+        let src_rate = 96_000.0f32;
+        let dst_rate = 48_000.0f32;
+        let src_frames = 9_600usize;
+        // 30 kHz ultrasonic tone on left, silence on right -> would fold to 18 kHz without LPF.
+        let mut interleaved = vec![0.0f32; src_frames * 2];
+        let mut left_planar = vec![0.0f32; src_frames];
+        let right_planar = vec![0.0f32; src_frames];
+        for i in 0..src_frames {
+            let v =
+                (std::f64::consts::TAU * 30_000.0 * i as f64 / f64::from(src_rate)).sin() as f32;
+            interleaved[i * 2] = v;
+            left_planar[i] = v;
+        }
+
+        let tone_amp = |samples: &[f32], freq_hz: f64, sr: f64| -> (f64, f64) {
+            let n = samples.len() / 2;
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            let mut right_peak = 0.0f64;
+            for i in 0..n {
+                let phase = std::f64::consts::TAU * freq_hz * i as f64 / sr;
+                let l = f64::from(samples[i * 2]);
+                re += l * phase.cos();
+                im += l * phase.sin();
+                right_peak = right_peak.max(f64::from(samples[i * 2 + 1].abs()));
+            }
+            (2.0 * re.hypot(im) / n as f64, right_peak)
+        };
+
+        let shared_interleaved = SharedStereoSource::from_interleaved(
+            &interleaved,
+            src_rate,
+            dst_rate,
+            DEFAULT_MAX_SOURCE_FRAMES,
+        )
+        .unwrap();
+        let (folded_amp, right_peak) = tone_amp(
+            shared_interleaved.as_interleaved(),
+            18_000.0,
+            f64::from(dst_rate),
+        );
+        assert!(
+            folded_amp < 1e-4,
+            "30 kHz -> 18 kHz folded alias must be < -80 dBFS (1e-4), got {folded_amp:.6}"
+        );
+        assert!(
+            right_peak < 1e-7,
+            "silent right channel leaked: {right_peak}"
+        );
+
+        let shared_planar = SharedStereoSource::from_planar(
+            &left_planar,
+            &right_planar,
+            src_rate,
+            dst_rate,
+            DEFAULT_MAX_SOURCE_FRAMES,
+        )
+        .unwrap();
+        let (planar_folded, _) = tone_amp(
+            shared_planar.as_interleaved(),
+            18_000.0,
+            f64::from(dst_rate),
+        );
+        assert!(
+            planar_folded < 1e-4,
+            "planar 30 kHz -> 18 kHz folded alias must be < -80 dBFS, got {planar_folded:.6}"
+        );
+
+        // Passband 16 kHz tone at 96 kHz must survive 96 -> 48 kHz within 0.1 dB.
+        let mut passband = vec![0.0f32; src_frames * 2];
+        for i in 0..src_frames {
+            let v =
+                (std::f64::consts::TAU * 16_000.0 * i as f64 / f64::from(src_rate)).sin() as f32;
+            passband[i * 2] = v;
+            passband[i * 2 + 1] = v;
+        }
+        let shared_pass = SharedStereoSource::from_interleaved(
+            &passband,
+            src_rate,
+            dst_rate,
+            DEFAULT_MAX_SOURCE_FRAMES,
+        )
+        .unwrap();
+        let (pass_amp, _) = tone_amp(shared_pass.as_interleaved(), 16_000.0, f64::from(dst_rate));
+        let pass_err_db = (20.0 * pass_amp.log10()).abs();
+        assert!(
+            pass_err_db < 0.1,
+            "16 kHz passband gain error must be < 0.1 dB, got {pass_err_db:.4} dB (amp={pass_amp:.5})"
         );
     }
 }
