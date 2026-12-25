@@ -58,7 +58,6 @@ pub struct MidiClip {
     out_offsets: [usize; MAX_QUEUE],
     out_count: usize,
 
-    beat_phase: f64,
     was_playing: bool,
     span_last_ppq: f64,
     span_end_ppq: f64,
@@ -84,7 +83,6 @@ impl MidiClip {
             out_queue: [EventKind::AllNotesOff; MAX_QUEUE],
             out_offsets: [0; MAX_QUEUE],
             out_count: 0,
-            beat_phase: 0.0,
             was_playing: false,
             span_last_ppq: 0.0,
             span_end_ppq: 0.0,
@@ -115,11 +113,6 @@ impl MidiClip {
         } else {
             false
         }
-    }
-
-    #[inline]
-    fn push_event(&mut self, ev: EventKind) -> bool {
-        self.push_event_at(0, ev)
     }
 
     fn release_all_active_at(&mut self, offset: usize) {
@@ -294,7 +287,6 @@ impl MidiClip {
 
     pub fn reset(&mut self) {
         self.release_all_active();
-        self.beat_phase = 0.0;
         self.was_playing = false;
         self.span_last_ppq = 0.0;
         self.span_end_ppq = 0.0;
@@ -509,10 +501,23 @@ impl MidiClip {
         span: TransportSpan,
         mut phase_out: Option<&mut [f32]>,
     ) {
-        if !span.valid {
-            self.process_block(frames, TransportState::inactive(), phase_out);
+        if frames == 0 {
             return;
         }
+        let span = if span.valid {
+            span
+        } else {
+            // Keep an absolute clock. Modulo by the local pattern length only
+            // when reading the phase and matching a note within a cycle.
+            TransportState {
+                valid: true,
+                playing: true,
+                tempo_bpm: f64::from(self.tempo_bpm),
+                ppq_position: self.span_end_ppq,
+                ..TransportState::inactive()
+            }
+            .to_span(frames, f64::from(self.sample_rate))
+        };
         let len = (self.length_beats as f64).max(0.5);
         if !self.play || !Self::span_is_playing(span) {
             if self.was_playing || !self.play {
@@ -581,7 +586,8 @@ impl MidiClip {
                     for slot_index in 0..MAX_ACTIVE {
                         if self.active[slot_index].active {
                             self.active[slot_index].remaining_beats -= dppq;
-                            if self.active[slot_index].remaining_beats <= 0.0 {
+                            // Use the same beat tolerance as the onset comparison.
+                            if self.active[slot_index].remaining_beats <= 1e-12 {
                                 let note = self.active[slot_index].note;
                                 if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
                                     self.active[slot_index].active = false;
@@ -600,11 +606,6 @@ impl MidiClip {
                 p[i] = if phase.is_finite() { phase } else { 0.0 };
             }
         }
-        self.beat_phase = if span.end_ppq.is_finite() {
-            span.end_ppq.rem_euclid(len)
-        } else {
-            prev_ppq.rem_euclid(len)
-        };
         self.span_last_ppq = prev_ppq;
         self.span_end_ppq = if span.end_ppq.is_finite() {
             span.end_ppq
@@ -620,79 +621,11 @@ impl MidiClip {
         transport: TransportState,
         phase_out: Option<&mut [f32]>,
     ) {
-        if !self.play || (transport.valid && !transport.playing) {
-            if self.was_playing {
-                self.release_all_active();
-                self.was_playing = false;
-            }
-            if let Some(p) = phase_out {
-                let len = (self.length_beats as f64).max(0.5);
-                let held = if transport.valid {
-                    (transport.ppq_position.rem_euclid(len) / len) as f32
-                } else {
-                    0.0
-                };
-                p.fill(held);
-            }
-            return;
-        }
-
-        let len = (self.length_beats as f64).max(0.5);
-        let bpm = if transport.valid && transport.tempo_bpm > 1.0 {
-            transport.tempo_bpm
-        } else {
-            self.tempo_bpm as f64
-        };
-        let beats_per_sample = (bpm / 60.0) / (self.sample_rate as f64);
-        let block_beats = beats_per_sample * (frames as f64);
-
-        let start_beat = if transport.valid && transport.playing {
-            transport.ppq_position.rem_euclid(len)
-        } else {
-            self.beat_phase
-        };
-        let end_beat = start_beat + block_beats;
-        let wrapped = end_beat >= len;
-
-        // Tick down active notes and emit NoteOff when their gate expires
-        for i in 0..MAX_ACTIVE {
-            if self.active[i].active {
-                self.active[i].remaining_beats -= block_beats;
-                if self.active[i].remaining_beats <= 0.0 {
-                    let note = self.active[i].note;
-                    if self.push_event(EventKind::NoteOff { channel: 0, note }) {
-                        self.active[i].active = false;
-                    }
-                }
-            }
-        }
-
-        // Fire notes whose swung onset lies in [start_beat, end_beat) (including beat 0 on start)
-        let first_block = !self.was_playing;
-        self.was_playing = true;
-        let count = self.note_count;
-        for idx in 0..count {
-            let n = self.notes[idx];
-            let pos = self.swung_beat(n.beat).rem_euclid(len);
-            let hit = if first_block && start_beat < 1e-6 && pos < 1e-6 {
-                true
-            } else if !wrapped {
-                pos >= start_beat && pos < end_beat
-            } else {
-                pos >= start_beat || pos < (end_beat - len)
-            };
-            if hit {
-                self.fire_note_at(0, n);
-            }
-        }
-
-        if let Some(p) = phase_out {
-            for (i, sample) in p.iter_mut().enumerate().take(frames) {
-                let b = (start_beat + beats_per_sample * i as f64).rem_euclid(len);
-                *sample = (b / len) as f32;
-            }
-        }
-        self.beat_phase = end_beat.rem_euclid(len);
+        self.process_block_with_span(
+            frames,
+            transport.to_span(frames, f64::from(self.sample_rate)),
+            phase_out,
+        );
     }
 }
 
