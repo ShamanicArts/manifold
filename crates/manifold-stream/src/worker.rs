@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::backend::{StreamError, StreamFormat, StreamReadBackend, StreamWriteBackend};
+use crate::pages::{PageConfig, PageJob, PagedPlayback};
 use crate::ring::{AudioRingBuffer, AudioRingConsumer, AudioRingProducer};
 
 /// Configuration for [`StreamIoWorker`].
@@ -256,6 +257,7 @@ struct QueueState {
 }
 
 enum WorkerCommand {
+    Pages(PageJob),
     Playback(PlaybackJob),
     Record(RecordJob),
     FinishRecord {
@@ -322,7 +324,7 @@ impl StreamIoWorker {
         })
     }
 
-    /// Bytes currently reserved by registered streams for rings and I/O scratch.
+    /// Bytes currently reserved by registered streams for rings, pages and I/O scratch.
     pub fn allocated_bytes(&self) -> usize {
         lock_queue(&self.shared).allocated_bytes
     }
@@ -404,6 +406,43 @@ impl StreamIoWorker {
         }
         self.shared.cv.notify_all();
         Ok(stream)
+    }
+
+    /// Register one immutable source for random access by multiple independent
+    /// cursors. Each slot contains `chunk_frames` interleaved frames. Page data,
+    /// per-slot metadata and worker scratch share the normal stream budget.
+    /// Registration, backend destruction and handle retirement occur off audio.
+    pub fn register_paged<B: StreamReadBackend>(
+        &self,
+        backend: B,
+        config: PageConfig,
+    ) -> Result<PagedPlayback, StreamError> {
+        let format = backend.format();
+        let page_frames = self.shared.config.chunk_frames;
+        let bytes = PageJob::bytes(format, config, page_frames)?;
+        {
+            let mut queue = lock_queue(&self.shared);
+            if self.shared.shutting_down.load(Ordering::Acquire) {
+                return Err(StreamError::Closed);
+            }
+            queue.allocated_bytes = queue
+                .allocated_bytes
+                .checked_add(bytes)
+                .filter(|&n| n <= self.shared.config.max_total_bytes)
+                .ok_or(StreamError::BudgetExceeded)?;
+        }
+        let (job, playback) =
+            PageJob::prepare(Box::new(backend), format, config, page_frames, bytes);
+        {
+            let mut queue = lock_queue(&self.shared);
+            if self.shared.shutting_down.load(Ordering::Acquire) {
+                queue.allocated_bytes -= bytes;
+                return Err(StreamError::Closed);
+            }
+            queue.commands.push(WorkerCommand::Pages(job));
+        }
+        self.shared.cv.notify_all();
+        Ok(playback)
     }
 
     /// Registers a recording backend whose ring is drained onto disk by the
@@ -859,6 +898,7 @@ fn worker_loop(shared: Arc<WorkerShared>) {
     let poll_interval = Duration::from_millis(shared.config.poll_interval_ms.max(1));
     let mut playback: Vec<PlaybackJob> = Vec::new();
     let mut records: Vec<RecordJob> = Vec::new();
+    let mut paged: Vec<PageJob> = Vec::new();
 
     loop {
         let commands = {
@@ -866,7 +906,7 @@ fn worker_loop(shared: Arc<WorkerShared>) {
             std::mem::take(&mut queue.commands)
         };
         for command in commands {
-            handle_command(command, &mut playback, &mut records, &shared);
+            handle_command(command, &mut playback, &mut records, &mut paged, &shared);
         }
 
         if shared.shutting_down.load(Ordering::Acquire) {
@@ -879,6 +919,7 @@ fn worker_loop(shared: Arc<WorkerShared>) {
                     WorkerCommand::FinishRecord { reply, .. } => {
                         let _ = reply.send(Err(StreamError::Closed));
                     }
+                    WorkerCommand::Pages(job) => job.close(),
                     WorkerCommand::Playback(job) => {
                         job.shared.closed.store(true, Ordering::Release);
                     }
@@ -892,6 +933,9 @@ fn worker_loop(shared: Arc<WorkerShared>) {
             }
             for job in &playback {
                 job.shared.closed.store(true, Ordering::Release);
+            }
+            for job in &paged {
+                job.close();
             }
             records.clear();
             playback.clear();
@@ -908,6 +952,19 @@ fn worker_loop(shared: Arc<WorkerShared>) {
             drain_record(job, chunk_frames);
         }
 
+        let mut i = 0;
+        while i < paged.len() {
+            if paged[i].dropped() {
+                let job = paged.swap_remove(i);
+                let bytes = job.memory_bytes;
+                drop(job);
+                reclaim_memory(&shared, bytes);
+            } else {
+                paged[i].service();
+                i += 1;
+            }
+        }
+
         let guard = lock_queue(&shared);
         if guard.commands.is_empty() && !shared.shutting_down.load(Ordering::Acquire) {
             let _ = shared.cv.wait_timeout(guard, poll_interval);
@@ -919,9 +976,11 @@ fn handle_command(
     command: WorkerCommand,
     playback: &mut Vec<PlaybackJob>,
     records: &mut Vec<RecordJob>,
+    paged: &mut Vec<PageJob>,
     shared: &WorkerShared,
 ) {
     match command {
+        WorkerCommand::Pages(job) => paged.push(job),
         WorkerCommand::Playback(job) => playback.push(job),
         WorkerCommand::Record(job) => records.push(job),
         WorkerCommand::FinishRecord {
