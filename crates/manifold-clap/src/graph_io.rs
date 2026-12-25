@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn clap_large_bus_shapes_render_and_reopen_without_callback_heap() {
-        let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(null(), crate::graph_descriptor());
         for buses in [41, 42, 33] {
             let document = large_io_project(buses);
             assert!(instance.restore(serde_json::to_vec(&document).unwrap()));
@@ -492,7 +492,7 @@ mod tests {
             request_process: None,
             request_callback: None,
         };
-        let instance = Instance::new(&host, &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(&host, crate::graph_descriptor());
         let before = instance.host_state_bytes().unwrap();
         assert!(!instance.restore(serde_json::to_vec(&fixture()).unwrap()));
         assert_eq!(instance.host_state_bytes().unwrap(), before);
@@ -504,7 +504,7 @@ mod tests {
         let mut document = fixture();
         document["hostBindings"] = json!([{"slot":0,"nodeId":12,"id":0}]);
         let bytes = serde_json::to_vec(&document).unwrap();
-        let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(null(), crate::graph_descriptor());
         assert!(instance.restore(bytes.clone()));
         assert!(unsafe { activate(&instance.plugin, 48000., 1, 128) });
         let mut reference = NativeProject::parse(&bytes)
@@ -672,7 +672,7 @@ mod tests {
             ],
         };
         graph.set_io_layout(layout.clone()).unwrap();
-        let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(null(), crate::graph_descriptor());
         assert!(instance.restore(serde_json::to_vec(&graph.to_project().unwrap()).unwrap()));
         assert_eq!(unsafe { count(&instance.plugin, true) }, 0);
         assert!(unsafe { activate(&instance.plugin, 48000., 1, 128) });

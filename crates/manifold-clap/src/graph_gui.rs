@@ -60,7 +60,7 @@ pub(super) struct GuiState {
 impl GuiState {
     pub fn new() -> Self {
         let native = backend(false) == EditorBackend::Native;
-        let (w, h) = preferred_size(crate::product::EDITOR, native);
+        let (w, h) = preferred_size(crate::product::editor(), native);
         Self {
             created: AtomicBool::new(false),
             refresh: AtomicBool::new(false),
@@ -112,7 +112,7 @@ impl GuiState {
             instance.presentation()
         };
         if let Some(document) = document {
-            self.link.send_state(document, crate::product::EDITOR);
+            self.link.send_state(document, crate::product::editor());
         }
     }
     pub fn main_thread(&self, instance: &Instance) {
@@ -330,9 +330,9 @@ fn bundle() -> Option<EditorBundle> {
 /// creator mode and the Studio graph editor.
 fn backend(creator: bool) -> EditorBackend {
     EditorBackend::select(
-        crate::product::EDITOR,
+        crate::product::editor(),
         creator,
-        EditorPreference::parse(crate::product::EDITOR_BACKEND),
+        EditorPreference::parse(crate::product::editor_backend()),
     )
 }
 
@@ -345,7 +345,7 @@ fn reassigned(instance: &Instance, source: u32, destination: u32) -> Option<Vec<
     let source = source.checked_sub(HOST_SLOT_BASE)?;
     if source > u32::MAX - HOST_SLOT_BASE
         || destination > u32::MAX - HOST_SLOT_BASE
-        || !crate::product::EXPORTED
+        || !crate::product::exported()
             && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32
     {
         return None;
@@ -750,7 +750,7 @@ mod assignment_tests {
 
     #[test]
     fn mixer_wide_local_ids_survive_slot_swap_and_move() {
-        let instance = Instance::new(std::ptr::null(), &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(std::ptr::null(), crate::graph_descriptor());
         assert!(instance.restore(fixture::wide_mixer()));
         let swapped = reassigned(&instance, HOST_SLOT_BASE, 1).unwrap();
         fixture::assert_mixer_assignments(&swapped, 1, 0);

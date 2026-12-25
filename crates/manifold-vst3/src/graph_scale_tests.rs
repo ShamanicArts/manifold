@@ -23,7 +23,7 @@ fn host_surface_edits_automate_and_reopen() {
     let handler = vst3::ComWrapper::new(Handler(calls.clone()))
         .to_com_ptr::<IComponentHandler>()
         .unwrap();
-    let exported = crate::product::EXPORTED;
+    let exported = crate::product::exported();
     let last_slot = if exported { 1_000_000 } else { 2047 };
     let expected_count = if exported { 600 } else { 2048 };
     let source = host_scale::project(600, last_slot);

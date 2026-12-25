@@ -151,6 +151,8 @@ export function parseArgs(argv) {
             'check',
             'force',
             'install',
+            'prebuilt',
+            'compile',
             'ui',
             'propose-layouts',
           ].includes(key)

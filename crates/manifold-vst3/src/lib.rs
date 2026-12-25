@@ -1,6 +1,80 @@
 #[allow(dead_code)]
 mod product {
-    include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+    use std::sync::OnceLock;
+
+    use manifold_plugin_host::product::{CompileTimeProduct, RuntimeProduct};
+
+    mod compiled {
+        include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+    }
+
+    static RUNTIME: OnceLock<RuntimeProduct> = OnceLock::new();
+
+    pub fn runtime() -> &'static RuntimeProduct {
+        RUNTIME.get_or_init(|| {
+            RuntimeProduct::resolve(
+                None,
+                CompileTimeProduct {
+                    exported: compiled::EXPORTED,
+                    name: compiled::NAME,
+                    id: compiled::CLAP_ID
+                        .to_str()
+                        .unwrap_or("arts.shamanic.manifold.graph"),
+                    vendor: compiled::VENDOR,
+                    version: compiled::VERSION,
+                    category: compiled::CATEGORY,
+                    instrument: compiled::INSTRUMENT,
+                    processor: compiled::PROCESSOR,
+                    controller: compiled::CONTROLLER,
+                    editor_backend: compiled::EDITOR_BACKEND,
+                    editor: compiled::EDITOR,
+                    default_graph: compiled::DEFAULT_GRAPH,
+                    default_package: compiled::DEFAULT_PACKAGE,
+                },
+            )
+        })
+    }
+
+    pub const COMPILED_PROCESSOR: [u32; 4] = compiled::PROCESSOR;
+    pub const COMPILED_CONTROLLER: [u32; 4] = compiled::CONTROLLER;
+    pub const COMPILED_DEFAULT_GRAPH: &[u8] = compiled::DEFAULT_GRAPH;
+
+    pub fn exported() -> bool {
+        runtime().exported
+    }
+    pub fn name() -> &'static str {
+        &runtime().name
+    }
+    pub fn id() -> &'static str {
+        &runtime().id
+    }
+    pub fn vendor() -> &'static str {
+        &runtime().vendor
+    }
+    pub fn version() -> &'static str {
+        &runtime().version
+    }
+    pub fn category() -> &'static str {
+        &runtime().category
+    }
+    pub fn processor() -> [u32; 4] {
+        runtime().processor
+    }
+    pub fn controller() -> [u32; 4] {
+        runtime().controller
+    }
+    pub fn editor_backend() -> &'static str {
+        &runtime().editor_backend
+    }
+    pub fn editor() -> &'static [u8] {
+        &runtime().editor
+    }
+    pub fn default_graph() -> &'static [u8] {
+        &runtime().default_graph
+    }
+    pub fn default_package() -> &'static [u8] {
+        &runtime().default_package
+    }
 }
 // VST3 host adapter for an authored Manifold graph product.
 // The browser Wasm and native host paths both execute manifold-core DSP.
@@ -29,8 +103,8 @@ impl Class for Factory {
 /// Class index 0 is the audio component, 1 its edit controller.
 fn class_cid(index: i32) -> Option<TUID> {
     match index {
-        0 => Some(graph_processor::GraphProcessor::CID),
-        1 => Some(graph_controller::GraphController::CID),
+        0 => Some(graph_processor::GraphProcessor::cid()),
+        1 => Some(graph_controller::GraphController::cid()),
         _ => None,
     }
 }
@@ -49,7 +123,7 @@ fn fill_class_info(index: i32, info: &mut PClassInfo) -> tresult {
         },
         &mut info.category,
     );
-    copy_cstring(product::NAME, &mut info.name);
+    copy_cstring(product::name(), &mut info.name);
     kResultOk
 }
 
@@ -59,7 +133,7 @@ impl IPluginFactoryTrait for Factory {
             return kInvalidArgument;
         }
         let info = unsafe { &mut *info };
-        copy_cstring(product::VENDOR, &mut info.vendor);
+        copy_cstring(product::vendor(), &mut info.vendor);
         copy_cstring("https://github.com/ShamanicArts/manifold", &mut info.url);
         copy_cstring("", &mut info.email);
         info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as i32;
@@ -87,11 +161,11 @@ impl IPluginFactoryTrait for Factory {
             return kInvalidArgument;
         }
         let cid = unsafe { *(cid as *const TUID) };
-        let instance = if cid == graph_processor::GraphProcessor::CID {
+        let instance = if cid == graph_processor::GraphProcessor::cid() {
             ComWrapper::new(graph_processor::GraphProcessor::new())
                 .to_com_ptr::<FUnknown>()
                 .unwrap()
-        } else if cid == graph_controller::GraphController::CID {
+        } else if cid == graph_controller::GraphController::cid() {
             ComWrapper::new(graph_controller::GraphController::new())
                 .to_com_ptr::<FUnknown>()
                 .unwrap()
@@ -122,20 +196,20 @@ impl IPluginFactory2Trait for Factory {
             },
             &mut info.category,
         );
-        copy_cstring(product::NAME, &mut info.name);
+        copy_cstring(product::name(), &mut info.name);
         info.classFlags = 0;
         copy_cstring(
             if index != 0 {
                 ""
-            } else if product::EXPORTED {
-                product::CATEGORY
+            } else if product::exported() {
+                product::category()
             } else {
                 "Fx"
             },
             &mut info.subCategories,
         );
-        copy_cstring(product::VENDOR, &mut info.vendor);
-        copy_cstring(product::VERSION, &mut info.version);
+        copy_cstring(product::vendor(), &mut info.vendor);
+        copy_cstring(product::version(), &mut info.version);
         copy_cstring("VST 3.8.0", &mut info.sdkVersion);
         kResultOk
     }

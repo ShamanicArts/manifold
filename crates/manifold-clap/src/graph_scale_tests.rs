@@ -47,10 +47,10 @@ fn host_surface_edits_automate_and_reopen() {
         request_process: None,
         request_callback: None,
     };
-    let exported = crate::product::EXPORTED;
+    let exported = crate::product::exported();
     let last_slot = if exported { 1_000_000 } else { 2047 };
     let expected_count = |controls| if exported { controls } else { 2048 };
-    let instance = Instance::new(&host, &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(&host, crate::graph_descriptor());
     assert!(instance.restore(host_scale::project(600, last_slot)));
     assert_eq!(
         unsafe { param_count(&instance.plugin) },
@@ -96,7 +96,7 @@ fn host_surface_edits_automate_and_reopen() {
     }
     let saved = instance.published_state_bytes().unwrap();
     assert_eq!(host_scale::last_gain(&saved, 600), 2.0);
-    let reopened = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let reopened = Instance::new(null(), crate::graph_descriptor());
     assert!(reopened.restore(saved));
     assert_eq!(
         unsafe { param_count(&reopened.plugin) },

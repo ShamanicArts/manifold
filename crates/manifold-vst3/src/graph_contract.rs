@@ -102,9 +102,16 @@ pub(crate) fn strip_vst3_state(bytes: Vec<u8>) -> (bool, u32, Vec<u8>) {
     (bypassed, index, serde_json::to_vec(&doc).unwrap_or(bytes))
 }
 
-pub(crate) const DEFAULT_PROJECT: &[u8] = crate::product::DEFAULT_GRAPH;
+#[allow(dead_code)]
+pub(crate) const DEFAULT_PROJECT: &[u8] = crate::product::COMPILED_DEFAULT_GRAPH;
+pub(crate) fn default_project() -> &'static [u8] {
+    crate::product::default_graph()
+}
 pub(crate) fn slot_descriptors(project: &NativeProject) -> HostSlots {
-    host_slots(project, HostSurface::for_product(crate::product::EXPORTED))
+    host_slots(
+        project,
+        HostSurface::for_product(crate::product::exported()),
+    )
 }
 pub(crate) fn normalized_values(slots: &HostSlots) -> BTreeMap<usize, f64> {
     normalized_host_values(slots)
@@ -118,7 +125,7 @@ pub(crate) fn host_ids_fit(project: &NativeProject) -> bool {
     // PROGRAM_CHANGE_PARAM_ID, BYPASS_PARAM_ID and MIDI_PARAM_BASE..0x5000_0000.
     manifold_native::parameters::host_ids_fit(
         project,
-        HostSurface::for_product(crate::product::EXPORTED),
+        HostSurface::for_product(crate::product::exported()),
         PROGRAM_CHANGE_PARAM_ID - 1,
     )
 }

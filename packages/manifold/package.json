@@ -69,6 +69,10 @@
       "types": "./package.d.ts",
       "default": "./package.js"
     },
+    "./export-prebuilt": {
+      "types": "./export-prebuilt.d.ts",
+      "default": "./export-prebuilt.js"
+    },
     "./tuning": {
       "types": "./tuning.d.ts",
       "default": "./tuning.js"
@@ -287,6 +291,8 @@
     "sab-telemetry.js",
     "package.js",
     "package.d.ts",
+    "export-prebuilt.js",
+    "export-prebuilt.d.ts",
     "tuning.js",
     "tuning.d.ts",
     "analysis.js",

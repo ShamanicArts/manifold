@@ -100,3 +100,20 @@ export function saveProjectPackage(
   packaged: ProjectPackage,
   project: GraphWorkspaceProject,
 ): ProjectPackage;
+
+export {
+  MANIFOLD_EXPORT_TRAILER_MAGIC,
+  MANIFOLD_EXPORT_TRAILER_FOOTER_BYTES,
+  encodeExportTrailer,
+  decodeExportTrailer,
+  stampClapBinary,
+  plistXml,
+  createBundlePayloadFiles,
+  supportedPrebuiltTargets,
+  prebuiltShellAssetName,
+  prebuiltShellDownloadUrl,
+  type BinaryInput,
+  type DecodedExportTrailer,
+  type BundlePlistOptions,
+  type CreateBundlePayloadOptions,
+} from './export-prebuilt.js';

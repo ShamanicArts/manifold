@@ -24,8 +24,10 @@ use manifold_project_js::package::ProjectPackage;
 use manifold_project_js::worker::ProjectScriptWorker;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
+#[cfg(test)]
+use crate::graph_contract::DEFAULT_PROJECT;
 use crate::graph_contract::{
-    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
+    BYPASS_PARAM_ID, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
 };
 use crate::graph_controller::GraphController;
 use crate::util::{copy_wstring, read_project_stream, write_stream};
@@ -99,7 +101,7 @@ impl Vst3RuntimeExtra {
         initial_bypassed: bool,
     ) {
         let surface =
-            manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+            manifold_native::parameters::HostSurface::for_product(crate::product::exported());
         self.presets = (0..project.presets().len())
             .map(|i| {
                 project
@@ -150,20 +152,27 @@ impl Deref for GraphProcessor {
 unsafe impl Sync for GraphProcessor {}
 
 impl GraphProcessor {
+    #[allow(dead_code)]
     pub const CID: TUID = uid(
-        crate::product::PROCESSOR[0],
-        crate::product::PROCESSOR[1],
-        crate::product::PROCESSOR[2],
-        crate::product::PROCESSOR[3],
+        crate::product::COMPILED_PROCESSOR[0],
+        crate::product::COMPILED_PROCESSOR[1],
+        crate::product::COMPILED_PROCESSOR[2],
+        crate::product::COMPILED_PROCESSOR[3],
     );
+
+    pub fn cid() -> TUID {
+        let p = crate::product::processor();
+        uid(p[0], p[1], p[2], p[3])
+    }
 
     pub fn new() -> Self {
         let product = ProductMeta {
-            name: crate::product::NAME,
-            id: crate::product::CLAP_ID.to_str().unwrap_or("manifold.graph"),
-            exported: crate::product::EXPORTED,
+            name: crate::product::name(),
+            id: crate::product::id(),
+            exported: crate::product::exported(),
         };
-        let (core, _project, _descriptors, _bank) = GraphHost::new(DEFAULT_PROJECT, product, 64);
+        let (core, _project, _descriptors, _bank) =
+            GraphHost::new(crate::graph_contract::default_project(), product, 64);
         let instance = Self {
             core,
             awaiting_io_restart: AtomicBool::new(false),
@@ -173,9 +182,9 @@ impl GraphProcessor {
             bypassed: AtomicBool::new(false),
             peer: Mutex::new(None),
         };
-        if crate::product::EXPORTED {
+        if crate::product::exported() {
             assert_eq!(
-                instance.restore_bytes(crate::product::DEFAULT_PACKAGE.to_vec()),
+                instance.restore_bytes(crate::product::default_package().to_vec()),
                 kResultOk,
                 "exported project load"
             );
@@ -239,7 +248,7 @@ impl GraphProcessor {
             return false;
         }
         let surface =
-            manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+            manifold_native::parameters::HostSurface::for_product(crate::product::exported());
         let Some(edits) = project.preset_host_values(index, surface) else {
             return false;
         };
@@ -665,7 +674,7 @@ impl IComponentTrait for GraphProcessor {
         if id.is_null() {
             return kInvalidArgument;
         }
-        unsafe { *id = GraphController::CID };
+        unsafe { *id = GraphController::cid() };
         kResultOk
     }
     unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
@@ -1907,7 +1916,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn getTailSamples(&self) -> u32 {
-        if crate::product::EXPORTED
+        if crate::product::exported()
             && let Some(samples) = self.published_tail_samples()
         {
             return samples;

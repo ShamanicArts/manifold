@@ -244,3 +244,16 @@ export function saveProjectPackage(packaged, project) {
   GraphWorkspace.fromProject(project);
   return { ...packaged, state: structuredClone(project) };
 }
+
+export {
+  MANIFOLD_EXPORT_TRAILER_MAGIC,
+  MANIFOLD_EXPORT_TRAILER_FOOTER_BYTES,
+  encodeExportTrailer,
+  decodeExportTrailer,
+  stampClapBinary,
+  plistXml,
+  createBundlePayloadFiles,
+  supportedPrebuiltTargets,
+  prebuiltShellAssetName,
+  prebuiltShellDownloadUrl,
+} from './export-prebuilt.js';

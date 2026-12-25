@@ -10,8 +10,10 @@ use manifold_native::project::NativeProject;
 use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
+#[cfg(test)]
+use crate::graph_contract::DEFAULT_PROJECT;
 use crate::graph_contract::{
-    BYPASS_PARAM_ID, DEFAULT_PROJECT, MIDI_CONTROLLERS, MIDI_CTRL_AFTERTOUCH, MIDI_CTRL_PITCH_BEND,
+    BYPASS_PARAM_ID, MIDI_CONTROLLERS, MIDI_CTRL_AFTERTOUCH, MIDI_CTRL_PITCH_BEND,
     MIDI_PARAMS_PER_BUS, PROGRAM_CHANGE_PARAM_ID, decode_midi_param_coords, encode_midi_param,
     normalized_values, slot_descriptors,
 };
@@ -71,7 +73,7 @@ impl GraphShared {
         };
         let displays = host_parameter_displays(project, &slot_descriptors(project));
         let changed = !current.normalized.keys().eq(values.keys())
-            || crate::product::EXPORTED
+            || crate::product::exported()
                 && displays.iter().any(|(slot, display)| {
                     display.parameter.map(|p| (p.min, p.max, p.discrete))
                         != current
@@ -89,7 +91,7 @@ impl GraphShared {
         };
         if let Ok(mut presets) = self.presets.lock() {
             let surface =
-                manifold_native::parameters::HostSurface::for_product(crate::product::EXPORTED);
+                manifold_native::parameters::HostSurface::for_product(crate::product::exported());
             *presets = project
                 .presets()
                 .iter()
@@ -1000,7 +1002,7 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
             })
         })
         .collect();
-    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::EXPORTED { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
+    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::exported() { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
         "liveRoutes":project.supports_live_routes(),
         "connections":document["signal"]["connections"],
         "captureSources":document["signal"]["captureSources"],
@@ -1025,7 +1027,7 @@ fn reassigned_project(
 ) -> Result<Vec<u8>, &'static str> {
     if source > u32::MAX - HOST_SLOT_BASE
         || destination > u32::MAX - HOST_SLOT_BASE
-        || !crate::product::EXPORTED
+        || !crate::product::exported()
             && destination >= manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as u32
     {
         return Err("invalid host slot");
@@ -1081,15 +1083,22 @@ fn reassigned_project(
 }
 
 impl GraphController {
+    #[allow(dead_code)]
     pub const CID: TUID = uid(
-        crate::product::CONTROLLER[0],
-        crate::product::CONTROLLER[1],
-        crate::product::CONTROLLER[2],
-        crate::product::CONTROLLER[3],
+        crate::product::COMPILED_CONTROLLER[0],
+        crate::product::COMPILED_CONTROLLER[1],
+        crate::product::COMPILED_CONTROLLER[2],
+        crate::product::COMPILED_CONTROLLER[3],
     );
 
+    pub fn cid() -> TUID {
+        let c = crate::product::controller();
+        uid(c[0], c[1], c[2], c[3])
+    }
+
     pub fn new() -> Self {
-        let project = parse_project(DEFAULT_PROJECT).expect("authored default graph");
+        let default_bytes = crate::graph_contract::default_project();
+        let project = parse_project(default_bytes).expect("authored default graph");
         let defaults = normalized_values(&slot_descriptors(&project));
         Self {
             shared: Arc::new(GraphShared {
@@ -1100,7 +1109,7 @@ impl GraphController {
                 }),
                 presets: Mutex::new({
                     let surface = manifold_native::parameters::HostSurface::for_product(
-                        crate::product::EXPORTED,
+                        crate::product::exported(),
                     );
                     project
                         .presets()
@@ -1114,17 +1123,17 @@ impl GraphController {
                         })
                         .collect()
                 }),
-                project: Mutex::new(DEFAULT_PROJECT.to_vec()),
+                project: Mutex::new(default_bytes.to_vec()),
                 handler: Mutex::new(None),
                 host: Mutex::new(None),
                 peer: Mutex::new(None),
                 presentation: Mutex::new(
-                    presentation(DEFAULT_PROJECT, &project).expect("authored graph presentation"),
+                    presentation(default_bytes, &project).expect("authored graph presentation"),
                 ),
                 version: AtomicU64::new(0),
                 bypassed: AtomicBool::new(false),
                 selected_program: AtomicU32::new(0),
-                midi_input_buses: AtomicI32::new(count_midi_input_buses(DEFAULT_PROJECT)),
+                midi_input_buses: AtomicI32::new(count_midi_input_buses(default_bytes)),
                 midi_param_values: Mutex::new(BTreeMap::new()),
             }),
         }
@@ -1268,7 +1277,7 @@ impl IUnitInfoTrait for GraphController {
         let info = unsafe { &mut *info };
         info.id = kRootUnitId;
         info.parentUnitId = kNoParentUnitId;
-        copy_wstring(crate::product::NAME, &mut info.name);
+        copy_wstring(crate::product::name(), &mut info.name);
         info.programListId = if has_presets { 0 } else { kNoProgramListId };
         kResultOk
     }
@@ -1654,7 +1663,7 @@ impl IEditControllerTrait for GraphController {
         copy_wstring(&title, &mut info.title);
         copy_wstring(&display.name, &mut info.shortTitle);
         copy_wstring(&display.unit, &mut info.units);
-        info.stepCount = if crate::product::EXPORTED {
+        info.stepCount = if crate::product::exported() {
             display
                 .parameter
                 .filter(|p| p.discrete)
@@ -1663,7 +1672,7 @@ impl IEditControllerTrait for GraphController {
         } else {
             0
         };
-        info.defaultNormalizedValue = if crate::product::EXPORTED {
+        info.defaultNormalizedValue = if crate::product::exported() {
             display
                 .parameter
                 .and_then(|p| p.to_normalized(display.default_value))
@@ -1798,7 +1807,7 @@ impl IEditControllerTrait for GraphController {
     }
 
     unsafe fn normalizedParamToPlain(&self, id: u32, value: f64) -> f64 {
-        if !crate::product::EXPORTED {
+        if !crate::product::exported() {
             return value;
         }
         self.shared
@@ -1812,7 +1821,7 @@ impl IEditControllerTrait for GraphController {
             .unwrap_or(value)
     }
     unsafe fn plainParamToNormalized(&self, id: u32, value: f64) -> f64 {
-        if !crate::product::EXPORTED {
+        if !crate::product::exported() {
             return value;
         }
         self.shared

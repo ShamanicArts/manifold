@@ -14,6 +14,7 @@ import {
 import { resolveRequiredPackIds } from '../pack-manifest.js';
 import { PKG_DIR, PKG_META } from './shared.js';
 import { loadDeviceModule } from './args.js';
+import { detectHostTarget, ensurePrebuiltShells, stampPrebuiltExport } from './prebuilt-export.js';
 
 async function buildPackageData(devicePath, outDir, flags) {
   const { abs, device, foreignDevice, project: rawProject } = await loadDeviceModule(devicePath);
@@ -400,6 +401,9 @@ export async function cmdExport(positionals, flags) {
         '  Works standalone from crates.io with zero repo clone, or inside a local Manifold checkout.\n' +
         '  --out <dir>               Output directory (default: ./manifold-export)\n' +
         '  --format <clap,vst3,auv2,auv3> Comma-separated formats to build (default: clap,vst3)\n' +
+        '  --prebuilt                Stamp prebuilt Manifold shells (zero Rust toolchain, <1s; automatic when rustc is absent)\n' +
+        '  --shell-dir <dir>         Local directory containing prebuilt shells (or MANIFOLD_SHELL_DIR; implies --prebuilt)\n' +
+        '  --compile                 Force compiling from Rust source with Cargo instead of prebuilt shells\n' +
         '  --standalone              Build from crates.io even when invoked inside a Manifold checkout\n' +
         '  --repo <dir>              Optional local Manifold Rust workspace checkout (or MANIFOLD_REPO)\n' +
         '  --crates-version <ver>    Manifold crates.io version for standalone builds (default: package version)\n' +
@@ -468,13 +472,133 @@ export async function cmdExport(positionals, flags) {
   const wantClap = formats.has('clap');
   const wantVst3 = formats.has('vst3');
 
-  let rustcInfo;
-  try {
-    rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
-  } catch {
+  const explicitPrebuilt = Boolean(
+    !flags.compile && (flags.prebuilt || flags['shell-dir'] || process.env.MANIFOLD_SHELL_DIR),
+  );
+  let rustcInfo = null;
+  if (!explicitPrebuilt) {
+    try {
+      rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+    } catch {
+      rustcInfo = null;
+    }
+  }
+  const usePrebuilt = explicitPrebuilt || (!rustcInfo && !flags.compile && !wantAuv2 && !wantAuv3);
+
+  if (usePrebuilt) {
+    if (wantAuv2 || wantAuv3) {
+      throw new Error(
+        `Prebuilt zero-Rust export supports clap and vst3. Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires macOS + Xcode with --compile.`,
+      );
+    }
+    const target = String(flags.target ?? detectHostTarget());
+    const isLinux = target.includes('linux');
+    const isApple = target.includes('apple');
+    const isWindows = target.includes('windows');
+    if (!isLinux && !isApple && !isWindows) {
+      throw new Error(`Unsupported target "${target}" for prebuilt plug-in bundle layout`);
+    }
+    const webEditor = needsWebEditor(manifest, pkg, isLinux || isApple || isWindows);
+    const includeEditor = webEditor && !flags['no-editor'];
+    const bundledEditorDist = PKG_DIR ? join(PKG_DIR, 'runtime', 'editor') : null;
+    const webDist = repoRoot ? join(repoRoot, 'web', 'dist', 'editor') : bundledEditorDist;
+
+    if (flags.check) {
+      const checkSummary = {
+        ok: true,
+        dryRun: true,
+        mode: 'prebuilt',
+        cratesVersion,
+        name: manifest.name,
+        id: manifest.id,
+        category: manifest.category,
+        target,
+        manifest: manifestPath,
+        editor: flags['no-editor'] ? 'none' : webEditor ? 'webview' : 'native',
+        editorBundled: includeEditor,
+        nativeGuiLinked: !webEditor && !flags['no-editor'],
+        packs: 'all',
+        scripting: true,
+        shellDir: flags['shell-dir'] ?? process.env.MANIFOLD_SHELL_DIR ?? null,
+      };
+      if (flags.json) {
+        console.log(JSON.stringify(checkSummary, null, 2));
+        return 0;
+      }
+      console.log(
+        `Check passed for ${checkSummary.name} (${checkSummary.id}) [${checkSummary.category}]`,
+      );
+      console.log(`  Mode:      prebuilt zero-Rust shell (v${cratesVersion})`);
+      console.log(`  Target:    ${checkSummary.target}`);
+      console.log(`  Editor:    ${checkSummary.editor}`);
+      console.log(`  Packs:     all (prebuilt)`);
+      return 0;
+    }
+
+    const shells = await ensurePrebuiltShells({
+      version: cratesVersion,
+      target,
+      shellDir: flags['shell-dir'],
+      wantClap,
+      wantVst3,
+      quiet: Boolean(flags.json),
+    });
+    const stamped = await stampPrebuiltExport({
+      manifest,
+      pkg,
+      outDir,
+      target,
+      wantClap,
+      wantVst3,
+      includeEditor,
+      webDist,
+      shells,
+      install: Boolean(flags.install),
+    });
+    const summary = {
+      ok: true,
+      mode: 'prebuilt',
+      cratesVersion,
+      name: manifest.name,
+      id: manifest.id,
+      category: manifest.category,
+      target,
+      buildMs: stamped.buildMs,
+      manifest: manifestPath,
+      editor: flags['no-editor'] ? 'none' : webEditor ? 'webview' : 'native',
+      editorBundled: includeEditor,
+      nativeGuiLinked: !webEditor && !flags['no-editor'],
+      packs: 'all',
+      scripting: true,
+      shellDir: stamped.shellDir,
+      artifacts: stamped.artifacts,
+      ...(Object.keys(stamped.artifactSizes).length
+        ? { artifactSizes: stamped.artifactSizes }
+        : {}),
+      ...(Object.keys(stamped.installed).length ? { installed: stamped.installed } : {}),
+    };
+    if (flags.json) {
+      console.log(JSON.stringify(summary, null, 2));
+      return 0;
+    }
+    console.log(
+      `Exported ${summary.name} (${summary.id}) [${summary.category}] for ${target} in ${(stamped.buildMs / 1000).toFixed(2)}s (prebuilt zero-Rust)`,
+    );
+    if (stamped.artifacts.clap) {
+      const sz = stamped.artifactSizes.clap ? ` (${formatBytes(stamped.artifactSizes.clap)})` : '';
+      console.log(`  CLAP:      ${stamped.artifacts.clap}${sz}`);
+    }
+    if (stamped.artifacts.vst3) {
+      const sz = stamped.artifactSizes.vst3 ? ` (${formatBytes(stamped.artifactSizes.vst3)})` : '';
+      console.log(`  VST3:      ${stamped.artifacts.vst3}${sz}`);
+    }
+    return 0;
+  }
+
+  if (!rustcInfo) {
     throw new Error(
       `Manifest ready at ${manifestPath}, but Rust/Cargo (rustc) was not found on PATH. ` +
-        `Install Rust from https://rustup.rs to compile native CLAP/VST3 plug-ins.`,
+        `Use --prebuilt for zero-Rust CLAP/VST3 export, or install Rust from https://rustup.rs.`,
     );
   }
   const hostLine = rustcInfo.split('\n').find((l) => l.startsWith('host: '));

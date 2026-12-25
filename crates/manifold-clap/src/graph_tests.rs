@@ -63,7 +63,7 @@ fn clap_owned_loop_publication_matches_native_through_staging_races_stop_and_reo
     let source = owned_loops::document(2, false, 1.);
     let first = owned_loops::document(12, true, 1.);
     let second = owned_loops::document(22, true, 0.7);
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(source.clone()));
     assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
     let mut reference = owned_loops::prepare(&source);
@@ -170,7 +170,7 @@ use manifold_native::AudioBlock;
 fn pending_clap_loop_route_keeps_newer_take_on_host_stop() {
     let fixture = include_bytes!("../../../projects/graph-workspace/authored-live-loop-route.json");
     NativeProject::parse(fixture).unwrap();
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(fixture.to_vec()));
     assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
     let runtime = unsafe { &mut *instance.current.load(Ordering::Acquire) };
@@ -280,7 +280,7 @@ fn pending_clap_loop_route_keeps_newer_take_on_host_stop() {
 fn active_clap_state_save_reopens_authored_loop_pcm() {
     let fixture =
         include_bytes!("../../../projects/graph-workspace/authored-rack-four-layer-loops.json");
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(fixture.to_vec()));
     assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
     let runtime = unsafe { &mut *instance.current.load(Ordering::Acquire) };
@@ -353,7 +353,7 @@ fn active_clap_state_save_reopens_authored_loop_pcm() {
             .unwrap()["value"],
         1.0
     );
-    let restored = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let restored = Instance::new(null(), crate::graph_descriptor());
     assert!(restored.restore(saved));
     assert!(unsafe { activate(&restored.plugin, 48_000., 1, 128) });
     unsafe { reset(&restored.plugin) };
@@ -409,7 +409,7 @@ fn active_clap_state_save_reopens_authored_loop_pcm() {
 fn deactivated_clap_graph_saves_recorded_loop_pcm() {
     let fixture =
         include_bytes!("../../../projects/graph-workspace/authored-rack-four-layer-loops.json");
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(fixture.to_vec()));
     *instance.configuration.lock().unwrap() = Some((48_000., 128));
     instance.current.store(
@@ -598,7 +598,7 @@ fn fixed_value_bank_never_exposes_a_mixed_audio_snapshot() {
 
 #[test]
 fn live_state_saves_keep_automated_controls_from_one_block() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let descriptors = instance.descriptors.lock().unwrap().clone();
     let continuous: Vec<_> = descriptors
         .iter()
@@ -655,14 +655,14 @@ fn live_state_saves_keep_automated_controls_from_one_block() {
 
 #[test]
 fn host_save_waits_for_published_graph_generation() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     *instance.configuration.lock().unwrap() = Some((48_000., 128));
     instance.active.store(true, Ordering::Release);
     instance.current.store(
         Box::into_raw(
             instance
                 .prepare(
-                    DEFAULT,
+                    default_graph(),
                     48_000.,
                     128,
                     Arc::clone(&instance.values.lock().unwrap()),
@@ -698,7 +698,7 @@ fn host_save_waits_for_published_graph_generation() {
             .any(|node| node["type"] == "oscillator")
     );
     assert_eq!(instance.published_state_bytes().unwrap(), published);
-    assert!(instance.restore(DEFAULT.to_vec()));
+    assert!(instance.restore(default_graph().to_vec()));
     assert_eq!(instance.published_state_bytes().unwrap(), published);
     instance.deactivate();
     assert_eq!(instance.published_state_bytes().unwrap(), saved);
@@ -706,12 +706,12 @@ fn host_save_waits_for_published_graph_generation() {
 
 #[test]
 fn project_import_save_ignores_snapshots_from_the_retired_generation() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     *instance.configuration.lock().unwrap() = Some((48_000., 128));
     instance.active.store(true, Ordering::Release);
     let old_runtime = instance
         .prepare(
-            DEFAULT,
+            default_graph(),
             48_000.,
             128,
             Arc::clone(&instance.values.lock().unwrap()),
@@ -812,9 +812,11 @@ fn inactive_graph_automation_survives_activation_and_state_save() {
         request_callback: None,
     };
     let plugin =
-        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::graph_id().as_ptr()) };
     assert!(unsafe { (*plugin).init.unwrap()(plugin) });
-    let binding = NativeProject::parse(DEFAULT).unwrap().host_bindings()[0];
+    let binding = NativeProject::parse(default_graph())
+        .unwrap()
+        .host_bindings()[0];
     let event = clap_event_param_value {
         header: clap_event_header {
             size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -873,7 +875,7 @@ fn original_graph_widget_gestures_reach_clap_and_saved_state() {
         request_callback: None,
     };
     let plugin =
-        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::graph_id().as_ptr()) };
     assert!(unsafe { (*plugin).init.unwrap()(plugin) });
     let id = HOST_SLOT_BASE + 1;
     let instance = unsafe { get(plugin) }.unwrap();
@@ -937,7 +939,7 @@ fn native_egui_face_drag_reaches_clap_as_one_gesture() {
         request_callback: None,
     };
     let plugin =
-        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::graph_id().as_ptr()) };
     assert!(unsafe { (*plugin).init.unwrap()(plugin) });
     let instance = unsafe { get(plugin) }.unwrap();
     instance
@@ -1026,10 +1028,11 @@ fn native_egui_face_drag_reaches_clap_as_one_gesture() {
 #[test]
 fn dense_automation_and_wildcard_release_stay_inside_prepared_buffers() {
     let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&slots(
-        &NativeProject::parse(DEFAULT).unwrap(),
+        &NativeProject::parse(default_graph()).unwrap(),
     ))));
     let mut runtime =
-        *manifold_plugin_host::prepare_runtime(DEFAULT, 48_000., 128, bank, (), |_| true).unwrap();
+        *manifold_plugin_host::prepare_runtime(default_graph(), 48_000., 128, bank, (), |_| true)
+            .unwrap();
     let id = HOST_SLOT_BASE + 1;
     let points: Vec<_> = (0..1536)
         .map(|index| clap_event_param_value {
@@ -1111,7 +1114,7 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
         request_callback: None,
     };
     let plugin =
-        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::graph_id().as_ptr()) };
     assert!(unsafe { (*plugin).init.unwrap()(plugin) });
     assert_eq!(unsafe { crate::factory_count(&crate::FACTORY.0) }, 1);
     assert_eq!(unsafe { NOTE_PORTS.count.unwrap()(plugin, true) }, 1);
@@ -1122,7 +1125,7 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
     assert!(unsafe { (*plugin).activate.unwrap()(plugin, 48_000., 1, 128) });
     assert!(unsafe { (*plugin).start_processing.unwrap()(plugin) });
 
-    let project = NativeProject::parse(DEFAULT).unwrap();
+    let project = NativeProject::parse(default_graph()).unwrap();
     let slot = project
         .host_bindings()
         .iter()
@@ -1308,7 +1311,9 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
     let restored = NativeProject::parse(&saved).unwrap();
     assert_eq!(
         restored.host_bindings(),
-        NativeProject::parse(DEFAULT).unwrap().host_bindings()
+        NativeProject::parse(default_graph())
+            .unwrap()
+            .host_bindings()
     );
     unsafe {
         (*plugin).stop_processing.unwrap()(plugin);
@@ -1316,7 +1321,7 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
         (*plugin).destroy.unwrap()(plugin)
     };
     let reopened =
-        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::GRAPH_ID.as_ptr()) };
+        unsafe { crate::factory_create(&crate::FACTORY.0, &host, crate::graph_id().as_ptr()) };
     assert!(unsafe { (*reopened).init.unwrap()(reopened) });
     let mut reader = Reader {
         bytes: &saved,
@@ -1340,8 +1345,8 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
 #[test]
 fn live_named_route_changes_clap_callback_and_published_host_save() {
     let authored = include_bytes!("../../../projects/graph-workspace/authored-inverted-lfo.json");
-    let changed = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
-    let reference = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let changed = Instance::new(null(), crate::graph_descriptor());
+    let reference = Instance::new(null(), crate::graph_descriptor());
     for instance in [&changed, &reference] {
         assert!(instance.restore(authored.to_vec()));
         assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
@@ -1414,7 +1419,7 @@ fn live_named_route_changes_clap_callback_and_published_host_save() {
 #[test]
 fn queued_route_survives_clap_deactivation_as_next_activation_state() {
     let authored = include_bytes!("../../../projects/graph-workspace/authored-inverted-lfo.json");
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(authored.to_vec()));
     assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
     assert!(
@@ -1441,7 +1446,7 @@ fn queued_route_survives_clap_deactivation_as_next_activation_state() {
 #[test]
 fn javascript_authored_graph_matches_native_in_clap_callback() {
     let authored = include_bytes!("../../../projects/graph-workspace/authored-inverted-lfo.json");
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(authored.to_vec()));
     assert!(unsafe { activate(plugin, 48_000., 1, 128) });
@@ -1518,7 +1523,7 @@ fn authored_cv_chains_match_native_in_clap_callback() {
         ),
     ];
     for (authored, expected_nodes) in fixtures {
-        let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+        let instance = Instance::new(null(), crate::graph_descriptor());
         assert!(instance.restore(authored.to_vec()));
         assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
         let mut left = [0_f32; 128];
@@ -1628,7 +1633,7 @@ fn legacy_authored_graph_and_fx_swap_publish_while_clap_audio_runs() {
     let bypass = serde_json::to_vec(&bypass).unwrap();
     NativeProject::parse(&bypass).unwrap();
 
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     assert!(instance.restore(authored.to_vec()));
     assert!(unsafe { activate(&instance.plugin, 48_000., 1, 128) });
     let mut input_left: [f32; 128] = std::array::from_fn(|i| ((i % 16) as f32 - 8.) / 8.);
@@ -2108,7 +2113,7 @@ fn legacy_authored_graph_and_fx_swap_publish_while_clap_audio_runs() {
 
 #[test]
 fn clap_audio_callback_captures_sidechain_and_publishes_portable_sample() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     let authored =
         include_bytes!("../../../projects/graph-workspace/retrospective-multisource.json");
@@ -2324,7 +2329,7 @@ fn clap_audio_callback_captures_sidechain_and_publishes_portable_sample() {
 
 #[test]
 fn clap_reports_pdc_latency_decodes_midi_cc_and_pitch_bend_and_forwards_transport() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     // Project containing phase-vocoder (2048-sample PDC), midi-input -> midi-bend & midi-cc,
     // and synced LFO driven by DAW host transport.
@@ -2480,7 +2485,7 @@ fn clap_reports_pdc_latency_decodes_midi_cc_and_pitch_bend_and_forwards_transpor
 
 #[test]
 fn clap_multi_midi_in_merge_note_split_and_midi_out() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     let mut ws = manifold_native::author::GraphWorkspace::new();
     ws.add(4, "midi-input").unwrap();
@@ -2604,7 +2609,7 @@ fn clap_multi_midi_in_merge_note_split_and_midi_out() {
 
 #[test]
 fn clap_per_note_expression_and_mpe_dialect() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     let mut ws = manifold_native::author::GraphWorkspace::new();
     ws.add(4, "midi-input").unwrap();
@@ -2790,7 +2795,7 @@ fn clap_per_note_expression_and_mpe_dialect() {
 
 #[test]
 fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     let mut ws = manifold_native::author::GraphWorkspace::new();
     ws.add(4, "gain").unwrap();
@@ -2930,7 +2935,7 @@ fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
 
 #[test]
 fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_distinct_from_midi1() {
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     let mut ws = manifold_native::author::GraphWorkspace::new();
     ws.add(4, "midi-input").unwrap();
@@ -3132,7 +3137,7 @@ fn clap_pruned_slot_param_events_update_value_while_active_and_reject_non_finite
     ws.bind_host_slot(0, 4, 0).unwrap();
     ws.bind_host_slot(1, 5, 0).unwrap();
     let bytes = ws.to_project_json().unwrap();
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(bytes));
     assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
@@ -3283,7 +3288,7 @@ fn clap_preset_from_location_switches_mod_routes_live_and_persists_in_state() {
         }
     ]);
     let bytes = serde_json::to_vec(&project_json).unwrap();
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(bytes));
     assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
@@ -3446,7 +3451,7 @@ fn clap_editor_ipc_parity_handles_mod_routes_presets_resources_commands_and_tele
         }
     ]);
     let bytes = serde_json::to_vec(&project_json).unwrap();
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(bytes));
     assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
@@ -3626,7 +3631,7 @@ fn clap_presentation_snapshot_includes_node_meters_for_metered_nodes() {
     ws.connect(4, "audio", 3, "in").unwrap();
     let bytes = ws.to_project_json().unwrap();
 
-    let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
+    let instance = Instance::new(null(), crate::graph_descriptor());
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(bytes));
     assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });

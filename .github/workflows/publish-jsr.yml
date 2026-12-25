@@ -135,3 +135,86 @@ jobs:
             exit 0
           fi
           ./scripts/publish-crates.sh --no-verify
+
+  build-prebuilt-shells:
+    name: Build Prebuilt Plugin Shells (${{ matrix.target }})
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Linux WebView dev dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev
+
+      - name: Build WebView editor assets
+        run: |
+          npm --prefix packages/manifold ci --no-audit --no-fund
+          npm --prefix web install --no-audit --no-fund
+          npm --prefix web run build:editor
+
+      - name: Build generic CLAP & VST3 shells (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3 -p manifold-editor
+          mkdir -p shell-stage/assets
+          cp target/release/libmanifold_clap.so shell-stage/manifold.clap
+          cp target/release/libmanifold_vst3.so shell-stage/manifold.vst3.so
+          cp target/release/manifold-editor shell-stage/manifold-editor
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Build generic CLAP & VST3 shells (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3
+          mkdir -p shell-stage/assets
+          cp target/release/libmanifold_clap.dylib shell-stage/manifold.clap.dylib
+          cp target/release/libmanifold_vst3.dylib shell-stage/manifold.vst3.dylib
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Build generic CLAP & VST3 shells (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cargo build --release -p manifold-clap -p manifold-vst3
+          mkdir -p shell-stage/assets
+          cp target/release/manifold_clap.dll shell-stage/manifold.clap.dll
+          cp target/release/manifold_vst3.dll shell-stage/manifold.vst3.dll
+          cp web/dist/editor/index.html web/dist/editor/editor.js web/dist/editor/editor.css web/dist/editor/modules.json shell-stage/assets/
+          tar -czf "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" -C shell-stage .
+
+      - name: Upload prebuilt shell archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          gh release upload "${GITHUB_REF_NAME}" "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" --clobber

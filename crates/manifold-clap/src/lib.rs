@@ -1,6 +1,82 @@
 #[allow(dead_code)]
 mod product {
-    include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+    use std::ffi::CStr;
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    use manifold_plugin_host::product::{CompileTimeProduct, RuntimeProduct};
+
+    mod compiled {
+        include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
+    }
+
+    static RUNTIME: OnceLock<RuntimeProduct> = OnceLock::new();
+
+    pub fn init(module_path: Option<&Path>) -> &'static RuntimeProduct {
+        RUNTIME.get_or_init(|| {
+            RuntimeProduct::resolve(
+                module_path,
+                CompileTimeProduct {
+                    exported: compiled::EXPORTED,
+                    name: compiled::NAME,
+                    id: compiled::CLAP_ID
+                        .to_str()
+                        .unwrap_or("arts.shamanic.manifold.graph"),
+                    vendor: compiled::VENDOR,
+                    version: compiled::VERSION,
+                    category: compiled::CATEGORY,
+                    instrument: compiled::INSTRUMENT,
+                    processor: compiled::PROCESSOR,
+                    controller: compiled::CONTROLLER,
+                    editor_backend: compiled::EDITOR_BACKEND,
+                    editor: compiled::EDITOR,
+                    default_graph: compiled::DEFAULT_GRAPH,
+                    default_package: compiled::DEFAULT_PACKAGE,
+                },
+            )
+        })
+    }
+
+    pub fn runtime() -> &'static RuntimeProduct {
+        init(crate::PLUGIN_PATH.get().map(|p| p.as_path()))
+    }
+
+    pub fn exported() -> bool {
+        runtime().exported
+    }
+    pub fn name() -> &'static str {
+        &runtime().name
+    }
+    pub fn name_c() -> &'static CStr {
+        runtime().name_c()
+    }
+    pub fn clap_id() -> &'static CStr {
+        runtime().id_c()
+    }
+    pub fn id() -> &'static str {
+        &runtime().id
+    }
+    pub fn vendor_c() -> &'static CStr {
+        runtime().vendor_c()
+    }
+    pub fn version_c() -> &'static CStr {
+        runtime().version_c()
+    }
+    pub fn instrument() -> bool {
+        runtime().instrument
+    }
+    pub fn editor_backend() -> &'static str {
+        &runtime().editor_backend
+    }
+    pub fn editor() -> &'static [u8] {
+        &runtime().editor
+    }
+    pub fn default_graph() -> &'static [u8] {
+        &runtime().default_graph
+    }
+    pub fn default_package() -> &'static [u8] {
+        &runtime().default_package
+    }
 }
 // Loadable CLAP adapter for an authored Manifold graph product.
 
@@ -35,31 +111,55 @@ use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 pub(crate) static PLUGIN_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 struct Features([*const c_char; 3]);
+unsafe impl Send for Features {}
 unsafe impl Sync for Features {}
-const GRAPH_ID: &CStr = product::CLAP_ID;
-static GRAPH_FEATURES: Features = Features([
-    // Graph accepts audio inputs as well as notes. REAPER routes track audio
-    // around a class advertised solely as an instrument, producing a dry mix.
-    if product::INSTRUMENT {
-        CLAP_PLUGIN_FEATURE_INSTRUMENT.as_ptr()
-    } else {
-        CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr()
-    },
-    CLAP_PLUGIN_FEATURE_STEREO.as_ptr(),
-    null(),
-]);
-static GRAPH_DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
-    clap_version: CLAP_VERSION,
-    id: GRAPH_ID.as_ptr(),
-    name: product::NAME_C.as_ptr(),
-    vendor: product::VENDOR_C.as_ptr(),
-    url: c"https://github.com/ShamanicArts/manifold".as_ptr(),
-    manual_url: c"https://github.com/ShamanicArts/manifold".as_ptr(),
-    support_url: c"https://github.com/ShamanicArts/manifold/issues".as_ptr(),
-    version: product::VERSION_C.as_ptr(),
-    description: c"Portable authored graph with Rust audio engine".as_ptr(),
-    features: GRAPH_FEATURES.0.as_ptr(),
-};
+
+struct Descriptor(clap_plugin_descriptor);
+unsafe impl Send for Descriptor {}
+unsafe impl Sync for Descriptor {}
+
+#[cfg(test)]
+pub(crate) fn graph_id() -> &'static CStr {
+    product::clap_id()
+}
+
+static GRAPH_FEATURES: OnceLock<Features> = OnceLock::new();
+static GRAPH_DESCRIPTOR: OnceLock<Descriptor> = OnceLock::new();
+
+fn graph_features() -> &'static Features {
+    GRAPH_FEATURES.get_or_init(|| {
+        // Graph accepts audio inputs as well as notes. REAPER routes track audio
+        // around a class advertised solely as an instrument, producing a dry mix.
+        Features([
+            if product::instrument() {
+                CLAP_PLUGIN_FEATURE_INSTRUMENT.as_ptr()
+            } else {
+                CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr()
+            },
+            CLAP_PLUGIN_FEATURE_STEREO.as_ptr(),
+            null(),
+        ])
+    })
+}
+
+pub(crate) fn graph_descriptor() -> &'static clap_plugin_descriptor {
+    &GRAPH_DESCRIPTOR
+        .get_or_init(|| {
+            Descriptor(clap_plugin_descriptor {
+                clap_version: CLAP_VERSION,
+                id: product::clap_id().as_ptr(),
+                name: product::name_c().as_ptr(),
+                vendor: product::vendor_c().as_ptr(),
+                url: c"https://github.com/ShamanicArts/manifold".as_ptr(),
+                manual_url: c"https://github.com/ShamanicArts/manifold".as_ptr(),
+                support_url: c"https://github.com/ShamanicArts/manifold/issues".as_ptr(),
+                version: product::version_c().as_ptr(),
+                description: c"Portable authored graph with Rust audio engine".as_ptr(),
+                features: graph_features().0.as_ptr(),
+            })
+        })
+        .0
+}
 
 unsafe extern "C" fn factory_count(_factory: *const clap_plugin_factory) -> u32 {
     1
@@ -69,7 +169,7 @@ unsafe extern "C" fn factory_descriptor(
     index: u32,
 ) -> *const clap_plugin_descriptor {
     if index == 0 {
-        &GRAPH_DESCRIPTOR
+        graph_descriptor()
     } else {
         null()
     }
@@ -82,11 +182,11 @@ unsafe extern "C" fn factory_create(
     if host.is_null()
         || id.is_null()
         || !clap_version_is_compatible(unsafe { (*host).clap_version })
-        || unsafe { CStr::from_ptr(id) } != GRAPH_ID
+        || unsafe { CStr::from_ptr(id) } != product::clap_id()
     {
         return null();
     }
-    let instance = Box::into_raw(graph::Instance::new(host, &GRAPH_DESCRIPTOR));
+    let instance = Box::into_raw(graph::Instance::new(host, graph_descriptor()));
     unsafe { &(*instance).plugin }
 }
 
@@ -102,7 +202,7 @@ static FACTORY_PRESET_NAMES: OnceLock<Vec<CString>> = OnceLock::new();
 
 fn factory_preset_names() -> &'static [CString] {
     FACTORY_PRESET_NAMES.get_or_init(|| {
-        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(product::DEFAULT_GRAPH) else {
+        let Ok(doc) = serde_json::from_slice::<serde_json::Value>(product::default_graph()) else {
             return Vec::new();
         };
         let Some(items) = doc["presets"].as_array() else {
@@ -117,14 +217,22 @@ fn factory_preset_names() -> &'static [CString] {
 }
 
 struct PresetProviderDesc(clap_preset_discovery_provider_descriptor);
+unsafe impl Send for PresetProviderDesc {}
 unsafe impl Sync for PresetProviderDesc {}
-static PRESET_PROVIDER_DESC: PresetProviderDesc =
-    PresetProviderDesc(clap_preset_discovery_provider_descriptor {
-        clap_version: CLAP_VERSION,
-        id: GRAPH_ID.as_ptr(),
-        name: product::NAME_C.as_ptr(),
-        vendor: product::VENDOR_C.as_ptr(),
-    });
+static PRESET_PROVIDER_DESC: OnceLock<PresetProviderDesc> = OnceLock::new();
+
+fn preset_provider_desc() -> &'static clap_preset_discovery_provider_descriptor {
+    &PRESET_PROVIDER_DESC
+        .get_or_init(|| {
+            PresetProviderDesc(clap_preset_discovery_provider_descriptor {
+                clap_version: CLAP_VERSION,
+                id: product::clap_id().as_ptr(),
+                name: product::name_c().as_ptr(),
+                vendor: product::vendor_c().as_ptr(),
+            })
+        })
+        .0
+}
 
 struct PresetProviderState {
     provider: clap_preset_discovery_provider,
@@ -180,7 +288,7 @@ unsafe extern "C" fn preset_provider_get_metadata(
     let set_flags = unsafe { (*receiver).set_flags };
     let plugin_id = clap_universal_plugin_id {
         abi: c"clap".as_ptr(),
-        id: GRAPH_ID.as_ptr(),
+        id: product::clap_id().as_ptr(),
     };
     for name in factory_preset_names() {
         if !unsafe { begin_preset(receiver, name.as_ptr(), name.as_ptr()) } {
@@ -212,7 +320,7 @@ unsafe extern "C" fn preset_factory_descriptor(
     index: u32,
 ) -> *const clap_preset_discovery_provider_descriptor {
     if index == 0 && !factory_preset_names().is_empty() {
-        &PRESET_PROVIDER_DESC.0
+        preset_provider_desc()
     } else {
         null()
     }
@@ -227,13 +335,13 @@ unsafe extern "C" fn preset_factory_create(
         || provider_id.is_null()
         || factory_preset_names().is_empty()
         || !clap_version_is_compatible(unsafe { (*indexer).clap_version })
-        || unsafe { CStr::from_ptr(provider_id) } != GRAPH_ID
+        || unsafe { CStr::from_ptr(provider_id) } != product::clap_id()
     {
         return null();
     }
     let state = Box::into_raw(Box::new(PresetProviderState {
         provider: clap_preset_discovery_provider {
-            desc: &PRESET_PROVIDER_DESC.0,
+            desc: preset_provider_desc(),
             provider_data: null_mut(),
             init: Some(preset_provider_init),
             destroy: Some(preset_provider_destroy),
@@ -262,7 +370,11 @@ unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
         let path = unsafe { CStr::from_ptr(path) }
             .to_string_lossy()
             .into_owned();
-        let _ = PLUGIN_PATH.set(PathBuf::from(path));
+        let path_buf = PathBuf::from(path);
+        let _ = PLUGIN_PATH.set(path_buf.clone());
+        let _ = product::init(Some(&path_buf));
+    } else {
+        let _ = product::init(None);
     }
     true
 }

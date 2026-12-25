@@ -118,7 +118,7 @@ impl State {
         } else {
             self.shared.snapshot()
         };
-        document.is_some_and(|document| self.link.send_state(document, crate::product::EDITOR))
+        document.is_some_and(|document| self.link.send_state(document, crate::product::editor()))
     }
 
     fn tick(&self) {
@@ -454,7 +454,7 @@ struct View {
 impl View {
     fn new(shared: Arc<GraphShared>) -> Self {
         let native = backend(shared.has_creator()) == EditorBackend::Native;
-        let (w, h) = preferred_size(crate::product::EDITOR, native);
+        let (w, h) = preferred_size(crate::product::editor(), native);
         Self {
             state: State::new(shared),
             timer: Mutex::new(None),
@@ -743,9 +743,9 @@ pub(crate) fn create_view(name: *const c_char, shared: Arc<GraphShared>) -> *mut
 /// creator mode and the Studio graph editor.
 fn backend(creator: bool) -> EditorBackend {
     EditorBackend::select(
-        crate::product::EDITOR,
+        crate::product::editor(),
         creator,
-        EditorPreference::parse(crate::product::EDITOR_BACKEND),
+        EditorPreference::parse(crate::product::editor_backend()),
     )
 }
 

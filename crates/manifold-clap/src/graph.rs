@@ -67,7 +67,9 @@ use manifold_project_js::package::ProjectPackage;
 #[cfg(feature = "scripting")]
 use manifold_project_js::worker::ProjectScriptWorker;
 
-const DEFAULT: &[u8] = crate::product::DEFAULT_GRAPH;
+fn default_graph() -> &'static [u8] {
+    crate::product::default_graph()
+}
 type Runtime = GraphRuntime<()>;
 
 pub(crate) struct Instance {
@@ -99,12 +101,15 @@ impl Deref for Instance {
 unsafe impl Sync for Instance {}
 
 fn slots(project: &NativeProject) -> HostSlots {
-    host_slots(project, HostSurface::for_product(crate::product::EXPORTED))
+    host_slots(
+        project,
+        HostSurface::for_product(crate::product::exported()),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn build_presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Value> {
-    shared_build_presentation(bytes, project, crate::product::EXPORTED)
+    shared_build_presentation(bytes, project, crate::product::exported())
 }
 
 impl Instance {
@@ -113,14 +118,14 @@ impl Instance {
         descriptor: *const clap_plugin_descriptor,
     ) -> Box<Self> {
         let product = ProductMeta {
-            name: crate::product::NAME,
-            id: crate::product::CLAP_ID.to_str().unwrap_or("manifold.graph"),
-            exported: crate::product::EXPORTED,
+            name: crate::product::name(),
+            id: crate::product::id(),
+            exported: crate::product::exported(),
         };
-        let (core, parsed, descriptors, _bank) = GraphHost::new(DEFAULT, product, 1);
+        let (core, parsed, descriptors, _bank) = GraphHost::new(default_graph(), product, 1);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let presentation =
-            build_presentation(DEFAULT, &parsed).expect("authored graph presentation");
+            build_presentation(default_graph(), &parsed).expect("authored graph presentation");
         let displays = host_parameter_displays(&parsed, &descriptors);
         let mut value = Box::new(Self {
             plugin: clap_plugin {
@@ -153,9 +158,9 @@ impl Instance {
             gui_retry: UnsafeCell::new(None),
         });
         value.plugin.plugin_data = &mut *value as *mut Instance as *mut c_void;
-        if crate::product::EXPORTED {
+        if crate::product::exported() {
             assert!(
-                value.restore(crate::product::DEFAULT_PACKAGE.to_vec()),
+                value.restore(crate::product::default_package().to_vec()),
                 "exported project load"
             );
         }
@@ -212,7 +217,7 @@ impl Instance {
         };
         let Some(edits) = project.preset_host_values(
             preset_idx,
-            HostSurface::for_product(crate::product::EXPORTED),
+            HostSurface::for_product(crate::product::exported()),
         ) else {
             return false;
         };
@@ -473,7 +478,7 @@ impl Instance {
         };
         if !manifold_native::parameters::host_ids_fit(
             &project,
-            HostSurface::for_product(crate::product::EXPORTED),
+            HostSurface::for_product(crate::product::exported()),
             u32::MAX - 1,
         ) {
             return false;
@@ -507,7 +512,7 @@ impl Instance {
             return false;
         };
         let surface_changed = !descriptors.keys().eq(current.keys())
-            || crate::product::EXPORTED
+            || crate::product::exported()
                 && descriptors.iter().any(|(slot, next)| {
                     next.map(|p| (p.min, p.max, p.discrete))
                         != current
@@ -1067,7 +1072,7 @@ static LATENCY: clap_plugin_latency = clap_plugin_latency {
 /// graph-derived tail (0 / PDC samples for stateless FX, finite decay for
 /// delays/reverbs, infinite only when generators/loopers/feedback exist).
 unsafe extern "C" fn tail(plugin: *const clap_plugin) -> u32 {
-    if crate::product::EXPORTED
+    if crate::product::exported()
         && let Some(instance) = (unsafe { get(plugin) })
         && let Some(samples) = instance.published_tail_samples()
     {
@@ -1146,7 +1151,7 @@ static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
 // Studio's generic 0..1 slots are stable. Exported CLAP products expose physical
 // ranges; conversion to the engine's normalized automation stays in this adapter.
 fn host_value(parameter: Option<HostParameter>, normalized: f32) -> f64 {
-    if crate::product::EXPORTED {
+    if crate::product::exported() {
         parameter
             .and_then(|p| p.from_normalized(normalized))
             .unwrap_or(normalized) as f64
@@ -1158,7 +1163,7 @@ fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32>
     if !value.is_finite() {
         return None;
     }
-    if crate::product::EXPORTED {
+    if crate::product::exported() {
         let p = parameter?;
         let physical = if p.discrete {
             (value as f32).round()
@@ -1205,7 +1210,8 @@ unsafe extern "C" fn param_info(
     info.id = HOST_SLOT_BASE + slot as u32;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE
         | CLAP_PARAM_IS_MODULATABLE
-        | if crate::product::EXPORTED && descriptor.is_some_and(|descriptor| descriptor.discrete) {
+        | if crate::product::exported() && descriptor.is_some_and(|descriptor| descriptor.discrete)
+        {
             CLAP_PARAM_IS_STEPPED
         } else {
             0
@@ -1230,7 +1236,7 @@ unsafe extern "C" fn param_info(
     {
         *dst = src as c_char;
     }
-    let physical = crate::product::EXPORTED && descriptor.is_some();
+    let physical = crate::product::exported() && descriptor.is_some();
     info.min_value = if physical {
         descriptor.unwrap().min as f64
     } else {
@@ -1297,7 +1303,7 @@ unsafe extern "C" fn to_text(
     let Some(display) = displays.get(&(slot as usize)) else {
         return false;
     };
-    let text = if crate::product::EXPORTED
+    let text = if crate::product::exported()
         && let Some(p) = display.parameter
     {
         if !value.is_finite() || value < f64::from(p.min) || value > f64::from(p.max) {
@@ -1343,7 +1349,7 @@ unsafe extern "C" fn from_text(
     let Ok(text) = (unsafe { CStr::from_ptr(text) }).to_str() else {
         return false;
     };
-    if crate::product::EXPORTED && display.parameter.is_some() {
+    if crate::product::exported() && display.parameter.is_some() {
         let Some(physical) = display.physical(text) else {
             return false;
         };
@@ -1477,7 +1483,7 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                     continue;
                 };
                 let parameter = runtime.prepared.processor.host_parameters()[index];
-                let delta_norm = if crate::product::EXPORTED {
+                let delta_norm = if crate::product::exported() {
                     let span = f64::from(parameter.max - parameter.min);
                     if span > 0.0 { event.amount / span } else { 0.0 }
                 } else {
