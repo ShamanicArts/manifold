@@ -10,10 +10,74 @@ use wry::WebViewBuilder;
 
 struct Parent(u64);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     Graph,
     Creator,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LaunchArgs {
+    parent: u64,
+    root_arg: String,
+    surface: Surface,
+    width: u32,
+    height: u32,
+}
+
+fn parse_launch_args<I>(args: I) -> Result<LaunchArgs, Box<dyn std::error::Error>>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut args = args.into_iter();
+    let parent = args.next().ok_or("missing X11 parent")?.parse::<u64>()?;
+    if parent == 0 {
+        return Err("invalid X11 parent".into());
+    }
+    let root_arg = args.next().ok_or("missing assets path")?;
+    let mut surface = Surface::Graph;
+    let mut width: u32 = 800;
+    let mut height: u32 = 600;
+    let mut saw_surface = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--width" => {
+                let raw = args.next().ok_or("missing value for --width")?;
+                let parsed = raw.parse::<u32>()?;
+                if parsed == 0 {
+                    return Err("invalid --width".into());
+                }
+                width = parsed.clamp(1, 4096);
+            }
+            "--height" => {
+                let raw = args.next().ok_or("missing value for --height")?;
+                let parsed = raw.parse::<u32>()?;
+                if parsed == 0 {
+                    return Err("invalid --height".into());
+                }
+                height = parsed.clamp(1, 4096);
+            }
+            "graph" if !saw_surface => {
+                surface = Surface::Graph;
+                saw_surface = true;
+            }
+            "creator" if !saw_surface => {
+                surface = Surface::Creator;
+                saw_surface = true;
+            }
+            _ if !saw_surface && !arg.starts_with("--") => {
+                return Err("unsupported editor surface".into());
+            }
+            _ => return Err("extra editor arguments".into()),
+        }
+    }
+    Ok(LaunchArgs {
+        parent,
+        root_arg,
+        surface,
+        width,
+        height,
+    })
 }
 
 impl HasWindowHandle for Parent {
@@ -57,28 +121,19 @@ fn write_message(message: &str) {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let parent = args.next().ok_or("missing X11 parent")?.parse::<u64>()?;
-    if parent == 0 {
-        return Err("invalid X11 parent".into());
-    }
-    let root_arg = args.next().ok_or("missing assets path")?;
-    let root = if root_arg == "--embedded" {
+    let launch = parse_launch_args(std::env::args().skip(1))?;
+    let parent = launch.parent;
+    let root = if launch.root_arg == "--embedded" {
         if !crate::assets::has_embedded_assets() {
             return Err("embedded Manifold editor assets are not present in this build".into());
         }
         None
     } else {
-        Some(fs::canonicalize(PathBuf::from(root_arg))?)
+        Some(fs::canonicalize(PathBuf::from(launch.root_arg))?)
     };
-    let surface = match args.next().as_deref() {
-        None | Some("graph") => Surface::Graph,
-        Some("creator") => Surface::Creator,
-        Some(_) => return Err("unsupported editor surface".into()),
-    };
-    if args.next().is_some() {
-        return Err("extra editor arguments".into());
-    }
+    let surface = launch.surface;
+    let initial_width = launch.width;
+    let initial_height = launch.height;
     gtk::init()?;
     let parent = Parent(parent);
     let (sender, receiver) = mpsc::sync_channel::<String>(32);
@@ -147,7 +202,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .with_bounds(wry::Rect {
             position: wry::dpi::PhysicalPosition::new(0, 0).into(),
-            size: wry::dpi::PhysicalSize::new(800, 600).into(),
+            size: wry::dpi::PhysicalSize::new(initial_width, initial_height).into(),
         })
         .build_as_child(&parent)?;
     write_message("{\"kind\":\"ready\"}");
@@ -290,8 +345,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let width = command["width"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
                     let height = command["height"].as_u64().unwrap_or(0).clamp(1, 4096) as u32;
                     let _ = webview.set_bounds(wry::Rect {
-                        position: wry::dpi::LogicalPosition::new(0, 0).into(),
-                        size: wry::dpi::LogicalSize::new(width, height).into(),
+                        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                        size: wry::dpi::PhysicalSize::new(width, height).into(),
                     });
                 }
                 Some("quit") => {
@@ -310,6 +365,47 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_args_parse_defaults_and_explicit_dimensions() {
+        let legacy = parse_launch_args(["42", "--embedded", "graph"].map(String::from)).unwrap();
+        assert_eq!(
+            legacy,
+            LaunchArgs {
+                parent: 42,
+                root_arg: "--embedded".into(),
+                surface: Surface::Graph,
+                width: 800,
+                height: 600,
+            }
+        );
+
+        let sized = parse_launch_args(
+            [
+                "42",
+                "--embedded",
+                "graph",
+                "--width",
+                "1440",
+                "--height",
+                "900",
+            ]
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(sized.width, 1440);
+        assert_eq!(sized.height, 900);
+        assert_eq!(sized.surface, Surface::Graph);
+
+        assert!(
+            parse_launch_args(["42", "--embedded", "graph", "--width", "0"].map(String::from))
+                .is_err()
+        );
+        assert!(
+            parse_launch_args(["42", "--embedded", "graph", "--unknown"].map(String::from))
+                .is_err()
+        );
+    }
 
     #[test]
     fn asset_path_stays_within_bundle() {
