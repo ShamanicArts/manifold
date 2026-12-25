@@ -3,7 +3,10 @@ use manifold_node::{
     CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{STEREO_CAPABILITIES, param, tail_for_seconds};
+use super::{
+    STEREO_CAPABILITIES, STEREO_RECONVERGE_SAMPLES, blend_stereo_reconverge, param,
+    tail_for_seconds,
+};
 
 struct ChorusNode {
     inner: crate::chorus::Chorus,
@@ -13,6 +16,8 @@ struct ChorusNode {
     tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -26,16 +31,44 @@ impl CustomNode for ChorusNode {
             self.inner.process_planar(input, output);
             return;
         }
-        let n = output[0]
+        self.split_processed = true;
+        let frames = output[0]
             .len()
             .min(output[1].len())
-            .min(self.scratch_l.len())
-            .min(self.scratch_r.len());
+            .min(input[0].len())
+            .min(input[1].len());
+        let [in_l, in_r] = input;
         let [out_l, out_r] = output;
-        self.inner
-            .process_planar(input, [&mut out_l[..n], &mut self.scratch_r[..n]]);
-        self.inner_r
-            .process_planar(input, [&mut self.scratch_l[..n], &mut out_r[..n]]);
+        let cap = self.scratch_l.len().min(self.scratch_r.len());
+        let mut off = 0;
+        while off < frames {
+            let n = (frames - off).min(cap);
+            let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            if !self.stereo_split_active {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+            } else {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+                self.inner_r
+                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                if self.reconverge_rem > 0 {
+                    let xfade = n.min(self.reconverge_rem);
+                    if blend_stereo_reconverge(
+                        &mut out_r[off..off + xfade],
+                        &self.scratch_r[..xfade],
+                        &mut self.reconverge_rem,
+                    ) {
+                        if xfade < n {
+                            out_r[off + xfade..off + n].copy_from_slice(&self.scratch_r[xfade..n]);
+                        }
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                }
+            }
+            off += n;
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
@@ -44,6 +77,14 @@ impl CustomNode for ChorusNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -51,16 +92,17 @@ impl CustomNode for ChorusNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -73,6 +115,8 @@ impl CustomNode for ChorusNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
@@ -104,6 +148,8 @@ impl CustomNodeFactory for ChorusFactory {
             tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -194,6 +240,8 @@ struct PhaserNode {
     tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -207,16 +255,44 @@ impl CustomNode for PhaserNode {
             self.inner.process_planar(input, output);
             return;
         }
-        let n = output[0]
+        self.split_processed = true;
+        let frames = output[0]
             .len()
             .min(output[1].len())
-            .min(self.scratch_l.len())
-            .min(self.scratch_r.len());
+            .min(input[0].len())
+            .min(input[1].len());
+        let [in_l, in_r] = input;
         let [out_l, out_r] = output;
-        self.inner
-            .process_planar(input, [&mut out_l[..n], &mut self.scratch_r[..n]]);
-        self.inner_r
-            .process_planar(input, [&mut self.scratch_l[..n], &mut out_r[..n]]);
+        let cap = self.scratch_l.len().min(self.scratch_r.len());
+        let mut off = 0;
+        while off < frames {
+            let n = (frames - off).min(cap);
+            let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            if !self.stereo_split_active {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+            } else {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+                self.inner_r
+                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                if self.reconverge_rem > 0 {
+                    let xfade = n.min(self.reconverge_rem);
+                    if blend_stereo_reconverge(
+                        &mut out_r[off..off + xfade],
+                        &self.scratch_r[..xfade],
+                        &mut self.reconverge_rem,
+                    ) {
+                        if xfade < n {
+                            out_r[off + xfade..off + n].copy_from_slice(&self.scratch_r[xfade..n]);
+                        }
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                }
+            }
+            off += n;
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
@@ -225,6 +301,14 @@ impl CustomNode for PhaserNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -232,16 +316,17 @@ impl CustomNode for PhaserNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -254,6 +339,8 @@ impl CustomNode for PhaserNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
@@ -285,6 +372,8 @@ impl CustomNodeFactory for PhaserFactory {
             tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -441,6 +530,64 @@ mod tests {
             "phaser first stereo split jumped: L={} R={}",
             out_l[0],
             out_r[0]
+        );
+    }
+
+    #[test]
+    fn pc059a_chorus_and_phaser_clear_stereo_split_active_on_mono_return() {
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 330.0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        let mut chorus = ChorusNode {
+            inner: crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
+            inner_r: crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
+            scratch_l: vec![0.0; 128],
+            scratch_r: vec![0.0; 128],
+            tail: tail_for_seconds(sr, 0.5),
+            stereo_mask: 0,
+            stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
+        };
+        assert!(chorus.set_parameter_stereo(1, 0.1, 0.9));
+        for _ in 0..8 {
+            run_stereo_block(&mut chorus, &tone, &tone, &mut out_l, &mut out_r);
+        }
+        assert!(chorus.stereo_split_active);
+        assert!(chorus.set_parameter(1, 0.45));
+        run_stereo_block(&mut chorus, &tone, &tone, &mut out_l, &mut out_r);
+        assert_eq!(chorus.stereo_mask, 0);
+        assert!(
+            !chorus.stereo_split_active,
+            "PC-059a: ChorusNode leaked stereo_split_active"
+        );
+
+        let mut phaser = PhaserNode {
+            inner: crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
+            inner_r: crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
+            scratch_l: vec![0.0; 128],
+            scratch_r: vec![0.0; 128],
+            tail: tail_for_seconds(sr, 0.5),
+            stereo_mask: 0,
+            stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
+        };
+        assert!(phaser.set_parameter_stereo(1, 0.1, 0.9));
+        for _ in 0..8 {
+            run_stereo_block(&mut phaser, &tone, &tone, &mut out_l, &mut out_r);
+        }
+        assert!(phaser.stereo_split_active);
+        assert!(phaser.set_parameter(1, 0.7));
+        run_stereo_block(&mut phaser, &tone, &tone, &mut out_l, &mut out_r);
+        assert_eq!(phaser.stereo_mask, 0);
+        assert!(
+            !phaser.stereo_split_active,
+            "PC-059a: PhaserNode leaked stereo_split_active"
         );
     }
 }

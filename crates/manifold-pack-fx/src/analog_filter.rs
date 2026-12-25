@@ -314,19 +314,40 @@ impl AnalogFilter {
     }
 
     #[inline]
+    fn flush_channel_state(ch: &mut ChannelState) {
+        for s in &mut ch.s {
+            *s = manifold_node::dsp_math::flush_denormal(*s);
+        }
+        for s in &mut ch.formant_s {
+            *s = manifold_node::dsp_math::flush_denormal(*s);
+        }
+        ch.comb_damp = manifold_node::dsp_math::flush_denormal(ch.comb_damp);
+        ch.ring_s[0] = manifold_node::dsp_math::flush_denormal(ch.ring_s[0]);
+        ch.ring_s[1] = manifold_node::dsp_math::flush_denormal(ch.ring_s[1]);
+        ch.ring_fm_act = manifold_node::dsp_math::flush_denormal(ch.ring_fm_act);
+    }
+
+    #[inline]
     fn flush_states(&mut self) {
         for ch in &mut self.channels {
-            for s in &mut ch.s {
-                *s = manifold_node::dsp_math::flush_denormal(*s);
-            }
-            for s in &mut ch.formant_s {
-                *s = manifold_node::dsp_math::flush_denormal(*s);
-            }
-            ch.comb_damp = manifold_node::dsp_math::flush_denormal(ch.comb_damp);
-            ch.ring_s[0] = manifold_node::dsp_math::flush_denormal(ch.ring_s[0]);
-            ch.ring_s[1] = manifold_node::dsp_math::flush_denormal(ch.ring_s[1]);
-            ch.ring_fm_act = manifold_node::dsp_math::flush_denormal(ch.ring_fm_act);
+            Self::flush_channel_state(ch);
         }
+    }
+
+    #[inline]
+    fn channel_state_silent(&self, ch: usize) -> bool {
+        if self.comb_live > 0 && self.comb_quiet <= self.comb_mask {
+            return false;
+        }
+        if self.dc[ch].level() >= 1e-7 {
+            return false;
+        }
+        let st = &self.channels[ch];
+        st.s.iter().all(|s| s.abs() < 1e-7)
+            && st.formant_s.iter().all(|s| s.abs() < 1e-7)
+            && st.comb_damp.abs() < 1e-7
+            && st.ring_s[0].abs() < 1e-7
+            && st.ring_s[1].abs() < 1e-7
     }
 
     #[inline]
@@ -344,6 +365,30 @@ impl AnalogFilter {
                 && ch.ring_s[0].abs() < 1e-7
                 && ch.ring_s[1].abs() < 1e-7
         })
+    }
+
+    /// Adopt only right-channel DSP state from `other` when reconverging from
+    /// single-channel stereo-split mode back to the single-instance stereo path.
+    pub fn sync_right_channel_from(&mut self, other: &Self) {
+        if (self.sample_rate - other.sample_rate).abs() > 1.0 {
+            return;
+        }
+        self.channels[1] = other.channels[1];
+        self.dc[1] = other.dc[1];
+        if self.comb_r.len() == other.comb_r.len() {
+            if self.comb_live == 0 && other.comb_live > 0 {
+                self.comb_write = other.comb_write;
+            }
+            self.comb_r.copy_from_slice(&other.comb_r[..]);
+            if other.comb_live > 0 {
+                self.comb_live = self.comb_live.max(other.comb_live);
+                self.comb_quiet = self.comb_quiet.min(other.comb_quiet);
+            }
+        }
+        if self.dry_latency == other.dry_latency {
+            self.dry_delay_r = other.dry_delay_r;
+            self.fm_delay_r = other.fm_delay_r;
+        }
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
@@ -845,6 +890,257 @@ impl AnalogFilter {
         let mix = self.mix;
         let dry_mix = 1.0 - mix;
         (in_l * dry_mix + wl * mix, in_r * dry_mix + wr * mix)
+    }
+
+    /// Evaluate ONLY channel `ch` (`0` = L, `1` = R) wet output while advancing
+    /// parameter smoothers identically to [`process_frame_wet`].
+    #[inline]
+    pub fn process_mono_channel_wet(&mut self, ch: usize, x: f32, fm: f32) -> f32 {
+        let ch = ch & 1;
+        self.cutoff_hz += (self.target[1] - self.cutoff_hz) * self.smooth;
+        self.resonance += (self.target[2] - self.resonance) * self.smooth;
+        self.drive_gain += (self.target_drive_gain - self.drive_gain) * self.smooth;
+        self.bass_comp += (self.target[4] - self.bass_comp) * self.smooth;
+        self.morph += (self.target[5] - self.morph) * self.smooth;
+        self.fm_depth += (self.target[6] - self.fm_depth) * self.smooth;
+        self.mix += (self.target[7] - self.mix) * self.smooth;
+
+        let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
+        let sr = self.sample_rate;
+        let max_fc = sr * 0.45;
+        let res = self.resonance;
+        let drive = self.drive_gain;
+        let bc = self.bass_comp;
+        let morph = self.morph;
+        let fm_depth = self.fm_depth;
+        let fm_amt = fm_depth * 4.0;
+        let has_fm = fm_amt.abs() > 1e-5;
+
+        if topology <= 3 {
+            let g = if has_fm {
+                let fc =
+                    (self.cutoff_hz * fast_exp2(fm.clamp(-2.0, 2.0) * fm_amt)).clamp(18.0, max_fc);
+                fast_tan(PI * fc / sr)
+            } else {
+                let fc = self.cutoff_hz.clamp(18.0, max_fc);
+                if (fc - self.cached_fc).abs() > 0.05 {
+                    self.cached_fc = fc;
+                    self.cached_g = fast_tan(PI * fc / sr);
+                }
+                self.cached_g
+            };
+            let driven = x * drive;
+            match topology {
+                1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
+                2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
+                3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
+                _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
+            }
+        } else if topology == 4 || topology == 5 {
+            let fc = if has_fm {
+                (self.cutoff_hz * fast_exp2(fm.clamp(-2.0, 2.0) * fm_amt)).clamp(20.0, max_fc)
+            } else {
+                self.cutoff_hz.clamp(20.0, max_fc)
+            };
+            let y = self.process_comb_channel(ch, x, fc, res, drive, morph, topology == 5);
+            self.comb_write = self.comb_write.wrapping_add(1);
+            self.comb_live = self.comb_live.saturating_add(1);
+            y
+        } else if topology == 6 {
+            let fc = if has_fm {
+                (self.cutoff_hz * fast_exp2(fm.clamp(-2.0, 2.0) * fm_amt)).clamp(20.0, max_fc)
+            } else {
+                self.cutoff_hz.clamp(20.0, max_fc)
+            };
+            Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr)
+        } else {
+            Self::process_ring_mod(
+                &mut self.channels[ch],
+                &mut self.dc[ch],
+                x,
+                fm,
+                self.cutoff_hz,
+                res,
+                drive,
+                morph,
+                fm_depth,
+                sr,
+            )
+        }
+    }
+
+    /// Evaluate ONLY channel `ch` (`0` = L, `1` = R) dry+wet output.
+    #[inline]
+    pub fn process_mono_channel(&mut self, ch: usize, x: f32, fm: f32) -> f32 {
+        let wet = self.process_mono_channel_wet(ch, x, fm);
+        let mix = self.mix;
+        x * (1.0 - mix) + wet * mix
+    }
+
+    /// Evaluate a full block for ONLY channel `ch` (`0` = L, `1` = R), preserving
+    /// the settled Ladder/Diode/SallenKey/SemMorph and Formant block fast paths.
+    pub fn process_mono_channel_planar(
+        &mut self,
+        ch: usize,
+        input: &[f32],
+        fm: Option<&[f32]>,
+        output: &mut [f32],
+    ) {
+        let ch = ch & 1;
+        let frames = input.len().min(output.len());
+        if frames == 0 {
+            return;
+        }
+        if self.is_bypassed() {
+            output[..frames].copy_from_slice(&input[..frames]);
+            self.snap_bypassed();
+            return;
+        }
+
+        let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
+
+        if self.resonance < 0.90 && self.target[2] < 0.90 && self.channel_state_silent(ch) {
+            let mut in_peak = 0.0f32;
+            for &s in &input[..frames] {
+                let a = s.abs();
+                if a > in_peak {
+                    in_peak = a;
+                }
+            }
+            if in_peak <= 1e-7 {
+                output[..frames].fill(0.0);
+                self.snap_bypassed();
+                return;
+            }
+        }
+
+        let smooth_needed = (self.target[1] - self.cutoff_hz).abs() > 0.05
+            || (self.target[2] - self.resonance).abs() > 1e-5
+            || (self.target_drive_gain - self.drive_gain).abs() > 1e-5
+            || (self.target[4] - self.bass_comp).abs() > 1e-5
+            || (self.target[5] - self.morph).abs() > 1e-5
+            || (self.target[6] - self.fm_depth).abs() > 1e-5
+            || (self.target[7] - self.mix).abs() > 1e-5;
+
+        let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
+
+        if !smooth_needed && !has_fm && topology <= 3 {
+            let max_fc = self.sample_rate * 0.45;
+            let fc = self.cutoff_hz.clamp(18.0, max_fc);
+            if (fc - self.cached_fc).abs() > 0.05 {
+                self.cached_fc = fc;
+                self.cached_g = (PI * fc / self.sample_rate).tan();
+            }
+            let g = self.cached_g;
+            let res = self.resonance;
+            let drive = self.drive_gain;
+            let bc = self.bass_comp;
+            let morph = self.morph;
+            let mix = self.mix;
+            let dry_mix = 1.0 - mix;
+
+            let mut st = self.channels[ch];
+            if topology == 0 {
+                let full_wet = mix >= 0.999_99;
+                for i in 0..frames {
+                    let x = input[i];
+                    let w = Self::process_ladder24(&mut st, x * drive, g, res, bc, morph);
+                    output[i] = if full_wet { w } else { x * dry_mix + w * mix };
+                }
+            } else {
+                for i in 0..frames {
+                    let x = input[i];
+                    let w = match topology {
+                        1 => Self::process_diode303(&mut st, x * drive, g, res, bc),
+                        2 => Self::process_sallen_key(&mut st, x * drive, g, res, morph),
+                        _ => Self::process_sem_morph(&mut st, x * drive, g, res, morph),
+                    };
+                    output[i] = x * dry_mix + w * mix;
+                }
+            }
+            Self::flush_channel_state(&mut st);
+            self.channels[ch] = st;
+            return;
+        }
+
+        if !smooth_needed && !has_fm && topology == 6 {
+            let sr = self.sample_rate;
+            let max_f = sr * 0.45;
+            let v_pos = (self.morph * 4.0).clamp(0.0, 4.0);
+            let v0 = (v_pos as usize).min(3);
+            let v1 = v0 + 1;
+            let vfrac = (v_pos - v0 as f32).clamp(0.0, 1.0);
+            let shift = (self.cutoff_hz.clamp(20.0, max_f) / 1000.0).clamp(0.25, 4.0);
+            let r = self.resonance.clamp(0.0, 1.05);
+            let q = 2.0 + r * (6.0 + 10.0 * r);
+            let damp = 1.0 / q;
+            let drive = self.drive_gain;
+            let mix = self.mix;
+            let dry_mix = 1.0 - mix;
+
+            let mut a1s = [0.0f32; 3];
+            let mut a2s = [0.0f32; 3];
+            let mut a3s = [0.0f32; 3];
+            let mut gains = [0.0f32; 3];
+            #[allow(clippy::needless_range_loop)] // Fixed 3-band formant coefficient prep
+            for b in 0..3 {
+                let f_hz = ((FORMANT_FREQS[v0][b]
+                    + vfrac * (FORMANT_FREQS[v1][b] - FORMANT_FREQS[v0][b]))
+                    * shift)
+                    .clamp(40.0, max_f);
+                let g = fast_tan(PI * f_hz / sr);
+                let a1 = 1.0 / (1.0 + g * (g + damp));
+                a1s[b] = a1;
+                a2s[b] = g * a1;
+                a3s[b] = g * g * a1;
+                gains[b] = (FORMANT_GAINS[v0][b]
+                    + vfrac * (FORMANT_GAINS[v1][b] - FORMANT_GAINS[v0][b]))
+                    * damp;
+            }
+            let mut st = self.channels[ch];
+            for i in 0..frames {
+                let x = input[i];
+                let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+                let mut sum = 0.0f32;
+                #[allow(clippy::needless_range_loop)] // Fixed 3-band formant loop
+                for b in 0..3 {
+                    let s0 = st.formant_s[b * 2];
+                    let s1 = st.formant_s[b * 2 + 1];
+                    let v3 = driven - s1;
+                    let v1_s = a1s[b] * s0 + a2s[b] * v3;
+                    let v2_s = s1 + a2s[b] * s0 + a3s[b] * v3;
+                    st.formant_s[b * 2] = 2.0 * v1_s - s0;
+                    st.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
+                    sum += v1_s * gains[b];
+                }
+                let w = fast_tanh(sum * 0.85) * (1.0 / 0.85);
+                output[i] = x * dry_mix + w * mix;
+            }
+            Self::flush_channel_state(&mut st);
+            self.channels[ch] = st;
+            return;
+        }
+
+        for i in 0..frames {
+            let x = input[i];
+            let fm_s = fm.and_then(|f| f.get(i).copied()).unwrap_or(0.0);
+            output[i] = self.process_mono_channel(ch, x, fm_s);
+        }
+        if topology == 4 || topology == 5 {
+            let mut blk_peak = 0.0f32;
+            for i in 0..frames {
+                let a = input[i].abs().max(output[i].abs());
+                if a > blk_peak {
+                    blk_peak = a;
+                }
+            }
+            if blk_peak <= 1e-7 {
+                self.comb_quiet = self.comb_quiet.saturating_add(frames);
+            } else {
+                self.comb_quiet = 0;
+            }
+        }
+        Self::flush_channel_state(&mut self.channels[ch]);
     }
 
     pub fn process_planar(

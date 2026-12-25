@@ -5,7 +5,7 @@ use manifold_node::{
 
 use super::{
     LIVE_STATE_CAPABILITIES, LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, STEREO_CAPABILITIES,
-    param, sibling,
+    STEREO_RECONVERGE_SAMPLES, blend_stereo_reconverge, param, sibling,
 };
 
 struct BitCrusherNode {
@@ -15,6 +15,8 @@ struct BitCrusherNode {
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for BitCrusherNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -41,9 +43,12 @@ impl CustomNode for BitCrusherNode {
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             self.inner.reset();
             self.inner_r.reset();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
+        self.split_processed = true;
         let cap = self.scratch_l.len().min(self.scratch_r.len());
         let mut off = 0;
         while off < frames {
@@ -52,16 +57,38 @@ impl CustomNode for BitCrusherNode {
             let sub_bus_b = bus_b
                 .filter(|[bl, br]| bl.len() >= off + n && br.len() >= off + n)
                 .map(|[bl, br]| [&bl[off..off + n], &br[off..off + n]]);
-            self.inner.process_planar(
-                sub_in,
-                sub_bus_b,
-                [&mut out_l[off..off + n], &mut self.scratch_r[..n]],
-            );
-            self.inner_r.process_planar(
-                sub_in,
-                sub_bus_b,
-                [&mut self.scratch_l[..n], &mut out_r[off..off + n]],
-            );
+            if !self.stereo_split_active {
+                self.inner.process_planar(
+                    sub_in,
+                    sub_bus_b,
+                    [&mut out_l[off..off + n], &mut out_r[off..off + n]],
+                );
+            } else {
+                self.inner.process_planar(
+                    sub_in,
+                    sub_bus_b,
+                    [&mut out_l[off..off + n], &mut self.scratch_r[..n]],
+                );
+                self.inner_r.process_planar(
+                    sub_in,
+                    sub_bus_b,
+                    [&mut self.scratch_l[..n], &mut out_r[off..off + n]],
+                );
+                if self.reconverge_rem > 0 {
+                    let xfade = n.min(self.reconverge_rem);
+                    if blend_stereo_reconverge(
+                        &mut out_r[off..off + xfade],
+                        &self.scratch_r[..xfade],
+                        &mut self.reconverge_rem,
+                    ) {
+                        if xfade < n {
+                            out_r[off + xfade..off + n].copy_from_slice(&self.scratch_r[xfade..n]);
+                        }
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                }
+            }
             off += n;
         }
     }
@@ -72,6 +99,14 @@ impl CustomNode for BitCrusherNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -79,16 +114,17 @@ impl CustomNode for BitCrusherNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -101,6 +137,8 @@ impl CustomNode for BitCrusherNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 }
@@ -128,6 +166,8 @@ impl CustomNodeFactory for BitCrusherFactory {
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -158,6 +198,8 @@ struct DistortionNode {
     oversample: OversampleStage,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for DistortionNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -179,66 +221,152 @@ impl CustomNode for DistortionNode {
             self.inner.reset();
             self.inner_r.reset();
             self.oversample.reset();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
-        let stereo_split = self.stereo_split_active;
+        let was_stereo_split = self.stereo_split_active;
+        if was_stereo_split {
+            self.split_processed = true;
+        }
+        let total = STEREO_RECONVERGE_SAMPLES as f32;
         match &mut self.oversample {
             OversampleStage::Off => {
-                if !stereo_split {
+                if !self.stereo_split_active {
                     for i in 0..frames {
                         let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
                         out_l[i] = l;
                         out_r[i] = r;
                     }
-                } else {
+                } else if self.reconverge_rem == 0 {
                     for i in 0..frames {
-                        let [l, _] = self.inner.process_sample([in_l[i], 0.0]);
+                        let [l, _] = self.inner.process_sample([in_l[i], in_r[i]]);
                         let [_, r] = self.inner_r.process_sample([0.0, in_r[i]]);
+                        out_l[i] = l;
+                        out_r[i] = r;
+                    }
+                } else {
+                    let xfade_n = frames.min(self.reconverge_rem);
+                    for i in 0..xfade_n {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        let alpha = done as f32 / total;
+                        self.reconverge_rem -= 1;
+                        let [ol, or_new] = self.inner.process_sample([in_l[i], in_r[i]]);
+                        let [_, or_old] = self.inner_r.process_sample([0.0, in_r[i]]);
+                        out_l[i] = ol;
+                        out_r[i] = or_old + (or_new - or_old) * alpha;
+                    }
+                    if self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                    for i in xfade_n..frames {
+                        let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
                         out_l[i] = l;
                         out_r[i] = r;
                     }
                 }
             }
             OversampleStage::X2(os) => {
-                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
             OversampleStage::X4(os) => {
-                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
             OversampleStage::X8(os) => {
-                os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
         }
         self.inner.settle([in_l, in_r]);
-        if stereo_split {
+        if was_stereo_split {
             self.inner_r.settle([in_l, in_r]);
         }
     }
@@ -249,6 +377,14 @@ impl CustomNode for DistortionNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -256,16 +392,17 @@ impl CustomNode for DistortionNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             self.inner_r.transfer_processing_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -282,6 +419,8 @@ impl CustomNode for DistortionNode {
         self.inner.reset();
         self.inner_r.reset();
         self.oversample.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
@@ -295,6 +434,8 @@ impl CustomNode for DistortionNode {
         self.inner_r.transfer_processing_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -325,6 +466,8 @@ impl CustomNodeFactory for DistortionFactory {
             oversample,
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -350,6 +493,8 @@ struct WaveShaperNode {
     oversample: OversampleStage,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for WaveShaperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -359,9 +504,10 @@ impl CustomNode for WaveShaperNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let stereo_split = self.stereo_split_active;
+        let was_stereo_split = self.stereo_split_active;
+        let total = STEREO_RECONVERGE_SAMPLES as f32;
         if matches!(self.oversample, OversampleStage::Off) {
-            if !stereo_split {
+            if !was_stereo_split {
                 self.inner.process_planar(input, output);
                 return;
             }
@@ -378,6 +524,8 @@ impl CustomNode for WaveShaperNode {
                 out_r[..frames].copy_from_slice(in_r);
                 self.inner.reset();
                 self.inner_r.reset();
+                self.reconverge_rem = 0;
+                self.split_processed = false;
                 self.stereo_split_active = self.stereo_mask != 0;
                 return;
             }
@@ -386,21 +534,46 @@ impl CustomNode for WaveShaperNode {
                 out_r[..frames].fill(0.0);
                 self.inner.reset();
                 self.inner_r.reset();
+                self.reconverge_rem = 0;
+                self.split_processed = false;
                 self.stereo_split_active = self.stereo_mask != 0;
                 return;
             }
-            for i in 0..frames {
-                let [l, _] = self.inner.process_sample([in_l[i], 0.0]);
-                let [_, r] = self.inner_r.process_sample([0.0, in_r[i]]);
-                out_l[i] = l;
-                out_r[i] = r;
+            self.split_processed = true;
+            if self.reconverge_rem == 0 {
+                for i in 0..frames {
+                    let [l, _] = self.inner.process_sample([in_l[i], in_r[i]]);
+                    let [_, r] = self.inner_r.process_sample([0.0, in_r[i]]);
+                    out_l[i] = l;
+                    out_r[i] = r;
+                }
+            } else {
+                let xfade_n = frames.min(self.reconverge_rem);
+                for i in 0..xfade_n {
+                    let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                    let alpha = done as f32 / total;
+                    self.reconverge_rem -= 1;
+                    let [ol, or_new] = self.inner.process_sample([in_l[i], in_r[i]]);
+                    let [_, or_old] = self.inner_r.process_sample([0.0, in_r[i]]);
+                    out_l[i] = ol;
+                    out_r[i] = or_old + (or_new - or_old) * alpha;
+                }
+                if self.reconverge_rem == 0 {
+                    self.stereo_split_active = false;
+                    self.split_processed = false;
+                }
+                for i in xfade_n..frames {
+                    let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
+                    out_l[i] = l;
+                    out_r[i] = r;
+                }
             }
             self.inner.settle([in_l, in_r]);
             self.inner_r.settle([in_l, in_r]);
             return;
         }
-        if (!stereo_split && self.inner.skip(input))
-            || (stereo_split && self.inner.skip(input) && self.inner_r.skip(input))
+        if (!was_stereo_split && self.inner.skip(input))
+            || (was_stereo_split && self.inner.skip(input) && self.inner_r.skip(input))
         {
             let [out_l, out_r] = output;
             out_l.fill(0.0);
@@ -408,50 +581,118 @@ impl CustomNode for WaveShaperNode {
             self.inner.reset();
             self.inner_r.reset();
             self.oversample.reset();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
+        if was_stereo_split {
+            self.split_processed = true;
+        }
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         match &mut self.oversample {
             OversampleStage::Off => {}
             OversampleStage::X2(os) => {
-                os.process_block(input, output, |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
             OversampleStage::X4(os) => {
-                os.process_block(input, output, |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
             OversampleStage::X8(os) => {
-                os.process_block(input, output, |l, r| {
-                    if !stereo_split {
-                        let [ol, or] = self.inner.process_sample([l, r]);
-                        (ol, or)
+                for i in 0..frames {
+                    let alpha = if self.stereo_split_active && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
                     } else {
-                        let [ol, _] = self.inner.process_sample([l, 0.0]);
-                        let [_, or] = self.inner_r.process_sample([0.0, r]);
-                        (ol, or)
+                        None
+                    };
+                    let split = self.stereo_split_active;
+                    let (ol, or) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        if !split {
+                            let [ol, or] = self.inner.process_sample([l, r]);
+                            (ol, or)
+                        } else if let Some(a) = alpha {
+                            let [ol, or_new] = self.inner.process_sample([l, r]);
+                            let [_, or_old] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or_old + (or_new - or_old) * a)
+                        } else {
+                            let [ol, _] = self.inner.process_sample([l, r]);
+                            let [_, or] = self.inner_r.process_sample([0.0, r]);
+                            (ol, or)
+                        }
+                    });
+                    out_l[i] = ol;
+                    out_r[i] = or;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
                     }
-                });
+                }
             }
         }
         self.inner.settle(input);
-        if stereo_split {
+        if was_stereo_split {
             self.inner_r.settle(input);
         }
     }
@@ -462,6 +703,14 @@ impl CustomNode for WaveShaperNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -469,16 +718,17 @@ impl CustomNode for WaveShaperNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_processing_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -495,6 +745,8 @@ impl CustomNode for WaveShaperNode {
         self.inner.reset();
         self.inner_r.reset();
         self.oversample.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
@@ -509,6 +761,8 @@ impl CustomNode for WaveShaperNode {
         let _ = self.inner_r.transfer_processing_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         self.oversample.transfer_state_from(&prev.oversample)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -539,6 +793,8 @@ impl CustomNodeFactory for WaveShaperFactory {
             oversample,
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -876,5 +1132,121 @@ mod distortion_stereo_tests {
             bc_reconv < 1e-3,
             "BitCrusher failed to reconverge: diff={bc_reconv}"
         );
+    }
+
+    #[test]
+    fn pc059a_shaping_nodes_clear_stereo_split_active_on_mono_return() {
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 375.0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        let run = |node: &mut dyn CustomNode, out_l: &mut [f32], out_r: &mut [f32]| {
+            let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let mut extra = Vec::new();
+            let mut ctx = CustomProcessCtx::new(
+                128,
+                sr,
+                128,
+                1,
+                in_sigs,
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                1,
+                out_sigs,
+                out_l,
+                out_r,
+                &mut extra,
+            );
+            node.process(&mut ctx);
+        };
+
+        // 1) BitCrusherNode
+        let mut bc = BitCrusherNode {
+            inner: crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS),
+            inner_r: crate::bitcrusher::BitCrusher::new(sr, crate::bitcrusher::DEFAULTS),
+            scratch_l: vec![0.0; 128],
+            scratch_r: vec![0.0; 128],
+            stereo_mask: 0,
+            stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
+        };
+        assert!(bc.set_parameter_stereo(0, 14.0, 3.0));
+        for _ in 0..8 {
+            run(&mut bc, &mut out_l, &mut out_r);
+        }
+        assert!(bc.stereo_split_active);
+        assert!(bc.set_parameter(0, 8.0));
+        run(&mut bc, &mut out_l, &mut out_r);
+        assert_eq!(bc.stereo_mask, 0);
+        assert!(
+            !bc.stereo_split_active,
+            "PC-059a: BitCrusherNode leaked stereo_split_active"
+        );
+
+        // 2) DistortionNode at 1x and 2x oversampling
+        let dist_factory = distortion_factory();
+        for os in [1.0_f64, 2.0] {
+            let mut node = dist_factory
+                .prepare(&CustomNodeConfig::new().with("oversample", os), sr, 128)
+                .unwrap();
+            assert!(node.set_parameter_stereo(0, 2.0, 16.0));
+            for _ in 0..8 {
+                run(node.as_mut(), &mut out_l, &mut out_r);
+            }
+            assert!(
+                node.as_any_mut()
+                    .unwrap()
+                    .downcast_mut::<DistortionNode>()
+                    .unwrap()
+                    .stereo_split_active
+            );
+            assert!(node.set_parameter(0, 4.0));
+            run(node.as_mut(), &mut out_l, &mut out_r);
+            let c = node
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<DistortionNode>()
+                .unwrap();
+            assert_eq!(c.stereo_mask, 0);
+            assert!(
+                !c.stereo_split_active,
+                "PC-059a: DistortionNode os={os} leaked stereo_split_active"
+            );
+        }
+
+        // 3) WaveShaperNode at 1x and 2x oversampling
+        let ws_factory = wave_shaper_factory();
+        for os in [1.0_f64, 2.0] {
+            let mut node = ws_factory
+                .prepare(&CustomNodeConfig::new().with("oversample", os), sr, 128)
+                .unwrap();
+            assert!(node.set_parameter_stereo(1, 6.0, 26.0));
+            for _ in 0..8 {
+                run(node.as_mut(), &mut out_l, &mut out_r);
+            }
+            assert!(
+                node.as_any_mut()
+                    .unwrap()
+                    .downcast_mut::<WaveShaperNode>()
+                    .unwrap()
+                    .stereo_split_active
+            );
+            assert!(node.set_parameter(1, 12.0));
+            run(node.as_mut(), &mut out_l, &mut out_r);
+            let c = node
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<WaveShaperNode>()
+                .unwrap();
+            assert_eq!(c.stereo_mask, 0);
+            assert!(
+                !c.stereo_split_active,
+                "PC-059a: WaveShaperNode os={os} leaked stereo_split_active"
+            );
+        }
     }
 }

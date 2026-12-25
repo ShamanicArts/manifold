@@ -16,6 +16,25 @@ pub const LIVE_STATE_STEREO_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+const STEREO_RECONVERGE_SAMPLES: usize = 64;
+
+#[inline]
+fn blend_stereo_reconverge(
+    dst_r: &mut [f32],
+    target_r: &[f32],
+    reconverge_rem: &mut usize,
+) -> bool {
+    let n = dst_r.len().min(target_r.len()).min(*reconverge_rem);
+    let total = STEREO_RECONVERGE_SAMPLES as f32;
+    for i in 0..n {
+        let done = STEREO_RECONVERGE_SAMPLES - *reconverge_rem + 1;
+        let alpha = done as f32 / total;
+        dst_r[i] += (target_r[i] - dst_r[i]) * alpha;
+        *reconverge_rem -= 1;
+    }
+    *reconverge_rem == 0
+}
+
 fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
     previous
         .as_any_mut()
@@ -45,10 +64,11 @@ fn param_labeled(
 struct WavetableOscNode {
     inner: crate::wavetable_osc::WavetableOsc,
     inner_r: crate::wavetable_osc::WavetableOsc,
-    scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for WavetableOscNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -60,16 +80,42 @@ impl CustomNode for WavetableOscNode {
             self.inner.process_planar(pm, output);
             return;
         }
-        let n = output[0]
-            .len()
-            .min(output[1].len())
-            .min(self.scratch_l.len())
-            .min(self.scratch_r.len());
+        self.split_processed = true;
         let [out_l, out_r] = output;
-        self.inner
-            .process_planar(pm, [&mut out_l[..n], &mut self.scratch_r[..n]]);
+        let n = out_l.len().min(out_r.len());
+        if n == 0 {
+            return;
+        }
+        if self.reconverge_rem == 0 {
+            self.inner.process_channel(0, pm, &mut out_l[..n]);
+            self.inner_r.process_channel(1, pm, &mut out_r[..n]);
+            return;
+        }
+        let xfade_n = n.min(self.reconverge_rem).min(self.scratch_r.len());
+        let pm_head = pm.map(|[a, b]| [&a[..xfade_n.min(a.len())], &b[..xfade_n.min(b.len())]]);
+        self.inner.process_planar(
+            pm_head,
+            [&mut out_l[..xfade_n], &mut self.scratch_r[..xfade_n]],
+        );
         self.inner_r
-            .process_planar(pm, [&mut self.scratch_l[..n], &mut out_r[..n]]);
+            .process_channel(1, pm_head, &mut out_r[..xfade_n]);
+        if blend_stereo_reconverge(
+            &mut out_r[..xfade_n],
+            &self.scratch_r[..xfade_n],
+            &mut self.reconverge_rem,
+        ) {
+            self.stereo_split_active = false;
+            self.split_processed = false;
+            if xfade_n < n {
+                let pm_tail = pm.map(|[a, b]| {
+                    let sa = xfade_n.min(a.len());
+                    let sb = xfade_n.min(b.len());
+                    [&a[sa..n.min(a.len())], &b[sb..n.min(b.len())]]
+                });
+                self.inner
+                    .process_planar(pm_tail, [&mut out_l[xfade_n..n], &mut out_r[xfade_n..n]]);
+            }
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         let ok = self.inner.set_parameter(id, value);
@@ -78,6 +124,15 @@ impl CustomNode for WavetableOscNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.inner.sync_right_channel_from(&self.inner_r);
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -85,16 +140,17 @@ impl CustomNode for WavetableOscNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -107,6 +163,8 @@ impl CustomNode for WavetableOscNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
@@ -144,6 +202,8 @@ impl CustomNode for WavetableOscNode {
             let _ = self.inner_r.transfer_state_from(&prev.inner_r);
             self.stereo_mask = prev.stereo_mask;
             self.stereo_split_active = prev.stereo_split_active;
+            self.reconverge_rem = prev.reconverge_rem;
+            self.split_processed = prev.split_processed;
         }
         ok
     }
@@ -167,14 +227,15 @@ impl CustomNodeFactory for WavetableOscFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = config;
-        let cap = max_frames.max(1);
+        let cap = max_frames.max(STEREO_RECONVERGE_SAMPLES);
         Ok(Box::new(WavetableOscNode {
             inner: crate::wavetable_osc::WavetableOsc::new(sr, crate::wavetable_osc::DEFAULTS),
             inner_r: crate::wavetable_osc::WavetableOsc::new(sr, crate::wavetable_osc::DEFAULTS),
-            scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -1185,6 +1246,8 @@ struct QuadratureOscNode {
     cos_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for QuadratureOscNode {
@@ -1199,19 +1262,59 @@ impl CustomNode for QuadratureOscNode {
                 [&mut self.cos_l[..frames], &mut self.cos_r[..frames]],
             );
         } else {
-            self.inner.process_planar(
-                [&mut self.sin_l[..frames], &mut self.sin_r[..frames]],
-                [&mut self.cos_l[..frames], &mut self.cos_r[..frames]],
-            );
-            let mut scratch_s = [0.0_f32; 64];
-            let mut scratch_c = [0.0_f32; 64];
+            self.split_processed = true;
+            let mut scratch_sl = [0.0_f32; 64];
+            let mut scratch_cl = [0.0_f32; 64];
+            let mut scratch_sr = [0.0_f32; 64];
+            let mut scratch_cr = [0.0_f32; 64];
             let mut pos = 0;
             while pos < frames {
                 let chunk = (frames - pos).min(64);
-                self.inner_r.process_planar(
-                    [&mut scratch_s[..chunk], &mut self.sin_r[pos..pos + chunk]],
-                    [&mut scratch_c[..chunk], &mut self.cos_r[pos..pos + chunk]],
-                );
+                if !self.stereo_split_active {
+                    self.inner.process_planar(
+                        [
+                            &mut self.sin_l[pos..pos + chunk],
+                            &mut self.sin_r[pos..pos + chunk],
+                        ],
+                        [
+                            &mut self.cos_l[pos..pos + chunk],
+                            &mut self.cos_r[pos..pos + chunk],
+                        ],
+                    );
+                } else {
+                    self.inner.process_planar(
+                        [&mut self.sin_l[pos..pos + chunk], &mut scratch_sr[..chunk]],
+                        [&mut self.cos_l[pos..pos + chunk], &mut scratch_cr[..chunk]],
+                    );
+                    self.inner_r.process_planar(
+                        [&mut scratch_sl[..chunk], &mut self.sin_r[pos..pos + chunk]],
+                        [&mut scratch_cl[..chunk], &mut self.cos_r[pos..pos + chunk]],
+                    );
+                    if self.reconverge_rem > 0 {
+                        let xfade = chunk.min(self.reconverge_rem);
+                        let mut rem_c = self.reconverge_rem;
+                        let done = blend_stereo_reconverge(
+                            &mut self.sin_r[pos..pos + xfade],
+                            &scratch_sr[..xfade],
+                            &mut self.reconverge_rem,
+                        );
+                        let _ = blend_stereo_reconverge(
+                            &mut self.cos_r[pos..pos + xfade],
+                            &scratch_cr[..xfade],
+                            &mut rem_c,
+                        );
+                        if done {
+                            if xfade < chunk {
+                                self.sin_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&scratch_sr[xfade..chunk]);
+                                self.cos_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&scratch_cr[xfade..chunk]);
+                            }
+                            self.stereo_split_active = false;
+                            self.split_processed = false;
+                        }
+                    }
+                }
                 pos += chunk;
             }
         }
@@ -1234,6 +1337,14 @@ impl CustomNode for QuadratureOscNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -1242,16 +1353,17 @@ impl CustomNode for QuadratureOscNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -1266,6 +1378,8 @@ impl CustomNode for QuadratureOscNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 
@@ -1279,6 +1393,8 @@ impl CustomNode for QuadratureOscNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
 
@@ -1314,6 +1430,8 @@ impl CustomNodeFactory for QuadratureOscFactory {
             cos_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -2002,6 +2120,209 @@ mod wavetable_osc_pack_tests {
             assert!(
                 (ratio - 2.0).abs() < 0.01,
                 "{name} tail_samples must scale linearly with sample rate: 48k={tail_48k}, 96k={tail_96k}"
+            );
+        }
+    }
+
+    #[test]
+    fn pc059a_synth_stereo_nodes_clear_stereo_split_active_on_mono_return() {
+        let sr = 48_000.0;
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        // 1) WavetableOscNode: stereo split -> diverge -> mono set_parameter -> drops stereo_split_active
+        let mut wt = wavetable_osc_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(wt.set_parameter(2, 0.5)); // Saw
+        assert!(wt.set_parameter(5, 5.0)); // 5-voice unison
+        assert!(wt.set_parameter(7, 0.0)); // mono spread so L == R once mono
+        assert!(wt.set_parameter(10, 1.0));
+        wt.reset();
+
+        // Invalid param ID must never leak stereo_split_active.
+        assert!(!wt.set_parameter_stereo(999, 0.1, 0.9));
+        {
+            let concrete = wt
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<WavetableOscNode>()
+                .unwrap();
+            assert!(!concrete.stereo_split_active);
+            assert_eq!(concrete.stereo_mask, 0);
+        }
+
+        // Split unisonBlend -> active & divergent
+        assert!(wt.set_parameter_stereo(11, 0.0, 1.0));
+        for _ in 0..8 {
+            run_osc_block(wt.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let split_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            split_diff > 0.1,
+            "WavetableOsc did not diverge: {split_diff}"
+        );
+        {
+            let concrete = wt
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<WavetableOscNode>()
+                .unwrap();
+            assert!(concrete.stereo_split_active);
+            assert_ne!(concrete.stereo_mask, 0);
+        }
+
+        // Return to mono via set_parameter -> reconverges in <=64 samples & clears stereo_split_active!
+        assert!(wt.set_parameter(11, 0.75));
+        run_osc_block(wt.as_mut(), None, &mut out_l, &mut out_r);
+        {
+            let concrete = wt
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<WavetableOscNode>()
+                .unwrap();
+            assert_eq!(concrete.stereo_mask, 0);
+            assert!(
+                !concrete.stereo_split_active,
+                "PC-059a: WavetableOscNode leaked stereo_split_active after returning to mono"
+            );
+        }
+        // Subsequent blocks run 1x single-instance mono; once the 10 Hz DC blocker settles,
+        // L and R are identical with spread=0.
+        for _ in 0..24 {
+            run_osc_block(wt.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let mono_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(mono_diff < 1e-3, "post-reconverge mono L!=R: {mono_diff}");
+
+        // 2) QuadratureOscNode: stereo split -> diverge -> bit-equal set_parameter_stereo -> clears stereo_split_active
+        let mut qo = quadrature_osc_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        let mut extra = vec![vec![0.0_f32; 256]];
+        let run_qo = |node: &mut dyn CustomNode,
+                      sl: &mut [f32],
+                      sr_b: &mut [f32],
+                      extra: &mut Vec<Vec<f32>>| {
+            let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let empty: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+            let mut ctx = CustomProcessCtx::new(
+                128, sr, 128, 0, in_sigs, empty, empty, 2, out_sigs, sl, sr_b, extra,
+            );
+            node.process(&mut ctx);
+        };
+        assert!(qo.set_parameter_stereo(2, 0.2, 1.0)); // level split
+        for _ in 0..4 {
+            run_qo(qo.as_mut(), &mut out_l, &mut out_r, &mut extra);
+        }
+        {
+            let concrete = qo
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<QuadratureOscNode>()
+                .unwrap();
+            assert!(concrete.stereo_split_active);
+        }
+        assert!(qo.set_parameter_stereo(2, 0.8, 0.8));
+        run_qo(qo.as_mut(), &mut out_l, &mut out_r, &mut extra);
+        {
+            let concrete = qo
+                .as_any_mut()
+                .unwrap()
+                .downcast_mut::<QuadratureOscNode>()
+                .unwrap();
+            assert_eq!(concrete.stereo_mask, 0);
+            assert!(
+                !concrete.stereo_split_active,
+                "PC-059a: QuadratureOscNode leaked stereo_split_active after returning to mono"
+            );
+        }
+        run_qo(qo.as_mut(), &mut out_l, &mut out_r, &mut extra);
+        let qo_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            qo_diff < 1e-6,
+            "QuadratureOsc post-reconverge L!=R: {qo_diff}"
+        );
+    }
+
+    #[test]
+    fn pc059b_wavetable_osc_node_stereo_split_single_channel_matches_independent_instances() {
+        let sr = 48_000.0;
+        let factory = wavetable_osc_factory();
+
+        for (label, wm, warp, unison, sm, sa_l, sa_r) in [
+            ("1x_plain_5v", 0.0, 0.0, 5.0, 0.0, 0.0, 0.0),
+            ("2x_bend_16v", 1.0, 0.65, 16.0, 0.0, 0.0, 0.0),
+            ("4x_sync_5v", 2.0, 0.5, 5.0, 0.0, 0.0, 0.0),
+            ("2x_spectral_5v", 1.0, 0.35, 5.0, 7.0, 0.1, 0.75),
+        ] {
+            let mut split = factory
+                .prepare(&CustomNodeConfig::default(), sr, 128)
+                .unwrap();
+            let mut ref_l = factory
+                .prepare(&CustomNodeConfig::default(), sr, 128)
+                .unwrap();
+            let mut ref_r = factory
+                .prepare(&CustomNodeConfig::default(), sr, 128)
+                .unwrap();
+
+            for n in [&mut split, &mut ref_l, &mut ref_r] {
+                assert!(n.set_parameter(0, 0.0));
+                assert!(n.set_parameter(1, 220.0));
+                assert!(n.set_parameter(3, wm));
+                assert!(n.set_parameter(4, warp));
+                assert!(n.set_parameter(5, unison));
+                assert!(n.set_parameter(6, 25.0));
+                assert!(n.set_parameter(7, 0.75));
+                assert!(n.set_parameter(10, 0.9));
+                assert!(n.set_parameter(14, sm));
+            }
+            assert!(split.set_parameter_stereo(2, 0.15, 0.85)); // tablePos split
+            assert!(ref_l.set_parameter(2, 0.15));
+            assert!(ref_r.set_parameter(2, 0.85));
+            if sm > 0.0 {
+                assert!(split.set_parameter_stereo(15, sa_l, sa_r));
+                assert!(ref_l.set_parameter(15, sa_l));
+                assert!(ref_r.set_parameter(15, sa_r));
+            }
+            split.reset();
+            ref_l.reset();
+            ref_r.reset();
+
+            let mut sl = [0.0_f32; 128];
+            let mut sr_out = [0.0_f32; 128];
+            let mut rl = [0.0_f32; 128];
+            let mut rd1 = [0.0_f32; 128];
+            let mut rd2 = [0.0_f32; 128];
+            let mut rr = [0.0_f32; 128];
+
+            let mut max_err_l = 0.0_f32;
+            let mut max_err_r = 0.0_f32;
+            for _ in 0..8 {
+                run_osc_block(split.as_mut(), None, &mut sl, &mut sr_out);
+                run_osc_block(ref_l.as_mut(), None, &mut rl, &mut rd1);
+                run_osc_block(ref_r.as_mut(), None, &mut rd2, &mut rr);
+                for i in 0..128 {
+                    max_err_l = max_err_l.max((sl[i] - rl[i]).abs());
+                    max_err_r = max_err_r.max((sr_out[i] - rr[i]).abs());
+                }
+            }
+            assert!(
+                max_err_l < 1e-6 && max_err_r < 1e-6,
+                "PC-059b WavetableOscNode {label} single-channel diverged from independent refs: err_l={max_err_l}, err_r={max_err_r}"
             );
         }
     }

@@ -6,7 +6,10 @@ use manifold_node::{
     CustomPortSpec, CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{LIVE_STATE_STEREO_CAPABILITIES, param, sibling};
+use super::{
+    LIVE_STATE_STEREO_CAPABILITIES, STEREO_RECONVERGE_SAMPLES, blend_stereo_reconverge, param,
+    sibling,
+};
 
 // ============================================================================
 // 1. manifold/biquad
@@ -19,6 +22,8 @@ struct BiquadNode {
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for BiquadNode {
@@ -40,19 +45,46 @@ impl CustomNode for BiquadNode {
                 [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
             );
         } else {
+            self.split_processed = true;
             let mut tmp_l = [0.0_f32; 64];
             let mut tmp_r = [0.0_f32; 64];
             let mut pos = 0;
             while pos < n {
                 let chunk = (n - pos).min(64);
-                self.inner.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
-                );
-                self.inner_r.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
-                );
+                let sub_in = [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]];
+                if !self.stereo_split_active {
+                    self.inner.process_planar(
+                        sub_in,
+                        [
+                            &mut self.scratch_l[pos..pos + chunk],
+                            &mut self.scratch_r[pos..pos + chunk],
+                        ],
+                    );
+                } else {
+                    self.inner.process_planar(
+                        sub_in,
+                        [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                    );
+                    self.inner_r.process_planar(
+                        sub_in,
+                        [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                    );
+                    if self.reconverge_rem > 0 {
+                        let xfade = chunk.min(self.reconverge_rem);
+                        if blend_stereo_reconverge(
+                            &mut self.scratch_r[pos..pos + xfade],
+                            &tmp_r[..xfade],
+                            &mut self.reconverge_rem,
+                        ) {
+                            if xfade < chunk {
+                                self.scratch_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&tmp_r[xfade..chunk]);
+                            }
+                            self.stereo_split_active = false;
+                            self.split_processed = false;
+                        }
+                    }
+                }
                 pos += chunk;
             }
         }
@@ -70,6 +102,14 @@ impl CustomNode for BiquadNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -78,16 +118,17 @@ impl CustomNode for BiquadNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -102,6 +143,8 @@ impl CustomNode for BiquadNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 
@@ -115,6 +158,8 @@ impl CustomNode for BiquadNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
 
@@ -148,6 +193,8 @@ impl CustomNodeFactory for BiquadFactory {
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -291,6 +338,8 @@ struct HilbertTransformNode {
     q_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for HilbertTransformNode {
@@ -313,21 +362,63 @@ impl CustomNode for HilbertTransformNode {
                 [&mut self.q_l[..n], &mut self.q_r[..n]],
             );
         } else {
-            self.inner.process_planar(
-                [&input[0][..n], &input[1][..n]],
-                [&mut self.i_l[..n], &mut self.i_r[..n]],
-                [&mut self.q_l[..n], &mut self.q_r[..n]],
-            );
+            self.split_processed = true;
             let mut scratch_il = [0.0_f32; 64];
             let mut scratch_ql = [0.0_f32; 64];
+            let mut scratch_ir = [0.0_f32; 64];
+            let mut scratch_qr = [0.0_f32; 64];
             let mut pos = 0;
             while pos < n {
                 let chunk = (n - pos).min(64);
-                self.inner_r.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut scratch_il[..chunk], &mut self.i_r[pos..pos + chunk]],
-                    [&mut scratch_ql[..chunk], &mut self.q_r[pos..pos + chunk]],
-                );
+                let sub_in = [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]];
+                if !self.stereo_split_active {
+                    self.inner.process_planar(
+                        sub_in,
+                        [
+                            &mut self.i_l[pos..pos + chunk],
+                            &mut self.i_r[pos..pos + chunk],
+                        ],
+                        [
+                            &mut self.q_l[pos..pos + chunk],
+                            &mut self.q_r[pos..pos + chunk],
+                        ],
+                    );
+                } else {
+                    self.inner.process_planar(
+                        sub_in,
+                        [&mut self.i_l[pos..pos + chunk], &mut scratch_ir[..chunk]],
+                        [&mut self.q_l[pos..pos + chunk], &mut scratch_qr[..chunk]],
+                    );
+                    self.inner_r.process_planar(
+                        sub_in,
+                        [&mut scratch_il[..chunk], &mut self.i_r[pos..pos + chunk]],
+                        [&mut scratch_ql[..chunk], &mut self.q_r[pos..pos + chunk]],
+                    );
+                    if self.reconverge_rem > 0 {
+                        let xfade = chunk.min(self.reconverge_rem);
+                        let mut rem_q = self.reconverge_rem;
+                        let done = blend_stereo_reconverge(
+                            &mut self.i_r[pos..pos + xfade],
+                            &scratch_ir[..xfade],
+                            &mut self.reconverge_rem,
+                        );
+                        let _ = blend_stereo_reconverge(
+                            &mut self.q_r[pos..pos + xfade],
+                            &scratch_qr[..xfade],
+                            &mut rem_q,
+                        );
+                        if done {
+                            if xfade < chunk {
+                                self.i_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&scratch_ir[xfade..chunk]);
+                                self.q_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&scratch_qr[xfade..chunk]);
+                            }
+                            self.stereo_split_active = false;
+                            self.split_processed = false;
+                        }
+                    }
+                }
                 pos += chunk;
             }
         }
@@ -350,6 +441,14 @@ impl CustomNode for HilbertTransformNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -358,16 +457,17 @@ impl CustomNode for HilbertTransformNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -382,6 +482,8 @@ impl CustomNode for HilbertTransformNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 
@@ -395,6 +497,8 @@ impl CustomNode for HilbertTransformNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
 
@@ -430,6 +534,8 @@ impl CustomNodeFactory for HilbertTransformFactory {
             q_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -459,6 +565,8 @@ struct DelayTapNode {
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for DelayTapNode {
@@ -480,19 +588,46 @@ impl CustomNode for DelayTapNode {
                 [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
             );
         } else {
+            self.split_processed = true;
             let mut tmp_l = [0.0_f32; 64];
             let mut tmp_r = [0.0_f32; 64];
             let mut pos = 0;
             while pos < n {
                 let chunk = (n - pos).min(64);
-                self.inner.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
-                );
-                self.inner_r.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
-                );
+                let sub_in = [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]];
+                if !self.stereo_split_active {
+                    self.inner.process_planar(
+                        sub_in,
+                        [
+                            &mut self.scratch_l[pos..pos + chunk],
+                            &mut self.scratch_r[pos..pos + chunk],
+                        ],
+                    );
+                } else {
+                    self.inner.process_planar(
+                        sub_in,
+                        [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                    );
+                    self.inner_r.process_planar(
+                        sub_in,
+                        [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                    );
+                    if self.reconverge_rem > 0 {
+                        let xfade = chunk.min(self.reconverge_rem);
+                        if blend_stereo_reconverge(
+                            &mut self.scratch_r[pos..pos + xfade],
+                            &tmp_r[..xfade],
+                            &mut self.reconverge_rem,
+                        ) {
+                            if xfade < chunk {
+                                self.scratch_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&tmp_r[xfade..chunk]);
+                            }
+                            self.stereo_split_active = false;
+                            self.split_processed = false;
+                        }
+                    }
+                }
                 pos += chunk;
             }
         }
@@ -510,6 +645,14 @@ impl CustomNode for DelayTapNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -518,16 +661,17 @@ impl CustomNode for DelayTapNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -546,6 +690,8 @@ impl CustomNode for DelayTapNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 
@@ -559,6 +705,8 @@ impl CustomNode for DelayTapNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
 
@@ -593,6 +741,8 @@ impl CustomNodeFactory for DelayTapFactory {
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -626,6 +776,8 @@ struct MicroLooperNode {
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for MicroLooperNode {
@@ -647,19 +799,46 @@ impl CustomNode for MicroLooperNode {
                 [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
             );
         } else {
+            self.split_processed = true;
             let mut tmp_l = [0.0_f32; 64];
             let mut tmp_r = [0.0_f32; 64];
             let mut pos = 0;
             while pos < n {
                 let chunk = (n - pos).min(64);
-                self.inner.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
-                );
-                self.inner_r.process_planar(
-                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
-                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
-                );
+                let sub_in = [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]];
+                if !self.stereo_split_active {
+                    self.inner.process_planar(
+                        sub_in,
+                        [
+                            &mut self.scratch_l[pos..pos + chunk],
+                            &mut self.scratch_r[pos..pos + chunk],
+                        ],
+                    );
+                } else {
+                    self.inner.process_planar(
+                        sub_in,
+                        [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                    );
+                    self.inner_r.process_planar(
+                        sub_in,
+                        [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                    );
+                    if self.reconverge_rem > 0 {
+                        let xfade = chunk.min(self.reconverge_rem);
+                        if blend_stereo_reconverge(
+                            &mut self.scratch_r[pos..pos + xfade],
+                            &tmp_r[..xfade],
+                            &mut self.reconverge_rem,
+                        ) {
+                            if xfade < chunk {
+                                self.scratch_r[pos + xfade..pos + chunk]
+                                    .copy_from_slice(&tmp_r[xfade..chunk]);
+                            }
+                            self.stereo_split_active = false;
+                            self.split_processed = false;
+                        }
+                    }
+                }
                 pos += chunk;
             }
         }
@@ -677,6 +856,14 @@ impl CustomNode for MicroLooperNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -685,16 +872,17 @@ impl CustomNode for MicroLooperNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -709,6 +897,8 @@ impl CustomNode for MicroLooperNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 
@@ -722,6 +912,8 @@ impl CustomNode for MicroLooperNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
 
@@ -755,6 +947,8 @@ impl CustomNodeFactory for MicroLooperFactory {
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -962,5 +1156,151 @@ mod tests {
                 "port mismatch: gain={g} (={from_lin} dB) vs gainDb={db}"
             );
         }
+    }
+
+    #[test]
+    fn pc059a_atomic_stereo_nodes_clear_stereo_split_active_on_mono_return() {
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 440.0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        let mut extra = vec![vec![0.0_f32; 256]];
+        let run = |node: &mut dyn CustomNode,
+                   out_ports: usize,
+                   ol: &mut [f32],
+                   or: &mut [f32],
+                   ex: &mut Vec<Vec<f32>>| {
+            let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let mut ctx = CustomProcessCtx::new(
+                128,
+                sr,
+                128,
+                1,
+                in_sigs,
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                out_ports,
+                out_sigs,
+                ol,
+                or,
+                ex,
+            );
+            node.process(&mut ctx);
+        };
+
+        // 1) BiquadNode
+        let mut bq = biquad_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(bq.set_parameter_stereo(1, 300.0, 4000.0));
+        for _ in 0..4 {
+            run(bq.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        }
+        assert!(
+            bq.as_any_mut()
+                .unwrap()
+                .downcast_mut::<BiquadNode>()
+                .unwrap()
+                .stereo_split_active
+        );
+        assert!(bq.set_parameter(1, 1200.0));
+        run(bq.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        let bq_c = bq
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<BiquadNode>()
+            .unwrap();
+        assert_eq!(bq_c.stereo_mask, 0);
+        assert!(
+            !bq_c.stereo_split_active,
+            "PC-059a: BiquadNode leaked stereo_split_active"
+        );
+
+        // 2) HilbertTransformNode
+        let mut ht = hilbert_transform_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(ht.set_parameter_stereo(0, -45.0, 90.0));
+        for _ in 0..4 {
+            run(ht.as_mut(), 2, &mut out_l, &mut out_r, &mut extra);
+        }
+        assert!(
+            ht.as_any_mut()
+                .unwrap()
+                .downcast_mut::<HilbertTransformNode>()
+                .unwrap()
+                .stereo_split_active
+        );
+        assert!(ht.set_parameter(0, 0.0));
+        run(ht.as_mut(), 2, &mut out_l, &mut out_r, &mut extra);
+        let ht_c = ht
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<HilbertTransformNode>()
+            .unwrap();
+        assert_eq!(ht_c.stereo_mask, 0);
+        assert!(
+            !ht_c.stereo_split_active,
+            "PC-059a: HilbertTransformNode leaked stereo_split_active"
+        );
+
+        // 3) DelayTapNode
+        let mut dt = delay_tap_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(dt.set_parameter_stereo(0, 5.0, 25.0));
+        for _ in 0..4 {
+            run(dt.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        }
+        assert!(
+            dt.as_any_mut()
+                .unwrap()
+                .downcast_mut::<DelayTapNode>()
+                .unwrap()
+                .stereo_split_active
+        );
+        assert!(dt.set_parameter(0, 10.0));
+        run(dt.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        let dt_c = dt
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<DelayTapNode>()
+            .unwrap();
+        assert_eq!(dt_c.stereo_mask, 0);
+        assert!(
+            !dt_c.stereo_split_active,
+            "PC-059a: DelayTapNode leaked stereo_split_active"
+        );
+
+        // 4) MicroLooperNode
+        let mut ml = micro_looper_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(ml.set_parameter_stereo(4, 0.1, 0.9));
+        for _ in 0..4 {
+            run(ml.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        }
+        assert!(
+            ml.as_any_mut()
+                .unwrap()
+                .downcast_mut::<MicroLooperNode>()
+                .unwrap()
+                .stereo_split_active
+        );
+        assert!(ml.set_parameter(4, 0.5));
+        run(ml.as_mut(), 1, &mut out_l, &mut out_r, &mut extra);
+        let ml_c = ml
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<MicroLooperNode>()
+            .unwrap();
+        assert_eq!(ml_c.stereo_mask, 0);
+        assert!(
+            !ml_c.stereo_split_active,
+            "PC-059a: MicroLooperNode leaked stereo_split_active"
+        );
     }
 }

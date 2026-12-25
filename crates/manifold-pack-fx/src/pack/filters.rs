@@ -4,8 +4,8 @@ use manifold_node::{
 };
 
 use super::{
-    LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, STEREO_CAPABILITIES, param, sibling,
-    tail_for_seconds,
+    LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, STEREO_CAPABILITIES,
+    STEREO_RECONVERGE_SAMPLES, blend_stereo_reconverge, param, sibling, tail_for_seconds,
 };
 
 struct FormantFilterNode {
@@ -15,6 +15,8 @@ struct FormantFilterNode {
     scratch_r: Vec<f32>,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for FormantFilterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -40,18 +42,40 @@ impl CustomNode for FormantFilterNode {
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             self.inner.reset();
             self.inner_r.reset();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
+        self.split_processed = true;
         let cap = self.scratch_l.len().min(self.scratch_r.len());
         let mut off = 0;
         while off < frames {
             let n = (frames - off).min(cap);
             let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
-            self.inner
-                .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
-            self.inner_r
-                .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+            if !self.stereo_split_active {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+            } else {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+                self.inner_r
+                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                if self.reconverge_rem > 0 {
+                    let xfade = n.min(self.reconverge_rem);
+                    if blend_stereo_reconverge(
+                        &mut out_r[off..off + xfade],
+                        &self.scratch_r[..xfade],
+                        &mut self.reconverge_rem,
+                    ) {
+                        if xfade < n {
+                            out_r[off + xfade..off + n].copy_from_slice(&self.scratch_r[xfade..n]);
+                        }
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                }
+            }
             off += n;
         }
     }
@@ -62,6 +86,14 @@ impl CustomNode for FormantFilterNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -69,16 +101,17 @@ impl CustomNode for FormantFilterNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -91,6 +124,8 @@ impl CustomNode for FormantFilterNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
 }
@@ -118,6 +153,8 @@ impl CustomNodeFactory for FormantFilterFactory {
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -206,6 +243,8 @@ struct AnalogFilterNode {
     oversample: OversampleStage,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 
 impl CustomNode for AnalogFilterNode {
@@ -252,23 +291,41 @@ impl CustomNode for AnalogFilterNode {
             }
             self.inner.snap_bypassed();
             self.inner_r.snap_bypassed();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
-        let stereo_split = self.stereo_split_active;
+        if self.stereo_split_active {
+            self.split_processed = true;
+        }
         let n = output[0]
             .len()
             .min(output[1].len())
             .min(input[0].len())
             .min(input[1].len());
+        let total = STEREO_RECONVERGE_SAMPLES as f32;
         match &mut self.oversample {
             OversampleStage::Off => {
-                if !stereo_split {
+                if !self.stereo_split_active {
                     self.inner.process_planar(input, fm, output);
+                } else if self.reconverge_rem == 0 {
+                    let [in_l, in_r] = input;
+                    let [out_l, out_r] = output;
+                    let fm_l = fm.map(|[a, _]| &a[..n.min(a.len())]);
+                    let fm_r = fm.map(|[_, b]| &b[..n.min(b.len())]);
+                    self.inner
+                        .process_mono_channel_planar(0, &in_l[..n], fm_l, &mut out_l[..n]);
+                    self.inner_r
+                        .process_mono_channel_planar(1, &in_r[..n], fm_r, &mut out_r[..n]);
                 } else {
                     let [in_l, in_r] = input;
                     let [out_l, out_r] = output;
-                    for i in 0..n {
+                    let xfade_n = n.min(self.reconverge_rem);
+                    for i in 0..xfade_n {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        let alpha = done as f32 / total;
+                        self.reconverge_rem -= 1;
                         let (fl, fr) = match fm {
                             Some([a, b]) => (
                                 a.get(i).copied().unwrap_or(0.0),
@@ -276,10 +333,26 @@ impl CustomNode for AnalogFilterNode {
                             ),
                             None => (0.0, 0.0),
                         };
-                        let (ol, _) = self.inner.process_frame(in_l[i], 0.0, fl, 0.0);
-                        let (_, or) = self.inner_r.process_frame(0.0, in_r[i], 0.0, fr);
+                        let (ol, or_new) = self.inner.process_frame(in_l[i], in_r[i], fl, fr);
+                        let or_old = self.inner_r.process_mono_channel(1, in_r[i], fr);
                         out_l[i] = ol;
-                        out_r[i] = or;
+                        out_r[i] = or_old + (or_new - or_old) * alpha;
+                    }
+                    if self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                    if xfade_n < n {
+                        let fm_tail = fm.map(|[a, b]| {
+                            let s_a = xfade_n.min(a.len());
+                            let s_b = xfade_n.min(b.len());
+                            [&a[s_a..n.min(a.len())], &b[s_b..n.min(b.len())]]
+                        });
+                        self.inner.process_planar(
+                            [&in_l[xfade_n..n], &in_r[xfade_n..n]],
+                            fm_tail,
+                            [&mut out_l[xfade_n..n], &mut out_r[xfade_n..n]],
+                        );
                     }
                 }
             }
@@ -294,32 +367,53 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
+                    let split = self.stereo_split_active;
+                    let alpha = if split && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
+                    } else {
+                        None
+                    };
                     self.inner.push_fm(fl, fr);
-                    if stereo_split {
+                    if split {
                         self.inner_r.push_fm(fl, fr);
                     }
                     let mut sub = 0usize;
                     let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
                         let (fl_s, fr_s) = self.inner.read_fm_aligned(2, sub);
                         sub += 1;
-                        if !stereo_split {
+                        if !split {
                             self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else if let Some(a) = alpha {
+                            let (ol, or_new) = self.inner.process_frame_wet(l, r, fl_s, fr_s);
+                            let or_old = self.inner_r.process_mono_channel_wet(1, r, fr_s);
+                            (ol, or_old + (or_new - or_old) * a)
                         } else {
-                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
-                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            let ol = self.inner.process_mono_channel_wet(0, l, fl_s);
+                            let or = self.inner_r.process_mono_channel_wet(1, r, fr_s);
                             (ol, or)
                         }
                     });
                     let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
                     let mix_l = self.inner.current_mix();
-                    let mix_r = if stereo_split {
+                    let mix_r = if split {
                         let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
-                        self.inner_r.current_mix()
+                        let mr = self.inner_r.current_mix();
+                        if let Some(a) = alpha {
+                            mr + (mix_l - mr) * a
+                        } else {
+                            mr
+                        }
                     } else {
                         mix_l
                     };
                     out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
                     out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
                 }
             }
             OversampleStage::X4(os) => {
@@ -333,32 +427,53 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
+                    let split = self.stereo_split_active;
+                    let alpha = if split && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
+                    } else {
+                        None
+                    };
                     self.inner.push_fm(fl, fr);
-                    if stereo_split {
+                    if split {
                         self.inner_r.push_fm(fl, fr);
                     }
                     let mut sub = 0usize;
                     let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
                         let (fl_s, fr_s) = self.inner.read_fm_aligned(4, sub);
                         sub += 1;
-                        if !stereo_split {
+                        if !split {
                             self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else if let Some(a) = alpha {
+                            let (ol, or_new) = self.inner.process_frame_wet(l, r, fl_s, fr_s);
+                            let or_old = self.inner_r.process_mono_channel_wet(1, r, fr_s);
+                            (ol, or_old + (or_new - or_old) * a)
                         } else {
-                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
-                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            let ol = self.inner.process_mono_channel_wet(0, l, fl_s);
+                            let or = self.inner_r.process_mono_channel_wet(1, r, fr_s);
                             (ol, or)
                         }
                     });
                     let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
                     let mix_l = self.inner.current_mix();
-                    let mix_r = if stereo_split {
+                    let mix_r = if split {
                         let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
-                        self.inner_r.current_mix()
+                        let mr = self.inner_r.current_mix();
+                        if let Some(a) = alpha {
+                            mr + (mix_l - mr) * a
+                        } else {
+                            mr
+                        }
                     } else {
                         mix_l
                     };
                     out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
                     out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
                 }
             }
             OversampleStage::X8(os) => {
@@ -372,32 +487,53 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
+                    let split = self.stereo_split_active;
+                    let alpha = if split && self.reconverge_rem > 0 {
+                        let done = STEREO_RECONVERGE_SAMPLES - self.reconverge_rem + 1;
+                        self.reconverge_rem -= 1;
+                        Some(done as f32 / total)
+                    } else {
+                        None
+                    };
                     self.inner.push_fm(fl, fr);
-                    if stereo_split {
+                    if split {
                         self.inner_r.push_fm(fl, fr);
                     }
                     let mut sub = 0usize;
                     let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
                         let (fl_s, fr_s) = self.inner.read_fm_aligned(8, sub);
                         sub += 1;
-                        if !stereo_split {
+                        if !split {
                             self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else if let Some(a) = alpha {
+                            let (ol, or_new) = self.inner.process_frame_wet(l, r, fl_s, fr_s);
+                            let or_old = self.inner_r.process_mono_channel_wet(1, r, fr_s);
+                            (ol, or_old + (or_new - or_old) * a)
                         } else {
-                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
-                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            let ol = self.inner.process_mono_channel_wet(0, l, fl_s);
+                            let or = self.inner_r.process_mono_channel_wet(1, r, fr_s);
                             (ol, or)
                         }
                     });
                     let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
                     let mix_l = self.inner.current_mix();
-                    let mix_r = if stereo_split {
+                    let mix_r = if split {
                         let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
-                        self.inner_r.current_mix()
+                        let mr = self.inner_r.current_mix();
+                        if let Some(a) = alpha {
+                            mr + (mix_l - mr) * a
+                        } else {
+                            mr
+                        }
                     } else {
                         mix_l
                     };
                     out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
                     out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                    if alpha.is_some() && self.reconverge_rem == 0 {
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
                 }
             }
         }
@@ -409,6 +545,15 @@ impl CustomNode for AnalogFilterNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.inner.sync_right_channel_from(&self.inner_r);
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -416,16 +561,17 @@ impl CustomNode for AnalogFilterNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -449,6 +595,8 @@ impl CustomNode for AnalogFilterNode {
         self.inner.reset();
         self.inner_r.reset();
         self.oversample.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
@@ -463,6 +611,8 @@ impl CustomNode for AnalogFilterNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         self.oversample.transfer_state_from(&prev.oversample)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -500,6 +650,8 @@ impl CustomNodeFactory for AnalogFilterFactory {
             oversample,
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -532,6 +684,8 @@ struct ModalBankNode {
     tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
+    reconverge_rem: usize,
+    split_processed: bool,
 }
 impl CustomNode for ModalBankNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -557,18 +711,40 @@ impl CustomNode for ModalBankNode {
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             self.inner.reset();
             self.inner_r.reset();
+            self.reconverge_rem = 0;
+            self.split_processed = false;
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
+        self.split_processed = true;
         let cap = self.scratch_l.len().min(self.scratch_r.len());
         let mut off = 0;
         while off < frames {
             let n = (frames - off).min(cap);
             let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
-            self.inner
-                .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
-            self.inner_r
-                .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+            if !self.stereo_split_active {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+            } else {
+                self.inner
+                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+                self.inner_r
+                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                if self.reconverge_rem > 0 {
+                    let xfade = n.min(self.reconverge_rem);
+                    if blend_stereo_reconverge(
+                        &mut out_r[off..off + xfade],
+                        &self.scratch_r[..xfade],
+                        &mut self.reconverge_rem,
+                    ) {
+                        if xfade < n {
+                            out_r[off + xfade..off + n].copy_from_slice(&self.scratch_r[xfade..n]);
+                        }
+                        self.stereo_split_active = false;
+                        self.split_processed = false;
+                    }
+                }
+            }
             off += n;
         }
     }
@@ -579,6 +755,14 @@ impl CustomNode for ModalBankNode {
             if id < 32 {
                 self.stereo_mask &= !(1u32 << id);
             }
+            if self.stereo_mask == 0 && self.stereo_split_active {
+                if !self.split_processed {
+                    self.stereo_split_active = false;
+                    self.reconverge_rem = 0;
+                } else if self.reconverge_rem == 0 {
+                    self.reconverge_rem = STEREO_RECONVERGE_SAMPLES;
+                }
+            }
         }
         ok
     }
@@ -586,16 +770,17 @@ impl CustomNode for ModalBankNode {
         if !left.is_finite() || !right.is_finite() {
             return false;
         }
-        if (left - right).abs() <= 1e-6 {
+        if left.to_bits() == right.to_bits() || (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
         if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
-            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
+            self.stereo_split_active = true;
+            self.reconverge_rem = 0;
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
@@ -608,6 +793,8 @@ impl CustomNode for ModalBankNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.reconverge_rem = 0;
+        self.split_processed = false;
         self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
@@ -633,6 +820,8 @@ impl CustomNode for ModalBankNode {
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
         self.stereo_split_active = prev.stereo_split_active;
+        self.reconverge_rem = prev.reconverge_rem;
+        self.split_processed = prev.split_processed;
         true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -664,6 +853,8 @@ impl CustomNodeFactory for ModalBankFactory {
             tail: tail_for_seconds(sr, 6.0),
             stereo_mask: 0,
             stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
         }))
     }
 }
@@ -1273,6 +1464,253 @@ mod analog_filter_stereo_tests {
                 late_rms > 0.02,
                 "F04 regression: topo={topo} at res=1.05 expected sustained oscillation at 0.75..1.0s, got rms={late_rms}"
             );
+        }
+    }
+
+    #[test]
+    fn pc059a_filter_nodes_clear_stereo_split_active_on_mono_return() {
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 330.0 * i as f32 / sr).sin())
+            .collect();
+        let zero = [0.0_f32; 128];
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        // 1) AnalogFilterNode at 1x and 2x oversampling
+        let af_factory = analog_filter_factory();
+        for os in [1.0_f64, 2.0] {
+            let mut node = af_factory
+                .prepare(&CustomNodeConfig::new().with("oversample", os), sr, 128)
+                .unwrap();
+            assert!(!node.set_parameter_stereo(999, 0.1, 0.9));
+            {
+                let c = node
+                    .as_any_mut()
+                    .unwrap()
+                    .downcast_mut::<AnalogFilterNode>()
+                    .unwrap();
+                assert!(!c.stereo_split_active);
+            }
+            assert!(node.set_parameter_stereo(1, 400.0, 2400.0));
+            for _ in 0..8 {
+                run_block(
+                    node.as_mut(),
+                    &tone,
+                    &tone,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+            }
+            let diff = out_l
+                .iter()
+                .zip(out_r.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(diff > 0.05, "AnalogFilter os={os} did not diverge: {diff}");
+            {
+                let c = node
+                    .as_any_mut()
+                    .unwrap()
+                    .downcast_mut::<AnalogFilterNode>()
+                    .unwrap();
+                assert!(c.stereo_split_active);
+            }
+            assert!(node.set_parameter(1, 1200.0));
+            run_block(
+                node.as_mut(),
+                &tone,
+                &tone,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+            {
+                let c = node
+                    .as_any_mut()
+                    .unwrap()
+                    .downcast_mut::<AnalogFilterNode>()
+                    .unwrap();
+                assert_eq!(c.stereo_mask, 0);
+                assert!(
+                    !c.stereo_split_active,
+                    "PC-059a: AnalogFilterNode os={os} leaked stereo_split_active"
+                );
+            }
+        }
+
+        // 2) FormantFilterNode (direct concrete struct so we verify private stereo_split_active)
+        let mut ff = FormantFilterNode {
+            inner: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+            inner_r: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+            scratch_l: vec![0.0; 128],
+            scratch_r: vec![0.0; 128],
+            stereo_mask: 0,
+            stereo_split_active: false,
+            reconverge_rem: 0,
+            split_processed: false,
+        };
+        assert!(ff.set_parameter_stereo(0, 0.0, 3.0));
+        for _ in 0..8 {
+            run_block(&mut ff, &tone, &tone, &zero, &zero, &mut out_l, &mut out_r);
+        }
+        assert!(ff.stereo_split_active);
+        assert!(ff.set_parameter(0, 1.0));
+        run_block(&mut ff, &tone, &tone, &zero, &zero, &mut out_l, &mut out_r);
+        assert_eq!(ff.stereo_mask, 0);
+        assert!(
+            !ff.stereo_split_active,
+            "PC-059a: FormantFilterNode leaked stereo_split_active"
+        );
+
+        // 3) ModalBankNode
+        let mut mb = modal_bank_factory()
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(mb.set_parameter(6, 0.0));
+        assert!(mb.set_parameter_stereo(1, 220.0, 520.0));
+        for _ in 0..8 {
+            run_block(
+                mb.as_mut(),
+                &tone,
+                &tone,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+        }
+        assert!(
+            mb.as_any_mut()
+                .unwrap()
+                .downcast_mut::<ModalBankNode>()
+                .unwrap()
+                .stereo_split_active
+        );
+        assert!(mb.set_parameter(1, 300.0));
+        run_block(
+            mb.as_mut(),
+            &tone,
+            &tone,
+            &zero,
+            &zero,
+            &mut out_l,
+            &mut out_r,
+        );
+        let mb_c = mb
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<ModalBankNode>()
+            .unwrap();
+        assert_eq!(mb_c.stereo_mask, 0);
+        assert!(
+            !mb_c.stereo_split_active,
+            "PC-059a: ModalBankNode leaked stereo_split_active"
+        );
+    }
+
+    #[test]
+    fn pc059b_analog_filter_stereo_split_single_channel_matches_dual_reference() {
+        let factory = analog_filter_factory();
+        let sr = 48_000.0;
+        let in_l: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let in_r: Vec<f32> = (0..128)
+            .map(|i| 0.30 * (2.0 * (530.0 * i as f32 / sr).fract() - 1.0))
+            .collect();
+        let fm_l: Vec<f32> = (0..128)
+            .map(|i| 0.4 * (std::f32::consts::TAU * 85.0 * i as f32 / sr).sin())
+            .collect();
+        let fm_r: Vec<f32> = (0..128)
+            .map(|i| 0.4 * (std::f32::consts::TAU * 145.0 * i as f32 / sr).cos())
+            .collect();
+
+        // Verify all 8 topologies (Ladder24, Diode303, SallenKey, SemMorph, Comb+, Comb-, Formant, RingMod)
+        // at 1x, 2x, and 4x oversampling against independent single-config reference instances.
+        for topo in 0..8 {
+            for os in [1.0_f64, 2.0, 4.0] {
+                let cfg = CustomNodeConfig::new().with("oversample", os);
+                let mut split = factory.prepare(&cfg, sr, 128).unwrap();
+                let mut ref_l = factory.prepare(&cfg, sr, 128).unwrap();
+                let mut ref_r = factory.prepare(&cfg, sr, 128).unwrap();
+
+                for n in [&mut split, &mut ref_l, &mut ref_r] {
+                    assert!(n.set_parameter(0, topo as f32));
+                    assert!(n.set_parameter(3, 6.0)); // driveDb
+                    assert!(n.set_parameter(7, 0.85)); // mix
+                }
+                // Divergent cutoff, resonance, morph, and fmDepth on L vs R
+                assert!(split.set_parameter_stereo(1, 550.0, 2100.0));
+                assert!(split.set_parameter_stereo(2, 0.35, 0.78));
+                assert!(split.set_parameter_stereo(5, 0.15, 0.8));
+                assert!(split.set_parameter_stereo(6, 0.25, -0.35));
+
+                assert!(ref_l.set_parameter(1, 550.0));
+                assert!(ref_l.set_parameter(2, 0.35));
+                assert!(ref_l.set_parameter(5, 0.15));
+                assert!(ref_l.set_parameter(6, 0.25));
+
+                assert!(ref_r.set_parameter(1, 2100.0));
+                assert!(ref_r.set_parameter(2, 0.78));
+                assert!(ref_r.set_parameter(5, 0.8));
+                assert!(ref_r.set_parameter(6, -0.35));
+
+                split.reset();
+                ref_l.reset();
+                ref_r.reset();
+
+                let mut sl = [0.0_f32; 128];
+                let mut sr_out = [0.0_f32; 128];
+                let mut rl = [0.0_f32; 128];
+                let mut rd1 = [0.0_f32; 128];
+                let mut rd2 = [0.0_f32; 128];
+                let mut rr = [0.0_f32; 128];
+
+                let mut max_err_l = 0.0_f32;
+                let mut max_err_r = 0.0_f32;
+                for _ in 0..8 {
+                    run_block(
+                        split.as_mut(),
+                        &in_l,
+                        &in_r,
+                        &fm_l,
+                        &fm_r,
+                        &mut sl,
+                        &mut sr_out,
+                    );
+                    run_block(
+                        ref_l.as_mut(),
+                        &in_l,
+                        &in_r,
+                        &fm_l,
+                        &fm_r,
+                        &mut rl,
+                        &mut rd1,
+                    );
+                    run_block(
+                        ref_r.as_mut(),
+                        &in_l,
+                        &in_r,
+                        &fm_l,
+                        &fm_r,
+                        &mut rd2,
+                        &mut rr,
+                    );
+                    for i in 0..128 {
+                        assert!(sl[i].is_finite() && sr_out[i].is_finite());
+                        max_err_l = max_err_l.max((sl[i] - rl[i]).abs());
+                        max_err_r = max_err_r.max((sr_out[i] - rr[i]).abs());
+                    }
+                }
+                assert!(
+                    max_err_l < 1e-5 && max_err_r < 1e-5,
+                    "PC-059b AnalogFilter topo={topo} os={os}x diverged from independent refs: err_l={max_err_l}, err_r={max_err_r}"
+                );
+            }
         }
     }
 }

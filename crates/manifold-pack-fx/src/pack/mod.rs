@@ -115,6 +115,31 @@ pub const LIVE_STATE_STEREO_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+/// Short click-free R-channel crossfade window (~1.33 ms at 48 kHz) used when a
+/// dual-instance stereo-split node returns to mono (`stereo_mask == 0`) before
+/// dropping back to the 1x single-instance fast path.
+pub(super) const STEREO_RECONVERGE_SAMPLES: usize = 64;
+
+/// Linearly blend `dst_r` (currently holding `inner_r`'s R output) toward `target_r`
+/// (`inner`'s R output) over the remaining `reconverge_rem` samples. Returns `true`
+/// when reconvergence has completed (`*reconverge_rem == 0`).
+#[inline]
+pub(super) fn blend_stereo_reconverge(
+    dst_r: &mut [f32],
+    target_r: &[f32],
+    reconverge_rem: &mut usize,
+) -> bool {
+    let n = dst_r.len().min(target_r.len()).min(*reconverge_rem);
+    let total = STEREO_RECONVERGE_SAMPLES as f32;
+    for i in 0..n {
+        let done = STEREO_RECONVERGE_SAMPLES - *reconverge_rem + 1;
+        let alpha = done as f32 / total;
+        dst_r[i] += (target_r[i] - dst_r[i]) * alpha;
+        *reconverge_rem -= 1;
+    }
+    *reconverge_rem == 0
+}
+
 /// Downcast a sibling instance for [`CustomNode::transfer_state_from`].
 pub(super) fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
     previous
