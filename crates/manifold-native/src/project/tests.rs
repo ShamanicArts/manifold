@@ -269,6 +269,27 @@ fn native_reader_accepts_every_shared_workspace_type_and_legacy_fixed_gain() {
         });
         let parsed = NativeProject::parse(&serde_json::to_vec(&document).unwrap());
         assert!(parsed.is_ok(), "{}: {:?}", spec.id, parsed.err());
+        if matches!(spec.id, "sample-region" | "wavetable-osc" | "gain-computer") {
+            let first = match spec.id {
+                "sample-region" => 12,
+                "wavetable-osc" => 11,
+                _ => 7,
+            };
+            let mut legacy = document.clone();
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"].as_u64().unwrap() < first);
+            assert!(parse(&legacy).is_ok(), "{}", spec.id);
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"] != 0);
+            assert!(matches!(
+                parse(&legacy),
+                Err(ProjectError::Invalid("missing parameter"))
+            ));
+        }
         if spec.id == "fixed-gain" {
             document["signal"]["nodes"][2]["a"] = json!(2.5);
             assert!(NativeProject::parse(&serde_json::to_vec(&document).unwrap()).is_ok());

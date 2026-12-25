@@ -729,7 +729,11 @@ impl NativeProject {
             if (0..=64).any(|id| {
                 configured_parameter_range(kind, constructed, id).is_some()
                     && !seen.contains(&(node, id))
-                    && !(kind == "sample-region" && (9..=11).contains(&id))
+                    // Older projects precede the unison, ping-pong and
+                    // spectral controls. Omitted additions keep pack defaults.
+                    && !(kind == "sample-region" && (9..=12).contains(&id))
+                    && !(kind == "wavetable-osc" && (11..=15).contains(&id))
+                    && !(kind == "gain-computer" && id == 7)
                     && !(kind == "svf" && id == 3)
                     && !(kind == "modulated-svf" && id == 4)
                     && !(kind == "lfo" && (2..=5).contains(&id))
