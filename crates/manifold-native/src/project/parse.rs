@@ -734,6 +734,7 @@ impl NativeProject {
                     && !(kind == "sample-region" && (9..=12).contains(&id))
                     && !(kind == "wavetable-osc" && (11..=15).contains(&id))
                     && !(kind == "gain-computer" && id == 7)
+                    && !(kind == "midi-clip" && id == 8)
                     && !(kind == "svf" && id == 3)
                     && !(kind == "modulated-svf" && id == 4)
                     && !(kind == "lfo" && (2..=5).contains(&id))
