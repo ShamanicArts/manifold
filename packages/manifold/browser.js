@@ -223,6 +223,7 @@ function player(context, host, close, extra = {}) {
     setModTelemetryActive: (active) => host.setModTelemetryActive(active),
     readModTelemetry: (reuse) => host.readModTelemetry(reuse),
     exportModTelemetry: () => host.exportModTelemetry(),
+    exportVoiceTelemetry: (allocator) => host.exportVoiceTelemetry(allocator),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
     readMetersBatch: (entries) => host.readMetersBatch(entries),
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),

@@ -103,6 +103,10 @@ export class BrowserDeviceHost {
   readModTelemetry(reuse?: ModTelemetryScratch | null): DeviceModTelemetrySnapshot | null;
   /** Async flat modulation telemetry snapshot (works in both prepared and worklet modes). */
   exportModTelemetry(): Promise<DeviceModTelemetrySnapshot | null>;
+  /** Take one coherent allocator and active target snapshot, e.g. voices/allocator. */
+  exportVoiceTelemetry(
+    allocator: string | number | { readonly name: string },
+  ): Promise<VoiceTelemetrySnapshot | null>;
   /** Read bounded DSP meter bands for a processor (by ref, key, path, or numeric node ID). */
   readMeters(
     processorOrKey: string | number | { readonly name: string },
@@ -284,4 +288,40 @@ export interface LiveModRouteInfo {
 export interface DeviceModTelemetrySnapshot extends ModTelemetrySnapshot {
   sourceValue(key: string): number;
   targetEffective(controlNameOrPath: string): readonly [number, number] | null;
+}
+
+/** Stable for one allocation, even across level changes and zero crossings. */
+export interface VoiceFocus {
+  readonly allocator: number;
+  readonly epoch: number;
+  readonly index: number;
+  readonly generation: string;
+  readonly note: number;
+  readonly channel: number;
+  readonly noteId: number | null;
+  readonly gate: boolean;
+  readonly sustained: boolean;
+  readonly velocity: number;
+}
+
+export type VoiceSelector =
+  | 'newest'
+  | VoiceFocus
+  | { noteId: number }
+  | { note: number; channel?: number };
+export interface VoiceTelemetrySnapshot {
+  /** Sounding voices sorted by descending onset generation. */
+  readonly voices: readonly VoiceFocus[];
+  focus(selector?: VoiceSelector): VoiceFocus | null;
+  targetVoices(
+    nameOrPath: string,
+  ): readonly { readonly voice: VoiceFocus; readonly value: readonly [number, number] }[];
+  targetEffective(nameOrPath: string, selector?: VoiceSelector): readonly [number, number] | null;
+  targetRange(
+    nameOrPath: string,
+  ): {
+    readonly count: number;
+    readonly min: readonly [number, number];
+    readonly max: readonly [number, number];
+  } | null;
 }

@@ -352,3 +352,14 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+
+declare const noteHost: import('../browser.js').StartedDevice;
+noteHost.exportVoiceTelemetry('voices/allocator').then((sample) => {
+  const selected = sample?.focus({ note: 60, channel: 0 });
+  if (sample && selected) {
+    sample.targetEffective('cutoff', selected);
+    sample.targetRange('cutoff')?.max[0];
+    // @ts-expect-error The generation and allocator are needed for a stable lane reference.
+    sample.focus({ index: 0 });
+  }
+});

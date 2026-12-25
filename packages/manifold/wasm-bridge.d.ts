@@ -46,6 +46,7 @@ export const NODE_RESOURCE: Readonly<{
   MSEG_POINTS: 9;
   OPAQUE_STATE: 10;
   MOD_TELEMETRY: 11;
+  VOICE_TELEMETRY: 12;
 }>;
 
 /** Graph-level command opcodes addressed to `nodeId = 0`. */

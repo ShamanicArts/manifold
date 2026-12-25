@@ -214,6 +214,8 @@ test('BrowserDeviceHost.replaceDevice hot-swaps synths across packs with zero ca
     await host.sendMidi('midi', { type: 'noteOn', note: 60, velocity: 115, channel: 0 });
     const before = render(processor, 4);
     const lastSampleL = before.left.at(-1);
+    const pinned = (await host.exportVoiceTelemetry('voices/allocator')).focus();
+    assert.equal(pinned.note, 60);
     assert.ok(energy(before.left) > 1e-4, 'initial synth renders audio');
 
     // Hot-swap to a completely different synth topology (also dynamically loading manifold-synth.wasm).
@@ -230,6 +232,9 @@ test('BrowserDeviceHost.replaceDevice hot-swaps synths across packs with zero ca
     // Play a note on the new FM synth on the exact same AudioWorkletProcessor!
     await host.sendMidi('midi', { type: 'noteOn', note: 64, velocity: 110, channel: 0 });
     const after = render(processor, 12);
+    const snapshot = await host.exportVoiceTelemetry('voices/allocator');
+    assert.equal(snapshot.focus().note, 64);
+    assert.equal(snapshot.focus(pinned), null, 'replaced Device invalidates the old voice token');
     assert.ok(after.left.every(Number.isFinite) && energy(after.left) > 1e-4, 'swapped FM synth renders audio');
     assert.equal(host.diagnostics.rustProcessingFailures, 0);
     assert.equal(host.diagnostics.rustCallbackAllocations, 0);

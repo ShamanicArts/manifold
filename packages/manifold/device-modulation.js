@@ -48,6 +48,7 @@ export function preflightModRouteSlots(
 const VALID_REDUCTIONS = new Set([
   'first',
   'last',
+  'newest',
   'maxAbs',
   'max-abs',
   'average',
@@ -83,7 +84,9 @@ export function declareModSource(device, state, key, outputPort, options = {}) {
   const port = resolveSourceOutputPort(device, outputPort, key);
   const reduction = options.reduction ?? 'first';
   if (typeof reduction !== 'string' || !VALID_REDUCTIONS.has(reduction)) {
-    fail(`modSource("${key}") reduction must be one of first, last, maxAbs, average, max, min`);
+    fail(
+      `modSource("${key}") reduction must be one of first, last, newest, maxAbs, average, max, min`,
+    );
   }
   const colour = options.colour ?? options.color ?? undefined;
   if (colour !== undefined && (typeof colour !== 'string' || !colour.trim())) {

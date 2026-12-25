@@ -152,7 +152,8 @@ impl VoiceAllocator {
         self.channel_slide = [0.0; 16];
         self.channel_pressure = [0.0; 16];
         self.sustain_pedal = [false; 16];
-        self.stamp = 0;
+        // Keep the monotonic onset counter. Reset clears every lane but a
+        // later note must never revive a focus token issued before reset.
     }
 
     /// Report a voice's envelope level from its `level` input, or `None` when

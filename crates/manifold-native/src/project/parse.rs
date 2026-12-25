@@ -1331,13 +1331,14 @@ impl NativeProject {
                         Some(Value::String(s)) => match s.as_str() {
                             "first" => ModReduction::First,
                             "last" => ModReduction::Last,
+                            "newest" => ModReduction::Newest,
                             "maxAbs" | "max-abs" => ModReduction::MaxAbs,
                             "average" | "avg" => ModReduction::Average,
                             "max" => ModReduction::Max,
                             "min" => ModReduction::Min,
                             _ => return Err(ProjectError::Invalid("modulation reduction")),
                         },
-                        Some(v) => ModReduction::from_u32(uint(v, 5)?),
+                        Some(v) => ModReduction::from_u32(uint(v, 6)?),
                     };
                     let mut lanes = Vec::new();
                     if let Some(raw_lanes) = obj.get("lanes") {

@@ -13,6 +13,8 @@ import { configuredWorkspaceType } from './workspace-types.js';
 import { lowerDevice, deviceControlPath } from './device.js';
 import { MAX_MOD_ROUTES, preflightModRouteSlots } from './device-modulation.js';
 
+let voiceEpoch = 0;
+
 const fail = (message, details) => {
   throw new GraphContractError('invalid-control', message, details);
 };
@@ -115,6 +117,7 @@ export class BrowserDeviceHost {
   #modPreview = null;
   #modTelemetryActive = undefined;
   #polyTargetsByPath = new Map();
+  #voiceEpoch = 0;
   #controlSeq = 0;
   #latestControlSeq = new Map();
 
@@ -166,6 +169,7 @@ export class BrowserDeviceHost {
   }
 
   #adoptDevice(device, lowered) {
+    this.#voiceEpoch = ++voiceEpoch;
     const { graph, project } = lowered;
     this.#device = device;
     this.#instances.clear();
@@ -967,6 +971,121 @@ export class BrowserDeviceHost {
   async exportModTelemetry() {
     this.#requireReady();
     return this.#decorateModTelemetry(await this.#host.exportModTelemetry());
+  }
+
+  /** Capture active notes and their effective modulation targets in one resource read. */
+  async exportVoiceTelemetry(allocator) {
+    this.#requireReady();
+    const node = this.#resolveNodeId(allocator, 'exportVoiceTelemetry');
+    const epoch = this.#voiceEpoch;
+    const result = await this.#host.exportNodeResource(node, {
+      kind: NODE_RESOURCE.VOICE_TELEMETRY,
+      slot: 0,
+      offset: 0,
+      maxMeta: 3,
+      maxData: 128 * 10 + 256 * 9,
+    });
+    if (!result?.ok || epoch !== this.#voiceEpoch || this.#closed) return null;
+    const { meta, data } = result;
+    const [version, lanes, targets] = meta;
+    if (
+      version !== 1 ||
+      !Number.isInteger(lanes) ||
+      lanes < 1 ||
+      lanes > 128 ||
+      !Number.isInteger(targets) ||
+      targets < 0 ||
+      targets > 256 ||
+      data.length !== lanes * 10 + targets * 9
+    )
+      return null;
+    const u32 = (i) => data[i] + data[i + 1] * 65536;
+    const voices = [];
+    const byLane = new Map();
+    for (let index = 0; index < lanes; index++) {
+      const i = index * 10,
+        flags = data[i + 4];
+      if (!(flags & 1)) continue;
+      // Fixed-width hex preserves the entire u64 stamp and sorts by onset.
+      const generation = [9, 8, 7, 6]
+        .map((part) => data[i + part].toString(16).padStart(4, '0'))
+        .join('');
+      const voice = Object.freeze({
+        allocator: node,
+        epoch,
+        index,
+        generation,
+        channel: data[i],
+        note: data[i + 1],
+        noteId: flags & 8 ? u32(i + 2) : null,
+        gate: Boolean(flags & 2),
+        sustained: Boolean(flags & 4),
+        velocity: data[i + 5],
+      });
+      voices.push(voice);
+      byLane.set(index, voice);
+    }
+    voices.sort((a, b) => (a.generation < b.generation ? 1 : a.generation > b.generation ? -1 : 0));
+    Object.freeze(voices);
+    const rows = new Map();
+    for (let i = lanes * 10; i < data.length; i += 9) {
+      const voice = byLane.get(data[i]);
+      if (!voice) continue;
+      const nodeId = u32(i + 1) + u32(i + 3) * 4294967296;
+      const paramId = u32(i + 5);
+      const key = nodeId + ':' + paramId;
+      rows.set(key, Object.freeze({ voice, value: Object.freeze([data[i + 7], data[i + 8]]) }));
+    }
+    // Snapshot the control map so stale snapshots remain internally coherent
+    // even after a replacement Device is adopted by this host.
+    const controls = new Map();
+    for (const [name, entry] of this.#byName) {
+      const path = entry.meta.path;
+      const fanout = this.#polyTargetsByPath.get(path) ?? [];
+      const members = Object.freeze(
+        fanout.map(({ nodeId, paramId }) => rows.get(nodeId + ':' + paramId)).filter(Boolean),
+      );
+      controls.set(name, members);
+      controls.set(path, members);
+    }
+    function focus(selector = 'newest') {
+      if (selector === 'newest') return voices[0] ?? null;
+      if (!selector || typeof selector !== 'object') return null;
+      if ('generation' in selector) {
+        if (selector.epoch !== epoch || selector.allocator !== node) return null;
+        const voice = byLane.get(selector.index);
+        return voice?.generation === selector.generation ? voice : null;
+      }
+      if (Number.isInteger(selector.noteId))
+        return voices.find((v) => v.noteId === selector.noteId) ?? null;
+      if (Number.isInteger(selector.note))
+        return (
+          voices.find(
+            (v) =>
+              v.note === selector.note &&
+              (selector.channel === undefined || selector.channel === v.channel),
+          ) ?? null
+        );
+      return null;
+    }
+    const empty = Object.freeze([]);
+    const targetVoices = (name) => controls.get(name) ?? empty;
+    return Object.freeze({
+      voices,
+      focus,
+      targetVoices,
+      targetEffective(name, selector) {
+        const voice = focus(selector);
+        return targetVoices(name).find((row) => row.voice === voice)?.value ?? null;
+      },
+      targetRange(name) {
+        const rows = targetVoices(name);
+        if (!rows.length) return null;
+        const reduce = (op) =>
+          Object.freeze([0, 1].map((channel) => op(...rows.map((r) => r.value[channel]))));
+        return Object.freeze({ count: rows.length, min: reduce(Math.min), max: reduce(Math.max) });
+      },
+    });
   }
 
   /** Subscribe to logical modulation route changes. */
