@@ -563,13 +563,38 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
         setSelected(next, true);
       }
     };
+    if (event.key === 'ArrowDown' && event.altKey && !opened) {
+      event.preventDefault();
+      open();
+      return;
+    }
     if (event.key === 'Home') moveTo(0);
     else if (event.key === 'End') moveTo(options.length - 1);
-    else if (event.key === 'ArrowDown')
+    else if (event.key === 'ArrowDown' || (!opened && event.key === 'ArrowRight'))
       moveTo((opened && hoveredRow >= 0 ? hoveredRow : selected) + 1);
-    else if (event.key === 'ArrowUp')
+    else if (event.key === 'ArrowUp' || (!opened && event.key === 'ArrowLeft'))
       moveTo((opened && hoveredRow >= 0 ? hoveredRow : selected) - 1);
-    else return;
+    else if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key.length === 1 &&
+      /\S/.test(event.key) &&
+      options.length
+    ) {
+      const ch = event.key.toLowerCase();
+      const base = opened && hoveredRow >= 0 ? hoveredRow : selected;
+      let hit = -1;
+      for (let off = 1; off <= options.length; off++) {
+        const idx = (Math.max(0, base) + off) % options.length;
+        if (options[idx].label.toLowerCase().startsWith(ch)) {
+          hit = idx;
+          break;
+        }
+      }
+      if (hit < 0) return;
+      moveTo(hit);
+    } else return;
     event.preventDefault();
   };
   element.addEventListener('keydown', handleKeyNavigation);

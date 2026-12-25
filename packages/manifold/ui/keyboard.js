@@ -284,14 +284,38 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
   const mapping = 'awsedftgyhujkolp;';
   const globalKeys = component.globalKeys !== false;
+  const INTERACTIVE_OVERLAY_SELECTOR =
+    '[role="listbox"], [role="menu"], [role="menuitem"], [role="option"], [role="combobox"], [role="dialog"], .mf-ss-menu, .mf-ss-trigger, .mf-theme-switcher-drawer, .mf-theme-switcher-trigger, .mf-preset-drawer, .mf-preset-trigger, .mf-dropdown-overlay, .mf-cat-picker';
+  const INTERACTIVE_ROLES = new Set([
+    'listbox',
+    'menu',
+    'menuitem',
+    'option',
+    'combobox',
+    'dialog',
+    'searchbox',
+    'textbox',
+  ]);
   const isTextTarget = (target) => {
     if (!target || typeof target !== 'object') return false;
     const tag = String(target.tagName ?? '').toUpperCase();
-    return (
-      tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable)
-    );
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      Boolean(target.isContentEditable)
+    ) {
+      return true;
+    }
+    const role = String(target.getAttribute?.('role') ?? '').toLowerCase();
+    if (INTERACTIVE_ROLES.has(role)) return true;
+    if (typeof target.closest === 'function' && target.closest(INTERACTIVE_OVERLAY_SELECTOR)) {
+      return true;
+    }
+    return false;
   };
   const onKeyDown = (event) => {
+    if (event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTextTarget(event.target)) return;
     if (element.offsetParent === null) return;

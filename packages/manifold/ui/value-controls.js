@@ -2034,18 +2034,29 @@ export function mountStepSelector(el, opts = {}) {
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault?.();
-      if (!isOpen) open();
-      else moveHighlight(1);
+      e.stopPropagation?.();
+      if (isOpen) {
+        moveHighlight(1);
+      } else if (e.altKey) {
+        open();
+      } else {
+        stepBy(1);
+      }
       return;
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault?.();
-      if (!isOpen) open();
-      else moveHighlight(-1);
+      e.stopPropagation?.();
+      if (isOpen) {
+        moveHighlight(-1);
+      } else {
+        stepBy(-1);
+      }
       return;
     }
     if (e.key === 'Home') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       const first = firstEnabledIndex();
       if (isOpen) {
         highlightedIndex = first;
@@ -2057,6 +2068,7 @@ export function mountStepSelector(el, opts = {}) {
     }
     if (e.key === 'End') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       const last = lastEnabledIndex();
       if (isOpen) {
         highlightedIndex = last;
@@ -2066,8 +2078,14 @@ export function mountStepSelector(el, opts = {}) {
       }
       return;
     }
-    if (isOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (handleTypeahead(e.key)) e.preventDefault?.();
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (handleTypeahead(e.key)) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        if (!isOpen && highlightedIndex >= 0) {
+          selectIndex(highlightedIndex, true);
+        }
+      }
     }
   };
 

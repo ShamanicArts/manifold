@@ -1328,6 +1328,24 @@ export function mountPresetBar(element, spec = {}) {
     return b;
   }
 
+  let typeaheadBuffer = '';
+  let typeaheadTimer = null;
+  const uidPrefix = `mf-pb-${Math.random().toString(36).slice(2, 8)}`;
+
+  function selectPresetObj(next, { closeDrawer = false, restoreFocus = false } = {}) {
+    if (!next) return;
+    activeId = next.id;
+    dirty = false;
+    if (closeDrawer) {
+      drawerOpen = false;
+      removeDrawer();
+    }
+    syncBar();
+    if (restoreFocus) trigger.focus?.({ preventScroll: true });
+    getSharedAnnouncer(element).announce(`Preset: ${next.name}`);
+    onSelect(next);
+  }
+
   function stepPreset(delta) {
     if (!presets.length) return;
     const idx = Math.max(
@@ -1335,10 +1353,29 @@ export function mountPresetBar(element, spec = {}) {
       presets.findIndex((p) => p.id === activeId),
     );
     const next = presets[(idx + delta + presets.length) % presets.length];
-    activeId = next.id;
-    dirty = false;
-    render();
-    onSelect(next);
+    selectPresetObj(next);
+  }
+
+  function handleClosedTypeahead(key) {
+    if (key.length !== 1 || !/\S/.test(key) || !presets.length) return false;
+    clearTimeout(typeaheadTimer);
+    typeaheadBuffer += key.toLowerCase();
+    typeaheadTimer = setTimeout(() => {
+      typeaheadBuffer = '';
+      typeaheadTimer = null;
+    }, 500);
+    const curIdx = Math.max(
+      0,
+      presets.findIndex((p) => p.id === activeId),
+    );
+    for (let offset = 1; offset <= presets.length; offset++) {
+      const cand = presets[(curIdx + offset) % presets.length];
+      if (cand.name.toLowerCase().startsWith(typeaheadBuffer)) {
+        selectPresetObj(cand);
+        return true;
+      }
+    }
+    return false;
   }
 
   let cleanupDialogFocus = null;
@@ -1349,290 +1386,481 @@ export function mountPresetBar(element, spec = {}) {
     activeDrawer?.remove?.();
     activeDrawer = null;
   }
-  function render() {
-    removeDrawer();
-    root.replaceChildren();
-    const current = presets.find((p) => p.id === activeId) ?? presets[0];
 
-    const prevBtn = mkBtn('◀', 'Previous preset', () => stepPreset(-1));
-    const nextBtn = mkBtn('▶', 'Next preset', () => stepPreset(1));
+  // Persistent bar controls so keyboard focus on `.mf-preset-trigger` is NEVER destroyed across updates!
+  const prevBtn = mkBtn('◀', 'Previous preset', () => stepPreset(-1));
+  const nextBtn = mkBtn('▶', 'Next preset', () => stepPreset(1));
 
-    const triggerWrap = document.createElement('div');
-    triggerWrap.style.position = 'relative';
-    triggerWrap.style.flex = '1 1 180px';
-    triggerWrap.style.minWidth = '0';
+  const triggerWrap = document.createElement('div');
+  triggerWrap.style.position = 'relative';
+  triggerWrap.style.flex = '1 1 180px';
+  triggerWrap.style.minWidth = '0';
 
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'mf-preset-trigger';
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.setAttribute('aria-expanded', String(drawerOpen));
-    trigger.style.width = '100%';
-    trigger.style.height = 'var(--mf-control-h, 24px)';
-    trigger.style.padding = '0 9px';
-    trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
-    trigger.style.border = '1px solid var(--mf-border-strong)';
-    trigger.style.background = 'var(--mf-surface-well)';
-    trigger.style.color = 'var(--mf-well-text, var(--mf-text))';
-    trigger.style.display = 'flex';
-    trigger.style.alignItems = 'center';
-    trigger.style.justifyContent = 'space-between';
-    trigger.style.gap = '8px';
-    trigger.style.cursor = 'pointer';
-    trigger.style.fontSize = '11px';
-    trigger.style.boxSizing = 'border-box';
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'mf-preset-trigger';
+  trigger.setAttribute('role', 'combobox');
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.style.width = '100%';
+  trigger.style.height = 'var(--mf-control-h, 24px)';
+  trigger.style.padding = '0 9px';
+  trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
+  trigger.style.border = '1px solid var(--mf-border-strong)';
+  trigger.style.background = 'var(--mf-surface-well)';
+  trigger.style.color = 'var(--mf-well-text, var(--mf-text))';
+  trigger.style.display = 'flex';
+  trigger.style.alignItems = 'center';
+  trigger.style.justifyContent = 'space-between';
+  trigger.style.gap = '8px';
+  trigger.style.cursor = 'pointer';
+  trigger.style.fontSize = '11px';
+  trigger.style.boxSizing = 'border-box';
 
-    const leftMeta = document.createElement('span');
-    leftMeta.style.display = 'inline-flex';
-    leftMeta.style.alignItems = 'center';
-    leftMeta.style.gap = '6px';
-    leftMeta.style.overflow = 'hidden';
-    leftMeta.style.whiteSpace = 'nowrap';
-    leftMeta.style.textOverflow = 'ellipsis';
+  const leftMeta = document.createElement('span');
+  leftMeta.style.display = 'inline-flex';
+  leftMeta.style.alignItems = 'center';
+  leftMeta.style.gap = '6px';
+  leftMeta.style.overflow = 'hidden';
+  leftMeta.style.whiteSpace = 'nowrap';
+  leftMeta.style.textOverflow = 'ellipsis';
 
-    const catTag = document.createElement('span');
-    catTag.textContent = current?.category ?? 'Factory';
-    catTag.style.fontSize = '9.5px';
-    catTag.style.fontWeight = '700';
-    catTag.style.textTransform = 'uppercase';
-    catTag.style.letterSpacing = '0.06em';
-    catTag.style.color = 'var(--mf-well-accent, var(--mf-accent))';
-    catTag.style.fontFamily = 'var(--mf-mono)';
+  const catTag = document.createElement('span');
+  catTag.style.fontSize = '9.5px';
+  catTag.style.fontWeight = '700';
+  catTag.style.textTransform = 'uppercase';
+  catTag.style.letterSpacing = '0.06em';
+  catTag.style.color = 'var(--mf-well-accent, var(--mf-accent))';
+  catTag.style.fontFamily = 'var(--mf-mono)';
 
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = `${current?.name ?? 'Untitled'}${dirty ? ' *' : ''}`;
-    nameSpan.style.fontWeight = '600';
-    nameSpan.style.overflow = 'hidden';
-    nameSpan.style.textOverflow = 'ellipsis';
-    leftMeta.append(catTag, nameSpan);
+  const nameSpan = document.createElement('span');
+  nameSpan.style.fontWeight = '600';
+  nameSpan.style.overflow = 'hidden';
+  nameSpan.style.textOverflow = 'ellipsis';
+  leftMeta.append(catTag, nameSpan);
 
-    const caret = document.createElement('span');
-    caret.textContent = drawerOpen ? '▴' : '▾';
-    caret.style.color = 'var(--mf-well-text-muted, var(--mf-text-dim))';
-    caret.style.fontSize = '10px';
-    trigger.append(leftMeta, caret);
-    trigger.addEventListener('click', () => {
+  const caret = document.createElement('span');
+  caret.style.color = 'var(--mf-well-text-muted, var(--mf-text-dim))';
+  caret.style.fontSize = '10px';
+  trigger.append(leftMeta, caret);
+  trigger.addEventListener('click', () => {
+    drawerOpen = !drawerOpen;
+    renderDrawer();
+    syncBar();
+  });
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!drawerOpen) {
+        drawerOpen = true;
+        renderDrawer();
+        syncBar();
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepPreset(1);
+      return;
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepPreset(-1);
+      return;
+    }
+    if (e.key === 'Home' && presets.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPresetObj(presets[0]);
+      return;
+    }
+    if (e.key === 'End' && presets.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPresetObj(presets[presets.length - 1]);
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
       drawerOpen = !drawerOpen;
-      render();
-    });
-    triggerWrap.append(trigger);
+      renderDrawer();
+      syncBar();
+      return;
+    }
+    if (e.key === 'Escape' && drawerOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      drawerOpen = false;
+      removeDrawer();
+      syncBar();
+      return;
+    }
+    if (!drawerOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (handleClosedTypeahead(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  });
+  triggerWrap.append(trigger);
 
-    // A / B compare group
-    const abWrap = document.createElement('div');
-    abWrap.style.display = 'inline-flex';
-    abWrap.style.gap = '2px';
-    const btnA = mkBtn('A', 'Compare slot A', () => {
-      slot = 'A';
-      render();
-      onSlotChange('A');
-    });
-    const btnB = mkBtn('B', 'Compare slot B', () => {
-      slot = 'B';
-      render();
-      onSlotChange('B');
-    });
+  // A / B compare group
+  const abWrap = document.createElement('div');
+  abWrap.style.display = 'inline-flex';
+  abWrap.style.gap = '2px';
+  const btnA = mkBtn('A', 'Compare slot A', () => {
+    slot = 'A';
+    syncBar();
+    onSlotChange('A');
+  });
+  const btnB = mkBtn('B', 'Compare slot B', () => {
+    slot = 'B';
+    syncBar();
+    onSlotChange('B');
+  });
+  const copyBtn = mkBtn('A→B', 'Copy active slot to compare slot', () => {
+    onCopySlot(slot, slot === 'A' ? 'B' : 'A');
+  });
+  copyBtn.style.fontSize = '10px';
+  copyBtn.style.color = 'var(--mf-text-muted)';
+  abWrap.append(btnA, btnB, copyBtn);
+
+  // Undo / Redo
+  const undoBtn = mkBtn('↶', 'Undo parameter change', () => {
+    if (canUndo) onUndo();
+  });
+  const redoBtn = mkBtn('↷', 'Redo parameter change', () => {
+    if (canRedo) onRedo();
+  });
+  root.append(prevBtn, triggerWrap, nextBtn, abWrap, undoBtn, redoBtn);
+
+  function syncBar() {
+    const current = presets.find((p) => p.id === activeId) ?? presets[0];
+    catTag.textContent = current?.category ?? 'Factory';
+    nameSpan.textContent = `${current?.name ?? 'Untitled'}${dirty ? ' *' : ''}`;
+    caret.textContent = drawerOpen ? '▴' : '▾';
+    trigger.setAttribute('aria-expanded', String(drawerOpen));
+    trigger.setAttribute('aria-label', `Preset: ${current?.name ?? 'Untitled'}`);
+    trigger.setAttribute('aria-valuetext', current?.name ?? 'Untitled');
     for (const [b, s] of [
       [btnA, 'A'],
       [btnB, 'B'],
     ]) {
-      if (slot === s) {
-        b.style.background = 'var(--mf-accent)';
-        b.style.color = 'var(--mf-accent-ink)';
-        b.style.borderColor = 'var(--mf-accent)';
-      }
+      const isActiveSlot = slot === s;
+      b.style.background = isActiveSlot ? 'var(--mf-accent)' : 'var(--mf-control)';
+      b.style.color = isActiveSlot ? 'var(--mf-accent-ink)' : 'var(--mf-text)';
+      b.style.borderColor = isActiveSlot ? 'var(--mf-accent)' : 'var(--mf-border)';
     }
-    const copyBtn = mkBtn(slot === 'A' ? 'A→B' : 'B→A', 'Copy active slot to compare slot', () => {
-      onCopySlot(slot, slot === 'A' ? 'B' : 'A');
-    });
-    copyBtn.style.fontSize = '10px';
-    copyBtn.style.color = 'var(--mf-text-muted)';
-    abWrap.append(btnA, btnB, copyBtn);
-
-    // Undo / Redo
-    const undoBtn = mkBtn('↶', 'Undo parameter change', () => {
-      if (canUndo) onUndo();
-    });
-    const redoBtn = mkBtn('↷', 'Redo parameter change', () => {
-      if (canRedo) onRedo();
-    });
+    copyBtn.textContent = slot === 'A' ? 'A→B' : 'B→A';
     undoBtn.disabled = !canUndo;
     redoBtn.disabled = !canRedo;
     undoBtn.style.opacity = canUndo ? '1' : '0.42';
     redoBtn.style.opacity = canRedo ? '1' : '0.42';
+  }
 
-    root.append(prevBtn, triggerWrap, nextBtn, abWrap, undoBtn, redoBtn);
+  function renderDrawer() {
+    removeDrawer();
+    if (!drawerOpen) return;
 
-    // Dropdown searchable browser drawer portaled to document.body with viewport clamping
-    if (drawerOpen) {
-      const theme = resolveTheme(element);
-      const rect = trigger.getBoundingClientRect?.() ?? {
-        left: 0,
-        top: 0,
-        bottom: 28,
-        width: 280,
-      };
-      const vw = globalThis.innerWidth || 1280;
-      const vh = globalThis.innerHeight || 800;
-      const drawerW = Math.min(
-        460,
-        Math.max(280, Math.round(rect.width || 280)),
-        Math.max(200, vw - 16),
-      );
-      const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
-      const drawer = document.createElement('div');
-      drawer.className = 'mf-preset-drawer';
-      drawer.setAttribute('role', 'dialog');
-      drawer.setAttribute('aria-modal', 'true');
-      drawer.setAttribute('aria-label', 'Preset browser');
-      drawer.style.position = 'fixed';
-      drawer.style.left = `${left}px`;
-      drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
-      drawer.style.width = `${drawerW}px`;
-      drawer.style.maxWidth = 'calc(100vw - 16px)';
-      drawer.style.zIndex = '9999';
-      drawer.style.boxSizing = 'border-box';
-      drawer.style.background = `var(--mf-surface, ${theme.surfaces.panel})`;
-      drawer.style.border = `1px solid var(--mf-border-strong, ${theme.surfaces.borderStrong})`;
-      drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
-      drawer.style.padding = '8px';
-      drawer.style.boxShadow = '0 12px 32px rgba(0, 0, 0, 0.58)';
-      drawer.style.display = 'flex';
-      drawer.style.flexDirection = 'column';
-      drawer.style.gap = '6px';
+    const theme = resolveTheme(element);
+    const rect = trigger.getBoundingClientRect?.() ?? {
+      left: 0,
+      top: 0,
+      bottom: 28,
+      width: 280,
+    };
+    const vw = globalThis.innerWidth || 1280;
+    const vh = globalThis.innerHeight || 800;
+    const drawerW = Math.min(
+      460,
+      Math.max(280, Math.round(rect.width || 280)),
+      Math.max(200, vw - 16),
+    );
+    const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
+    const drawer = document.createElement('div');
+    drawer.className = 'mf-preset-drawer';
+    drawer.setAttribute('role', 'dialog');
+    drawer.setAttribute('aria-modal', 'true');
+    drawer.setAttribute('aria-label', 'Preset browser');
+    drawer.style.position = 'fixed';
+    drawer.style.left = `${left}px`;
+    drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
+    drawer.style.width = `${drawerW}px`;
+    drawer.style.maxWidth = 'calc(100vw - 16px)';
+    drawer.style.zIndex = '9999';
+    drawer.style.boxSizing = 'border-box';
+    drawer.style.background = `var(--mf-surface, ${theme.surfaces.panel})`;
+    drawer.style.border = `1px solid var(--mf-border-strong, ${theme.surfaces.borderStrong})`;
+    drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
+    drawer.style.padding = '8px';
+    drawer.style.boxShadow = '0 12px 32px rgba(0, 0, 0, 0.58)';
+    drawer.style.display = 'flex';
+    drawer.style.flexDirection = 'column';
+    drawer.style.gap = '6px';
 
-      const input = document.createElement('input');
-      input.type = 'search';
-      input.placeholder = 'Filter presets by name or category…';
-      input.value = search;
-      input.style.width = '100%';
-      input.style.boxSizing = 'border-box';
-      input.style.height = '24px';
-      input.style.padding = '0 8px';
-      input.style.background = `var(--mf-surface-well, ${theme.surfaces.well})`;
-      input.style.border = `1px solid var(--mf-border, ${theme.surfaces.border})`;
-      input.style.borderRadius = 'var(--mf-radius-control, 2px)';
-      input.style.color = `var(--mf-well-text, ${theme.ink.wellText ?? theme.ink.text})`;
-      input.style.fontSize = '11px';
-      input.style.outline = 'none';
-      input.addEventListener('input', () => {
-        search = input.value;
-        renderList();
+    const listId = `${uidPrefix}-list`;
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.placeholder = 'Filter presets by name or category…';
+    input.value = search;
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', listId);
+    input.style.width = '100%';
+    input.style.boxSizing = 'border-box';
+    input.style.height = '24px';
+    input.style.padding = '0 8px';
+    input.style.background = `var(--mf-surface-well, ${theme.surfaces.well})`;
+    input.style.border = `1px solid var(--mf-border, ${theme.surfaces.border})`;
+    input.style.borderRadius = 'var(--mf-radius-control, 2px)';
+    input.style.color = `var(--mf-well-text, ${theme.ink.wellText ?? theme.ink.text})`;
+    input.style.fontSize = '11px';
+    input.style.outline = 'none';
+
+    const cats = ['All', ...new Set(presets.map((p) => p.category))];
+    const catRow = document.createElement('div');
+    catRow.style.display = 'flex';
+    catRow.style.flexWrap = 'wrap';
+    catRow.style.gap = '4px';
+    for (const c of cats) {
+      const chip = mkBtn(c, `Category: ${c}`, () => {
+        activeCat = c;
+        renderDrawer();
       });
-
-      const cats = ['All', ...new Set(presets.map((p) => p.category))];
-      const catRow = document.createElement('div');
-      catRow.style.display = 'flex';
-      catRow.style.flexWrap = 'wrap';
-      catRow.style.gap = '4px';
-      for (const c of cats) {
-        const chip = mkBtn(c, `Category: ${c}`, () => {
-          activeCat = c;
-          render();
-        });
-        chip.style.height = '20px';
-        chip.style.fontSize = '10px';
-        if (activeCat === c) {
-          chip.style.background = 'var(--mf-accent)';
-          chip.style.color = 'var(--mf-accent-ink)';
-          chip.style.borderColor = 'var(--mf-accent)';
-        }
-        catRow.append(chip);
+      chip.style.height = '20px';
+      chip.style.fontSize = '10px';
+      if (activeCat === c) {
+        chip.style.background = 'var(--mf-accent)';
+        chip.style.color = 'var(--mf-accent-ink)';
+        chip.style.borderColor = 'var(--mf-accent)';
       }
-
-      const listEl = document.createElement('div');
-      listEl.style.display = 'flex';
-      listEl.style.flexDirection = 'column';
-      listEl.style.gap = '2px';
-      listEl.style.maxHeight = '180px';
-      listEl.style.overflowY = 'auto';
-
-      const renderList = () => {
-        listEl.replaceChildren();
-        const q = search.trim().toLowerCase();
-        const filtered = presets.filter((p) => {
-          if (activeCat !== 'All' && p.category !== activeCat) return false;
-          if (!q) return true;
-          return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
-        });
-        for (const p of filtered) {
-          const item = document.createElement('button');
-          item.type = 'button';
-          item.style.width = '100%';
-          item.style.boxSizing = 'border-box';
-          item.style.display = 'flex';
-          item.style.justifyContent = 'space-between';
-          item.style.alignItems = 'center';
-          item.style.padding = '5px 8px';
-          item.style.border = '1px solid transparent';
-          item.style.borderRadius = 'var(--mf-radius-control, 2px)';
-          const isCurrent = p.id === activeId;
-          item.style.background = isCurrent ? 'var(--mf-control-active)' : 'transparent';
-          item.style.color = 'var(--mf-text)';
-          item.style.fontSize = '11px';
-          item.style.cursor = 'pointer';
-          item.style.textAlign = 'left';
-          item.addEventListener('pointerenter', () => {
-            if (!isCurrent) item.style.background = 'var(--mf-control-hover)';
-          });
-          item.addEventListener('pointerleave', () => {
-            if (!isCurrent) item.style.background = 'transparent';
-          });
-          const n = document.createElement('span');
-          n.textContent = p.name;
-          n.style.fontWeight = isCurrent ? '700' : '500';
-          const tag = document.createElement('span');
-          tag.textContent = p.category;
-          tag.style.fontSize = '9.5px';
-          tag.style.color = isCurrent ? 'var(--mf-text)' : 'var(--mf-text-muted)';
-          tag.style.fontFamily = 'var(--mf-mono)';
-          item.append(n, tag);
-          item.addEventListener('click', () => {
-            activeId = p.id;
-            dirty = false;
-            drawerOpen = false;
-            render();
-            root.querySelector?.('.mf-preset-trigger')?.focus?.({ preventScroll: true });
-            getSharedAnnouncer(element).announce(`Preset: ${p.name}`);
-            onSelect(p);
-          });
-          listEl.append(item);
-        }
-      };
-
-      renderList();
-      drawer.append(input, catRow, listEl);
-      const portalHost = document.body ?? triggerWrap;
-      portalHost.append(drawer);
-      activeDrawer = drawer;
-      const measuredH = drawer.getBoundingClientRect?.().height || 0;
-      if (measuredH > 0) {
-        let top = Math.round(rect.bottom + 4);
-        if (top + measuredH > vh - 8) {
-          const above = Math.round(rect.top - measuredH - 4);
-          top = above >= 8 ? above : Math.max(8, vh - measuredH - 8);
-        }
-        drawer.style.top = `${top}px`;
-      }
-      cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
-        label: 'Preset browser',
-        onClose: () => {
-          drawerOpen = false;
-          render();
-          root.querySelector?.('.mf-preset-trigger')?.focus?.({ preventScroll: true });
-        },
-      });
-      if (typeof queueMicrotask === 'function') queueMicrotask(() => input.focus?.());
+      catRow.append(chip);
     }
+
+    const listEl = document.createElement('div');
+    listEl.id = listId;
+    listEl.setAttribute('role', 'listbox');
+    listEl.setAttribute('aria-label', 'Presets');
+    listEl.style.display = 'flex';
+    listEl.style.flexDirection = 'column';
+    listEl.style.gap = '2px';
+    listEl.style.maxHeight = '180px';
+    listEl.style.overflowY = 'auto';
+
+    let filtered = [];
+    let rowEls = [];
+    let highlightedIdx = -1;
+
+    const syncHighlight = (audition = false) => {
+      for (let i = 0; i < rowEls.length; i++) {
+        const elRow = rowEls[i];
+        const p = filtered[i];
+        const isCurrent = p.id === activeId;
+        const isHighlighted = i === highlightedIdx;
+        if (isCurrent) elRow.classList.add('is-active');
+        else elRow.classList.remove('is-active');
+        if (isHighlighted) elRow.classList.add('is-highlighted');
+        else elRow.classList.remove('is-highlighted');
+        elRow.setAttribute('aria-selected', String(isCurrent));
+        elRow.style.background = isCurrent
+          ? 'var(--mf-control-active)'
+          : isHighlighted
+            ? 'var(--mf-control-hover)'
+            : 'transparent';
+        elRow.style.borderColor = isHighlighted ? 'var(--mf-accent)' : 'transparent';
+      }
+      if (highlightedIdx >= 0 && highlightedIdx < rowEls.length) {
+        const activeRow = rowEls[highlightedIdx];
+        input.setAttribute('aria-activedescendant', activeRow.id);
+        activeRow.scrollIntoView?.({ block: 'nearest' });
+        if (audition) {
+          const picked = filtered[highlightedIdx];
+          if (picked && picked.id !== activeId) {
+            activeId = picked.id;
+            dirty = false;
+            syncBar();
+            getSharedAnnouncer(element).announce(`Preset: ${picked.name}`);
+            onSelect(picked);
+            // Refresh active row styles after live-audition
+            syncHighlight(false);
+          }
+        }
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    };
+
+    const renderList = () => {
+      listEl.replaceChildren();
+      rowEls = [];
+      const q = search.trim().toLowerCase();
+      filtered = presets.filter((p) => {
+        if (activeCat !== 'All' && p.category !== activeCat) return false;
+        if (!q) return true;
+        return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+      });
+      highlightedIdx = filtered.findIndex((p) => p.id === activeId);
+      if (highlightedIdx < 0 && filtered.length > 0) highlightedIdx = 0;
+      for (let i = 0; i < filtered.length; i++) {
+        const p = filtered[i];
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.id = `${uidPrefix}-opt-${i}`;
+        item.className = 'mf-preset-option';
+        item.setAttribute('role', 'option');
+        const isCurrent = p.id === activeId;
+        item.setAttribute('aria-selected', String(isCurrent));
+        item.style.width = '100%';
+        item.style.boxSizing = 'border-box';
+        item.style.display = 'flex';
+        item.style.justifyContent = 'space-between';
+        item.style.alignItems = 'center';
+        item.style.padding = '5px 8px';
+        item.style.border = '1px solid transparent';
+        item.style.borderRadius = 'var(--mf-radius-control, 2px)';
+        item.style.background = isCurrent ? 'var(--mf-control-active)' : 'transparent';
+        item.style.color = 'var(--mf-text)';
+        item.style.fontSize = '11px';
+        item.style.cursor = 'pointer';
+        item.style.textAlign = 'left';
+        item.addEventListener('pointerenter', () => {
+          highlightedIdx = i;
+          syncHighlight(false);
+        });
+        const n = document.createElement('span');
+        n.textContent = p.name;
+        n.style.fontWeight = isCurrent ? '700' : '500';
+        const tag = document.createElement('span');
+        tag.textContent = p.category;
+        tag.style.fontSize = '9.5px';
+        tag.style.color = isCurrent ? 'var(--mf-text)' : 'var(--mf-text-muted)';
+        tag.style.fontFamily = 'var(--mf-mono)';
+        item.append(n, tag);
+        item.addEventListener('click', () => {
+          selectPresetObj(p, { closeDrawer: true, restoreFocus: true });
+        });
+        rowEls.push(item);
+        listEl.append(item);
+      }
+      syncHighlight(false);
+    };
+
+    const handleDrawerKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        drawerOpen = false;
+        removeDrawer();
+        syncBar();
+        trigger.focus?.({ preventScroll: true });
+        return;
+      }
+      if (!filtered.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = (highlightedIdx + 1 + filtered.length) % filtered.length;
+        syncHighlight(true);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = (highlightedIdx - 1 + filtered.length) % filtered.length;
+        syncHighlight(true);
+        return;
+      }
+      if (e.key === 'Home' && e.target !== input) {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = 0;
+        syncHighlight(true);
+        return;
+      }
+      if (e.key === 'End' && e.target !== input) {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = filtered.length - 1;
+        syncHighlight(true);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        const picked = filtered[highlightedIdx] ?? filtered[0];
+        if (picked) {
+          const alreadyActive = picked.id === activeId;
+          drawerOpen = false;
+          removeDrawer();
+          syncBar();
+          trigger.focus?.({ preventScroll: true });
+          if (!alreadyActive) {
+            activeId = picked.id;
+            dirty = false;
+            syncBar();
+            getSharedAnnouncer(element).announce(`Preset: ${picked.name}`);
+            onSelect(picked);
+          }
+        }
+      }
+    };
+
+    input.addEventListener('input', () => {
+      search = input.value;
+      renderList();
+    });
+    input.addEventListener('keydown', handleDrawerKeyDown);
+    listEl.addEventListener('keydown', handleDrawerKeyDown);
+
+    renderList();
+    drawer.append(input, catRow, listEl);
+    const portalHost = document.body ?? triggerWrap;
+    portalHost.append(drawer);
+    activeDrawer = drawer;
+    const measuredH = drawer.getBoundingClientRect?.().height || 0;
+    if (measuredH > 0) {
+      let top = Math.round(rect.bottom + 4);
+      if (top + measuredH > vh - 8) {
+        const above = Math.round(rect.top - measuredH - 4);
+        top = above >= 8 ? above : Math.max(8, vh - measuredH - 8);
+      }
+      drawer.style.top = `${top}px`;
+    }
+    cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
+      label: 'Preset browser',
+      onClose: () => {
+        drawerOpen = false;
+        removeDrawer();
+        syncBar();
+        trigger.focus?.({ preventScroll: true });
+      },
+    });
+    if (typeof queueMicrotask === 'function') queueMicrotask(() => input.focus?.());
+  }
+
+  function render() {
+    syncBar();
+    if (drawerOpen) renderDrawer();
+    else removeDrawer();
   }
 
   const onDocPointer = (e) => {
     if (drawerOpen && !root.contains(e.target) && !activeDrawer?.contains?.(e.target)) {
       drawerOpen = false;
-      render();
+      removeDrawer();
+      syncBar();
     }
   };
   document.addEventListener?.('pointerdown', onDocPointer);
-  const unsub = onThemeChange(render);
+  const unsub = onThemeChange(() => {
+    syncBar();
+    if (drawerOpen) renderDrawer();
+  });
   render();
 
   return finishMount(
@@ -1643,22 +1871,24 @@ export function mountPresetBar(element, spec = {}) {
       },
       setActivePreset(id) {
         activeId = id;
-        render();
+        syncBar();
+        if (drawerOpen) renderDrawer();
       },
       setDirty(next) {
         dirty = Boolean(next);
-        render();
+        syncBar();
       },
       setSlot(next) {
         slot = next === 'B' ? 'B' : 'A';
-        render();
+        syncBar();
       },
       setHistoryState(state) {
         if (state?.canUndo !== undefined) canUndo = Boolean(state.canUndo);
         if (state?.canRedo !== undefined) canRedo = Boolean(state.canRedo);
-        render();
+        syncBar();
       },
       destroy() {
+        clearTimeout(typeaheadTimer);
         removeDrawer();
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsub();
@@ -1710,11 +1940,19 @@ export function mountThemeSwitcher(element, spec = {}) {
 
   let cleanupDialogFocus = null;
   let activeDrawer = null;
+  let drawerOptions = [];
+  let highlightedIdx = -1;
+  let typeaheadBuffer = '';
+  let typeaheadTimer = null;
+  const uidPrefix = `mf-ts-${Math.random().toString(36).slice(2, 8)}`;
+
   function removeDrawer() {
     cleanupDialogFocus?.();
     cleanupDialogFocus = null;
     activeDrawer?.remove?.();
     activeDrawer = null;
+    drawerOptions = [];
+    highlightedIdx = -1;
   }
 
   function syncActiveFromResolved() {
@@ -1729,181 +1967,397 @@ export function mountThemeSwitcher(element, spec = {}) {
     }
   }
 
-  function selectTheme(id) {
-    drawerOpen = false;
-    const applied = applyTheme(resolveTarget(), id);
-    root.querySelector?.('.mf-theme-switcher-trigger')?.focus?.({ preventScroll: true });
-    getSharedAnnouncer(element).announce(`Theme: ${activeName}`);
-    onChange(activeId, applied);
-    return applied;
+  // Persistent trigger button updated in-place so focus is NEVER lost when themes switch!
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'mf-theme-switcher-trigger';
+  trigger.setAttribute('role', 'combobox');
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.style.height = 'var(--mf-control-h, 24px)';
+  trigger.style.padding = '0 9px';
+  trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
+  trigger.style.border = '1px solid var(--mf-border)';
+  trigger.style.background = 'var(--mf-control)';
+  trigger.style.color = 'var(--mf-ink, var(--mf-text))';
+  trigger.style.display = 'inline-flex';
+  trigger.style.alignItems = 'center';
+  trigger.style.justifyContent = 'space-between';
+  trigger.style.gap = '6px';
+  trigger.style.cursor = 'pointer';
+  trigger.style.fontSize = 'var(--mf-type-value, 11.5px)';
+  trigger.style.fontFamily = 'var(--mf-font)';
+  trigger.style.boxSizing = 'border-box';
+
+  if (prefixLabel) {
+    const prefixEl = document.createElement('span');
+    prefixEl.className = 'mf-theme-switcher-prefix';
+    prefixEl.textContent = prefixLabel;
+    prefixEl.style.fontSize = 'var(--mf-type-label, 10.5px)';
+    prefixEl.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
+    trigger.append(prefixEl);
   }
 
-  function render() {
-    if (disposed) return;
-    removeDrawer();
-    root.replaceChildren();
-    syncActiveFromResolved();
+  const swatch = document.createElement('span');
+  swatch.className = 'mf-theme-switcher-swatch';
+  swatch.style.width = '7px';
+  swatch.style.height = '7px';
+  swatch.style.borderRadius = '50%';
+  swatch.style.flexShrink = '0';
 
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'mf-theme-switcher-trigger';
-    trigger.setAttribute('aria-haspopup', 'listbox');
+  const labelEl = document.createElement('span');
+  labelEl.className = 'mf-theme-switcher-label';
+  labelEl.style.fontWeight = '600';
+
+  const caret = document.createElement('span');
+  caret.className = 'mf-theme-switcher-caret';
+  caret.style.fontSize = '9.5px';
+  caret.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
+
+  trigger.append(swatch, labelEl, caret);
+  root.append(trigger);
+
+  function syncTriggerDisplay() {
+    syncActiveFromResolved();
     trigger.setAttribute('aria-expanded', String(drawerOpen));
     trigger.setAttribute(
       'aria-label',
       prefixLabel ? `${prefixLabel}: ${activeName}` : `Theme: ${activeName}`,
     );
     trigger.setAttribute('aria-valuetext', activeName);
-    trigger.style.height = 'var(--mf-control-h, 24px)';
-    trigger.style.padding = '0 9px';
-    trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
-    trigger.style.border = '1px solid var(--mf-border)';
-    trigger.style.background = 'var(--mf-control)';
-    trigger.style.color = 'var(--mf-ink, var(--mf-text))';
-    trigger.style.display = 'inline-flex';
-    trigger.style.alignItems = 'center';
-    trigger.style.justifyContent = 'space-between';
-    trigger.style.gap = '6px';
-    trigger.style.cursor = 'pointer';
-    trigger.style.fontSize = 'var(--mf-type-value, 11.5px)';
-    trigger.style.fontFamily = 'var(--mf-font)';
-    trigger.style.boxSizing = 'border-box';
+    swatch.style.background = activeTheme?.accent ?? 'var(--mf-accent)';
+    labelEl.textContent = activeName;
+    caret.textContent = drawerOpen ? '▴' : '▾';
+  }
 
-    if (prefixLabel) {
-      const prefixEl = document.createElement('span');
-      prefixEl.className = 'mf-theme-switcher-prefix';
-      prefixEl.textContent = prefixLabel;
-      prefixEl.style.fontSize = 'var(--mf-type-label, 10.5px)';
-      prefixEl.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
-      trigger.append(prefixEl);
+  function selectTheme(id, { closeDrawer = true, restoreFocus = true } = {}) {
+    if (closeDrawer) {
+      drawerOpen = false;
+      removeDrawer();
+    }
+    const applied = applyTheme(resolveTarget(), id);
+    syncTriggerDisplay();
+    if (restoreFocus) trigger.focus?.({ preventScroll: true });
+    getSharedAnnouncer(element).announce(`Theme: ${activeName}`);
+    onChange(activeId, applied);
+    return applied;
+  }
+
+  function stepTheme(delta) {
+    if (!themes.length) return;
+    const curIdx = Math.max(
+      0,
+      themes.findIndex((t) => t.id === activeId),
+    );
+    const next = themes[(curIdx + delta + themes.length) % themes.length];
+    selectTheme(next.id, { closeDrawer: true, restoreFocus: true });
+  }
+
+  function findTypeaheadThemeIndex(key, startIdx) {
+    if (key.length !== 1 || !/\S/.test(key) || !themes.length) return -1;
+    clearTimeout(typeaheadTimer);
+    typeaheadBuffer += key.toLowerCase();
+    typeaheadTimer = setTimeout(() => {
+      typeaheadBuffer = '';
+      typeaheadTimer = null;
+    }, 500);
+    const base = Math.max(0, startIdx);
+    for (let offset = 1; offset <= themes.length; offset++) {
+      const idx = (base + offset) % themes.length;
+      if (themes[idx].name.toLowerCase().startsWith(typeaheadBuffer)) return idx;
+    }
+    return -1;
+  }
+
+  function syncDrawerHighlight(focusOption = false) {
+    if (!activeDrawer || !drawerOptions.length) return;
+    for (let i = 0; i < drawerOptions.length; i++) {
+      const opt = drawerOptions[i];
+      const item = themes[i];
+      const isCurrent = item?.id === activeId;
+      const isHighlighted = i === highlightedIdx;
+      if (isCurrent) opt.classList.add('is-active');
+      else opt.classList.remove('is-active');
+      if (isHighlighted) opt.classList.add('is-highlighted');
+      else opt.classList.remove('is-highlighted');
+      opt.setAttribute('aria-selected', String(isCurrent));
+      opt.style.background = isCurrent
+        ? 'var(--mf-accent)'
+        : isHighlighted
+          ? 'var(--mf-control-hover)'
+          : 'transparent';
+      opt.style.color = isCurrent ? 'var(--mf-accent-ink)' : 'var(--mf-panel-text, var(--mf-text))';
+      opt.style.borderColor = isHighlighted ? 'var(--mf-accent)' : 'transparent';
+      opt.style.fontWeight = isCurrent ? '700' : '500';
+    }
+    if (highlightedIdx >= 0 && highlightedIdx < drawerOptions.length) {
+      const activeOpt = drawerOptions[highlightedIdx];
+      activeDrawer.setAttribute('aria-activedescendant', activeOpt.id);
+      trigger.setAttribute('aria-activedescendant', activeOpt.id);
+      activeOpt.scrollIntoView?.({ block: 'nearest' });
+      if (focusOption) activeOpt.focus?.({ preventScroll: true });
+    }
+  }
+
+  function openDrawer() {
+    if (disposed) return;
+    drawerOpen = true;
+    syncTriggerDisplay();
+    renderDrawer();
+  }
+
+  function closeDrawer(restoreFocus = true) {
+    drawerOpen = false;
+    removeDrawer();
+    trigger.removeAttribute?.('aria-activedescendant');
+    syncTriggerDisplay();
+    if (restoreFocus) trigger.focus?.({ preventScroll: true });
+  }
+
+  trigger.addEventListener('click', () => {
+    if (drawerOpen) closeDrawer(true);
+    else openDrawer();
+  });
+
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!drawerOpen) openDrawer();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepTheme(1);
+      return;
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepTheme(-1);
+      return;
+    }
+    if (e.key === 'Home' && themes.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectTheme(themes[0].id, { closeDrawer: true, restoreFocus: true });
+      return;
+    }
+    if (e.key === 'End' && themes.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectTheme(themes[themes.length - 1].id, { closeDrawer: true, restoreFocus: true });
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (drawerOpen) closeDrawer(true);
+      else openDrawer();
+      return;
+    }
+    if (e.key === 'Escape' && drawerOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDrawer(true);
+      return;
+    }
+    if (!drawerOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const curIdx = themes.findIndex((t) => t.id === activeId);
+      const hit = findTypeaheadThemeIndex(e.key, curIdx);
+      if (hit >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectTheme(themes[hit].id, { closeDrawer: true, restoreFocus: true });
+      }
+    }
+  });
+
+  function renderDrawer() {
+    if (disposed) return;
+    removeDrawer();
+    if (!drawerOpen) return;
+
+    const rect = trigger.getBoundingClientRect?.() ?? {
+      left: 0,
+      top: 0,
+      bottom: 28,
+      width: 180,
+    };
+    const vw = globalThis.innerWidth || 1280;
+    const vh = globalThis.innerHeight || 800;
+    const drawerW = Math.min(
+      280,
+      Math.max(180, Math.round(rect.width || 180)),
+      Math.max(140, vw - 16),
+    );
+    const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
+
+    const drawer = document.createElement('div');
+    drawer.id = `${uidPrefix}-listbox`;
+    drawer.className = 'mf-theme-switcher-drawer';
+    drawer.tabIndex = -1;
+    drawer.setAttribute('role', 'listbox');
+    drawer.setAttribute('aria-label', prefixLabel || 'Theme');
+    drawer.style.position = 'fixed';
+    drawer.style.left = `${left}px`;
+    drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
+    drawer.style.width = `${drawerW}px`;
+    drawer.style.maxHeight = '260px';
+    drawer.style.overflowY = 'auto';
+    drawer.style.zIndex = '9999';
+    drawer.style.boxSizing = 'border-box';
+    drawer.style.background = `var(--mf-surface-elevated, ${activeTheme.surfaces.elevated})`;
+    drawer.style.border = `1px solid var(--mf-border-strong, ${activeTheme.surfaces.borderStrong})`;
+    drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
+    drawer.style.padding = '4px';
+    drawer.style.boxShadow = 'var(--mf-float-shadow, 0 10px 28px rgba(0, 0, 0, 0.58))';
+    drawer.style.display = 'flex';
+    drawer.style.flexDirection = 'column';
+    drawer.style.gap = '2px';
+
+    drawerOptions = [];
+    for (let i = 0; i < themes.length; i++) {
+      const item = themes[i];
+      const isCurrent = item.id === activeId;
+      const opt = document.createElement('button');
+      opt.type = 'button';
+      opt.id = `${uidPrefix}-opt-${i}`;
+      opt.className = isCurrent ? 'mf-theme-switcher-option is-active' : 'mf-theme-switcher-option';
+      opt.setAttribute('role', 'option');
+      opt.setAttribute('aria-selected', String(isCurrent));
+      opt.dataset.themeId = item.id;
+      opt.style.width = '100%';
+      opt.style.display = 'flex';
+      opt.style.alignItems = 'center';
+      opt.style.justifyContent = 'space-between';
+      opt.style.gap = '8px';
+      opt.style.padding = '4px 7px';
+      opt.style.border = '1px solid transparent';
+      opt.style.borderRadius = 'var(--mf-radius-control, 2px)';
+      opt.style.background = isCurrent ? 'var(--mf-accent)' : 'transparent';
+      opt.style.color = isCurrent ? 'var(--mf-accent-ink)' : 'var(--mf-panel-text, var(--mf-text))';
+      opt.style.fontSize = 'var(--mf-type-value, 11.5px)';
+      opt.style.fontWeight = isCurrent ? '700' : '500';
+      opt.style.cursor = 'pointer';
+      opt.style.textAlign = 'left';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = item.name;
+      const modeSpan = document.createElement('span');
+      modeSpan.textContent = item.mode;
+      modeSpan.style.fontSize = 'var(--mf-type-caption, 9.5px)';
+      modeSpan.style.fontFamily = 'var(--mf-mono)';
+      modeSpan.style.opacity = isCurrent ? '0.9' : '0.68';
+      opt.append(nameSpan, modeSpan);
+      opt.addEventListener('pointerenter', () => {
+        highlightedIdx = i;
+        syncDrawerHighlight(false);
+      });
+      opt.addEventListener('click', () => selectTheme(item.id));
+      drawerOptions.push(opt);
+      drawer.append(opt);
     }
 
-    const swatch = document.createElement('span');
-    swatch.className = 'mf-theme-switcher-swatch';
-    swatch.style.width = '7px';
-    swatch.style.height = '7px';
-    swatch.style.borderRadius = '50%';
-    swatch.style.background = activeTheme?.accent ?? 'var(--mf-accent)';
-    swatch.style.flexShrink = '0';
-
-    const labelEl = document.createElement('span');
-    labelEl.className = 'mf-theme-switcher-label';
-    labelEl.textContent = activeName;
-    labelEl.style.fontWeight = '600';
-
-    const caret = document.createElement('span');
-    caret.className = 'mf-theme-switcher-caret';
-    caret.textContent = drawerOpen ? '▴' : '▾';
-    caret.style.fontSize = '9.5px';
-    caret.style.color = 'var(--mf-ink-muted, var(--mf-text-muted))';
-
-    trigger.append(swatch, labelEl, caret);
-    trigger.addEventListener('click', () => {
-      drawerOpen = !drawerOpen;
-      render();
-    });
-    root.append(trigger);
-
-    if (drawerOpen) {
-      const rect = trigger.getBoundingClientRect?.() ?? {
-        left: 0,
-        top: 0,
-        bottom: 28,
-        width: 180,
-      };
-      const vw = globalThis.innerWidth || 1280;
-      const vh = globalThis.innerHeight || 800;
-      const drawerW = Math.min(
-        280,
-        Math.max(180, Math.round(rect.width || 180)),
-        Math.max(140, vw - 16),
-      );
-      const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
-
-      const drawer = document.createElement('div');
-      drawer.className = 'mf-theme-switcher-drawer';
-      drawer.setAttribute('role', 'listbox');
-      drawer.setAttribute('aria-label', prefixLabel || 'Theme');
-      drawer.style.position = 'fixed';
-      drawer.style.left = `${left}px`;
-      drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
-      drawer.style.width = `${drawerW}px`;
-      drawer.style.maxHeight = '260px';
-      drawer.style.overflowY = 'auto';
-      drawer.style.zIndex = '9999';
-      drawer.style.boxSizing = 'border-box';
-      drawer.style.background = `var(--mf-surface-elevated, ${activeTheme.surfaces.elevated})`;
-      drawer.style.border = `1px solid var(--mf-border-strong, ${activeTheme.surfaces.borderStrong})`;
-      drawer.style.borderRadius = 'var(--mf-radius-card, 3px)';
-      drawer.style.padding = '4px';
-      drawer.style.boxShadow = 'var(--mf-float-shadow, 0 10px 28px rgba(0, 0, 0, 0.58))';
-      drawer.style.display = 'flex';
-      drawer.style.flexDirection = 'column';
-      drawer.style.gap = '2px';
-
-      for (const item of themes) {
-        const isCurrent = item.id === activeId;
-        const opt = document.createElement('button');
-        opt.type = 'button';
-        opt.className = isCurrent
-          ? 'mf-theme-switcher-option is-active'
-          : 'mf-theme-switcher-option';
-        opt.setAttribute('role', 'option');
-        opt.setAttribute('aria-selected', String(isCurrent));
-        opt.dataset.themeId = item.id;
-        opt.style.width = '100%';
-        opt.style.display = 'flex';
-        opt.style.alignItems = 'center';
-        opt.style.justifyContent = 'space-between';
-        opt.style.gap = '8px';
-        opt.style.padding = '4px 7px';
-        opt.style.border = '1px solid transparent';
-        opt.style.borderRadius = 'var(--mf-radius-control, 2px)';
-        opt.style.background = isCurrent ? 'var(--mf-accent)' : 'transparent';
-        opt.style.color = isCurrent
-          ? 'var(--mf-accent-ink)'
-          : 'var(--mf-panel-text, var(--mf-text))';
-        opt.style.fontSize = 'var(--mf-type-value, 11.5px)';
-        opt.style.fontWeight = isCurrent ? '700' : '500';
-        opt.style.cursor = 'pointer';
-        opt.style.textAlign = 'left';
-
-        const nameSpan = document.createElement('span');
-        nameSpan.textContent = item.name;
-        const modeSpan = document.createElement('span');
-        modeSpan.textContent = item.mode;
-        modeSpan.style.fontSize = 'var(--mf-type-caption, 9.5px)';
-        modeSpan.style.fontFamily = 'var(--mf-mono)';
-        modeSpan.style.opacity = isCurrent ? '0.9' : '0.68';
-        opt.append(nameSpan, modeSpan);
-        opt.addEventListener('click', () => selectTheme(item.id));
-        drawer.append(opt);
+    drawer.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDrawer(true);
+        return;
       }
+      if (!themes.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = (highlightedIdx + 1 + themes.length) % themes.length;
+        syncDrawerHighlight(true);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = (highlightedIdx - 1 + themes.length) % themes.length;
+        syncDrawerHighlight(true);
+        return;
+      }
+      if (e.key === 'Home') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = 0;
+        syncDrawerHighlight(true);
+        return;
+      }
+      if (e.key === 'End') {
+        e.preventDefault();
+        e.stopPropagation();
+        highlightedIdx = themes.length - 1;
+        syncDrawerHighlight(true);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        const picked = themes[highlightedIdx];
+        if (picked) selectTheme(picked.id, { closeDrawer: true, restoreFocus: true });
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const hit = findTypeaheadThemeIndex(e.key, highlightedIdx);
+        if (hit >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          highlightedIdx = hit;
+          syncDrawerHighlight(true);
+        }
+      }
+    });
 
-      const portalHost = document.body ?? root;
-      portalHost.append(drawer);
-      activeDrawer = drawer;
-      cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
-        label: prefixLabel || 'Theme',
-        onClose: () => {
-          drawerOpen = false;
-          render();
-          root.querySelector?.('.mf-theme-switcher-trigger')?.focus?.({ preventScroll: true });
-        },
-      });
+    const portalHost = document.body ?? root;
+    portalHost.append(drawer);
+    activeDrawer = drawer;
+    highlightedIdx = Math.max(
+      0,
+      themes.findIndex((t) => t.id === activeId),
+    );
+    syncDrawerHighlight(false);
+    cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
+      label: prefixLabel || 'Theme',
+      onClose: () => closeDrawer(true),
+    });
+    const activeOpt = drawerOptions[highlightedIdx];
+    if (activeOpt) activeOpt.focus?.({ preventScroll: true });
+    else drawer.focus?.({ preventScroll: true });
+  }
+
+  function render() {
+    if (disposed) return;
+    syncTriggerDisplay();
+    if (drawerOpen) {
+      if (activeDrawer) syncDrawerHighlight(false);
+      else renderDrawer();
+    } else {
+      removeDrawer();
     }
   }
 
   const onDocPointer = (e) => {
     if (drawerOpen && !root.contains?.(e.target) && !activeDrawer?.contains?.(e.target)) {
-      drawerOpen = false;
-      render();
+      closeDrawer(false);
     }
   };
   document.addEventListener?.('pointerdown', onDocPointer);
   const unsubTheme = onThemeChange(() => {
     if (disposed) return;
-    render();
+    syncTriggerDisplay();
+    if (drawerOpen && activeDrawer) {
+      highlightedIdx = Math.max(
+        0,
+        themes.findIndex((t) => t.id === activeId),
+      );
+      syncDrawerHighlight(false);
+    }
   });
   render();
 
@@ -1913,22 +2367,18 @@ export function mountThemeSwitcher(element, spec = {}) {
       getThemeId: () => activeId,
       getThemeLabel: () => activeName,
       setTheme(id) {
-        return selectTheme(id);
+        return selectTheme(id, { closeDrawer: true, restoreFocus: false });
       },
       setThemes(next) {
         themes = normalizeThemes(next);
-        render();
+        syncTriggerDisplay();
+        if (drawerOpen) renderDrawer();
       },
-      open() {
-        drawerOpen = true;
-        render();
-      },
-      close() {
-        drawerOpen = false;
-        render();
-      },
+      open: openDrawer,
+      close: () => closeDrawer(false),
       destroy() {
         disposed = true;
+        clearTimeout(typeaheadTimer);
         removeDrawer();
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsubTheme();

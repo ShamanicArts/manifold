@@ -2187,3 +2187,11 @@ body.mf-app {
   border-color: transparent;
   box-shadow: none;
 }
+
+.mf-theme-switcher-trigger:focus-visible,
+.mf-theme-switcher-option:focus-visible,
+.mf-preset-trigger:focus-visible,
+.mf-preset-option:focus-visible {
+  outline: 2px solid var(--mf-accent);
+  outline-offset: 1px;
+}
