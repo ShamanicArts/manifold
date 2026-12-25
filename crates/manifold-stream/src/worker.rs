@@ -1,6 +1,7 @@
 //! Dedicated off-audio I/O worker servicing playback prefetch and recording flush
 //! handles over lock-free SPSC rings.
 
+use std::cell::UnsafeCell;
 use std::io;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -62,9 +63,139 @@ impl PlaybackShared {
     }
 }
 
-struct RecordShared {
+const RECORD_GAP_RING_CAPACITY: usize = 128;
+
+/// Contiguous dropped-frame span recorded when a recording ring overruns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordGap {
+    /// Absolute timeline frame offset where zero silence was substituted.
+    pub start_frame: u64,
+    /// Number of dropped frames filled with zero silence.
+    pub frames: u64,
+}
+
+/// Summary returned when finalizing a [`RecordStream`] with gap reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordSummary {
+    pub frames_written: u64,
+    pub overruns: u64,
+    pub dropped_frames: u64,
+    pub gaps: Vec<RecordGap>,
+    pub gaps_overflowed: bool,
+}
+
+fn push_coalesced_gap(gaps: &mut Vec<RecordGap>, gap: RecordGap) {
+    if gap.frames == 0 {
+        return;
+    }
+    if let Some(last) = gaps.last_mut() {
+        let last_end = last.start_frame.saturating_add(last.frames);
+        if gap.start_frame <= last_end {
+            let gap_end = gap.start_frame.saturating_add(gap.frames);
+            if gap_end > last_end {
+                last.frames = last.frames.saturating_add(gap_end - last_end);
+            }
+            return;
+        }
+    }
+    gaps.push(gap);
+}
+
+struct GapRing {
+    slots: Box<[UnsafeCell<RecordGap>]>,
+    mask: usize,
+    read_pos: AtomicUsize,
+    write_pos: AtomicUsize,
+    overflowed: AtomicBool,
+}
+
+// SAFETY: `GapRing` is strictly single-producer (`RecordStream`) and
+// single-consumer (`RecordJob` on the I/O worker). Only the producer writes to
+// `slots[write_pos & mask]` before publishing `write_pos` with Release
+// ordering; the consumer reads `slots[read_pos & mask]` after Acquire-loading
+// `write_pos` and publishes `read_pos` with Release ordering.
+unsafe impl Send for GapRing {}
+unsafe impl Sync for GapRing {}
+
+impl GapRing {
+    fn new() -> Self {
+        let mut slots = Vec::with_capacity(RECORD_GAP_RING_CAPACITY);
+        slots.extend((0..RECORD_GAP_RING_CAPACITY).map(|_| {
+            UnsafeCell::new(RecordGap {
+                start_frame: 0,
+                frames: 0,
+            })
+        }));
+        Self {
+            slots: slots.into_boxed_slice(),
+            mask: RECORD_GAP_RING_CAPACITY - 1,
+            read_pos: AtomicUsize::new(0),
+            write_pos: AtomicUsize::new(0),
+            overflowed: AtomicBool::new(false),
+        }
+    }
+
+    fn try_push(&self, gap: RecordGap) -> bool {
+        let write = self.write_pos.load(Ordering::Relaxed);
+        let read = self.read_pos.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= self.slots.len() {
+            return false;
+        }
+        // SAFETY: SPSC producer exclusively owns `slots[write & mask]` while
+        // `write - read < capacity`.
+        unsafe {
+            *self.slots[write & self.mask].get() = gap;
+        }
+        self.write_pos
+            .store(write.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    fn try_pop_into_recorded(&self, recorded: &Mutex<Vec<RecordGap>>) -> Option<RecordGap> {
+        let read = self.read_pos.load(Ordering::Relaxed);
+        let write = self.write_pos.load(Ordering::Acquire);
+        if read == write {
+            return None;
+        }
+        // SAFETY: SPSC consumer exclusively reads `slots[read & mask]` while
+        // `read != write`.
+        let gap = unsafe { *self.slots[read & self.mask].get() };
+        {
+            let mut guard = lock_gaps(recorded);
+            push_coalesced_gap(&mut guard, gap);
+        }
+        self.read_pos.store(read.wrapping_add(1), Ordering::Release);
+        Some(gap)
+    }
+
+    fn has_pending(&self) -> bool {
+        self.read_pos.load(Ordering::Relaxed) != self.write_pos.load(Ordering::Acquire)
+    }
+
+    fn snapshot_unread_from_producer(&self, out: &mut Vec<RecordGap>) {
+        let mut read = self.read_pos.load(Ordering::Acquire);
+        let write = self.write_pos.load(Ordering::Relaxed);
+        while read != write {
+            // SAFETY: Called only with `&RecordStream` (sole producer), so no
+            // concurrent writes to `slots` can occur; the consumer only reads.
+            let gap = unsafe { *self.slots[read & self.mask].get() };
+            push_coalesced_gap(out, gap);
+            read = read.wrapping_add(1);
+        }
+    }
+}
+
+fn lock_gaps(gaps: &Mutex<Vec<RecordGap>>) -> MutexGuard<'_, Vec<RecordGap>> {
+    gaps.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) struct RecordShared {
     overruns: AtomicU64,
+    frames_dropped: AtomicU64,
+    frames_submitted: AtomicU64,
     frames_written_to_disk: AtomicU64,
+    gap_ring: GapRing,
+    recorded_gaps: Mutex<Vec<RecordGap>>,
     closed: AtomicBool,
     dropped: AtomicBool,
 }
@@ -73,10 +204,22 @@ impl RecordShared {
     fn new() -> Self {
         Self {
             overruns: AtomicU64::new(0),
+            frames_dropped: AtomicU64::new(0),
+            frames_submitted: AtomicU64::new(0),
             frames_written_to_disk: AtomicU64::new(0),
+            gap_ring: GapRing::new(),
+            recorded_gaps: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             dropped: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn dropped_frames(&self) -> u64 {
+        self.frames_dropped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn recorded_gaps_snapshot(&self) -> Vec<RecordGap> {
+        lock_gaps(&self.recorded_gaps).clone()
     }
 }
 
@@ -103,6 +246,7 @@ struct RecordJob {
     channels: usize,
     memory_bytes: usize,
     frames_written: u64,
+    pending_gap: Option<RecordGap>,
     error: Option<StreamError>,
 }
 
@@ -116,7 +260,8 @@ enum WorkerCommand {
     Record(RecordJob),
     FinishRecord {
         id: u64,
-        reply: Sender<Result<u64, StreamError>>,
+        deferred_gap: Option<RecordGap>,
+        reply: Sender<Result<RecordSummary, StreamError>>,
     },
 }
 
@@ -318,6 +463,7 @@ impl StreamIoWorker {
             channels,
             memory_bytes: total_bytes,
             frames_written: 0,
+            pending_gap: None,
             error: None,
         };
         let stream = RecordStream {
@@ -327,6 +473,8 @@ impl StreamIoWorker {
             shared,
             worker: Arc::clone(&self.shared),
             memory_bytes: total_bytes,
+            frames_submitted: 0,
+            deferred_gap: None,
             finishing: false,
         };
         {
@@ -341,11 +489,22 @@ impl StreamIoWorker {
         Ok(stream)
     }
 
-    /// Stops accepting writes for `stream`, drains every remaining ring frame to
-    /// its backend, finalizes the backend, and reclaims the memory budget.
-    pub fn finish_record(mut stream: RecordStream) -> Result<u64, StreamError> {
+    /// Stops accepting writes for `stream`, drains every remaining ring frame
+    /// and silence gap to its backend, finalizes the backend, and reclaims the
+    /// memory budget.
+    pub fn finish_record(stream: RecordStream) -> Result<u64, StreamError> {
+        Self::finish_record_with_summary(stream).map(|summary| summary.frames_written)
+    }
+
+    /// Stops accepting writes for `stream`, drains every remaining ring frame
+    /// and silence gap to its backend, finalizes the backend, reclaims the
+    /// memory budget, and returns the complete [`RecordSummary`].
+    pub fn finish_record_with_summary(
+        mut stream: RecordStream,
+    ) -> Result<RecordSummary, StreamError> {
         stream.finishing = true;
         let id = stream.id;
+        let deferred_gap = stream.deferred_gap.take();
         let worker = Arc::clone(&stream.worker);
 
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -356,6 +515,7 @@ impl StreamIoWorker {
             }
             queue.commands.push(WorkerCommand::FinishRecord {
                 id,
+                deferred_gap,
                 reply: reply_tx,
             });
         }
@@ -562,6 +722,8 @@ pub struct RecordStream {
     shared: Arc<RecordShared>,
     worker: Arc<WorkerShared>,
     memory_bytes: usize,
+    frames_submitted: u64,
+    deferred_gap: Option<RecordGap>,
     finishing: bool,
 }
 
@@ -570,8 +732,14 @@ impl RecordStream {
         self.format
     }
 
+    pub(crate) fn shared(&self) -> Arc<RecordShared> {
+        Arc::clone(&self.shared)
+    }
+
     /// Pushes up to `frames` planar frames into the recording ring. Increments
-    /// `overruns` when the ring cannot accept the whole block.
+    /// `overruns` and records an exact dropped-frame gap when the ring cannot
+    /// accept the whole block so the I/O worker substitutes silence at the
+    /// exact timeline offset.
     pub fn write_planar(&mut self, input: &[&[f32]], frames: usize) -> usize {
         let channels = usize::from(self.format.channels);
         if channels == 0 || input.len() != channels || frames == 0 {
@@ -582,15 +750,90 @@ impl RecordStream {
         if requested == 0 {
             return 0;
         }
+        self.flush_deferred_gap();
         let written = self.producer.push_planar(input, requested);
         if written < requested {
+            let dropped = (requested - written) as u64;
+            let gap = RecordGap {
+                start_frame: self.frames_submitted.saturating_add(written as u64),
+                frames: dropped,
+            };
             self.shared.overruns.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .frames_dropped
+                .fetch_add(dropped, Ordering::Relaxed);
+            self.record_gap(gap);
         }
+        self.frames_submitted = self.frames_submitted.saturating_add(requested as u64);
+        self.shared
+            .frames_submitted
+            .store(self.frames_submitted, Ordering::Release);
         written
+    }
+
+    fn flush_deferred_gap(&mut self) {
+        if let Some(pending) = self.deferred_gap
+            && self.shared.gap_ring.try_push(pending)
+        {
+            self.deferred_gap = None;
+        }
+    }
+
+    fn record_gap(&mut self, gap: RecordGap) {
+        if let Some(pending) = &mut self.deferred_gap {
+            let pending_end = pending.start_frame.saturating_add(pending.frames);
+            if pending_end == gap.start_frame {
+                pending.frames = pending.frames.saturating_add(gap.frames);
+                self.flush_deferred_gap();
+                return;
+            }
+            let pending_copy = *pending;
+            if self.shared.gap_ring.try_push(pending_copy) {
+                self.deferred_gap = None;
+            } else {
+                self.shared
+                    .gap_ring
+                    .overflowed
+                    .store(true, Ordering::Release);
+                return;
+            }
+        }
+        if !self.shared.gap_ring.try_push(gap) {
+            self.deferred_gap = Some(gap);
+        }
     }
 
     pub fn overruns(&self) -> u64 {
         self.shared.overruns.load(Ordering::Relaxed)
+    }
+
+    /// Total frames dropped due to recording ring overruns (filled with zero
+    /// silence on disk to preserve absolute timeline alignment).
+    pub fn dropped_frames(&self) -> u64 {
+        self.shared.frames_dropped.load(Ordering::Relaxed)
+    }
+
+    /// Total frames submitted to [`Self::write_planar`] (accepted + dropped).
+    pub fn frames_submitted(&self) -> u64 {
+        self.shared.frames_submitted.load(Ordering::Acquire)
+    }
+
+    /// True if more non-contiguous overrun gaps occurred than the fixed-capacity
+    /// lock-free gap ring could queue before the I/O worker drained it.
+    pub fn gaps_overflowed(&self) -> bool {
+        self.shared.gap_ring.overflowed.load(Ordering::Acquire)
+    }
+
+    /// Snapshot of all dropped-frame gaps observed so far (off-audio inspection).
+    pub fn gaps(&self) -> Vec<RecordGap> {
+        let mut gaps = lock_gaps(&self.shared.recorded_gaps).clone();
+        self.shared
+            .gap_ring
+            .snapshot_unread_from_producer(&mut gaps);
+        if let Some(pending) = self.deferred_gap {
+            push_coalesced_gap(&mut gaps, pending);
+        }
+        gaps
     }
 
     pub fn frames_written_to_disk(&self) -> u64 {
@@ -605,6 +848,7 @@ impl RecordStream {
 impl Drop for RecordStream {
     fn drop(&mut self) {
         if !self.finishing {
+            self.flush_deferred_gap();
             self.shared.dropped.store(true, Ordering::Release);
         }
     }
@@ -680,13 +924,17 @@ fn handle_command(
     match command {
         WorkerCommand::Playback(job) => playback.push(job),
         WorkerCommand::Record(job) => records.push(job),
-        WorkerCommand::FinishRecord { id, reply } => {
+        WorkerCommand::FinishRecord {
+            id,
+            deferred_gap,
+            reply,
+        } => {
             let Some(position) = records.iter().position(|job| job.id == id) else {
                 let _ = reply.send(Err(StreamError::Closed));
                 return;
             };
             let mut job = records.swap_remove(position);
-            let result = finish_record_job(&mut job, shared);
+            let result = finish_record_job(&mut job, deferred_gap, shared);
             let bytes = job.memory_bytes;
             drop(job);
             reclaim_memory(shared, bytes);
@@ -865,6 +1113,46 @@ fn fill_playback(job: &mut PlaybackJob, chunk_frames: usize) {
     }
 }
 
+fn write_silence_frames(
+    job: &mut RecordJob,
+    frames_to_write: u64,
+    max_frames: usize,
+) -> (u64, bool) {
+    let channels = job.channels;
+    let mut remaining = frames_to_write;
+    let mut wrote_any = false;
+    while remaining > 0 {
+        let chunk = usize::try_from(remaining)
+            .unwrap_or(max_frames)
+            .min(max_frames);
+        let sample_count = chunk * channels;
+        job.scratch[..sample_count].fill(0.0);
+        match job.backend.write_interleaved(&job.scratch[..sample_count]) {
+            Ok(written) => {
+                if written != chunk {
+                    job.error = Some(StreamError::Io(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "stream backend performed a short write",
+                    )));
+                    break;
+                }
+                let written_u64 = written as u64;
+                job.frames_written += written_u64;
+                job.shared
+                    .frames_written_to_disk
+                    .fetch_add(written_u64, Ordering::Relaxed);
+                remaining -= written_u64;
+                wrote_any = true;
+            }
+            Err(err) => {
+                job.error = Some(err);
+                break;
+            }
+        }
+    }
+    (remaining, wrote_any)
+}
+
 fn drain_record(job: &mut RecordJob, chunk_frames: usize) {
     if job.error.is_some() {
         return;
@@ -880,8 +1168,53 @@ fn drain_record(job: &mut RecordJob, chunk_frames: usize) {
     }
     let mut wrote_any = false;
     loop {
+        // Acquire-load available PCM frames before inspecting the gap ring so
+        // any overrun gap recorded prior to later PCM frames is visible before
+        // we pop past that gap's timeline start_frame.
+        let avail_pcm = job.consumer.len_frames();
+        if job.pending_gap.is_none() {
+            job.pending_gap = job
+                .shared
+                .gap_ring
+                .try_pop_into_recorded(&job.shared.recorded_gaps);
+        }
+
+        if let Some(gap) = job.pending_gap
+            && job.frames_written >= gap.start_frame
+        {
+            let (remaining, wrote) = write_silence_frames(job, gap.frames, max_frames);
+            wrote_any |= wrote;
+            if remaining == 0 {
+                job.pending_gap = None;
+            } else {
+                job.pending_gap = Some(RecordGap {
+                    start_frame: job.frames_written,
+                    frames: remaining,
+                });
+                break;
+            }
+            if job.error.is_some() {
+                break;
+            }
+            continue;
+        }
+
+        if avail_pcm == 0 {
+            break;
+        }
+
+        let mut want = avail_pcm.min(max_frames);
+        if let Some(gap) = job.pending_gap {
+            let until_gap = usize::try_from(gap.start_frame.saturating_sub(job.frames_written))
+                .unwrap_or(usize::MAX);
+            want = want.min(until_gap);
+        }
+        if want == 0 {
+            continue;
+        }
+
         let got = {
-            let buf = &mut job.scratch[..max_frames * channels];
+            let buf = &mut job.scratch[..want * channels];
             job.consumer.pop_interleaved(buf)
         };
         if got == 0 {
@@ -911,9 +1244,6 @@ fn drain_record(job: &mut RecordJob, chunk_frames: usize) {
                 break;
             }
         }
-        if got < max_frames {
-            break;
-        }
     }
     if wrote_any
         && job.error.is_none()
@@ -923,21 +1253,47 @@ fn drain_record(job: &mut RecordJob, chunk_frames: usize) {
     }
 }
 
-fn finish_record_job(job: &mut RecordJob, shared: &WorkerShared) -> Result<u64, StreamError> {
+fn has_pending_record_work(job: &RecordJob) -> bool {
+    job.consumer.len_frames() > 0 || job.pending_gap.is_some() || job.shared.gap_ring.has_pending()
+}
+
+fn finish_record_job(
+    job: &mut RecordJob,
+    deferred_gap: Option<RecordGap>,
+    shared: &WorkerShared,
+) -> Result<RecordSummary, StreamError> {
     let chunk_frames = shared.config.chunk_frames;
-    while job.error.is_none() && job.consumer.len_frames() > 0 {
+    while job.error.is_none() && has_pending_record_work(job) {
         drain_record(job, chunk_frames);
+    }
+    if job.error.is_none()
+        && let Some(gap) = deferred_gap
+    {
+        {
+            let mut guard = lock_gaps(&job.shared.recorded_gaps);
+            push_coalesced_gap(&mut guard, gap);
+        }
+        job.pending_gap = Some(gap);
+        while job.error.is_none() && has_pending_record_work(job) {
+            drain_record(job, chunk_frames);
+        }
     }
     if let Some(err) = job.error.take() {
         let _ = job.backend.finalize();
         return Err(err);
     }
     job.backend.finalize()?;
-    Ok(job.frames_written)
+    Ok(RecordSummary {
+        frames_written: job.frames_written,
+        overruns: job.shared.overruns.load(Ordering::Relaxed),
+        dropped_frames: job.shared.frames_dropped.load(Ordering::Relaxed),
+        gaps: lock_gaps(&job.shared.recorded_gaps).clone(),
+        gaps_overflowed: job.shared.gap_ring.overflowed.load(Ordering::Acquire),
+    })
 }
 
 fn finalize_record_on_shutdown(job: &mut RecordJob, chunk_frames: usize) {
-    while job.error.is_none() && job.consumer.len_frames() > 0 {
+    while job.error.is_none() && has_pending_record_work(job) {
         drain_record(job, chunk_frames);
     }
     let _ = job.backend.flush();

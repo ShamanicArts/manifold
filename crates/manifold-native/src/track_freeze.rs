@@ -6,11 +6,13 @@
 //! Provenance fingerprints make stale freezes detectable when the graph,
 //! parameters, events, or tempo map change.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use manifold_core::TempoMap;
 use manifold_core::events::EventKind;
@@ -25,6 +27,119 @@ use crate::offline_bounce::{
 };
 
 static NEXT_FREEZE_TEMP: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Default)]
+struct CacheLeaseEntry {
+    active_leases: usize,
+    delete_on_release: bool,
+}
+
+static CACHE_LEASES: OnceLock<Mutex<HashMap<PathBuf, CacheLeaseEntry>>> = OnceLock::new();
+
+fn cache_leases() -> &'static Mutex<HashMap<PathBuf, CacheLeaseEntry>> {
+    CACHE_LEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lease_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+/// Active in-process ownership lease for a content-addressed freeze cache WAV.
+///
+/// Multiple handles sharing identical provenance reuse the same cache path, so
+/// `DeleteCache` marks the entry delete-on-release and only unlinks the file
+/// when the final live handle releases its lease.
+struct CacheLease {
+    key: PathBuf,
+    path: PathBuf,
+    released: bool,
+}
+
+impl CacheLease {
+    fn publish_and_acquire(
+        temp_path: &Path,
+        final_path: &Path,
+        expected_sha256: &[u8; 32],
+    ) -> Result<Self, TrackFreezeError> {
+        let mut leases = cache_leases()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let initial_key = lease_key(final_path);
+        let has_live_lease = leases
+            .get(&initial_key)
+            .is_some_and(|entry| entry.active_leases > 0);
+        let adopt_existing = has_live_lease
+            && final_path.exists()
+            && sha256_file(final_path).is_ok_and(|digest| &digest == expected_sha256);
+
+        if adopt_existing {
+            let _ = fs::remove_file(temp_path);
+        } else {
+            if let Err(err) = fs::remove_file(final_path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                let _ = fs::remove_file(temp_path);
+                return Err(TrackFreezeError::Io(err));
+            }
+            if let Err(err) = fs::rename(temp_path, final_path) {
+                let _ = fs::remove_file(temp_path);
+                return Err(TrackFreezeError::Io(err));
+            }
+        }
+
+        let key = lease_key(final_path);
+        let entry = leases.entry(key.clone()).or_default();
+        entry.active_leases += 1;
+        entry.delete_on_release = false;
+        Ok(Self {
+            key,
+            path: final_path.to_path_buf(),
+            released: false,
+        })
+    }
+
+    fn release(&mut self, delete_requested: bool) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        let should_delete = {
+            let mut leases = cache_leases()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = leases.get_mut(&self.key) {
+                entry.delete_on_release |= delete_requested;
+                entry.active_leases = entry.active_leases.saturating_sub(1);
+                if entry.active_leases == 0 {
+                    let delete = entry.delete_on_release;
+                    leases.remove(&self.key);
+                    delete
+                } else {
+                    false
+                }
+            } else {
+                delete_requested
+            }
+        };
+        if should_delete {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Drop for CacheLease {
+    fn drop(&mut self) {
+        self.release(false);
+    }
+}
 
 /// Deterministic provenance fingerprint for a frozen track render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +355,7 @@ pub struct FrozenTrack {
     pub cleanup_policy: FreezeCleanupPolicy,
     parked_plan: ExecutionPlan,
     reader: WavReader,
+    lease: CacheLease,
     cursor_frame: u64,
     channels: u16,
     scratch: Vec<f32>,
@@ -303,21 +419,13 @@ impl FrozenTrack {
         );
         let short_sha = short_hex(&provenance.provenance_sha256);
         let final_path = cache_dir.join(format!("{sanitized_id}-{short_sha}.wav"));
-        if let Err(err) = fs::remove_file(&final_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            let _ = fs::remove_file(&temp_path);
-            return Err(TrackFreezeError::Io(err));
-        }
-        if let Err(err) = fs::rename(&temp_path, &final_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(TrackFreezeError::Io(err));
-        }
+        let mut lease =
+            CacheLease::publish_and_acquire(&temp_path, &final_path, &report.pcm_sha256)?;
 
         let reader = match WavReader::open(&final_path) {
             Ok(reader) => reader,
             Err(err) => {
-                let _ = fs::remove_file(&final_path);
+                lease.release(true);
                 return Err(TrackFreezeError::Stream(err));
             }
         };
@@ -326,7 +434,8 @@ impl FrozenTrack {
             || format.channels != config.channels
             || format.total_frames != report.frames_written
         {
-            let _ = fs::remove_file(&final_path);
+            drop(reader);
+            lease.release(true);
             return Err(TrackFreezeError::CacheIntegrity(
                 "frozen WAV format does not match the bounce report".to_string(),
             ));
@@ -347,6 +456,7 @@ impl FrozenTrack {
             cleanup_policy: FreezeCleanupPolicy::KeepCache,
             parked_plan: live_plan,
             reader,
+            lease,
             cursor_frame: 0,
             channels: config.channels,
             scratch: Vec::new(),
@@ -473,16 +583,14 @@ impl FrozenTrack {
     /// Restore the exact parked live graph, applying the configured cleanup policy.
     pub fn unfreeze(self) -> ExecutionPlan {
         let FrozenTrack {
-            artifact,
             cleanup_policy,
             parked_plan,
             reader,
+            mut lease,
             ..
         } = self;
         drop(reader);
-        if cleanup_policy == FreezeCleanupPolicy::DeleteCache {
-            let _ = fs::remove_file(&artifact.wav_path);
-        }
+        lease.release(cleanup_policy == FreezeCleanupPolicy::DeleteCache);
         let mut plan = parked_plan;
         plan.reset_processing();
         plan
@@ -518,6 +626,7 @@ pub struct FrozenProcessor {
     pub cleanup_policy: FreezeCleanupPolicy,
     parked_processor: NativeProcessor,
     reader: WavReader,
+    lease: CacheLease,
     cursor_frame: u64,
     channels: u16,
     scratch: Vec<f32>,
@@ -581,21 +690,13 @@ impl FrozenProcessor {
         );
         let short_sha = short_hex(&provenance.provenance_sha256);
         let final_path = cache_dir.join(format!("{sanitized_id}-{short_sha}.wav"));
-        if let Err(err) = fs::remove_file(&final_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            let _ = fs::remove_file(&temp_path);
-            return Err(TrackFreezeError::Io(err));
-        }
-        if let Err(err) = fs::rename(&temp_path, &final_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(TrackFreezeError::Io(err));
-        }
+        let mut lease =
+            CacheLease::publish_and_acquire(&temp_path, &final_path, &report.pcm_sha256)?;
 
         let reader = match WavReader::open(&final_path) {
             Ok(reader) => reader,
             Err(err) => {
-                let _ = fs::remove_file(&final_path);
+                lease.release(true);
                 return Err(TrackFreezeError::Stream(err));
             }
         };
@@ -604,7 +705,8 @@ impl FrozenProcessor {
             || format.channels != config.channels
             || format.total_frames != report.frames_written
         {
-            let _ = fs::remove_file(&final_path);
+            drop(reader);
+            lease.release(true);
             return Err(TrackFreezeError::CacheIntegrity(
                 "frozen WAV format does not match the bounce report".to_string(),
             ));
@@ -625,6 +727,7 @@ impl FrozenProcessor {
             cleanup_policy: FreezeCleanupPolicy::KeepCache,
             parked_processor: processor,
             reader,
+            lease,
             cursor_frame: 0,
             channels: config.channels,
             scratch: Vec::new(),
@@ -718,16 +821,14 @@ impl FrozenProcessor {
 
     pub fn unfreeze(self) -> NativeProcessor {
         let FrozenProcessor {
-            artifact,
             cleanup_policy,
             mut parked_processor,
             reader,
+            mut lease,
             ..
         } = self;
         drop(reader);
-        if cleanup_policy == FreezeCleanupPolicy::DeleteCache {
-            let _ = fs::remove_file(&artifact.wav_path);
-        }
+        lease.release(cleanup_policy == FreezeCleanupPolicy::DeleteCache);
         parked_processor.reset_processing();
         parked_processor
     }

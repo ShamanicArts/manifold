@@ -13,10 +13,12 @@ use manifold_native::offline_bounce::{
     OfflineBounceConfig, OfflineBounceError, OfflineRenderer, SampleEncoding, StemRenderTarget,
     TailPolicy, read_wav_interleaved,
 };
-use manifold_native::track_freeze::{FreezeCleanupPolicy, FreezeProvenance, freeze_track};
+use manifold_native::track_freeze::{
+    FreezeCleanupPolicy, FreezeProvenance, FrozenProcessor, freeze_track,
+};
 use manifold_native::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
-    CustomProcessCtx, NodeRegistry, packs,
+    CustomProcessCtx, NativeProcessor, NodeRegistry, packs,
 };
 use manifold_stream::{StreamingPeakCache, WavReader};
 
@@ -963,4 +965,380 @@ fn track_freeze_unfreeze_provenance_and_cache_integrity() {
     assert_eq!(refreezed.artifact.wav_path, wav_path);
     refreezed.verify_cache_integrity().unwrap();
     let _ = refreezed.unfreeze();
+}
+
+#[test]
+fn shared_freeze_cache_survives_first_delete_until_last_handle_unfreezes() {
+    let dir = TestDir::new("freeze-shared-lease");
+    let cache_dir = dir.dir("cache");
+    let events = note_events();
+    let config = OfflineBounceConfig {
+        sample_rate: 48_000,
+        block_frames: 256,
+        channels: 2,
+        encoding: SampleEncoding::Float32,
+        duration_frames: 2_048,
+        tail_policy: TailPolicy::None,
+        compensate_pdc: true,
+        tempo_map: None,
+        peak_base_bin_frames: 128,
+    };
+    let graph_digest = b"shared-lease-graph-v1";
+
+    // FrozenTrack: two identical handles both configured with DeleteCache.
+    let handle_a = freeze_track(
+        "shared-track",
+        compile_synth_plan(256),
+        graph_digest,
+        &config,
+        &events,
+        &cache_dir,
+    )
+    .expect("freeze handle A")
+    .with_cleanup_policy(FreezeCleanupPolicy::DeleteCache);
+    let mut handle_b = freeze_track(
+        "shared-track",
+        compile_synth_plan(256),
+        graph_digest,
+        &config,
+        &events,
+        &cache_dir,
+    )
+    .expect("freeze handle B")
+    .with_cleanup_policy(FreezeCleanupPolicy::DeleteCache);
+
+    let shared_path = handle_a.artifact.wav_path.clone();
+    assert_eq!(shared_path, handle_b.artifact.wav_path);
+    assert!(shared_path.exists());
+    let (_, _, expected_samples) = read_wav_interleaved(&shared_path).unwrap();
+
+    // Unfreezing Handle A must NOT delete the cache WAV out from under Handle B.
+    let _ = handle_a.unfreeze();
+    assert!(
+        shared_path.exists(),
+        "cache WAV must remain while Handle B is live"
+    );
+    handle_b
+        .verify_cache_integrity()
+        .expect("Handle B must reopen and verify cache after Handle A unfreezes");
+
+    let total_frames = handle_b.artifact.frames_written as usize;
+    let mut left = vec![0.0f32; total_frames];
+    let mut right = vec![0.0f32; total_frames];
+    let got = handle_b.read_frozen_block(&mut left, &mut right).unwrap();
+    assert_eq!(got, total_frames);
+    let (expected_frames, _) = expected_samples.as_chunks::<2>();
+    for (index, pair) in expected_frames.iter().enumerate() {
+        assert_eq!(left[index].to_bits(), pair[0].to_bits());
+        assert_eq!(right[index].to_bits(), pair[1].to_bits());
+    }
+
+    // Unfreezing the final live handle cleanly deletes the cache WAV.
+    let _ = handle_b.unfreeze();
+    assert!(
+        !shared_path.exists(),
+        "cache WAV must be deleted once the last live handle unfreezes"
+    );
+
+    // FrozenProcessor: same lease protection for identical processor freezes.
+    let proc_graph = synth_delay_filter_graph();
+    let proc_a = NativeProcessor::prepare(&proc_graph, 48_000.0, 256).expect("prepare proc A");
+    let proc_b = NativeProcessor::prepare(&proc_graph, 48_000.0, 256).expect("prepare proc B");
+    let frozen_a = FrozenProcessor::freeze(
+        "shared-proc",
+        proc_a,
+        graph_digest,
+        &config,
+        &[],
+        &[],
+        None,
+        &cache_dir,
+    )
+    .expect("freeze proc A")
+    .with_cleanup_policy(FreezeCleanupPolicy::DeleteCache);
+    let mut frozen_b = FrozenProcessor::freeze(
+        "shared-proc",
+        proc_b,
+        graph_digest,
+        &config,
+        &[],
+        &[],
+        None,
+        &cache_dir,
+    )
+    .expect("freeze proc B")
+    .with_cleanup_policy(FreezeCleanupPolicy::DeleteCache);
+
+    let proc_path = frozen_a.artifact.wav_path.clone();
+    assert_eq!(proc_path, frozen_b.artifact.wav_path);
+    let _ = frozen_a.unfreeze();
+    assert!(proc_path.exists());
+    frozen_b.verify_cache_integrity().unwrap();
+    let mut proc_l = vec![0.0f32; 64];
+    let mut proc_r = vec![0.0f32; 64];
+    assert_eq!(
+        frozen_b
+            .read_frozen_block(&mut proc_l, &mut proc_r)
+            .unwrap(),
+        64
+    );
+    let _ = frozen_b.unfreeze();
+    assert!(!proc_path.exists());
+}
+
+#[derive(Clone)]
+struct SingleImpulseNode {
+    emitted: bool,
+}
+
+impl CustomNode for SingleImpulseNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            if !self.emitted && frames > 0 {
+                out_l[0] = 1.0;
+                out_r[0] = 1.0;
+                self.emitted = true;
+            }
+        }
+    }
+
+    fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+        false
+    }
+
+    fn parameter_target(&self, _: u32) -> Option<f32> {
+        None
+    }
+
+    fn reset(&mut self) {
+        self.emitted = false;
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(0)
+    }
+}
+
+struct SingleImpulseFactory {
+    spec: CustomNodeSpec,
+}
+
+impl CustomNodeFactory for SingleImpulseFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.spec
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sample_rate: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(SingleImpulseNode { emitted: false }))
+    }
+}
+
+#[derive(Clone)]
+struct FixedEchoNode {
+    delay: usize,
+    gain: f32,
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    pos: usize,
+}
+
+impl CustomNode for FixedEchoNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let mut in_l = [0.0f32; 256];
+        let mut in_r = [0.0f32; 256];
+        if let Some([src_l, src_r]) = ctx.input_audio(0) {
+            in_l[..frames].copy_from_slice(&src_l[..frames]);
+            in_r[..frames].copy_from_slice(&src_r[..frames]);
+        }
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            for ((dst_l, dst_r), (&x_l, &x_r)) in out_l[..frames]
+                .iter_mut()
+                .zip(out_r[..frames].iter_mut())
+                .zip(in_l[..frames].iter().zip(in_r[..frames].iter()))
+            {
+                let d_l = self.buf_l[self.pos];
+                let d_r = self.buf_r[self.pos];
+                self.buf_l[self.pos] = x_l;
+                self.buf_r[self.pos] = x_r;
+                self.pos = (self.pos + 1) % self.delay;
+                *dst_l = x_l + d_l * self.gain;
+                *dst_r = x_r + d_r * self.gain;
+            }
+        }
+    }
+
+    fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+        false
+    }
+
+    fn parameter_target(&self, _: u32) -> Option<f32> {
+        None
+    }
+
+    fn reset(&mut self) {
+        self.buf_l.fill(0.0);
+        self.buf_r.fill(0.0);
+        self.pos = 0;
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.delay as u32)
+    }
+}
+
+struct FixedEchoFactory {
+    spec: CustomNodeSpec,
+    delay: usize,
+    gain: f32,
+}
+
+impl CustomNodeFactory for FixedEchoFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.spec
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sample_rate: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(FixedEchoNode {
+            delay: self.delay,
+            gain: self.gain,
+            buf_l: vec![0.0; self.delay],
+            buf_r: vec![0.0; self.delay],
+            pos: 0,
+        }))
+    }
+}
+
+fn cascaded_echo_graph_and_registry() -> (GraphDescription, NodeRegistry) {
+    let impulse_spec = Arc::new(CustomNodeSpec {
+        type_id: "test/single-impulse".to_string(),
+        display_name: "Test Single Impulse".to_string(),
+        version: "1.0.0".to_string(),
+        inputs: Vec::new(),
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: Vec::new(),
+    });
+    let echo_spec = Arc::new(CustomNodeSpec {
+        type_id: "test/fixed-echo-64".to_string(),
+        display_name: "Test Fixed Echo 64".to_string(),
+        version: "1.0.0".to_string(),
+        inputs: vec![CustomPortSpec::audio("in")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: Vec::new(),
+    });
+    let mut registry = NodeRegistry::new();
+    registry
+        .register(SingleImpulseFactory {
+            spec: (*impulse_spec).clone(),
+        })
+        .unwrap();
+    registry
+        .register(FixedEchoFactory {
+            spec: (*echo_spec).clone(),
+            delay: 64,
+            gain: 0.5,
+        })
+        .unwrap();
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::Custom {
+                    spec: impulse_spec,
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Custom {
+                    spec: Arc::clone(&echo_spec),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Custom {
+                    spec: echo_spec,
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 4,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![edge(1, 2, 0), edge(2, 3, 0), edge(3, 4, 0)],
+    };
+    (graph, registry)
+}
+
+#[test]
+fn plan_tail_or_silence_preserves_delayed_echo_taps_past_early_silence_gap() {
+    let dir = TestDir::new("cascaded-echo-tail");
+    let (graph, registry) = cascaded_echo_graph_and_registry();
+    let config = OfflineBounceConfig {
+        sample_rate: 48_000,
+        block_frames: 64,
+        channels: 2,
+        encoding: SampleEncoding::Float32,
+        duration_frames: 1,
+        tail_policy: TailPolicy::PlanTailOrSilence {
+            max_tail_frames: 4_096,
+            silence_threshold_db: -60.0,
+            consecutive_silent_frames: 8,
+        },
+        compensate_pdc: true,
+        tempo_map: None,
+        peak_base_bin_frames: 64,
+    };
+
+    // 1. ExecutionPlan bounce path.
+    let mut plan = compile_graph(&graph, 48_000.0, 256, &registry);
+    assert_eq!(plan.tail_samples(), Some(128));
+    let plan_path = dir.path("plan-echoes.wav");
+    let plan_report =
+        OfflineRenderer::bounce_stereo_to_wav(&mut plan, &config, &[], &plan_path, None)
+            .expect("bounce cascaded echo plan");
+    assert_eq!(plan_report.frames_written, 129);
+    let (_, _, plan_samples) = read_wav_interleaved(&plan_path).unwrap();
+    let (plan_frames, _) = plan_samples.as_chunks::<2>();
+    assert_eq!(plan_frames[0][0], 1.0, "dry impulse at frame 0");
+    assert_eq!(plan_frames[64][0], 1.0, "first echo tap at frame 64");
+    assert_eq!(plan_frames[128][0], 0.25, "cascaded echo tap at frame 128");
+
+    // 2. NativeProcessor bounce path.
+    let mut processor =
+        NativeProcessor::prepare_with_registry(&graph, 48_000.0, 256, false, None, &registry)
+            .expect("prepare proc");
+    assert_eq!(processor.plan().tail_samples(), Some(128));
+    let proc_path = dir.path("proc-echoes.wav");
+    let proc_report = OfflineRenderer::bounce_processor_to_wav(
+        &mut processor,
+        &config,
+        &[],
+        &[],
+        None,
+        &proc_path,
+        None,
+    )
+    .expect("bounce cascaded echo processor");
+    assert_eq!(proc_report.frames_written, 129);
+    let (_, _, proc_samples) = read_wav_interleaved(&proc_path).unwrap();
+    let (proc_frames, _) = proc_samples.as_chunks::<2>();
+    assert_eq!(proc_frames[0][0], 1.0, "dry impulse at frame 0");
+    assert_eq!(proc_frames[64][0], 1.0, "first echo tap at frame 64");
+    assert_eq!(proc_frames[128][0], 0.25, "cascaded echo tap at frame 128");
 }

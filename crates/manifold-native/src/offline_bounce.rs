@@ -526,6 +526,7 @@ enum TailMode {
     Fixed(u64),
     UntilSilent {
         cap: u64,
+        min_tail_frames: u64,
         threshold_linear: f32,
         consecutive_silent_frames: u64,
     },
@@ -659,13 +660,17 @@ fn tail_mode(plan: &ExecutionPlan, config: &OfflineBounceConfig) -> TailMode {
             silence_threshold_db,
             consecutive_silent_frames,
         } => {
-            let cap = match plan.tail_samples() {
-                Some(tail) => u64::from(tail).min(max_tail_frames),
-                None => max_tail_frames,
+            let (cap, min_tail_frames) = match plan.tail_samples() {
+                Some(tail) => {
+                    let declared = u64::from(tail).min(max_tail_frames);
+                    (declared, declared)
+                }
+                None => (max_tail_frames, 0),
             };
             let threshold_linear = 10.0_f32.powf(silence_threshold_db / 20.0);
             TailMode::UntilSilent {
                 cap,
+                min_tail_frames,
                 threshold_linear,
                 consecutive_silent_frames,
             }
@@ -849,8 +854,15 @@ where
         TailMode::Fixed(frames) => *frames,
         TailMode::UntilSilent { cap, .. } => *cap,
     };
+    let min_tail_frames = match &tail {
+        TailMode::Fixed(frames) => *frames,
+        TailMode::UntilSilent {
+            min_tail_frames, ..
+        } => *min_tail_frames,
+    };
     let fixed_tail = matches!(tail, TailMode::Fixed(_));
     let max_output_frames = config.duration_frames.saturating_add(tail_cap);
+    let min_output_frames = config.duration_frames.saturating_add(min_tail_frames);
     let threshold_linear = match &tail {
         TailMode::UntilSilent {
             threshold_linear, ..
@@ -947,12 +959,13 @@ where
             let mut run = silent_tail_run;
             let mut index = tail_start;
             while index < accept_frames {
+                let frame_index = out_frames + index as u64;
                 let left = block_left[start + index];
                 let right = block_right[start + index];
                 let frame_peak = left.abs().max(right.abs());
                 if frame_peak <= threshold_linear {
                     run += 1;
-                    if run >= consecutive_silent_frames {
+                    if frame_index + 1 >= min_output_frames && run >= consecutive_silent_frames {
                         accept_frames = index + 1;
                         silent_tail_run = run;
                         stopped_by_silence = true;
