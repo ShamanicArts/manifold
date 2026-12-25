@@ -1186,6 +1186,89 @@ pub fn quadrature_osc_factory() -> QuadratureOscFactory {
     })
 }
 
+struct ThroughZeroNode(crate::through_zero_osc::ThroughZeroOsc);
+
+impl CustomNode for ThroughZeroNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let fm = ctx.input_audio(0);
+        let pm = ctx.input_audio(1);
+        let sync = ctx.input_audio(2);
+        let am = ctx.input_audio(3);
+        if let Some(out) = ctx.output_audio(0) {
+            self.0.process_planar(fm, pm, sync, am, out);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.parameter_target(id)
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    fn latency_samples(&self) -> usize {
+        crate::through_zero_osc::LATENCY
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct ThroughZeroFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for ThroughZeroFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(ThroughZeroNode(
+            crate::through_zero_osc::ThroughZeroOsc::new(sr),
+        )))
+    }
+}
+
+pub fn through_zero_osc_factory() -> ThroughZeroFactory {
+    ThroughZeroFactory(CustomNodeSpec {
+        type_id: "manifold/through-zero-osc".into(),
+        display_name: "Through-zero oscillator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("fm"),
+            CustomPortSpec::audio("pm"),
+            CustomPortSpec::audio("sync"),
+            CustomPortSpec::audio("am"),
+        ],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: crate::through_zero_osc::PARAMETERS
+            .iter()
+            .enumerate()
+            .map(|(id, &(name, min, max, default, discrete))| {
+                param(id as u32, name, min, max, default, discrete)
+            })
+            .collect(),
+    })
+}
+
 struct SchmittTriggerNode {
     inner: crate::schmitt_trigger::SchmittTrigger,
     gate: Vec<f32>,
@@ -1307,6 +1390,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(plucked_string_factory())?;
     registry.register_or_match(quadrature_osc_factory())?;
     registry.register_or_match(schmitt_trigger_factory())?;
+    registry.register_or_match(through_zero_osc_factory())?;
     registry.register_or_match(wavetable_osc_factory())?;
     Ok(())
 }
@@ -1333,6 +1417,7 @@ manifold_node::export_node_module!(
     }),
     crate::warm::warm(quadrature_osc_factory),
     crate::warm::warm(schmitt_trigger_factory),
+    crate::warm::warm(through_zero_osc_factory),
     crate::warm::warm(wavetable_osc_factory)
 );
 

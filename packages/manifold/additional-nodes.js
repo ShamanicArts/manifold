@@ -1346,6 +1346,18 @@ export const ADDITIONAL_NODES = {
       { id: 2, label: 'Level' },
     ],
   },
+  'through-zero-osc': {
+    label: 'Through-zero oscillator',
+    parameters: [
+      { id: 0, label: 'Frequency', unit: 'Hz' },
+      { id: 1, label: 'FM deviation', unit: 'Hz' },
+      { id: 2, label: 'PM index', unit: 'rad' },
+      { id: 3, label: 'AM depth' },
+      { id: 4, label: 'Level' },
+      { id: 5, label: 'PM channels', choices: ['Independent', 'Mid'] },
+      { id: 6, label: 'Direction', choices: ['Signed', 'Forward'] },
+    ],
+  },
   'schmitt-trigger': {
     label: 'Schmitt trigger',
     parameters: [

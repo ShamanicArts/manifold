@@ -1289,6 +1289,15 @@ export const PARAMETER_NAMES = {
     1: 'phase',
     2: 'level',
   },
+  'through-zero-osc': {
+    0: 'freqHz',
+    1: 'deviationHz',
+    2: 'pmIndex',
+    3: 'amDepth',
+    4: 'level',
+    5: 'pmMode',
+    6: 'direction',
+  },
   'schmitt-trigger': {
     0: 'highThreshold',
     1: 'lowThreshold',

@@ -163,6 +163,7 @@ export {
   tempoInference,
   temporalResynth,
   threeBandEq,
+  throughZeroOsc,
   timeShaper,
   transientShaper,
   transportState,

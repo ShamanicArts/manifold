@@ -58,6 +58,7 @@ const SYNTH_TYPES = Object.freeze([
   'plucked-string',
   'quadrature-osc',
   'schmitt-trigger',
+  'through-zero-osc',
   'wavetable-osc',
 ]);
 
