@@ -1372,6 +1372,14 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Mix' },
     ],
   },
+  'spectral-mask': {
+    label: 'Spectral mask',
+    parameters: [
+      { id: 0, label: 'Amount' },
+      { id: 1, label: 'Key strength' },
+      { id: 2, label: 'Gain floor', unit: 'dB' },
+    ],
+  },
   'spectral-freeze': {
     label: 'Spectral freeze',
     parameters: [

@@ -153,6 +153,7 @@ export const slewAudio = getPrimitive('slew-audio');
 export const slewControl = getPrimitive('slew-control');
 export const spatialPanner = getPrimitive('spatial-panner');
 export const spectralFreeze = getPrimitive('spectral-freeze');
+export const spectralMask = getPrimitive('spectral-mask');
 export const spectralSmear = getPrimitive('spectral-smear');
 export const spectrumAnalyzer = getPrimitive('spectrum-analyzer');
 export const stepSequencer = getPrimitive('step-sequencer');

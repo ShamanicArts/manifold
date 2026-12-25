@@ -307,6 +307,8 @@ export const slewControl: AuthorPrimitive<'slew-control'>;
 export const spatialPanner: AuthorPrimitive<'spatial-panner'>;
 /** Manifold DSP primitive `spectral-freeze`. Inputs: audio(audio). Outputs: out(audio). Parameters: freeze, decay, tiltDb, mix. */
 export const spectralFreeze: AuthorPrimitive<'spectral-freeze'>;
+/** Manifold DSP primitive `spectral-mask`. Inputs: audio(audio), key(audio). Outputs: out(audio). Parameters: amount, strength, floorDb. */
+export const spectralMask: AuthorPrimitive<'spectral-mask'>;
 /** Manifold DSP primitive `spectral-smear`. Inputs: audio(audio), detectedHz(control), smearCv(control), morphCv(control). Outputs: out(audio). Parameters: smear, morph, loopMs, decay, mix, freeze. */
 export const spectralSmear: AuthorPrimitive<'spectral-smear'>;
 /** Manifold DSP primitive `spectrum-analyzer`. Inputs: audio(audio). Outputs: out(audio). Parameters: sensitivity, smoothing, floorDb. */

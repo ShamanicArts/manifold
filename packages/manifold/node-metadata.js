@@ -769,6 +769,11 @@ export const NODE_METADATA = {
     description:
       'Zero-crossing-anchored dual-head stereo micro-looper with continuous signed speed (forward/reverse), Hann overlap crossfade, stereo modulation, and freeze hold.',
   },
+  'spectral-mask': {
+    category: 'Spectral & Additive',
+    description:
+      'Attenuates overlapping programme frequencies using a stereo key and a shared gain per bin. Retains programme phase with 2048 samples of fixed latency, including at zero amount.',
+  },
   'spectral-freeze': {
     category: 'Spectral & Additive',
     description:

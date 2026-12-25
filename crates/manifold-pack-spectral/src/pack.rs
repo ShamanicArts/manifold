@@ -1496,12 +1496,83 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(pitch_sync_mangler_factory())?;
     registry.register_or_match(sine_bank_factory())?;
     registry.register_or_match(spectral_freeze_factory())?;
+    registry.register_or_match(spectral_mask_factory())?;
     registry.register_or_match(spectral_smear_factory())?;
     registry.register_or_match(spectrum_analyzer_factory())?;
     registry.register_or_match(temporal_resynth_factory())?;
     registry.register_or_match(three_band_eq_factory())?;
     registry.register_or_match(vocoder_factory())?;
     Ok(())
+}
+
+struct SpectralMaskNode(crate::spectral_mask::StereoMask);
+
+impl CustomNode for SpectralMaskNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let Some(programme) = ctx.input_audio(0) else {
+            return;
+        };
+        let key = ctx.input_audio(1).unwrap_or([&[], &[]]);
+        if let Some(out) = ctx.output_audio(0) {
+            self.0.process_planar(programme, key, out);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.target_parameter(id)
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.0.latency_samples()
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.0.tail_samples())
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+pub struct SpectralMaskFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for SpectralMaskFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        use crate::spectral_mask::{DEFAULTS, StereoMask};
+        if !(sr.is_finite() && sr > 0.0) {
+            return Err(GraphError::InvalidPreparation);
+        }
+        Ok(Box::new(SpectralMaskNode(StereoMask::new(sr, DEFAULTS))))
+    }
+}
+
+pub fn spectral_mask_factory() -> SpectralMaskFactory {
+    use crate::spectral_mask::DEFAULTS;
+    SpectralMaskFactory(CustomNodeSpec {
+        type_id: "manifold/spectral-mask".into(),
+        display_name: "Spectral Mask".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::audio("key")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "amount", 0.0, 1.0, DEFAULTS[0], false),
+            param(1, "strength", 0.0, 96.0, DEFAULTS[1], false),
+            param(2, "floorDb", -96.0, 0.0, DEFAULTS[2], false),
+        ],
+    })
 }
 
 struct SpectralFreezeNode {
@@ -1617,6 +1688,7 @@ manifold_node::export_node_module!(
     }),
     crate::warm::warm(sine_bank_factory),
     crate::warm::warm(spectral_freeze_factory),
+    crate::warm::warm(spectral_mask_factory),
     crate::warm::warm_with(spectral_smear_factory, |n| {
         n.set_parameter(0, 0.5);
         n.set_parameter(1, 0.5);

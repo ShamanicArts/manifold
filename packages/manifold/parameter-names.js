@@ -1306,6 +1306,11 @@ export const PARAMETER_NAMES = {
     3: 'crossfade',
     4: 'mix',
   },
+  'spectral-mask': {
+    0: 'amount',
+    1: 'strength',
+    2: 'floorDb',
+  },
   'spectral-freeze': {
     0: 'freeze',
     1: 'decay',

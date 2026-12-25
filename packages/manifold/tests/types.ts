@@ -21,6 +21,12 @@ defineNetwork({ link: { tempo: 'fast' } });
 
 declare const host: BrowserGraphHost;
 const configuredGraph = createGraphWorkspace();
+const mask = configuredGraph.add(manifold.spectralMask.type, { id: 33 });
+mask.input('key');
+mask.parameter('floorDb').set(-30);
+mask.output('out');
+// @ts-expect-error The independent key is a stereo audio input.
+mask.output('key');
 const configuredMixer = configuredGraph.add('mixer', { id: 4, config: { inputs: 13 } });
 configuredMixer.input('in-13');
 configuredGraph.describeNode(configuredMixer).outputs;

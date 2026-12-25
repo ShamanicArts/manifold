@@ -149,6 +149,7 @@ export {
   slewControl,
   spatialPanner,
   spectralFreeze,
+  spectralMask,
   spectralSmear,
   spectrumAnalyzer,
   stepSequencer,

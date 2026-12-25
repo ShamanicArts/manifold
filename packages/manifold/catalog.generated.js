@@ -14509,6 +14509,65 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "spectral-mask": {
+    "args": {},
+    "code": 195,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "key",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 31.0,
+        "discrete": false,
+        "id": 1,
+        "max": 96.0,
+        "min": 0.0
+      },
+      {
+        "default": -60.0,
+        "discrete": false,
+        "id": 2,
+        "max": 0.0,
+        "min": -96.0
+      }
+    ]
+  },
   "spectral-smear": {
     "args": {},
     "code": 167,
