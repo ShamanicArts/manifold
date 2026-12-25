@@ -15,7 +15,7 @@ import { resolveRequiredPackIds } from '../pack-manifest.js';
 import { PKG_DIR, PKG_META } from './shared.js';
 import { loadDeviceModule } from './args.js';
 
-async function writePackageFiles(devicePath, outDir, flags) {
+async function buildPackageData(devicePath, outDir, flags) {
   const { abs, device, foreignDevice, project: rawProject } = await loadDeviceModule(devicePath);
   const loaded = device ?? foreignDevice ?? rawProject;
   let previous;
@@ -65,13 +65,11 @@ async function writePackageFiles(devicePath, outDir, flags) {
     editor: String(flags.editor ?? 'auto'),
   });
 
-  await mkdir(outDir, { recursive: true });
   const packagePath = join(outDir, packageFile);
   const manifestPath = join(outDir, 'export.json');
-  await writeFile(packagePath, JSON.stringify(pkg, null, 2) + '\n');
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   return {
     outDir,
+    pkg,
     packagePath,
     manifestPath,
     manifest,
@@ -79,6 +77,14 @@ async function writePackageFiles(devicePath, outDir, flags) {
     connections: pkg.state.signal.connections.length,
     controls: (pkg.state.endpoints ?? []).length,
   };
+}
+
+async function writePackageFiles(devicePath, outDir, flags) {
+  const built = await buildPackageData(devicePath, outDir, flags);
+  await mkdir(outDir, { recursive: true });
+  await writeFile(built.packagePath, JSON.stringify(built.pkg, null, 2) + '\n');
+  await writeFile(built.manifestPath, JSON.stringify(built.manifest, null, 2) + '\n');
+  return built;
 }
 
 function findManifoldRepo(explicitRepo) {
@@ -414,24 +420,33 @@ export async function cmdExport(positionals, flags) {
   const inputPath = resolve(positionals[0]);
   if (!existsSync(inputPath)) throw new Error(`File not found: ${inputPath}`);
   const outDir = resolve(String(flags.out ?? 'manifold-export'));
-  await mkdir(outDir, { recursive: true });
+  if (!flags.check) {
+    await mkdir(outDir, { recursive: true });
+  }
 
   let manifestPath;
   let manifest;
+  let pkg;
   if (inputPath.endsWith('.json')) {
     manifestPath = inputPath;
     manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if (manifest.format !== 'manifold.plugin-export' || manifest.version !== 1) {
       throw new Error(`Expected a manifold.plugin-export v1 JSON manifest at ${manifestPath}`);
     }
+    const packagePath = resolve(dirname(manifestPath), manifest.package);
+    pkg = await readProjectPackage(await readFile(packagePath, 'utf8'));
+  } else if (flags.check) {
+    // Dry-run check validates purely in memory without writing manifold-export/ files into CWD.
+    const built = await buildPackageData(inputPath, outDir, flags);
+    manifestPath = built.manifestPath;
+    manifest = built.manifest;
+    pkg = await readProjectPackage(built.pkg);
   } else {
     const packaged = await writePackageFiles(inputPath, outDir, flags);
     manifestPath = packaged.manifestPath;
     manifest = packaged.manifest;
+    pkg = await readProjectPackage(await readFile(packaged.packagePath, 'utf8'));
   }
-
-  const packagePath = resolve(dirname(manifestPath), manifest.package);
-  const pkg = await readProjectPackage(await readFile(packagePath, 'utf8'));
   const repoRoot = flags.standalone ? null : findManifoldRepo(flags.repo);
   const standalone = !repoRoot;
   const cratesVersion = String(

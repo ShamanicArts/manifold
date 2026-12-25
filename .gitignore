@@ -105,3 +105,8 @@ __pycache__/
 # Hosted Studio service store (owner secrets, agent tokens, projects).
 /.remote-studio/
 .blood/
+
+# Local CLI export output and temporary confined test directories.
+/manifold-export/
+/web/manifold-export/
+/web/tests/.tmp-confined-*
