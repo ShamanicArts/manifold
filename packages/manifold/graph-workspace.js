@@ -538,7 +538,9 @@ export class GraphWorkspace {
       const [nodeId, id] = key.split(':').map(Number);
       const nodeType = graph.find(nodeId)?.type;
       if (
-        (nodeType === 'sample-region' && id >= 9 && id <= 11) ||
+        (nodeType === 'sample-region' && id >= 9 && id <= 12) ||
+        (nodeType === 'wavetable-osc' && id >= 11 && id <= 15) ||
+        (nodeType === 'gain-computer' && id === 7) ||
         (nodeType === 'svf' && id === 3) ||
         (nodeType === 'modulated-svf' && id === 4) ||
         (nodeType === 'lfo' && id >= 2 && id <= 5) ||
