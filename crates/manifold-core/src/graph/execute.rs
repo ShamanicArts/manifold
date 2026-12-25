@@ -43,7 +43,7 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     cv_port_counts: *const usize,
     cv_latch_next: *mut f32,
     cv_latch_len: usize,
-    mod_targets: *const CompiledModTarget,
+    mod_targets: *mut CompiledModTarget,
     mod_target_count: usize,
 }
 
@@ -370,11 +370,15 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let id = current.parameter_ports[port_index].0;
                 let mut applied_additive = false;
                 if span.mod_target_count > 0 && !span.mod_targets.is_null() {
-                    let targets =
-                        std::slice::from_raw_parts(span.mod_targets, span.mod_target_count);
-                    for t in targets {
+                    // SAFETY: each `(dst_idx, dst_param)` target belongs to one unique node
+                    // `index`, and `ParallelDag` guarantees a node runs on at most one worker
+                    // at a time, so updating `t.eff_l/eff_r` for `t.dst_idx == index` is disjoint.
+                    for t_idx in 0..span.mod_target_count {
+                        let t = &mut *span.mod_targets.add(t_idx);
                         if t.dst_idx == index && t.dst_param == id {
                             let (eff_l, eff_r) = t.apply_onto(value);
+                            t.eff_l = eff_l;
+                            t.eff_r = eff_r;
                             if t.has_stereo && current.kernel.supports_stereo_params() {
                                 current.kernel.set_parameter_stereo(id, eff_l, eff_r);
                             } else {
@@ -2316,7 +2320,7 @@ impl ExecutionPlan {
             cv_port_counts: self.modulation.cv_port_counts.as_ptr(),
             cv_latch_next: self.modulation.cv_latch_next.as_mut_ptr(),
             cv_latch_len: self.modulation.cv_latch_next.len(),
-            mod_targets: self.modulation.targets_ptr(),
+            mod_targets: self.modulation.targets_mut_ptr(),
             mod_target_count: self.modulation.target_count(),
         }
     }

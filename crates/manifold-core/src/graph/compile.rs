@@ -694,6 +694,7 @@ impl GraphDescription {
                 slots: (0..node_count).map(|_| None).collect(),
                 candidate_active: vec![false; node_count],
                 candidate_latencies: vec![0; node_count],
+                tail_scratch: vec![0; node_count],
                 adj_head: vec![usize::MAX; node_count],
                 adj_to: Vec::with_capacity(total_input_ports),
                 adj_next: Vec::with_capacity(total_input_ports),
@@ -859,7 +860,9 @@ fn allocate_scratch_slots(
     owners.len()
 }
 
-/// Derive a safe upper bound on tail samples after audio input ceases.
+/// Derive a safe upper bound on tail samples after audio input ceases by
+/// accumulating the longest topological path tail sum across active audio/ambisonics
+/// nodes (so cascaded FIR/delay nodes sum their tails rather than taking `max`).
 /// Returns `None` (infinite tail) whenever the graph holds a free-running
 /// audio generator, synth, feedback loop, or custom node that reports `None`.
 fn compute_graph_tail_samples(
@@ -870,7 +873,7 @@ fn compute_graph_tail_samples(
     latency_samples: usize,
 ) -> Option<u32> {
     let sr = sample_rate.max(1.0) as f64;
-    let mut max_tail: u64 = latency_samples as u64;
+    let mut own_tails = vec![Some(0u64); compiled.len()];
     // Check whether a free-running generator actually feeds an active audio
     // consumer (as opposed to purely modulating a CV/control parameter port).
     let feeds_audio = |src_idx: usize| -> bool {
@@ -878,7 +881,10 @@ fn compute_graph_tail_samples(
             consumer.active
                 && consumer.sources.iter().enumerate().any(|(port, source)| {
                     source.is_some_and(|(s, _)| s == src_idx)
-                        && consumer.input_signals.get(port) == Some(&SignalKind::Audio)
+                        && matches!(
+                            consumer.input_signals.get(port),
+                            Some(SignalKind::Audio | SignalKind::Ambisonics)
+                        )
                 })
         })
     };
@@ -887,7 +893,7 @@ fn compute_graph_tail_samples(
         if new_idx == usize::MAX || !compiled[new_idx].active {
             continue;
         }
-        let node_tail: Option<u64> = match &spec.kind {
+        own_tails[new_idx] = match &spec.kind {
             NodeKind::Oscillator { .. }
             | NodeKind::ExtendedOscillator { .. }
             | NodeKind::PulseOscillator { .. }
@@ -913,9 +919,31 @@ fn compute_graph_tail_samples(
                 .map(u64::from),
             _ => Some(0),
         };
-        let t = node_tail?;
-        if t > max_tail {
-            max_tail = t;
+    }
+    let mut path_tail = vec![0u64; compiled.len()];
+    let mut max_tail: u64 = latency_samples as u64;
+    for (idx, node) in compiled.iter().enumerate() {
+        if !node.active {
+            continue;
+        }
+        let own = own_tails[idx]?;
+        let mut upstream = 0u64;
+        for (port, source) in node.sources.iter().enumerate() {
+            if let Some((src, _)) = *source
+                && src < idx
+                && compiled[src].active
+                && matches!(
+                    node.input_signals.get(port),
+                    Some(SignalKind::Audio | SignalKind::Ambisonics)
+                )
+            {
+                upstream = upstream.max(path_tail[src]);
+            }
+        }
+        let total = upstream.saturating_add(own);
+        path_tail[idx] = total;
+        if total > max_tail {
+            max_tail = total;
         }
     }
     Some(max_tail.min(i32::MAX as u64 - 1) as u32)

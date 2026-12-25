@@ -1752,11 +1752,12 @@ impl ExecutionPlan {
         }
     }
 
-    fn compute_active_tail_samples(&self) -> Option<u32> {
+    fn compute_active_tail_samples(&mut self) -> Option<u32> {
         let sr = self.sample_rate.max(1.0) as f64;
         let mut max_tail: u64 = self.latency_samples as u64;
+        let nodes = &self.nodes;
         let feeds_audio = |src_idx: usize| -> bool {
-            self.nodes.iter().any(|consumer| {
+            nodes.iter().any(|consumer| {
                 consumer.active
                     && consumer.sources.iter().enumerate().any(|(port, source)| {
                         source.is_some_and(|(s, _)| s == src_idx)
@@ -1767,33 +1768,59 @@ impl ExecutionPlan {
                     })
             })
         };
-        for (idx, node) in self.nodes.iter().enumerate() {
+        let scratch = self.route_scratch.as_mut();
+        let mut fallback_stack = [0u64; 0];
+        let path_tail: &mut [u64] = match scratch {
+            Some(s) if s.tail_scratch.len() >= nodes.len() => {
+                s.tail_scratch[..nodes.len()].fill(0);
+                &mut s.tail_scratch[..nodes.len()]
+            }
+            _ => &mut fallback_stack,
+        };
+        for (idx, node) in nodes.iter().enumerate() {
             if !node.active {
                 continue;
             }
-            let node_tail: Option<u64> = match &node.kernel {
+            let own: u64 = match &node.kernel {
                 Kernel::Oscillator(_) | Kernel::NoiseGenerator(_) => {
                     if feeds_audio(idx) {
-                        None
-                    } else {
-                        Some(0)
+                        return None;
                     }
+                    0
                 }
                 Kernel::VoiceSynth(_)
                 | Kernel::FeedbackZone(_)
                 | Kernel::FeedbackSend(_)
                 | Kernel::FeedbackReturn(_)
-                | Kernel::CvFeedback => None,
+                | Kernel::CvFeedback => return None,
                 Kernel::Delay(d) => {
-                    Some(((f64::from(d.max_delay_ms()) * 0.001 * sr) * 4.0).ceil() as u64)
+                    ((f64::from(d.max_delay_ms()) * 0.001 * sr) * 4.0).ceil() as u64
                 }
-                Kernel::AdsrEnvelope(_) | Kernel::AdEnvelope(_) => Some((sr * 2.0).ceil() as u64),
-                Kernel::Custom { .. } => node.kernel.custom_tail_samples().map(u64::from),
-                _ => Some(0),
+                Kernel::AdsrEnvelope(_) | Kernel::AdEnvelope(_) => (sr * 2.0).ceil() as u64,
+                Kernel::Custom { .. } => node.kernel.custom_tail_samples().map(u64::from)?,
+                _ => 0,
             };
-            let t = node_tail?;
-            if t > max_tail {
-                max_tail = t;
+            let mut upstream = 0u64;
+            if idx < path_tail.len() {
+                for (port, source) in node.sources.iter().enumerate() {
+                    if let Some((src, _)) = *source
+                        && src < idx
+                        && nodes[src].active
+                        && matches!(
+                            node.input_signals.get(port),
+                            Some(SignalKind::Audio | SignalKind::Ambisonics)
+                        )
+                    {
+                        upstream = upstream.max(path_tail[src]);
+                    }
+                }
+                let total = upstream.saturating_add(own);
+                path_tail[idx] = total;
+                if total > max_tail {
+                    max_tail = total;
+                }
+            } else if own > max_tail {
+                max_tail = own;
             }
         }
         Some(max_tail.min(i32::MAX as u64 - 1) as u32)
@@ -1820,6 +1847,7 @@ struct RouteScratch {
     slots: Vec<Option<CompiledNode>>,
     candidate_active: Vec<bool>,
     candidate_latencies: Vec<usize>,
+    tail_scratch: Vec<u64>,
     /// Preallocated adjacency list (O(V + E) Kahn sort without audio-thread allocations).
     adj_head: Vec<usize>,
     adj_to: Vec<usize>,

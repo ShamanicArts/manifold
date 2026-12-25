@@ -893,3 +893,207 @@ fn cv_latch_cadence_is_block_partition_and_mid_block_noop_invariant() {
         );
     }
 }
+
+#[test]
+fn direct_control_wire_updates_mod_target_effective_telemetry() {
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::Constant { value: 1.0 },
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Gain { gain: 1.0 },
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Output,
+            },
+            NodeSpec {
+                id: 4,
+                kind: NodeKind::ControlValue { value: 0.25 },
+            },
+            NodeSpec {
+                id: 10,
+                kind: NodeKind::Constant { value: 1.0 },
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            },
+            // Direct control wire overrides Gain.level (parameter port 1 on Gain) to 0.25.
+            Connection {
+                from: 4,
+                output_port: 0,
+                to: 2,
+                input_port: 1,
+            },
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+        ],
+    };
+    let modulation = ModulationConfig {
+        sources: vec![ModSourceSpec {
+            slot: 0,
+            reduction: ModReduction::First,
+            bipolar: false,
+            lanes: vec![(10, 0)],
+        }],
+        routes: vec![ModRouteSpec {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: false,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 2,
+            dst_param: 0,
+            amount: 0.25, // 1.0 * 0.25 * (4.0 - 0.0) = +1.0
+            power: 0.0,
+            scale: ModScale::Linear,
+            min: 0.0,
+            max: 4.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+        }],
+        telemetry_active: true,
+    };
+    let mut plan = graph
+        .compile_with_modulation(
+            48_000.0,
+            128,
+            false,
+            None,
+            &NodeRegistry::new(),
+            &modulation,
+        )
+        .unwrap();
+    let zeros = [0.0_f32; 128];
+    let mut out_l = [0.0_f32; 128];
+    let mut out_r = [0.0_f32; 128];
+    for _ in 0..30 {
+        plan.process([&zeros, &zeros], [&mut out_l, &mut out_r]);
+    }
+    // Actual audio and MOD_TELEMETRY effective must both report wired 0.25 + 1.0 = 1.25 (not cached base 2.0).
+    assert!((out_l[127] - 1.25).abs() < 1e-3, "audio got {}", out_l[127]);
+    assert_eq!(plan.mod_target_effective(2, 0), Some((1.25, 1.25)));
+}
+
+#[test]
+fn cascaded_finite_tail_nodes_sum_along_dag_paths() {
+    struct FirEchoNode {
+        tail: u32,
+    }
+    impl CustomNode for FirEchoNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let [in_l, in_r] = ctx.input_audio(0).unwrap();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+        }
+        fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _: u32) -> Option<f32> {
+            None
+        }
+        fn tail_samples(&self) -> Option<u32> {
+            Some(self.tail)
+        }
+    }
+    struct FirEchoFactory(CustomNodeSpec, u32);
+    impl CustomNodeFactory for FirEchoFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _: &CustomNodeConfig,
+            _: f32,
+            _: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(FirEchoNode { tail: self.1 }))
+        }
+    }
+    let spec = CustomNodeSpec {
+        type_id: "test/fir-echo-64".into(),
+        display_name: "FIR Echo 64".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![],
+    };
+    let mut reg = NodeRegistry::new();
+    reg.register(FirEchoFactory(spec.clone(), 64)).unwrap();
+
+    let graph = GraphDescription {
+        nodes: vec![
+            NodeSpec {
+                id: 1,
+                kind: NodeKind::InputRaw,
+            },
+            NodeSpec {
+                id: 2,
+                kind: NodeKind::Custom {
+                    spec: std::sync::Arc::new(spec.clone()),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 3,
+                kind: NodeKind::Custom {
+                    spec: std::sync::Arc::new(spec),
+                    config: CustomNodeConfig::new(),
+                },
+            },
+            NodeSpec {
+                id: 4,
+                kind: NodeKind::Output,
+            },
+        ],
+        connections: vec![
+            Connection {
+                from: 1,
+                output_port: 0,
+                to: 2,
+                input_port: 0,
+            },
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 3,
+                input_port: 0,
+            },
+            Connection {
+                from: 3,
+                output_port: 0,
+                to: 4,
+                input_port: 0,
+            },
+        ],
+    };
+
+    let plan = graph
+        .compile_with_registry(48_000.0, 128, false, None, &reg)
+        .unwrap();
+    assert_eq!(plan.tail_samples(), Some(128));
+
+    // Patchable plan recomputed after live reroute must also sum to 128 in series, 64 in parallel.
+    let mut patchable = graph
+        .compile_with_registry(48_000.0, 128, true, None, &reg)
+        .unwrap();
+    assert_eq!(patchable.tail_samples(), Some(128));
+    // Re-route node 3 directly from input 1 (parallel) -> tail drops from 128 to 64.
+    assert!(patchable.set_route_from(3, 0, Some((1, 0))).is_ok());
+    assert_eq!(patchable.tail_samples(), Some(64));
+}

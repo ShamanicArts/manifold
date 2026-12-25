@@ -465,8 +465,8 @@ impl ModulationTable {
         self.target_count
     }
 
-    pub(super) fn targets_ptr(&self) -> *const CompiledModTarget {
-        self.targets.as_ptr()
+    pub(super) fn targets_mut_ptr(&mut self) -> *mut CompiledModTarget {
+        self.targets.as_mut_ptr()
     }
 
     pub(super) fn source_value(&self, slot: usize) -> Option<f32> {

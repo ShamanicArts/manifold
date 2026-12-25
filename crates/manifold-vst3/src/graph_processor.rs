@@ -68,6 +68,10 @@ pub(crate) struct Vst3RuntimeExtra {
     /// Pre-allocated PDC-matched stereo dry delay ring for clickless `kIsBypass`.
     bypass_delay_l: Vec<f32>,
     bypass_delay_r: Vec<f32>,
+    /// Pre-allocated dry snapshot buffers so in-place hosts (`in == out`) and
+    /// explicit `IoLayout` graphs preserve untouched dry audio before rendering.
+    bypass_dry_l: Vec<f32>,
+    bypass_dry_r: Vec<f32>,
     bypass_write: usize,
     bypass_latency: usize,
     bypass_mix: f32,
@@ -84,6 +88,8 @@ impl Vst3RuntimeExtra {
             presets: Vec::new(),
             bypass_delay_l: Vec::new(),
             bypass_delay_r: Vec::new(),
+            bypass_dry_l: Vec::new(),
+            bypass_dry_r: Vec::new(),
             bypass_write: 0,
             bypass_latency: 0,
             bypass_mix: 0.0,
@@ -95,6 +101,7 @@ impl Vst3RuntimeExtra {
         &mut self,
         project: &manifold_native::project::NativeProject,
         latency: usize,
+        max_frames: usize,
         initial_bypassed: bool,
     ) {
         let surface =
@@ -118,6 +125,8 @@ impl Vst3RuntimeExtra {
         let cap = latency.saturating_add(1).max(2);
         self.bypass_delay_l = vec![0.0; cap];
         self.bypass_delay_r = vec![0.0; cap];
+        self.bypass_dry_l = vec![0.0; max_frames];
+        self.bypass_dry_r = vec![0.0; max_frames];
         self.bypass_write = 0;
         self.bypass_mix = if initial_bypassed { 1.0 } else { 0.0 };
     }
@@ -237,9 +246,12 @@ impl GraphProcessor {
                     crate::graph_contract::host_ids_fit(project)
                 })?;
         let latency = runtime.prepared.processor.latency_samples();
-        runtime
-            .extra
-            .init_after_prepare(&project, latency, self.bypassed.load(Ordering::Acquire));
+        runtime.extra.init_after_prepare(
+            &project,
+            latency,
+            frames,
+            self.bypassed.load(Ordering::Acquire),
+        );
         Some(runtime)
     }
 
@@ -1514,6 +1526,31 @@ impl IAudioProcessorTrait for GraphProcessor {
             unsafe { passthrough_bypass_audio(data, frames) };
             return kResultOk;
         }
+        let need_bypass_stage =
+            bypassed_now || runtime.extra.bypass_mix > 0.0 || runtime.extra.bypass_latency > 0;
+        if need_bypass_stage && frames <= runtime.extra.bypass_dry_l.len() {
+            let main_in = unsafe { audio_bus(data.inputs, data.numInputs, 0, true) };
+            for frame in 0..frames {
+                let (in_l, in_r) = match main_in {
+                    Some([l, r]) => {
+                        let lv = if l.is_null() {
+                            0.0
+                        } else {
+                            unsafe { *l.add(frame) }
+                        };
+                        let rv = if r.is_null() {
+                            lv
+                        } else {
+                            unsafe { *r.add(frame) }
+                        };
+                        (lv, rv)
+                    }
+                    None => (0.0, 0.0),
+                };
+                runtime.extra.bypass_dry_l[frame] = in_l;
+                runtime.extra.bypass_dry_r[frame] = in_r;
+            }
+        }
         self.core.drain_gui_midi(runtime);
         let scripted_event =
             self.live_events
@@ -1574,32 +1611,23 @@ impl IAudioProcessorTrait for GraphProcessor {
         if rendered.is_err() {
             return kResultFalse;
         }
-        // Maintain PDC-aligned dry delay ring and clickless 5 ms bypass crossfade.
-        if !has_io
-            && (bypassed_now || runtime.extra.bypass_mix > 0.0 || runtime.extra.bypass_latency > 0)
-            && let (Some(main_in), Some(main_out)) = (
-                unsafe { audio_bus(data.inputs, data.numInputs, 0, false) },
-                unsafe { audio_bus(data.outputs, data.numOutputs, 0, false) },
-            )
+        // Maintain PDC-aligned dry delay ring and clickless 5 ms bypass crossfade
+        // across both legacy stereo and explicit `IoLayout` bus configurations.
+        if need_bypass_stage
+            && frames <= runtime.extra.bypass_dry_l.len()
+            && let Some(main_out) = unsafe { audio_bus(data.outputs, data.numOutputs, 0, false) }
         {
             let extra = &mut runtime.extra;
             let cap = extra.bypass_delay_l.len();
             let lat = extra.bypass_latency;
             let target_mix = if bypassed_now { 1.0f32 } else { 0.0f32 };
             let step = extra.bypass_step;
-            let mut mix = extra.bypass_mix;
+            let start_mix = extra.bypass_mix;
+            let mut mix = start_mix;
             let mut write = extra.bypass_write;
             for frame in 0..frames {
-                let in_l = if main_in[0].is_null() {
-                    0.0
-                } else {
-                    unsafe { *main_in[0].add(frame) }
-                };
-                let in_r = if main_in[1].is_null() {
-                    in_l
-                } else {
-                    unsafe { *main_in[1].add(frame) }
-                };
+                let in_l = extra.bypass_dry_l[frame];
+                let in_r = extra.bypass_dry_r[frame];
                 let (dry_l, dry_r) = if lat > 0 && cap > 1 {
                     let read = if write >= lat {
                         write - lat
@@ -1631,6 +1659,34 @@ impl IAudioProcessorTrait for GraphProcessor {
                     if !main_out[1].is_null() {
                         let wet_r = unsafe { *main_out[1].add(frame) };
                         unsafe { *main_out[1].add(frame) = wet_r * (1.0 - mix) + dry_r * mix };
+                    }
+                }
+            }
+            // Fade any auxiliary output buses (`bus_idx >= 1`) smoothly alongside bus 0.
+            if data.numOutputs > 1 && !data.outputs.is_null() && (start_mix > 0.0 || mix > 0.0) {
+                for bus_idx in 1..data.numOutputs as usize {
+                    let out_bus = unsafe { &mut *data.outputs.add(bus_idx) };
+                    let out_ptrs = unsafe { out_bus.__field0.channelBuffers32 };
+                    if out_ptrs.is_null() || out_bus.numChannels <= 0 {
+                        continue;
+                    }
+                    for ch in 0..out_bus.numChannels as usize {
+                        let dst = unsafe { *out_ptrs.add(ch) };
+                        if dst.is_null() {
+                            continue;
+                        }
+                        let mut m = start_mix;
+                        for frame in 0..frames {
+                            if m < target_mix {
+                                m = (m + step).min(target_mix);
+                            } else if m > target_mix {
+                                m = (m - step).max(target_mix);
+                            }
+                            if m > 0.0 {
+                                let wet = unsafe { *dst.add(frame) };
+                                unsafe { *dst.add(frame) = wet * (1.0 - m) };
+                            }
+                        }
                     }
                 }
             }

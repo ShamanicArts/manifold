@@ -14,6 +14,9 @@ pub struct VoiceLane {
     pub sustained: bool,
     pub channel: u8,
     pub note: u8,
+    /// Optional occurrence ID from `EventKind::NoteOnId` for polyphonic
+    /// same-channel/same-pitch note ownership.
+    pub note_id: Option<i32>,
     pub velocity: f32,
     /// Per-note tuning offset in semitones from CLAP/VST3/MPE NoteExpression.
     pub note_tuning_semitones: f64,
@@ -205,9 +208,110 @@ impl VoiceAllocator {
                 lane.note_tuning_semitones = 0.0;
                 if lane.level.is_none() {
                     lane.active = false;
+                    lane.note_id = None;
                 }
             }
             return;
+        }
+        match event {
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                velocity,
+            } if velocity.is_finite() && velocity > 0.0 => {
+                let ch = channel & 15;
+                let ch_idx = usize::from(ch);
+                let index = self.choose();
+                self.stamp = self.stamp.wrapping_add(1);
+                let level = self.lanes[index].level;
+                let init_pressure = if self.mpe_mode != 0 {
+                    self.channel_pressure[ch_idx]
+                } else {
+                    0.0
+                };
+                self.lanes[index] = VoiceLane {
+                    active: true,
+                    gate: true,
+                    sustained: false,
+                    channel: ch,
+                    note,
+                    note_id: (note_id >= 0).then_some(note_id),
+                    velocity: velocity.clamp(0.0, 1.0),
+                    note_tuning_semitones: 0.0,
+                    note_pressure: init_pressure,
+                    note_slide: self.channel_slide[ch_idx],
+                    level,
+                    stamp: self.stamp,
+                };
+                return;
+            }
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                ..
+            }
+            | EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } => {
+                let ch_wildcard = channel == 255;
+                let note_wildcard = note == 255;
+                let ch = channel & 15;
+                let master_sustained = self
+                    .master_channel()
+                    .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
+                let sustain_pedal = self.sustain_pedal;
+                let mut matched_by_id = false;
+                if note_id >= 0 {
+                    for lane in &mut self.lanes {
+                        let ch_ok = ch_wildcard || lane.channel == ch;
+                        let note_ok = note_wildcard || lane.note == note;
+                        if lane.active
+                            && lane.gate
+                            && ch_ok
+                            && note_ok
+                            && lane.note_id == Some(note_id)
+                        {
+                            matched_by_id = true;
+                            if master_sustained || sustain_pedal[usize::from(lane.channel & 15)] {
+                                lane.sustained = true;
+                            } else {
+                                lane.gate = false;
+                                lane.sustained = false;
+                                if lane.level.is_none() {
+                                    lane.active = false;
+                                    lane.note_id = None;
+                                }
+                            }
+                        }
+                    }
+                    if matched_by_id {
+                        return;
+                    }
+                }
+                for lane in &mut self.lanes {
+                    let ch_ok = ch_wildcard || lane.channel == ch;
+                    let note_ok = note_wildcard || lane.note == note;
+                    let id_ok = note_id < 0 || lane.note_id.is_none();
+                    if lane.active && lane.gate && ch_ok && note_ok && id_ok {
+                        if master_sustained || sustain_pedal[usize::from(lane.channel & 15)] {
+                            lane.sustained = true;
+                        } else {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                                lane.note_id = None;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
         }
         match event.into_legacy_midi() {
             EventKind::NoteOn {
@@ -231,6 +335,7 @@ impl VoiceAllocator {
                     sustained: false,
                     channel: ch,
                     note,
+                    note_id: None,
                     velocity: f32::from(velocity) / 127.0,
                     note_tuning_semitones: 0.0,
                     note_pressure: init_pressure,
@@ -694,5 +799,43 @@ mod tests {
             0.0,
             "MPE Master CC 120 must immediately release sustained member lanes"
         );
+    }
+
+    #[test]
+    fn note_id_tracks_overlapping_same_channel_and_key_independently() {
+        let mut allocator = VoiceAllocator::new(4);
+        allocator.event(EventKind::NoteOnId {
+            channel: 0,
+            note: 60,
+            note_id: 101,
+            velocity: 0.75,
+        });
+        allocator.event(EventKind::NoteOnId {
+            channel: 0,
+            note: 60,
+            note_id: 102,
+            velocity: 0.5,
+        });
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        assert_eq!(allocator.outputs(1)[0], 1.0);
+        assert!((allocator.outputs(0)[3] - 0.75).abs() < 1e-6);
+        assert!((allocator.outputs(1)[3] - 0.5).abs() < 1e-6);
+
+        // Releasing note_id 101 must only release lane 0, leaving lane 1 (note_id 102) gated.
+        allocator.event(EventKind::NoteOffId {
+            channel: 0,
+            note: 60,
+            note_id: 101,
+        });
+        assert_eq!(allocator.outputs(0)[0], 0.0);
+        assert_eq!(allocator.outputs(1)[0], 1.0);
+
+        // Releasing note_id 102 releases lane 1 cleanly.
+        allocator.event(EventKind::NoteOffId {
+            channel: 0,
+            note: 60,
+            note_id: 102,
+        });
+        assert_eq!(allocator.outputs(1)[0], 0.0);
     }
 }
