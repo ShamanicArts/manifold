@@ -14,18 +14,18 @@ default = ["lowerer"]
 lowerer = ["dep:syn"]
 
 [dependencies]
-manifold-node = { version = "0.2.58", path = "../manifold-node" }
+manifold-node = { version = "0.2.59", path = "../manifold-node" }
 serde_json = "1"
 syn = { version = "2", features = ["full"], optional = true }
 
 [dev-dependencies]
-manifold-core = { version = "0.2.58", path = "../manifold-core", default-features = false }
-manifold-pack-compose = { version = "0.2.58", path = "../manifold-pack-compose", default-features = false }
-manifold-pack-daw = { version = "0.2.58", path = "../manifold-pack-daw", default-features = false }
-manifold-pack-fx = { version = "0.2.58", path = "../manifold-pack-fx", default-features = false }
-manifold-pack-spatial = { version = "0.2.58", path = "../manifold-pack-spatial", default-features = false }
-manifold-pack-spectral = { version = "0.2.58", path = "../manifold-pack-spectral", default-features = false }
-manifold-pack-synth = { version = "0.2.58", path = "../manifold-pack-synth", default-features = false }
+manifold-core = { version = "0.2.59", path = "../manifold-core", default-features = false }
+manifold-pack-compose = { version = "0.2.59", path = "../manifold-pack-compose", default-features = false }
+manifold-pack-daw = { version = "0.2.59", path = "../manifold-pack-daw", default-features = false }
+manifold-pack-fx = { version = "0.2.59", path = "../manifold-pack-fx", default-features = false }
+manifold-pack-spatial = { version = "0.2.59", path = "../manifold-pack-spatial", default-features = false }
+manifold-pack-spectral = { version = "0.2.59", path = "../manifold-pack-spectral", default-features = false }
+manifold-pack-synth = { version = "0.2.59", path = "../manifold-pack-synth", default-features = false }
 
 [[example]]
 name = "lower_pack_fx"

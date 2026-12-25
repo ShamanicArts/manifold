@@ -11,7 +11,7 @@ categories = ["multimedia::audio", "gui"]
 
 [dependencies]
 egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
-manifold-ui = { version = "0.2.58", path = "../manifold-ui", default-features = false }
+manifold-ui = { version = "0.2.59", path = "../manifold-ui", default-features = false }
 serde_json = "1"
 
 # Pure-Rust X11 protocol client + AT-SPI2 AccessKit adapter (MIT OR Apache-2.0): no libX11, GTK or GL.
