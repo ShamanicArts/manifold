@@ -3,6 +3,26 @@
 // allocation happen only in port.onmessage, never inside process().
 const CAPACITY = 2048;
 
+// This standalone worklet has no module imports. The host validates musical
+// ranges too. Reject lossy conversions before queueing integer ABI words.
+function validWirePayload({ kind, channel, note, velocity, value = 0 }) {
+  if (!Number.isFinite(Math.fround(value)) || velocity < 0 || velocity > 0x7fffffff || channel < 0)
+    return false;
+  if (kind === 12)
+    return (
+      channel <= 0x7f0f &&
+      (channel & 255) <= 15 &&
+      [2, 5, 6].includes(note) &&
+      (note === 2 ? Math.abs(value) <= 120 : value >= 0 && value <= 1)
+    );
+  if (channel > 15 || note < 0 || note > 127) return false;
+  return (
+    kind === 10 ||
+    (kind === 9 && value >= 0 && value <= 1) ||
+    (kind >= 0 && kind <= 5 && velocity <= 127)
+  );
+}
+
 // Lock-free SAB telemetry layout (must match packages/manifold/sab-telemetry.js)
 const TELEMETRY_HEADER_WORDS = 4;
 const METER_SLOT_COUNT = 64;
@@ -490,9 +510,9 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.eventNodes = new Array(this.eventCapacity).fill(null);
     this.eventOffsets = new Uint32Array(this.eventCapacity);
     this.eventKinds = new Uint8Array(this.eventCapacity);
-    this.eventChannels = new Uint8Array(this.eventCapacity);
+    this.eventChannels = new Uint16Array(this.eventCapacity);
     this.eventNotes = new Uint8Array(this.eventCapacity);
-    this.eventVelocities = new Uint8Array(this.eventCapacity);
+    this.eventVelocities = new Uint32Array(this.eventCapacity);
     this.eventValues = new Float32Array(this.eventCapacity);
     this.eventValueBits = new Int32Array(this.eventValues.buffer);
     this.swapMaxChannels = 64;
@@ -727,14 +747,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
                   event.offset,
                 ].every(Number.isInteger) ||
                 !Number.isFinite(event.value ?? 0) ||
-                event.kind < 0 ||
-                event.kind > 5 ||
-                event.channel < 0 ||
-                event.channel > 15 ||
-                event.note < 0 ||
-                event.note > 127 ||
-                event.velocity < 0 ||
-                event.velocity > 127 ||
+                !validWirePayload(event) ||
                 event.offset < 0 ||
                 event.offset >= this.renderQuantum
               )

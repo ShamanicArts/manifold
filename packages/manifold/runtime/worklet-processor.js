@@ -526,9 +526,9 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
     this.pendingFrame = new Float64Array(this.eventCapacity);
     this.pendingNode = new Uint32Array(this.eventCapacity);
     this.pendingKind = new Uint8Array(this.eventCapacity);
-    this.pendingChannel = new Uint8Array(this.eventCapacity);
+    this.pendingChannel = new Uint16Array(this.eventCapacity);
     this.pendingNote = new Uint8Array(this.eventCapacity);
-    this.pendingVelocity = new Uint8Array(this.eventCapacity);
+    this.pendingVelocity = new Uint32Array(this.eventCapacity);
     this.pendingValue = new Float32Array(this.eventCapacity);
     this.pendingValueBits = new Int32Array(this.pendingValue.buffer);
     this.eqResponse = new Float32Array(64);

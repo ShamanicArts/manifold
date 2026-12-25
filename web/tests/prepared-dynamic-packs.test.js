@@ -80,6 +80,7 @@ function render(processor, blocks, phase = 0) {
     const outputs = [[new Float32Array(frames), new Float32Array(frames)]];
     assert.equal(processor.process([[inL, inR], []], outputs), true);
     left.push(...outputs[0][0]); right.push(...outputs[0][1]);
+    globalThis.currentFrame += frames;
   }
   return { left: Float32Array.from(left), right: Float32Array.from(right) };
 }
@@ -281,3 +282,139 @@ test('BrowserDeviceHost exposes and sets controls nested inside ui.group / ui.ro
     await host.close();
   }
 });
+
+test('prepared BrowserDeviceHost keeps neighboring 32-bit IDs distinct through transpose, gestures and release', () =>
+  checkScopedPerformance('prepared'));
+
+test(
+  'regular BrowserDeviceHost keeps same-byte IDs distinct across queued blocks',
+  { timeout: 10000 },
+  () => checkScopedPerformance('worklet'),
+);
+
+async function checkScopedPerformance(execution) {
+  installBrowserShells();
+  globalThis.sampleRate = 48000;
+  const { createInstrument, midiTranspose, voiceSynth } = await import(
+    '../../packages/manifold/index.js'
+  );
+  const instrument = createInstrument({ id: 'scoped-performance', name: 'Scoped performance' });
+  const transpose = instrument.add('transpose', midiTranspose).configure({ semitones: 9 });
+  const voice = instrument.add('voice', voiceSynth).configure({
+    waveform: 'Sine',
+    attack: 0.001,
+    sustain: 1,
+    release: 0.001,
+    level: 0.3,
+  });
+  instrument.connect(instrument.inputs.midi, transpose.inputs.midi);
+  instrument.connect(transpose.outputs.out, voice.inputs.midi);
+  instrument.connect(voice.outputs.out, instrument.outputs.audio);
+  const host = new BrowserDeviceHost(fakeContext(), { execution });
+  const prepared = execution === 'prepared';
+  const low = 2 ** 24 + 3;
+  // Prepared IDs would collide as f32. Worklet IDs would collide in the old byte queue.
+  const high = low + (prepared ? 1 : 256);
+  const magnitude = (samples, hz) => {
+    let x = 0,
+      y = 0;
+    // 1,200 frames contain exactly 11 and 22 cycles at 440 and 880 Hz.
+    for (const [i, sample] of samples.slice(-1200).entries()) {
+      const phase = (2 * Math.PI * i * hz) / 48000;
+      x += sample * Math.cos(phase);
+      y += sample * Math.sin(phase);
+    }
+    return Math.hypot(x, y);
+  };
+  try {
+    await host.prepare(instrument);
+    const processor = processors.at(-1);
+    const ids = prepared ? processor.eventVelocities : processor.pendingVelocity;
+    const addresses = prepared ? processor.eventChannels : processor.pendingChannel;
+    const dimensions = prepared ? processor.eventNotes : processor.pendingNote;
+    const send = async (type, noteId, params = {}) => {
+      await host.sendMidi('midi', { type, channel: 3, note: 60, noteId, ...params });
+      // Regular admission posts to a real MessagePort. Wait for this event,
+      // ignoring initialization traffic, before looking at the scheduled words.
+      if (!prepared) {
+        await new Promise((resolve) => {
+          function queued({ data }) {
+            if (data.type !== 'event') return;
+            processor.port.removeEventListener('message', queued);
+            resolve();
+          }
+          processor.port.addEventListener('message', queued);
+        });
+      }
+    };
+    for (const malformed of [
+      { noteId: -1 },
+      { noteId: 0x80000000 },
+      { noteId: 1.5 },
+      { channel: 16 },
+      { note: 128 },
+      { offset: 4097 },
+      { expression: 'unknown' },
+      { expression: 'tuning', value: 121 },
+      { expression: 'brightness', value: -0.1 },
+      { value: 1.1 },
+      { value: NaN },
+      { value: Infinity },
+      { value: undefined },
+    ]) {
+      await assert.rejects(
+        send('noteExpressionId', low, { expression: 'pressure', value: 0.5, ...malformed }),
+        RangeError,
+      );
+    }
+    await send('noteOnId', low, { velocity: 0.75, offset: 13 });
+    await send('noteOnId', high, { velocity: 0.75, offset: 13 });
+    assert.equal(ids.BYTES_PER_ELEMENT, 4);
+    assert.ok(addresses.BYTES_PER_ELEMENT >= 2);
+    assert.deepEqual(Array.from(ids.slice(0, 2)), [low, high]);
+    const initial = render(processor, 16).left;
+    assert.ok(initial.slice(0, 13).every((x) => x === 0));
+    assert.ok(magnitude(initial, 440) > 50 && magnitude(initial, 880) < 0.1);
+    // Queue out of order to exercise the copy/shift path on every ABI lane.
+    await send('noteExpressionId', high, {
+      expression: 'pressure',
+      value: 0.75,
+      offset: prepared ? 87 : 215,
+    });
+    await send('noteExpressionId', low, { expression: 'tuning', value: 12, offset: 7 });
+    assert.deepEqual(Array.from(ids.slice(0, 2)), [low, high]);
+    assert.equal(addresses[0], (60 << 8) | 3);
+    assert.deepEqual(Array.from(dimensions.slice(0, 2)), [2, 6]);
+    if (!prepared) {
+      // The pressure gesture must survive compaction after the earlier bend is consumed.
+      render(processor, 1);
+      assert.equal(processor.pendingCount, 1);
+      assert.equal(ids[0], high);
+      assert.equal(addresses[0], (60 << 8) | 3);
+      assert.equal(dimensions[0], 6);
+      assert.equal(processor.pendingFrame[0] - globalThis.currentFrame, 87);
+      assert.equal(processor.pendingValue[0], 0.75);
+    }
+    const split = render(processor, 16).left;
+    assert.ok(magnitude(split, 440) > 1.2 * magnitude(split, 880));
+    assert.ok(magnitude(split, 880) > 35);
+    await send('noteOffId', high);
+    await send('noteExpressionId', high, { expression: 'brightness', value: 1, offset: 80 });
+    const solo = render(processor, 16).left;
+    assert.ok(magnitude(solo, 880) > 60 && magnitude(solo, 440) < 0.1);
+    assert.ok(magnitude(solo, 2640) < 0.1, 'stale timbre must not recolor the survivor');
+    await send('noteExpressionId', low, { expression: 'brightness', value: 1 });
+    const bright = render(processor, 16).left;
+    assert.ok(magnitude(bright, 2640) > 5, 'the live owner must gain a third harmonic');
+    await send('noteOffId', low);
+    assert.ok(energy(render(processor, 3).left.slice(-128)) < 1e-12);
+    if (prepared) {
+      assert.equal(host.diagnostics.rustProcessingFailures, 0);
+      assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+    } else {
+      assert.equal(processor.pendingCount, 0);
+    }
+  } finally {
+    await host.close();
+  }
+}
