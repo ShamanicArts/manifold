@@ -12,6 +12,8 @@ Read focused references only when you need them:
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
 
+For allpass, comb, mod-delay and delay-tap, inspect `parameter.description.prepared` or the Device parameter's `prepared` field. Use `setPrepared(ms)` on the graph parameter to reject values that need more storage. A 2 s comb needs `config: {maxDelayMs: 2000}` at construction. The default is 50 ms for comb and 10 ms for allpass. Changing capacity requires graph preparation. Existing `set` and serialized parameter ranges preserve catalog semantics. Delay-tap only guarantees the requested milliseconds, even when its padded buffer holds more.
+
 ## 1. Install
 
 **Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), and the self-contained `manifold` CLI installs from GitHub Releases (`install.sh` / `manifold.tgz`) or Deno JSR — never run bare `npx manifold`.
