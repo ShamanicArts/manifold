@@ -1,4 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -34,36 +35,157 @@ use manifold_node::SignalKind;
 use manifold_node::custom_node::{CustomNodeConfig, CustomNodeFactory, NodeRegistry};
 use manifold_node::{EventKind, TimedEvent};
 
+// Keep process totals for diagnostics. libtest and unrelated threads can
+// allocate while this test runs. This fixture uses the serial ExecutionPlan
+// path, so all host work runs on the calling thread. Also measure each mock
+// process callback on the thread that actually enters it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    allocations: usize,
+    deallocations: usize,
+}
+
+impl Counts {
+    const ZERO: Self = Self {
+        allocations: 0,
+        deallocations: 0,
+    };
+
+    fn since(self, start: Self) -> Self {
+        Self {
+            allocations: self.allocations.wrapping_sub(start.allocations),
+            deallocations: self.deallocations.wrapping_sub(start.deallocations),
+        }
+    }
+}
+
+thread_local! {
+    // No dynamic initialization or destructor in the allocator.
+    static CALLER: Cell<Counts> = const { Cell::new(Counts::ZERO) };
+}
+
+#[derive(Default)]
+struct Totals {
+    allocations: AtomicUsize,
+    deallocations: AtomicUsize,
+}
+
+impl Totals {
+    const fn new() -> Self {
+        Self {
+            allocations: AtomicUsize::new(0),
+            deallocations: AtomicUsize::new(0),
+        }
+    }
+
+    fn read(&self) -> Counts {
+        Counts {
+            allocations: self.allocations.load(Ordering::Relaxed),
+            deallocations: self.deallocations.load(Ordering::Relaxed),
+        }
+    }
+
+    fn add(&self, counts: Counts) {
+        if counts.allocations != 0 {
+            self.allocations
+                .fetch_add(counts.allocations, Ordering::Relaxed);
+        }
+        if counts.deallocations != 0 {
+            self.deallocations
+                .fetch_add(counts.deallocations, Ordering::Relaxed);
+        }
+    }
+
+    fn measure<T>(&self, callback: impl FnOnce() -> T) -> T {
+        let before = CALLER.get();
+        let result = callback();
+        self.add(CALLER.get().since(before));
+        result
+    }
+}
+
+static PROCESS: Totals = Totals::new();
+static CALLBACK: Totals = Totals::new();
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+
 struct CountingAllocator;
 
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+fn record(allocations: usize, deallocations: usize) {
+    PROCESS.add(Counts {
+        allocations,
+        deallocations,
+    });
+    let _ = CALLER.try_with(|local| {
+        let current = local.get();
+        local.set(Counts {
+            allocations: current.allocations.wrapping_add(allocations),
+            deallocations: current.deallocations.wrapping_add(deallocations),
+        });
+    });
+}
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record(1, 0);
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record(0, 1);
         unsafe { System.dealloc(pointer, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record(1, 0);
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record(1, 1);
         unsafe { System.realloc(pointer, layout, new_size) }
     }
 }
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+#[test]
+fn scoped_counters_distinguish_callback_and_host_traffic() {
+    let callback = Totals::new();
+    let layout = Layout::new::<u32>();
+    let large = Layout::new::<[u32; 2]>();
+    let before = CALLER.get();
+    // Call the allocator directly so optimization cannot elide a Box or Vec.
+    // SAFETY: all layouts are non-empty, reallocation keeps the alignment
+    // and each successful allocation is freed once with its final layout.
+    unsafe {
+        let host = GLOBAL_ALLOCATOR.alloc(layout);
+        assert!(!host.is_null());
+        callback.measure(|| {
+            let plugin = GLOBAL_ALLOCATOR.alloc_zeroed(layout);
+            assert!(!plugin.is_null());
+            let resized = GLOBAL_ALLOCATOR.realloc(plugin, layout, large.size());
+            assert!(!resized.is_null());
+            GLOBAL_ALLOCATOR.dealloc(resized, large);
+        });
+        GLOBAL_ALLOCATOR.dealloc(host, layout);
+    }
+    let caller = CALLER.get().since(before);
+    assert_eq!(
+        callback.read(),
+        Counts {
+            allocations: 2,
+            deallocations: 2
+        }
+    );
+    assert_eq!(
+        caller,
+        Counts {
+            allocations: 3,
+            deallocations: 3
+        }
+    );
+}
 
 const ZERO_ALLOC_ID: &CStr = c"test.host-clap.zero-alloc";
 
@@ -262,6 +384,15 @@ unsafe fn zero_emit_note(
 }
 
 unsafe extern "C" fn zero_process(
+    plugin: *const clap_plugin,
+    block: *const clap_process,
+) -> clap_process_status {
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: forward the original CLAP callback pointers synchronously.
+    CALLBACK.measure(|| unsafe { zero_process_inner(plugin, block) })
+}
+
+unsafe fn zero_process_inner(
     plugin: *const clap_plugin,
     block: *const clap_process,
 ) -> clap_process_status {
@@ -671,8 +802,10 @@ fn hosted_plugin_node_process_inside_execution_plan_is_zero_alloc() {
         },
     }];
 
-    let allocations_before = ALLOCATIONS.load(Ordering::Relaxed);
-    let deallocations_before = DEALLOCATIONS.load(Ordering::Relaxed);
+    let process_before = PROCESS.read();
+    let callbacks_before = CALLBACK.read();
+    let calls_before = CALLS.load(Ordering::Relaxed);
+    let caller_before = CALLER.get();
     let mut params_ok = true;
     let mut midi_seen = 0u32;
     for iteration in 0..200usize {
@@ -709,16 +842,37 @@ fn hosted_plugin_node_process_inside_execution_plan_is_zero_alloc() {
             plan.reset_processing();
         }
     }
-    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - allocations_before;
-    let deallocations = DEALLOCATIONS.load(Ordering::Relaxed) - deallocations_before;
+    let caller = CALLER.get().since(caller_before);
+    let calls = CALLS.load(Ordering::Relaxed) - calls_before;
+    let callback = CALLBACK.read().since(callbacks_before);
+    let process = PROCESS.read().since(process_before);
 
+    eprintln!(
+        "alloc/free process={}/{} caller={}/{} callback={}/{} calls={}",
+        process.allocations,
+        process.deallocations,
+        caller.allocations,
+        caller.deallocations,
+        callback.allocations,
+        callback.deallocations,
+        calls,
+    );
     assert!(params_ok, "set_parameter must succeed");
     assert!(
         midi_seen > 0,
         "MIDI input/output translation must be exercised"
     );
-    assert_eq!(allocations, 0, "audio callback must not allocate");
-    assert_eq!(deallocations, 0, "audio callback must not deallocate");
+    assert!(calls >= 200, "each block must invoke the CLAP callback");
+    assert_eq!(
+        callback,
+        Counts::ZERO,
+        "CLAP process must not allocate or free"
+    );
+    assert_eq!(
+        caller,
+        Counts::ZERO,
+        "the full render loop must not allocate or free"
+    );
     assert!(output_left.iter().all(|sample| sample.is_finite()));
     assert!(output_right.iter().all(|sample| sample.is_finite()));
     assert!((output_left[0] - 0.125).abs() < 1e-6);
