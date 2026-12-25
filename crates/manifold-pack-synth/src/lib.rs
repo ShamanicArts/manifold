@@ -8,6 +8,7 @@ pub mod bowed_string;
 pub mod chaos_osc;
 pub mod cv_quantizer;
 pub mod fm_operator;
+pub mod hammer_bank;
 pub mod membrane_drum;
 pub mod mod_matrix;
 pub mod mseg;

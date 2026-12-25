@@ -1003,6 +1003,19 @@ export const ADDITIONAL_NODES = {
       { id: 8, label: 'Level' },
     ],
   },
+  'hammer-bank': {
+    label: 'Hammer bank',
+    parameters: [
+      { id: 0, label: 'Ring', unit: 's' },
+      { id: 1, label: 'Damper', unit: 's' },
+      { id: 2, label: 'Coupling' },
+      { id: 3, label: 'Hardness' },
+      { id: 4, label: 'Strike position' },
+      { id: 5, label: 'Pedal' },
+      { id: 6, label: 'Soft' },
+      { id: 7, label: 'Level' },
+    ],
+  },
   'membrane-drum': {
     label: 'Membrane drum',
     parameters: [

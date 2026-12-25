@@ -52,6 +52,7 @@ const SYNTH_TYPES = Object.freeze([
   'chaos-osc',
   'cv-quantizer',
   'fm-operator',
+  'hammer-bank',
   'membrane-drum',
   'mod-matrix',
   'mseg',

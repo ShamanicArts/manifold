@@ -70,6 +70,7 @@ export {
   gain,
   gainComputer,
   granulator,
+  hammerBank,
   harmonicFmShifter,
   hilbertTransform,
   keytrack,
