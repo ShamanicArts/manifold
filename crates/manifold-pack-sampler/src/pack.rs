@@ -1,5 +1,6 @@
 //! `manifold-node-v1` dynamic pack exports for `manifold-pack-sampler`:
-//! `manifold/sample-region` and `manifold/sample-instrument`.
+//! `manifold/sample-region`, `manifold/sample-instrument`, `manifold/sample-slicer`
+//! and `manifold/region-selector`.
 //!
 //! Resource slots (`resource::STEREO_PCM`):
 //! - `slot 0`: initial/full stereo PCM load (`meta = [sourceRate]`, `data = interleaved_stereo`)
@@ -42,6 +43,9 @@ pub const SAMPLE_SLICER_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+pub use crate::region_router::{
+    REGION_SELECTOR_CAPABILITIES, RegionSelectorFactory, region_selector_factory,
+};
 use crate::sample_instrument::SampleInstrument;
 use crate::sample_region::{SampleRegion, StereoSampleUpload, ValidatedStereo};
 use crate::sample_slicer::SampleSlicer;
@@ -341,11 +345,11 @@ pub fn sample_region_factory() -> SampleRegionFactory {
         ],
         parameters: vec![
             param(0, "speed", 0.0625, 16.0, 1.0, false),
-            param(1, "loop", 0.0, 1.0, 0.0, true),
-            param(2, "reverse", 0.0, 1.0, 0.0, true),
-            param(3, "start", 0.0, 1.0, 0.0, false),
-            param(4, "length", 0.0, 1.0, 0.0, false),
-            param(5, "level", 0.0, 1.0, 1.0, false),
+            param(1, "reverse", 0.0, 1.0, 0.0, true),
+            param(2, "oneShot", 0.0, 1.0, 0.0, true),
+            param(3, "playStart", 0.0, 1.0, 0.0, false),
+            param(4, "loopStart", 0.0, 1.0, 0.0, false),
+            param(5, "loopEnd", 0.0, 1.0, 1.0, false),
             param(8, "crossfade", 0.0, 0.5, 0.08, false),
             param(9, "unison", 1.0, 8.0, 1.0, true),
             param(10, "detune", 0.0, 100.0, 0.0, false),
@@ -945,6 +949,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(sample_region_factory())?;
     registry.register_or_match(sample_instrument_factory())?;
     registry.register_or_match(sample_slicer_factory())?;
+    registry.register_or_match(region_selector_factory())?;
     Ok(())
 }
 
@@ -953,13 +958,15 @@ manifold_node::export_node_module!(
     crate::warm::warm(sample_region_factory),
     crate::warm::warm(sample_instrument_factory),
     crate::warm::warm(sample_slicer_factory),
+    crate::warm::warm(region_selector_factory),
 );
 
 #[cfg(all(feature = "module", not(target_arch = "wasm32")))]
 manifold_node::export_node_module!(
     sample_region_factory,
     sample_instrument_factory,
-    sample_slicer_factory
+    sample_slicer_factory,
+    region_selector_factory
 );
 
 #[cfg(test)]

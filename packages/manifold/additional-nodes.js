@@ -1076,6 +1076,51 @@ export const ADDITIONAL_NODES = {
       },
     ],
   },
+  'step-sequencer-v2': {
+    label: 'Step sequencer with trigger',
+    parameters: [
+      { id: 0, label: 'Play', choices: ['Stop', 'Play'] },
+      { id: 1, label: 'Length', discrete: true },
+      { id: 2, label: 'Direction', choices: ['Forward', 'Reverse', 'Pendulum', 'Random'] },
+      { id: 3, label: 'Division', choices: ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'] },
+      { id: 4, label: 'Tempo', unit: 'BPM' },
+      { id: 5, label: 'Swing' },
+      { id: 6, label: 'Transpose', unit: 'st', discrete: true },
+      {
+        id: 7,
+        label: 'Pattern',
+        choices: ['Custom', 'BerlinSeq', 'Polyrhythm5', 'TechnoStab', 'AmbientPluck'],
+      },
+    ],
+  },
+  'event-counter': {
+    label: 'Event counter',
+    parameters: [
+      { id: 0, label: 'Length', discrete: true },
+      { id: 1, label: 'Step', discrete: true },
+    ],
+  },
+  'region-selector': {
+    label: 'Region selector',
+    parameters: [
+      { id: 0, label: 'Articulation', discrete: true },
+      ...Array.from({ length: 8 }, (_, i) => {
+        const first = 1 + i * 7;
+        const prefix = 'Region ' + (i + 1) + ' ';
+        return [
+          { id: first, label: prefix + 'trigger', choices: ['Off', 'Attack', 'Release'] },
+          { id: first + 1, label: prefix + 'low key', discrete: true },
+          { id: first + 2, label: prefix + 'high key', discrete: true },
+          { id: first + 3, label: prefix + 'low velocity', discrete: true },
+          { id: first + 4, label: prefix + 'high velocity', discrete: true },
+          { id: first + 5, label: prefix + 'articulation (−1 any)', discrete: true },
+          { id: first + 6, label: prefix + 'gain' },
+        ];
+      }).flat(),
+      { id: 57, label: 'Take count', discrete: true },
+      { id: 58, label: 'Take domain', choices: ['Instrument', 'Key', 'Articulation'] },
+    ],
+  },
   'turing-machine': {
     label: 'Turing machine',
     parameters: [

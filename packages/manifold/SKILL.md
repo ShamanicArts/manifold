@@ -13,12 +13,15 @@ For repeated attacks and stereo pitch measurements see [Note analysis](reference
 
 For source-aligned, editable onset cuts see [Slice landmarks](references/landmarks.md).
 
+For Rust sample groups with linked microphones see [Choosing a linked take](references/take-sequence.md).
+
 Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library and CLI. You do **not** need to clone the repo or boot a browser to author and verify DSP — install the packages, use the `manifold` CLI to inspect and render real Rust/WASM audio headlessly in Node, and embed the exact same `Device` in websites, iframes, or native CLAP/VST3 plug-ins.
 
 Read focused references only when you need them:
 - Browser embedding, iframes, Manifold UI Kit (`manifold-ui.css`, `theme`, `widgets`, `dsp-widgets`, `analysis-widgets`, `mixing-widgets`, `synth-widgets`, `workflow-widgets`, `sampler-widgets`, `scope-widgets`, `generative-widgets`, `daw-widgets`, `control-panel`, `mountDeviceView`), `LiveProjectRuntime`: `references/browser-ui.md` (visual reference: `references/house-reference.png`)
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
+- Preserve retriggers over held gates with [Step V2 and AttackGate](references/step-v2.md) in Rust.
 
 Older projects may omit sample-region pingPong, gain-computer floorDb and wavetable-osc unisonBlend, unisonStack, phaseOffset, spectralMode and spectralAmount. Both readers keep processor defaults for those additions. Always supply required original parameters.
 
@@ -166,6 +169,8 @@ For overlapping strikes on the same key use [scoped note expression](references/
 
 For non-octave polyphonic instruments, see [Keyboard tuning](references/keyboard-tuning.md) for scale preparation, key maps and held-note retuning.
 
+For layered native samples and key-up sounds see [sample region selection](references/region-selection.md).
+
 ```js
 import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
@@ -207,7 +212,7 @@ export default fx;
 - **Custom Web / 3D / Canvas Face:** declare it **inside `device.js`** via `device.webView({ role, height, dependencies, layout, source })` (all `@shamanicarts/manifold/ui/*` subpaths and `three` are bundled offline by `manifold export --editor auto`).
 - **Never** leave the primary plug-in UI in a separate disconnected `index.html` — a standalone `index.html` only runs on the web and is NOT included when exporting a CLAP/VST3/AUv3 plug-in. Keep `index.html` as a thin 5-line shell calling `mountDeviceView(root, device, player)` (or use `manifold preview device.js`).
 
-## 5. Available Primitives (168 Rust/WASM Nodes: 66 Core + 102 Across 11 On-Demand Packs)
+## 5. Available Primitives
 
 Run `manifold describe <name>` for exact ports, ranges, defaults, choices, and `meter(band)` contracts. **Common wiring rules (zero guessing):**
 - **Exposing a UI control:** pass `node.parameters.<paramName>` to `device.control(...)` / `device.expose(...)` / `voice.expose(...)`.
@@ -236,9 +241,12 @@ Manifold ships both **atomic building blocks** (bandlimited wavetable & TX81Z FM
 - **MIDI, Harmony & Generative (`manifold-compose`):** `euclideanSeq` ([chance, replay and Turing pitch taps](references/sequence-replay.md)), `stepSequencer`, `turingMachine`, `chordEngine`, `markovMelody`, `microtonalMapper`, `midiMerge`, `midiChannelSplit`, `midiNoteSplit`, `midiSwitch`, `midiArpeggiator` (free Hz or host-synced beat divisions + `swing`), `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator` (polyphonic + MPE Lower/Upper zone with per-voice `gate`, `note`, `pitch`, `velocity`, `pressure`, `slide`), `musicalQuantizer` (declare multiple `midi.events` inputs and outputs on `createDevice`)
 - **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `panner`, `audioSwitch`, `audioTap` (zero-latency 1024-frame stereo ring-buffer probe + RMS/peak/correlation meters via `device.tap()` & `player.readTap()`), `fftSpectrum`, `spectrumAnalyzer`, `pitchDetector`, `signalAnalysis`, `tempoInference`
 
+See [performance primitives](references/performance-primitives.md) for the Step V2 trigger, event counter, scoped expression and attack/release routing in JS.
+
 ## 6. Further Docs
 
 - Architecture & real-time boundaries: `docs/architecture.md`
 - Native plug-in export (zero-WebView `egui`, pack gating, AUv2): `docs/plugin-export.md` & `scripts/build-auv2.sh`
 - Custom Rust DSP nodes: `references/custom-rust-nodes.md` & `docs/custom-nodes.md`
+- Count irregular clock edges in Rust with [EventCounter](references/event-counter.md).
 - Contributor guide (working inside the Manifold repo): `AGENTS.md`
