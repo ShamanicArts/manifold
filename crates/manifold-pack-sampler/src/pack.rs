@@ -67,6 +67,20 @@ fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) 
     p
 }
 
+fn param_labeled(
+    id: u32,
+    name: &str,
+    label: &str,
+    min: f32,
+    max: f32,
+    default: f32,
+    discrete: bool,
+) -> CustomParamSpec {
+    let mut p = CustomParamSpec::float(id, name, label, min, max, default, "");
+    p.discrete = discrete;
+    p
+}
+
 // ---- Sample Region ----
 
 struct SampleRegionNode {
@@ -330,7 +344,7 @@ pub fn sample_region_factory() -> SampleRegionFactory {
             CustomPortSpec::control("playing"),
         ],
         parameters: vec![
-            param(0, "speed", 0.25, 2.0, 1.0, false),
+            param(0, "speed", 0.0625, 16.0, 1.0, false),
             param(1, "reverse", 0.0, 1.0, 0.0, true),
             param(2, "oneShot", 0.0, 1.0, 0.0, true),
             param(3, "playStart", 0.0, 1.0, 0.0, false),
@@ -340,6 +354,7 @@ pub fn sample_region_factory() -> SampleRegionFactory {
             param(9, "unison", 1.0, 8.0, 1.0, true),
             param(10, "detune", 0.0, 100.0, 0.0, false),
             param(11, "spread", 0.0, 1.0, 0.0, false),
+            param_labeled(12, "pingPong", "Ping-Pong", 0.0, 1.0, 0.0, true),
         ],
     })
 }
@@ -954,6 +969,26 @@ mod tests {
                 p.name
             );
         }
+        let speed_spec = region_factory
+            .spec()
+            .parameters
+            .iter()
+            .find(|p| p.id == 0)
+            .unwrap();
+        assert_eq!(
+            (speed_spec.min, speed_spec.max, speed_spec.default),
+            (0.0625, 16.0, 1.0)
+        );
+        let pp_spec = region_factory
+            .spec()
+            .parameters
+            .iter()
+            .find(|p| p.id == 12)
+            .unwrap();
+        assert_eq!(pp_spec.name, "pingPong");
+        assert_eq!(pp_spec.label, "Ping-Pong");
+        assert!(pp_spec.discrete);
+        assert_eq!((pp_spec.min, pp_spec.max, pp_spec.default), (0.0, 1.0, 0.0));
 
         let inst_factory = sample_instrument_factory();
         let inst = inst_factory

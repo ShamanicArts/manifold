@@ -22,7 +22,16 @@ function prepareFile(file) {
   const prepared = {
     content: file.content,
     imports,
-    hasDefault: ast.body.some((node) => node.type === 'ExportDefaultDeclaration'),
+    hasDefault: ast.body.some(
+      (node) =>
+        node.type === 'ExportDefaultDeclaration' ||
+        (node.type === 'ExportNamedDeclaration' &&
+          !node.source &&
+          Array.isArray(node.specifiers) &&
+          node.specifiers.some(
+            (specifier) => (specifier.exported?.name ?? specifier.exported?.value) === 'default',
+          )),
+    ),
   };
   preparedFiles.set(file, prepared);
   return prepared;

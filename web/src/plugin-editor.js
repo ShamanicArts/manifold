@@ -31,6 +31,7 @@ async function mount(device) {
     if (webView.role === 'instrument') document.getElementById('face').className = 'instrument';
     face = await mountCustomView(document.getElementById('face'), webView, runtime, {
       modules: editorModules,
+      analysis: () => runtime.analysis(),
       onError: error,
     });
     if (disposed) face.dispose();

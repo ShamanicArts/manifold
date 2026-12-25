@@ -24,6 +24,7 @@ pub struct SineBank {
     partials: PartialSet,
     running_phases: [[f64; MAX_PARTIALS]; MAX_UNISON],
     current_partial_amplitudes: [f32; MAX_PARTIALS],
+    current_norm_sum: f32,
     unison_gains: [f32; MAX_UNISON],
     last_requested_unison: usize,
     previous_sync: f32,
@@ -61,6 +62,7 @@ impl SineBank {
             partials: PartialSet::default(),
             running_phases: [[0.0; MAX_PARTIALS]; MAX_UNISON],
             current_partial_amplitudes: [0.0; MAX_PARTIALS],
+            current_norm_sum: 0.0,
             unison_gains: [0.0; MAX_UNISON],
             last_requested_unison: 1,
             previous_sync: 0.0,
@@ -121,6 +123,7 @@ impl SineBank {
         }
         self.last_requested_unison = 1;
         self.current_partial_amplitudes.fill(0.0);
+        self.current_norm_sum = 0.0;
         self.dc_x1 = [0.0; 2];
         self.dc_y1 = [0.0; 2];
     }
@@ -162,6 +165,9 @@ impl SineBank {
         if self.target[2] < 0.5 || active == 0 {
             self.dc_x1 = [0.0; 2];
             self.dc_y1 = [0.0; 2];
+            if active == 0 {
+                self.current_norm_sum = 0.0;
+            }
             left.fill(0.0);
             right.fill(0.0);
             return;
@@ -209,9 +215,16 @@ impl SineBank {
             (0.0, 1.0)
         };
 
+        let norm_settled = if amplitude_sum > 1e-6 {
+            (amplitude_sum - self.current_norm_sum).abs() < 1e-5
+        } else {
+            self.current_norm_sum <= 1e-6
+        };
+
         // Fast path when no hard-sync is active and frequency/detune/unison/partials have settled:
         // advance each active partial with a block-seeded QuadraturePhasor (0 libm sin() per sample!).
         let settled = !sync_on
+            && norm_settled
             && (self.target[0] - self.current_frequency).abs() < 1e-3
             && (self.target[1] - self.current_amplitude).abs() < 1e-5
             && (self.target[5] - self.current_detune).abs() < 1e-4
@@ -368,8 +381,22 @@ impl SineBank {
                     * self.partial_smoothing;
                 live_amp_sum += self.current_partial_amplitudes[index].max(0.0);
             }
-            let live_normalizer = if live_amp_sum > 1e-6 {
-                1.0 / live_amp_sum
+            if amplitude_sum > 1e-6 {
+                if self.current_norm_sum <= 1e-6 {
+                    // Zero-to-nonzero attack: start denominator at target sum so the 5 ms
+                    // partial attack envelope glides cleanly up from 0 instead of jumping to 1.
+                    self.current_norm_sum = amplitude_sum;
+                } else {
+                    self.current_norm_sum +=
+                        (amplitude_sum - self.current_norm_sum) * self.partial_smoothing;
+                }
+            } else if live_amp_sum <= 1e-6 {
+                // Only clear the denominator once all retiring partials have reached silence,
+                // avoiding any boost spike during last-partial release.
+                self.current_norm_sum = 0.0;
+            }
+            let live_normalizer = if self.current_norm_sum > 1e-6 {
+                1.0 / self.current_norm_sum.max(live_amp_sum)
             } else {
                 1.0
             };
@@ -634,13 +661,22 @@ mod tests {
             decay_rate: 0.0,
         };
         assert!(bank.load_partials(one));
-        // Advance to near the positive sine crest (~27 samples at 440 Hz / 48 kHz = quarter cycle).
-        let mut l = [0.0_f32; 27];
-        let mut r = [0.0_f32; 27];
-        bank.process_planar(None, [&mut l, &mut r]);
-        let before_crest = l[26];
+        // Settle partial 1 for 250 ms, then advance to near a positive sine crest.
+        let mut settle_l = vec![0.0_f32; 12_000];
+        let mut settle_r = vec![0.0_f32; 12_000];
+        bank.process_planar(None, [&mut settle_l, &mut settle_r]);
+        let mut before_crest = 0.0_f32;
+        let mut one_l = [0.0_f32; 1];
+        let mut one_r = [0.0_f32; 1];
+        for _ in 0..256 {
+            bank.process_planar(None, [&mut one_l, &mut one_r]);
+            before_crest = one_l[0];
+            if before_crest > 0.69 {
+                break;
+            }
+        }
         assert!(
-            before_crest > 0.5,
+            before_crest > 0.69,
             "expected near crest, got {before_crest}"
         );
 
@@ -662,6 +698,233 @@ mod tests {
             step < 0.05,
             "enabling second partial at crest stepped by {step} (before={before_crest}, after={})",
             next_l[0]
+        );
+    }
+
+    fn dft_magnitude(samples: &[f32], freq_hz: f64, sr: f64) -> f64 {
+        let mut re = 0.0_f64;
+        let mut im = 0.0_f64;
+        for (i, &x) in samples.iter().enumerate() {
+            let angle = TAU * freq_hz * i as f64 / sr;
+            re += x as f64 * angle.cos();
+            im -= x as f64 * angle.sin();
+        }
+        2.0 * (re * re + im * im).sqrt() / samples.len() as f64
+    }
+
+    #[test]
+    fn j01_enabling_second_partial_at_crest_matches_control_and_settled_reference() {
+        for &sr in &[48_000.0_f32, 96_000.0_f32] {
+            for &block_size in &[16usize, 127, 128] {
+                let mut params = DEFAULTS;
+                params[0] = 125.0;
+                params[1] = 1.0;
+                params[6] = 0.0; // drive off
+
+                let make_set = |a0: f32, a1: f32| {
+                    let mut set = PartialSet {
+                        fundamental: 125.0,
+                        count: 2,
+                        ..PartialSet::default()
+                    };
+                    set.partials[0] = Partial {
+                        frequency: 125.0,
+                        amplitude: a0,
+                        phase: 0.0,
+                        decay_rate: 0.0,
+                    };
+                    set.partials[1] = Partial {
+                        frequency: 250.0,
+                        amplitude: a1,
+                        phase: 0.0,
+                        decay_rate: 0.0,
+                    };
+                    set
+                };
+
+                let mut bank = SineBank::new(sr, params);
+                let mut control = SineBank::new(sr, params);
+                let mut steady_ref = SineBank::new(sr, params);
+                assert!(bank.load_partials(make_set(1.0, 0.0)));
+                assert!(control.load_partials(make_set(1.0, 0.0)));
+                assert!(steady_ref.load_partials(make_set(1.0, 1.0)));
+
+                // Run 250 ms in `block_size` chunks, then step to the next positive crest of 125 Hz.
+                let settle_frames = (0.25 * sr) as usize;
+                let mut l = vec![0.0_f32; block_size];
+                let mut r = vec![0.0_f32; block_size];
+                let mut cl = vec![0.0_f32; block_size];
+                let mut cr = vec![0.0_f32; block_size];
+                let mut rl = vec![0.0_f32; block_size];
+                let mut rr = vec![0.0_f32; block_size];
+
+                let mut done = 0usize;
+                while done < settle_frames {
+                    let n = (settle_frames - done).min(block_size);
+                    bank.process_planar(None, [&mut l[..n], &mut r[..n]]);
+                    control.process_planar(None, [&mut cl[..n], &mut cr[..n]]);
+                    steady_ref.process_planar(None, [&mut rl[..n], &mut rr[..n]]);
+                    done += n;
+                }
+
+                // Step one sample at a time until partial 1 is at a positive crest.
+                let mut prev = 0.0_f32;
+                let mut at_crest = false;
+                for _ in 0..(sr as usize / 60) {
+                    bank.process_planar(None, [&mut l[..1], &mut r[..1]]);
+                    control.process_planar(None, [&mut cl[..1], &mut cr[..1]]);
+                    steady_ref.process_planar(None, [&mut rl[..1], &mut rr[..1]]);
+                    if prev > 0.70 && l[0] <= prev {
+                        at_crest = true;
+                        break;
+                    }
+                    prev = l[0];
+                }
+                assert!(at_crest, "failed to reach positive crest at sr={sr}");
+
+                // Enable 2nd partial on `bank` only; compare first sample against unchanged control.
+                assert!(bank.load_partials(make_set(1.0, 1.0)));
+                bank.process_planar(None, [&mut l, &mut r]);
+                control.process_planar(None, [&mut cl, &mut cr]);
+                steady_ref.process_planar(None, [&mut rl, &mut rr]);
+
+                let first_dev = (l[0] - cl[0]).abs();
+                assert!(
+                    first_dev < 0.005,
+                    "sr={sr} block={block_size}: first-sample deviation {first_dev} >= 0.005 (bank={}, ctrl={})",
+                    l[0],
+                    cl[0]
+                );
+
+                // Run another 250 ms to settle, then measure exact integer-cycle DFT magnitudes.
+                let mut done2 = 0usize;
+                while done2 < settle_frames {
+                    let n = (settle_frames - done2).min(block_size);
+                    bank.process_planar(None, [&mut l[..n], &mut r[..n]]);
+                    steady_ref.process_planar(None, [&mut rl[..n], &mut rr[..n]]);
+                    done2 += n;
+                }
+
+                // 48000 / 125 = 384 samples/cycle; 8 cycles = 3072 @ 48k, 6144 @ 96k.
+                let window = (sr as usize / 125) * 8;
+                let mut bank_win = vec![0.0_f32; window];
+                let mut bank_win_r = vec![0.0_f32; window];
+                let mut ref_win = vec![0.0_f32; window];
+                let mut ref_win_r = vec![0.0_f32; window];
+                let mut pos = 0usize;
+                while pos < window {
+                    let n = (window - pos).min(block_size);
+                    bank.process_planar(
+                        None,
+                        [&mut bank_win[pos..pos + n], &mut bank_win_r[pos..pos + n]],
+                    );
+                    steady_ref.process_planar(
+                        None,
+                        [&mut ref_win[pos..pos + n], &mut ref_win_r[pos..pos + n]],
+                    );
+                    pos += n;
+                }
+
+                let m125_bank = dft_magnitude(&bank_win, 125.0, sr as f64);
+                let m125_ref = dft_magnitude(&ref_win, 125.0, sr as f64);
+                let m250_bank = dft_magnitude(&bank_win, 250.0, sr as f64);
+                let m250_ref = dft_magnitude(&ref_win, 250.0, sr as f64);
+                assert!(
+                    (m125_bank - m125_ref).abs() < 0.001,
+                    "sr={sr} block={block_size}: 125 Hz settled mag {m125_bank} vs ref {m125_ref}"
+                );
+                assert!(
+                    (m250_bank - m250_ref).abs() < 0.001,
+                    "sr={sr} block={block_size}: 250 Hz settled mag {m250_bank} vs ref {m250_ref}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn j01_attack_from_silence_and_release_to_silence_are_smooth() {
+        let sr = 48_000.0_f32;
+        let mut params = DEFAULTS;
+        params[0] = 125.0;
+        params[1] = 1.0;
+        params[6] = 0.0;
+
+        let make_set = |a0: f32, a1: f32| {
+            let mut set = PartialSet {
+                fundamental: 125.0,
+                count: 2,
+                ..PartialSet::default()
+            };
+            // Start at phase pi/2 so sin(phase) = 1.0 on sample 0, making the envelope directly visible.
+            set.partials[0] = Partial {
+                frequency: 125.0,
+                amplitude: a0,
+                phase: std::f32::consts::FRAC_PI_2,
+                decay_rate: 0.0,
+            };
+            set.partials[1] = Partial {
+                frequency: 250.0,
+                amplitude: a1,
+                phase: 0.0,
+                decay_rate: 0.0,
+            };
+            set
+        };
+
+        let mut bank = SineBank::new(sr, params);
+        assert!(bank.load_partials(make_set(0.0, 0.0)));
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        bank.process_planar(None, [&mut l, &mut r]);
+        assert!(l.iter().all(|&v| v == 0.0));
+
+        // Attack [0, 0] -> [1, 0]: first sample must be small (~0.004 * 0.707 = 0.003), not ~0.707!
+        assert!(bank.load_partials(make_set(1.0, 0.0)));
+        let mut atk_l = vec![0.0_f32; 4096];
+        let mut atk_r = vec![0.0_f32; 4096];
+        bank.process_planar(None, [&mut atk_l, &mut atk_r]);
+        assert!(
+            atk_l[0].abs() < 0.02,
+            "attack from silence jumped on sample 0: {}",
+            atk_l[0]
+        );
+        // Envelope must rise smoothly over the first ~20 samples (near cos=1 peak).
+        assert!(
+            atk_l[10] > atk_l[0] * 5.0,
+            "attack did not fade in smoothly: s0={}, s10={}",
+            atk_l[0],
+            atk_l[10]
+        );
+        let settled_peak = atk_l[2048..].iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
+        assert!(
+            (settled_peak - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01,
+            "attack did not settle to expected peak, got {settled_peak}"
+        );
+
+        // Release [1, 0] -> [0, 0]: cycle peaks must decay monotonically with no boost spike.
+        assert!(bank.load_partials(make_set(0.0, 0.0)));
+        let cycle = (sr as usize) / 125; // 384 samples
+        let mut rel_l = vec![0.0_f32; cycle * 20];
+        let mut rel_r = vec![0.0_f32; cycle * 20];
+        bank.process_planar(None, [&mut rel_l, &mut rel_r]);
+
+        let mut prev_peak = settled_peak + 1e-3;
+        for c in 0..15 {
+            let peak = rel_l[c * cycle..(c + 1) * cycle]
+                .iter()
+                .fold(0.0_f32, |m, &v| m.max(v.abs()));
+            assert!(
+                peak <= prev_peak,
+                "release cycle {c} spiked above previous peak: {peak} > {prev_peak}"
+            );
+            prev_peak = peak;
+        }
+        let tail_peak = rel_l[cycle * 18..]
+            .iter()
+            .fold(0.0_f32, |m, &v| m.max(v.abs()));
+        assert!(
+            tail_peak < 1e-4,
+            "release did not decay to silence, tail_peak={tail_peak}"
         );
     }
 }

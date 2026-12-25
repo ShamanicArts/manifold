@@ -11,7 +11,9 @@ use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
 use crate::graph_contract::{
-    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, MIDI_CONTROLLERS, MIDI_CTRL_AFTERTOUCH, MIDI_CTRL_PITCH_BEND,
+    MIDI_PARAMS_PER_BUS, PROGRAM_CHANGE_PARAM_ID, decode_midi_param_coords, encode_midi_param,
+    normalized_values, slot_descriptors,
 };
 use crate::util::{copy_wstring, read_project_stream, utf16_string};
 
@@ -38,6 +40,7 @@ pub(crate) struct GraphShared {
     bypassed: AtomicBool,
     selected_program: AtomicU32,
     midi_input_buses: AtomicI32,
+    midi_param_values: Mutex<BTreeMap<u32, f64>>,
 }
 
 fn count_midi_input_buses(bytes: &[u8]) -> i32 {
@@ -108,6 +111,9 @@ impl GraphShared {
         }
         if id == PROGRAM_CHANGE_PARAM_ID {
             return self.presets.lock().is_ok_and(|p| !p.is_empty());
+        }
+        if let Some((bus, _, _)) = decode_midi_param_coords(id) {
+            return (0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus);
         }
         GraphController::slot(id).is_some_and(|slot| {
             self.parameters
@@ -583,6 +589,22 @@ impl GraphShared {
             let idx = (self.selected_program.load(Ordering::Acquire) as usize).min(count - 1);
             return idx as f64 / (count - 1) as f64;
         }
+        if let Some((bus, _, ctrl)) = decode_midi_param_coords(id) {
+            if !(0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus) {
+                return 0.0;
+            }
+            let default = if ctrl == MIDI_CTRL_PITCH_BEND {
+                0.5
+            } else {
+                0.0
+            };
+            return self
+                .midi_param_values
+                .lock()
+                .ok()
+                .and_then(|values| values.get(&id).copied())
+                .unwrap_or(default);
+        }
         GraphController::slot(id)
             .and_then(|slot| self.parameters.lock().ok()?.normalized.get(&slot).copied())
             .unwrap_or(0.0)
@@ -624,6 +646,16 @@ impl GraphShared {
             }
             self.version.fetch_add(1, Ordering::Release);
             return true;
+        }
+        if let Some((bus, _, _)) = decode_midi_param_coords(id) {
+            if !(0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus) {
+                return false;
+            }
+            if let Ok(mut values) = self.midi_param_values.lock() {
+                values.insert(id, value);
+                return true;
+            }
+            return false;
         }
         let Some(slot) = GraphController::slot(id) else {
             return false;
@@ -667,11 +699,251 @@ impl GraphShared {
         }
     }
 
-    pub fn fetch_analysis(&self) -> Option<serde_json::Value> {
-        let bytes = self
-            .script_message(c"manifold.graph.analysis.v1", c"unused", &[], c"analysis")
-            .ok()?;
-        serde_json::from_slice(&bytes).ok()
+    pub fn fetch_analysis_and_mod_telemetry(
+        &self,
+    ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let Ok((message, peer)) = self.capture_message(c"manifold.graph.analysis.v1") else {
+            return (None, None);
+        };
+        let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
+            return (None, None);
+        };
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return (None, None);
+        }
+        let read_json = |key: &std::ffi::CStr| -> Option<serde_json::Value> {
+            let mut data: *const c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(key.as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size == 0
+            {
+                return None;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            serde_json::from_slice(bytes).ok()
+        };
+        (read_json(c"analysis"), read_json(c"modTelemetry"))
+    }
+
+    pub fn mod_route_set(
+        &self,
+        edit: &manifold_plugin_host::editor::ModRouteEdit,
+    ) -> Result<(), &'static str> {
+        let route_json = edit.to_json();
+        let bytes = serde_json::to_vec(&route_json).map_err(|_| "invalid modulation route")?;
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.set.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe {
+            attributes.setBinary(c"route".as_ptr(), bytes.as_ptr().cast(), bytes.len() as u32)
+        } != kResultOk
+        {
+            return Err("host rejected modulation route message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation route");
+        }
+        if let Ok(mut pres) = self.presentation.lock() {
+            let mod_obj = pres
+                .as_object_mut()
+                .map(|o| {
+                    o.entry("modulation".to_owned())
+                        .or_insert_with(|| serde_json::json!({ "sources": [], "routes": [] }))
+                })
+                .and_then(serde_json::Value::as_object_mut);
+            if let Some(mod_obj) = mod_obj
+                && let Some(routes) = mod_obj
+                    .entry("routes".to_owned())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                    .as_array_mut()
+            {
+                let slot = u64::from(edit.slot);
+                if let Some(existing) = routes.iter_mut().find(|r| r["slot"].as_u64() == Some(slot))
+                {
+                    *existing = route_json;
+                } else {
+                    routes.push(route_json);
+                }
+            }
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn mod_route_remove(&self, slot: u32) -> Result<(), &'static str> {
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.remove.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        let payload = slot.to_le_bytes();
+        if unsafe { attributes.setBinary(c"slot".as_ptr(), payload.as_ptr().cast(), 4) }
+            != kResultOk
+        {
+            return Err("host rejected modulation remove message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation remove");
+        }
+        if let Ok(mut pres) = self.presentation.lock()
+            && let Some(routes) = pres
+                .get_mut("modulation")
+                .and_then(|m| m.get_mut("routes"))
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            routes.retain(|r| r["slot"].as_u64() != Some(u64::from(slot)));
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn mod_routes_clear(&self) -> Result<(), &'static str> {
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.clear.v1")?;
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation clear");
+        }
+        if let Ok(mut pres) = self.presentation.lock()
+            && let Some(routes) = pres
+                .get_mut("modulation")
+                .and_then(|m| m.get_mut("routes"))
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            routes.clear();
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn apply_preset(
+        &self,
+        index: Option<usize>,
+        name: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let (preset_idx, slot_values) = {
+            let presets = self.presets.lock().map_err(|_| "presets unavailable")?;
+            let resolved = index
+                .filter(|&i| i < presets.len())
+                .or_else(|| {
+                    let target = name?;
+                    presets.iter().position(|(n, _)| n == target).or_else(|| {
+                        let lower = target.to_ascii_lowercase();
+                        presets
+                            .iter()
+                            .position(|(n, _)| n.to_ascii_lowercase() == lower)
+                    })
+                })
+                .ok_or("unknown preset")?;
+            (resolved, presets[resolved].1.clone())
+        };
+        let (message, peer) = self.capture_message(c"manifold.graph.preset.apply.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        let payload = (preset_idx as u32).to_le_bytes();
+        if unsafe { attributes.setBinary(c"index".as_ptr(), payload.as_ptr().cast(), 4) }
+            != kResultOk
+        {
+            return Err("host rejected preset apply message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected preset apply");
+        }
+        self.selected_program
+            .store(preset_idx as u32, Ordering::Release);
+        let handler = self.handler.lock().ok().and_then(|h| h.clone());
+        if let Ok(mut parameters) = self.parameters.lock() {
+            for &(slot, norm) in &slot_values {
+                let clamped = norm.clamp(0.0, 1.0);
+                if let Some(entry) = parameters.normalized.get_mut(&slot) {
+                    *entry = clamped;
+                }
+            }
+        }
+        if let Some(handler) = handler.as_ref() {
+            for (slot, norm) in slot_values {
+                let id = HOST_SLOT_BASE + slot as u32;
+                let clamped = norm.clamp(0.0, 1.0);
+                unsafe {
+                    handler.beginEdit(id);
+                    handler.performEdit(id, clamped);
+                    handler.endEdit(id);
+                }
+            }
+        }
+        if let Ok(project_bytes) = self.project.lock()
+            && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&project_bytes)
+            && let Some(routes) = doc["presets"]
+                .as_array()
+                .and_then(|presets| presets.get(preset_idx))
+                .and_then(|preset| preset.get("modRoutes"))
+                .cloned()
+            && let Ok(mut pres) = self.presentation.lock()
+            && let Some(mod_obj) = pres
+                .as_object_mut()
+                .map(|o| {
+                    o.entry("modulation".to_owned())
+                        .or_insert_with(|| serde_json::json!({ "sources": [], "routes": [] }))
+                })
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            mod_obj.insert("routes".to_owned(), routes);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn upload_node_resource(
+        &self,
+        upload: &manifold_plugin_host::editor::NodeResourceUpload,
+    ) -> Result<(), &'static str> {
+        let payload = upload.encode_binary();
+        let len = u32::try_from(payload.len()).map_err(|_| "node resource too large")?;
+        let (message, peer) = self.capture_message(c"manifold.graph.node.resource.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe { attributes.setBinary(c"resource".as_ptr(), payload.as_ptr().cast(), len) }
+            != kResultOk
+        {
+            return Err("host rejected node resource message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected node resource");
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn send_node_command(
+        &self,
+        node_ids: &[u32],
+        op: u32,
+        args: &[f32],
+    ) -> Result<(), &'static str> {
+        let mut payload = Vec::with_capacity(4 * (3 + node_ids.len() + args.len()));
+        payload.extend_from_slice(&(node_ids.len() as u32).to_le_bytes());
+        for &id in node_ids {
+            payload.extend_from_slice(&id.to_le_bytes());
+        }
+        payload.extend_from_slice(&op.to_le_bytes());
+        payload.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        for &v in args {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        let (message, peer) = self.capture_message(c"manifold.graph.node.command.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe {
+            attributes.setBinary(
+                c"command".as_ptr(),
+                payload.as_ptr().cast(),
+                payload.len() as u32,
+            )
+        } != kResultOk
+        {
+            return Err("host rejected node command message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected node command");
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Option<serde_json::Value> {
@@ -679,8 +951,12 @@ impl GraphShared {
         for item in presentation["controls"].as_array_mut()? {
             item["normalized"] = serde_json::Value::from(self.value(item["id"].as_u64()? as u32));
         }
-        if let Some(analysis) = self.fetch_analysis() {
+        let (analysis, mod_telemetry) = self.fetch_analysis_and_mod_telemetry();
+        if let Some(analysis) = analysis {
             presentation["analysis"] = analysis;
+        }
+        if let Some(mod_telemetry) = mod_telemetry {
+            presentation["modTelemetry"] = mod_telemetry;
         }
         Some(presentation)
     }
@@ -712,13 +988,18 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
             })
         })
         .collect();
-    Some(
-        serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::EXPORTED { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
-            "liveRoutes":project.supports_live_routes(),
-            "connections":document["signal"]["connections"],
-            "captureSources":document["signal"]["captureSources"],
-            "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"]}),
-    )
+    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::EXPORTED { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
+        "liveRoutes":project.supports_live_routes(),
+        "connections":document["signal"]["connections"],
+        "captureSources":document["signal"]["captureSources"],
+        "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"]});
+    if let Some(modulation) = document.get("modulation") {
+        pres["modulation"] = modulation.clone();
+    }
+    if let Some(presets) = document.get("presets") {
+        pres["presets"] = presets.clone();
+    }
+    Some(pres)
 }
 
 fn reassigned_project(
@@ -829,6 +1110,7 @@ impl GraphController {
                 bypassed: AtomicBool::new(false),
                 selected_program: AtomicU32::new(0),
                 midi_input_buses: AtomicI32::new(count_midi_input_buses(DEFAULT_PROJECT)),
+                midi_param_values: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -1167,22 +1449,23 @@ impl IConnectionPointTrait for GraphController {
 
 impl IEditControllerTrait for GraphController {
     unsafe fn setComponentState(&self, stream: *mut IBStream) -> tresult {
-        let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
+        let Some(raw_bytes) = (unsafe { read_project_stream(stream) }) else {
             return kResultFalse;
         };
-        let bytes = if serde_json::from_slice::<serde_json::Value>(&bytes)
+        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(raw_bytes);
+        let bytes = if serde_json::from_slice::<serde_json::Value>(&clean_bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package")
         {
             let Ok(package) = ProjectPackage::parse_with_registry(
-                &bytes,
+                &clean_bytes,
                 &manifold_plugin_host::default_node_registry(),
             ) else {
                 return kResultFalse;
             };
             package.state().to_vec()
         } else {
-            bytes
+            clean_bytes
         };
         let Ok(project) = parse_project(&bytes) else {
             return kResultFalse;
@@ -1203,10 +1486,6 @@ impl IEditControllerTrait for GraphController {
                     _ => true,
                 },
             );
-        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|doc| doc["vst3Bypass"].as_bool())
-            .unwrap_or(false);
         self.shared
             .bypassed
             .store(restored_bypass, Ordering::Release);
@@ -1249,7 +1528,8 @@ impl IEditControllerTrait for GraphController {
             .presets
             .lock()
             .is_ok_and(|presets| !presets.is_empty());
-        base + i32::from(has_presets)
+        let midi_buses = self.shared.midi_input_buses.load(Ordering::Acquire).max(0);
+        base + i32::from(has_presets) + midi_buses * (MIDI_PARAMS_PER_BUS as i32)
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
@@ -1259,7 +1539,8 @@ impl IEditControllerTrait for GraphController {
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
-        if index as usize == parameters.defaults.len() {
+        let slot_count = parameters.defaults.len();
+        if index as usize == slot_count {
             let info = unsafe { &mut *info };
             info.id = BYPASS_PARAM_ID;
             copy_wstring("Bypass", &mut info.title);
@@ -1272,13 +1553,15 @@ impl IEditControllerTrait for GraphController {
                 | ParameterInfo_::ParameterFlags_::kIsBypass;
             return kResultOk;
         }
-        if index as usize == parameters.defaults.len() + 1 {
+        let has_presets = self
+            .shared
+            .presets
+            .lock()
+            .is_ok_and(|presets| !presets.is_empty());
+        if has_presets && index as usize == slot_count + 1 {
             let Ok(presets) = self.shared.presets.lock() else {
                 return kResultFalse;
             };
-            if presets.is_empty() {
-                return kInvalidArgument;
-            }
             let info = unsafe { &mut *info };
             info.id = PROGRAM_CHANGE_PARAM_ID;
             copy_wstring("Preset", &mut info.title);
@@ -1290,6 +1573,49 @@ impl IEditControllerTrait for GraphController {
             info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate
                 | ParameterInfo_::ParameterFlags_::kIsProgramChange
                 | ParameterInfo_::ParameterFlags_::kIsList;
+            return kResultOk;
+        }
+        let midi_start = slot_count + 1 + usize::from(has_presets);
+        if index as usize >= midi_start {
+            let rel = index as usize - midi_start;
+            let midi_buses = self.shared.midi_input_buses.load(Ordering::Acquire).max(0) as usize;
+            let bus = rel / MIDI_PARAMS_PER_BUS;
+            if bus >= midi_buses {
+                return kInvalidArgument;
+            }
+            let rem = rel % MIDI_PARAMS_PER_BUS;
+            let channel = (rem / MIDI_CONTROLLERS) as i16;
+            let ctrl = (rem % MIDI_CONTROLLERS) as i16;
+            let Some(param_id) = encode_midi_param(bus as i32, channel, ctrl) else {
+                return kInvalidArgument;
+            };
+            let (title, short_title) = match ctrl {
+                MIDI_CTRL_AFTERTOUCH => (
+                    format!("MIDI Ch {} Aftertouch", channel + 1),
+                    String::from("AT"),
+                ),
+                MIDI_CTRL_PITCH_BEND => (
+                    format!("MIDI Ch {} Pitch Bend", channel + 1),
+                    String::from("PB"),
+                ),
+                cc => (
+                    format!("MIDI Ch {} CC {cc}", channel + 1),
+                    format!("CC {cc}"),
+                ),
+            };
+            let info = unsafe { &mut *info };
+            info.id = param_id;
+            copy_wstring(&title, &mut info.title);
+            copy_wstring(&short_title, &mut info.shortTitle);
+            copy_wstring("", &mut info.units);
+            info.stepCount = 0;
+            info.defaultNormalizedValue = if ctrl == MIDI_CTRL_PITCH_BEND {
+                0.5
+            } else {
+                0.0
+            };
+            info.unitId = kRootUnitId;
+            info.flags = ParameterInfo_::ParameterFlags_::kIsHidden;
             return kResultOk;
         }
         let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else {
@@ -1361,6 +1687,10 @@ impl IEditControllerTrait for GraphController {
             copy_wstring(&presets[idx].0, unsafe { &mut *result });
             return kResultOk;
         }
+        if decode_midi_param_coords(id).is_some() {
+            copy_wstring(&format!("{:.1}%", value * 100.0), unsafe { &mut *result });
+            return kResultOk;
+        }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
@@ -1413,6 +1743,22 @@ impl IEditControllerTrait for GraphController {
                 idx as f64 / (presets.len() - 1) as f64
             };
             unsafe { *result = norm };
+            return kResultOk;
+        }
+        if decode_midi_param_coords(id).is_some() {
+            let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+                return kInvalidArgument;
+            };
+            let trimmed = text.trim();
+            let parsed = if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
+            } else {
+                trimmed.parse::<f64>().ok()
+            };
+            let Some(val) = parsed.filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) else {
+                return kInvalidArgument;
+            };
+            unsafe { *result = val };
             return kResultOk;
         }
         let Ok(parameters) = self.shared.parameters.lock() else {

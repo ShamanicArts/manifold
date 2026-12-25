@@ -121,7 +121,7 @@ export const fixedGain: AuthorPrimitive<'fixed-gain'>;
 export const fmOperator: AuthorPrimitive<'fm-operator'>;
 /** Manifold DSP primitive `foa-binaural`. Inputs: foa(ambisonics). Outputs: audio(audio). Parameters: headWidth, pinnaDepth, nearField, mix. */
 export const foaBinaural: AuthorPrimitive<'foa-binaural'>;
-/** Manifold DSP primitive `foa-decoder`. Inputs: foa(ambisonics). Outputs: audio(audio), rear(audio). Parameters: layout, width, maxRe, gainDb. */
+/** Manifold DSP primitive `foa-decoder`. Inputs: foa(ambisonics). Outputs: audio(audio), rear(audio), centerLfe(audio). Parameters: layout, width, maxRe, gainDb. */
 export const foaDecoder: AuthorPrimitive<'foa-decoder'>;
 /** Manifold DSP primitive `foa-encoder`. Inputs: audio(audio). Outputs: foa(ambisonics). Parameters: azimuth, elevation, distance, spread, rolloff, airAbsorption, doppler, orderWeight. */
 export const foaEncoder: AuthorPrimitive<'foa-encoder'>;
@@ -139,7 +139,7 @@ export const forwardCommitScheduler: AuthorPrimitive<'forward-commit-scheduler'>
 export const frequencyShift: AuthorPrimitive<'frequency-shift'>;
 /** Manifold DSP primitive `gain`. Inputs: audio(audio). Outputs: out(audio). Parameters: level. */
 export const gain: AuthorPrimitive<'gain'>;
-/** Manifold DSP primitive `gain-computer`. Inputs: level(control). Outputs: gain(control). Parameters: mode, thresholdDb, ratio, kneeDb, hysteresisDb, rangeDb, makeupDb. */
+/** Manifold DSP primitive `gain-computer`. Inputs: level(control). Outputs: gain(control), gainDb(control). Parameters: mode, thresholdDb, ratio, kneeDb, hysteresisDb, rangeDb, makeupDb, floorDb. */
 export const gainComputer: AuthorPrimitive<'gain-computer'>;
 /** Manifold DSP primitive `granulator`. Inputs: audio(audio). Outputs: out(audio). Parameters: grainSize, density, position, pitch, spray, wetMix, freeze, envelope, …. */
 export const granulator: AuthorPrimitive<'granulator'>;

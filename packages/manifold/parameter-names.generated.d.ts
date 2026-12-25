@@ -141,8 +141,8 @@ export interface NamedParameters {
   'voice-synth': 'waveform' | 'attack' | 'decay' | 'sustain' | 'release' | 'level';
   /** rootNote [36..84, def 60], keyTracking [0..1, def 1], level [0..0.5, def 0.25], speed [0.25..2, def 1], reverse [int 0..1, def 0], oneShot [int 0..1, def 0], playStart [0..1, def 0], loopStart [0..1, def 0], loopEnd [0..1, def 1], crossfade [0..0.5, def 0.08], release [0..0.2, def 0.01], unison [1..4, def 1], detune [0..100, def 0], spread [0..1, def 0] */
   'sample-instrument': 'rootNote' | 'keyTracking' | 'level' | 'speed' | 'reverse' | 'oneShot' | 'playStart' | 'loopStart' | 'loopEnd' | 'crossfade' | 'release' | 'unison' | 'detune' | 'spread';
-  /** speed [0.25..2, def 1], reverse [int 0..1, def 0], oneShot [int 0..1, def 0], playStart [0..1, def 0], loopStart [0..1, def 0], loopEnd [0..1, def 1], crossfade [0..0.5, def 0.08], unison [int 1..8, def 1], detune [0..100, def 0], spread [0..1, def 0] */
-  'sample-region': 'speed' | 'reverse' | 'oneShot' | 'playStart' | 'loopStart' | 'loopEnd' | 'crossfade' | 'unison' | 'detune' | 'spread';
+  /** speed [0.0625..16, def 1], reverse [int 0..1, def 0], oneShot [int 0..1, def 0], playStart [0..1, def 0], loopStart [0..1, def 0], loopEnd [0..1, def 1], crossfade [0..0.5, def 0.08], unison [int 1..8, def 1], detune [0..100, def 0], spread [0..1, def 0], pingPong [int 0..1, def 0] */
+  'sample-region': 'speed' | 'reverse' | 'oneShot' | 'playStart' | 'loopStart' | 'loopEnd' | 'crossfade' | 'unison' | 'detune' | 'spread' | 'pingPong';
   /** speed [0.125..4, def 1], pitchSemitones [-24..24, def 0], reverse [int 0..1, def 0], choke [int 0..1, def 1], oneShot [int 0..1, def 1], sliceCount [int 1..32, def 16], baseNote [int 0..96, def 60], attackMs [0.2..150, def 1.5], releaseMs [1..400, def 6], gain [0..2, def 1], loopSlice [int 0..1, def 0], playStart [0..0.95, def 0], scratchVelocity [-3..3, def 1], scratchEngage [int 0..1, def 0], stretch [0.25..2, def 1], stretchMode [int 0..4, def 0] */
   'sample-slicer': 'speed' | 'pitchSemitones' | 'reverse' | 'choke' | 'oneShot' | 'sliceCount' | 'baseNote' | 'attackMs' | 'releaseMs' | 'gain' | 'loopSlice' | 'playStart' | 'scratchVelocity' | 'scratchEngage' | 'stretch' | 'stretchMode';
   /** grainSize [1..500, def 80], density [1..100, def 20], position [0..1, def 0.5], pitch [-24..24, def 0], spray [0..1, def 0.2], wetMix [0..1, def 1], freeze [int 0..1, def 0], envelope [int 0..4, def 0], enabled [int 0..1, def 1], regionStart [0..1, def 0], regionEnd [0..1, def 1] */
@@ -233,8 +233,8 @@ export interface NamedParameters {
   'wavefolder': 'topology' | 'folds' | 'symmetry' | 'dampHz' | 'mix';
   /** geometry [int 0..6, def 0], freqHz [25..4000, def 220], structure [-1..1, def 0], brightness [0..1, def 0.65], dampingSec [0.05..15, def 2], position [0..1, def 0.22], stereoSpread [0..1, def 0.7], mix [0..1, def 1] */
   'modal-bank': 'geometry' | 'freqHz' | 'structure' | 'brightness' | 'dampingSec' | 'position' | 'stereoSpread' | 'mix';
-  /** table [int 0..8, def 0], freqHz [15..20000, def 220], tablePos [0..1, def 0], warpMode [int 0..9, def 0], warp [-1..1, def 0], unison [int 1..16, def 1], detuneCents [0..100, def 15], spread [0..1, def 0.75], phaseRand [0..1, def 0.25], pmIndex [0..8, def 0], level [0..2, def 0.8], unisonBlend [0..1, def 0.75], unisonStack [int 0..6, def 0], phaseOffset [0..1, def 0] */
-  'wavetable-osc': 'table' | 'freqHz' | 'tablePos' | 'warpMode' | 'warp' | 'unison' | 'detuneCents' | 'spread' | 'phaseRand' | 'pmIndex' | 'level' | 'unisonBlend' | 'unisonStack' | 'phaseOffset';
+  /** table [int 0..8, def 0], freqHz [15..20000, def 220], tablePos [0..1, def 0], warpMode [int 0..10, def 0], warp [-1..1, def 0], unison [int 1..16, def 1], detuneCents [0..100, def 15], spread [0..1, def 0.75], phaseRand [0..1, def 0.25], pmIndex [0..8, def 0], level [0..2, def 0.8], unisonBlend [0..1, def 0.75], unisonStack [int 0..6, def 0], phaseOffset [0..1, def 0], spectralMode [int 0..11, def 0], spectralAmount [-1..1, def 0] */
+  'wavetable-osc': 'table' | 'freqHz' | 'tablePos' | 'warpMode' | 'warp' | 'unison' | 'detuneCents' | 'spread' | 'phaseRand' | 'pmIndex' | 'level' | 'unisonBlend' | 'unisonStack' | 'phaseOffset' | 'spectralMode' | 'spectralAmount';
   /** waveform [int 0..7, def 0], freqHz [15..20000, def 220], ratio [0.25..16, def 1], detuneHz [-50..50, def 0], fixedMode [int 0..1, def 0], fixedHz [1..16000, def 440], level [0..2, def 0.8], pmIndex [0..12, def 1], feedback [0..1, def 0] */
   'fm-operator': 'waveform' | 'freqHz' | 'ratio' | 'detuneHz' | 'fixedMode' | 'fixedHz' | 'level' | 'pmIndex' | 'feedback';
   /** freqHz [20..8000, def 220], decay [0.05..20, def 2.5], brightness [0..1, def 0.72], pickPosition [0.05..0.95, def 0.22], stiffness [0..0.95, def 0.12], bowPressure [0..1, def 0], stereoWidth [0..1, def 0.35], level [0..2, def 0.85], trigger [int 0..1, def 0] */
@@ -317,8 +317,8 @@ export interface NamedParameters {
   'mod-matrix': 'smoothMs' | 'base1' | 'base2' | 'base3' | 'base4' | 'base5' | 'base6' | 'base7' | 'base8' | 'base9' | 'base10' | 'base11' | 'base12' | 'base13' | 'base14' | 'base15' | 'base16';
   /** mode [int 0..7, def 0], freqHz [20..20000, def 1000], q [0.1..24, def 0.707], gainDb [-24..24, def 0], mix [0..1, def 1] */
   'biquad': 'mode' | 'freqHz' | 'q' | 'gainDb' | 'mix';
-  /** mode [int 0..4, def 0], thresholdDb [-80..0, def -18], ratio [1..40, def 4], kneeDb [0..24, def 6], hysteresisDb [0..18, def 0], rangeDb [0..80, def 40], makeupDb [-24..24, def 0] */
-  'gain-computer': 'mode' | 'thresholdDb' | 'ratio' | 'kneeDb' | 'hysteresisDb' | 'rangeDb' | 'makeupDb';
+  /** mode [int 0..4, def 0], thresholdDb [-80..0, def -18], ratio [1..40, def 4], kneeDb [0..24, def 6], hysteresisDb [0..18, def 0], rangeDb [0..80, def 40], makeupDb [-24..24, def 0], floorDb [-120..0, def -115] */
+  'gain-computer': 'mode' | 'thresholdDb' | 'ratio' | 'kneeDb' | 'hysteresisDb' | 'rangeDb' | 'makeupDb' | 'floorDb';
   /** phaseDeg [-180..180, def 0] */
   'hilbert-transform': 'phaseDeg';
   /** freqHz [-20000..20000, def 5], phase [0..1, def 0], level [0..2, def 1] */
