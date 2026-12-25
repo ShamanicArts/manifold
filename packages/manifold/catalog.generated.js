@@ -13710,6 +13710,22 @@ export const PORT_CATALOG = {
       {
         "name": "active-slice",
         "signal": "control"
+      },
+      {
+        "name": "end-forward",
+        "signal": "control"
+      },
+      {
+        "name": "end-reverse",
+        "signal": "control"
+      },
+      {
+        "name": "wrap-forward",
+        "signal": "control"
+      },
+      {
+        "name": "wrap-reverse",
+        "signal": "control"
       }
     ],
     "parameters": [

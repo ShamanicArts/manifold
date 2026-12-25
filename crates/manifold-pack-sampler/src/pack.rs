@@ -557,6 +557,7 @@ struct SampleSlicerNode {
     pending_upload: Option<(StereoSampleUpload, f32)>,
     pos_buf: Vec<f32>,
     slice_buf: Vec<f32>,
+    crossings: [Vec<f32>; 4],
 }
 
 impl CustomNode for SampleSlicerNode {
@@ -574,13 +575,21 @@ impl CustomNode for SampleSlicerNode {
             if let Some(active_slice) = ctx.output_control(2) {
                 active_slice[..frames].fill(-1.0);
             }
+            for lane in 0..self.crossings.len() {
+                if let Some(out) = ctx.output_control(3 + lane) {
+                    out[..frames].fill(0.0);
+                }
+            }
             return;
         }
         let speed_cv = ctx.input_control(1);
         if let Some([left, right]) = ctx.output_audio(0) {
             for frame in 0..frames {
                 let cv = speed_cv.map(|buf| buf[frame]);
-                let value = self.slicer.process_sample(cv);
+                let (value, boundaries) = self.slicer.process_sample_with_boundaries(cv);
+                for (buffer, count) in self.crossings.iter_mut().zip(boundaries.lanes()) {
+                    buffer[frame] = count;
+                }
                 left[frame] = value[0];
                 right[frame] = value[1];
                 self.pos_buf[frame] = self.slicer.meter(0).unwrap_or(0.0);
@@ -592,6 +601,11 @@ impl CustomNode for SampleSlicerNode {
         }
         if let Some(active_slice) = ctx.output_control(2) {
             active_slice[..frames].copy_from_slice(&self.slice_buf[..frames]);
+        }
+        for (lane, buffer) in self.crossings.iter().enumerate() {
+            if let Some(out) = ctx.output_control(3 + lane) {
+                out[..frames].copy_from_slice(&buffer[..frames]);
+            }
         }
     }
 
@@ -883,6 +897,7 @@ impl CustomNodeFactory for SampleSlicerFactory {
             pending_upload: None,
             pos_buf: vec![0.0; max_frames],
             slice_buf: vec![-1.0; max_frames],
+            crossings: std::array::from_fn(|_| vec![0.0; max_frames]),
         }))
     }
 }
@@ -900,6 +915,10 @@ pub fn sample_slicer_factory() -> SampleSlicerFactory {
             CustomPortSpec::audio("out"),
             CustomPortSpec::control("position"),
             CustomPortSpec::control("active-slice"),
+            CustomPortSpec::control("end-forward"),
+            CustomPortSpec::control("end-reverse"),
+            CustomPortSpec::control("wrap-forward"),
+            CustomPortSpec::control("wrap-reverse"),
         ],
         parameters: vec![
             param(0, "speed", 0.125, 4.0, 1.0, false),

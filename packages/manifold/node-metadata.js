@@ -39,7 +39,7 @@ export const NODE_METADATA = {
   'sample-slicer': {
     category: 'Sources & voices',
     description:
-      'Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, and transient auto-slicing.',
+      'Multi-slice sample chopper with monophonic/group choke, per-slice reverse/pitch/gain, live cue commands, transient auto-slicing and directional end/wrap counts.',
   },
   'sine-bank': {
     category: 'Sources & voices',
