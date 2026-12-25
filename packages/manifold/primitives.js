@@ -168,6 +168,7 @@ export const timeShaper = getPrimitive('time-shaper');
 export const transientShaper = getPrimitive('transient-shaper');
 export const transportState = getPrimitive('transport-state');
 export const turingMachine = getPrimitive('turing-machine');
+export const ventedReed = getPrimitive('vented-reed');
 export const vocoder = getPrimitive('vocoder');
 export const voiceAllocator = getPrimitive('voice-allocator');
 export const voiceSynth = getPrimitive('voice-synth');

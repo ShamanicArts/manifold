@@ -529,6 +529,79 @@ pub fn bowed_string_factory() -> BowedStringFactory {
     })
 }
 
+struct VentedReedNode(crate::vented_reed::VentedReed);
+
+impl CustomNode for VentedReedNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let inputs = std::array::from_fn(|i| ctx.input_control(i));
+        if let Some(output) = ctx.output_audio(0) {
+            self.0.process(inputs, output);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.0.set_parameter(id, value)
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.0.parameter_target(id)
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        self.0.tail_samples()
+    }
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        sibling::<Self>(previous).is_some_and(|p| self.0.transfer_state_from(&p.0))
+    }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct VentedReedFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for VentedReedFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        if !(8_000.0..=192_000.0).contains(&sr) {
+            return Err(GraphError::InvalidPreparation);
+        }
+        Ok(Box::new(VentedReedNode(
+            crate::vented_reed::VentedReed::new(sr),
+        )))
+    }
+}
+
+pub fn vented_reed_factory() -> VentedReedFactory {
+    VentedReedFactory(CustomNodeSpec {
+        type_id: "manifold/vented-reed".into(),
+        display_name: "Vented Reed".into(),
+        version: "0.1.0".into(),
+        inputs: ["pitchHz", "gate", "blow", "register"]
+            .into_iter()
+            .map(CustomPortSpec::control)
+            .collect(),
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: crate::vented_reed::PARAMETERS
+            .iter()
+            .enumerate()
+            .map(|(id, &(name, min, max, default))| {
+                param(id as u32, name, min, max, default, name == "hold")
+            })
+            .collect(),
+    })
+}
+
 struct MembraneDrumNode(crate::membrane_drum::MembraneDrum);
 impl CustomNode for MembraneDrumNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -1307,6 +1380,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(plucked_string_factory())?;
     registry.register_or_match(quadrature_osc_factory())?;
     registry.register_or_match(schmitt_trigger_factory())?;
+    registry.register_or_match(vented_reed_factory())?;
     registry.register_or_match(wavetable_osc_factory())?;
     Ok(())
 }
@@ -1333,6 +1407,9 @@ manifold_node::export_node_module!(
     }),
     crate::warm::warm(quadrature_osc_factory),
     crate::warm::warm(schmitt_trigger_factory),
+    crate::warm::warm_with(vented_reed_factory, |n| {
+        n.set_parameter(8, 1.0);
+    }),
     crate::warm::warm(wavetable_osc_factory)
 );
 

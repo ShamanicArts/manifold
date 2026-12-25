@@ -1110,6 +1110,17 @@ export const PARAMETER_NAMES = {
     7: 'vibratoDepth',
     8: 'level',
   },
+  'vented-reed': {
+    0: 'freqHz',
+    1: 'pressure',
+    2: 'aperture',
+    3: 'vent',
+    4: 'cutoffHz',
+    5: 'noise',
+    6: 'attackMs',
+    7: 'level',
+    8: 'hold',
+  },
   'membrane-drum': {
     0: 'pitchHz',
     1: 'decayS',

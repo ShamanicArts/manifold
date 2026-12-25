@@ -654,6 +654,11 @@ export const NODE_METADATA = {
     description:
       'Physical-modeling Helmholtz stick-slip bowed string waveguide with nut/bridge reflection filters, wooden body formant resonators, and expressive vibrato.',
   },
+  'vented-reed': {
+    category: 'Sources',
+    description:
+      'Pressure-driven single reed and variable register vent with two bidirectional bore sections and frequency-dependent bell reflection.',
+  },
   'membrane-drum': {
     category: 'Sources',
     description:
