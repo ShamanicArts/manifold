@@ -354,10 +354,18 @@ impl CustomNode for BowedStringNode {
     }
 }
 
+pub const BOWED_STRING_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    supports_panic: true,
+    ..NodeCapabilities::NONE
+};
+
 pub struct BowedStringFactory(CustomNodeSpec);
 impl CustomNodeFactory for BowedStringFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        BOWED_STRING_CAPABILITIES
     }
     fn prepare(
         &self,

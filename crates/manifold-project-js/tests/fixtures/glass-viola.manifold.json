@@ -1,0 +1,643 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.glass-viola",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "bowForce",
+        "type": "parameter",
+        "path": "/bowForce",
+        "label": "Bow Force",
+        "group": "Bow Excitation"
+      },
+      {
+        "id": "bowVelocity",
+        "type": "parameter",
+        "path": "/bowVelocity",
+        "label": "Bow Velocity",
+        "group": "Bow Excitation"
+      },
+      {
+        "id": "bowPosition",
+        "type": "parameter",
+        "path": "/bowPosition",
+        "label": "Bow Position",
+        "group": "Bow Excitation"
+      },
+      {
+        "id": "vibratoRate",
+        "type": "parameter",
+        "path": "/vibratoRate",
+        "label": "Vibrato Rate",
+        "unit": "Hz",
+        "group": "Bow Excitation"
+      },
+      {
+        "id": "vibratoDepth",
+        "type": "parameter",
+        "path": "/vibratoDepth",
+        "label": "Vibrato Depth",
+        "group": "Bow Excitation"
+      },
+      {
+        "id": "brightness",
+        "type": "parameter",
+        "path": "/brightness",
+        "label": "String Brightness",
+        "group": "Damping & Body"
+      },
+      {
+        "id": "bodyResonance",
+        "type": "parameter",
+        "path": "/bodyResonance",
+        "label": "Body Resonance",
+        "group": "Damping & Body"
+      },
+      {
+        "id": "chamberGeometry",
+        "type": "parameter",
+        "path": "/chamberGeometry",
+        "label": "Chamber Material",
+        "discrete": true,
+        "choices": [
+          "String",
+          "Bar",
+          "Bell",
+          "Membrane",
+          "Plate",
+          "Tube",
+          "Custom"
+        ],
+        "choiceValues": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "disabledChoices": [],
+        "group": "Damping & Body"
+      },
+      {
+        "id": "chamberDamping",
+        "type": "parameter",
+        "path": "/chamberDamping",
+        "label": "Chamber Damping",
+        "unit": "s",
+        "group": "Damping & Body",
+        "scale": "log"
+      },
+      {
+        "id": "chamberMix",
+        "type": "parameter",
+        "path": "/chamberMix",
+        "label": "Chamber Mix",
+        "group": "Damping & Body"
+      },
+      {
+        "id": "toneCutoff",
+        "type": "parameter",
+        "path": "/toneCutoff",
+        "label": "Tone Cutoff",
+        "unit": "Hz",
+        "group": "Damping & Body",
+        "scale": "log"
+      },
+      {
+        "id": "outputLevel",
+        "type": "parameter",
+        "path": "/outputLevel",
+        "label": "Output Level",
+        "group": "Damping & Body"
+      },
+      {
+        "id": "keyboard",
+        "group": "Play",
+        "type": "keyboard"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 0,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 7,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "midi-input"
+        },
+        {
+          "id": 5,
+          "type": "bowed-string"
+        },
+        {
+          "id": 6,
+          "type": "modal-bank"
+        },
+        {
+          "id": 7,
+          "type": "gain",
+          "a": 0.7
+        },
+        {
+          "id": 8,
+          "type": "analog-filter",
+          "a": 1
+        }
+      ],
+      "connections": [
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 5,
+          "outputPort": 0,
+          "to": 6,
+          "inputPort": 0
+        },
+        {
+          "from": 8,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 8,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 5,
+          "id": 0,
+          "value": 220
+        },
+        {
+          "nodeId": 5,
+          "id": 1,
+          "value": 3.2
+        },
+        {
+          "nodeId": 5,
+          "id": 2,
+          "value": 0.58
+        },
+        {
+          "nodeId": 5,
+          "id": 3,
+          "value": 0.15
+        },
+        {
+          "nodeId": 5,
+          "id": 4,
+          "value": 0.64
+        },
+        {
+          "nodeId": 5,
+          "id": 5,
+          "value": 0.55
+        },
+        {
+          "nodeId": 5,
+          "id": 6,
+          "value": 5.2
+        },
+        {
+          "nodeId": 5,
+          "id": 7,
+          "value": 0.16
+        },
+        {
+          "nodeId": 5,
+          "id": 8,
+          "value": 0.72
+        },
+        {
+          "nodeId": 6,
+          "id": 0,
+          "value": 4
+        },
+        {
+          "nodeId": 6,
+          "id": 1,
+          "value": 220
+        },
+        {
+          "nodeId": 6,
+          "id": 2,
+          "value": 0.12
+        },
+        {
+          "nodeId": 6,
+          "id": 3,
+          "value": 0.62
+        },
+        {
+          "nodeId": 6,
+          "id": 4,
+          "value": 1.1
+        },
+        {
+          "nodeId": 6,
+          "id": 5,
+          "value": 0.28
+        },
+        {
+          "nodeId": 6,
+          "id": 6,
+          "value": 0.7
+        },
+        {
+          "nodeId": 6,
+          "id": 7,
+          "value": 0.24
+        },
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 0.85
+        },
+        {
+          "nodeId": 8,
+          "id": 0,
+          "value": 0
+        },
+        {
+          "nodeId": 8,
+          "id": 1,
+          "value": 5400
+        },
+        {
+          "nodeId": 8,
+          "id": 2,
+          "value": 0.14
+        },
+        {
+          "nodeId": 8,
+          "id": 3,
+          "value": 1.5
+        },
+        {
+          "nodeId": 8,
+          "id": 4,
+          "value": 0.5
+        },
+        {
+          "nodeId": 8,
+          "id": 5,
+          "value": 0
+        },
+        {
+          "nodeId": 8,
+          "id": 6,
+          "value": 0
+        },
+        {
+          "nodeId": 8,
+          "id": 7,
+          "value": 1
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/bodyResonance",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 5,
+        "min": 0,
+        "max": 1,
+        "default": 0.55
+      },
+      {
+        "path": "/bowForce",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 1,
+        "min": 0.8,
+        "max": 6.5,
+        "default": 3.2
+      },
+      {
+        "path": "/bowPosition",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 3,
+        "min": 0.06,
+        "max": 0.42,
+        "default": 0.15
+      },
+      {
+        "path": "/bowVelocity",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 2,
+        "min": 0.05,
+        "max": 0.95,
+        "default": 0.58
+      },
+      {
+        "path": "/brightness",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 4,
+        "min": 0.05,
+        "max": 0.95,
+        "default": 0.64
+      },
+      {
+        "path": "/chamberDamping",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 4,
+        "min": 0.15,
+        "max": 3.5,
+        "default": 1.1
+      },
+      {
+        "path": "/chamberGeometry",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 0,
+        "min": 0,
+        "max": 6,
+        "default": 4
+      },
+      {
+        "path": "/chamberMix",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 7,
+        "min": 0,
+        "max": 0.75,
+        "default": 0.24
+      },
+      {
+        "path": "/outputLevel",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 0,
+        "min": 0,
+        "max": 1.25,
+        "default": 0.85
+      },
+      {
+        "path": "/toneCutoff",
+        "kind": "parameter",
+        "nodeId": 8,
+        "id": 1,
+        "min": 350,
+        "max": 14000,
+        "default": 5400
+      },
+      {
+        "path": "/vibratoDepth",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 7,
+        "min": 0,
+        "max": 0.65,
+        "default": 0.16
+      },
+      {
+        "path": "/vibratoRate",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 6,
+        "min": 1,
+        "max": 8.5,
+        "default": 5.2
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 5,
+        "id": 5
+      },
+      {
+        "slot": 1,
+        "nodeId": 5,
+        "id": 1
+      },
+      {
+        "slot": 2,
+        "nodeId": 5,
+        "id": 3
+      },
+      {
+        "slot": 3,
+        "nodeId": 5,
+        "id": 2
+      },
+      {
+        "slot": 4,
+        "nodeId": 5,
+        "id": 4
+      },
+      {
+        "slot": 5,
+        "nodeId": 6,
+        "id": 4
+      },
+      {
+        "slot": 6,
+        "nodeId": 6,
+        "id": 0
+      },
+      {
+        "slot": 7,
+        "nodeId": 6,
+        "id": 7
+      },
+      {
+        "slot": 8,
+        "nodeId": 7,
+        "id": 0
+      },
+      {
+        "slot": 9,
+        "nodeId": 8,
+        "id": 1
+      },
+      {
+        "slot": 10,
+        "nodeId": 5,
+        "id": 7
+      },
+      {
+        "slot": 11,
+        "nodeId": 5,
+        "id": 6
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/bodyResonance"
+      },
+      {
+        "slot": 1,
+        "path": "/bowForce"
+      },
+      {
+        "slot": 2,
+        "path": "/bowPosition"
+      },
+      {
+        "slot": 3,
+        "path": "/bowVelocity"
+      },
+      {
+        "slot": 4,
+        "path": "/brightness"
+      },
+      {
+        "slot": 5,
+        "path": "/chamberDamping"
+      },
+      {
+        "slot": 6,
+        "path": "/chamberGeometry"
+      },
+      {
+        "slot": 7,
+        "path": "/chamberMix"
+      },
+      {
+        "slot": 8,
+        "path": "/outputLevel"
+      },
+      {
+        "slot": 9,
+        "path": "/toneCutoff"
+      },
+      {
+        "slot": 10,
+        "path": "/vibratoDepth"
+      },
+      {
+        "slot": 11,
+        "path": "/vibratoRate"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/glass-viola/inputs/midi",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/glass-viola/processors/bow",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/glass-viola/processors/chamber",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/glass-viola/processors/master",
+        "nodeId": 7
+      },
+      {
+        "path": "/device/glass-viola/processors/tone",
+        "nodeId": 8
+      }
+    ],
+    "presets": [
+      {
+        "name": "Concert Glass Viola",
+        "values": {
+          "/bowForce": 3.2,
+          "/bowVelocity": 0.58,
+          "/bowPosition": 0.15,
+          "/vibratoRate": 5.2,
+          "/vibratoDepth": 0.16,
+          "/brightness": 0.64,
+          "/bodyResonance": 0.55,
+          "/chamberGeometry": 4,
+          "/chamberDamping": 1.1,
+          "/chamberMix": 0.24,
+          "/toneCutoff": 5400,
+          "/outputLevel": 0.85
+        }
+      },
+      {
+        "name": "Sul Ponticello Cello",
+        "values": {
+          "/bowForce": 5.2,
+          "/bowVelocity": 0.76,
+          "/bowPosition": 0.08,
+          "/vibratoRate": 4.4,
+          "/vibratoDepth": 0.34,
+          "/brightness": 0.84,
+          "/bodyResonance": 0.78,
+          "/chamberGeometry": 0,
+          "/chamberDamping": 2.2,
+          "/chamberMix": 0.42,
+          "/toneCutoff": 7800,
+          "/outputLevel": 0.78
+        }
+      }
+    ]
+  }
+}
