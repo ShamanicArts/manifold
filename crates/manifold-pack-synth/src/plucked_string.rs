@@ -145,6 +145,12 @@ impl PluckedString {
         }
     }
 
+    /// Bounded ringing tail estimate in samples for plan-driven bounces.
+    pub fn tail_samples(&self) -> u32 {
+        let tail_sec = self.decay_sec.clamp(0.1, 10.0);
+        (tail_sec * self.sample_rate).round() as u32
+    }
+
     pub fn reset(&mut self) {
         self.delay.fill(0.0);
         self.pick_buf.fill(0.0);

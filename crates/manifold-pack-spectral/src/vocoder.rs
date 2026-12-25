@@ -399,7 +399,7 @@ impl Vocoder {
                 let wet = self.cur_mix;
                 let dry = 1.0 - wet;
                 let lvl = self.cur_level * bw_gain;
-                let sib = self.cur_sibilance;
+                let sib_gain = self.cur_sibilance * self.cur_level * 0.45;
 
                 let car_l = cl[i];
                 let car_r = cr[i];
@@ -419,8 +419,8 @@ impl Vocoder {
                     sum_l += self.car_bp_l[k].process(car_l) * e;
                     sum_r += self.car_bp_r[k].process(car_r) * e;
                 }
-                let wl = manifold_node::dsp_math::fast_tanh(sum_l * lvl + hp * sib * 0.45);
-                let wr = manifold_node::dsp_math::fast_tanh(sum_r * lvl + hp * sib * 0.45);
+                let wl = manifold_node::dsp_math::fast_tanh(sum_l * lvl + hp * sib_gain);
+                let wr = manifold_node::dsp_math::fast_tanh(sum_r * lvl + hp * sib_gain);
                 ol[i] = car_l * dry + wl * wet;
                 or[i] = car_r * dry + wr * wet;
             }
@@ -536,6 +536,34 @@ mod tests {
         assert!(
             rms < 1e-4,
             "dry bypass leaked stale vocoder energy on reopen: rms={rms}"
+        );
+    }
+
+    #[test]
+    fn zero_level_silences_unvoiced_sibilance_feed() {
+        let sr = 48_000.0;
+        let n = 4096usize;
+        let car: Vec<f32> = (0..n).map(|i| ((i % 64) as f32 / 32.0) - 1.0).collect();
+        // High-frequency 8 kHz modulator excites the 5 kHz sibilance highpass strongly.
+        let mod_sib: Vec<f32> = (0..n)
+            .map(|i| 0.8 * (2.0 * PI * 8_000.0 * i as f32 / sr).sin())
+            .collect();
+        let mut ol = vec![0.0_f32; n];
+        let mut or = vec![0.0_f32; n];
+
+        let mut voc = Vocoder::new(sr);
+        assert!(voc.set_parameter(PARAM_LEVEL, 0.0));
+        assert!(voc.set_parameter(PARAM_SIBILANCE, 1.0));
+        assert!(voc.set_parameter(PARAM_MIX, 1.0));
+        voc.reset();
+        voc.process_planar([&car, &car], Some([&mod_sib, &mod_sib]), [&mut ol, &mut or]);
+        let peak = ol
+            .iter()
+            .chain(or.iter())
+            .fold(0.0_f32, |m, &v| m.max(v.abs()));
+        assert_eq!(
+            peak, 0.0,
+            "level=0.0 with sibilance=1.0 and mix=1.0 must output exact silence, got peak={peak}"
         );
     }
 }

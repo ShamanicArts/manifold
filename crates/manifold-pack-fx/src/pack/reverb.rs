@@ -629,14 +629,25 @@ impl CustomNode for ConvolverNode {
     fn tail_samples(&self) -> Option<u32> {
         Some(self.0.tail_samples())
     }
+    fn meter(&self, band: usize) -> Option<f32> {
+        match band {
+            0 => Some(self.0.active_ir_frames() as f32),
+            _ => None,
+        }
+    }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot != 0 || kind != manifold_node::resource::STEREO_PCM {
             return false;
         }
+        let allow_crop = meta
+            .get(2)
+            .copied()
+            .is_some_and(|flag| flag.is_finite() && flag >= 0.5);
         if meta.get(1).copied().unwrap_or(2.0).round() as u32 == 4 {
-            self.0.load_true_stereo_interleaved(data)
+            self.0
+                .load_true_stereo_interleaved_with_crop(data, allow_crop)
         } else {
-            self.0.load_stereo_interleaved(data)
+            self.0.load_stereo_interleaved_with_crop(data, allow_crop)
         }
     }
 }
@@ -786,5 +797,39 @@ mod shimmer_stereo_tests {
             max_step < 0.35,
             "Shimmer clicked on stereo reconverge: max_step={max_step}"
         );
+    }
+
+    #[test]
+    fn convolver_resource_rejects_oversized_ir_unless_crop_flag_set() {
+        let factory = convolver_factory();
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+            .unwrap();
+        let valid = vec![0.0_f32; 64 * 2];
+        assert!(node.receive_resource(
+            0,
+            manifold_node::resource::STEREO_PCM,
+            &[48_000.0, 2.0],
+            &valid,
+        ));
+        assert_eq!(node.meter(0), Some(64.0));
+
+        let mut oversized = vec![0.0_f32; (crate::convolver::MAX_IR_FRAMES + 1) * 2];
+        oversized[crate::convolver::MAX_IR_FRAMES * 2] = 1.0;
+        assert!(!node.receive_resource(
+            0,
+            manifold_node::resource::STEREO_PCM,
+            &[48_000.0, 2.0],
+            &oversized,
+        ));
+        assert_eq!(node.meter(0), Some(64.0));
+
+        assert!(node.receive_resource(
+            0,
+            manifold_node::resource::STEREO_PCM,
+            &[48_000.0, 2.0, 1.0],
+            &oversized,
+        ));
+        assert_eq!(node.meter(0), Some(crate::convolver::MAX_IR_FRAMES as f32));
     }
 }

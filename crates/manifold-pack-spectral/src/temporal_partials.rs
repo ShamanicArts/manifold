@@ -56,16 +56,14 @@ pub fn interpolate_temporal_frames(
     let pos = position.clamp(0.0, 1.0);
     let smooth = smooth.clamp(0.0, 1.0);
     let contrast = contrast.clamp(0.0, 2.0);
-    let mut lo = 0;
+    let mut lo = frames.len() - 1;
     let mut hi = frames.len() - 1;
     for index in 0..frames.len() - 1 {
-        if frames[index + 1].position > pos {
+        if frames[index + 1].position >= pos {
             lo = index;
             hi = index + 1;
             break;
         }
-        lo = index;
-        hi = index;
     }
     if lo == hi {
         return frames[lo].partials;

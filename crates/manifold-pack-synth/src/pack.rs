@@ -278,6 +278,9 @@ impl CustomNode for PluckedStringNode {
     fn reset(&mut self) {
         self.0.reset();
     }
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.0.tail_samples())
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
     }
@@ -443,7 +446,7 @@ impl CustomNode for BowedStringNode {
         self.0.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        None
+        Some(self.0.tail_samples())
     }
 }
 
@@ -514,7 +517,7 @@ impl CustomNode for MembraneDrumNode {
         self.0.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        None
+        Some(self.0.tail_samples())
     }
 }
 
@@ -1221,5 +1224,37 @@ mod wavetable_osc_pack_tests {
             reconv_diff < 1e-3,
             "Reconverged unisonBlend must collapse L/R difference: diff={reconv_diff}"
         );
+    }
+
+    #[test]
+    fn physical_model_instruments_report_bounded_sample_rate_scaled_tail_samples() {
+        let factories: [(&str, Box<dyn CustomNodeFactory>); 3] = [
+            ("plucked-string", Box::new(plucked_string_factory())),
+            ("bowed-string", Box::new(bowed_string_factory())),
+            ("membrane-drum", Box::new(membrane_drum_factory())),
+        ];
+        for (name, factory) in factories {
+            let node_48k = factory
+                .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+                .unwrap();
+            let node_96k = factory
+                .prepare(&CustomNodeConfig::default(), 96_000.0, 256)
+                .unwrap();
+            let tail_48k = node_48k
+                .tail_samples()
+                .unwrap_or_else(|| panic!("{name} must report Some(tail_samples)"));
+            let tail_96k = node_96k
+                .tail_samples()
+                .unwrap_or_else(|| panic!("{name} must report Some(tail_samples) at 96 kHz"));
+            assert!(
+                (48_000..=48_000 * 10).contains(&tail_48k),
+                "{name} tail_samples at 48 kHz must be in [1s, 10s], got {tail_48k}"
+            );
+            let ratio = tail_96k as f64 / tail_48k as f64;
+            assert!(
+                (ratio - 2.0).abs() < 0.01,
+                "{name} tail_samples must scale linearly with sample rate: 48k={tail_48k}, 96k={tail_96k}"
+            );
+        }
     }
 }

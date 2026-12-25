@@ -313,7 +313,18 @@ impl TemporalResynth {
         let position = if !position.is_finite() {
             0.0
         } else if self.speed > 0.001 {
-            (position.clamp(0.0, 1.0) * self.speed).fract()
+            let clamped = position.clamp(0.0, 1.0);
+            let scaled = clamped * self.speed;
+            if scaled <= 1.0 {
+                scaled
+            } else {
+                let wrapped = scaled.fract();
+                if clamped >= 1.0 && wrapped <= 1e-6 {
+                    1.0
+                } else {
+                    wrapped
+                }
+            }
         } else {
             position.clamp(0.0, 1.0)
         };
@@ -431,5 +442,26 @@ mod tests {
         assert!(!node.load_frame(MAX_TEMPORAL_FRAMES, set(220.0, &[(220.0, 1.0)])));
         node.clear();
         assert_eq!(node.frames(), 0);
+    }
+
+    #[test]
+    fn temporal_endpoint_position_one_addresses_final_frame() {
+        for speed in [0.0_f32, 1.0_f32] {
+            let mut node = TemporalResynth::new([0.0, 1.0, speed]);
+            assert!(node.load_frame(0, set(440.0, &[(440.0, 1.0)])));
+            assert!(node.load_frame(1, set(880.0, &[(880.0, 1.0)])));
+            let start = node.process(0.0);
+            let end = node.process(1.0);
+            assert!(
+                (start.partials[0].frequency - 440.0).abs() < 0.05,
+                "speed={speed}: pos=0.0 expected 440 Hz, got {}",
+                start.partials[0].frequency
+            );
+            assert!(
+                (end.partials[0].frequency - 880.0).abs() < 0.05,
+                "speed={speed}: pos=1.0 expected 880 Hz, got {}",
+                end.partials[0].frequency
+            );
+        }
     }
 }

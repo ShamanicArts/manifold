@@ -217,18 +217,33 @@ impl MidiClip {
         if opcode != CMD_SET_NOTES || !args.len().is_multiple_of(5) {
             return false;
         }
+        let row_count = args.len() / 5;
+        if row_count > MAX_NOTES {
+            return false;
+        }
         self.preset = 0;
         self.note_count = 0;
-        for chunk in args.as_chunks::<5>().0.iter().take(MAX_NOTES) {
-            if !chunk.iter().all(|v| v.is_finite()) {
+        for row in 0..row_count {
+            let base = row * 5;
+            let beat = args[base];
+            let duration = args[base + 1];
+            let note = args[base + 2];
+            let velocity = args[base + 3];
+            let prob = args[base + 4];
+            if !beat.is_finite()
+                || !duration.is_finite()
+                || !note.is_finite()
+                || !velocity.is_finite()
+                || !prob.is_finite()
+            {
                 continue;
             }
             self.notes[self.note_count] = ClipNote {
-                beat: chunk[0].max(0.0),
-                duration: chunk[1].clamp(0.02, 256.0),
-                note: chunk[2].round().clamp(0.0, 127.0) as u8,
-                velocity: chunk[3].round().clamp(1.0, 127.0) as u8,
-                prob: chunk[4].clamp(0.0, 1.0),
+                beat: beat.max(0.0),
+                duration: duration.clamp(0.02, 256.0),
+                note: note.round().clamp(0.0, 127.0) as u8,
+                velocity: velocity.round().clamp(1.0, 127.0) as u8,
+                prob: prob.clamp(0.0, 1.0),
             };
             self.note_count += 1;
         }
@@ -662,5 +677,51 @@ impl MidiClip {
             }
         }
         self.beat_phase = end_beat.rem_euclid(len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packed_notes(count: usize, pitch_base: u8) -> Vec<f32> {
+        let mut args = Vec::with_capacity(count * 5);
+        for i in 0..count {
+            args.push((i as f32) * 0.25);
+            args.push(0.2);
+            args.push((pitch_base as usize + (i % 24)) as f32);
+            args.push(100.0);
+            args.push(1.0);
+        }
+        args
+    }
+
+    #[test]
+    fn cmd_set_notes_accepts_capacity_and_rejects_overflow_without_mutating_clip() {
+        let mut clip = MidiClip::new(48_000.0);
+        let exact = packed_notes(MAX_NOTES, 48);
+        assert!(clip.apply_command(CMD_SET_NOTES, &exact));
+        assert_eq!(clip.note_count, MAX_NOTES);
+        assert_eq!(clip.notes[0].note, 48);
+        assert_eq!(
+            clip.notes[MAX_NOTES - 1].note,
+            (48 + ((MAX_NOTES - 1) % 24)) as u8
+        );
+
+        let overflow = packed_notes(MAX_NOTES + 1, 72);
+        assert!(
+            !clip.apply_command(CMD_SET_NOTES, &overflow),
+            "overflowing CMD_SET_NOTES must return false instead of silently dropping tail rows"
+        );
+        assert_eq!(clip.note_count, MAX_NOTES);
+        assert_eq!(
+            clip.notes[0].note, 48,
+            "rejected CMD_SET_NOTES must preserve prior clip notes intact"
+        );
+
+        let malformed = vec![0.0_f32; 7];
+        assert!(!clip.apply_command(CMD_SET_NOTES, &malformed));
+        assert_eq!(clip.note_count, MAX_NOTES);
+        assert_eq!(clip.notes[0].note, 48);
     }
 }
