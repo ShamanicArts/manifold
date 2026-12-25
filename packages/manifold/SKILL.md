@@ -9,6 +9,8 @@ For sample-accurate dynamic MIDI see [Timed pack output](references/timed-pack-o
 
 For fractional meters and independent transport ownership see [Link clock](references/link-clock.md).
 
+For repeated attacks and stereo pitch measurements see [Note analysis](references/note-analysis.md).
+
 Manifold (`ShamanicArts/manifold`, MIT) is an importable Rust/WASM + JavaScript audio library and CLI. You do **not** need to clone the repo or boot a browser to author and verify DSP — install the packages, use the `manifold` CLI to inspect and render real Rust/WASM audio headlessly in Node, and embed the exact same `Device` in websites, iframes, or native CLAP/VST3 plug-ins.
 
 Read focused references only when you need them:

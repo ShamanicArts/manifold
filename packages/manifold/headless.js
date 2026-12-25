@@ -956,3 +956,185 @@ export async function renderDevice(
     },
   };
 }
+
+/** Estimate separate monophonic attacks without changing the condensed pitchSequence summary. */
+export function analyzeNoteEvents(channels, sampleRate = 48000, options = {}) {
+  const {
+    channel = 'strongest',
+    windowMs = 40,
+    gateMs = 2,
+    releaseMs = 12,
+    minimumMs = 20,
+    minRmsDb = -50,
+    minClarity = 0.55,
+    minHz = 55,
+    maxHz = 2000,
+    onsetFrames = [],
+  } = options;
+  const frames = channels[0]?.length ?? 0;
+  if (
+    !channels.length ||
+    !channels.every(
+      (c) => c instanceof Float32Array && c.length === frames && c.every(Number.isFinite),
+    )
+  )
+    throw new TypeError('Expected equally long finite PCM channels');
+  if (
+    !Number.isFinite(sampleRate) ||
+    sampleRate < 8000 ||
+    sampleRate > 384000 ||
+    ![windowMs, gateMs, releaseMs, minimumMs, minHz, maxHz].every(
+      (n) => Number.isFinite(n) && n > 0,
+    ) ||
+    windowMs > 1000 ||
+    gateMs > windowMs ||
+    minHz >= maxHz ||
+    maxHz > sampleRate / 2 ||
+    !Number.isFinite(minRmsDb) ||
+    !Number.isFinite(minClarity) ||
+    minClarity < 0 ||
+    minClarity > 1
+  )
+    throw new RangeError('Invalid note analysis rate, window or threshold');
+  if (
+    !(
+      channel === 'strongest' ||
+      channel === 'mid' ||
+      (channel === 'side' && channels.length === 2) ||
+      (Number.isInteger(channel) && channel >= 0 && channel < channels.length)
+    )
+  )
+    throw new RangeError('Invalid analysis channel selector');
+  if (
+    !Array.isArray(onsetFrames) ||
+    !onsetFrames.every(
+      (n, i) => Number.isSafeInteger(n) && n >= 0 && n < frames && (!i || n > onsetFrames[i - 1]),
+    )
+  )
+    throw new RangeError('Onsets must be strictly increasing source frame indices');
+  const asFrames = (ms) => Math.max(1, Math.round((sampleRate * ms) / 1000));
+  const hop = asFrames(gateMs);
+  const width = Math.max(512, asFrames(windowMs));
+  const release = asFrames(releaseMs);
+  const minimum = asFrames(minimumMs);
+  const threshold = 10 ** (minRmsDb / 10);
+  const streams =
+    channel === 'strongest'
+      ? channels
+      : typeof channel === 'number'
+        ? [channels[channel]]
+        : [
+            Float32Array.from({ length: frames }, (_, i) =>
+              channel === 'side'
+                ? (channels[0][i] - channels[1][i]) / 2
+                : channels.reduce((sum, c) => sum + c[i] / channels.length, 0),
+            ),
+          ];
+  // Pick a physical channel for a whole pitch observation. Switching individual
+  // samples across channels can synthesize a new fundamental.
+  function power(from, to) {
+    let peak = -1,
+      selected = 0;
+    for (let c = 0; c < streams.length; c++) {
+      let energy = 0;
+      for (let i = from; i < to; i++) energy += streams[c][i] ** 2;
+      if (energy > peak) {
+        peak = energy;
+        selected = c;
+      }
+    }
+    return { selected, mean: peak / (to - from) };
+  }
+  const windows = [],
+    events = [];
+  let nextOnset = 0;
+  function segment(start, end) {
+    if (end - start < minimum) return;
+    let active = null;
+    function finish(at) {
+      if (active && at - active.startFrame >= minimum) {
+        events.push({ ...active, id: events.length + 1, endFrame: at });
+      }
+      active = null;
+    }
+    for (let from = start; from < end; from += width) {
+      const to = Math.min(from + width, end);
+      // A short final fragment belongs to the preceding pitch estimate.
+      if (from !== start && to - from < minimum) break;
+      const { selected } = power(from, to);
+      const pcm = streams[selected].subarray(from, to);
+      let samples = pcm;
+      if (pcm.length < 512) {
+        samples = new Float32Array(512);
+        samples.set(pcm);
+      }
+      const [estimate] = analyzePitches([samples], sampleRate, {
+        windowMs: (1000 * samples.length) / sampleRate,
+        minRmsDb,
+        minClarity,
+        minHz,
+        maxHz,
+      }).windows;
+      const { midi, hz, clarity, rmsDb } = estimate;
+      const sourceChannel = channel === 'strongest' ? selected : channel;
+      windows.push({
+        startFrame: from,
+        endFrame: to,
+        channel: sourceChannel,
+        midi,
+        hz,
+        clarity,
+        rmsDb,
+      });
+      if (midi === null || clarity < minClarity) {
+        finish(from);
+        continue;
+      }
+      if (active?.midi !== midi) {
+        finish(from);
+        active = {
+          startFrame: from,
+          confirmedFrame: to,
+          midi,
+          hz,
+          clarity,
+          channel: sourceChannel,
+        };
+      }
+    }
+    finish(end);
+  }
+  let opening = -1,
+    quiet = -1;
+  for (let i = 0; i < frames; ) {
+    const boundary = onsetFrames[nextOnset];
+    if (boundary === i) {
+      if (opening >= 0) segment(opening, quiet < 0 ? i : quiet);
+      opening = quiet = -1;
+      nextOnset++;
+    }
+    const end = Math.min(i + hop, frames, onsetFrames[nextOnset] ?? frames);
+    const { mean } = power(i, end);
+    if (opening < 0) {
+      if (mean >= threshold) opening = i;
+    } else if (mean < threshold / 4) {
+      if (quiet < 0) quiet = i;
+      if (end - quiet >= release) {
+        segment(opening, quiet);
+        opening = quiet = -1;
+      }
+    } else quiet = -1;
+    i = end;
+  }
+  if (opening >= 0) segment(opening, quiet < 0 ? frames : quiet);
+  return {
+    method: 'gated-autocorrelation-v1',
+    sampleRate,
+    frames,
+    channel,
+    windowFrames: width,
+    hopFrames: hop,
+    windows,
+    events,
+  };
+}
