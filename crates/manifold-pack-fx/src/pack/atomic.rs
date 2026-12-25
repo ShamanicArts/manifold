@@ -1,0 +1,545 @@
+//! `manifold-node-v1` adapters for atomic composable FX building blocks:
+//! `manifold/biquad`, `manifold/gain-computer`, and `manifold/hilbert-transform`.
+
+use manifold_node::{
+    CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
+    CustomProcessCtx, GraphError, NodeCapabilities,
+};
+
+use super::{LIVE_STATE_STEREO_CAPABILITIES, param, sibling};
+
+// ============================================================================
+// 1. manifold/biquad
+// ============================================================================
+
+struct BiquadNode {
+    inner: crate::biquad::BiquadFilter,
+    inner_r: crate::biquad::BiquadFilter,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
+
+impl CustomNode for BiquadNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let n = frames
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(self.scratch_l.len());
+        if n == 0 {
+            return;
+        }
+        if !self.stereo_split_active {
+            self.inner.process_planar(
+                [&input[0][..n], &input[1][..n]],
+                [&mut self.scratch_l[..n], &mut self.scratch_r[..n]],
+            );
+        } else {
+            let mut tmp_l = [0.0_f32; 64];
+            let mut tmp_r = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < n {
+                let chunk = (n - pos).min(64);
+                self.inner.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut self.scratch_l[pos..pos + chunk], &mut tmp_r[..chunk]],
+                );
+                self.inner_r.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut tmp_l[..chunk], &mut self.scratch_r[pos..pos + chunk]],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some([out_l, out_r]) = ctx.output_audio(0) {
+            let m = n.min(out_l.len()).min(out_r.len());
+            out_l[..m].copy_from_slice(&self.scratch_l[..m]);
+            out_r[..m].copy_from_slice(&self.scratch_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct BiquadFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for BiquadFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_STEREO_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(BiquadNode {
+            inner: crate::biquad::BiquadFilter::new(sr),
+            inner_r: crate::biquad::BiquadFilter::new(sr),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
+    }
+}
+
+pub fn biquad_factory() -> BiquadFactory {
+    let d = crate::biquad::DEFAULTS;
+    BiquadFactory(CustomNodeSpec {
+        type_id: "manifold/biquad".into(),
+        display_name: "Biquad Filter".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![
+            param(0, "mode", 0.0, 7.0, d[0], true),
+            param(1, "freqHz", 20.0, 20_000.0, d[1], false),
+            param(2, "q", 0.1, 24.0, d[2], false),
+            param(3, "gainDb", -24.0, 24.0, d[3], false),
+            param(4, "mix", 0.0, 1.0, d[4], false),
+        ],
+    })
+}
+
+// ============================================================================
+// 2. manifold/gain-computer
+// ============================================================================
+
+struct GainComputerNode {
+    inner: crate::gain_computer::GainComputer,
+    out_buf: Vec<f32>,
+}
+
+impl CustomNode for GainComputerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames().min(self.out_buf.len());
+        if frames == 0 {
+            return;
+        }
+        if let Some(level) = ctx.input_control(0) {
+            let n = frames.min(level.len());
+            self.inner
+                .process_control(&level[..n], &mut self.out_buf[..n]);
+        } else {
+            let zeros = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < frames {
+                let chunk = (frames - pos).min(zeros.len());
+                self.inner
+                    .process_control(&zeros[..chunk], &mut self.out_buf[pos..pos + chunk]);
+                pos += chunk;
+            }
+        }
+        if let Some(out) = ctx.output_control(0) {
+            let m = frames.min(out.len());
+            out[..m].copy_from_slice(&self.out_buf[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.inner.gain_reduction_db())
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+pub struct GainComputerFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for GainComputerFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(GainComputerNode {
+            inner: crate::gain_computer::GainComputer::new(),
+            out_buf: vec![1.0; max_frames.max(64)],
+        }))
+    }
+}
+
+pub fn gain_computer_factory() -> GainComputerFactory {
+    let d = crate::gain_computer::DEFAULTS;
+    GainComputerFactory(CustomNodeSpec {
+        type_id: "manifold/gain-computer".into(),
+        display_name: "Gain Computer".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::control("level")],
+        outputs: vec![CustomPortSpec::control("gain")],
+        parameters: vec![
+            param(0, "mode", 0.0, 4.0, d[0], true),
+            param(1, "thresholdDb", -80.0, 0.0, d[1], false),
+            param(2, "ratio", 1.0, 40.0, d[2], false),
+            param(3, "kneeDb", 0.0, 24.0, d[3], false),
+            param(4, "hysteresisDb", 0.0, 18.0, d[4], false),
+            param(5, "rangeDb", 0.0, 80.0, d[5], false),
+            param(6, "makeupDb", -24.0, 24.0, d[6], false),
+        ],
+    })
+}
+
+// ============================================================================
+// 3. manifold/hilbert-transform
+// ============================================================================
+
+struct HilbertTransformNode {
+    inner: crate::hilbert::HilbertTransform,
+    inner_r: crate::hilbert::HilbertTransform,
+    i_l: Vec<f32>,
+    i_r: Vec<f32>,
+    q_l: Vec<f32>,
+    q_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
+
+impl CustomNode for HilbertTransformNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
+        let Some(input) = ctx.input_audio(0) else {
+            return;
+        };
+        let n = frames
+            .min(input[0].len())
+            .min(input[1].len())
+            .min(self.i_l.len());
+        if n == 0 {
+            return;
+        }
+        if !self.stereo_split_active {
+            self.inner.process_planar(
+                [&input[0][..n], &input[1][..n]],
+                [&mut self.i_l[..n], &mut self.i_r[..n]],
+                [&mut self.q_l[..n], &mut self.q_r[..n]],
+            );
+        } else {
+            self.inner.process_planar(
+                [&input[0][..n], &input[1][..n]],
+                [&mut self.i_l[..n], &mut self.i_r[..n]],
+                [&mut self.q_l[..n], &mut self.q_r[..n]],
+            );
+            let mut scratch_il = [0.0_f32; 64];
+            let mut scratch_ql = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < n {
+                let chunk = (n - pos).min(64);
+                self.inner_r.process_planar(
+                    [&input[0][pos..pos + chunk], &input[1][pos..pos + chunk]],
+                    [&mut scratch_il[..chunk], &mut self.i_r[pos..pos + chunk]],
+                    [&mut scratch_ql[..chunk], &mut self.q_r[pos..pos + chunk]],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some([out_il, out_ir]) = ctx.output_audio(0) {
+            let m = n.min(out_il.len()).min(out_ir.len());
+            out_il[..m].copy_from_slice(&self.i_l[..m]);
+            out_ir[..m].copy_from_slice(&self.i_r[..m]);
+        }
+        if let Some([out_ql, out_qr]) = ctx.output_audio(1) {
+            let m = n.min(out_ql.len()).min(out_qr.len());
+            out_ql[..m].copy_from_slice(&self.q_l[..m]);
+            out_qr[..m].copy_from_slice(&self.q_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct HilbertTransformFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for HilbertTransformFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_STEREO_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(HilbertTransformNode {
+            inner: crate::hilbert::HilbertTransform::new(sr),
+            inner_r: crate::hilbert::HilbertTransform::new(sr),
+            i_l: vec![0.0; cap],
+            i_r: vec![0.0; cap],
+            q_l: vec![0.0; cap],
+            q_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
+    }
+}
+
+pub fn hilbert_transform_factory() -> HilbertTransformFactory {
+    HilbertTransformFactory(CustomNodeSpec {
+        type_id: "manifold/hilbert-transform".into(),
+        display_name: "Hilbert Transform".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![
+            CustomPortSpec::audio("inPhase"),
+            CustomPortSpec::audio("quadrature"),
+        ],
+        parameters: vec![param(0, "phaseDeg", -180.0, 180.0, 0.0, false)],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    fn run_stereo_1out(
+        node: &mut dyn CustomNode,
+        sr: f32,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let in_ls = [in_l; MAX_CUSTOM_PORTS];
+        let in_rs = [in_r; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, sr, frames, 1, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r, &mut extra,
+        );
+        node.process(&mut ctx);
+    }
+
+    fn run_stereo_2out(
+        node: &mut dyn CustomNode,
+        sr: f32,
+        in_l: &[f32],
+        in_r: &[f32],
+        out0_l: &mut [f32],
+        out0_r: &mut [f32],
+        out1_buf: &mut [f32],
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let in_ls = [in_l; MAX_CUSTOM_PORTS];
+        let in_rs = [in_r; MAX_CUSTOM_PORTS];
+        let mut extra = vec![vec![0.0_f32; frames * 2]];
+        let mut ctx = CustomProcessCtx::new(
+            frames, sr, frames, 1, in_sigs, in_ls, in_rs, 2, out_sigs, out0_l, out0_r, &mut extra,
+        );
+        node.process(&mut ctx);
+        out1_buf.copy_from_slice(&extra[0][..out1_buf.len()]);
+    }
+
+    #[test]
+    fn biquad_and_hilbert_stereo_split_and_reconverge_stay_click_free() {
+        let sr = 48_000.0;
+        let frames = 128;
+        let inp = vec![0.25_f32; frames];
+
+        let mut bq = biquad_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .expect("biquad prepare");
+        bq.set_parameter(0, 0.0); // Lowpass
+        bq.set_parameter(1, 500.0);
+        bq.set_parameter(2, 0.707);
+
+        let mut out_l = vec![0.0_f32; frames];
+        let mut out_r = vec![0.0_f32; frames];
+        for _ in 0..8 {
+            run_stereo_1out(bq.as_mut(), sr, &inp, &inp, &mut out_l, &mut out_r);
+        }
+        bq.set_parameter_stereo(1, 500.0, 1800.0);
+        for _ in 0..4 {
+            run_stereo_1out(bq.as_mut(), sr, &inp, &inp, &mut out_l, &mut out_r);
+        }
+        bq.set_parameter_stereo(1, 500.0, 500.0);
+        run_stereo_1out(bq.as_mut(), sr, &inp, &inp, &mut out_l, &mut out_r);
+        let first_step = (out_l[0] - out_r[0]).abs();
+        assert!(
+            first_step < 1e-2,
+            "biquad reconvergence must not jump to zero on sample 0 (step={first_step})"
+        );
+        for _ in 0..32 {
+            run_stereo_1out(bq.as_mut(), sr, &inp, &inp, &mut out_l, &mut out_r);
+        }
+        let max_lr = out_l
+            .iter()
+            .zip(&out_r)
+            .fold(0.0_f32, |m, (&a, &b)| m.max((a - b).abs()));
+        assert!(
+            max_lr < 1e-4,
+            "biquad must reconverge tightly after smoothing settles (max |L-R|={max_lr})"
+        );
+
+        let mut ht = hilbert_transform_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .expect("hilbert prepare");
+        let mut il = vec![0.0_f32; frames];
+        let mut ir = vec![0.0_f32; frames];
+        let mut q_buf = vec![0.0_f32; frames * 2];
+        let tone: Vec<f32> = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / sr).sin())
+            .collect();
+        ht.set_parameter_stereo(0, 0.0, 180.0);
+        for _ in 0..32 {
+            run_stereo_2out(ht.as_mut(), sr, &tone, &tone, &mut il, &mut ir, &mut q_buf);
+        }
+        let sum_peak = il
+            .iter()
+            .zip(&ir)
+            .fold(0.0_f32, |m, (&a, &b)| m.max((a + b).abs()));
+        assert!(
+            sum_peak < 1e-2,
+            "hilbert stereo 0/180 phase split must invert R relative to L (sum_peak={sum_peak})"
+        );
+    }
+}

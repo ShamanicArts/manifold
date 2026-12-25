@@ -25,6 +25,8 @@ export const audioSync: AuthorPrimitive<'audio-sync'>;
 export const audioTap: AuthorPrimitive<'audio-tap'>;
 /** Manifold DSP primitive `automation-lane`. Outputs: cv(control). Parameters: lengthBeats, minOut, maxOut, tempo, smoothMs, loopEnabled, preset. */
 export const automationLane: AuthorPrimitive<'automation-lane'>;
+/** Manifold DSP primitive `biquad`. Inputs: audio(audio). Outputs: out(audio). Parameters: mode, freqHz, q, gainDb, mix. */
+export const biquad: AuthorPrimitive<'biquad'>;
 /** Manifold DSP primitive `bit-crusher`. Inputs: audio(audio), sidechain(audio). Outputs: out(audio). Parameters: bits, rateReduction, mix, output, logic. */
 export const bitCrusher: AuthorPrimitive<'bit-crusher'>;
 /** Manifold DSP primitive `bowed-string`. Inputs: midi(midi). Outputs: out(audio). Parameters: freqHz, bowForce, bowVelocity, bowPosition, brightness, bodyResonance, vibratoRate, vibratoDepth, …. */
@@ -133,10 +135,14 @@ export const forwardCommitScheduler: AuthorPrimitive<'forward-commit-scheduler'>
 export const frequencyShift: AuthorPrimitive<'frequency-shift'>;
 /** Manifold DSP primitive `gain`. Inputs: audio(audio). Outputs: out(audio). Parameters: level. */
 export const gain: AuthorPrimitive<'gain'>;
+/** Manifold DSP primitive `gain-computer`. Inputs: level(control). Outputs: gain(control). Parameters: mode, thresholdDb, ratio, kneeDb, hysteresisDb, rangeDb, makeupDb. */
+export const gainComputer: AuthorPrimitive<'gain-computer'>;
 /** Manifold DSP primitive `granulator`. Inputs: audio(audio). Outputs: out(audio). Parameters: grainSize, density, position, pitch, spray, wetMix, freeze, envelope, …. */
 export const granulator: AuthorPrimitive<'granulator'>;
 /** Manifold DSP primitive `harmonic-fm-shifter`. Inputs: audio(audio), detectedHz(control), harmonicsCv(control), ratioCv(control), fmCv(control). Outputs: out(audio). Parameters: harmonics, ratio, fmDepth, mix. */
 export const harmonicFmShifter: AuthorPrimitive<'harmonic-fm-shifter'>;
+/** Manifold DSP primitive `hilbert-transform`. Inputs: audio(audio). Outputs: inPhase(audio), quadrature(audio). Parameters: phaseDeg. */
+export const hilbertTransform: AuthorPrimitive<'hilbert-transform'>;
 /** Manifold DSP primitive `input.raw`. Outputs: out(audio). */
 export const inputRaw: AuthorPrimitive<'input.raw'>;
 /** Manifold DSP primitive `input.sidechain`. Outputs: out(audio). */
@@ -255,6 +261,8 @@ export const playbackGate: AuthorPrimitive<'playback-gate'>;
 export const pluckedString: AuthorPrimitive<'plucked-string'>;
 /** Manifold DSP primitive `pulse-oscillator`. Inputs: sync(audio). Outputs: out(audio). Parameters: frequency, level, pulseWidth. */
 export const pulseOscillator: AuthorPrimitive<'pulse-oscillator'>;
+/** Manifold DSP primitive `quadrature-osc`. Outputs: sin(audio), cos(audio). Parameters: freqHz, phase, level. */
+export const quadratureOsc: AuthorPrimitive<'quadrature-osc'>;
 /** Manifold DSP primitive `ramp`. Inputs: trigger(control). Outputs: out(control), done(control). Parameters: durationMs, mode. */
 export const ramp: AuthorPrimitive<'ramp'>;
 /** Manifold DSP primitive `record-mode-policy`. Outputs: tempo(control), retrospective(control), forward(control). Parameters: mode. */
@@ -279,6 +287,8 @@ export const sampleInstrument: AuthorPrimitive<'sample-instrument'>;
 export const sampleRegion: AuthorPrimitive<'sample-region'>;
 /** Manifold DSP primitive `sample-slicer`. Inputs: midi(midi), speed(control). Outputs: out(audio), position(control), active-slice(control). Parameters: speed, pitchSemitones, reverse, choke, oneShot, sliceCount, baseNote, attackMs, …. */
 export const sampleSlicer: AuthorPrimitive<'sample-slicer'>;
+/** Manifold DSP primitive `schmitt-trigger`. Inputs: cv(control). Outputs: gate(control), rise(control), fall(control). Parameters: highThreshold, lowThreshold, refractoryMs, invert. */
+export const schmittTrigger: AuthorPrimitive<'schmitt-trigger'>;
 /** Manifold DSP primitive `shimmer`. Inputs: audio(audio). Outputs: out(audio). Parameters: size, pitchSemitones, feedback, mix, modulation, cutoffHz. */
 export const shimmer: AuthorPrimitive<'shimmer'>;
 /** Manifold DSP primitive `signal-analysis`. Inputs: audio(audio). Outputs: rms(control), peak(control), pitch(control), clarity(control). Parameters: rmsWindowMs, peakReleaseMs, minPitchHz, maxPitchHz. */

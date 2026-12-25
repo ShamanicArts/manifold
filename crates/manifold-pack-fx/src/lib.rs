@@ -7,6 +7,7 @@
 pub mod adaa;
 pub mod allpass;
 pub mod analog_filter;
+pub mod biquad;
 pub mod bitcrusher;
 pub mod chorus;
 pub mod comb;
@@ -18,6 +19,8 @@ pub mod early_reflections;
 pub mod fdn_tank;
 pub mod formant_filter;
 pub mod frequency_shift;
+pub mod gain_computer;
+pub mod hilbert;
 pub mod limiter;
 pub mod mid_side;
 pub mod mod_delay;

@@ -139,6 +139,7 @@ pub(super) fn tail_for_seconds(sample_rate: f32, seconds: f64) -> u32 {
     (f64::from(sample_rate.max(1.0)) * seconds).ceil() as u32
 }
 
+mod atomic;
 mod delays;
 mod dynamics;
 mod filters;
@@ -148,6 +149,7 @@ mod shaping;
 #[cfg(any(all(feature = "module", target_arch = "wasm32"), test))]
 mod warm;
 
+pub use atomic::*;
 pub use delays::*;
 pub use dynamics::*;
 pub use filters::*;
@@ -158,6 +160,7 @@ pub use shaping::*;
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(allpass_factory())?;
     registry.register_or_match(analog_filter_factory())?;
+    registry.register_or_match(biquad_factory())?;
     registry.register_or_match(bit_crusher_factory())?;
     registry.register_or_match(chorus_factory())?;
     registry.register_or_match(comb_factory())?;
@@ -169,6 +172,8 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(fdn_tank_factory())?;
     registry.register_or_match(formant_filter_factory())?;
     registry.register_or_match(frequency_shift_factory())?;
+    registry.register_or_match(gain_computer_factory())?;
+    registry.register_or_match(hilbert_transform_factory())?;
     registry.register_or_match(limiter_factory())?;
     registry.register_or_match(mid_side_factory())?;
     registry.register_or_match(mod_delay_factory())?;
@@ -197,6 +202,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
 manifold_node::export_node_module!(
     warm::warm(allpass_factory),
     warm::warm(analog_filter_factory),
+    warm::warm(biquad_factory),
     warm::warm(bit_crusher_factory),
     warm::warm(chorus_factory),
     warm::warm(comb_factory),
@@ -208,6 +214,8 @@ manifold_node::export_node_module!(
     warm::warm(fdn_tank_factory),
     warm::warm(formant_filter_factory),
     warm::warm(frequency_shift_factory),
+    warm::warm(gain_computer_factory),
+    warm::warm(hilbert_transform_factory),
     warm::warm(limiter_factory),
     warm::warm(mid_side_factory),
     warm::warm(mod_delay_factory),

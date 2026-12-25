@@ -1270,4 +1270,64 @@ export const ADDITIONAL_NODES = {
       { id: 16, label: 'Base 16' },
     ],
   },
+  biquad: {
+    label: 'Biquad filter',
+    parameters: [
+      {
+        id: 0,
+        label: 'Mode',
+        choices: [
+          'Lowpass',
+          'Highpass',
+          'Bandpass',
+          'Notch',
+          'Peak',
+          'LowShelf',
+          'HighShelf',
+          'Allpass',
+        ],
+      },
+      { id: 1, label: 'Frequency', unit: 'Hz' },
+      { id: 2, label: 'Q' },
+      { id: 3, label: 'Gain', unit: 'dB' },
+      { id: 4, label: 'Mix' },
+    ],
+  },
+  'gain-computer': {
+    label: 'Gain computer',
+    parameters: [
+      {
+        id: 0,
+        label: 'Mode',
+        choices: ['DownwardComp', 'UpwardComp', 'Expander', 'Gate', 'Limiter'],
+      },
+      { id: 1, label: 'Threshold', unit: 'dB' },
+      { id: 2, label: 'Ratio' },
+      { id: 3, label: 'Knee', unit: 'dB' },
+      { id: 4, label: 'Hysteresis', unit: 'dB' },
+      { id: 5, label: 'Range', unit: 'dB' },
+      { id: 6, label: 'Makeup', unit: 'dB' },
+    ],
+  },
+  'hilbert-transform': {
+    label: 'Hilbert transform',
+    parameters: [{ id: 0, label: 'Phase', unit: 'deg' }],
+  },
+  'quadrature-osc': {
+    label: 'Quadrature oscillator',
+    parameters: [
+      { id: 0, label: 'Frequency', unit: 'Hz' },
+      { id: 1, label: 'Phase' },
+      { id: 2, label: 'Level' },
+    ],
+  },
+  'schmitt-trigger': {
+    label: 'Schmitt trigger',
+    parameters: [
+      { id: 0, label: 'High threshold' },
+      { id: 1, label: 'Low threshold' },
+      { id: 2, label: 'Refractory', unit: 'ms' },
+      { id: 3, label: 'Invert', choices: ['Normal', 'Invert'] },
+    ],
+  },
 };

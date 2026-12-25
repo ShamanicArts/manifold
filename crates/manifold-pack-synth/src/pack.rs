@@ -995,6 +995,274 @@ fn receive_mod_matrix_opaque_state(
     true
 }
 
+struct QuadratureOscNode {
+    inner: crate::quadrature_osc::QuadratureOsc,
+    inner_r: crate::quadrature_osc::QuadratureOsc,
+    sin_l: Vec<f32>,
+    sin_r: Vec<f32>,
+    cos_l: Vec<f32>,
+    cos_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
+
+impl CustomNode for QuadratureOscNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames().min(self.sin_l.len());
+        if frames == 0 {
+            return;
+        }
+        if !self.stereo_split_active {
+            self.inner.process_planar(
+                [&mut self.sin_l[..frames], &mut self.sin_r[..frames]],
+                [&mut self.cos_l[..frames], &mut self.cos_r[..frames]],
+            );
+        } else {
+            self.inner.process_planar(
+                [&mut self.sin_l[..frames], &mut self.sin_r[..frames]],
+                [&mut self.cos_l[..frames], &mut self.cos_r[..frames]],
+            );
+            let mut scratch_s = [0.0_f32; 64];
+            let mut scratch_c = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < frames {
+                let chunk = (frames - pos).min(64);
+                self.inner_r.process_planar(
+                    [&mut scratch_s[..chunk], &mut self.sin_r[pos..pos + chunk]],
+                    [&mut scratch_c[..chunk], &mut self.cos_r[pos..pos + chunk]],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some(out_s) = ctx.output_audio(0) {
+            let m = frames.min(out_s[0].len()).min(out_s[1].len());
+            out_s[0][..m].copy_from_slice(&self.sin_l[..m]);
+            out_s[1][..m].copy_from_slice(&self.sin_r[..m]);
+        }
+        if let Some(out_c) = ctx.output_audio(1) {
+            let m = frames.min(out_c[0].len()).min(out_c[1].len());
+            out_c[0][..m].copy_from_slice(&self.cos_l[..m]);
+            out_c[1][..m].copy_from_slice(&self.cos_r[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
+    }
+
+    fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+pub struct QuadratureOscFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for QuadratureOscFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        LIVE_STATE_STEREO_CAPABILITIES
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(QuadratureOscNode {
+            inner: crate::quadrature_osc::QuadratureOsc::new(sr),
+            inner_r: crate::quadrature_osc::QuadratureOsc::new(sr),
+            sin_l: vec![0.0; cap],
+            sin_r: vec![0.0; cap],
+            cos_l: vec![0.0; cap],
+            cos_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
+    }
+}
+
+pub fn quadrature_osc_factory() -> QuadratureOscFactory {
+    let d = crate::quadrature_osc::DEFAULTS;
+    QuadratureOscFactory(CustomNodeSpec {
+        type_id: "manifold/quadrature-osc".into(),
+        display_name: "Quadrature Oscillator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![],
+        outputs: vec![CustomPortSpec::audio("sin"), CustomPortSpec::audio("cos")],
+        parameters: vec![
+            param(0, "freqHz", -20_000.0, 20_000.0, d[0], false),
+            param(1, "phase", 0.0, 1.0, d[1], false),
+            param(2, "level", 0.0, 2.0, d[2], false),
+        ],
+    })
+}
+
+struct SchmittTriggerNode {
+    inner: crate::schmitt_trigger::SchmittTrigger,
+    gate: Vec<f32>,
+    rise: Vec<f32>,
+    fall: Vec<f32>,
+}
+
+impl CustomNode for SchmittTriggerNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames().min(self.gate.len());
+        if frames == 0 {
+            return;
+        }
+        if let Some(cv) = ctx.input_control(0) {
+            let n = frames.min(cv.len());
+            self.inner.process_control(
+                &cv[..n],
+                &mut self.gate[..n],
+                &mut self.rise[..n],
+                &mut self.fall[..n],
+            );
+        } else {
+            let zeros = [0.0_f32; 64];
+            let mut pos = 0;
+            while pos < frames {
+                let chunk = (frames - pos).min(zeros.len());
+                self.inner.process_control(
+                    &zeros[..chunk],
+                    &mut self.gate[pos..pos + chunk],
+                    &mut self.rise[pos..pos + chunk],
+                    &mut self.fall[pos..pos + chunk],
+                );
+                pos += chunk;
+            }
+        }
+        if let Some(out_g) = ctx.output_control(0) {
+            let m = frames.min(out_g.len());
+            out_g[..m].copy_from_slice(&self.gate[..m]);
+        }
+        if let Some(out_r) = ctx.output_control(1) {
+            let m = frames.min(out_r.len());
+            out_r[..m].copy_from_slice(&self.rise[..m]);
+        }
+        if let Some(out_f) = ctx.output_control(2) {
+            let m = frames.min(out_f.len());
+            out_f[..m].copy_from_slice(&self.fall[..m]);
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        self.inner.set_parameter(id, value)
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.inner.parameter_target(id)
+    }
+
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then_some(if self.inner.is_high() { 1.0 } else { 0.0 })
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+pub struct SchmittTriggerFactory(CustomNodeSpec);
+
+impl CustomNodeFactory for SchmittTriggerFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        let cap = max_frames.max(64);
+        Ok(Box::new(SchmittTriggerNode {
+            inner: crate::schmitt_trigger::SchmittTrigger::new(sr),
+            gate: vec![0.0; cap],
+            rise: vec![0.0; cap],
+            fall: vec![0.0; cap],
+        }))
+    }
+}
+
+pub fn schmitt_trigger_factory() -> SchmittTriggerFactory {
+    let d = crate::schmitt_trigger::DEFAULTS;
+    SchmittTriggerFactory(CustomNodeSpec {
+        type_id: "manifold/schmitt-trigger".into(),
+        display_name: "Schmitt Trigger".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::control("cv")],
+        outputs: vec![
+            CustomPortSpec::control("gate"),
+            CustomPortSpec::control("rise"),
+            CustomPortSpec::control("fall"),
+        ],
+        parameters: vec![
+            param(0, "highThreshold", -10.0, 10.0, d[0], false),
+            param(1, "lowThreshold", -10.0, 10.0, d[1], false),
+            param(2, "refractoryMs", 0.0, 1000.0, d[2], false),
+            param(3, "invert", 0.0, 1.0, d[3], true),
+        ],
+    })
+}
+
 pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(bowed_string_factory())?;
     registry.register_or_match(chaos_osc_factory())?;
@@ -1004,6 +1272,8 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(mod_matrix_factory())?;
     registry.register_or_match(mseg_factory())?;
     registry.register_or_match(plucked_string_factory())?;
+    registry.register_or_match(quadrature_osc_factory())?;
+    registry.register_or_match(schmitt_trigger_factory())?;
     registry.register_or_match(wavetable_osc_factory())?;
     Ok(())
 }
@@ -1028,6 +1298,8 @@ manifold_node::export_node_module!(
     crate::warm::warm_with(plucked_string_factory, |n| {
         n.set_parameter(8, 1.0);
     }),
+    crate::warm::warm(quadrature_osc_factory),
+    crate::warm::warm(schmitt_trigger_factory),
     crate::warm::warm(wavetable_osc_factory)
 );
 
