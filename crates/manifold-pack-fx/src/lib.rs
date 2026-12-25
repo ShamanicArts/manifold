@@ -40,6 +40,7 @@ pub mod ring;
 pub mod shimmer;
 pub mod splicer;
 pub mod stereo_delay;
+pub mod stereo_detector;
 pub mod stereo_widener;
 pub mod stutter;
 pub mod tail;

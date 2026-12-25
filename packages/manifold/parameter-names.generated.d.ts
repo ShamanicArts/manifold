@@ -323,6 +323,8 @@ export interface NamedParameters {
   'mod-matrix': 'smoothMs' | 'base1' | 'base2' | 'base3' | 'base4' | 'base5' | 'base6' | 'base7' | 'base8' | 'base9' | 'base10' | 'base11' | 'base12' | 'base13' | 'base14' | 'base15' | 'base16';
   /** mode [int 0..7, def 0], freqHz [20..20000, def 1000], q [0.1..24, def 0.707], gainDb [-24..24, def 0], mix [0..1, def 1] */
   'biquad': 'mode' | 'freqHz' | 'q' | 'gainDb' | 'mix';
+  /** mode [int 0..1, def 0], attackMs [0..500, def 5], releaseMs [0..5000, def 80], holdMs [0..1000, def 0] */
+  'stereo-detector': 'mode' | 'attackMs' | 'releaseMs' | 'holdMs';
   /** mode [int 0..4, def 0], thresholdDb [-80..0, def -18], ratio [1..40, def 4], kneeDb [0..24, def 6], hysteresisDb [0..18, def 0], rangeDb [0..80, def 40], makeupDb [-24..24, def 0], floorDb [-120..0, def -115] */
   'gain-computer': 'mode' | 'thresholdDb' | 'ratio' | 'kneeDb' | 'hysteresisDb' | 'rangeDb' | 'makeupDb' | 'floorDb';
   /** phaseDeg [-180..180, def 0] */

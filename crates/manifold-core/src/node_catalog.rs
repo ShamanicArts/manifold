@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 181] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 182] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1281,6 +1281,13 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 181] = [
     WorkspaceType {
         id: "spectral-mask",
         code: 195,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "stereo-detector",
+        code: 196,
         a: 0.0,
         b: 0.0,
         arg_count: 0,

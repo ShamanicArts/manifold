@@ -141,6 +141,7 @@ pub(super) fn tail_for_seconds(sample_rate: f32, seconds: f64) -> u32 {
 
 mod atomic;
 mod delays;
+mod detector;
 mod dynamics;
 mod filters;
 mod modulation;
@@ -151,6 +152,7 @@ mod warm;
 
 pub use atomic::*;
 pub use delays::*;
+pub use detector::*;
 pub use dynamics::*;
 pub use filters::*;
 pub use modulation::*;
@@ -174,6 +176,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(formant_filter_factory())?;
     registry.register_or_match(frequency_shift_factory())?;
     registry.register_or_match(gain_computer_factory())?;
+    registry.register_or_match(stereo_detector_factory())?;
     registry.register_or_match(hilbert_transform_factory())?;
     registry.register_or_match(limiter_factory())?;
     registry.register_or_match(micro_looper_factory())?;
@@ -218,6 +221,7 @@ manifold_node::export_node_module!(
     warm::warm(formant_filter_factory),
     warm::warm(frequency_shift_factory),
     warm::warm(gain_computer_factory),
+    warm::warm(stereo_detector_factory),
     warm::warm(hilbert_transform_factory),
     warm::warm(limiter_factory),
     warm::warm(micro_looper_factory),

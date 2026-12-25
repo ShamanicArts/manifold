@@ -1389,6 +1389,15 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Mix' },
     ],
   },
+  'stereo-detector': {
+    label: 'Stereo detector',
+    parameters: [
+      { id: 0, label: 'Mode', choices: ['Peak', 'Power'] },
+      { id: 1, label: 'Attack', unit: 'ms' },
+      { id: 2, label: 'Release', unit: 'ms' },
+      { id: 3, label: 'Hold', unit: 'ms' },
+    ],
+  },
   'gain-computer': {
     label: 'Gain computer',
     parameters: [

@@ -329,6 +329,8 @@ export const stepSequencer: AuthorPrimitive<'step-sequencer'>;
 export const stepSequencerV2: AuthorPrimitive<'step-sequencer-v2'>;
 /** Manifold DSP primitive `stereo-delay`. Inputs: audio(audio). Outputs: out(audio). Parameters: leftTimeMs, rightTimeMs, feedback, crossfeed, lowpassEnabled, cutoffHz, mix, pingPong, …. */
 export const stereoDelay: AuthorPrimitive<'stereo-delay'>;
+/** Manifold DSP primitive `stereo-detector`. Inputs: audio(audio). Outputs: left(control), right(control), linked(control). Parameters: mode, attackMs, releaseMs, holdMs. */
+export const stereoDetector: AuthorPrimitive<'stereo-detector'>;
 /** Manifold DSP primitive `stereo-widener`. Inputs: audio(audio). Outputs: out(audio). Parameters: width, monoLowCutoff, monoLow. */
 export const stereoWidener: AuthorPrimitive<'stereo-widener'>;
 /** Manifold DSP primitive `stutter`. Inputs: audio(audio). Outputs: out(audio). Parameters: lengthBeats, gate, filterDecay, pitchDecay, probability, pattern, tempoBpm, mix. */

@@ -33,6 +33,14 @@ features.output('novelty');
 manifold.WORKSPACE_TYPES['spectral-features'].analysis?.hopFrames;
 // @ts-expect-error The descriptor node produces control ports only.
 features.output('audio');
+const stereoLevels = namespaceGraph.add(manifold.stereoDetector.type, { id: 196 });
+stereoLevels.parameter('holdMs').set(25);
+stereoLevels.input('audio');
+stereoLevels.output('linked');
+stereoLevels.output('left');
+stereoLevels.output('right');
+// @ts-expect-error A detector returns envelopes only.
+stereoLevels.output('audio');
 const configuredGraph = createGraphWorkspace();
 const mask = configuredGraph.add(manifold.spectralMask.type, { id: 33 });
 mask.input('key');

@@ -163,6 +163,7 @@ export {
   stepSequencer,
   stepSequencerV2,
   stereoDelay,
+  stereoDetector,
   stereoWidener,
   stutter,
   sum2,
