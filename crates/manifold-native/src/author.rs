@@ -114,6 +114,7 @@ pub struct GraphWorkspace {
     nodes: BTreeMap<u32, AuthoredNode>,
     edges: BTreeMap<(u32, usize), Edge>,
     parameters: BTreeMap<(u32, u32), f64>,
+    omitted_parameters: std::collections::BTreeSet<(u32, u32)>,
     endpoints: BTreeMap<String, ParameterEndpoint>,
     host_bindings: BTreeMap<u32, (u32, u32)>,
     host_assignments: BTreeMap<u32, Option<String>>,
@@ -437,6 +438,7 @@ impl GraphWorkspace {
             nodes: BTreeMap::new(),
             edges: BTreeMap::new(),
             parameters: BTreeMap::new(),
+            omitted_parameters: std::collections::BTreeSet::new(),
             endpoints: BTreeMap::new(),
             host_bindings: BTreeMap::new(),
             host_assignments: BTreeMap::new(),
@@ -596,6 +598,7 @@ impl GraphWorkspace {
                 .ok_or(AuthorError::InvalidPort)?;
             graph.connect(from, &output, to, &input)?;
         }
+        let mut seen_parameters = std::collections::BTreeSet::new();
         for parameter in signal["initialParameters"]
             .as_array()
             .ok_or(AuthorError::UnsupportedProject)?
@@ -610,6 +613,12 @@ impl GraphWorkspace {
                 .as_f64()
                 .ok_or(AuthorError::UnsupportedProject)?;
             graph.set_parameter(node, id, value)?;
+            seen_parameters.insert((node, id));
+        }
+        for &key in graph.parameters.keys() {
+            if !seen_parameters.contains(&key) {
+                graph.omitted_parameters.insert(key);
+            }
         }
         for endpoint in root
             .get("endpoints")
@@ -1135,6 +1144,7 @@ impl GraphWorkspace {
         self.edges
             .retain(|_, edge| edge.from != id && edge.to != id);
         self.parameters.retain(|&(node, _), _| node != id);
+        self.omitted_parameters.retain(|&(node, _)| node != id);
         for (&slot, &(node, local)) in &self.host_bindings {
             if node == id {
                 self.host_assignments.entry(slot).or_insert_with(|| {
@@ -1229,6 +1239,7 @@ impl GraphWorkspace {
             return Err(AuthorError::InvalidParameter);
         }
         self.parameters.insert((node, id), value);
+        self.omitted_parameters.remove(&(node, id));
         Ok(())
     }
 
@@ -1495,6 +1506,7 @@ impl GraphWorkspace {
         let initial_parameters: Vec<_> = self
             .parameters
             .iter()
+            .filter(|&(key, _)| !self.omitted_parameters.contains(key))
             .map(|(&(node_id, id), &value)| json!({ "nodeId": node_id, "id": id, "value": json_number(value) }))
             .collect();
         let mut document = json!({
