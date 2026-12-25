@@ -701,15 +701,19 @@ impl GraphShared {
 
     pub fn fetch_analysis_and_mod_telemetry(
         &self,
-    ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    ) -> (
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+    ) {
         let Ok((message, peer)) = self.capture_message(c"manifold.graph.analysis.v1") else {
-            return (None, None);
+            return (None, None, None);
         };
         let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
-            return (None, None);
+            return (None, None, None);
         };
         if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
-            return (None, None);
+            return (None, None, None);
         }
         let read_json = |key: &std::ffi::CStr| -> Option<serde_json::Value> {
             let mut data: *const c_void = std::ptr::null();
@@ -723,7 +727,11 @@ impl GraphShared {
             let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
             serde_json::from_slice(bytes).ok()
         };
-        (read_json(c"analysis"), read_json(c"modTelemetry"))
+        (
+            read_json(c"analysis"),
+            read_json(c"modTelemetry"),
+            read_json(c"nodeMeters"),
+        )
     }
 
     pub fn mod_route_set(
@@ -951,12 +959,15 @@ impl GraphShared {
         for item in presentation["controls"].as_array_mut()? {
             item["normalized"] = serde_json::Value::from(self.value(item["id"].as_u64()? as u32));
         }
-        let (analysis, mod_telemetry) = self.fetch_analysis_and_mod_telemetry();
+        let (analysis, mod_telemetry, node_meters) = self.fetch_analysis_and_mod_telemetry();
         if let Some(analysis) = analysis {
             presentation["analysis"] = analysis;
         }
         if let Some(mod_telemetry) = mod_telemetry {
             presentation["modTelemetry"] = mod_telemetry;
+        }
+        if let Some(node_meters) = node_meters {
+            presentation["nodeMeters"] = node_meters;
         }
         Some(presentation)
     }
@@ -998,6 +1009,9 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
     }
     if let Some(presets) = document.get("presets") {
         pres["presets"] = presets.clone();
+    }
+    if let Some(instances) = document.get("instances") {
+        pres["instances"] = instances.clone();
     }
     Some(pres)
 }
