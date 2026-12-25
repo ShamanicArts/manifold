@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::backend::{StreamError, StreamFormat, StreamWriteBackend};
 use crate::peaks::StreamingPeakCache;
-use crate::worker::{RecordStream, StreamIoWorker};
+use crate::worker::{RecordGap, RecordShared, RecordStream, StreamIoWorker};
 
 fn lock_cache(cache: &Mutex<StreamingPeakCache>) -> MutexGuard<'_, StreamingPeakCache> {
     cache
@@ -149,6 +149,9 @@ pub struct RecordedTrackSummary {
     pub format: StreamFormat,
     pub frames_written: u64,
     pub overruns: u64,
+    pub dropped_frames: u64,
+    pub gaps: Vec<RecordGap>,
+    pub gaps_overflowed: bool,
     pub peak_cache: StreamingPeakCache,
 }
 
@@ -157,6 +160,7 @@ struct RecorderTrack {
     format: StreamFormat,
     overruns: Arc<AtomicU64>,
     frames_accepted: Arc<AtomicU64>,
+    shared: Arc<RecordShared>,
     peak_handle: PeakCacheHandle,
 }
 
@@ -174,6 +178,7 @@ pub struct MultiTrackRecordHandle {
     track_formats: Vec<StreamFormat>,
     overruns: Vec<Arc<AtomicU64>>,
     frames_accepted: Vec<Arc<AtomicU64>>,
+    shared: Vec<Arc<RecordShared>>,
     peak_handles: Vec<PeakCacheHandle>,
 }
 
@@ -213,6 +218,30 @@ impl MultiTrackRecordHandle {
             .unwrap_or(0)
     }
 
+    /// Frames dropped due to ring overruns for one track so far.
+    pub fn dropped_frames(&self, track_index: usize) -> u64 {
+        self.shared
+            .get(track_index)
+            .map(|shared| shared.dropped_frames())
+            .unwrap_or(0)
+    }
+
+    /// Sum of dropped frames across all tracks so far.
+    pub fn total_dropped_frames(&self) -> u64 {
+        self.shared
+            .iter()
+            .map(|shared| shared.dropped_frames())
+            .sum()
+    }
+
+    /// Snapshot of overrun silence gaps written for one track so far. Off-audio use only.
+    pub fn gaps(&self, track_index: usize) -> Vec<RecordGap> {
+        self.shared
+            .get(track_index)
+            .map(|shared| shared.recorded_gaps_snapshot())
+            .unwrap_or_default()
+    }
+
     /// Snapshot of one track's live peak cache. Off-audio use only.
     pub fn peak_cache_snapshot(&self, track_index: usize) -> Option<StreamingPeakCache> {
         self.peak_handles
@@ -241,11 +270,13 @@ impl MultiTrackRecorder {
             let format = stream.format();
             let overruns = Arc::new(AtomicU64::new(stream.overruns()));
             let frames_accepted = Arc::new(AtomicU64::new(0));
+            let shared = stream.shared();
             tracks.push(RecorderTrack {
                 stream,
                 format,
                 overruns,
                 frames_accepted,
+                shared,
                 peak_handle,
             });
         }
@@ -271,11 +302,13 @@ impl MultiTrackRecorder {
             let format = stream.format();
             let overruns = Arc::new(AtomicU64::new(stream.overruns()));
             let frames_accepted = Arc::new(AtomicU64::new(0));
+            let shared = stream.shared();
             tracks.push(RecorderTrack {
                 stream,
                 format,
                 overruns,
                 frames_accepted,
+                shared,
                 peak_handle,
             });
         }
@@ -296,6 +329,11 @@ impl MultiTrackRecorder {
                 .tracks
                 .iter()
                 .map(|track| Arc::clone(&track.frames_accepted))
+                .collect(),
+            shared: self
+                .tracks
+                .iter()
+                .map(|track| Arc::clone(&track.shared))
                 .collect(),
             peak_handles: self
                 .tracks
@@ -370,8 +408,32 @@ impl MultiTrackRecorder {
             .unwrap_or(0)
     }
 
+    /// Frames dropped due to ring overruns for one track so far.
+    pub fn dropped_frames(&self, track_index: usize) -> u64 {
+        self.tracks
+            .get(track_index)
+            .map(|track| track.stream.dropped_frames())
+            .unwrap_or(0)
+    }
+
+    /// Sum of dropped frames across all tracks so far.
+    pub fn total_dropped_frames(&self) -> u64 {
+        self.tracks
+            .iter()
+            .map(|track| track.stream.dropped_frames())
+            .sum()
+    }
+
+    /// Snapshot of dropped-frame silence gaps for one track. Off-audio use only.
+    pub fn gaps(&self, track_index: usize) -> Vec<RecordGap> {
+        self.tracks
+            .get(track_index)
+            .map(|track| track.stream.gaps())
+            .unwrap_or_default()
+    }
+
     /// Finishes every track on the I/O worker and returns per-track summaries
-    /// with frames written, overruns, and the finalized peak cache.
+    /// with frames written, overruns, gaps, and the finalized peak cache.
     pub fn finish_all(
         self,
         _worker: &StreamIoWorker,
@@ -385,15 +447,17 @@ impl MultiTrackRecorder {
                 peak_handle,
                 ..
             } = track;
-            let overruns = stream.overruns();
-            match StreamIoWorker::finish_record(stream) {
-                Ok(frames_written) => {
+            match StreamIoWorker::finish_record_with_summary(stream) {
+                Ok(summary) => {
                     let peak_cache = peak_handle.snapshot();
                     summaries.push(RecordedTrackSummary {
                         track_index,
                         format,
-                        frames_written,
-                        overruns,
+                        frames_written: summary.frames_written,
+                        overruns: summary.overruns,
+                        dropped_frames: summary.dropped_frames,
+                        gaps: summary.gaps,
+                        gaps_overflowed: summary.gaps_overflowed,
                         peak_cache,
                     });
                 }

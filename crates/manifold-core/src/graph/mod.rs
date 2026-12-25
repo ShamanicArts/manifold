@@ -766,7 +766,7 @@ impl NodeKind {
                 offset,
             } => amount.is_finite() && curve.is_finite() && offset.is_finite(),
             Self::InputMonitor { gain } | Self::Gain { gain } => gain.is_finite(),
-            Self::FixedGain { gain } => gain.is_finite() && (0.0..=4.0).contains(gain),
+            Self::FixedGain { gain } => gain.is_finite() && (-4.0..=4.0).contains(gain),
             Self::Constant { value } => value.is_finite(),
             Self::Sum2 { gain_a, gain_b } => gain_a.is_finite() && gain_b.is_finite(),
             Self::LinearBlend { mix } => mix.is_finite(),

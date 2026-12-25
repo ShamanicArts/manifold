@@ -2,7 +2,7 @@ mod common;
 
 use common::TestDir;
 use manifold_stream::{
-    AudioRingBuffer, StreamError, StreamIoConfig, StreamIoWorker, StreamReadBackend,
+    AudioRingBuffer, RecordGap, StreamError, StreamIoConfig, StreamIoWorker, StreamReadBackend,
     StreamWriteBackend, WavReader, WavSampleFormat, WavWriter,
 };
 use std::thread;
@@ -507,4 +507,85 @@ fn worker_rejects_invalid_ring_configuration() {
         Err(other) => panic!("expected InvalidFormat, got {other}"),
         Ok(_) => panic!("expected InvalidFormat, but worker started"),
     }
+}
+
+#[test]
+fn worker_record_overrun_preserves_absolute_timeline_with_silence_gap() {
+    let dir = TestDir::new("worker-record-overrun-gap");
+    let path = dir.path("overrun-gap.wav");
+    let worker = StreamIoWorker::new(StreamIoConfig {
+        ring_frames: 8,
+        chunk_frames: 4,
+        poll_interval_ms: 5,
+        max_total_bytes: 1024 * 1024,
+    })
+    .unwrap();
+    let writer = WavWriter::create(&path, 48_000, 1, WavSampleFormat::Float32).unwrap();
+    let mut stream = worker.register_record(writer).unwrap();
+
+    // Submit 12 frames of 0.25 into an 8-frame ring: 8 accepted, 4 dropped at [8..12).
+    let first = [0.25f32; 12];
+    let written_first = stream.write_planar(&[&first], 12);
+    assert_eq!(written_first, 8);
+    assert!(stream.overruns() >= 1);
+    assert_eq!(stream.dropped_frames(), 4);
+    assert_eq!(
+        stream.gaps(),
+        vec![RecordGap {
+            start_frame: 8,
+            frames: 4,
+        }]
+    );
+
+    // Wait for the worker to drain both the 8 PCM frames and the 4-frame silence gap.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while stream.frames_written_to_disk() < 12 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(stream.frames_written_to_disk(), 12);
+
+    // Submit 4 frames of 0.75: must land at absolute frames [12..16).
+    let second = [0.75f32; 4];
+    let written_second = stream.write_planar(&[&second], 4);
+    assert_eq!(written_second, 4);
+
+    let summary = StreamIoWorker::finish_record_with_summary(stream).unwrap();
+    assert_eq!(summary.frames_written, 16);
+    assert!(summary.overruns >= 1);
+    assert_eq!(summary.dropped_frames, 4);
+    assert_eq!(
+        summary.gaps,
+        vec![RecordGap {
+            start_frame: 8,
+            frames: 4,
+        }]
+    );
+    assert!(!summary.gaps_overflowed);
+
+    let reopened = read_all_frames(&path, 16, 1);
+    assert!(reopened[0..8].iter().all(|&s| s == 0.25));
+    assert!(reopened[8..12].iter().all(|&s| s == 0.0));
+    assert!(reopened[12..16].iter().all(|&s| s == 0.75));
+
+    // Trailing overrun gap at finish must also be flushed to disk.
+    let trailing_path = dir.path("trailing-gap.wav");
+    let trailing_writer =
+        WavWriter::create(&trailing_path, 48_000, 1, WavSampleFormat::Float32).unwrap();
+    let mut trailing_stream = worker.register_record(trailing_writer).unwrap();
+    let burst = [0.5f32; 12];
+    let burst_written = trailing_stream.write_planar(&[&burst], 12);
+    assert_eq!(burst_written, 8);
+    let trailing_summary = StreamIoWorker::finish_record_with_summary(trailing_stream).unwrap();
+    assert_eq!(trailing_summary.frames_written, 12);
+    assert_eq!(trailing_summary.dropped_frames, 4);
+    assert_eq!(
+        trailing_summary.gaps,
+        vec![RecordGap {
+            start_frame: 8,
+            frames: 4,
+        }]
+    );
+    let reopened_trailing = read_all_frames(&trailing_path, 12, 1);
+    assert!(reopened_trailing[0..8].iter().all(|&s| s == 0.5));
+    assert!(reopened_trailing[8..12].iter().all(|&s| s == 0.0));
 }

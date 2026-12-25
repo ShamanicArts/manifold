@@ -63,11 +63,21 @@ export {
   createWavetableSynth,
   createFmSynth,
   createModalSynth,
+  createDynamicsEngine,
+  createMultibandDynamicsEngine,
+  createChannelStripEngine,
+  createFrequencyShifterEngine,
+  createTransientShaperEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,
   FM_SYNTH_PRESETS,
   MODAL_SYNTH_PRESETS,
+  DYNAMICS_PRESETS,
+  MULTIBAND_DYNAMICS_PRESETS,
+  CHANNEL_STRIP_PRESETS,
+  FREQUENCY_SHIFTER_PRESETS,
+  TRANSIENT_SHAPER_PRESETS,
 } from './engines.js';
 export type {
   ReverbPresetName,
@@ -80,6 +90,16 @@ export type {
   WavetableSynthOptions,
   FmSynthOptions,
   ModalSynthOptions,
+  DynamicsPresetName,
+  MultibandDynamicsPresetName,
+  ChannelStripPresetName,
+  FrequencyShifterPresetName,
+  TransientShaperPresetName,
+  DynamicsEngineOptions,
+  MultibandDynamicsEngineOptions,
+  ChannelStripEngineOptions,
+  FrequencyShifterEngineOptions,
+  TransientShaperEngineOptions,
 } from './engines.js';
 export { createRack } from './rack.js';
 export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';

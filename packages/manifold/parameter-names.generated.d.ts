@@ -315,4 +315,14 @@ export interface NamedParameters {
   'spectral-smear': 'smear' | 'morph' | 'loopMs' | 'decay' | 'mix' | 'freeze';
   /** smoothMs [0..50, def 3], base1 [-1000000..1000000, def 0], base2 [-1000000..1000000, def 0], base3 [-1000000..1000000, def 0], base4 [-1000000..1000000, def 0], base5 [-1000000..1000000, def 0], base6 [-1000000..1000000, def 0], base7 [-1000000..1000000, def 0], base8 [-1000000..1000000, def 0], base9 [-1000000..1000000, def 0], base10 [-1000000..1000000, def 0], base11 [-1000000..1000000, def 0], base12 [-1000000..1000000, def 0], base13 [-1000000..1000000, def 0], base14 [-1000000..1000000, def 0], base15 [-1000000..1000000, def 0], base16 [-1000000..1000000, def 0] */
   'mod-matrix': 'smoothMs' | 'base1' | 'base2' | 'base3' | 'base4' | 'base5' | 'base6' | 'base7' | 'base8' | 'base9' | 'base10' | 'base11' | 'base12' | 'base13' | 'base14' | 'base15' | 'base16';
+  /** mode [int 0..7, def 0], freqHz [20..20000, def 1000], q [0.1..24, def 0.707], gainDb [-24..24, def 0], mix [0..1, def 1] */
+  'biquad': 'mode' | 'freqHz' | 'q' | 'gainDb' | 'mix';
+  /** mode [int 0..4, def 0], thresholdDb [-80..0, def -18], ratio [1..40, def 4], kneeDb [0..24, def 6], hysteresisDb [0..18, def 0], rangeDb [0..80, def 40], makeupDb [-24..24, def 0] */
+  'gain-computer': 'mode' | 'thresholdDb' | 'ratio' | 'kneeDb' | 'hysteresisDb' | 'rangeDb' | 'makeupDb';
+  /** phaseDeg [-180..180, def 0] */
+  'hilbert-transform': 'phaseDeg';
+  /** freqHz [-20000..20000, def 5], phase [0..1, def 0], level [0..2, def 1] */
+  'quadrature-osc': 'freqHz' | 'phase' | 'level';
+  /** highThreshold [-10..10, def 0.6], lowThreshold [-10..10, def 0.4], refractoryMs [0..1000, def 0], invert [int 0..1, def 0] */
+  'schmitt-trigger': 'highThreshold' | 'lowThreshold' | 'refractoryMs' | 'invert';
 }

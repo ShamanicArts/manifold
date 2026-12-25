@@ -16,6 +16,9 @@ pub const PARAM_RESET_INTEGRATED: u32 = 0;
 pub const PARAM_TARGET_LUFS: u32 = 1;
 
 const RING_100MS_SLOTS: usize = 30; // 30 * 100ms = 3.0 s Short-Term, 4 slots = 400ms Momentary
+const HIST_BINS: usize = 1024;
+const HIST_MIN_LUFS: f64 = -70.0;
+const HIST_STEP_LU: f64 = 0.1;
 
 #[derive(Clone, Copy)]
 struct Biquad2 {
@@ -97,9 +100,11 @@ pub struct LoudnessMeter {
     slot_idx: usize,
     slots_filled: usize,
 
-    // Running integrated loudness (sum of absolute-gated 400ms mean-square blocks)
-    int_energy_sum: f64,
-    int_block_count: u64,
+    // Two-stage BS.1770-4 integrated loudness histogram (0.1 LU bins from -70.0 to +32.4 LUFS)
+    hist_counts: [u32; HIST_BINS],
+    hist_energy: [f64; HIST_BINS],
+    abs_energy_sum: f64,
+    abs_block_count: u64,
 
     // 4-sample history per channel for 4x cubic true-peak interpolation
     tp_hist: [[f32; 4]; 2],
@@ -139,8 +144,10 @@ impl LoudnessMeter {
             slots: [0.0; RING_100MS_SLOTS],
             slot_idx: 0,
             slots_filled: 0,
-            int_energy_sum: 0.0,
-            int_block_count: 0,
+            hist_counts: [0; HIST_BINS],
+            hist_energy: [0.0; HIST_BINS],
+            abs_energy_sum: 0.0,
+            abs_block_count: 0,
             tp_hist: [[0.0; 4]; 2],
             max_true_peak: 0.0,
             corr_ll: 1e-9,
@@ -165,8 +172,10 @@ impl LoudnessMeter {
         match id {
             PARAM_RESET_INTEGRATED => {
                 if value >= 0.5 && self.last_reset_trigger < 0.5 {
-                    self.int_energy_sum = 0.0;
-                    self.int_block_count = 0;
+                    self.hist_counts = [0; HIST_BINS];
+                    self.hist_energy = [0.0; HIST_BINS];
+                    self.abs_energy_sum = 0.0;
+                    self.abs_block_count = 0;
                     self.integrated_lufs = -70.0;
                     self.max_true_peak = 0.0;
                     self.true_peak_dbtp = -120.0;
@@ -195,8 +204,10 @@ impl LoudnessMeter {
         self.slots = [0.0; RING_100MS_SLOTS];
         self.slot_idx = 0;
         self.slots_filled = 0;
-        self.int_energy_sum = 0.0;
-        self.int_block_count = 0;
+        self.hist_counts = [0; HIST_BINS];
+        self.hist_energy = [0.0; HIST_BINS];
+        self.abs_energy_sum = 0.0;
+        self.abs_block_count = 0;
         self.tp_hist = [[0.0; 4]; 2];
         self.max_true_peak = 0.0;
         self.corr_ll = 1e-9;
@@ -323,19 +334,41 @@ impl LoudnessMeter {
                 }
                 self.short_term_lufs = Self::energy_to_lufs(st_sum / (st_n.max(1) as f64));
 
-                // Integrated BS.1770 absolute gate (-70 LUFS) + relative gate (-10 LU)
-                if self.slots_filled >= 4 && self.momentary_lufs > -70.0 {
-                    let rel_gate_ok = if self.int_block_count == 0 {
-                        true
-                    } else {
-                        let avg = self.int_energy_sum / (self.int_block_count as f64);
-                        self.momentary_lufs >= Self::energy_to_lufs(avg) - 10.0
-                    };
-                    if rel_gate_ok {
-                        self.int_energy_sum += m_mean;
-                        self.int_block_count += 1;
-                        let avg = self.int_energy_sum / (self.int_block_count as f64);
-                        self.integrated_lufs = Self::energy_to_lufs(avg);
+                // Two-stage BS.1770-4 / EBU R128 integrated gating:
+                // Stage 1: absolute gate (-70 LUFS) accumulated into a fixed 0.1 LU histogram.
+                // Stage 2: re-gate all prior bins against -10 LU below the ungated mean.
+                if self.slots_filled >= 4 && m_mean > 1e-12 {
+                    let block_lufs = -0.691 + 10.0 * m_mean.log10();
+                    if block_lufs > HIST_MIN_LUFS {
+                        let bin = (((block_lufs - HIST_MIN_LUFS) / HIST_STEP_LU).floor() as isize)
+                            .clamp(0, (HIST_BINS - 1) as isize)
+                            as usize;
+                        self.hist_counts[bin] = self.hist_counts[bin].saturating_add(1);
+                        self.hist_energy[bin] += m_mean;
+                        self.abs_energy_sum += m_mean;
+                        self.abs_block_count += 1;
+
+                        let ungated_mean = self.abs_energy_sum / (self.abs_block_count as f64);
+                        // -10 LU in linear mean-square energy is exactly 10^(-10/10) = 0.1.
+                        let rel_energy_thresh = ungated_mean * 0.1;
+                        let mut gated_energy = 0.0f64;
+                        let mut gated_count = 0u64;
+                        // Indexed loop required: manifold-blood lowers this kernel without `.iter().zip()`.
+                        #[allow(clippy::needless_range_loop)]
+                        for b in 0..HIST_BINS {
+                            let count = self.hist_counts[b];
+                            let energy = self.hist_energy[b];
+                            if count > 0 && energy > rel_energy_thresh * (count as f64) {
+                                gated_energy += energy;
+                                gated_count += count as u64;
+                            }
+                        }
+                        if gated_count > 0 {
+                            self.integrated_lufs =
+                                Self::energy_to_lufs(gated_energy / (gated_count as f64));
+                        } else {
+                            self.integrated_lufs = -70.0;
+                        }
                     }
                 }
             }
@@ -391,6 +424,44 @@ mod tests {
         assert!(
             (corr - 1.0).abs() < 0.02,
             "mono correlation should be +1.0, got {corr}"
+        );
+    }
+
+    #[test]
+    fn two_stage_integrated_gating_is_order_independent_for_quiet_then_loud() {
+        let sr = 48_000.0_f32;
+        let seg_len = 48_000usize * 10; // 10 seconds per passage
+        let amp_m40 = 10.0_f32.powf(-40.0 / 20.0);
+        let amp_m10 = 10.0_f32.powf(-10.0 / 20.0);
+        let sine_m40: Vec<f32> = (0..seg_len)
+            .map(|i| amp_m40 * (2.0 * PI * 1_000.0 * i as f32 / sr).sin())
+            .collect();
+        let sine_m10: Vec<f32> = (0..seg_len)
+            .map(|i| amp_m10 * (2.0 * PI * 1_000.0 * i as f32 / sr).sin())
+            .collect();
+        let mut ol = vec![0.0f32; 4096];
+        let mut or = vec![0.0f32; 4096];
+
+        let run_seq = |first: &[f32], second: &[f32], ol: &mut [f32], or: &mut [f32]| -> f32 {
+            let mut meter = LoudnessMeter::new(sr);
+            for seg in [first, second] {
+                for chunk in seg.chunks(4096) {
+                    let n = chunk.len();
+                    meter.process_planar([chunk, chunk], [&mut ol[..n], &mut or[..n]]);
+                }
+            }
+            meter.meter(2).unwrap()
+        };
+
+        let quiet_then_loud = run_seq(&sine_m40, &sine_m10, &mut ol, &mut or);
+        let loud_then_quiet = run_seq(&sine_m10, &sine_m40, &mut ol, &mut or);
+        assert!(
+            (quiet_then_loud - loud_then_quiet).abs() < 0.05,
+            "two-stage gating must match regardless of passage order: quiet->loud={quiet_then_loud:.4} LUFS vs loud->quiet={loud_then_quiet:.4} LUFS"
+        );
+        assert!(
+            (quiet_then_loud - (-10.10)).abs() < 0.25,
+            "expected integrated loudness near -10.10 LUFS, got {quiet_then_loud:.4}"
         );
     }
 }

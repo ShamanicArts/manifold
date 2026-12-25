@@ -146,6 +146,12 @@ impl MembraneDrum {
         })
     }
 
+    /// Bounded modal ring-out tail estimate in samples (~T120 + settle margin).
+    pub fn tail_samples(&self) -> u32 {
+        let tail_sec = (2.0 * self.decay_s + 0.25).clamp(0.25, 10.0);
+        (tail_sec * self.sample_rate).round() as u32
+    }
+
     // Blood's EventKind lowerer rejects guarded match arms (`pat if cond =>`),
     // so keep the velocity checks inside the match arms.
     #[allow(clippy::collapsible_match)]

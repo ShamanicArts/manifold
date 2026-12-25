@@ -6,10 +6,10 @@
 
 | Need | Library implementation | Graph or host |
 | --- | --- | --- |
-| Retrigger without closing a sustaining envelope | `manifold_pack_compose::AttackGate` | `stepSequencerV2` (169) adds a trigger port. Original Step signatures are preserved. |
-| Advance on attacks with arbitrary timing | `manifold_pack_compose::EventCounter` | `eventCounter` (170) exposes index and wrap. A live state transfer preserves edge history. |
+| Retrigger without closing a sustaining envelope | `manifold_pack_compose::AttackGate` | `stepSequencerV2` (174) adds a trigger port. Original Step signatures are preserved. |
+| Advance on attacks with arbitrary timing | `manifold_pack_compose::EventCounter` | `eventCounter` (175) exposes index and wrap. A live state transfer preserves edge history. |
 | Move a single finger on a repeated key | `EventKind::NoteExpressionId`, note router, allocator and voice handling | Scoped event tag 12, typed host sends, transforms, split and plug-in adapters |
-| Remember key, velocity and articulation at the strike | `manifold_pack_sampler::region_selector::RegionSelector` | `regionSelector` (171) has eight fixed MIDI outputs, including optional release destinations. |
+| Remember key, velocity and articulation at the strike | `manifold_pack_sampler::region_selector::RegionSelector` | `regionSelector` (176) has eight fixed MIDI outputs, including optional release destinations. |
 
 Step V2 also implements 1–4 ratchets per accepted cell, which makes it possible to exercise the first two primitives at higher event densities without changing the legacy node.
 

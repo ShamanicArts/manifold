@@ -271,3 +271,28 @@ export declare function createFmSynth(
 export declare function createModalSynth(
   options?: ModalSynthOptions,
 ): Device<{ midi: DevicePort<'midi', 'outputs'> }, { audio: DevicePort<'audio', 'inputs'> }>;
+
+export {
+  DYNAMICS_PRESETS,
+  MULTIBAND_DYNAMICS_PRESETS,
+  CHANNEL_STRIP_PRESETS,
+  FREQUENCY_SHIFTER_PRESETS,
+  TRANSIENT_SHAPER_PRESETS,
+  createDynamicsEngine,
+  createMultibandDynamicsEngine,
+  createChannelStripEngine,
+  createFrequencyShifterEngine,
+  createTransientShaperEngine,
+} from './fx-engines.js';
+export type {
+  DynamicsPresetName,
+  MultibandDynamicsPresetName,
+  ChannelStripPresetName,
+  FrequencyShifterPresetName,
+  TransientShaperPresetName,
+  DynamicsEngineOptions,
+  MultibandDynamicsEngineOptions,
+  ChannelStripEngineOptions,
+  FrequencyShifterEngineOptions,
+  TransientShaperEngineOptions,
+} from './fx-engines.js';

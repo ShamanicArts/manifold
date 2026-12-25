@@ -36,4 +36,6 @@ pub use warp::{
     WarpMarker, WarpMode,
 };
 pub use wav::{WavReader, WavSampleFormat, WavWriter};
-pub use worker::{PlaybackStream, RecordStream, StreamIoConfig, StreamIoWorker};
+pub use worker::{
+    PlaybackStream, RecordGap, RecordStream, RecordSummary, StreamIoConfig, StreamIoWorker,
+};

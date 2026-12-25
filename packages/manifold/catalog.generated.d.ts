@@ -86,6 +86,15 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "cv"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "biquad": {
+    readonly code: 169;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly supportsStereoParams: true; readonly transfersLiveState: true };
+  };
   readonly "bit-crusher": {
     readonly code: 44;
     readonly args: {  };
@@ -384,7 +393,7 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
   readonly "event-counter": {
-    readonly code: 170;
+    readonly code: 175;
     readonly args: {  };
     readonly configuration: {  };
     readonly inputs: readonly [{ readonly name: "clock"; readonly signal: "control" }, { readonly name: "reset"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }];
@@ -444,7 +453,7 @@ export declare const PORT_CATALOG: {
   readonly "fixed-gain": {
     readonly code: 67;
     readonly args: { readonly a: 4; };
-    readonly configuration: { readonly "gain": { readonly argument: "a"; readonly min: 0; readonly max: 4; readonly default: 4 }; };
+    readonly configuration: { readonly "gain": { readonly argument: "a"; readonly min: -4; readonly max: 4; readonly default: 4 }; };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
@@ -540,6 +549,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "gain-computer": {
+    readonly code: 170;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "level"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }];
+    readonly outputs: readonly [{ readonly name: "gain"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "granulator": {
     readonly code: 51;
     readonly args: {  };
@@ -556,6 +573,15 @@ export declare const PORT_CATALOG: {
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "detectedHz"; readonly signal: "control" }, { readonly name: "harmonicsCv"; readonly signal: "control" }, { readonly name: "ratioCv"; readonly signal: "control" }, { readonly name: "fmCv"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "hilbert-transform": {
+    readonly code: 171;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }];
+    readonly outputs: readonly [{ readonly name: "inPhase"; readonly signal: "audio" }, { readonly name: "quadrature"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly supportsStereoParams: true; readonly transfersLiveState: true };
   };
   readonly "input.raw": {
     readonly code: 0;
@@ -1042,6 +1068,15 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "quadrature-osc": {
+    readonly code: 172;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }];
+    readonly outputs: readonly [{ readonly name: "sin"; readonly signal: "audio" }, { readonly name: "cos"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly supportsStereoParams: true; readonly transfersLiveState: true };
+  };
   readonly "ramp": {
     readonly code: 90;
     readonly args: { readonly a: 1000; readonly b: 0; };
@@ -1068,7 +1103,7 @@ export declare const PORT_CATALOG: {
     readonly capabilities: { readonly transfersLiveState: true };
   };
   readonly "region-selector": {
-    readonly code: 171;
+    readonly code: 176;
     readonly args: {  };
     readonly configuration: {  };
     readonly inputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }, { readonly name: "parameter:9"; readonly signal: "control"; readonly parameter: 9 }, { readonly name: "parameter:10"; readonly signal: "control"; readonly parameter: 10 }, { readonly name: "parameter:11"; readonly signal: "control"; readonly parameter: 11 }, { readonly name: "parameter:12"; readonly signal: "control"; readonly parameter: 12 }, { readonly name: "parameter:13"; readonly signal: "control"; readonly parameter: 13 }, { readonly name: "parameter:14"; readonly signal: "control"; readonly parameter: 14 }, { readonly name: "parameter:15"; readonly signal: "control"; readonly parameter: 15 }, { readonly name: "parameter:16"; readonly signal: "control"; readonly parameter: 16 }, { readonly name: "parameter:17"; readonly signal: "control"; readonly parameter: 17 }, { readonly name: "parameter:18"; readonly signal: "control"; readonly parameter: 18 }, { readonly name: "parameter:19"; readonly signal: "control"; readonly parameter: 19 }, { readonly name: "parameter:20"; readonly signal: "control"; readonly parameter: 20 }, { readonly name: "parameter:21"; readonly signal: "control"; readonly parameter: 21 }, { readonly name: "parameter:22"; readonly signal: "control"; readonly parameter: 22 }, { readonly name: "parameter:23"; readonly signal: "control"; readonly parameter: 23 }, { readonly name: "parameter:24"; readonly signal: "control"; readonly parameter: 24 }, { readonly name: "parameter:25"; readonly signal: "control"; readonly parameter: 25 }, { readonly name: "parameter:26"; readonly signal: "control"; readonly parameter: 26 }, { readonly name: "parameter:27"; readonly signal: "control"; readonly parameter: 27 }, { readonly name: "parameter:28"; readonly signal: "control"; readonly parameter: 28 }, { readonly name: "parameter:29"; readonly signal: "control"; readonly parameter: 29 }, { readonly name: "parameter:30"; readonly signal: "control"; readonly parameter: 30 }, { readonly name: "parameter:31"; readonly signal: "control"; readonly parameter: 31 }, { readonly name: "parameter:32"; readonly signal: "control"; readonly parameter: 32 }, { readonly name: "parameter:33"; readonly signal: "control"; readonly parameter: 33 }, { readonly name: "parameter:34"; readonly signal: "control"; readonly parameter: 34 }, { readonly name: "parameter:35"; readonly signal: "control"; readonly parameter: 35 }, { readonly name: "parameter:36"; readonly signal: "control"; readonly parameter: 36 }, { readonly name: "parameter:37"; readonly signal: "control"; readonly parameter: 37 }, { readonly name: "parameter:38"; readonly signal: "control"; readonly parameter: 38 }, { readonly name: "parameter:39"; readonly signal: "control"; readonly parameter: 39 }, { readonly name: "parameter:40"; readonly signal: "control"; readonly parameter: 40 }, { readonly name: "parameter:41"; readonly signal: "control"; readonly parameter: 41 }, { readonly name: "parameter:42"; readonly signal: "control"; readonly parameter: 42 }, { readonly name: "parameter:43"; readonly signal: "control"; readonly parameter: 43 }, { readonly name: "parameter:44"; readonly signal: "control"; readonly parameter: 44 }, { readonly name: "parameter:45"; readonly signal: "control"; readonly parameter: 45 }, { readonly name: "parameter:46"; readonly signal: "control"; readonly parameter: 46 }, { readonly name: "parameter:47"; readonly signal: "control"; readonly parameter: 47 }, { readonly name: "parameter:48"; readonly signal: "control"; readonly parameter: 48 }, { readonly name: "parameter:49"; readonly signal: "control"; readonly parameter: 49 }, { readonly name: "parameter:50"; readonly signal: "control"; readonly parameter: 50 }, { readonly name: "parameter:51"; readonly signal: "control"; readonly parameter: 51 }, { readonly name: "parameter:52"; readonly signal: "control"; readonly parameter: 52 }, { readonly name: "parameter:53"; readonly signal: "control"; readonly parameter: 53 }, { readonly name: "parameter:54"; readonly signal: "control"; readonly parameter: 54 }, { readonly name: "parameter:55"; readonly signal: "control"; readonly parameter: 55 }, { readonly name: "parameter:56"; readonly signal: "control"; readonly parameter: 56 }];
@@ -1153,6 +1188,14 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
     readonly capabilities: { readonly acceptsPcmAsset: true; readonly supportsSampleSharing: true; readonly transfersState: true };
   };
+  readonly "schmitt-trigger": {
+    readonly code: 173;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "cv"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
+    readonly outputs: readonly [{ readonly name: "gate"; readonly signal: "control" }, { readonly name: "rise"; readonly signal: "control" }, { readonly name: "fall"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "shimmer": {
     readonly code: 50;
     readonly args: {  };
@@ -1228,7 +1271,7 @@ export declare const PORT_CATALOG: {
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
   readonly "step-sequencer-v2": {
-    readonly code: 169;
+    readonly code: 174;
     readonly args: {  };
     readonly configuration: {  };
     readonly inputs: readonly [{ readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }];

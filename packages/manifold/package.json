@@ -327,6 +327,8 @@
     "device.d.ts",
     "engines.js",
     "engines.d.ts",
+    "fx-engines.js",
+    "fx-engines.d.ts",
     "synth-engines.js",
     "audio-routing.js",
     "device-midi.js",

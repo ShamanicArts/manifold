@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  biquad,
+  createChannelStripEngine,
+  createDynamicsEngine,
+  createEffect,
+  createFrequencyShifterEngine,
+  createMultibandDynamicsEngine,
+  createTransientShaperEngine,
+  gain,
+  gainComputer,
+  hilbertTransform,
+  lfo,
+  quadratureOsc,
+  schmittTrigger,
+} from '../../packages/manifold/creative.js';
+import { renderDevice } from '../../packages/manifold/headless.js';
+
+function rms(buf, start = 0) {
+  let sum = 0;
+  const n = buf.length - start;
+  for (let i = start; i < buf.length; i += 1) {
+    sum += buf[i] * buf[i];
+  }
+  return Math.sqrt(sum / Math.max(1, n));
+}
+
+function makeSine(frames, sr, hz, amp = 0.5) {
+  const out = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) {
+    out[i] = amp * Math.sin((2 * Math.PI * hz * i) / sr);
+  }
+  return out;
+}
+
+function goertzelMag(buf, sr, targetHz, start = 0) {
+  const n = buf.length - start;
+  const omega = (2 * Math.PI * targetHz) / sr;
+  let re = 0;
+  let im = 0;
+  for (let i = 0; i < n; i += 1) {
+    const x = buf[start + i];
+    re += x * Math.cos(omega * i);
+    im -= x * Math.sin(omega * i);
+  }
+  return (2 * Math.hypot(re, im)) / Math.max(1, n);
+}
+
+test('atomic primitives (biquad, hilbertTransform, quadratureOsc, schmittTrigger, gainComputer) render through Wasm', async () => {
+  const sr = 48000;
+  const frames = 4096;
+
+  // 1. biquad Highpass attenuates 80 Hz and passes 2000 Hz.
+  const bqDev = createEffect({ id: 'test-biquad', name: 'Biquad Test' });
+  const filt = bqDev.add('filt', biquad, { mode: 'Highpass', freqHz: 600, q: 0.707, mix: 1 });
+  bqDev.chain(bqDev.inputs.audio, filt, bqDev.outputs.audio);
+  const lowRes = await renderDevice(bqDev, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [makeSine(frames, sr, 80, 0.5), makeSine(frames, sr, 80, 0.5)],
+  });
+  const highRes = await renderDevice(bqDev, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [makeSine(frames, sr, 2000, 0.5), makeSine(frames, sr, 2000, 0.5)],
+  });
+  assert.ok(rms(lowRes.outputs[0], 1024) < 0.02, 'biquad HPF must strongly attenuate 80 Hz');
+  assert.ok(rms(highRes.outputs[0], 1024) > 0.3, 'biquad HPF must pass 2000 Hz');
+
+  // 2. hilbertTransform + quadratureOsc + schmittTrigger smoke through real Wasm packs.
+  const hqDev = createEffect({
+    id: 'test-hilbert-quad-schmitt',
+    name: 'Hilbert Quad Schmitt Test',
+  });
+  const ht = hqDev.add('ht', hilbertTransform, { phaseDeg: 0 });
+  const qo = hqDev.add('qo', quadratureOsc, { freqHz: 250, phase: 0, level: 0.5 });
+  const lfoSrc = hqDev.add('lfo', lfo, { rate: 10, waveform: 'Sine' });
+  const trig = hqDev.add('trig', schmittTrigger, {
+    highThreshold: 0.5,
+    lowThreshold: -0.5,
+    refractoryMs: 10,
+  });
+  const gc = hqDev.add('gc', gainComputer, {
+    mode: 'DownwardComp',
+    thresholdDb: -12,
+    ratio: 4,
+    makeupDb: 0,
+  });
+  const g = hqDev.add('g', gain, { level: 1 });
+  hqDev.connect(hqDev.inputs.audio, ht.inputs.audio);
+  hqDev.connect(lfoSrc.outputs.out, trig.inputs.cv);
+  hqDev.connect(trig.outputs.gate, gc.inputs.level);
+  hqDev.connect(gc.outputs.gain, g.inputs.level);
+  hqDev.connect(qo.outputs.cos, g.inputs.audio);
+  hqDev.connect(g.outputs.out, hqDev.outputs.audio);
+  const hqRes = await renderDevice(hqDev, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [makeSine(frames, sr, 440, 0.5), makeSine(frames, sr, 440, 0.5)],
+  });
+  assert.ok(
+    rms(hqRes.outputs[0], 512) > 0.1,
+    'quadratureOsc + schmittTrigger + gainComputer chain must produce audio',
+  );
+  for (let i = 0; i < hqRes.outputs[0].length; i += 1) {
+    assert.ok(Number.isFinite(hqRes.outputs[0][i]) && Number.isFinite(hqRes.outputs[1][i]));
+  }
+});
+
+test('declarative composed FX engines render cleanly through Wasm with real DSP behavior', async () => {
+  const sr = 48000;
+  const frames = 8192;
+  const tone400 = makeSine(frames, sr, 400, 0.8);
+
+  // 1. createFrequencyShifterEngine: 400 Hz shifted +150 Hz -> 550 Hz dominant, 250 Hz suppressed!
+  const shifter = createFrequencyShifterEngine({ preset: 'upShift', shiftHz: 150, mix: 1 });
+  const shiftRes = await renderDevice(shifter, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [tone400, tone400],
+  });
+  const magUpper = goertzelMag(shiftRes.outputs[0], sr, 550, 2048);
+  const magLower = goertzelMag(shiftRes.outputs[0], sr, 250, 2048);
+  const magCarrier = goertzelMag(shiftRes.outputs[0], sr, 400, 2048);
+  assert.ok(
+    magUpper > 0.5 && magUpper > magLower * 20 && magUpper > magCarrier * 20,
+    `SSB upper sideband must dominate at 550 Hz (upper=${magUpper}, lower=${magLower}, orig=${magCarrier})`,
+  );
+
+  // Lower sideband preset shifts 400 Hz -> 250 Hz!
+  const downShifter = createFrequencyShifterEngine({ preset: 'downShift', shiftHz: 150, mix: 1 });
+  const downRes = await renderDevice(downShifter, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [tone400, tone400],
+  });
+  const magDown = goertzelMag(downRes.outputs[0], sr, 250, 2048);
+  const magUpLeak = goertzelMag(downRes.outputs[0], sr, 550, 2048);
+  assert.ok(
+    magDown > 0.5 && magDown > magUpLeak * 20,
+    `SSB lower sideband must dominate at 250 Hz (down=${magDown}, upLeak=${magUpLeak})`,
+  );
+
+  // 2. createDynamicsEngine actually compresses hot audio vs unity input.
+  const dyn = createDynamicsEngine({
+    preset: 'compressor',
+    thresholdDb: -24,
+    ratio: 8,
+    makeupDb: 0,
+    attackMs: 2,
+    releaseMs: 50,
+    mix: 1,
+  });
+  const dynRes = await renderDevice(dyn, {
+    sampleRate: sr,
+    seconds: frames / sr,
+    input: [tone400, tone400],
+  });
+  const inRms = rms(tone400, 2048);
+  const outRms = rms(dynRes.outputs[0], 2048);
+  assert.ok(
+    outRms > 0.02 && outRms < inRms * 0.55,
+    `composed compressor must meaningfully reduce loud tone (in=${inRms}, out=${outRms})`,
+  );
+
+  // 3. createMultibandDynamicsEngine, createChannelStripEngine, createTransientShaperEngine all render finite non-silent audio.
+  for (const [label, dev] of [
+    ['multiband', createMultibandDynamicsEngine({ preset: 'balanced' })],
+    ['channelStrip', createChannelStripEngine({ preset: 'console' })],
+    ['transientShaper', createTransientShaperEngine({ preset: 'punch' })],
+  ]) {
+    const res = await renderDevice(dev, {
+      sampleRate: sr,
+      seconds: 4096 / sr,
+      input: [tone400.subarray(0, 4096), tone400.subarray(0, 4096)],
+    });
+    const r = rms(res.outputs[0], 1024);
+    assert.ok(
+      Number.isFinite(r) && r > 0.05,
+      `${label} must produce finite non-silent audio (rms=${r})`,
+    );
+  }
+});

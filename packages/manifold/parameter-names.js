@@ -1327,4 +1327,34 @@ export const PARAMETER_NAMES = {
     15: 'base15',
     16: 'base16',
   },
+  biquad: {
+    0: 'mode',
+    1: 'freqHz',
+    2: 'q',
+    3: 'gainDb',
+    4: 'mix',
+  },
+  'gain-computer': {
+    0: 'mode',
+    1: 'thresholdDb',
+    2: 'ratio',
+    3: 'kneeDb',
+    4: 'hysteresisDb',
+    5: 'rangeDb',
+    6: 'makeupDb',
+  },
+  'hilbert-transform': {
+    0: 'phaseDeg',
+  },
+  'quadrature-osc': {
+    0: 'freqHz',
+    1: 'phase',
+    2: 'level',
+  },
+  'schmitt-trigger': {
+    0: 'highThreshold',
+    1: 'lowThreshold',
+    2: 'refractoryMs',
+    3: 'invert',
+  },
 };

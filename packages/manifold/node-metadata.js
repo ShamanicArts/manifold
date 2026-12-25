@@ -748,4 +748,29 @@ export const NODE_METADATA = {
     description:
       'Sparse zero-allocation 8-source x 16-target CV modulation matrix with source-to-source cross-mod, per-target base/span/clamp, anti-click output smoothing, and 24-band live UI telemetry.',
   },
+  biquad: {
+    category: 'Filters & EQ',
+    description:
+      'Atomic stereo 2nd-order RBJ biquad filter (Lowpass, Highpass, Bandpass, Notch, Peak, LowShelf, HighShelf, Allpass) with stereo parameter modulation.',
+  },
+  'gain-computer': {
+    category: 'Dynamics & Shaping',
+    description:
+      'Calibrated CV-in to CV-out dynamics transfer curve (DownwardComp, UpwardComp, Expander, Hysteretic Gate, Limiter) decoupled from any detector or crossover.',
+  },
+  'hilbert-transform': {
+    category: 'Spectral & Additive',
+    description:
+      '12-pole phase-difference allpass Hilbert network outputting an exact 90-degree stereo analytic pair (inPhase, quadrature) with continuous phaseDeg rotation.',
+  },
+  'quadrature-osc': {
+    category: 'Sources',
+    description:
+      'Stereo double-precision sine/cosine quadrature oscillator supporting signed frequency (-20 kHz to +20 kHz, including 0 Hz static hold) for SSB shifters and barberpole modulation.',
+  },
+  'schmitt-trigger': {
+    category: 'Control & Modulation',
+    description:
+      'Per-sample hysteretic CV comparator with configurable high/low thresholds and refractory blanking window, outputting gate, rise, and fall triggers.',
+  },
 };

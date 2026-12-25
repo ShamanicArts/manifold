@@ -7,6 +7,7 @@
 const FX_TYPES = Object.freeze([
   'allpass',
   'analog-filter',
+  'biquad',
   'bit-crusher',
   'chorus',
   'comb',
@@ -18,6 +19,8 @@ const FX_TYPES = Object.freeze([
   'fdn-tank',
   'formant-filter',
   'frequency-shift',
+  'gain-computer',
+  'hilbert-transform',
   'limiter',
   'mid-side',
   'mod-delay',
@@ -51,6 +54,8 @@ const SYNTH_TYPES = Object.freeze([
   'mod-matrix',
   'mseg',
   'plucked-string',
+  'quadrature-osc',
+  'schmitt-trigger',
   'wavetable-osc',
 ]);
 

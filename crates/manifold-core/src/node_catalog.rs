@@ -16,7 +16,7 @@ pub struct WorkspaceType {
     pub arg_count: u8,
 }
 
-pub const WORKSPACE_TYPES: [WorkspaceType; 167] = [
+pub const WORKSPACE_TYPES: [WorkspaceType; 172] = [
     WorkspaceType {
         id: "wave-shaper",
         code: 37,
@@ -1166,22 +1166,57 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 167] = [
         arg_count: 0,
     },
     WorkspaceType {
-        id: "step-sequencer-v2",
+        id: "biquad",
         code: 169,
         a: 0.0,
         b: 0.0,
         arg_count: 0,
     },
     WorkspaceType {
-        id: "event-counter",
+        id: "gain-computer",
         code: 170,
         a: 0.0,
         b: 0.0,
         arg_count: 0,
     },
     WorkspaceType {
-        id: "region-selector",
+        id: "hilbert-transform",
         code: 171,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "quadrature-osc",
+        code: 172,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "schmitt-trigger",
+        code: 173,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "step-sequencer-v2",
+        code: 174,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "event-counter",
+        code: 175,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
+    WorkspaceType {
+        id: "region-selector",
+        code: 176,
         a: 0.0,
         b: 0.0,
         arg_count: 0,
@@ -1454,7 +1489,7 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
         "fixed-gain" => &[ConstructorField {
             name: "gain",
             argument: 0,
-            min: 0.0,
+            min: -4.0,
             max: Some(4.0),
         }],
         _ => &[],

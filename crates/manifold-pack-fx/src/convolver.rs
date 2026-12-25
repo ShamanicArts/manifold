@@ -28,6 +28,7 @@ const BLOCK_SIZE: usize = 256;
 const FFT_SIZE: usize = BLOCK_SIZE * 2;
 const BINS: usize = BLOCK_SIZE + 1;
 const MAX_PARTITIONS: usize = 256;
+pub const MAX_IR_FRAMES: usize = BLOCK_SIZE * MAX_PARTITIONS;
 const PRESETS: usize = 4;
 /// Longest run convolved in one go, so inputs and taps stay in cache.
 const CHUNK: usize = 32;
@@ -207,6 +208,7 @@ struct Response {
     cross_head: Option<[[f32; BLOCK_SIZE]; 2]>,
     cross_tail: Vec<Spectrum>,
     partitions: usize,
+    frames: usize,
 }
 
 impl Response {
@@ -217,11 +219,13 @@ impl Response {
             cross_head: None,
             cross_tail: Vec::new(),
             partitions: 1,
+            frames: 0,
         }
     }
 
     fn load(&mut self, fft: &Fft, left: &[f32], right: &[f32]) {
-        let frames = left.len().min(right.len()).min(BLOCK_SIZE * MAX_PARTITIONS);
+        let frames = left.len().min(right.len()).min(MAX_IR_FRAMES);
+        self.frames = frames;
         self.partitions = frames.div_ceil(BLOCK_SIZE).max(1);
         self.head = [[0.0; BLOCK_SIZE]; 2];
         let first = frames.min(BLOCK_SIZE);
@@ -248,7 +252,8 @@ impl Response {
             .min(rr.len())
             .min(rl.len())
             .min(lr.len())
-            .min(BLOCK_SIZE * MAX_PARTITIONS);
+            .min(MAX_IR_FRAMES);
+        self.frames = frames;
         self.partitions = frames.div_ceil(BLOCK_SIZE).max(1);
         self.head = [[0.0; BLOCK_SIZE]; 2];
         let mut cross_head = [[0.0; BLOCK_SIZE]; 2];
@@ -521,8 +526,18 @@ impl Convolver {
     }
 
     /// Install a user response. Runs in the host's resource delivery, not `process`.
+    /// Rejects IRs longer than [`MAX_IR_FRAMES`] unless `allow_crop` is explicitly set.
     pub fn load_stereo_interleaved(&mut self, data: &[f32]) -> bool {
+        self.load_stereo_interleaved_with_crop(data, false)
+    }
+
+    /// Install a user response with explicit control over truncation past [`MAX_IR_FRAMES`].
+    pub fn load_stereo_interleaved_with_crop(&mut self, data: &[f32], allow_crop: bool) -> bool {
         if data.len() < 2 || !data.len().is_multiple_of(2) {
+            return false;
+        }
+        let total_frames = data.len() / 2;
+        if total_frames > MAX_IR_FRAMES && !allow_crop {
             return false;
         }
         let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
@@ -530,7 +545,7 @@ impl Convolver {
             .as_chunks::<2>()
             .0
             .iter()
-            .take(BLOCK_SIZE * MAX_PARTITIONS)
+            .take(MAX_IR_FRAMES)
             .map(|pair| (finite(pair[0]), finite(pair[1])))
             .unzip();
         let energy: f32 = left
@@ -554,12 +569,26 @@ impl Convolver {
 
     /// Install a 4-channel true-stereo user response packed as `[LL, LR, RL, RR, ...]`.
     /// Runs in the host's resource delivery, not `process`.
+    /// Rejects IRs longer than [`MAX_IR_FRAMES`] unless `allow_crop` is explicitly set.
     pub fn load_true_stereo_interleaved(&mut self, data: &[f32]) -> bool {
+        self.load_true_stereo_interleaved_with_crop(data, false)
+    }
+
+    /// Install a 4-channel true-stereo user response with explicit truncation control.
+    pub fn load_true_stereo_interleaved_with_crop(
+        &mut self,
+        data: &[f32],
+        allow_crop: bool,
+    ) -> bool {
         if data.len() < 4 || !data.len().is_multiple_of(4) {
             return false;
         }
+        let total_frames = data.len() / 4;
+        if total_frames > MAX_IR_FRAMES && !allow_crop {
+            return false;
+        }
         let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
-        let frames = (data.len() / 4).min(BLOCK_SIZE * MAX_PARTITIONS);
+        let frames = total_frames.min(MAX_IR_FRAMES);
         let mut ll = Vec::with_capacity(frames);
         let mut lr = Vec::with_capacity(frames);
         let mut rl = Vec::with_capacity(frames);
@@ -661,6 +690,11 @@ impl Convolver {
 
     pub fn tail_samples(&self) -> u32 {
         self.responses[self.active].samples() as u32
+    }
+
+    /// Exact retained frame count of the currently active impulse response.
+    pub fn active_ir_frames(&self) -> usize {
+        self.responses[self.active].frames
     }
 
     #[inline]
@@ -1008,5 +1042,55 @@ mod tests {
                 y_r[n]
             );
         }
+    }
+
+    #[test]
+    fn oversized_ir_is_rejected_by_default_without_corrupting_existing_ir() {
+        let mut node = Convolver::new(48_000.0);
+        // Install a valid 16-frame custom impulse with a known reflection at tap 4.
+        let mut valid_ir = vec![0.0_f32; 16 * 2];
+        valid_ir[4 * 2] = 0.75;
+        valid_ir[4 * 2 + 1] = 0.75;
+        assert!(node.load_stereo_interleaved(&valid_ir));
+        assert_eq!(node.active_ir_frames(), 16);
+
+        // An IR of MAX_IR_FRAMES + 1 frames with energy at frame MAX_IR_FRAMES must fail by default.
+        let mut oversized = vec![0.0_f32; (MAX_IR_FRAMES + 1) * 2];
+        oversized[MAX_IR_FRAMES * 2] = 0.9;
+        oversized[MAX_IR_FRAMES * 2 + 1] = 0.9;
+        assert!(
+            !node.load_stereo_interleaved(&oversized),
+            "oversized IR must be rejected by default rather than silently dropping frame {MAX_IR_FRAMES}"
+        );
+        assert_eq!(
+            node.active_ir_frames(),
+            16,
+            "rejected oversized IR must preserve prior IR untouched"
+        );
+
+        // Verify prior 16-frame IR still convolves cleanly at tap 4.
+        node.set_parameter(PARAM_MIX, 1.0);
+        node.set_parameter(PARAM_HIGH_CUT_HZ, 20_000.0);
+        node.high_cut = 1.0;
+        node.reset();
+        let mut dry = vec![0.0_f32; 32];
+        dry[0] = 1.0;
+        let mut out_l = vec![0.0_f32; 32];
+        let mut out_r = vec![0.0_f32; 32];
+        node.process_planar([&dry, &dry], [&mut out_l, &mut out_r]);
+        assert!(
+            (out_l[4] - 0.75).abs() < 1e-4,
+            "prior IR was corrupted after rejected upload: tap 4 = {}",
+            out_l[4]
+        );
+
+        // Explicit crop succeeds and retains MAX_IR_FRAMES.
+        assert!(node.load_stereo_interleaved_with_crop(&oversized, true));
+        assert_eq!(node.active_ir_frames(), MAX_IR_FRAMES);
+
+        // Exact boundary MAX_IR_FRAMES succeeds without crop flag.
+        let exact = vec![0.0_f32; MAX_IR_FRAMES * 2];
+        assert!(node.load_stereo_interleaved(&exact));
+        assert_eq!(node.active_ir_frames(), MAX_IR_FRAMES);
     }
 }

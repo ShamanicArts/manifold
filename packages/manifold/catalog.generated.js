@@ -660,6 +660,89 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "biquad": {
+    "args": {},
+    "capabilities": {
+      "supportsStereoParams": true,
+      "transfersLiveState": true
+    },
+    "code": 169,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 7.0,
+        "min": 0.0
+      },
+      {
+        "default": 1000.0,
+        "discrete": false,
+        "id": 1,
+        "max": 20000.0,
+        "min": 20.0
+      },
+      {
+        "default": 0.707,
+        "discrete": false,
+        "id": 2,
+        "max": 24.0,
+        "min": 0.1
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 24.0,
+        "min": -24.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "bit-crusher": {
     "args": {},
     "capabilities": {
@@ -4477,7 +4560,7 @@ export const PORT_CATALOG = {
     "capabilities": {
       "transfersLiveState": true
     },
-    "code": 170,
+    "code": 175,
     "configuration": {},
     "inputs": [
       {
@@ -5316,7 +5399,7 @@ export const PORT_CATALOG = {
         "argument": "a",
         "default": 4.0,
         "max": 4.0,
-        "min": 0.0
+        "min": -4.0
       }
     },
     "inputs": [
@@ -6189,6 +6272,109 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "gain-computer": {
+    "args": {},
+    "code": 170,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "level",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "gain",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 4.0,
+        "min": 0.0
+      },
+      {
+        "default": -18.0,
+        "discrete": false,
+        "id": 1,
+        "max": 0.0,
+        "min": -80.0
+      },
+      {
+        "default": 4.0,
+        "discrete": false,
+        "id": 2,
+        "max": 40.0,
+        "min": 1.0
+      },
+      {
+        "default": 6.0,
+        "discrete": false,
+        "id": 3,
+        "max": 24.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 4,
+        "max": 18.0,
+        "min": 0.0
+      },
+      {
+        "default": 40.0,
+        "discrete": false,
+        "id": 5,
+        "max": 80.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
+        "max": 24.0,
+        "min": -24.0
+      }
+    ]
+  },
   "granulator": {
     "args": {},
     "capabilities": {
@@ -6425,6 +6611,45 @@ export const PORT_CATALOG = {
         "id": 3,
         "max": 1.0,
         "min": 0.0
+      }
+    ]
+  },
+  "hilbert-transform": {
+    "args": {},
+    "capabilities": {
+      "supportsStereoParams": true,
+      "transfersLiveState": true
+    },
+    "code": 171,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "inPhase",
+        "signal": "audio"
+      },
+      {
+        "name": "quadrature",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 0,
+        "max": 180.0,
+        "min": -180.0
       }
     ]
   },
@@ -12329,6 +12554,65 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "quadrature-osc": {
+    "args": {},
+    "capabilities": {
+      "supportsStereoParams": true,
+      "transfersLiveState": true
+    },
+    "code": 172,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "sin",
+        "signal": "audio"
+      },
+      {
+        "name": "cos",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 5.0,
+        "discrete": false,
+        "id": 0,
+        "max": 20000.0,
+        "min": -20000.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 2.0,
+        "min": 0.0
+      }
+    ]
+  },
   "ramp": {
     "args": {
       "a": 1000.0,
@@ -12471,7 +12755,7 @@ export const PORT_CATALOG = {
       "supportsPolyPressure": true,
       "transfersLiveState": true
     },
-    "code": 171,
+    "code": 176,
     "configuration": {},
     "inputs": [
       {
@@ -14130,6 +14414,81 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "schmitt-trigger": {
+    "args": {},
+    "code": 173,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "cv",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "rise",
+        "signal": "control"
+      },
+      {
+        "name": "fall",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.6,
+        "discrete": false,
+        "id": 0,
+        "max": 10.0,
+        "min": -10.0
+      },
+      {
+        "default": 0.4,
+        "discrete": false,
+        "id": 1,
+        "max": 10.0,
+        "min": -10.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 2,
+        "max": 1000.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      }
+    ]
+  },
   "shimmer": {
     "args": {},
     "capabilities": {
@@ -14952,7 +15311,7 @@ export const PORT_CATALOG = {
   },
   "step-sequencer-v2": {
     "args": {},
-    "code": 169,
+    "code": 174,
     "configuration": {},
     "inputs": [
       {

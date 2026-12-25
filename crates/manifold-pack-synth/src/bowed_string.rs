@@ -227,6 +227,12 @@ impl BowedString {
         })
     }
 
+    /// Bounded post-release waveguide and body resonance tail estimate in samples.
+    pub fn tail_samples(&self) -> u32 {
+        let tail_sec = (0.8 + 1.2 * self.brightness + 0.5 * self.body_resonance).clamp(0.5, 10.0);
+        (tail_sec * self.sample_rate).round() as u32
+    }
+
     pub fn send_event(&mut self, event: EventKind) {
         match event {
             EventKind::NoteOn { note, velocity, .. } => {

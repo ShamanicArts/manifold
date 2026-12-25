@@ -647,3 +647,16 @@ export {
   createFmSynth,
   createModalSynth,
 } from './synth-engines.js';
+
+export {
+  DYNAMICS_PRESETS,
+  MULTIBAND_DYNAMICS_PRESETS,
+  CHANNEL_STRIP_PRESETS,
+  FREQUENCY_SHIFTER_PRESETS,
+  TRANSIENT_SHAPER_PRESETS,
+  createDynamicsEngine,
+  createMultibandDynamicsEngine,
+  createChannelStripEngine,
+  createFrequencyShifterEngine,
+  createTransientShaperEngine,
+} from './fx-engines.js';
