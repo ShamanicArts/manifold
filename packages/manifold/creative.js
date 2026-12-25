@@ -140,3 +140,5 @@ export {
   HARMONIC_SHIFTER_PRESETS,
 } from './engines.js';
 export { createRack } from './rack.js';
+
+export { prepareWavetableMorph } from './wavetable-morph.js';

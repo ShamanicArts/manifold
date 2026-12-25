@@ -131,3 +131,6 @@ export type {
 } from './engines.js';
 export { createRack } from './rack.js';
 export type { Rack, RackEntry, RackModule, RackModuleLayout, RackPatch, RackSpec } from './rack.js';
+
+export { prepareWavetableMorph } from './wavetable-morph.js';
+export type { WavetableMorphOptions } from './wavetable-morph.js';

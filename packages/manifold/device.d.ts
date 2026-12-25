@@ -100,7 +100,7 @@ export interface DeviceProcessor<T extends PrimitiveType> {
       | readonly [number, number, number]
     )[],
   ): this;
-  /** Custom 2D wavetable frames for wavetableOsc (1..32 equal-length single-cycle frames, table: 'Custom'). */
+  /** Custom 2D wavetable frames for wavetableOsc (1..256 equal-length single-cycle frames, table: 'Custom'). */
   wavetable(
     frames: readonly ArrayLike<number>[] | { readonly frames: readonly ArrayLike<number>[] },
   ): this;
