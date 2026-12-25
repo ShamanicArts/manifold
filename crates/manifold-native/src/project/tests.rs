@@ -275,6 +275,23 @@ fn native_reader_accepts_every_shared_workspace_type_and_legacy_fixed_gain() {
             document["signal"]["nodes"][2]["a"] = json!(5.0);
             assert!(NativeProject::parse(&serde_json::to_vec(&document).unwrap()).is_err());
         }
+        if spec.id == "midi-clip" {
+            let mut legacy = document.clone();
+            let added = 8;
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"] != added);
+            assert!(parse(&legacy).is_ok(), "{}", spec.id);
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"] != 0);
+            assert!(matches!(
+                parse(&legacy),
+                Err(ProjectError::Invalid("missing parameter"))
+            ));
+        }
     }
 }
 use crate::parameters::{AutomationError, HOST_SLOT_BASE, TimedAutomation};

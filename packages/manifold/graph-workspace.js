@@ -530,6 +530,7 @@ export class GraphWorkspace {
         (nodeType === 'sample-region' && id >= 9 && id <= 12) ||
         (nodeType === 'wavetable-osc' && id >= 11 && id <= 15) ||
         (nodeType === 'gain-computer' && id === 7) ||
+        (nodeType === 'midi-clip' && id === 8) ||
         (nodeType === 'svf' && id === 3) ||
         (nodeType === 'modulated-svf' && id === 4) ||
         (nodeType === 'lfo' && id >= 2 && id <= 5) ||
