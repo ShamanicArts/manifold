@@ -145,6 +145,8 @@ At runtime in JS/Node you can also call `describePrimitive('modulated-svf')` / `
 
 ## 4. Authoring a Device (Quick Example)
 
+For layered native samples and key-up sounds see [sample region selection](references/region-selection.md).
+
 ```js
 import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
