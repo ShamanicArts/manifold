@@ -158,6 +158,8 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
+const CONTROL_STEP: usize = 32;
+
 pub struct ModalBank {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
@@ -169,6 +171,11 @@ pub struct ModalBank {
     stereo_spread: f32,
     mix: f32,
     smooth: f32,
+    // Project the controls to the end of a 32-sample step, then hold them.
+    // A real edit can interrupt a step. A host callback boundary cannot.
+    step_start: [f32; PARAM_COUNT],
+    step_target: [f32; PARAM_COUNT],
+    step_left: usize,
     custom_table: ModeTable,
     // Coupled-form complex resonator states in f64 (zero-alloc fixed arrays; avoids f32 pole-radius
     // quantization and unit-circle drift on long decays at high sample rates).
@@ -204,6 +211,9 @@ impl ModalBank {
             stereo_spread: target[6],
             mix: target[7],
             smooth,
+            step_start: target,
+            step_target: target,
+            step_left: 0,
             custom_table: GEOMETRIES[0],
             re: [0.0; NUM_MODES],
             im: [0.0; NUM_MODES],
@@ -254,7 +264,8 @@ impl ModalBank {
         self.target.get(id as usize).copied()
     }
 
-    pub fn reset(&mut self) {
+    fn settle(&mut self) {
+        self.step_left = 0;
         self.re = [0.0; NUM_MODES];
         self.im = [0.0; NUM_MODES];
         self.freq_hz = self.target[1];
@@ -264,6 +275,10 @@ impl ModalBank {
         self.position = self.target[5];
         self.stereo_spread = self.target[6];
         self.mix = self.target[7];
+    }
+
+    pub fn reset(&mut self) {
+        self.settle();
         self.cached_key[0] = f32::NAN;
         self.exc_dc.reset();
         self.recompute_modes();
@@ -280,6 +295,9 @@ impl ModalBank {
         self.position = previous.position;
         self.stereo_spread = previous.stereo_spread;
         self.mix = previous.mix;
+        self.step_left = previous.step_left;
+        self.step_start = previous.step_start;
+        self.step_target = previous.step_target;
         self.exc_dc = previous.exc_dc;
         self.re = previous.re;
         self.im = previous.im;
@@ -289,7 +307,20 @@ impl ModalBank {
     }
 
     pub fn is_bypassed(&self) -> bool {
-        self.mix <= 1e-5 && self.target[7] <= 1e-5
+        self.step_left == 0 && self.mix <= 1e-5 && self.target[7] <= 1e-5
+    }
+
+    fn project_controls(&mut self, frames: usize) {
+        let k = (1.0 - (1.0 - self.smooth).powi(frames as i32)).min(1.0);
+        let a = self.step_start;
+        let b = self.step_target;
+        self.freq_hz = a[1] + (b[1] - a[1]) * k;
+        self.structure = a[2] + (b[2] - a[2]) * k;
+        self.brightness = a[3] + (b[3] - a[3]) * k;
+        self.damping_sec = a[4] + (b[4] - a[4]) * k;
+        self.position = a[5] + (b[5] - a[5]) * k;
+        self.stereo_spread = a[6] + (b[6] - a[6]) * k;
+        self.mix = a[7] + (b[7] - a[7]) * k;
     }
 
     fn recompute_modes(&mut self) {
@@ -390,62 +421,62 @@ impl ModalBank {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
 
-        // Fast dry bypass when wet mix has settled at 0.
-        if self.mix <= 1e-5 && self.target[7] <= 1e-5 {
-            out_l[..frames].copy_from_slice(&in_l[..frames]);
-            out_r[..frames].copy_from_slice(&in_r[..frames]);
-            self.freq_hz = self.target[1];
-            self.structure = self.target[2];
-            self.brightness = self.target[3];
-            self.damping_sec = self.target[4];
-            self.position = self.target[5];
-            self.stereo_spread = self.target[6];
-            self.mix = self.target[7];
-            self.re = [0.0; NUM_MODES];
-            self.im = [0.0; NUM_MODES];
+        if frames == 0 {
             return;
         }
-
-        // Silent-sleep when input and all modal resonators are quiet (eliminates Wasm denormal traps).
-        let modes_quiet = self.re[..self.active_modes]
-            .iter()
-            .chain(self.im[..self.active_modes].iter())
-            .all(|v| v.abs() < 1e-7);
-        if modes_quiet {
-            let mut in_peak = 0.0f32;
-            for i in 0..frames {
-                let a = in_l[i].abs().max(in_r[i].abs());
-                if a > in_peak {
-                    in_peak = a;
-                }
-            }
-            if in_peak <= 1e-7 {
-                out_l[..frames].fill(0.0);
-                out_r[..frames].fill(0.0);
-                self.re = [0.0; NUM_MODES];
-                self.im = [0.0; NUM_MODES];
-                self.freq_hz = self.target[1];
-                self.structure = self.target[2];
-                self.brightness = self.target[3];
-                self.damping_sec = self.target[4];
-                self.position = self.target[5];
-                self.stereo_spread = self.target[6];
-                self.mix = self.target[7];
-                return;
-            }
+        if self.step_left > 0 && self.step_target != self.target {
+            // Rebase only at the first sample of a changed target. Counting
+            // a full step for each edit would speed up dense automation.
+            self.project_controls(CONTROL_STEP - self.step_left);
+            self.step_left = 0;
         }
 
-        // Smooth block-step controls once per sub-block (max 32 samples) so recompute_modes stays ultra-cheap
-        for start in (0..frames).step_by(32) {
-            let end = (start + 32).min(frames);
-            let step_smooth = (1.0 - (1.0 - self.smooth).powi((end - start) as i32)).min(1.0);
-            self.freq_hz += (self.target[1] - self.freq_hz) * step_smooth;
-            self.structure += (self.target[2] - self.structure) * step_smooth;
-            self.brightness += (self.target[3] - self.brightness) * step_smooth;
-            self.damping_sec += (self.target[4] - self.damping_sec) * step_smooth;
-            self.position += (self.target[5] - self.position) * step_smooth;
-            self.stereo_spread += (self.target[6] - self.stereo_spread) * step_smooth;
-            self.mix += (self.target[7] - self.mix) * step_smooth;
+        let mut start = 0;
+        while start < frames {
+            if self.step_left == 0 {
+                if self.is_bypassed() {
+                    // Blood supports whole-buffer copies only. Bypass can
+                    // start midway through the callback as the mix settles.
+                    while start < frames {
+                        out_l[start] = in_l[start];
+                        out_r[start] = in_r[start];
+                        start += 1;
+                    }
+                    self.settle();
+                    return;
+                }
+                // Sleep only through the quiet prefix. A strike later in the
+                // same callback must not change how the bank handles silence.
+                if in_l[start].abs().max(in_r[start].abs()) <= 1e-7
+                    && self.re[..self.active_modes]
+                        .iter()
+                        .chain(self.im[..self.active_modes].iter())
+                        .all(|v| v.abs() < 1e-7)
+                {
+                    self.settle();
+                    while start < frames && in_l[start].abs().max(in_r[start].abs()) <= 1e-7 {
+                        out_l[start] = 0.0;
+                        out_r[start] = 0.0;
+                        start += 1;
+                    }
+                    continue;
+                }
+
+                self.step_start = [
+                    self.target[0],
+                    self.freq_hz,
+                    self.structure,
+                    self.brightness,
+                    self.damping_sec,
+                    self.position,
+                    self.stereo_spread,
+                    self.mix,
+                ];
+                self.step_target = self.target;
+                self.project_controls(CONTROL_STEP);
+                self.step_left = CONTROL_STEP;
+            }
+            let end = start + self.step_left.min(frames - start);
             self.recompute_modes();
 
             let active = self.active_modes;
@@ -482,6 +513,11 @@ impl ModalBank {
                 out_l[i] = xl * dry_g + wl * wet_g;
                 out_r[i] = xr * dry_g + wr * wet_g;
             }
+            self.step_left -= end - start;
+            start = end;
+            if self.step_left != 0 {
+                break;
+            }
             for m in 0..active {
                 if self.re[m].abs() < 1e-30 {
                     self.re[m] = 0.0;
@@ -497,6 +533,123 @@ impl ModalBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modal_bank_bell_attack_keeps_its_pitch_clock_across_callbacks() {
+        // First 32 samples of Belfry's 48 kHz clapper force for a middle C at
+        // frame 17 (velocity 0.8). Freeze the excitation to isolate the bank.
+        #[rustfmt::skip]
+        let strike = [
+            0.0059085, 0.0130684, 0.0029894, -0.0106084,
+            0.0103503, -0.0130997, 0.0095274, 0.0374848,
+            0.0573589, 0.0472994, 0.0504659, 0.0717523,
+            0.0153653, -0.0495114, 0.0316927, 0.0512824,
+            0.0711502, 0.0517147, 0.0419585, 0.0231598,
+            0.0678018, 0.1126795, 0.0546759, 0.0066668,
+            0.0770945, 0.0311177, -0.0435525, -0.1103244,
+            -0.1666529, -0.1762045, -0.1967626, -0.1389412,
+        ];
+        let render = |sizes: &[usize], delay: usize| {
+            let mut force = [0.0; 1024];
+            force[17 + delay..17 + delay + strike.len()].copy_from_slice(&strike);
+            let mut bank =
+                ModalBank::new(48_000.0, [6.0, 220.0, 0.018, 0.78, 2.2, 0.49, 0.48, 1.0]);
+            // A subset of the bronze modes, including the close pair.
+            assert!(bank.set_custom_modes(&[1.0, 1.0, 1.0, 0.501, 1.1, 0.46, 1.006, 0.77, 0.54]));
+            let mut left = [0.0; 1024];
+            let mut right = [0.0; 1024];
+            let mut start = 0;
+            for &frames in sizes.iter().cycle() {
+                let end = (start + frames).min(force.len());
+                while start < end {
+                    let stop = if start < 17 {
+                        end.min(17)
+                    } else {
+                        // Graph CV inputs rewrite the same target at every slice.
+                        assert!(bank.set_parameter(1, 261.625_58));
+                        end
+                    };
+                    bank.process_planar(
+                        [&force[start..stop]; 2],
+                        [&mut left[start..stop], &mut right[start..stop]],
+                    );
+                    start = stop;
+                }
+                if end == force.len() {
+                    break;
+                }
+            }
+            [left, right]
+        };
+        // Also separate the pitch event from the strike by a silent prefix.
+        for delay in [0, 31] {
+            let reference = render(&[128], delay);
+            assert!(reference[0].iter().any(|x| x.abs() > 1e-3));
+            for sizes in [&[47, 128, 97, 512, 64, 11, 251][..], &[32], &[1]] {
+                let observed = render(sizes, delay);
+                let peak = reference
+                    .iter()
+                    .flatten()
+                    .zip(observed.iter().flatten())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f32, f32::max);
+                assert_eq!(peak, 0.0, "callback sizes {sizes:?}, delay {delay}");
+            }
+        }
+    }
+
+    #[test]
+    fn modal_bank_edits_account_for_elapsed_frames_and_transfer_partial_steps() {
+        fn drive(bank: &mut ModalBank, frames: usize) -> [f32; 32] {
+            let mut out = [0.0; 32];
+            bank.process_planar([&[0.05; 32]; 2], [&mut out[..frames], &mut [0.0; 32]]);
+            out
+        }
+        let mut bank = ModalBank::new(48_000.0, DEFAULTS);
+        let retention = 1.0 - bank.smooth;
+        let project =
+            |start: f32, target: f32, n: i32| start + (target - start) * (1.0 - retention.powi(n));
+        assert!(bank.set_parameter(1, 440.0));
+        drive(&mut bank, 32);
+        let first = project(220.0, 440.0, 32);
+        assert_eq!(bank.freq_hz, first);
+        drive(&mut bank, 5);
+        assert!(bank.set_parameter(1, 110.0));
+        drive(&mut bank, 0);
+        assert_eq!(bank.step_left, 27);
+        drive(&mut bank, 7);
+        let at_edit = project(first, 440.0, 5);
+        assert_eq!(bank.freq_hz, project(at_edit, 110.0, 32));
+        let mut other = ModalBank::new(48_000.0, bank.target);
+        assert!(other.transfer_state_from(&bank));
+        assert_eq!(drive(&mut bank, 30), drive(&mut other, 30));
+        bank.reset();
+        let mut fresh = ModalBank::new(48_000.0, bank.target);
+        assert!(bank.set_parameter(1, 330.0));
+        assert!(fresh.set_parameter(1, 330.0));
+        assert_eq!(drive(&mut bank, 32), drive(&mut fresh, 32));
+    }
+
+    #[test]
+    fn modal_bank_dry_bypass_waits_for_the_current_step_to_end() {
+        let mut init = DEFAULTS;
+        init[7] = 1.01e-5; // Crosses the bypass threshold in one 32-sample step.
+        let render = |block| {
+            let mut bank = ModalBank::new(48_000.0, init);
+            assert!(bank.set_parameter(7, 0.0));
+            let mut left = [0.0; 64];
+            let mut right = [0.0; 64];
+            for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
+                bank.process_planar([&[0.3; 64], &[-0.1; 64]], [l, r]);
+            }
+            assert!(bank.is_bypassed());
+            assert_ne!(left[0], 0.3);
+            assert_eq!(left[32..], [0.3; 32]);
+            assert_eq!(right[32..], [-0.1; 32]);
+            [left, right]
+        };
+        assert_eq!(render(64), render(7));
+    }
 
     fn dft_mag(samples: &[f32], sr: f32, freq: f32) -> f32 {
         let m = samples.len();
