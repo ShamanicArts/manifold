@@ -4,6 +4,7 @@
 //! `manifold-node` (not the full `manifold-core` graph runtime), keeping compiled
 //! `.wasm` node modules small and fast to build with stable Rust.
 
+pub mod ambisonics;
 pub mod custom_node;
 pub mod dsp_math;
 pub mod events;
