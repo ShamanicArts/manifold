@@ -2381,10 +2381,18 @@ fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
     let controller = GraphController::new();
     let count = unsafe { controller.getParameterCount() };
     let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
-    assert_eq!(
-        unsafe { controller.getParameterInfo(count - 1, &mut info) },
-        kResultOk
-    );
+    let mut found_bypass = false;
+    for idx in 0..count {
+        assert_eq!(
+            unsafe { controller.getParameterInfo(idx, &mut info) },
+            kResultOk
+        );
+        if info.id == crate::graph_contract::BYPASS_PARAM_ID {
+            found_bypass = true;
+            break;
+        }
+    }
+    assert!(found_bypass, "bypass parameter must be registered");
     assert_eq!(info.id, crate::graph_contract::BYPASS_PARAM_ID);
     assert_ne!(info.flags & ParameterInfo_::ParameterFlags_::kIsBypass, 0);
 
@@ -2775,4 +2783,309 @@ fn vst3_midi_output_emits_note_on_id_note_off_id_and_panic() {
         assert_eq!(events[3].__field0.midiCCOut.controlNumber, 123);
     }
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn vst3_ipc_parity_handles_mod_routes_presets_resources_commands_and_telemetry() {
+    use manifold_plugin_host::editor::{ModRouteEdit, NodeResourceUpload};
+
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.add(5, "control-value").unwrap();
+    ws.add(6, "mseg").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.25).unwrap();
+    ws.set_parameter(5, 0, 1.0).unwrap();
+    ws.register_parameter("/gain", 4, 0, 0.0, 2.0, 0.25)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let mut project_json: serde_json::Value =
+        serde_json::from_slice(&ws.to_project_json().unwrap()).unwrap();
+    project_json["modulation"] = serde_json::json!({
+        "sources": [
+            { "slot": 0, "key": "cv1", "bipolar": false, "reduction": "first", "lanes": [{ "nodeId": 5, "outputPort": 0 }] },
+            { "slot": 1, "key": "mseg1", "bipolar": false, "reduction": "first", "lanes": [{ "nodeId": 6, "outputPort": 0 }] }
+        ],
+        "routes": []
+    });
+    project_json["presets"] = serde_json::json!([
+        {
+            "name": "Dry",
+            "values": { "/gain": 0.25 },
+            "modRoutes": []
+        },
+        {
+            "name": "Modulated",
+            "values": { "/gain": 0.25 },
+            "modRoutes": [
+                {
+                    "slot": 0,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 0,
+                    "amount": 0.5,
+                    "bipolar": false,
+                    "stereo": false,
+                    "scale": "linear",
+                    "min": 0.0,
+                    "max": 2.0
+                }
+            ]
+        }
+    ]);
+    let bytes = serde_json::to_vec(&project_json).unwrap();
+
+    let component = GraphProcessor::new();
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+
+    let render_block = || -> f32 {
+        let (in_l, in_r) = ([0.5_f32; 128], [0.5_f32; 128]);
+        let (mut out_l, mut out_r) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let mut in_bus = AudioBusBuffers {
+            numChannels: 2,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 {
+                channelBuffers32: in_ptrs.as_mut_ptr(),
+            },
+        };
+        let mut out_bus = AudioBusBuffers {
+            numChannels: 2,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 {
+                channelBuffers32: out_ptrs.as_mut_ptr(),
+            },
+        };
+        let mut data = ProcessData {
+            processMode: 0,
+            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+            numSamples: 128,
+            numInputs: 1,
+            numOutputs: 1,
+            inputs: &mut in_bus,
+            outputs: &mut out_bus,
+            inputParameterChanges: std::ptr::null_mut(),
+            outputParameterChanges: std::ptr::null_mut(),
+            inputEvents: std::ptr::null_mut(),
+            outputEvents: std::ptr::null_mut(),
+            processContext: std::ptr::null_mut(),
+        };
+        assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+        out_l[127]
+    };
+
+    // 1. Live ModRouteSet -> audio rises from 0.125 to 0.625 & modTelemetry publishes.
+    let edit = ModRouteEdit {
+        slot: 0,
+        active: true,
+        bypass: false,
+        bipolar: false,
+        stereo: false,
+        src_slot: 0,
+        dst_node: 4,
+        dst_param: 0,
+        amount: 0.5,
+        power: 0.0,
+        scale: 0,
+        min: 0.0,
+        max: 2.0,
+        aux_src_slot: None,
+        aux_amount: 1.0,
+        id: Some("cv1->gain".into()),
+        src_key: Some("cv1".into()),
+        dst_path: Some("/gain".into()),
+    };
+    assert!(component.core.apply_mod_route_set(&edit));
+    let mut mod_out = 0.0;
+    for _ in 0..16 {
+        mod_out = render_block();
+    }
+    assert!(
+        (mod_out - 0.625).abs() < 0.02,
+        "expected VST3 live ModRouteSet output ~0.625, got {mod_out}"
+    );
+    let mod_tel = component
+        .core
+        .mod_telemetry_json()
+        .expect("mod telemetry after active mod route");
+    assert_eq!(mod_tel["activeRoutes"], 1);
+
+    // Clear routes -> dry 0.125.
+    assert!(component.core.apply_mod_routes_clear());
+    let mut dry_out = 0.0;
+    for _ in 0..16 {
+        dry_out = render_block();
+    }
+    assert!(
+        (dry_out - 0.125).abs() < 0.02,
+        "expected VST3 cleared output ~0.125, got {dry_out}"
+    );
+
+    // 2. Preset apply via processor path switches mod routes live.
+    assert!(component.apply_preset_by_index(1));
+    let mut preset_out = 0.0;
+    for _ in 0..16 {
+        preset_out = render_block();
+    }
+    assert!(
+        (preset_out - 0.625).abs() < 0.02,
+        "expected VST3 preset 1 modulated output ~0.625, got {preset_out}"
+    );
+
+    // 3. Custom node resource upload persists & swaps cleanly.
+    let upload = NodeResourceUpload {
+        node_ids: vec![6],
+        slot: 0,
+        kind: 9,
+        meta: vec![],
+        data: vec![0.0, 0.25, 0.0, 1.0, 0.75, 0.0],
+    };
+    assert!(component.apply_node_resource(&upload));
+    let _ = render_block();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&component.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(saved["nodeResources"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["nodeResources"][0]["nodeId"], 6);
+
+    // 4. Lock-free node command queues and drains cleanly.
+    assert!(component.core.push_live_node_command(
+        manifold_plugin_host::LiveNodeCommand::apply(6, 1, &[0.0]).unwrap()
+    ));
+    let _ = render_block();
+
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
+    let controller = GraphController::new();
+    let count = unsafe { controller.getParameterCount() };
+    let mut registered = std::collections::HashMap::new();
+    for idx in 0..count {
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { controller.getParameterInfo(idx, &mut info) },
+            kResultOk
+        );
+        assert!(
+            registered.insert(info.id, info).is_none(),
+            "duplicate ParamID {}",
+            info.id
+        );
+    }
+
+    // Every IMidiMapping ParamID across all 16 channels x 130 controllers must be registered as kIsHidden.
+    for ch in 0..16i16 {
+        for ctrl in 0..=crate::graph_contract::MIDI_CTRL_PITCH_BEND {
+            let mut param_id: ParamID = 0;
+            assert_eq!(
+                unsafe { controller.getMidiControllerAssignment(0, ch, ctrl, &mut param_id) },
+                kResultOk
+            );
+            let info = registered
+                .get(&param_id)
+                .unwrap_or_else(|| panic!("unregistered IMidiMapping ParamID {param_id}"));
+            assert_ne!(
+                info.flags & ParameterInfo_::ParameterFlags_::kIsHidden,
+                0,
+                "MIDI ParamID {param_id} must be kIsHidden"
+            );
+            assert_eq!(
+                info.flags & ParameterInfo_::ParameterFlags_::kCanAutomate,
+                0,
+                "MIDI ParamID {param_id} must not pollute DAW automation lanes"
+            );
+        }
+    }
+
+    // Spot-check normalized value and string round-trip for CC1 and Pitch Bend.
+    let cc1 = crate::graph_contract::encode_midi_param(0, 0, 1).unwrap();
+    let pb =
+        crate::graph_contract::encode_midi_param(0, 0, crate::graph_contract::MIDI_CTRL_PITCH_BEND)
+            .unwrap();
+    assert_eq!(unsafe { controller.getParamNormalized(cc1) }, 0.0);
+    assert_eq!(unsafe { controller.getParamNormalized(pb) }, 0.5);
+    assert_eq!(
+        unsafe { controller.setParamNormalized(cc1, 0.75) },
+        kResultOk
+    );
+    assert!((unsafe { controller.getParamNormalized(cc1) } - 0.75).abs() < 1e-9);
+    let mut text: String128 = [0; 128];
+    assert_eq!(
+        unsafe { controller.getParamStringByValue(cc1, 0.75, &mut text) },
+        kResultOk
+    );
+    let mut parsed = 0.0;
+    assert_eq!(
+        unsafe { controller.getParamValueByString(cc1, text.as_mut_ptr(), &mut parsed) },
+        kResultOk
+    );
+    assert!((parsed - 0.75).abs() < 1e-3);
+
+    // Packaged ("manifold.package") state with state.vst3Bypass=true must sync BYPASS_PARAM_ID in controller.
+    use sha2::{Digest, Sha256};
+    let bundle = "var ManifoldProject = { createProject(){}, restoreProject(){} };";
+    let sha = format!("{:x}", Sha256::digest(bundle.as_bytes()));
+    let mut bypassed_state: serde_json::Value =
+        serde_json::from_slice(crate::graph_contract::DEFAULT_PROJECT).unwrap();
+    bypassed_state["vst3Bypass"] = serde_json::Value::Bool(true);
+    let package_bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "manifold.package",
+        "schemaVersion": 1,
+        "packageId": "test.bypass-sync",
+        "packageVersion": "1.0.0",
+        "control": {
+            "language": "javascript",
+            "format": "iife",
+            "bundle": bundle,
+            "sha256": sha,
+        },
+        "state": bypassed_state,
+    }))
+    .unwrap();
+    let (stream, _) = test_stream(package_bytes);
+    assert_eq!(
+        unsafe { controller.setComponentState(stream.as_ptr()) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe { controller.getParamNormalized(crate::graph_contract::BYPASS_PARAM_ID) },
+        1.0
+    );
+
+    let unbypassed_state: serde_json::Value =
+        serde_json::from_slice(crate::graph_contract::DEFAULT_PROJECT).unwrap();
+    let unbypassed_bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "manifold.package",
+        "schemaVersion": 1,
+        "packageId": "test.bypass-sync",
+        "packageVersion": "1.0.0",
+        "control": {
+            "language": "javascript",
+            "format": "iife",
+            "bundle": bundle,
+            "sha256": sha,
+        },
+        "state": unbypassed_state,
+    }))
+    .unwrap();
+    let (stream_off, _) = test_stream(unbypassed_bytes);
+    assert_eq!(
+        unsafe { controller.setComponentState(stream_off.as_ptr()) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe { controller.getParamNormalized(crate::graph_contract::BYPASS_PARAM_ID) },
+        0.0
+    );
 }

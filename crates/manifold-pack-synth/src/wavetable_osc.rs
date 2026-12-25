@@ -8,8 +8,11 @@
 //! - `8: Custom` wavetable populated via `manifold-node-v1` `receive_resource`
 //!   (`resource::WAVETABLE`, `meta = [frameCount, frameSize]`, flat frame PCM),
 //!   automatically FFT-bandlimited into 8 octave mipmaps off the audio thread.
-//! - 10 phase & amplitude warp modes (`None`, `Bend`, `Sync`, `PWM`,
-//!   `Flip`, `Fold`, `Quantize`, `Asym`, `Mirror`, `AM`) with continuous `warp` (`-1..1`).
+//! - 11 phase & amplitude warp modes (`None`, `Bend`, `Sync`, `PWM`,
+//!   `Flip`, `Fold`, `Quantize`, `Asym`, `Mirror`, `AM`, `Squeeze`) with continuous `warp` (`-1..1`).
+//! - 12 real-time block-rate spectral morphing modes (`None`, `Vocode`, `FormantScale`,
+//!   `HarmonicStretch`, `InharmonicStretch`, `Smear`, `RandomAmp`, `LowPass`, `HighPass`,
+//!   `PhaseDisperse`, `Shepard`, `TimeSkew`) with stereo-modulatable `spectralAmount` (`-1..1`).
 //! - Up to 16-voice stereo unison (`unison`, `detuneCents`, `spread`, `phaseRand`,
 //!   `unisonBlend`, `unisonStack`: `Linear`, `Super`, `Exp`, `Octave`, `Fifth`, `Inv`, `Random`),
 //!   plus deterministic initial `phaseOffset` (`0..1`).
@@ -21,7 +24,7 @@ use manifold_node::oversample::{Decimator2x, Decimator4x};
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
-pub const PARAM_COUNT: usize = 14;
+pub const PARAM_COUNT: usize = 16;
 pub const TABLE_SIZE: usize = 1024;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
 pub const NUM_MIPS: usize = 10;
@@ -29,7 +32,8 @@ pub const BUILTIN_FRAMES: usize = 8;
 pub const BUILTIN_TABLES: usize = 8;
 pub const CUSTOM_TABLE_INDEX: usize = 8;
 pub const NUM_TABLES: usize = 9;
-pub const NUM_WARP_MODES: usize = 10;
+pub const NUM_WARP_MODES: usize = 11;
+pub const NUM_SPECTRAL_MODES: usize = 12;
 pub const NUM_UNISON_STACK_MODES: usize = 7;
 pub const MAX_UNISON: usize = 16;
 pub const MAX_CUSTOM_FRAMES: usize = 256;
@@ -39,7 +43,7 @@ pub const DEFAULTS: [f32; PARAM_COUNT] = [
     0.0,   // 0: table (0..7 built-ins, 8=Custom)
     220.0, // 1: freqHz (15..20000)
     0.0,   // 2: tablePos (0..1 continuous morph across frames)
-    0.0, // 3: warpMode (0=None, 1=Bend, 2=Sync, 3=PWM, 4=Flip, 5=Fold, 6=Quantize, 7=Asym, 8=Mirror, 9=AM)
+    0.0, // 3: warpMode (0=None, 1=Bend, 2=Sync, 3=PWM, 4=Flip, 5=Fold, 6=Quantize, 7=Asym, 8=Mirror, 9=AM, 10=Squeeze)
     0.0, // 4: warp (-1..1)
     1.0, // 5: unison (1..16 voices)
     15.0, // 6: detuneCents (0..100)
@@ -50,6 +54,8 @@ pub const DEFAULTS: [f32; PARAM_COUNT] = [
     0.75, // 11: unisonBlend (0..1 center vs outer voice gain balance)
     0.0, // 12: unisonStack (0=Linear, 1=Super, 2=Exp, 3=Octave, 4=Fifth, 5=Inv, 6=Random)
     0.0, // 13: phaseOffset (0..1 deterministic initial cycle phase offset)
+    0.0, // 14: spectralMode (0=None, 1..=11 spectral frame morphing modes)
+    0.0, // 15: spectralAmount (-1..1 stereo-modulatable spectral morph amount)
 ];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -65,7 +71,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         1 => value.clamp(15.0, 20_000.0),
         2 | 7 | 8 | 11 | 13 => value.clamp(0.0, 1.0),
         3 => value.round().clamp(0.0, (NUM_WARP_MODES - 1) as f32),
-        4 => value.clamp(-1.0, 1.0),
+        4 | 15 => value.clamp(-1.0, 1.0),
         5 => value.round().clamp(1.0, MAX_UNISON as f32),
         6 => value.clamp(0.0, 100.0),
         9 => value.clamp(0.0, 8.0),
@@ -73,6 +79,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
         12 => value
             .round()
             .clamp(0.0, (NUM_UNISON_STACK_MODES - 1) as f32),
+        14 => value.round().clamp(0.0, (NUM_SPECTRAL_MODES - 1) as f32),
         _ => return false,
     };
     true
@@ -603,6 +610,20 @@ fn apply_warp(mode: usize, p: f32, warp: f32, dt: f32) -> (f32, f32) {
             let wp = manifold_node::dsp_math::wrap_unit_f32(raw);
             (wp, 1.0)
         }
+        // 10: Squeeze — smooth rational phase compression toward center 0.5 (warp > 0)
+        // or expansion away from center 0.5 (warp < 0); C1 continuous, exact identity at 0,
+        // odd-symmetric around 0.5 to preserve zero DC.
+        10 => {
+            let u = 2.0 * p - 1.0;
+            let k = 3.5 * w.abs();
+            let u_warped = if w > 0.0 {
+                u * (1.0 + k) / (1.0 + k * u.abs())
+            } else {
+                u / (1.0 + k * (1.0 - u.abs()))
+            };
+            let wp = (0.5 + 0.5 * u_warped).clamp(0.0, 0.999_999_94);
+            (wp, 1.0)
+        }
         _ => (p, 1.0),
     }
 }
@@ -628,6 +649,7 @@ fn warp_slope_stretch(warp_mode: usize, warp: f32) -> f32 {
             (1.0 + alpha) / (1.0 - alpha).max(0.1)
         }
         8 => 1.0 + 3.0 * aw,
+        10 => 1.0 + 3.5 * aw,
         _ => 1.0,
     }
 }
@@ -810,6 +832,352 @@ fn compute_unison_voices(
     (voice_ratio, voice_gain_l, voice_gain_r)
 }
 
+/// Deterministic seeded value in `[0.0, 1.0]` keyed by harmonic bin index for `RandomAmp`.
+#[inline]
+fn deterministic_bin_hash(k: usize) -> f32 {
+    let mut x = (k as u32).wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    (x & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+#[inline(always)]
+fn sample_table_linear(table: &[f32; TABLE_SIZE], phase: f32) -> f32 {
+    let p = phase * TABLE_SIZE as f32;
+    let idx = p as usize;
+    let frac = p - (idx as f32);
+    let i0 = idx & TABLE_MASK;
+    let y0 = table[i0];
+    let y1 = table[(i0 + 1) & TABLE_MASK];
+    y0 + (y1 - y0) * frac
+}
+
+/// Apply one of the 11 active spectral frame morphing modes (`1..=11`) from
+/// positive-frequency input bins `in_re`/`in_im` (`1..TABLE_SIZE/2`) into
+/// `out_re`/`out_im` (`1..=max_harm`). Zero heap allocations.
+fn apply_spectral_morph(
+    mode: usize,
+    amount: f32,
+    max_harm: usize,
+    in_re: &[f32; TABLE_SIZE],
+    in_im: &[f32; TABLE_SIZE],
+    out_re: &mut [f32; TABLE_SIZE / 2],
+    out_im: &mut [f32; TABLE_SIZE / 2],
+) {
+    let half = TABLE_SIZE / 2;
+    let limit = max_harm.clamp(1, half - 1);
+    let amt = amount.clamp(-1.0, 1.0);
+    let abs_amt = amt.abs();
+    out_re.fill(0.0);
+    out_im.fill(0.0);
+
+    match mode {
+        // 1: Vocode — formant/bandpass spectral comb envelope shifted by spectralAmount
+        1 => {
+            let shift = amt * 3.0;
+            for k in 1..=limit {
+                let x = (k as f32).ln() * 2.5 - shift * PI;
+                let comb = 0.5 + 0.5 * x.cos();
+                let env = (1.0 - abs_amt) + abs_amt * (0.08 + 1.6 * comb * comb * comb);
+                out_re[k] = in_re[k] * env;
+                out_im[k] = in_im[k] * env;
+            }
+        }
+        // 2: FormantScale — scale harmonic bin frequencies by 2^(amount * 2) with
+        // linear spectral interpolation & zero-pad/clamp at Nyquist
+        2 => {
+            let scale = 2.0_f32.powf(amt * 2.0);
+            let max_src = (half - 1) as f32;
+            for k in 1..=limit {
+                let src = k as f32 / scale;
+                if src >= 1.0 && src < max_src {
+                    let s0 = src.floor() as usize;
+                    let frac = src - s0 as f32;
+                    let m0 = in_re[s0].hypot(in_im[s0]);
+                    let m1 = in_re[s0 + 1].hypot(in_im[s0 + 1]);
+                    let mag = m0 + (m1 - m0) * frac;
+                    let cur_mag = in_re[k].hypot(in_im[k]);
+                    let (cos_p, sin_p) = if cur_mag > 1e-7 {
+                        (in_re[k] / cur_mag, in_im[k] / cur_mag)
+                    } else if m0 > 1e-7 {
+                        (in_re[s0] / m0, in_im[s0] / m0)
+                    } else {
+                        (0.0, -1.0)
+                    };
+                    out_re[k] = mag * cos_p;
+                    out_im[k] = mag * sin_p;
+                }
+            }
+        }
+        // 3: HarmonicStretch — shift harmonic bin indices proportionally
+        // k' = k * (1 + amount * 0.5)
+        3 => {
+            let ratio = (1.0 + amt * 0.5).max(0.25);
+            for k in 1..half {
+                let r = in_re[k];
+                let im = in_im[k];
+                if r == 0.0 && im == 0.0 {
+                    continue;
+                }
+                let dst = k as f32 * ratio;
+                let d0 = dst.floor() as usize;
+                let frac = dst - d0 as f32;
+                if d0 >= 1 && d0 <= limit {
+                    let w0 = 1.0 - frac;
+                    out_re[d0] += r * w0;
+                    out_im[d0] += im * w0;
+                }
+                if d0 < limit {
+                    out_re[d0 + 1] += r * frac;
+                    out_im[d0 + 1] += im * frac;
+                }
+            }
+        }
+        // 4: InharmonicStretch — stretch upper partials quadratically
+        // k' = k * (1 + amount * 0.002 * k) for metallic/bell inharmonicity
+        4 => {
+            for k in 1..half {
+                let r = in_re[k];
+                let im = in_im[k];
+                if r == 0.0 && im == 0.0 {
+                    continue;
+                }
+                let kf = k as f32;
+                let dst = kf * (1.0 + amt * 0.002 * kf).max(0.25);
+                let d0 = dst.floor() as usize;
+                let frac = dst - d0 as f32;
+                if d0 >= 1 && d0 <= limit {
+                    let w0 = 1.0 - frac;
+                    out_re[d0] += r * w0;
+                    out_im[d0] += im * w0;
+                }
+                if d0 < limit {
+                    out_re[d0 + 1] += r * frac;
+                    out_im[d0 + 1] += im * frac;
+                }
+            }
+        }
+        // 5: Smear — blur/diffuse spectral magnitudes across neighboring bins
+        // while preserving phase continuity
+        5 => {
+            let radius = ((abs_amt * 12.0).round() as usize).max(usize::from(abs_amt > 1e-4));
+            if radius == 0 {
+                out_re[1..=limit].copy_from_slice(&in_re[1..=limit]);
+                out_im[1..=limit].copy_from_slice(&in_im[1..=limit]);
+            } else {
+                let inv_r = 1.0 / (radius as f32 + 1.0);
+                for k in 1..=limit {
+                    let lo = k.saturating_sub(radius).max(1);
+                    let hi = (k + radius).min(limit);
+                    let mut sum_mag = 0.0f32;
+                    let mut sum_w = 0.0f32;
+                    for j in lo..=hi {
+                        let dist = j.abs_diff(k) as f32;
+                        let w = 1.0 - dist * inv_r;
+                        sum_mag += in_re[j].hypot(in_im[j]) * w;
+                        sum_w += w;
+                    }
+                    let orig_mag = in_re[k].hypot(in_im[k]);
+                    let blurred = sum_mag / sum_w.max(1e-6);
+                    let mag = orig_mag + (blurred - orig_mag) * abs_amt;
+                    let (cos_p, sin_p) = if orig_mag > 1e-7 {
+                        (in_re[k] / orig_mag, in_im[k] / orig_mag)
+                    } else {
+                        (0.0, -1.0)
+                    };
+                    out_re[k] = mag * cos_p;
+                    out_im[k] = mag * sin_p;
+                }
+            }
+        }
+        // 6: RandomAmp — deterministic seeded per-bin amplitude comb (zero block jitter)
+        6 => {
+            for k in 1..=limit {
+                let seed = deterministic_bin_hash(k);
+                let phase = seed * TAU + amt * PI * 3.0;
+                let c = 0.5 + 0.5 * phase.cos();
+                let g = (1.0 - abs_amt) + abs_amt * (c * c * 1.8);
+                out_re[k] = in_re[k] * g;
+                out_im[k] = in_im[k] * g;
+            }
+        }
+        // 7: LowPass — steep spectral lowpass sweep across harmonics
+        7 => {
+            let cut_norm = (1.0 - abs_amt).clamp(0.0, 1.0);
+            let cutoff = 1.0 + ((limit as f32).powf(cut_norm) - 1.0).max(0.0);
+            let res_width = (cutoff * 0.2).max(1.0);
+            for k in 1..=limit {
+                let g = if abs_amt < 1e-4 {
+                    1.0
+                } else {
+                    let r = k as f32 / cutoff.max(1.0);
+                    let r2 = r * r;
+                    let r6 = r2 * r2 * r2;
+                    let lp = 1.0 / (1.0 + r6 * r6);
+                    let res = if amt < 0.0 {
+                        0.75 * abs_amt * (-((k as f32 - cutoff) / res_width).powi(2)).exp()
+                    } else {
+                        0.0
+                    };
+                    lp + res
+                };
+                out_re[k] = in_re[k] * g;
+                out_im[k] = in_im[k] * g;
+            }
+        }
+        // 8: HighPass — steep spectral highpass sweep suppressing low harmonics
+        8 => {
+            let hi_limit = (limit as f32 * 0.5).max(2.0);
+            let cutoff = if abs_amt < 1e-4 {
+                0.0
+            } else {
+                hi_limit.powf(abs_amt)
+            };
+            let res_width = (cutoff * 0.2).max(1.0);
+            for k in 1..=limit {
+                let g = if cutoff <= 0.5 {
+                    1.0
+                } else {
+                    let r = k as f32 / cutoff;
+                    let r2 = r * r;
+                    let r6 = r2 * r2 * r2;
+                    let r12 = r6 * r6;
+                    let hp = r12 / (1.0 + r12);
+                    let res = if amt < 0.0 {
+                        0.75 * abs_amt * (-((k as f32 - cutoff) / res_width).powi(2)).exp()
+                    } else {
+                        0.0
+                    };
+                    hp + res
+                };
+                out_re[k] = in_re[k] * g;
+                out_im[k] = in_im[k] * g;
+            }
+        }
+        // 9: PhaseDisperse — quadratic allpass harmonic phase dispersion
+        // preserves magnitude spectrum identically while altering waveform crest factor
+        9 => {
+            let coeff = amt * PI / 32.0;
+            for k in 1..=limit {
+                let kf = k as f32;
+                let (s, c) = (coeff * kf * kf).sin_cos();
+                out_re[k] = in_re[k] * c - in_im[k] * s;
+                out_im[k] = in_re[k] * s + in_im[k] * c;
+            }
+        }
+        // 10: Shepard — octave-doubling / Shepard harmonic weighting
+        10 => {
+            let shift = amt * 4.0;
+            let env_center = 2.5 + amt * 2.0;
+            for k in 1..=limit {
+                let oct = (k as f32).log2();
+                let oct_comb = 0.5 + 0.5 * (TAU * (oct - shift)).cos();
+                let shepard_env = (-0.18 * (oct - env_center).powi(2)).exp();
+                let g = (1.0 - abs_amt)
+                    + abs_amt * (0.1 + 1.8 * oct_comb * oct_comb * (0.35 + 0.65 * shepard_env));
+                out_re[k] = in_re[k] * g;
+                out_im[k] = in_im[k] * g;
+            }
+        }
+        // 11: TimeSkew — frequency-dependent logarithmic group-delay phase skew
+        11 => {
+            let coeff = amt * PI / 12.0;
+            for k in 1..=limit {
+                let kf = k as f32;
+                let (s, c) = (coeff * kf * kf.ln()).sin_cos();
+                out_re[k] = in_re[k] * c - in_im[k] * s;
+                out_im[k] = in_re[k] * s + in_im[k] * c;
+            }
+        }
+        _ => {
+            out_re[1..=limit].copy_from_slice(&in_re[1..=limit]);
+            out_im[1..=limit].copy_from_slice(&in_im[1..=limit]);
+        }
+    }
+}
+
+/// Pre-allocated ping-pong spectral morph buffers (zero heap allocation in `process`).
+struct SpectralState {
+    tables: [[f32; TABLE_SIZE]; 2],
+    active_buf: usize,
+    xfade_rem: usize,
+    xfade_total: usize,
+    fft_re: [f32; TABLE_SIZE],
+    fft_im: [f32; TABLE_SIZE],
+    out_re: [f32; TABLE_SIZE / 2],
+    out_im: [f32; TABLE_SIZE / 2],
+    valid: bool,
+    last_table_idx: usize,
+    last_table_pos: f32,
+    last_mode: usize,
+    last_amount: f32,
+    last_max_harm: usize,
+    last_custom_gen: u64,
+}
+
+impl SpectralState {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            tables: [[0.0; TABLE_SIZE]; 2],
+            active_buf: 0,
+            xfade_rem: 0,
+            xfade_total: 0,
+            fft_re: [0.0; TABLE_SIZE],
+            fft_im: [0.0; TABLE_SIZE],
+            out_re: [0.0; TABLE_SIZE / 2],
+            out_im: [0.0; TABLE_SIZE / 2],
+            valid: false,
+            last_table_idx: usize::MAX,
+            last_table_pos: -1.0,
+            last_mode: 0,
+            last_amount: 0.0,
+            last_max_harm: 0,
+            last_custom_gen: 0,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.active_buf = 0;
+        self.xfade_rem = 0;
+        self.xfade_total = 0;
+        self.valid = false;
+        self.last_table_idx = usize::MAX;
+        self.last_table_pos = -1.0;
+        self.last_mode = 0;
+        self.last_amount = 0.0;
+        self.last_max_harm = 0;
+    }
+
+    /// In-place state copy with zero heap allocations.
+    fn copy_from(&mut self, other: &Self) {
+        self.tables = other.tables;
+        self.active_buf = other.active_buf;
+        self.xfade_rem = other.xfade_rem;
+        self.xfade_total = other.xfade_total;
+        self.valid = other.valid;
+        self.last_table_idx = other.last_table_idx;
+        self.last_table_pos = other.last_table_pos;
+        self.last_mode = other.last_mode;
+        self.last_amount = other.last_amount;
+        self.last_max_harm = other.last_max_harm;
+        self.last_custom_gen = other.last_custom_gen;
+    }
+
+    #[inline(always)]
+    fn sample_with_mix(&self, phase: f32, mix: f32) -> f32 {
+        let cur = sample_table_linear(&self.tables[self.active_buf], phase);
+        if mix < 1.0 {
+            let prev = sample_table_linear(&self.tables[1 - self.active_buf], phase);
+            prev + (cur - prev) * mix
+        } else {
+            cur
+        }
+    }
+}
+
 struct CustomSource {
     frame_count: usize,
     frame_size: usize,
@@ -827,10 +1195,13 @@ pub struct WavetableOsc {
     pm_index: f32,
     level: f32,
     unison_blend: f32,
+    spectral_amount: f32,
     smooth: f32,
     phases: [f64; MAX_UNISON],
     custom_table: Option<Wavetable>,
     custom_source: Option<CustomSource>,
+    custom_gen: u64,
+    spectral: Box<SpectralState>,
     decimator2: Decimator2x,
     decimator4: Decimator4x,
     prev_pm: f32,
@@ -864,10 +1235,13 @@ impl WavetableOsc {
             pm_index: target[9],
             level: target[10],
             unison_blend: target[11],
+            spectral_amount: target[15],
             smooth,
             phases: [0.0; MAX_UNISON],
             custom_table: None,
             custom_source: None,
+            custom_gen: 0,
+            spectral: SpectralState::new(),
             decimator2: Decimator2x::new(),
             decimator4: Decimator4x::new(),
             prev_pm: 0.0,
@@ -929,6 +1303,7 @@ impl WavetableOsc {
             frame_size,
             data: data[..total].to_vec(),
         });
+        self.custom_gen = self.custom_gen.wrapping_add(1);
         true
     }
 
@@ -1025,6 +1400,8 @@ impl WavetableOsc {
         self.pm_index = self.target[9];
         self.level = self.target[10];
         self.unison_blend = self.target[11];
+        self.spectral_amount = self.target[15];
+        self.spectral.reset();
         self.decimator2.reset();
         self.decimator4.reset();
         self.prev_pm = 0.0;
@@ -1048,6 +1425,8 @@ impl WavetableOsc {
         self.pm_index = previous.pm_index;
         self.level = previous.level;
         self.unison_blend = previous.unison_blend;
+        self.spectral_amount = previous.spectral_amount;
+        self.spectral.copy_from(&previous.spectral);
         self.decimator2 = previous.decimator2.clone();
         self.decimator4 = previous.decimator4.clone();
         self.prev_pm = previous.prev_pm;
@@ -1058,10 +1437,154 @@ impl WavetableOsc {
         true
     }
 
+    /// Recompute the ping-pong spectral frame buffer once per block when dirty.
+    /// Zero heap allocations, zero locks.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_spectral_block(
+        &mut self,
+        table_idx: usize,
+        spectral_mode: usize,
+        warp_mode: usize,
+        os_factor: u8,
+        voice_ratio: &[f32; MAX_UNISON],
+        unison: usize,
+        frames: usize,
+    ) {
+        let max_ratio = voice_ratio[..unison].iter().copied().fold(1.0f32, f32::max);
+        let warp_stretch = warp_slope_stretch(warp_mode, self.warp);
+        let eval_sr = self.sample_rate * f32::from(os_factor);
+        let max_freq = (self.freq_hz * max_ratio * warp_stretch).clamp(15.0, eval_sr * 0.45);
+        let max_harm =
+            (((eval_sr * 0.45) / max_freq).floor() as usize).clamp(1, TABLE_SIZE / 2 - 1);
+
+        let dirty = !self.spectral.valid
+            || self.spectral.last_table_idx != table_idx
+            || self.spectral.last_mode != spectral_mode
+            || self.spectral.last_max_harm != max_harm
+            || self.spectral.last_custom_gen != self.custom_gen
+            || (self.spectral.last_table_pos - self.table_pos).abs() > 1e-4
+            || (self.spectral.last_amount - self.spectral_amount).abs() > 1e-4;
+        if !dirty {
+            return;
+        }
+
+        let bank = builtin_bank();
+        let wt: &Wavetable = if table_idx == CUSTOM_TABLE_INDEX {
+            self.custom_table.as_ref().unwrap_or(&bank.tables[0])
+        } else {
+            &bank.tables[table_idx.min(BUILTIN_TABLES - 1)]
+        };
+        let frame_count = wt.frames.len();
+        if frame_count == 0 {
+            return;
+        }
+        let (f0, f1, ffrac) = if frame_count <= 1 {
+            (0, 0, 0.0)
+        } else {
+            let pos = self.table_pos.clamp(0.0, 1.0) * (frame_count - 1) as f32;
+            let a = (pos.floor() as usize).min(frame_count - 1);
+            let frac = pos - a as f32;
+            let b = if frac < 0.005 {
+                a
+            } else {
+                (a + 1).min(frame_count - 1)
+            };
+            (a, b, frac)
+        };
+
+        let sp = &mut *self.spectral;
+        let m0 = &wt.frames[f0].mips[0];
+        let mut src_peak = 0.0f32;
+        if f0 == f1 {
+            sp.fft_re.copy_from_slice(m0);
+            for &s in m0 {
+                src_peak = src_peak.max(s.abs());
+            }
+        } else {
+            let m1 = &wt.frames[f1].mips[0];
+            for ((dst, &a), &b) in sp.fft_re.iter_mut().zip(m0.iter()).zip(m1.iter()) {
+                let v = a + (b - a) * ffrac;
+                *dst = v;
+                src_peak = src_peak.max(v.abs());
+            }
+        }
+        sp.fft_im.fill(0.0);
+
+        fft_radix2(&mut sp.fft_re, &mut sp.fft_im, false);
+        apply_spectral_morph(
+            spectral_mode,
+            self.spectral_amount,
+            max_harm,
+            &sp.fft_re,
+            &sp.fft_im,
+            &mut sp.out_re,
+            &mut sp.out_im,
+        );
+
+        // Reconstruct Hermitian-symmetric bandlimited spectrum (DC = 0, Nyquist = 0).
+        sp.fft_re.fill(0.0);
+        sp.fft_im.fill(0.0);
+        let taper_start = (max_harm * 3) / 4;
+        let apply_taper = max_harm < TABLE_SIZE / 2 - 1 && max_harm > 4;
+        for k in 1..=max_harm {
+            let sigma = if apply_taper && k > taper_start {
+                let t = (k - taper_start) as f32 / (max_harm - taper_start) as f32;
+                0.5 * (1.0 + (PI * t).cos())
+            } else {
+                1.0
+            };
+            let hr = sp.out_re[k] * sigma;
+            let hi = sp.out_im[k] * sigma;
+            sp.fft_re[k] = hr;
+            sp.fft_im[k] = hi;
+            sp.fft_re[TABLE_SIZE - k] = hr;
+            sp.fft_im[TABLE_SIZE - k] = -hi;
+        }
+        fft_radix2(&mut sp.fft_re, &mut sp.fft_im, true);
+
+        let peak = sp.fft_re.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        let scale = if peak < 1e-5 {
+            0.0
+        } else if matches!(spectral_mode, 9 | 11) {
+            // Phase-only modes preserve exact harmonic magnitudes (only guard extreme spikes).
+            if peak > 2.5 { 2.5 / peak } else { 1.0 }
+        } else if matches!(spectral_mode, 7 | 8) {
+            // Spectral filters preserve natural passband gain (only guard resonant peaks).
+            if peak > 1.25 { 1.25 / peak } else { 1.0 }
+        } else {
+            // Energy-reshaping modes stay safely normalized near source peak.
+            let target_peak = src_peak.clamp(0.5, 1.0);
+            (target_peak / peak).min(4.0)
+        };
+
+        if sp.valid {
+            sp.active_buf = 1 - sp.active_buf;
+            sp.xfade_total = frames.clamp(1, 64);
+            sp.xfade_rem = sp.xfade_total;
+        } else {
+            sp.active_buf = 0;
+            sp.xfade_total = 0;
+            sp.xfade_rem = 0;
+        }
+        let dst = &mut sp.tables[sp.active_buf];
+        for (slot, &val) in dst.iter_mut().zip(sp.fft_re.iter()) {
+            *slot = (val * scale).clamp(-2.5, 2.5);
+        }
+
+        sp.valid = true;
+        sp.last_table_idx = table_idx;
+        sp.last_table_pos = self.table_pos;
+        sp.last_mode = spectral_mode;
+        sp.last_amount = self.spectral_amount;
+        sp.last_max_harm = max_harm;
+        sp.last_custom_gen = self.custom_gen;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn transition_oversample(
         &mut self,
         table_idx: usize,
+        spectral_mode: usize,
         old_os: u8,
         new_os: u8,
         unison: usize,
@@ -1176,7 +1699,9 @@ impl WavetableOsc {
                             self.phases[v] as f32
                         };
                         let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
-                        let sample = if frame_count == 0 {
+                        let sample = if spectral_mode != 0 && self.spectral.valid {
+                            self.spectral.sample_with_mix(wp, 1.0) * win
+                        } else if frame_count == 0 {
                             (TAU * wp).sin() * win
                         } else {
                             wt.sample_precomputed(
@@ -1218,7 +1743,9 @@ impl WavetableOsc {
                             self.phases[v] as f32
                         };
                         let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
-                        let sample = if frame_count == 0 {
+                        let sample = if spectral_mode != 0 && self.spectral.valid {
+                            self.spectral.sample_with_mix(wp, 1.0) * win
+                        } else if frame_count == 0 {
                             (TAU * wp).sin() * win
                         } else {
                             wt.sample_precomputed(
@@ -1253,6 +1780,7 @@ impl WavetableOsc {
         let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
         let unison = (self.target[5].round() as usize).clamp(1, MAX_UNISON);
         let unison_stack = (self.target[12].round() as usize).min(NUM_UNISON_STACK_MODES - 1);
+        let spectral_mode = (self.target[14].round() as usize).min(NUM_SPECTRAL_MODES - 1);
 
         let inv_sr = 1.0 / f64::from(self.sample_rate);
         let inv_tau = 1.0 / TAU;
@@ -1263,6 +1791,7 @@ impl WavetableOsc {
         self.detune_cents += (self.target[6] - self.detune_cents) * block_smooth;
         self.spread += (self.target[7] - self.spread) * block_smooth;
         self.unison_blend += (self.target[11] - self.unison_blend) * block_smooth;
+        self.spectral_amount += (self.target[15] - self.spectral_amount) * block_smooth;
         let (voice_ratio, voice_gain_l, voice_gain_r) = compute_unison_voices(
             unison,
             self.detune_cents,
@@ -1320,10 +1849,26 @@ impl WavetableOsc {
         } else {
             1
         };
+        if spectral_mode == 0 {
+            self.spectral.valid = false;
+            self.spectral.xfade_rem = 0;
+        } else {
+            self.prepare_spectral_block(
+                table_idx,
+                spectral_mode,
+                warp_mode,
+                os_factor,
+                &voice_ratio,
+                unison,
+                frames,
+            );
+        }
+        let use_spectral = spectral_mode != 0 && self.spectral.valid;
         if os_factor != self.last_os_factor {
             let old_os = self.last_os_factor;
             self.transition_oversample(
                 table_idx,
+                spectral_mode,
                 old_os,
                 os_factor,
                 unison,
@@ -1423,12 +1968,32 @@ impl WavetableOsc {
             let pm_mono = 0.5 * (pm_l + pm_r) * self.pm_index * inv_tau;
             let am_cur = [sanitize_am_sample(pm_l), sanitize_am_sample(pm_r)];
             let gain = self.level;
+            let spectral_mix = if use_spectral && self.spectral.xfade_rem > 0 {
+                let done = self.spectral.xfade_total - self.spectral.xfade_rem + 1;
+                self.spectral.xfade_rem -= 1;
+                done as f32 / self.spectral.xfade_total as f32
+            } else {
+                1.0
+            };
 
             match os_factor {
                 1 => {
                     let mut acc_l = 0.0f32;
                     let mut acc_r = 0.0f32;
-                    if frame_count == 0 {
+                    if use_spectral {
+                        for v in 0..unison {
+                            let sample = self
+                                .spectral
+                                .sample_with_mix(self.phases[v] as f32, spectral_mix);
+                            acc_l += sample * voice_gain_l[v];
+                            acc_r += sample * voice_gain_r[v];
+                            let mut ph = self.phases[v] + voice_inc[v];
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                            self.phases[v] = ph;
+                        }
+                    } else if frame_count == 0 {
                         for v in 0..unison {
                             let sample = (TAU * self.phases[v] as f32).sin();
                             acc_l += sample * voice_gain_l[v];
@@ -1488,11 +2053,15 @@ impl WavetableOsc {
                                 self.phases[v] as f32
                             };
                             let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
-                            let sample = wt.sample_precomputed(
-                                wp,
-                                (f0, f1, ffrac),
-                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
-                            ) * win;
+                            let sample = if use_spectral {
+                                self.spectral.sample_with_mix(wp, spectral_mix) * win
+                            } else {
+                                wt.sample_precomputed(
+                                    wp,
+                                    (f0, f1, ffrac),
+                                    (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                                ) * win
+                            };
                             acc_l += sample * voice_gain_l[v];
                             acc_r += sample * voice_gain_r[v];
                             let mut ph = self.phases[v] + voice_inc[v];
@@ -1536,11 +2105,15 @@ impl WavetableOsc {
                                 self.phases[v] as f32
                             };
                             let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
-                            let sample = wt.sample_precomputed(
-                                wp,
-                                (f0, f1, ffrac),
-                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
-                            ) * win;
+                            let sample = if use_spectral {
+                                self.spectral.sample_with_mix(wp, spectral_mix) * win
+                            } else {
+                                wt.sample_precomputed(
+                                    wp,
+                                    (f0, f1, ffrac),
+                                    (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                                ) * win
+                            };
                             acc_l += sample * voice_gain_l[v];
                             acc_r += sample * voice_gain_r[v];
                             let mut ph = self.phases[v] + voice_inc[v];
@@ -2499,5 +3072,203 @@ mod tests {
         assert!(stereo_diff_rms(&inv_l[2048..], &lin_l[2048..]) > 0.05);
         assert!(stereo_diff_rms(&rnd_l[2048..], &lin_l[2048..]) > 0.05);
         assert!(stereo_diff_rms(&inv_l[2048..], &rnd_l[2048..]) > 0.05);
+    }
+
+    #[test]
+    fn squeeze_warp_mode_10_identity_and_harmonic_balance() {
+        let sr = 48_000.0;
+        let n = 8192;
+        let freq = 220.0f32;
+
+        let mut base_init = DEFAULTS;
+        base_init[0] = 0.0; // BasicShapes
+        base_init[1] = freq;
+        base_init[2] = 0.0; // Pure sine
+        base_init[10] = 1.0;
+
+        let mut ref_osc = WavetableOsc::new(sr, base_init);
+        let (mut ref_l, mut ref_r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        ref_osc.process_planar(None, [&mut ref_l, &mut ref_r]);
+
+        // Identity at warp == 0.0
+        let mut id_init = base_init;
+        id_init[3] = 10.0; // Squeeze
+        id_init[4] = 0.0;
+        let mut id_osc = WavetableOsc::new(sr, id_init);
+        let (mut id_l, mut id_r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        id_osc.process_planar(None, [&mut id_l, &mut id_r]);
+        let max_diff = id_l
+            .iter()
+            .zip(ref_l.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-6,
+            "Squeeze (10) must be exact identity at warp == 0: max_diff={max_diff}"
+        );
+
+        // Positive (compress toward 0.5) & negative (expand away from 0.5) alter harmonics & stay DC-clean
+        let render_sq = |w: f32| -> Vec<f32> {
+            let mut init = base_init;
+            init[3] = 10.0;
+            init[4] = w;
+            let mut osc = WavetableOsc::new(sr, init);
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            osc.process_planar(None, [&mut l, &mut r]);
+            assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+            l
+        };
+        let pos_l = render_sq(0.75);
+        let neg_l = render_sq(-0.75);
+        let pos_h1 = dft_mag(&pos_l[2048..], freq, sr);
+        let pos_h3 = dft_mag(&pos_l[2048..], freq * 3.0, sr);
+        let neg_h1 = dft_mag(&neg_l[2048..], freq, sr);
+        let neg_h3 = dft_mag(&neg_l[2048..], freq * 3.0, sr);
+        assert!(
+            pos_h3 > pos_h1 * 0.12 && neg_h3 > neg_h1 * 0.12,
+            "Squeeze warp must generate strong 3rd harmonic on sine: pos=({pos_h1},{pos_h3}), neg=({neg_h1},{neg_h3})"
+        );
+        assert!(
+            stereo_diff_rms(&pos_l[2048..], &neg_l[2048..]) > 0.15,
+            "Positive and negative Squeeze must produce distinct waveforms"
+        );
+        for (label, buf) in [("pos", &pos_l), ("neg", &neg_l)] {
+            let tail = &buf[4096..];
+            let mean = tail.iter().copied().sum::<f32>() / tail.len() as f32;
+            assert!(mean.abs() < 0.02, "Squeeze {label} leaked DC: mean={mean}");
+        }
+    }
+
+    #[test]
+    fn spectral_mode_zero_is_bit_identical_and_all_11_modes_are_valid_and_distinct() {
+        let sr = 48_000.0;
+        let n = 8192;
+        let freq = 220.0f32;
+
+        // 1. spectralMode == 0 is bit-identical fast path regardless of spectralAmount
+        let mut dry_init = DEFAULTS;
+        dry_init[0] = 0.0; // BasicShapes
+        dry_init[1] = freq;
+        dry_init[2] = 0.5; // Sawtooth
+        dry_init[10] = 1.0;
+        dry_init[14] = 0.0; // None
+        dry_init[15] = 0.0;
+        let mut dry_osc = WavetableOsc::new(sr, dry_init);
+        let (mut dry_l, mut dry_r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        dry_osc.process_planar(None, [&mut dry_l, &mut dry_r]);
+
+        let mut dry_amt_init = dry_init;
+        dry_amt_init[15] = 0.85;
+        let mut dry_amt_osc = WavetableOsc::new(sr, dry_amt_init);
+        let (mut da_l, mut da_r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        dry_amt_osc.process_planar(None, [&mut da_l, &mut da_r]);
+        assert_eq!(dry_l, da_l, "spectralMode=0 must be bit-identical");
+        assert_eq!(dry_r, da_r, "spectralMode=0 must be bit-identical");
+
+        // 2. All 11 active modes (1..=11) produce finite, non-silent, DC-clean, distinct outputs
+        let mut outputs: Vec<Vec<f32>> = Vec::with_capacity(NUM_SPECTRAL_MODES);
+        outputs.push(dry_l.clone());
+        for mode in 1..NUM_SPECTRAL_MODES {
+            let mut init = dry_init;
+            init[14] = mode as f32;
+            init[15] = 0.65;
+            let mut osc = WavetableOsc::new(sr, init);
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            osc.process_planar(None, [&mut l, &mut r]);
+            assert!(
+                l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()),
+                "Spectral mode {mode} produced non-finite output"
+            );
+            let tail = &l[2048..];
+            let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+            let mean = tail.iter().copied().sum::<f32>() / tail.len() as f32;
+            assert!(
+                rms > 0.03,
+                "Spectral mode {mode} was silent or too quiet: rms={rms}"
+            );
+            assert!(
+                mean.abs() < 0.02,
+                "Spectral mode {mode} leaked DC: mean={mean}"
+            );
+            let diff = stereo_diff_rms(tail, &dry_l[2048..]);
+            assert!(
+                diff > 0.02,
+                "Spectral mode {mode} must differ from dry sawtooth: diff={diff}"
+            );
+            outputs.push(l);
+        }
+
+        // 3. LowPass (7) strongly attenuates high harmonics while preserving fundamental
+        let dry_h1 = dft_mag(&dry_l[2048..], freq, sr);
+        let dry_h16 = dft_mag(&dry_l[2048..], freq * 16.0, sr);
+        let lp_h1 = dft_mag(&outputs[7][2048..], freq, sr);
+        let lp_h16 = dft_mag(&outputs[7][2048..], freq * 16.0, sr);
+        assert!(
+            lp_h1 > dry_h1 * 0.6 && lp_h16 < dry_h16 * 0.15,
+            "LowPass must preserve fundamental and attenuate 16th harmonic: dry=({dry_h1},{dry_h16}), lp=({lp_h1},{lp_h16})"
+        );
+
+        // 4. HighPass (8) strongly attenuates fundamental while preserving upper harmonics
+        let hp_h1 = dft_mag(&outputs[8][2048..], freq, sr);
+        let hp_h24 = dft_mag(&outputs[8][2048..], freq * 24.0, sr);
+        assert!(
+            hp_h1 < dry_h1 * 0.05 && hp_h24 > hp_h1 * 4.0,
+            "HighPass must suppress fundamental and pass upper harmonics: hp_h1={hp_h1}, hp_h24={hp_h24}, dry_h1={dry_h1}"
+        );
+
+        // 5. PhaseDisperse (9) preserves harmonic magnitude spectrum while changing crest factor
+        let pd_tail = &outputs[9][2048..];
+        let dry_tail = &dry_l[2048..];
+        for h in 1..=6 {
+            let m_dry = dft_mag(dry_tail, freq * h as f32, sr);
+            let m_pd = dft_mag(pd_tail, freq * h as f32, sr);
+            let rel_err = (m_pd - m_dry).abs() / m_dry.max(1e-5);
+            assert!(
+                rel_err < 0.03,
+                "PhaseDisperse altered harmonic {h} magnitude: dry={m_dry}, pd={m_pd} (err={rel_err})"
+            );
+        }
+        let crest = |buf: &[f32]| -> f32 {
+            let peak = buf.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
+            peak / rms.max(1e-6)
+        };
+        let dry_crest = crest(dry_tail);
+        let pd_crest = crest(pd_tail);
+        assert!(
+            (pd_crest - dry_crest).abs() > 0.1,
+            "PhaseDisperse must alter waveform crest factor: dry={dry_crest}, pd={pd_crest}"
+        );
+
+        // 6. TimeSkew (11) differs from PhaseDisperse (9)
+        assert!(
+            stereo_diff_rms(&outputs[11][2048..], &outputs[9][2048..]) > 0.05,
+            "TimeSkew (11) must differ from PhaseDisperse (9)"
+        );
+
+        // 7. Sweeping spectralAmount across small blocks stays smooth and click-free
+        // (test on sine-triangle blend frame 1 where natural sample-to-sample slope is < 0.03)
+        let mut sweep_init = dry_init;
+        sweep_init[2] = 1.0 / 7.0; // Frame 1 (pure sine/triangle, no saw edge)
+        sweep_init[14] = 9.0; // PhaseDisperse
+        sweep_init[15] = 0.0;
+        let mut sweep_osc = WavetableOsc::new(sr, sweep_init);
+        let mut rendered = Vec::with_capacity(32 * 64);
+        for blk in 0..32 {
+            let target_amt = (blk as f32 / 31.0) * 0.9;
+            assert!(sweep_osc.set_parameter(15, target_amt));
+            let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+            sweep_osc.process_planar(None, [&mut l, &mut r]);
+            rendered.extend_from_slice(&l);
+        }
+        assert!(rendered.iter().all(|s| s.is_finite()));
+        let max_jump = rendered
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_jump < 0.06,
+            "Sweeping spectralAmount caused excessive discontinuity: max_jump={max_jump}"
+        );
     }
 }
