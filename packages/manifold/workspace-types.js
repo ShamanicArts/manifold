@@ -35,7 +35,10 @@ const EQ_CURVES = [
   'High pass',
   'Notch',
   'Band pass',
+  'Tilt shelf',
 ];
+const EQ_PLACEMENTS = ['Stereo', 'Left', 'Right', 'Mid', 'Side'];
+const EQ_SLOPES = ['12 dB/oct', '24 dB/oct', '48 dB/oct'];
 const EQ_PARAMETERS = Array.from({ length: 8 }, (_, band) => [
   { id: band * 5, label: `Band ${band + 1} on`, choices: ['Off', 'On'] },
   { id: band * 5 + 1, label: `Band ${band + 1} curve`, choices: EQ_CURVES },
@@ -47,6 +50,16 @@ const EQ_PARAMETERS = Array.from({ length: 8 }, (_, band) => [
   .concat([
     { id: 40, label: 'Output dB' },
     { id: 41, label: 'Mix' },
+    ...Array.from({ length: 8 }, (_, band) => ({
+      id: 42 + band,
+      label: `Band ${band + 1} placement`,
+      choices: EQ_PLACEMENTS,
+    })),
+    ...Array.from({ length: 8 }, (_, band) => ({
+      id: 50 + band,
+      label: `Band ${band + 1} slope`,
+      choices: EQ_SLOPES,
+    })),
   ]);
 const NODE_PRESENTATION = {
   ...ADDITIONAL_NODES,
