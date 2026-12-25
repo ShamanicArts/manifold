@@ -14,6 +14,7 @@ impl GraphDescription {
             &NodeRegistry::new(),
             CompileLimits::default(),
             &ModulationConfig::default(),
+            None,
         )
     }
 
@@ -31,6 +32,7 @@ impl GraphDescription {
             &NodeRegistry::new(),
             CompileLimits::default(),
             &ModulationConfig::default(),
+            None,
         )
     }
 
@@ -52,6 +54,7 @@ impl GraphDescription {
             &NodeRegistry::new(),
             CompileLimits::default(),
             &ModulationConfig::default(),
+            None,
         )
     }
 
@@ -142,6 +145,37 @@ impl GraphDescription {
             registry,
             limits,
             modulation,
+            None,
+        )
+    }
+
+    /// Choose a latency reference for each explicit output bus. All lanes on
+    /// buses assigned the same group ID align to the greatest declared path
+    /// latency in that group. A `None` entry preserves raw taps for monitoring.
+    /// The slice must contain exactly one entry per output bus in layout order.
+    /// Other compile methods align each declared bus independently.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_output_groups(
+        &self,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+        layout: &IoLayout,
+        registry: &NodeRegistry,
+        limits: CompileLimits,
+        modulation: &ModulationConfig,
+        groups: &[Option<usize>],
+    ) -> Result<ExecutionPlan, GraphError> {
+        layout.validate(self)?;
+        self.compile_inner(
+            sample_rate,
+            max_frames,
+            patchable,
+            Some(layout),
+            registry,
+            limits,
+            modulation,
+            Some(groups),
         )
     }
 
@@ -155,6 +189,7 @@ impl GraphDescription {
         registry: &NodeRegistry,
         limits: CompileLimits,
         modulation: &ModulationConfig,
+        output_groups: Option<&[Option<usize>]>,
     ) -> Result<ExecutionPlan, GraphError> {
         const MAX_SAMPLE_RATE: f32 = 1_000_000.0;
         const MAX_BLOCK_FRAMES: usize = 1_048_576;
@@ -527,22 +562,13 @@ impl GraphDescription {
                     if let Some((src, _)) = nodes[index].sources[port] {
                         let delta = arrival.saturating_sub(node_latencies[src]);
                         if delta > 0 {
-                            let bytes = DelayAligner::required_bytes(channels, delta, max_frames)
-                                .ok_or(GraphError::ResourceSizeOverflow)?;
-                            let next_total = pdc_bytes
-                                .checked_add(bytes)
-                                .ok_or(GraphError::ResourceSizeOverflow)?;
-                            if let Some(limit_bytes) = limits.max_pdc_bytes
-                                && next_total > limit_bytes
-                            {
-                                return Err(GraphError::PdcBudgetExceeded {
-                                    required_bytes: next_total,
-                                    limit_bytes,
-                                });
-                            }
-                            pdc_bytes = next_total;
-                            nodes[index].input_aligners[port] =
-                                Some(DelayAligner::new(channels, delta, max_frames));
+                            nodes[index].input_aligners[port] = Some(DelayAligner::prepare(
+                                channels,
+                                delta,
+                                max_frames,
+                                limits,
+                                &mut pdc_bytes,
+                            )?);
                         }
                     }
                 }
@@ -561,25 +587,40 @@ impl GraphDescription {
 
         let output_index =
             output.and_then(|index| (old_to_new[index] != usize::MAX).then_some(old_to_new[index]));
-        let compiled_io = io.map(|layout| CompiledIo {
-            layout: layout.clone(),
-            input_offsets: layout
-                .inputs
-                .iter()
-                .scan(0, |offset, bus| {
-                    let start = *offset;
-                    *offset += bus.channels;
-                    Some(start)
-                })
-                .collect(),
-            outputs: layout
+        let compiled_io = if let Some(layout) = io {
+            let outputs = layout
                 .output_bindings
                 .iter()
                 .map(|binding| {
                     binding.map(|b| (old_to_new[index_by_id[&b.node]], b.port, b.channel))
                 })
-                .collect(),
-        });
+                .collect::<Vec<_>>();
+            let output_pdc = OutputPdc::prepare(
+                layout,
+                &outputs,
+                output_groups,
+                &node_latencies,
+                max_frames,
+                limits,
+                &mut pdc_bytes,
+            )?;
+            Some(CompiledIo {
+                layout: layout.clone(),
+                input_offsets: layout
+                    .inputs
+                    .iter()
+                    .scan(0, |offset, bus| {
+                        let start = *offset;
+                        *offset += bus.channels;
+                        Some(start)
+                    })
+                    .collect(),
+                outputs,
+                output_pdc,
+            })
+        } else {
+            None
+        };
         let latency_samples = if let Some(io) = &compiled_io {
             io.outputs
                 .iter()
@@ -652,6 +693,7 @@ impl GraphDescription {
             &nodes,
             sample_rate,
             latency_samples,
+            compiled_io.as_ref(),
         );
 
         let has_feedback_buses = !feedback_buses.is_empty();
@@ -871,6 +913,7 @@ fn compute_graph_tail_samples(
     compiled: &[CompiledNode],
     sample_rate: f32,
     latency_samples: usize,
+    io: Option<&CompiledIo>,
 ) -> Option<u32> {
     let sr = sample_rate.max(1.0) as f64;
     let mut own_tails = vec![Some(0u64); compiled.len()];
@@ -937,7 +980,10 @@ fn compute_graph_tail_samples(
                     Some(SignalKind::Audio | SignalKind::Ambisonics)
                 )
             {
-                upstream = upstream.max(path_tail[src]);
+                let delay = node.input_aligners[port]
+                    .as_ref()
+                    .map_or(0, |a| a.delay as u64);
+                upstream = upstream.max(path_tail[src].saturating_add(delay));
             }
         }
         let total = upstream.saturating_add(own);
@@ -945,6 +991,9 @@ fn compute_graph_tail_samples(
         if total > max_tail {
             max_tail = total;
         }
+    }
+    if let Some(io) = io {
+        max_tail = max_tail.max(io.output_pdc.tail(&io.outputs, &path_tail));
     }
     Some(max_tail.min(i32::MAX as u64 - 1) as u32)
 }

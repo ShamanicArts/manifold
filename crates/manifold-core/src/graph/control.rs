@@ -521,7 +521,8 @@ impl ExecutionPlan {
                             _ => false,
                         }
                     });
-            let mut node_ok = feeds_continuous;
+            let mut node_ok = feeds_continuous
+                && self.nodes[index].host_input == previous.nodes[old_index].host_input;
             let accepts_midi = match &self.nodes[index].kernel {
                 Kernel::Custom { spec, caps, .. } if caps.transfers_live_state => {
                     if caps.accepts_pcm_asset
@@ -606,6 +607,29 @@ impl ExecutionPlan {
                 }
             }
             continuity[index] = node_ok;
+        }
+        if let (Some(io), Some(old)) = (&mut self.io, &mut previous.io)
+            && io.layout.outputs == old.layout.outputs
+            && io.layout.inputs == old.layout.inputs
+        {
+            for (lane, ring) in io.output_pdc.rings.iter_mut().enumerate() {
+                let (Some(next_ring), Some(old_ring)) = (ring, old.output_pdc.rings[lane].as_mut())
+                else {
+                    continue;
+                };
+                let (Some((src, port, ch)), Some((old_src, old_port, old_ch))) =
+                    (io.outputs[lane], old.outputs[lane])
+                else {
+                    continue;
+                };
+                if continuity[src]
+                    && port == old_port
+                    && ch == old_ch
+                    && previous_id(self.nodes[src].id) == Some(previous.nodes[old_src].id)
+                {
+                    next_ring.transfer_state_from(old_ring);
+                }
+            }
         }
         self.live_continuity_scratch = continuity;
         // Every voice must own its old state before any transform emits a
@@ -876,6 +900,11 @@ impl ExecutionPlan {
     /// Clear signal history in place while retaining compiled routing, assets,
     /// and current parameter targets. No allocation or host synchronization.
     pub fn reset_processing(&mut self) {
+        if let Some(io) = &mut self.io {
+            for ring in io.output_pdc.rings.iter_mut().flatten() {
+                ring.reset();
+            }
+        }
         for node in &mut self.nodes {
             for &slot in &node.modulated {
                 let (param_id, base_value) = node.parameter_ports[slot];
@@ -1177,6 +1206,14 @@ impl ExecutionPlan {
                 .ok_or(GraphError::ResourceSizeOverflow)?;
         }
 
+        if let Some(io) = &self.io
+            && !io
+                .output_pdc
+                .fits(&io.outputs, &scratch.candidate_latencies)
+        {
+            return Err(GraphError::RouteChangeUnavailable);
+        }
+
         // Phase 4: Infallible commit. All graph, topology, and PDC checks have succeeded.
         self.nodes[target_index].sources[port] = source_index;
         let target_new_index = scratch.old_to_new[target_index];
@@ -1225,7 +1262,31 @@ impl ExecutionPlan {
                 self.node_latencies[idx] = scratch.candidate_latencies[idx];
             }
         }
-        self.commit_validated_latencies_and_tail();
+        self.commit_validated_latencies_and_tail(&mut scratch.tail_scratch);
+        if prev_edge_id != source
+            && let Some(io) = &mut self.io
+        {
+            // The liveness scratch is free after commit. Discard pending output
+            // history only downstream of the changed audio route.
+            let changed = &mut scratch.candidate_active;
+            changed.fill(false);
+            for (idx, node) in self.nodes.iter().enumerate() {
+                changed[idx] = idx == target_new_index
+                    || node.sources.iter().enumerate().any(|(port, edge)| {
+                        matches!(
+                            node.input_signals[port],
+                            SignalKind::Audio | SignalKind::Ambisonics
+                        ) && edge.is_some_and(|(src, _)| changed[src])
+                    });
+            }
+            for (ring, route) in io.output_pdc.rings.iter_mut().zip(&io.outputs) {
+                if let Some(ring) = ring
+                    && route.is_some_and(|(src, _, _)| changed[src])
+                {
+                    ring.reset();
+                }
+            }
+        }
         if prev_edge_id != source
             && let Some(aligner) = self.nodes[target_new_index].input_aligners[port].as_mut()
         {
