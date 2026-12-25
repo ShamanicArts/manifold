@@ -1092,7 +1092,7 @@ pub fn temporal_resynth_factory() -> TemporalResynthFactory {
     })
 }
 
-struct VocoderNode(crate::vocoder::Vocoder, u32);
+struct VocoderNode(crate::vocoder::Vocoder);
 impl CustomNode for VocoderNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let Some(carrier) = ctx.input_audio(0) else {
@@ -1114,7 +1114,7 @@ impl CustomNode for VocoderNode {
         self.0.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.0.tail_samples() as u32)
     }
 }
 
@@ -1129,13 +1129,7 @@ impl CustomNodeFactory for VocoderFactory {
         sr: f32,
         _mf: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        // Conservative tail covering 400 ms release + narrowest 90 Hz / BW 0.3
-        // 4th-order bandpass ringdown (~0.5 s + ~3.7 s max release -> 2.0 s @ sr).
-        let tail = (sr.max(8_000.0) * 2.0).ceil() as u32;
-        Ok(Box::new(VocoderNode(
-            crate::vocoder::Vocoder::new(sr),
-            tail,
-        )))
+        Ok(Box::new(VocoderNode(crate::vocoder::Vocoder::new(sr))))
     }
 }
 

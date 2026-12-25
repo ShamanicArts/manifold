@@ -380,7 +380,9 @@ mod tests {
         );
         assert_eq!(
             unsafe { controller.getParameterCount() },
-            manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as i32 + 1
+            manifold_native::parameters::STUDIO_HOST_SLOT_COUNT as i32
+                + 1
+                + crate::graph_contract::MIDI_PARAMS_PER_BUS as i32
         );
         let snapshot = controller.shared.snapshot().unwrap();
         assert!(
