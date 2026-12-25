@@ -203,7 +203,16 @@ clipDevice.connect(clipDevice.inputs.audio, clip.inputs.drive);
 clip.outputs.other;
 
 import { startInstrument, startEffect, loadSample } from '@shamanicarts/manifold/browser';
-import { createInstrument } from '@shamanicarts/manifold';
+import { createInstrument, preparePartialTracks, temporalResynth } from '@shamanicarts/manifold';
+const trackedDevice = createInstrument({ id: 'partials', name: 'Partials' });
+const timeline = trackedDevice.add('timeline', temporalResynth);
+const tracked = preparePartialTracks([[{ id: 'low', frequency: 220, amplitude: 0.4 }]], {
+  fundamental: 220,
+});
+for (const target of tracked.targets) timeline.partials(target);
+// @ts-expect-error Every peak requires an explicit, stable ID.
+preparePartialTracks([[{ frequency: 220, amplitude: 1 }]], { fundamental: 220 });
+
 async function playInBrowser(context: AudioContext, input: AudioNode) {
   const keys = createInstrument({ id: 'keys', name: 'Keys' });
   const player = await startInstrument(keys);
