@@ -1,0 +1,20 @@
+{
+  "format": "manifold.pack-requirements",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.unavailable-pilot",
+  "packageVersion": "1.0.0",
+  "packageSha256": "12402ebf0df245c4b4d20f6a189a00a54932a61600dcbbac80a573e1da0e60c6",
+  "engineRange": "^0.2.46",
+  "packs": [
+    {
+      "packId": "acme-quantum-reverb",
+      "versionRange": "=1.0.0",
+      "nodes": [
+        {
+          "typeId": "acme/quantum-hall",
+          "versionRange": "^1.0.0"
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ pub mod command_scope;
 pub mod deterministic_replay;
 pub mod engine;
 pub mod native_host;
+pub mod pack_requirements;
 pub mod package;
 #[cfg(feature = "scripting")]
 mod psychoscript_adapter;
