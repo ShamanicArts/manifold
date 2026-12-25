@@ -334,36 +334,36 @@ impl CustomNode for FoaDecoderNode {
             return;
         };
         let frames = ctx.frames();
-        // Process front stereo and optional rear / center+LFE stereo using stack/port routing
-        let mut rear_l = [0.0f32; 2048];
-        let mut rear_r = [0.0f32; 2048];
-        let mut clfe_l = [0.0f32; 2048];
-        let mut clfe_r = [0.0f32; 2048];
-        let has_rear = frames <= 2048 && ctx.output_count() > 1;
-        let has_center_lfe = frames <= 2048 && ctx.output_count() > 2;
-        {
-            let Some(front) = ctx.output_audio(0) else {
+        // CustomProcessCtx lends one output port at a time. Stage just the
+        // auxiliary pairs in bounded slices, preserving the decoder and LFE
+        // filter state even when the host supplies a large offline block.
+        const CHUNK: usize = 256;
+        let mut rear_l = [0.0; CHUNK];
+        let mut rear_r = [0.0; CHUNK];
+        let mut center = [0.0; CHUNK];
+        let mut lfe = [0.0; CHUNK];
+        let has_rear = ctx.output_count() > 1;
+        let has_center_lfe = ctx.output_count() > 2;
+        for start in (0..frames).step_by(CHUNK) {
+            let end = (start + CHUNK).min(frames);
+            let len = end - start;
+            let Some([fl, fr]) = ctx.output_audio(0) else {
                 return;
             };
-            let rear_buf = if has_rear {
-                Some([&mut rear_l[..frames], &mut rear_r[..frames]])
-            } else {
-                None
-            };
-            let clfe_buf = if has_center_lfe {
-                Some([&mut clfe_l[..frames], &mut clfe_r[..frames]])
-            } else {
-                None
-            };
-            self.0.process_planar(input, front, rear_buf, clfe_buf);
-        }
-        if has_rear && let Some([rl, rr]) = ctx.output_audio(1) {
-            rl.copy_from_slice(&rear_l[..frames]);
-            rr.copy_from_slice(&rear_r[..frames]);
-        }
-        if has_center_lfe && let Some([ctr, lfe]) = ctx.output_audio(2) {
-            ctr.copy_from_slice(&clfe_l[..frames]);
-            lfe.copy_from_slice(&clfe_r[..frames]);
+            self.0.process_planar(
+                input.map(|plane| &plane[start..end]),
+                [&mut fl[start..end], &mut fr[start..end]],
+                has_rear.then_some([&mut rear_l[..len], &mut rear_r[..len]]),
+                has_center_lfe.then_some([&mut center[..len], &mut lfe[..len]]),
+            );
+            if let Some([rl, rr]) = ctx.output_audio(1) {
+                rl[start..end].copy_from_slice(&rear_l[..len]);
+                rr[start..end].copy_from_slice(&rear_r[..len]);
+            }
+            if let Some([c, sub]) = ctx.output_audio(2) {
+                c[start..end].copy_from_slice(&center[..len]);
+                sub[start..end].copy_from_slice(&lfe[..len]);
+            }
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -759,6 +759,58 @@ manifold_node::export_node_module!(
 mod tests {
     use super::*;
     use manifold_node::node_abi::ModuleHost;
+
+    #[test]
+    fn decoder_preserves_all_outputs_across_large_host_blocks() {
+        fn render(layout: f32, blocks: &[usize]) -> [Vec<f32>; 6] {
+            let mut host = ModuleHost::new();
+            host.ensure_init(|r| register_all(r).unwrap());
+            let handle = host.create("manifold/foa-decoder", "{}", 48_000.0, 4096);
+            assert_ne!(handle, 0);
+            assert_eq!(host.set_parameter(handle, 0, layout), 1);
+            host.reset(handle);
+            let mut channels = std::array::from_fn(|_| Vec::new());
+            let mut offset = 0;
+            for &frames in blocks {
+                // The module ABI packs the four planes at the current block stride.
+                let input = unsafe {
+                    std::slice::from_raw_parts_mut(host.input_ptr(handle, 0, 0), frames * 4)
+                };
+                input.fill(0.0);
+                for i in 0..frames {
+                    let t = (offset + i) as f32 / 48_000.0;
+                    let signal = (std::f32::consts::TAU * 60.0 * t).sin();
+                    input[i] = signal;
+                    input[frames + i] = 0.6 * signal;
+                    input[3 * frames + i] = 0.8 * signal;
+                }
+                assert_eq!(host.process(handle, frames), 1);
+                for (ch, samples) in channels.iter_mut().enumerate() {
+                    let plane = unsafe {
+                        std::slice::from_raw_parts(host.output_ptr(handle, ch / 2, ch % 2), frames)
+                    };
+                    samples.extend_from_slice(plane);
+                }
+                offset += frames;
+            }
+            channels
+        }
+
+        // Same signal and length, including a one-frame final slice and a
+        // partial final block. LFE filter history must continue across splits.
+        let mut small = vec![128; 64];
+        small.extend([1, 113]);
+        for layout in [3.0, 4.0] {
+            let reference = render(layout, &small);
+            let actual = render(layout, &[2048, 2049, 4096, 113]);
+            for (ch, (expected, observed)) in reference.iter().zip(&actual).enumerate() {
+                assert_eq!(expected.len(), observed.len());
+                if let Some(i) = expected.iter().zip(observed).position(|(a, b)| a != b) {
+                    panic!("layout {layout}, channel {ch} diverged at frame {i}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn foa_decoder_pack_node_emits_six_channels_on_51_layout() {
