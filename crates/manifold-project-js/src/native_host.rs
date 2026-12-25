@@ -809,6 +809,17 @@ impl NativeScriptAudio {
         self.active.processor.host_parameters()
     }
 
+    /// Checked resource footprint for this prepared project instance.
+    pub fn resource_charge(
+        &self,
+        voices: usize,
+        voice_state_bytes: usize,
+        script_heap_bytes: usize,
+    ) -> manifold_native::resource_budget::ResourceCharge {
+        self.active
+            .resource_charge(voices, voice_state_bytes, script_heap_bytes)
+    }
+
     pub fn process(&mut self, block: AudioBlock<'_>) -> Result<(), NativeError> {
         self.process_inner(block, None)
     }

@@ -9,6 +9,7 @@ pub mod package;
 #[cfg(feature = "scripting")]
 mod psychoscript_adapter;
 pub mod publication;
+pub mod validation;
 pub mod worker;
 
 use std::sync::Arc;
