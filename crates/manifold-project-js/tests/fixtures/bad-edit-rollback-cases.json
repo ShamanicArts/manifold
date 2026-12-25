@@ -1,0 +1,32 @@
+{
+  "format": "manifold.bad-edit-rollback-cases",
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "syntax-error",
+      "kind": "syntax",
+      "editableSource": "// 箏 WIP edit — broken syntax must stay editable without killing sound\nexport function createKotoHarp( {{{ const broken = 1 + ;\n"
+    },
+    {
+      "id": "missing-node",
+      "kind": "missing_node",
+      "missingNodeType": "acme/unregistered-resonator",
+      "editableSource": "// WIP edit referencing missing third-party custom node\nconst res = voice.add('res', customNode('acme/unregistered-resonator'));\n"
+    },
+    {
+      "id": "script-timeout",
+      "kind": "timeout",
+      "editableSource": "// WIP accidental infinite loop in controller init (must fail off-audio via ThreadCpu budget)\nwhile (true) {}\n"
+    },
+    {
+      "id": "prep-bus-mismatch",
+      "kind": "preparation_bus_mismatch",
+      "editableSource": "// WIP accidental bus-shape swap (2-in/2-out effect graph loaded into 0-in/2-out instrument slot)\nexport const swapTarget = 'velvet-chamber';\n"
+    },
+    {
+      "id": "prep-out-of-range",
+      "kind": "preparation_out_of_range",
+      "editableSource": "// WIP parameter edit exceeding hard DSP bounds (cutoffHz = 999999)\nexport const badParam = { nodeId: 'filter', value: 999999 };\n"
+    }
+  ]
+}
