@@ -10,8 +10,9 @@
 //!   automatically FFT-bandlimited into 8 octave mipmaps off the audio thread.
 //! - 10 phase & amplitude warp modes (`None`, `Bend`, `Sync`, `PWM`,
 //!   `Flip`, `Fold`, `Quantize`, `Asym`, `Mirror`, `AM`) with continuous `warp` (`-1..1`).
-//! - Up to 8-voice stereo unison (`unison`, `detuneCents`, `spread`, `phaseRand`,
-//!   `unisonBlend`, `unisonStack`: `Linear`, `Super`, `Exp`, `Octave`, `Fifth`).
+//! - Up to 16-voice stereo unison (`unison`, `detuneCents`, `spread`, `phaseRand`,
+//!   `unisonBlend`, `unisonStack`: `Linear`, `Super`, `Exp`, `Octave`, `Fifth`, `Inv`, `Random`),
+//!   plus deterministic initial `phaseOffset` (`0..1`).
 //! - Audio-rate linear phase modulation (`pm` input port 0, `pmIndex`) or audio-rate
 //!   AM/ring modulation when `warpMode == AM`.
 //! - Zero heap allocations in `process`.
@@ -20,7 +21,7 @@ use manifold_node::oversample::{Decimator2x, Decimator4x};
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
-pub const PARAM_COUNT: usize = 13;
+pub const PARAM_COUNT: usize = 14;
 pub const TABLE_SIZE: usize = 1024;
 pub const TABLE_MASK: usize = TABLE_SIZE - 1;
 pub const NUM_MIPS: usize = 10;
@@ -29,9 +30,9 @@ pub const BUILTIN_TABLES: usize = 8;
 pub const CUSTOM_TABLE_INDEX: usize = 8;
 pub const NUM_TABLES: usize = 9;
 pub const NUM_WARP_MODES: usize = 10;
-pub const NUM_UNISON_STACK_MODES: usize = 5;
-pub const MAX_UNISON: usize = 8;
-pub const MAX_CUSTOM_FRAMES: usize = 32;
+pub const NUM_UNISON_STACK_MODES: usize = 7;
+pub const MAX_UNISON: usize = 16;
+pub const MAX_CUSTOM_FRAMES: usize = 256;
 const WARP_MODE_AM: usize = 9;
 
 pub const DEFAULTS: [f32; PARAM_COUNT] = [
@@ -40,14 +41,15 @@ pub const DEFAULTS: [f32; PARAM_COUNT] = [
     0.0,   // 2: tablePos (0..1 continuous morph across frames)
     0.0, // 3: warpMode (0=None, 1=Bend, 2=Sync, 3=PWM, 4=Flip, 5=Fold, 6=Quantize, 7=Asym, 8=Mirror, 9=AM)
     0.0, // 4: warp (-1..1)
-    1.0, // 5: unison (1..8 voices)
+    1.0, // 5: unison (1..16 voices)
     15.0, // 6: detuneCents (0..100)
     0.75, // 7: spread (0..1 stereo pan spread)
     0.25, // 8: phaseRand (0..1 initial phase scatter)
     0.0, // 9: pmIndex (0..8 rad audio-rate PM)
     0.8, // 10: level (0..2)
     0.75, // 11: unisonBlend (0..1 center vs outer voice gain balance)
-    0.0, // 12: unisonStack (0=Linear, 1=Super, 2=Exp, 3=Octave, 4=Fifth)
+    0.0, // 12: unisonStack (0=Linear, 1=Super, 2=Exp, 3=Octave, 4=Fifth, 5=Inv, 6=Random)
+    0.0, // 13: phaseOffset (0..1 deterministic initial cycle phase offset)
 ];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -61,7 +63,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     params[idx] = match id {
         0 => value.round().clamp(0.0, (NUM_TABLES - 1) as f32),
         1 => value.clamp(15.0, 20_000.0),
-        2 | 7 | 8 | 11 => value.clamp(0.0, 1.0),
+        2 | 7 | 8 | 11 | 13 => value.clamp(0.0, 1.0),
         3 => value.round().clamp(0.0, (NUM_WARP_MODES - 1) as f32),
         4 => value.clamp(-1.0, 1.0),
         5 => value.round().clamp(1.0, MAX_UNISON as f32),
@@ -655,6 +657,21 @@ fn sanitize_am_sample(sample: f32) -> f32 {
     }
 }
 
+/// Deterministic seeded magnitude in `[0.1, 1.0]` for `unisonStack == 6` (`Random`).
+/// Keyed by symmetric pair index so mirrored L/R voices share exact opposite detune
+/// with zero net pitch drift and zero RNG state.
+#[inline]
+fn deterministic_unison_random(pair_idx: usize, unison: usize) -> f32 {
+    let mut x = ((unison as u32).wrapping_mul(0x9E37_79B9))
+        ^ ((pair_idx as u32).wrapping_add(1).wrapping_mul(0x85EB_CA6B));
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    0.1 + 0.9 * ((x & 0x00FF_FFFF) as f32 / 16_777_215.0)
+}
+
 /// Precompute per-voice frequency ratios and RMS-normalized stereo pan/blend gains
 /// once per block (zero heap allocations, zero transcendentals inside sample loops).
 #[inline]
@@ -756,6 +773,26 @@ fn compute_unison_voices(
                 };
                 semi * 100.0 + norm_v * detune_cents
             }
+            // 5: Inv — inverse-exponential outer clustering (voices crowd near outer detune extremes)
+            5 => {
+                let a = norm_v.abs();
+                if a <= 1e-6 {
+                    0.0
+                } else {
+                    let curved = 1.0 - ((EXP_K * (1.0 - a)).exp() - 1.0) * inv_exp_span;
+                    norm_v.signum() * curved * detune_cents
+                }
+            }
+            // 6: Random — seeded deterministic irregular detune spacing with symmetric L/R pairs
+            6 => {
+                if norm_v.abs() <= 1e-6 {
+                    0.0
+                } else {
+                    let pair_idx = v.min(unison - 1 - v);
+                    let mag = deterministic_unison_random(pair_idx, unison);
+                    norm_v.signum() * mag * detune_cents
+                }
+            }
             _ => norm_v * detune_cents,
         };
         voice_ratio[v] = if cents.abs() < 1e-4 {
@@ -846,14 +883,16 @@ impl WavetableOsc {
 
     fn seed_phases(&mut self) {
         let rand_amt = f64::from(self.target[8].clamp(0.0, 1.0));
+        let offset = f64::from(self.target[13].clamp(0.0, 1.0));
         // Deterministic golden-ratio phase scatter so unison voices never flam together
         const PHI: f64 = 0.618_033_988_749_894_9;
         for (v, phase) in self.phases.iter_mut().enumerate() {
-            *phase = if v == 0 {
+            let scatter = if v == 0 {
                 0.0
             } else {
                 ((v as f64 * PHI) % 1.0) * rand_amt
             };
+            *phase = manifold_node::dsp_math::wrap_unit_f64(offset + scatter);
         }
     }
 
@@ -873,7 +912,9 @@ impl WavetableOsc {
             let fc = (data.len() / fs).clamp(1, MAX_CUSTOM_FRAMES);
             (fc, fs)
         };
-        let total = frame_count * frame_size;
+        let Some(total) = frame_count.checked_mul(frame_size) else {
+            return false;
+        };
         if data.len() < total {
             return false;
         }
@@ -2167,5 +2208,296 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unison_16_voices_rms_normalization_and_finite_output() {
+        let sr = 48_000.0;
+        let n = 16_384;
+        for stack in 0..NUM_UNISON_STACK_MODES {
+            for blend in [0.0f32, 0.5, 0.75, 1.0] {
+                let (ratios, gl, gr) = compute_unison_voices(MAX_UNISON, 35.0, 1.0, blend, stack);
+                let pow_l: f32 = gl.iter().take(MAX_UNISON).map(|g| g * g).sum();
+                let pow_r: f32 = gr.iter().take(MAX_UNISON).map(|g| g * g).sum();
+                assert!(
+                    (pow_l - 1.0).abs() < 1e-5 && (pow_r - 1.0).abs() < 1e-5,
+                    "16-voice stack={stack} blend={blend} power norm mismatch: L={pow_l}, R={pow_r}"
+                );
+                assert!(ratios.iter().all(|r| r.is_finite() && *r > 0.0));
+                // Panning must be strictly symmetric across mirrored voice pairs
+                for v in 0..(MAX_UNISON / 2) {
+                    let mirror = MAX_UNISON - 1 - v;
+                    assert!(
+                        (gl[v] - gr[mirror]).abs() < 1e-5 && (gr[v] - gl[mirror]).abs() < 1e-5,
+                        "16-voice panning symmetry broken at v={v} (mirror={mirror})"
+                    );
+                }
+            }
+
+            let mut init = DEFAULTS;
+            init[0] = 5.0; // HyperSaw
+            init[1] = 220.0;
+            init[2] = 0.5;
+            init[5] = MAX_UNISON as f32;
+            init[6] = 30.0;
+            init[7] = 1.0;
+            init[8] = 1.0;
+            init[10] = 1.0;
+            init[11] = 0.8;
+            init[12] = stack as f32;
+            let mut osc = WavetableOsc::new(sr, init);
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            osc.process_planar(None, [&mut l, &mut r]);
+            assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+            let rms = stereo_rms(&l[2048..], &r[2048..]);
+            let width = stereo_diff_rms(&l[2048..], &r[2048..]);
+            assert!(
+                rms > 0.15 && rms < 1.2 && width > 0.15,
+                "16-voice stack={stack} audio out of range: rms={rms}, width={width}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_wavetable_256_frames_mipmap_and_lossless_export_round_trip() {
+        let sr = 48_000.0;
+        let frame_count = MAX_CUSTOM_FRAMES;
+        let frame_size = 256usize;
+        assert_eq!(frame_count, 256);
+
+        // Frame 0 = fundamental (1st harmonic), Frame 128 = 2nd harmonic, Frame 255 = 3rd harmonic;
+        // intermediate frames morph smoothly in harmonic blend.
+        let mut src = Vec::with_capacity(frame_count * frame_size);
+        for f in 0..frame_count {
+            let u = f as f32 / (frame_count - 1) as f32;
+            for i in 0..frame_size {
+                let p = i as f32 / frame_size as f32;
+                let s = if f == 0 {
+                    (TAU * p).sin()
+                } else if f == frame_count - 1 {
+                    (TAU * 3.0 * p).sin()
+                } else {
+                    (1.0 - u) * (TAU * p).sin() + u * (TAU * 2.0 * p).sin()
+                };
+                src.push(s);
+            }
+        }
+
+        let mut init = DEFAULTS;
+        init[0] = CUSTOM_TABLE_INDEX as f32;
+        init[1] = 220.0;
+        init[2] = 0.0; // Frame 0
+        init[10] = 1.0;
+        let mut osc = WavetableOsc::new(sr, init);
+        assert!(osc.set_custom_wavetable(&[frame_count as f32, frame_size as f32], &src));
+
+        // Frame 0 emits pure 220 Hz fundamental
+        let (mut l0, mut r0) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        osc.process_planar(None, [&mut l0, &mut r0]);
+        let h1_f0 = dft_mag(&l0[1024..], 220.0, sr);
+        let h3_f0 = dft_mag(&l0[1024..], 660.0, sr);
+        assert!(
+            h1_f0 > h3_f0 * 20.0 && l0.iter().all(|s| s.is_finite()),
+            "256-frame custom table frame 0 must emit fundamental: h1={h1_f0}, h3={h3_f0}"
+        );
+
+        // Frame 255 emits pure 660 Hz 3rd harmonic
+        assert!(osc.set_parameter(2, 1.0));
+        osc.reset();
+        let (mut l255, mut r255) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        osc.process_planar(None, [&mut l255, &mut r255]);
+        let h1_f255 = dft_mag(&l255[1024..], 220.0, sr);
+        let h3_f255 = dft_mag(&l255[1024..], 660.0, sr);
+        assert!(
+            h3_f255 > h1_f255 * 20.0 && l255.iter().all(|s| s.is_finite()),
+            "256-frame custom table frame 255 must emit 3rd harmonic: h1={h1_f255}, h3={h3_f255}"
+        );
+
+        // Chunked lossless export_wavetable must return all 256 frames bit-identically
+        let (ml, dl) = osc.export_wavetable(0, 0, &mut [], &mut []).unwrap();
+        assert_eq!((ml, dl), (3, frame_count * frame_size));
+        let mut meta = [0.0f32; 3];
+        let mut exported = vec![0.0f32; dl];
+        let chunk_len = 4096usize;
+        let mut offset = 0usize;
+        while offset < dl {
+            let end = (offset + chunk_len).min(dl);
+            let (mw, dw) = osc
+                .export_wavetable(
+                    0,
+                    offset as u32,
+                    if offset == 0 { &mut meta } else { &mut [] },
+                    &mut exported[offset..end],
+                )
+                .unwrap();
+            if offset == 0 {
+                assert_eq!(mw, 3);
+            }
+            assert_eq!(dw, end - offset);
+            offset = end;
+        }
+        assert_eq!(
+            meta,
+            [
+                frame_count as f32,
+                frame_size as f32,
+                CUSTOM_TABLE_INDEX as f32
+            ]
+        );
+        assert_eq!(exported, src);
+    }
+
+    #[test]
+    fn phase_offset_deterministically_shifts_initial_cycle_phase() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0; // BasicShapes
+        init[1] = 220.0;
+        init[2] = 0.0; // Pure sine
+        init[5] = 1.0; // Single voice
+        init[8] = 0.0; // No phase scatter
+        init[10] = 1.0; // Unity gain
+
+        // phaseOffset = 0.0 -> sine starts at 0.0
+        init[13] = 0.0;
+        let mut osc0 = WavetableOsc::new(sr, init);
+        let (mut l0, mut r0) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        osc0.process_planar(None, [&mut l0, &mut r0]);
+        assert!(
+            l0[0].abs() < 1e-4,
+            "phaseOffset=0.0 sine must start at 0.0, got {}",
+            l0[0]
+        );
+
+        // phaseOffset = 0.25 -> sine starts at peak +1.0
+        init[13] = 0.25;
+        let mut osc_q = WavetableOsc::new(sr, init);
+        let (mut lq, mut rq) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        osc_q.process_planar(None, [&mut lq, &mut rq]);
+        assert!(
+            (lq[0] - 1.0).abs() < 1e-3,
+            "phaseOffset=0.25 sine must start at +1.0, got {}",
+            lq[0]
+        );
+
+        // phaseOffset = 0.75 via set_parameter + reset -> sine starts at trough -1.0
+        assert!(osc_q.set_parameter(13, 0.75));
+        osc_q.reset();
+        let (mut l3q, mut r3q) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        osc_q.process_planar(None, [&mut l3q, &mut r3q]);
+        assert!(
+            (l3q[0] + 1.0).abs() < 1e-3,
+            "phaseOffset=0.75 sine must start at -1.0, got {}",
+            l3q[0]
+        );
+
+        // Determinism across repeated resets with unison + phaseRand + phaseOffset
+        let mut uni_init = init;
+        uni_init[5] = 6.0;
+        uni_init[8] = 0.5;
+        uni_init[13] = 0.37;
+        let mut uosc = WavetableOsc::new(sr, uni_init);
+        let (mut a_l, mut a_r) = (vec![0.0f32; 128], vec![0.0f32; 128]);
+        let (mut b_l, mut b_r) = (vec![0.0f32; 128], vec![0.0f32; 128]);
+        uosc.process_planar(None, [&mut a_l, &mut a_r]);
+        uosc.reset();
+        uosc.process_planar(None, [&mut b_l, &mut b_r]);
+        assert_eq!(a_l, b_l);
+        assert_eq!(a_r, b_r);
+    }
+
+    #[test]
+    fn unison_stack_inv_and_random_distributions() {
+        let sr = 48_000.0;
+        let n = 8192;
+
+        // 1. Inv (5) clusters inner voices toward the outer detune extremes (inverse of Exp)
+        let (r_lin, _, _) = compute_unison_voices(7, 50.0, 1.0, 0.75, 0);
+        let (r_exp, _, _) = compute_unison_voices(7, 50.0, 1.0, 0.75, 2);
+        let (r_inv, gl_inv, gr_inv) = compute_unison_voices(7, 50.0, 1.0, 0.75, 5);
+        // Center voice stays unity; outer extremes match Linear
+        assert!((r_inv[3] - 1.0).abs() < 1e-6);
+        assert!((r_inv[0] - r_lin[0]).abs() < 1e-5);
+        assert!((r_inv[6] - r_lin[6]).abs() < 1e-5);
+        // Inner pair (v=4, +1/3) is pushed further out than Linear (opposite of Exp)
+        let d_exp = (r_exp[4] - 1.0).abs();
+        let d_lin = (r_lin[4] - 1.0).abs();
+        let d_inv = (r_inv[4] - 1.0).abs();
+        assert!(
+            d_exp < d_lin && d_lin < d_inv,
+            "Expected Exp < Linear < Inv inner detune: exp={d_exp}, lin={d_lin}, inv={d_inv}"
+        );
+        // Symmetric pitch ratios & panning
+        for v in 0..3 {
+            let mirror = 6 - v;
+            assert!((r_inv[v] * r_inv[mirror] - 1.0).abs() < 1e-5);
+            assert!((gl_inv[v] - gr_inv[mirror]).abs() < 1e-5);
+        }
+
+        // 2. Random (6) is strictly deterministic, symmetric, bounded, and irregular
+        for unison in [2usize, 7, 16] {
+            let (r_a, gl_a, gr_a) = compute_unison_voices(unison, 50.0, 1.0, 0.75, 6);
+            let (r_b, gl_b, gr_b) = compute_unison_voices(unison, 50.0, 1.0, 0.75, 6);
+            assert_eq!(r_a, r_b);
+            assert_eq!(gl_a, gl_b);
+            assert_eq!(gr_a, gr_b);
+            let max_ratio = 2.0f32.powf(50.0 / 1200.0) + 1e-5;
+            let min_ratio = 2.0f32.powf(-50.0 / 1200.0) - 1e-5;
+            if unison % 2 == 1 {
+                assert!((r_a[unison / 2] - 1.0).abs() < 1e-6);
+            }
+            for v in 0..(unison / 2) {
+                let mirror = unison - 1 - v;
+                assert!(
+                    r_a[v] >= min_ratio && r_a[v] <= max_ratio,
+                    "Random ratio out of bounds at unison={unison}, v={v}: {}",
+                    r_a[v]
+                );
+                assert!(
+                    (r_a[v] * r_a[mirror] - 1.0).abs() < 1e-5,
+                    "Random stack must preserve symmetric pitch pairs: {} * {}",
+                    r_a[v],
+                    r_a[mirror]
+                );
+                assert!((gl_a[v] - gr_a[mirror]).abs() < 1e-5);
+            }
+        }
+        // Random (6) must differ from Linear (0) on 7-voice unison
+        let (r_rnd7, _, _) = compute_unison_voices(7, 50.0, 1.0, 0.75, 6);
+        let diff_rnd_lin: f32 = r_rnd7
+            .iter()
+            .zip(r_lin.iter())
+            .take(7)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            diff_rnd_lin > 1e-3,
+            "Random stack must differ from Linear: diff={diff_rnd_lin}"
+        );
+
+        // 3. Rendered audio for Inv (5) and Random (6) is finite and distinct from Linear (0)
+        let render = |stack: f32| -> Vec<f32> {
+            let mut init = DEFAULTS;
+            init[0] = 0.0;
+            init[1] = 220.0;
+            init[2] = 0.5; // Saw
+            init[5] = 7.0;
+            init[6] = 45.0;
+            init[7] = 1.0;
+            init[10] = 1.0;
+            init[11] = 0.8;
+            init[12] = stack;
+            let mut osc = WavetableOsc::new(sr, init);
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            osc.process_planar(None, [&mut l, &mut r]);
+            assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+            l
+        };
+        let lin_l = render(0.0);
+        let inv_l = render(5.0);
+        let rnd_l = render(6.0);
+        assert!(stereo_diff_rms(&inv_l[2048..], &lin_l[2048..]) > 0.05);
+        assert!(stereo_diff_rms(&rnd_l[2048..], &lin_l[2048..]) > 0.05);
+        assert!(stereo_diff_rms(&inv_l[2048..], &rnd_l[2048..]) > 0.05);
     }
 }

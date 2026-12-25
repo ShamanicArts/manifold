@@ -178,14 +178,15 @@ pub fn wavetable_osc_factory() -> WavetableOscFactory {
             param(2, "tablePos", 0.0_f32, 1.0_f32, 0.0_f32, false),
             param(3, "warpMode", 0.0_f32, 9.0_f32, 0.0_f32, true),
             param(4, "warp", -1.0_f32, 1.0_f32, 0.0_f32, false),
-            param(5, "unison", 1.0_f32, 8.0_f32, 1.0_f32, true),
+            param(5, "unison", 1.0_f32, 16.0_f32, 1.0_f32, true),
             param(6, "detuneCents", 0.0_f32, 100.0_f32, 15.0_f32, false),
             param(7, "spread", 0.0_f32, 1.0_f32, 0.75_f32, false),
             param(8, "phaseRand", 0.0_f32, 1.0_f32, 0.25_f32, false),
             param(9, "pmIndex", 0.0_f32, 8.0_f32, 0.0_f32, false),
             param(10, "level", 0.0_f32, 2.0_f32, 0.8_f32, false),
             param(11, "unisonBlend", 0.0_f32, 1.0_f32, 0.75_f32, false),
-            param(12, "unisonStack", 0.0_f32, 4.0_f32, 0.0_f32, true),
+            param(12, "unisonStack", 0.0_f32, 6.0_f32, 0.0_f32, true),
+            param(13, "phaseOffset", 0.0_f32, 1.0_f32, 0.0_f32, false),
         ],
     })
 }
@@ -1392,11 +1393,11 @@ mod wavetable_osc_pack_tests {
     }
 
     #[test]
-    fn wavetable_osc_prepare_matches_spec_defaults_for_all_13_params() {
+    fn wavetable_osc_prepare_matches_spec_defaults_for_all_14_params() {
         let factory = wavetable_osc_factory();
         let spec = factory.spec();
         assert_eq!(spec.parameters.len(), crate::wavetable_osc::PARAM_COUNT);
-        assert_eq!(spec.parameters.len(), 13);
+        assert_eq!(spec.parameters.len(), 14);
 
         let mut node = factory
             .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
@@ -1414,21 +1415,78 @@ mod wavetable_osc_pack_tests {
                 actual
             );
         }
-        assert!(node.parameter_target(13).is_none());
-        assert!(!node.set_parameter(13, 0.5));
+        assert!(node.parameter_target(14).is_none());
+        assert!(!node.set_parameter(14, 0.5));
         assert!(!node.set_parameter(11, f32::NAN));
+        assert!(!node.set_parameter(13, f32::NAN));
 
-        // Verify new param bounds & rounding
+        // Verify widened and appended param bounds & rounding
         assert!(node.set_parameter(3, 9.0));
         assert_eq!(node.parameter_target(3), Some(9.0));
         assert!(node.set_parameter(3, 99.0));
         assert_eq!(node.parameter_target(3), Some(9.0));
+        assert!(node.set_parameter(5, 16.0));
+        assert_eq!(node.parameter_target(5), Some(16.0));
+        assert!(node.set_parameter(5, 99.0));
+        assert_eq!(node.parameter_target(5), Some(16.0));
         assert!(node.set_parameter(11, 0.25));
         assert_eq!(node.parameter_target(11), Some(0.25));
-        assert!(node.set_parameter(12, 4.0));
-        assert_eq!(node.parameter_target(12), Some(4.0));
+        assert!(node.set_parameter(12, 6.0));
+        assert_eq!(node.parameter_target(12), Some(6.0));
         assert!(node.set_parameter(12, 99.0));
-        assert_eq!(node.parameter_target(12), Some(4.0));
+        assert_eq!(node.parameter_target(12), Some(6.0));
+        assert!(node.set_parameter(13, 0.25));
+        assert_eq!(node.parameter_target(13), Some(0.25));
+        assert!(node.set_parameter(13, 2.0));
+        assert_eq!(node.parameter_target(13), Some(1.0));
+        assert!(node.set_parameter(13, -0.5));
+        assert_eq!(node.parameter_target(13), Some(0.0));
+    }
+
+    #[test]
+    fn wavetable_osc_stereo_param_phase_offset_shifts_channels_independently() {
+        let factory = wavetable_osc_factory();
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+            .unwrap();
+
+        assert!(node.set_parameter(0, 0.0)); // BasicShapes
+        assert!(node.set_parameter(1, 220.0));
+        assert!(node.set_parameter(2, 0.0)); // Pure sine
+        assert!(node.set_parameter(5, 1.0)); // 1 voice
+        assert!(node.set_parameter(8, 0.0)); // phaseRand = 0
+        assert!(node.set_parameter(10, 1.0)); // unity level
+        assert!(node.set_parameter_stereo(13, 0.0, 0.25)); // L=0.0 (sin=0), R=0.25 (sin=1)
+        node.reset();
+
+        let mut out_l = [0.0f32; 64];
+        let mut out_r = [0.0f32; 64];
+        run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        assert!(
+            out_l[0].abs() < 1e-3,
+            "L channel at phaseOffset=0.0 must start near 0.0, got {}",
+            out_l[0]
+        );
+        assert!(
+            (out_r[0] - 1.0).abs() < 1e-3,
+            "R channel at phaseOffset=0.25 must start near +1.0, got {}",
+            out_r[0]
+        );
+
+        // Reconverge to equal phaseOffset and verify L == R after reset
+        assert!(node.set_parameter_stereo(13, 0.25, 0.25));
+        node.reset();
+        run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        let max_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-6 && (out_l[0] - 1.0).abs() < 1e-3,
+            "Reconverged phaseOffset=0.25 must match L/R at +1.0: diff={max_diff}, l0={}",
+            out_l[0]
+        );
     }
 
     #[test]

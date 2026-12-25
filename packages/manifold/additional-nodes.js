@@ -657,8 +657,9 @@ export const ADDITIONAL_NODES = {
       {
         id: 12,
         label: 'Unison stack',
-        choices: ['Linear', 'Super', 'Exp', 'Octave', 'Fifth'],
+        choices: ['Linear', 'Super', 'Exp', 'Octave', 'Fifth', 'Inv', 'Random'],
       },
+      { id: 13, label: 'Phase offset' },
     ],
   },
   'fm-operator': {
