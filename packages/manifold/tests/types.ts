@@ -3,8 +3,8 @@ import { BrowserGraphHost } from '../browser.js';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
 import { defineNetwork } from '../host-services.js';
 import * as manifold from '../graph.js';
-import {createDynamicEqEngine} from '../creative.js';
-createDynamicEqEngine({ externalKey:true, bands:[{detectorHz:220}] }).inputs.key;
+import { createDynamicEqEngine } from '../creative.js';
+createDynamicEqEngine({ externalKey: true, bands: [{ detectorHz: 220 }] }).inputs.key;
 // @ts-expect-error A self-keyed EQ has no separate key input.
 createDynamicEqEngine().inputs.key;
 
