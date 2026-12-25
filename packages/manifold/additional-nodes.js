@@ -890,6 +890,7 @@ export const ADDITIONAL_NODES = {
         label: 'Pattern',
         choices: ['Custom', 'BassGroove', 'ChordStabs', 'AcidArp', 'PolyRhythm'],
       },
+      { id: 8, label: 'Launch', choices: ['A', 'B'] },
     ],
   },
   'automation-lane': {

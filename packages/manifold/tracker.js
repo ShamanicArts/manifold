@@ -1,4 +1,5 @@
 // @ts-self-types="./tracker.d.ts"
+import { NODE_RESOURCE } from './wasm-bridge.js';
 
 // Integer ticks throughout preparation. Convert absolute positions to beats
 // only at the clip boundary, so repeated fractional delays cannot drift.
@@ -291,4 +292,43 @@ export function compileTracker({
       return data;
     },
   });
+}
+
+function clipWords(pattern, instrument) {
+  check(
+    pattern.lengthBeats >= 0.5 && pattern.lengthBeats <= 1024,
+    'expected a pattern of 0.5 to 1024 beats',
+  );
+  const data = pattern.midiNotes(instrument);
+  check(data.length <= 512 * 5, 'a bank slot holds at most 512 notes');
+  for (let i = 0; i < data.length; i += 5)
+    check(
+      Math.fround(data[i]) < Math.fround(pattern.lengthBeats),
+      'note would round past the loop boundary',
+    );
+  return data;
+}
+
+/** Install two patterns at once as the MIDI Clip's initial resource. */
+export function trackerBank(a, b, { instrument, quantum = 4 }) {
+  check(Number.isFinite(quantum) && quantum >= 0.125 && quantum <= 1024, 'invalid launch quantum');
+  const first = clipWords(a, instrument);
+  const second = clipWords(b, instrument);
+  return {
+    slot: 0,
+    kind: NODE_RESOURCE.OPAQUE_STATE,
+    meta: [1, quantum, a.lengthBeats, b.lengthBeats, first.length / 5],
+    data: [...first, ...second],
+  };
+}
+
+/** For a live resource upload. Only the currently inactive slot accepts a replacement. */
+export function trackerSlot(pattern, { instrument, slot }) {
+  check(slot === 'A' || slot === 'B', 'select slot A or B');
+  return {
+    slot: slot === 'A' ? 1 : 2,
+    kind: NODE_RESOURCE.OPAQUE_STATE,
+    meta: [2, slot === 'A' ? 0 : 1, pattern.lengthBeats],
+    data: clipWords(pattern, instrument),
+  };
 }

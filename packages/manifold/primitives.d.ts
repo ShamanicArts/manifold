@@ -185,7 +185,7 @@ export const midiBend: AuthorPrimitive<'midi-bend'>;
 export const midiCc: AuthorPrimitive<'midi-cc'>;
 /** Manifold DSP primitive `midi-channel-split`. Inputs: midi(midi). Outputs: match(midi), other(midi). Parameters: channel. */
 export const midiChannelSplit: AuthorPrimitive<'midi-channel-split'>;
-/** Manifold DSP primitive `midi-clip`. Outputs: midi(midi), phase(control). Parameters: play, lengthBeats, tempo, swing, transpose, velScale, gateScale, preset. */
+/** Manifold DSP primitive `midi-clip`. Outputs: midi(midi), phase(control). Parameters: play, lengthBeats, tempo, swing, transpose, velScale, gateScale, preset, …. */
 export const midiClip: AuthorPrimitive<'midi-clip'>;
 /** Manifold DSP primitive `midi-input`. Outputs: out(midi). */
 export const midiInput: AuthorPrimitive<'midi-input'>;

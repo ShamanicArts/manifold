@@ -90,3 +90,22 @@ export interface TrackerPattern {
   midiNotes(instrument: string): number[];
 }
 export function compileTracker(spec: TrackerSpec): TrackerPattern;
+
+export interface TrackerResource {
+  readonly slot: 0 | 1 | 2;
+  readonly kind: number;
+  readonly meta: number[];
+  readonly data: number[];
+}
+
+/** Both slots are validated together before playback. The launch grid is in quarter-note beats. */
+export function trackerBank(
+  a: TrackerPattern,
+  b: TrackerPattern,
+  options: { readonly instrument: string; readonly quantum?: number },
+): TrackerResource;
+/** Upload to a running MIDI Clip to update only the inactive slot. */
+export function trackerSlot(
+  pattern: TrackerPattern,
+  options: { readonly instrument: string; readonly slot: 'A' | 'B' },
+): TrackerResource;
