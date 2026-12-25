@@ -312,8 +312,8 @@ impl CustomNode for AnalogFilterNode {
                 } else if self.reconverge_rem == 0 {
                     let [in_l, in_r] = input;
                     let [out_l, out_r] = output;
-                    let fm_l = fm.map(|[a, _]| &a[..n.min(a.len())]);
-                    let fm_r = fm.map(|[_, b]| &b[..n.min(b.len())]);
+                    let fm_l = fm.map(|[a, _]| &a[..n.min(a.len())]).unwrap_or(&[]);
+                    let fm_r = fm.map(|[_, b]| &b[..n.min(b.len())]).unwrap_or(&[]);
                     self.inner
                         .process_mono_channel_planar(0, &in_l[..n], fm_l, &mut out_l[..n]);
                     self.inner_r

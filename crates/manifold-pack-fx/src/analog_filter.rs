@@ -983,7 +983,7 @@ impl AnalogFilter {
         &mut self,
         ch: usize,
         input: &[f32],
-        fm: Option<&[f32]>,
+        fm: &[f32],
         output: &mut [f32],
     ) {
         let ch = ch & 1;
@@ -1022,7 +1022,7 @@ impl AnalogFilter {
             || (self.target[6] - self.fm_depth).abs() > 1e-5
             || (self.target[7] - self.mix).abs() > 1e-5;
 
-        let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
+        let has_fm = !fm.is_empty() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
 
         if !smooth_needed && !has_fm && topology <= 3 {
             let max_fc = self.sample_rate * 0.45;
@@ -1123,7 +1123,7 @@ impl AnalogFilter {
 
         for i in 0..frames {
             let x = input[i];
-            let fm_s = fm.and_then(|f| f.get(i).copied()).unwrap_or(0.0);
+            let fm_s = if i < fm.len() { fm[i] } else { 0.0 };
             output[i] = self.process_mono_channel(ch, x, fm_s);
         }
         if topology == 4 || topology == 5 {

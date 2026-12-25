@@ -3035,7 +3035,10 @@ fn lower_rust_dsp_to_blood_inner(
         }
         if matches!(
             name.as_str(),
-            "processing_state" | "restore_processing_state" | "drain_midi_output_with_offsets"
+            "processing_state"
+                | "restore_processing_state"
+                | "drain_midi_output_with_offsets"
+                | "process_mono_channel_planar"
         ) {
             continue;
         }
