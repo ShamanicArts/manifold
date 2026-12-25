@@ -166,3 +166,56 @@ test('pack ABI keeps occurrence identity, phase and port through 10,000 overlapp
   assert.equal(engine.memory.buffer.byteLength, before);
   engine.manifold_node_destroy(handle);
 });
+
+test('three linked mic pairs rotate with sample alignment, skip misses and restart after JSON reload', async () => {
+  const device = createInstrument({ id: 'take-rotation', name: 'Take Rotation' });
+  const params = { takeCount: 3, takeDomain: 'Key' };
+  for (let lane = 1; lane <= 3; lane++) {
+    params['trigger' + lane] = 'Attack';
+    params['velMin' + lane] = 64;
+  }
+  const router = device.add('takes', regionSelector, params);
+  device.connect(device.inputs.midi, router.inputs.midi);
+  const signals = [];
+  for (let lane = 1; lane <= 3; lane++) {
+    for (let mic = 0; mic < 2; mic++) {
+      const name = 'mic' + lane + 'x' + mic;
+      const pcm = new Float32Array(24);
+      pcm[2 * (lane + mic * 4) + mic] = mic ? -0.5 : 0.5;
+      const player = device
+        .add(name, sampleRegion, { oneShot: 1 })
+        .sample(pcm, { rate: 48000, label: name });
+      device.connect(router.outputs['region' + lane], player.inputs.midi);
+      signals.push(player.outputs.out);
+    }
+  }
+  const out = signals.reduce((a, b, i) => {
+    const bus = device.add('bus' + i, sum2);
+    device.connect(a, bus.inputs.a);
+    device.connect(b, bus.inputs.b);
+    return bus.outputs.out;
+  });
+  device.connect(out, device.outputs.audio);
+  const notes = [127, 63, 64, 100, 127].map((velocity, i) => ({
+    note: 60,
+    velocity,
+    start: (17 + i * 63) / 48000,
+    duration: 27 / 48000,
+  }));
+  for (const source of [device, JSON.parse(device.toProjectJson())]) {
+    const { outputs, stats } = await renderDevice(source, {
+      notes,
+      seconds: 384 / 48000,
+      sampleRate: 48000,
+    });
+    assert.equal(stats.nanCount, 0);
+    for (const [mic, samples] of outputs.entries()) {
+      const hits = [...samples].flatMap((v, i) => (Math.abs(v) > 0.01 ? [i] : []));
+      assert.deepEqual(
+        hits,
+        [18, 145, 209, 270].map((i) => i + 4 * mic),
+      );
+      for (const hit of hits) assert.equal(Math.sign(samples[hit]), mic ? -1 : 1);
+    }
+  }
+});

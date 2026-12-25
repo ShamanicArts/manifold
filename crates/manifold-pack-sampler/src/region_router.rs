@@ -18,6 +18,7 @@ use manifold_node::{
 };
 
 use crate::region_selector::{MAX_HELD, MAX_LAYERS, Region, Strike, Trigger, select};
+use crate::take_sequence::{Domain, TakeSequence};
 
 pub const REGION_SELECTOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     transfers_live_state: true,
@@ -32,7 +33,9 @@ pub const REGION_SELECTOR_CAPABILITIES: NodeCapabilities = NodeCapabilities {
 
 const PORTS: usize = MAX_LAYERS;
 const FIELDS: usize = 7;
-const PARAM_COUNT: usize = 1 + PORTS * FIELDS;
+const TAKE_COUNT: usize = 1 + PORTS * FIELDS;
+const TAKE_DOMAIN: usize = TAKE_COUNT + 1;
+const PARAM_COUNT: usize = TAKE_DOMAIN + 1;
 // One input emits at most one old off, one release pair and one new
 // attack per port, with attacks and releases mutually exclusive on a port.
 // Upstream graph dispatch drains 32 events per input.
@@ -79,6 +82,14 @@ pub fn region_selector_factory() -> RegionSelectorFactory {
             parameters.push(param);
         }
     }
+    for (id, name, label, min, max) in [
+        (TAKE_COUNT, "takeCount", "Take Count", 1.0, PORTS as f32),
+        (TAKE_DOMAIN, "takeDomain", "Take Domain", 0.0, 2.0),
+    ] {
+        let mut param = CustomParamSpec::float(id as u32, name, label, min, max, min, "");
+        param.discrete = true;
+        parameters.push(param);
+    }
     RegionSelectorFactory(CustomNodeSpec {
         type_id: "manifold/region-selector".into(),
         display_name: "Region Selector".into(),
@@ -110,6 +121,7 @@ impl CustomNodeFactory for RegionSelectorFactory {
                 let p = &self.0.parameters[index];
                 (p.min, p.max, p.discrete)
             }),
+            takes: TakeSequence::default(),
             held: vec![None; MAX_HELD].into_boxed_slice(),
             queue: VecDeque::with_capacity(QUEUE),
             rejected: 0,
@@ -180,6 +192,7 @@ impl Owner {
 struct Router {
     params: [f32; PARAM_COUNT],
     bounds: [(f32, f32, bool); PARAM_COUNT],
+    takes: TakeSequence,
     held: Box<[Option<Owner>]>,
     queue: VecDeque<(usize, EventKind)>,
     rejected: u32,
@@ -236,7 +249,7 @@ impl Router {
             self.rejected = self.rejected.saturating_add(1);
             return;
         }
-        let Ok(hit) = select(
+        let Ok(mut hit) = select(
             (0..PORTS).filter_map(|p| self.region(p)),
             note,
             (velocity * 127.0).round() as u8,
@@ -262,6 +275,30 @@ impl Router {
             self.rejected = self.rejected.saturating_add(1);
             return;
         };
+        // Reserve first. Rejected notes, full ownership tables and empty
+        // ranges consume no takes. Indices are interleaved within each bank.
+        let count = self.params[TAKE_COUNT] as u8;
+        if count > 1 {
+            let domain = match self.params[TAKE_DOMAIN] as u8 {
+                1 => Domain::Key(note),
+                2 => Domain::Articulation(self.params[0] as u8),
+                _ => Domain::Instrument,
+            };
+            let candidates = if hit.attack.is_empty() {
+                &hit.release
+            } else {
+                &hit.attack
+            };
+            let mask = candidates
+                .as_slice()
+                .iter()
+                .fold(0u8, |m, layer| m | (1 << ((layer.id as u8 - 1) % count)));
+            let Some(take) = self.takes.strike(domain, mask) else {
+                return;
+            };
+            hit.attack.retain_take(count, take);
+            hit.release.retain_take(count, take);
+        }
         let owner = Owner {
             channel,
             note,
@@ -439,6 +476,7 @@ impl CustomNode for Router {
     fn reset(&mut self) {
         self.queue.clear();
         self.held.fill(None);
+        self.takes.reset();
         self.rejected = 0;
         self.overflow = 0;
     }
@@ -449,6 +487,7 @@ impl CustomNode for Router {
         };
         std::mem::swap(&mut self.held, &mut prev.held);
         std::mem::swap(&mut self.queue, &mut prev.queue);
+        std::mem::swap(&mut self.takes, &mut prev.takes);
         self.rejected = prev.rejected;
         self.overflow = prev.overflow;
         true

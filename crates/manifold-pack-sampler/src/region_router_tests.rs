@@ -274,3 +274,75 @@ fn short_drains_and_queue_exhaustion_never_strand_a_layer() {
     assert!(send(node, off(101)).is_empty());
     assert_eq!(node.meter(2), Some(0.0));
 }
+
+fn rotating() -> Box<dyn CustomNode> {
+    let mut r = prepare();
+    for lane in 1..=6 {
+        set(
+            &mut *r,
+            &format!("trigger{lane}"),
+            if lane <= 3 { 1.0 } else { 2.0 },
+        );
+    }
+    set(&mut *r, "takeCount", 3.0);
+    r
+}
+
+#[test]
+fn accepted_strikes_rotate_once_with_original_releases_and_live_transfer() {
+    let mut a = rotating();
+    let mut b = rotating();
+    assert_eq!(send(&mut *a, on(1, 0.8)), vec![(0, on(1, 0.8))]);
+    assert!(send(&mut *a, on(1, 0.8)).is_empty());
+    assert_eq!(send(&mut *a, on(2, 0.8)), vec![(1, on(2, 0.8))]);
+    assert!(b.transfer_state_from(&mut *a, &[]));
+    assert_eq!(send(&mut *b, on(3, 0.8)), vec![(2, on(3, 0.8))]);
+    set(&mut *b, "takeCount", 1.0);
+    for (id, lane) in [(2, 1), (1, 0), (3, 2)] {
+        assert_eq!(
+            send(&mut *b, off(id)),
+            vec![
+                (lane, off(id)),
+                (lane + 3, on(id, 0.8)),
+                (lane + 3, off(id))
+            ]
+        );
+        assert!(send(&mut *b, off(id)).is_empty());
+    }
+}
+
+#[test]
+fn linked_mics_skip_missing_takes_and_preserve_independent_domains() {
+    let mut r = rotating();
+    let n = r.as_mut();
+    for lane in 4..=6 {
+        set(n, &format!("trigger{lane}"), 1.0);
+    }
+    set(n, "velMin2", 100.0);
+    set(n, "velMin5", 100.0);
+    set(n, "takeDomain", 2.0);
+    for (id, art, lane) in [(1, 1, 0), (2, 1, 2), (3, 2, 0), (4, 1, 0), (5, 2, 2)] {
+        set(n, "articulation", art as f32);
+        assert_eq!(
+            send(n, on(id, 0.5)),
+            vec![(lane, on(id, 0.5)), (lane + 3, on(id, 0.5))]
+        );
+    }
+    send(n, EventKind::Panic);
+    assert_eq!(send(n, on(6, 1.0))[0].0, 0);
+    n.reset();
+    assert_eq!(send(n, on(7, 1.0))[0].0, 0);
+    assert_eq!(send(n, on(8, 1.0))[0].0, 1);
+}
+
+#[test]
+fn full_owners_reject_without_advancing_and_panic_preserves_cursor() {
+    let mut r = rotating();
+    let n = r.as_mut();
+    for id in 0..MAX_HELD as i32 {
+        assert_eq!(send(n, on(id, 0.75))[0].0, id as usize % 3);
+    }
+    assert!(send(n, on(200, 0.75)).is_empty());
+    send(n, EventKind::Panic);
+    assert_eq!(send(n, on(201, 0.75))[0].0, MAX_HELD % 3);
+}

@@ -686,7 +686,7 @@ export const NODE_METADATA = {
   'region-selector': {
     category: 'MIDI & Composition',
     description:
-      'Route a strike to matching MIDI layers by key, velocity and articulation. Release follows the original selection.',
+      'Route a strike to matching MIDI layers by key, velocity and articulation. Group alternate takes across linked mics. Release follows the original selection.',
   },
   'turing-machine': {
     category: 'MIDI & Composition',

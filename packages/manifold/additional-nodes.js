@@ -1082,6 +1082,8 @@ export const ADDITIONAL_NODES = {
           { id: first + 6, label: prefix + 'gain' },
         ];
       }).flat(),
+      { id: 57, label: 'Take count', discrete: true },
+      { id: 58, label: 'Take domain', choices: ['Instrument', 'Key', 'Articulation'] },
     ],
   },
   'turing-machine': {

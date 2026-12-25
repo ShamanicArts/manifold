@@ -1219,6 +1219,8 @@ export const PARAMETER_NAMES = {
     54: 'velMax8',
     55: 'articulation8',
     56: 'gain8',
+    57: 'takeCount',
+    58: 'takeDomain',
   },
   'turing-machine': {
     0: 'play',

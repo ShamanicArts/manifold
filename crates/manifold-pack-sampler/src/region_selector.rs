@@ -71,6 +71,19 @@ impl Selection {
         self.len == 0
     }
 
+    // Only the fixed MIDI adapter uses the one-based lane ID as a take index.
+    pub(crate) fn retain_take(&mut self, count: u8, take: u8) {
+        let mut kept = 0;
+        for index in 0..self.len {
+            let layer = self.layers[index];
+            if (layer.id as u8 - 1) % count == take {
+                self.layers[kept] = layer;
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+
     fn push(&mut self, region: Region) -> Result<(), SelectorError> {
         let slot = self
             .layers

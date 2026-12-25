@@ -13221,6 +13221,16 @@ export const PORT_CATALOG = {
         "name": "parameter:56",
         "parameter": 56,
         "signal": "control"
+      },
+      {
+        "name": "parameter:57",
+        "parameter": 57,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:58",
+        "parameter": 58,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -13655,6 +13665,20 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 56,
         "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 57,
+        "max": 8.0,
+        "min": 1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 58,
+        "max": 2.0,
         "min": 0.0
       }
     ]
