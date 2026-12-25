@@ -456,18 +456,8 @@ fn stream_player_and_recorder_parameter_control() {
     assert_eq!(recorded, track[expected_start..expected_end]);
 }
 
-#[test]
-fn non_looped_player_reaches_eof_without_underruns() {
-    let dir = TestDir::new("stream-player-eof");
-    let frames = 512usize;
-    let track = make_track_interleaved(5, frames);
-    let path = dir.path("short.wav");
-    write_wav(&path, &track, frames);
-
-    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
-    let player_factory = StreamPlayerFactory::new(vec![StreamPlayerSource::Playback(
-        register_playback(&worker, &path),
-    )]);
+fn playback_plan(stream: manifold_stream::PlaybackStream) -> manifold_core::graph::ExecutionPlan {
+    let player_factory = StreamPlayerFactory::new(vec![StreamPlayerSource::Playback(stream)]);
     let player_spec = Arc::new(player_factory.spec().clone());
     let mut registry = NodeRegistry::new();
     registry.register(player_factory).unwrap();
@@ -493,10 +483,50 @@ fn non_looped_player_reaches_eof_without_underruns() {
             input_port: 0,
         }],
     };
-    let mut plan = graph
+    graph
         .compile_with_registry(SAMPLE_RATE as f32, BLOCK_FRAMES, false, None, &registry)
-        .unwrap();
+        .unwrap()
+}
 
+#[test]
+fn one_short_read_increments_the_player_meter_once() {
+    let dir = TestDir::new("stream-player-short-read");
+    let path = dir.path("long.wav");
+    let frames = BLOCK_FRAMES * 8;
+    let samples = vec![0.25; frames * CHANNELS];
+    write_wav(&path, &samples, frames);
+    // A single 256-frame read cannot fit in this ring. The file is longer
+    // than the block, so the short read is a genuine underrun, not EOF.
+    let worker = StreamIoWorker::new(StreamIoConfig {
+        ring_frames: BLOCK_FRAMES / 2,
+        chunk_frames: 64,
+        ..StreamIoConfig::default()
+    })
+    .unwrap();
+    let mut plan = playback_plan(register_playback(&worker, &path));
+    let mut left = [0.0; BLOCK_FRAMES];
+    let mut right = [0.0; BLOCK_FRAMES];
+    let input = [0.0; BLOCK_FRAMES];
+    plan.process([&input, &input], [&mut left, &mut right]);
+    assert!(
+        left[..BLOCK_FRAMES / 2]
+            .iter()
+            .all(|&sample| sample == 0.25)
+    );
+    assert!(left[BLOCK_FRAMES / 2..].iter().all(|&sample| sample == 0.0));
+    assert_eq!(plan.node_meter(1, 2), Some(1.0));
+}
+
+#[test]
+fn non_looped_player_reaches_eof_without_underruns() {
+    let dir = TestDir::new("stream-player-eof");
+    let frames = 512usize;
+    let track = make_track_interleaved(5, frames);
+    let path = dir.path("short.wav");
+    write_wav(&path, &track, frames);
+
+    let worker = StreamIoWorker::new(StreamIoConfig::default()).unwrap();
+    let mut plan = playback_plan(register_playback(&worker, &path));
     let zero = vec![0.0f32; BLOCK_FRAMES];
     let mut out_l = vec![0.0f32; BLOCK_FRAMES];
     let mut out_r = vec![0.0f32; BLOCK_FRAMES];

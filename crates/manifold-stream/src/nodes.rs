@@ -158,13 +158,6 @@ impl StreamPlayerSource {
             Self::Looped(_) => false,
         }
     }
-
-    fn is_playback_seeking(&self) -> bool {
-        match self {
-            Self::Playback(stream) => stream.is_seeking(),
-            Self::Looped(_) => false,
-        }
-    }
 }
 
 /// Real-time playback custom node. `process` is allocation-, lock-, and
@@ -180,7 +173,6 @@ pub struct StreamPlayerNode {
     speed: f32,
     warp_mode: u8,
     last_peak: f32,
-    underruns: u64,
     cache_active: bool,
     cache: Vec<f32>,
     cache_capacity: usize,
@@ -236,7 +228,6 @@ impl StreamPlayerNode {
             speed: 1.0,
             warp_mode: 0,
             last_peak: 0.0,
-            underruns: 0,
             cache_active: false,
             cache,
             cache_capacity,
@@ -252,12 +243,13 @@ impl StreamPlayerNode {
         self.format
     }
 
+    /// Count short reads at the source, where the seek/EOF decision is made.
+    /// A seek can be acknowledged between a zero read and a later status query.
+    /// Reclassifying the read here would also count genuine underruns twice.
     pub fn source_underruns(&self) -> u64 {
-        let source_underruns = self
-            .source
+        self.source
             .as_ref()
-            .map_or(0, StreamPlayerSource::underruns);
-        self.underruns.saturating_add(source_underruns)
+            .map_or(0, StreamPlayerSource::underruns)
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -364,9 +356,6 @@ impl StreamPlayerNode {
                 source.read_planar(&mut views, want)
             };
             if got == 0 {
-                if !source.is_playback_eof() && !source.is_playback_seeking() {
-                    self.underruns = self.underruns.saturating_add(1);
-                }
                 break;
             }
             self.cache_len += got;
@@ -391,7 +380,7 @@ impl StreamPlayerNode {
         self.activate_cache_if_needed();
         let direct_fast = !self.cache_active && self.warp_mode == 0;
         if direct_fast {
-            let (got, is_eof, is_seeking) = {
+            let (got, is_eof) = {
                 let Some(source) = self.source.as_mut() else {
                     Self::zero_output(out, frames);
                     self.last_peak = 0.0;
@@ -412,12 +401,9 @@ impl StreamPlayerNode {
                     let mut views = [&mut *left[0], &mut *right[0]];
                     source.read_planar(&mut views, frames)
                 };
-                (got, source.is_playback_eof(), source.is_playback_seeking())
+                (got, source.is_playback_eof())
             };
             if got < frames {
-                if !is_eof && !is_seeking {
-                    self.underruns = self.underruns.saturating_add(1);
-                }
                 for channel in out.iter_mut() {
                     channel[got..frames].fill(0.0);
                 }
@@ -564,7 +550,6 @@ impl CustomNode for StreamPlayerNode {
             source.request_seek(0);
         }
         self.last_peak = 0.0;
-        self.underruns = 0;
         self.cache_active = false;
         self.cache_base = 0;
         self.cache_len = 0;
@@ -629,7 +614,6 @@ impl CustomNode for StreamPlayerNode {
             self.format = prev.format;
             self.source_channels = prev.source_channels;
             self.last_peak = prev.last_peak;
-            self.underruns = prev.underruns;
             self.cache_active = prev.cache_active;
             self.cache_base = prev.cache_base;
             self.cache_len = prev.cache_len;
