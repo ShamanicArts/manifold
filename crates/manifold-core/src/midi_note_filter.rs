@@ -7,7 +7,7 @@ pub struct MidiNoteFilter {
     low: u8,
     high: u8,
     outside: bool,
-    router: MidiNoteRouter,
+    pub(crate) router: MidiNoteRouter,
 }
 
 impl MidiNoteFilter {

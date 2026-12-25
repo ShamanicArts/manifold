@@ -1490,7 +1490,7 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                         note_id: event.note_id,
                         velocity: event.velocity as f32,
                     }
-                } else if event.note_id < 0 && (event.channel == -1 || event.key == -1) {
+                } else if event.note_id < 0 && event.channel == -1 && event.key == -1 {
                     EventKind::AllNotesOff
                 } else {
                     EventKind::NoteOffId {
@@ -1567,7 +1567,13 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let event = unsafe {
                     &*(header as *const clap_event_header as *const clap_event_note_expression)
                 };
-                if !event.value.is_finite() || runtime.events.len() == MAX_NOTES {
+                if !event.value.is_finite()
+                    || runtime.events.len() == MAX_NOTES
+                    || !(-1..=15).contains(&event.channel)
+                    || !(-1..=127).contains(&event.key)
+                    || event.note_id < -1
+                    || event.port_index < -1
+                {
                     continue;
                 }
                 let target_node = if event.port_index < 0 {
@@ -1590,11 +1596,21 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 runtime.events.push(TimedEvent {
                     offset,
                     node: target_node,
-                    kind: EventKind::NoteExpression {
-                        channel,
-                        note,
-                        expression_id: event.expression_id as u32,
-                        value: event.value,
+                    kind: if event.note_id >= 0 {
+                        EventKind::NoteExpressionId {
+                            channel,
+                            note,
+                            note_id: event.note_id,
+                            expression_id: event.expression_id as u32,
+                            value: event.value,
+                        }
+                    } else {
+                        EventKind::NoteExpression {
+                            channel,
+                            note,
+                            expression_id: event.expression_id as u32,
+                            value: event.value,
+                        }
                     },
                 });
             }
@@ -1816,7 +1832,14 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                 };
                 unsafe { try_push(out, &ev.header) };
             }
-            EventKind::NoteExpression {
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                expression_id,
+                value,
+                ..
+            }
+            | EventKind::NoteExpression {
                 channel,
                 note,
                 expression_id,
@@ -1831,7 +1854,10 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                         flags: 0,
                     },
                     expression_id: expression_id as i32,
-                    note_id: -1,
+                    note_id: match event.kind {
+                        EventKind::NoteExpressionId { note_id, .. } => note_id,
+                        _ => -1,
+                    },
                     port_index: port_i16,
                     channel: if channel == 255 {
                         -1

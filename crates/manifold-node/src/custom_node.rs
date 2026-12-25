@@ -430,6 +430,9 @@ pub struct NodeCapabilities {
     /// silently broadcasting to channel-wide modulation (separate from
     /// `supports_note_occurrence_id`; default `false`).
     pub supports_note_expression: bool,
+    /// Preserves the occurrence address on [`EventKind::NoteExpressionId`].
+    /// Older manifests omit this flag even when key expression is available.
+    pub supports_note_expression_id: bool,
     /// Natively handles per-key [`EventKind::PolyPressure`] without silently
     /// broadcasting to channel-wide [`EventKind::ChannelPressure`] (separate
     /// from `supports_note_occurrence_id`; default `false`).
@@ -459,6 +462,7 @@ impl NodeCapabilities {
         supports_note_occurrence_id: false,
         supports_panic: false,
         supports_note_expression: false,
+        supports_note_expression_id: false,
         supports_poly_pressure: false,
         supports_atomic_parameter_commit: false,
         supports_stereo_params: false,
@@ -478,6 +482,8 @@ impl NodeCapabilities {
             supports_panic: self.supports_panic && other.supports_panic,
             supports_note_expression: self.supports_note_expression
                 && other.supports_note_expression,
+            supports_note_expression_id: self.supports_note_expression_id
+                && other.supports_note_expression_id,
             supports_poly_pressure: self.supports_poly_pressure && other.supports_poly_pressure,
             ..Self::NONE
         }
@@ -501,6 +507,13 @@ impl NodeCapabilities {
                     EventNegotiation::Native
                 } else {
                     EventNegotiation::LegacyDowngradeRequired
+                }
+            }
+            EventKind::NoteExpressionId { .. } => {
+                if self.supports_note_occurrence_id && self.supports_note_expression_id {
+                    EventNegotiation::Native
+                } else {
+                    EventNegotiation::Unsupported
                 }
             }
             EventKind::NoteExpression { .. } => {
@@ -534,6 +547,7 @@ impl NodeCapabilities {
             ("supportsNoteOccurrenceId", self.supports_note_occurrence_id),
             ("supportsPanic", self.supports_panic),
             ("supportsNoteExpression", self.supports_note_expression),
+            ("supportsNoteExpressionId", self.supports_note_expression_id),
             ("supportsPolyPressure", self.supports_poly_pressure),
             (
                 "supportsAtomicParameterCommit",
@@ -586,6 +600,7 @@ impl NodeCapabilities {
             supports_note_occurrence_id: flag("supportsNoteOccurrenceId")?,
             supports_panic: flag("supportsPanic")?,
             supports_note_expression: flag("supportsNoteExpression")?,
+            supports_note_expression_id: flag("supportsNoteExpressionId")?,
             supports_poly_pressure: flag("supportsPolyPressure")?,
             supports_atomic_parameter_commit: flag("supportsAtomicParameterCommit")?,
             supports_stereo_params: flag("supportsStereoParams")?,

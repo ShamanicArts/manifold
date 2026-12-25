@@ -7,7 +7,7 @@ pub struct MidiVelocityMapper {
     amount: f32,
     curve: u8,
     offset: f32,
-    router: MidiNoteRouter,
+    pub(crate) router: MidiNoteRouter,
 }
 
 impl MidiVelocityMapper {

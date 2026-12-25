@@ -858,6 +858,18 @@ fn hash_event_kind(hasher: &mut Sha256, kind: EventKind) {
         } => {
             hasher.update([10u8, channel, note, pressure]);
         }
+        EventKind::NoteExpressionId {
+            channel,
+            note,
+            note_id,
+            expression_id,
+            value,
+        } => {
+            hasher.update([13u8, channel, note]);
+            hasher.update(note_id.to_le_bytes());
+            hasher.update(expression_id.to_le_bytes());
+            hasher.update(value.to_bits().to_le_bytes());
+        }
         EventKind::NoteExpression {
             channel,
             note,

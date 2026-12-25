@@ -7,7 +7,9 @@
 //! routing parameter changes mid-chord, held notes whose route changes are
 //! released on the output that is holding them (and their later input
 //! `NoteOff` is swallowed); notes whose route is unchanged keep sounding.
-//! Nothing allocates: state is a fixed `16 x 128` table.
+//! Anonymous MIDI keeps the fixed `16 x 128` routing table. Typed notes
+//! have an independent bounded list so two IDs at one pitch can release
+//! separately. On saturation an explicit off precedes slot reuse.
 
 use crate::events::EventKind;
 use crate::midi_note_router::MAX_OUTPUT_EVENTS;
@@ -69,16 +71,47 @@ impl SplitEvents {
     }
 }
 
-/// Which output holds each `(channel, note)`.
+/// Maximum typed notes held per splitter. Anonymous keys use separate storage.
+pub const SCOPED_SPLIT_CAPACITY: usize = 256;
+
+#[derive(Clone, Copy)]
+struct ScopedRoute {
+    channel: u8,
+    note: u8,
+    note_id: i32,
+    port: u8,
+}
+
+impl ScopedRoute {
+    fn matches(self, channel: u8, note: u8, note_id: i32) -> bool {
+        (channel == 255 || self.channel == channel)
+            && (note == 255 || self.note == note)
+            && (note_id == -1 || self.note_id == note_id)
+    }
+
+    fn release(self) -> EventKind {
+        EventKind::NoteOffId {
+            channel: self.channel,
+            note: self.note,
+            note_id: self.note_id,
+        }
+    }
+}
+
+/// Which output holds each key or typed occurrence.
 #[derive(Clone, Copy)]
 pub(crate) struct SplitTracker {
     route: [[u8; NOTES]; CHANNELS],
+    scoped: [Option<ScopedRoute>; SCOPED_SPLIT_CAPACITY],
+    steal: usize,
 }
 
 impl Default for SplitTracker {
     fn default() -> Self {
         Self {
             route: [[UNROUTED; NOTES]; CHANNELS],
+            scoped: [None; SCOPED_SPLIT_CAPACITY],
+            steal: 0,
         }
     }
 }
@@ -86,6 +119,8 @@ impl Default for SplitTracker {
 impl SplitTracker {
     pub(crate) fn reset(&mut self) {
         self.route = [[UNROUTED; NOTES]; CHANNELS];
+        self.scoped.fill(None);
+        self.steal = 0;
     }
 
     pub(crate) fn held_on(&self, port: usize) -> usize {
@@ -94,6 +129,12 @@ impl SplitTracker {
             .flatten()
             .filter(|&&route| usize::from(route) == port)
             .count()
+            + self
+                .scoped
+                .iter()
+                .flatten()
+                .filter(|owner| usize::from(owner.port) == port)
+                .count()
     }
 
     fn slot_mut(&mut self, channel: u8, note: u8) -> Option<&mut u8> {
@@ -111,12 +152,49 @@ impl SplitTracker {
                 *route = UNROUTED;
             }
         }
+        for slot in &mut self.scoped {
+            if slot.is_some_and(|entry| usize::from(entry.port) == port) {
+                *slot = None;
+            }
+        }
         out.replace_with_all_notes_off(port);
     }
 
     fn emit(&mut self, port: usize, event: EventKind, out: &mut SplitEvents) {
         if !out.push(port, event) {
             self.flush_port(port, out);
+        }
+    }
+
+    fn begin_scoped(&mut self, owner: ScopedRoute, event: EventKind, out: &mut SplitEvents) {
+        let index = self
+            .scoped
+            .iter()
+            .position(|slot| {
+                slot.is_some_and(|prior| {
+                    prior.channel == owner.channel && prior.note_id == owner.note_id
+                })
+            })
+            .or_else(|| self.scoped.iter().position(Option::is_none))
+            .unwrap_or_else(|| {
+                let index = self.steal;
+                self.steal = (index + 1) % SCOPED_SPLIT_CAPACITY;
+                index
+            });
+        if let Some(previous) = self.scoped[index].replace(owner) {
+            self.emit(usize::from(previous.port), previous.release(), out);
+        }
+        self.emit(usize::from(owner.port), event, out);
+    }
+
+    fn release_scoped(&mut self, channel: u8, note: u8, note_id: i32, out: &mut SplitEvents) {
+        for index in 0..SCOPED_SPLIT_CAPACITY {
+            if let Some(owner) = self.scoped[index]
+                && owner.matches(channel, note, note_id)
+            {
+                self.scoped[index] = None;
+                self.emit(usize::from(owner.port), owner.release(), out);
+            }
         }
     }
 
@@ -131,6 +209,57 @@ impl SplitTracker {
         out: &mut SplitEvents,
     ) {
         match event {
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                ..
+            } if note_id >= 0 => {
+                if channel < 16 && note < 128 && event.is_valid() {
+                    let owner = ScopedRoute {
+                        channel,
+                        note,
+                        note_id,
+                        port: route(channel, note) as u8,
+                    };
+                    self.begin_scoped(owner, event, out);
+                }
+            }
+            EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } if note_id >= 0 => {
+                self.release_scoped(channel, note, note_id, out);
+            }
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                note_id,
+                expression_id,
+                value,
+            } => {
+                if !event.is_valid() {
+                    return;
+                }
+                for index in 0..SCOPED_SPLIT_CAPACITY {
+                    if let Some(owner) = self.scoped[index]
+                        && owner.matches(channel, note, note_id)
+                    {
+                        self.emit(
+                            usize::from(owner.port),
+                            EventKind::NoteExpressionId {
+                                channel: owner.channel,
+                                note: owner.note,
+                                note_id,
+                                expression_id,
+                                value,
+                            },
+                            out,
+                        );
+                    }
+                }
+            }
             EventKind::NoteOn {
                 channel,
                 note,
@@ -161,6 +290,13 @@ impl SplitTracker {
             }
             EventKind::NoteOff { channel, note } | EventKind::NoteOffId { channel, note, .. } => {
                 if channel == 255 || note == 255 {
+                    // The wildcard is forwarded below. Retire matching
+                    // owners without sending a second copy of the off.
+                    for slot in &mut self.scoped {
+                        if slot.is_some_and(|owner| owner.matches(channel, note, -1)) {
+                            *slot = None;
+                        }
+                    }
                     for (ch, notes) in self.route.iter_mut().enumerate() {
                         if channel != 255 && ch != usize::from(channel) {
                             continue;
@@ -181,6 +317,7 @@ impl SplitTracker {
                     return;
                 };
                 let held = std::mem::replace(slot, UNROUTED);
+                self.release_scoped(channel, note, -1, out);
                 if held != UNROUTED {
                     self.emit(usize::from(held), event, out);
                 }
@@ -214,6 +351,14 @@ impl SplitTracker {
 
     /// After a routing change, release every held note whose route moved.
     pub(crate) fn reroute(&mut self, route: impl Fn(u8, u8) -> usize, out: &mut SplitEvents) {
+        for index in 0..SCOPED_SPLIT_CAPACITY {
+            if let Some(owner) = self.scoped[index]
+                && route(owner.channel, owner.note) != usize::from(owner.port)
+            {
+                self.scoped[index] = None;
+                self.emit(usize::from(owner.port), owner.release(), out);
+            }
+        }
         for channel in 0..CHANNELS {
             for note in 0..NOTES {
                 let held = self.route[channel][note];

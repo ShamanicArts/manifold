@@ -674,6 +674,20 @@ export const NODE_METADATA = {
     description:
       '16-step polymetric MIDI + 1V/oct CV sequencer with Forward/Reverse/Pendulum/Random directions, live step editing, swing, transpose, and built-in patterns.',
   },
+  'step-sequencer-v2': {
+    category: 'MIDI & Composition',
+    description: 'Step sequencer with a one-frame attack output independent of the sustained gate.',
+  },
+  'event-counter': {
+    category: 'MIDI & Composition',
+    description:
+      'Advance an index on rising edges and pulse on wrap. Reset wins simultaneous edges.',
+  },
+  'region-selector': {
+    category: 'MIDI & Composition',
+    description:
+      'Route a strike to matching MIDI layers by key, velocity and articulation. Release follows the original selection.',
+  },
   'turing-machine': {
     category: 'MIDI & Composition',
     description:

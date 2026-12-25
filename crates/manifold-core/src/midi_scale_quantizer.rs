@@ -13,7 +13,7 @@ pub struct MidiScaleQuantizer {
     root: u8,
     scale: u8,
     direction: u8,
-    router: MidiNoteRouter,
+    pub(crate) router: MidiNoteRouter,
 }
 
 impl MidiScaleQuantizer {

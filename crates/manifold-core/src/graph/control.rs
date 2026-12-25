@@ -627,8 +627,7 @@ impl ExecutionPlan {
                 _ => 0,
             };
             if count != 0 {
-                self.record_midi_effect(index, None, &output[..count], 0);
-                self.route_midi_outputs(index, &output[..count], 0);
+                self.route_note_remap(index, &output[..count]);
             }
         }
         self.transport_sample = previous.transport_sample;
@@ -1317,20 +1316,27 @@ impl ExecutionPlan {
             Kernel::MidiInput | Kernel::MidiOutput | Kernel::MidiVelocityMapper(_) => {
                 NodeCapabilities {
                     supports_note_occurrence_id: true,
+                    supports_note_expression_id: true,
                     supports_panic: true,
                     supports_note_expression: true,
                     supports_poly_pressure: true,
                     ..NodeCapabilities::NONE
                 }
             }
-            Kernel::MidiTranspose(_)
+            Kernel::MidiChannelSplit(_)
+            | Kernel::MidiNoteSplit(_)
+            | Kernel::MidiTranspose(_)
             | Kernel::MidiNoteFilter(_)
             | Kernel::MidiScaleQuantizer(_) => NodeCapabilities {
                 supports_note_occurrence_id: true,
+                supports_note_expression_id: true,
                 supports_panic: true,
                 ..NodeCapabilities::NONE
             },
             Kernel::VoiceSynth(_) | Kernel::VoiceAllocator(_) => NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_note_expression_id: true,
+                supports_panic: true,
                 supports_note_expression: true,
                 supports_poly_pressure: true,
                 ..NodeCapabilities::NONE

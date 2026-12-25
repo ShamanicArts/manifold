@@ -50,6 +50,7 @@ enum Stage {
 struct Voice {
     channel: u8,
     note: u8,
+    note_id: Option<i32>,
     velocity: f32,
     phase: f64,
     frequency: f64,
@@ -70,6 +71,7 @@ impl Default for Voice {
         Self {
             channel: 0,
             note: 0,
+            note_id: None,
             velocity: 0.0,
             phase: 0.0,
             frequency: 0.0,
@@ -175,71 +177,98 @@ impl VoiceSynth {
         true
     }
 
+    fn attack(&mut self, channel: u8, note: u8, note_id: Option<i32>, velocity: f32) {
+        let slot = self
+            .voices
+            .iter()
+            .position(|voice| {
+                voice.stage != Stage::Off
+                    && voice.channel == channel
+                    && voice.note_id == note_id
+                    && (note_id.is_some() || voice.note == note)
+            })
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .position(|voice| voice.stage == Stage::Off)
+            })
+            .or_else(|| {
+                // Prefer stealing the oldest releasing voice before cutting a held note.
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, voice)| voice.stage == Stage::Release)
+                    .min_by_key(|(_, voice)| voice.serial)
+                    .map(|(idx, _)| idx)
+            })
+            .unwrap_or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, voice)| voice.serial)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0)
+            });
+        let prev = self.voices[slot];
+        if prev.stage != Stage::Off {
+            let prev_contrib = prev.last_raw * self.level;
+            self.declick_level = (self.declick_level + prev_contrib).clamp(-2.0, 2.0);
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.voices[slot] = Voice {
+            channel,
+            note,
+            velocity,
+            note_id,
+            phase: 0.0,
+            frequency: 440.0 * 2.0f64.powf((note as f64 - 69.0) / 12.0),
+            stage: Stage::Attack,
+            serial: self.serial,
+            ..Voice::default()
+        };
+    }
+
     pub fn event(&mut self, event: EventKind) {
-        match event.into_legacy_midi() {
+        if !event.is_valid() {
+            return;
+        }
+        match event {
             EventKind::NoteOn {
                 channel,
                 note,
                 velocity,
-            } => {
-                if velocity == 0 {
-                    self.event(EventKind::NoteOff { channel, note });
-                    return;
-                }
-                let slot = self
-                    .voices
-                    .iter()
-                    .position(|voice| {
-                        voice.stage != Stage::Off && voice.channel == channel && voice.note == note
-                    })
-                    .or_else(|| {
-                        self.voices
-                            .iter()
-                            .position(|voice| voice.stage == Stage::Off)
-                    })
-                    .or_else(|| {
-                        // Prefer stealing the oldest releasing voice before cutting a held note.
-                        self.voices
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, voice)| voice.stage == Stage::Release)
-                            .min_by_key(|(_, voice)| voice.serial)
-                            .map(|(idx, _)| idx)
-                    })
-                    .unwrap_or_else(|| {
-                        self.voices
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, voice)| voice.serial)
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(0)
-                    });
-                let prev = self.voices[slot];
-                if prev.stage != Stage::Off {
-                    let prev_contrib = prev.last_raw * self.level;
-                    self.declick_level = (self.declick_level + prev_contrib).clamp(-2.0, 2.0);
-                }
-                self.serial = self.serial.wrapping_add(1);
-                self.voices[slot] = Voice {
-                    channel,
-                    note,
-                    velocity: velocity as f32 / 127.0,
-                    phase: 0.0,
-                    frequency: 440.0 * 2.0f64.powf((note as f64 - 69.0) / 12.0),
-                    stage: Stage::Attack,
-                    serial: self.serial,
-                    ..Voice::default()
-                };
+            } if velocity != 0 => {
+                self.attack(channel, note, None, f32::from(velocity) / 127.0);
             }
-            EventKind::NoteOff { channel, note } => {
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                velocity,
+            } => {
+                self.attack(channel, note, (note_id >= 0).then_some(note_id), velocity);
+            }
+            EventKind::NoteOn { channel, note, .. }
+            | EventKind::NoteOff { channel, note }
+            | EventKind::NoteOffId { channel, note, .. } => {
                 for voice in &mut self.voices {
-                    if voice.stage != Stage::Off && voice.channel == channel && voice.note == note {
+                    if let EventKind::NoteOffId { note_id, .. } = event
+                        && note_id >= 0
+                        && voice.note_id != Some(note_id)
+                    {
+                        continue;
+                    }
+                    if !matches!(voice.stage, Stage::Off | Stage::Release)
+                        && (channel == 255 || voice.channel == channel)
+                        && (note == 255 || voice.note == note)
+                    {
                         voice.release_level = voice.level;
                         voice.stage = Stage::Release;
                         voice.stage_time = 0.0;
                     }
                 }
             }
+            EventKind::Panic => self.reset(),
             EventKind::AllNotesOff => {
                 for voice in &mut self.voices {
                     if voice.stage != Stage::Off {
@@ -267,16 +296,25 @@ impl VoiceSynth {
                     }
                 }
             }
-            EventKind::NoteExpression {
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                expression_id,
+                value,
+                ..
+            }
+            | EventKind::NoteExpression {
                 channel,
                 note,
                 expression_id,
                 value,
             } => {
-                if !value.is_finite() {
-                    return;
-                }
                 for voice in &mut self.voices {
+                    if let EventKind::NoteExpressionId { note_id, .. } = event
+                        && (voice.stage == Stage::Release || voice.note_id != Some(note_id))
+                    {
+                        continue;
+                    }
                     if voice.stage == Stage::Off {
                         continue;
                     }

@@ -3,6 +3,8 @@
 //! dynamic `.wasm` pack (`packs/manifold-sampler.wasm`).
 
 pub mod pack;
+mod region_router;
+pub mod region_selector;
 pub mod sample_analysis;
 pub mod sample_instrument;
 pub mod sample_region;

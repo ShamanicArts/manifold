@@ -7,7 +7,7 @@ use crate::midi_note_router::MidiNoteRouter;
 
 pub struct MidiTranspose {
     semitones: i8,
-    router: MidiNoteRouter,
+    pub(crate) router: MidiNoteRouter,
 }
 
 impl Default for MidiTranspose {

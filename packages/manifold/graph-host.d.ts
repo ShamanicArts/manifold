@@ -56,7 +56,9 @@ export type TransportSnapshot = Readonly<{
 /** Typed protocol payload for graph event. */
 export type GraphEvent = Readonly<{
   nodeId: number;
-  kind: 0 | 1 | 2 | 3;
+  kind: 0 | 1 | 2 | 3 | 4 | 5 | 9 | 10 | 12;
+  value?: number;
+  /** Raw ABI lanes. Prefer BrowserDeviceHost.sendMidi for scoped notes. */
   channel?: number;
   note?: number;
   velocity?: number;
@@ -77,7 +79,9 @@ export type MidiTrace = Readonly<{
     sequence: number;
     nodeId: number;
     offset: number;
-    kind: 0 | 1 | 2 | 3;
+    kind: 0 | 1 | 2 | 3 | 4 | 5 | 9 | 10 | 12;
+    value?: number;
+    /** Raw ABI lanes. Prefer BrowserDeviceHost.sendMidi for scoped notes. */
     channel: number;
     note: number;
     velocity: number;
