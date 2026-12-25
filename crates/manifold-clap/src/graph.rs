@@ -186,6 +186,84 @@ impl Instance {
         self.core.current_state_bytes()
     }
 
+    pub(super) fn apply_preset(&self, index: Option<usize>, name: Option<&str>) -> bool {
+        let Ok(state) = self.state.lock().map(|s| s.clone()) else {
+            return false;
+        };
+        let Ok(project) = NativeProject::parse_with_registry(&state, self.core.registry()) else {
+            return false;
+        };
+        let resolved = index.filter(|&i| i < project.presets().len()).or_else(|| {
+            let target = name?;
+            project
+                .presets()
+                .iter()
+                .position(|p| p.name == target)
+                .or_else(|| {
+                    let lower = target.to_ascii_lowercase();
+                    project
+                        .presets()
+                        .iter()
+                        .position(|p| p.name.to_ascii_lowercase() == lower)
+                })
+        });
+        let Some(preset_idx) = resolved else {
+            return false;
+        };
+        let Some(edits) = project.preset_host_values(
+            preset_idx,
+            HostSurface::for_product(crate::product::EXPORTED),
+        ) else {
+            return false;
+        };
+        if let Ok(bank) = self.values.lock() {
+            for &(slot, norm) in &edits {
+                bank.write_slot(slot, norm as f32);
+            }
+        }
+        if let Some(routes) = project.preset_mod_routes_by_index(preset_idx) {
+            let _ = self
+                .core
+                .apply_preset_mod_routes_to_state(preset_idx, routes);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            for (slot, norm) in edits {
+                let id = HOST_SLOT_BASE + slot as u32;
+                let _ = self.gui.events.push(GuiMessage {
+                    kind: GuiMessageKind::Value,
+                    id,
+                    value: norm as f32,
+                });
+            }
+            crate::graph_gui::request_flush(self.host);
+            self.gui.request_refresh(self.host);
+        }
+        self.request_parameter_rescan(CLAP_PARAM_RESCAN_VALUES);
+        true
+    }
+
+    pub(super) fn apply_node_resource(
+        &self,
+        upload: &manifold_plugin_host::editor::NodeResourceUpload,
+    ) -> bool {
+        let Ok(_control) = self.control.lock() else {
+            return false;
+        };
+        let Some(current) = self.core.current_state_bytes() else {
+            return false;
+        };
+        let Some(updated) = GraphHost::<()>::patch_node_resource_bytes(&current, upload) else {
+            return false;
+        };
+        let ok = self.restore_locked(updated, true, false, PackageUpdate::Preserve);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if ok {
+            self.gui.request_refresh(self.host);
+        }
+        ok
+    }
+
     pub(super) fn finish_capture(&self, instrument: u32, label: &str) -> Option<bool> {
         self.core.finish_capture(
             instrument,
@@ -203,6 +281,12 @@ impl Instance {
         let view = self.presentation.lock().ok()?;
         let mut document = view.clone();
         document["connections"] = published["signal"]["connections"].clone();
+        if let Some(modulation) = published.get("modulation") {
+            document["modulation"] = modulation.clone();
+        }
+        if let Some(presets) = published.get("presets") {
+            document["presets"] = presets.clone();
+        }
         let values = self.values.lock().ok()?.read_all();
         for control in document["controls"].as_array_mut()? {
             let id = u32::try_from(control["id"].as_u64()?).ok()?;
@@ -210,6 +294,9 @@ impl Instance {
             control["normalized"] = serde_json::Value::from(*values.get(&slot)?);
         }
         document["analysis"] = self.core.analysis_json();
+        if let Some(mod_telemetry) = self.core.mod_telemetry_json() {
+            document["modTelemetry"] = mod_telemetry;
+        }
         Some(document)
     }
 
@@ -691,6 +778,7 @@ unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
 }
 unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
     if let Some(instance) = unsafe { get(plugin) } {
+        instance.core.editor_open.store(false, Ordering::Release);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         instance.gui.stop();
         instance.deactivate();
@@ -952,49 +1040,8 @@ unsafe extern "C" fn preset_from_location(
     let Ok(key) = unsafe { CStr::from_ptr(load_key) }.to_str() else {
         return false;
     };
-    let Ok(state) = instance.state.lock().map(|s| s.clone()) else {
-        return false;
-    };
-    let Ok(project) = NativeProject::parse_with_registry(&state, instance.core.registry()) else {
-        return false;
-    };
-    let index = key
-        .parse::<usize>()
-        .ok()
-        .filter(|&i| i < project.presets().len())
-        .or_else(|| project.presets().iter().position(|p| p.name == key));
-    let Some(index) = index else {
-        return false;
-    };
-    let Some(edits) =
-        project.preset_host_values(index, HostSurface::for_product(crate::product::EXPORTED))
-    else {
-        return false;
-    };
-    if let Ok(bank) = instance.values.lock() {
-        for &(slot, norm) in &edits {
-            bank.write_slot(slot, norm as f32);
-        }
-    }
-    if let Some(routes) = project.preset_mod_routes_by_index(index) {
-        let _ = instance
-            .core
-            .apply_preset_mod_routes_to_state(index, routes);
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    {
-        for (slot, norm) in edits {
-            let id = HOST_SLOT_BASE + slot as u32;
-            let _ = instance.gui.events.push(GuiMessage {
-                kind: GuiMessageKind::Value,
-                id,
-                value: norm as f32,
-            });
-        }
-        instance.gui.request_refresh(instance.host);
-    }
-    instance.request_parameter_rescan(CLAP_PARAM_RESCAN_VALUES);
-    true
+    let parsed_index = key.parse::<usize>().ok();
+    instance.apply_preset(parsed_index, Some(key))
 }
 
 static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
@@ -2039,6 +2086,7 @@ unsafe extern "C" fn process(
     }
     let runtime = unsafe { &mut *pointer };
     let _ = instance.core.apply_pending_mod_preset(runtime);
+    let _ = instance.core.drain_live_node_commands(runtime);
     let (route_changed, scripted_parameter_changed) = instance
         .core
         .apply_live_control(runtime, |rt| instance.snapshot(rt));
@@ -2237,6 +2285,7 @@ unsafe extern "C" fn flush(
     }
     let runtime = unsafe { &mut *pointer };
     let _ = instance.core.apply_pending_mod_preset(runtime);
+    let _ = instance.core.drain_live_node_commands(runtime);
     if !unsafe { collect(events, 0, runtime) } {
         return;
     }

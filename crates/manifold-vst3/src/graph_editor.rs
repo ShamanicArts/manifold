@@ -62,7 +62,7 @@ impl State {
             shared,
             messages: ArrayQueue::new(MAX_MESSAGES),
             midi_events: ArrayQueue::new(128),
-            actions: ArrayQueue::new(2),
+            actions: ArrayQueue::new(64),
             link: EditorLink::new(),
             last_sent: AtomicU64::new(u64::MAX),
             pending_route: Mutex::new(None),
@@ -135,57 +135,171 @@ impl State {
                 }
             }
         }
-        let action_status = self.actions.pop().and_then(|action| match action {
-            EditorRequest::Creator { id, command } => {
-                if let Some(failure) = self.creator.begin(id, command, |command| self.shared.creator_request(command)) {
-                    self.creator_result(failure);
+        let mut action_status = None;
+        for _ in 0..16 {
+            let Some(action) = self.actions.pop() else {
+                break;
+            };
+            let heavy = matches!(
+                action,
+                EditorRequest::Creator { .. }
+                    | EditorRequest::Import(_)
+                    | EditorRequest::Assign { .. }
+                    | EditorRequest::Route { .. }
+                    | EditorRequest::ResourceUpload(_)
+            );
+            let status = match action {
+                EditorRequest::Creator { id, command } => {
+                    if let Some(failure) = self
+                        .creator
+                        .begin(id, command, |command| self.shared.creator_request(command))
+                    {
+                        self.creator_result(failure);
+                    }
+                    None
                 }
-                None
-            },
-            EditorRequest::Import(Ok(import)) => Some((match self.shared.import_project(&import.bytes) {
-                Ok(()) => format!("Loaded {} into the DAW graph.", import.name),
-                Err(reason) => format!("Project unchanged: {reason}."),
-            }, None)),
-            EditorRequest::Import(Err(reason)) => Some((format!("Project unchanged: {reason}."), None)),
-            EditorRequest::Assign { id, slot } => Some((match self.shared.reassign_slot(id, slot) {
-                Ok(()) => format!("Assigned host slot {} to slot {}. Graph reloaded; active voices and effect tails reset. Existing automation may reach a different control.", id - HOST_SLOT_BASE + 1, slot + 1),
-                Err(reason) => format!("Host slot unchanged: {reason}."),
-            }, None)),
-            EditorRequest::Route { to, input, from } => Some((match self.shared.request_route(to, &input, from.as_ref().map(|(node, port)| (*node, port.as_str()))) {
-                Ok(generation) => {
-                    if let Ok(mut pending) = self.pending_route.lock() { *pending = Some(generation); }
-                    "Route queued for the next audio block.".to_owned()
+                EditorRequest::Import(Ok(import)) => Some((
+                    match self.shared.import_project(&import.bytes) {
+                        Ok(()) => format!("Loaded {} into the DAW graph.", import.name),
+                        Err(reason) => format!("Project unchanged: {reason}."),
+                    },
+                    None,
+                )),
+                EditorRequest::Import(Err(reason)) => {
+                    Some((format!("Project unchanged: {reason}."), None))
                 }
-                Err(reason) => format!("Route unchanged: {reason}."),
-            }, None)),
-            EditorRequest::CaptureStart { node, length: Some(CaptureLength::Seconds(seconds)) } => Some(match self.shared.capture_start(node, seconds) {
-                Ok(()) => (format!("Freezing {seconds} seconds from capture node {node}…"), None),
-                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
-            }),
-            EditorRequest::CaptureStart { node, length: Some(CaptureLength::Bars(bars)) } => Some(match self.shared.capture_start_bars(node, bars) {
-                Ok(()) => (format!("Freezing {bars} bars from capture node {node}…"), None),
-                Err(reason) => (format!("Capture failed: {reason}. Play the DAW transport to supply tempo and meter."), Some(false)),
-            }),
-            EditorRequest::CaptureFreeArm { node } => Some(match self.shared.capture_free_arm(node) {
-                Ok(()) => (format!("Free capture armed from node {node}. Press Stop free capture to publish."), None),
-                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
-            }),
-            EditorRequest::CaptureFreeStop { node } => Some(match self.shared.capture_free_stop(node) {
-                Ok(()) => (format!("Freezing free capture from node {node}…"), None),
-                Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
-            }),
-            EditorRequest::CaptureFinish { instrument } => match self.shared.capture_finish(instrument) {
-                Ok(None) => None,
-                Ok(Some(true)) => Some(("Captured source published. New notes use this take; compatible capture history was retained.".to_owned(), Some(true))),
-                Ok(Some(false)) => Some(("Capture failed; the project was not changed.".to_owned(), Some(false))),
-                Err(reason) => Some((format!("Capture failed: {reason}."), Some(false))),
-            },
-            EditorRequest::Ready
-            | EditorRequest::Gesture { .. }
-            | EditorRequest::MidiNote { .. }
-            | EditorRequest::MidiPanic
-            | EditorRequest::CaptureStart { length: None, .. } => None,
-        });
+                EditorRequest::Assign { id, slot } => Some((
+                    match self.shared.reassign_slot(id, slot) {
+                        Ok(()) => format!(
+                            "Assigned host slot {} to slot {}. Graph reloaded; active voices and effect tails reset. Existing automation may reach a different control.",
+                            id - HOST_SLOT_BASE + 1,
+                            slot + 1
+                        ),
+                        Err(reason) => format!("Host slot unchanged: {reason}."),
+                    },
+                    None,
+                )),
+                EditorRequest::Route { to, input, from } => Some((
+                    match self.shared.request_route(
+                        to,
+                        &input,
+                        from.as_ref().map(|(node, port)| (*node, port.as_str())),
+                    ) {
+                        Ok(generation) => {
+                            if let Ok(mut pending) = self.pending_route.lock() {
+                                *pending = Some(generation);
+                            }
+                            "Route queued for the next audio block.".to_owned()
+                        }
+                        Err(reason) => format!("Route unchanged: {reason}."),
+                    },
+                    None,
+                )),
+                EditorRequest::CaptureStart {
+                    node,
+                    length: Some(CaptureLength::Seconds(seconds)),
+                } => Some(match self.shared.capture_start(node, seconds) {
+                    Ok(()) => (
+                        format!("Freezing {seconds} seconds from capture node {node}…"),
+                        None,
+                    ),
+                    Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+                }),
+                EditorRequest::CaptureStart {
+                    node,
+                    length: Some(CaptureLength::Bars(bars)),
+                } => Some(match self.shared.capture_start_bars(node, bars) {
+                    Ok(()) => (
+                        format!("Freezing {bars} bars from capture node {node}…"),
+                        None,
+                    ),
+                    Err(reason) => (
+                        format!(
+                            "Capture failed: {reason}. Play the DAW transport to supply tempo and meter."
+                        ),
+                        Some(false),
+                    ),
+                }),
+                EditorRequest::CaptureFreeArm { node } => {
+                    Some(match self.shared.capture_free_arm(node) {
+                        Ok(()) => (
+                            format!(
+                                "Free capture armed from node {node}. Press Stop free capture to publish."
+                            ),
+                            None,
+                        ),
+                        Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+                    })
+                }
+                EditorRequest::CaptureFreeStop { node } => {
+                    Some(match self.shared.capture_free_stop(node) {
+                        Ok(()) => (format!("Freezing free capture from node {node}…"), None),
+                        Err(reason) => (format!("Capture failed: {reason}."), Some(false)),
+                    })
+                }
+                EditorRequest::CaptureFinish { instrument } => {
+                    match self.shared.capture_finish(instrument) {
+                        Ok(None) => None,
+                        Ok(Some(true)) => Some((
+                            "Captured source published. New notes use this take; compatible capture history was retained."
+                                .to_owned(),
+                            Some(true),
+                        )),
+                        Ok(Some(false)) => Some((
+                            "Capture failed; the project was not changed.".to_owned(),
+                            Some(false),
+                        )),
+                        Err(reason) => Some((format!("Capture failed: {reason}."), Some(false))),
+                    }
+                }
+                EditorRequest::ModRouteSet(edit) => match self.shared.mod_route_set(&edit) {
+                    Ok(()) => None,
+                    Err(reason) => Some((format!("Modulation unchanged: {reason}."), None)),
+                },
+                EditorRequest::ModRouteRemove { slot } => {
+                    match self.shared.mod_route_remove(slot) {
+                        Ok(()) => None,
+                        Err(reason) => Some((format!("Modulation unchanged: {reason}."), None)),
+                    }
+                }
+                EditorRequest::ModRoutesClear => match self.shared.mod_routes_clear() {
+                    Ok(()) => None,
+                    Err(reason) => Some((format!("Modulation unchanged: {reason}."), None)),
+                },
+                EditorRequest::PresetApply { index, name } => {
+                    match self.shared.apply_preset(index, name.as_deref()) {
+                        Ok(()) => None,
+                        Err(reason) => Some((format!("Preset unchanged: {reason}."), None)),
+                    }
+                }
+                EditorRequest::ResourceUpload(Ok(upload)) => {
+                    match self.shared.upload_node_resource(&upload) {
+                        Ok(()) => None,
+                        Err(reason) => Some((format!("Resource unchanged: {reason}."), None)),
+                    }
+                }
+                EditorRequest::ResourceUpload(Err(reason)) => {
+                    Some((format!("Resource unchanged: {reason}."), None))
+                }
+                EditorRequest::NodeCommand { node_ids, op, args } => {
+                    match self.shared.send_node_command(&node_ids, op, &args) {
+                        Ok(()) => None,
+                        Err(reason) => Some((format!("Node command failed: {reason}."), None)),
+                    }
+                }
+                EditorRequest::Ready
+                | EditorRequest::Gesture { .. }
+                | EditorRequest::MidiNote { .. }
+                | EditorRequest::MidiPanic
+                | EditorRequest::CaptureStart { length: None, .. } => None,
+            };
+            if status.is_some() {
+                action_status = status;
+            }
+            if heavy {
+                break;
+            }
+        }
         let outcome = self.creator.poll(
             |generation| match self.shared.creator_status(generation) {
                 Ok(0) => None,

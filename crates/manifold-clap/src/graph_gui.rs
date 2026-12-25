@@ -38,8 +38,9 @@ pub(super) struct GuiMessage {
     pub value: f32,
 }
 
-/// Requests applied on the host main thread (import, assign, route, creator).
-const MAX_ACTIONS: usize = 2;
+/// Requests applied on the host main thread (import, assign, route, creator,
+/// modulation, presets, node resources).
+const MAX_ACTIONS: usize = 64;
 
 pub(super) struct GuiState {
     pub created: AtomicBool,
@@ -184,6 +185,39 @@ impl GuiState {
                         self.link
                             .status("Graph route unchanged: invalid or unavailable.");
                     }
+                }
+                EditorRequest::ModRouteSet(edit) => {
+                    if instance.apply_mod_route_set(&edit) {
+                        self.refresh.store(true, Ordering::Release);
+                    }
+                }
+                EditorRequest::ModRouteRemove { slot } => {
+                    if instance.apply_mod_route_remove(slot) {
+                        self.refresh.store(true, Ordering::Release);
+                    }
+                }
+                EditorRequest::ModRoutesClear => {
+                    if instance.apply_mod_routes_clear() {
+                        self.refresh.store(true, Ordering::Release);
+                    }
+                }
+                EditorRequest::PresetApply { index, name } => {
+                    if instance.apply_preset(index, name.as_deref()) {
+                        self.refresh.store(true, Ordering::Release);
+                    } else {
+                        self.link.status("Preset unchanged: unknown preset.");
+                    }
+                }
+                EditorRequest::ResourceUpload(Ok(upload)) => {
+                    if instance.apply_node_resource(&upload) {
+                        self.refresh.store(true, Ordering::Release);
+                    } else {
+                        self.link
+                            .status("Resource unchanged: node rejected the upload.");
+                    }
+                }
+                EditorRequest::ResourceUpload(Err(reason)) => {
+                    self.link.status(&format!("Resource unchanged: {reason}."));
                 }
                 _ => {}
             }
@@ -348,6 +382,7 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
     let gui = &instance.gui;
     match request {
         EditorRequest::Ready => {
+            instance.editor_open.store(true, Ordering::Release);
             gui.link.mark_ready();
             gui.request_refresh(instance.host);
             request_callback(instance.host);
@@ -417,10 +452,24 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
         EditorRequest::MidiPanic => {
             instance.push_gui_midi(manifold_plugin_host::GuiMidiEvent::Panic);
         }
+        EditorRequest::NodeCommand { node_ids, op, args } => {
+            for node_id in node_ids {
+                if let Some(cmd) =
+                    manifold_plugin_host::LiveNodeCommand::apply(u64::from(node_id), op, &args)
+                {
+                    let _ = instance.push_live_node_command(cmd);
+                }
+            }
+        }
         action @ (EditorRequest::Creator { .. }
         | EditorRequest::Import(_)
         | EditorRequest::Assign { .. }
-        | EditorRequest::Route { .. }) => gui.submit(instance.host, action),
+        | EditorRequest::Route { .. }
+        | EditorRequest::ModRouteSet(_)
+        | EditorRequest::ModRouteRemove { .. }
+        | EditorRequest::ModRoutesClear
+        | EditorRequest::PresetApply { .. }
+        | EditorRequest::ResourceUpload(_)) => gui.submit(instance.host, action),
     }
 }
 
@@ -481,6 +530,7 @@ unsafe extern "C" fn create(
 }
 unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
     if let Some(instance) = unsafe { get(plugin) } {
+        instance.editor_open.store(false, Ordering::Release);
         instance.gui.stop()
     }
 }

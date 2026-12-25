@@ -667,11 +667,251 @@ impl GraphShared {
         }
     }
 
-    pub fn fetch_analysis(&self) -> Option<serde_json::Value> {
-        let bytes = self
-            .script_message(c"manifold.graph.analysis.v1", c"unused", &[], c"analysis")
-            .ok()?;
-        serde_json::from_slice(&bytes).ok()
+    pub fn fetch_analysis_and_mod_telemetry(
+        &self,
+    ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let Ok((message, peer)) = self.capture_message(c"manifold.graph.analysis.v1") else {
+            return (None, None);
+        };
+        let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
+            return (None, None);
+        };
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return (None, None);
+        }
+        let read_json = |key: &std::ffi::CStr| -> Option<serde_json::Value> {
+            let mut data: *const c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(key.as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size == 0
+            {
+                return None;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            serde_json::from_slice(bytes).ok()
+        };
+        (read_json(c"analysis"), read_json(c"modTelemetry"))
+    }
+
+    pub fn mod_route_set(
+        &self,
+        edit: &manifold_plugin_host::editor::ModRouteEdit,
+    ) -> Result<(), &'static str> {
+        let route_json = edit.to_json();
+        let bytes = serde_json::to_vec(&route_json).map_err(|_| "invalid modulation route")?;
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.set.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe {
+            attributes.setBinary(c"route".as_ptr(), bytes.as_ptr().cast(), bytes.len() as u32)
+        } != kResultOk
+        {
+            return Err("host rejected modulation route message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation route");
+        }
+        if let Ok(mut pres) = self.presentation.lock() {
+            let mod_obj = pres
+                .as_object_mut()
+                .map(|o| {
+                    o.entry("modulation".to_owned())
+                        .or_insert_with(|| serde_json::json!({ "sources": [], "routes": [] }))
+                })
+                .and_then(serde_json::Value::as_object_mut);
+            if let Some(mod_obj) = mod_obj
+                && let Some(routes) = mod_obj
+                    .entry("routes".to_owned())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                    .as_array_mut()
+            {
+                let slot = u64::from(edit.slot);
+                if let Some(existing) = routes.iter_mut().find(|r| r["slot"].as_u64() == Some(slot))
+                {
+                    *existing = route_json;
+                } else {
+                    routes.push(route_json);
+                }
+            }
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn mod_route_remove(&self, slot: u32) -> Result<(), &'static str> {
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.remove.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        let payload = slot.to_le_bytes();
+        if unsafe { attributes.setBinary(c"slot".as_ptr(), payload.as_ptr().cast(), 4) }
+            != kResultOk
+        {
+            return Err("host rejected modulation remove message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation remove");
+        }
+        if let Ok(mut pres) = self.presentation.lock()
+            && let Some(routes) = pres
+                .get_mut("modulation")
+                .and_then(|m| m.get_mut("routes"))
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            routes.retain(|r| r["slot"].as_u64() != Some(u64::from(slot)));
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn mod_routes_clear(&self) -> Result<(), &'static str> {
+        let (message, peer) = self.capture_message(c"manifold.graph.mod.clear.v1")?;
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected modulation clear");
+        }
+        if let Ok(mut pres) = self.presentation.lock()
+            && let Some(routes) = pres
+                .get_mut("modulation")
+                .and_then(|m| m.get_mut("routes"))
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            routes.clear();
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn apply_preset(
+        &self,
+        index: Option<usize>,
+        name: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let (preset_idx, slot_values) = {
+            let presets = self.presets.lock().map_err(|_| "presets unavailable")?;
+            let resolved = index
+                .filter(|&i| i < presets.len())
+                .or_else(|| {
+                    let target = name?;
+                    presets.iter().position(|(n, _)| n == target).or_else(|| {
+                        let lower = target.to_ascii_lowercase();
+                        presets
+                            .iter()
+                            .position(|(n, _)| n.to_ascii_lowercase() == lower)
+                    })
+                })
+                .ok_or("unknown preset")?;
+            (resolved, presets[resolved].1.clone())
+        };
+        let (message, peer) = self.capture_message(c"manifold.graph.preset.apply.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        let payload = (preset_idx as u32).to_le_bytes();
+        if unsafe { attributes.setBinary(c"index".as_ptr(), payload.as_ptr().cast(), 4) }
+            != kResultOk
+        {
+            return Err("host rejected preset apply message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected preset apply");
+        }
+        self.selected_program
+            .store(preset_idx as u32, Ordering::Release);
+        let handler = self.handler.lock().ok().and_then(|h| h.clone());
+        if let Ok(mut parameters) = self.parameters.lock() {
+            for &(slot, norm) in &slot_values {
+                let clamped = norm.clamp(0.0, 1.0);
+                if let Some(entry) = parameters.normalized.get_mut(&slot) {
+                    *entry = clamped;
+                }
+            }
+        }
+        if let Some(handler) = handler.as_ref() {
+            for (slot, norm) in slot_values {
+                let id = HOST_SLOT_BASE + slot as u32;
+                let clamped = norm.clamp(0.0, 1.0);
+                unsafe {
+                    handler.beginEdit(id);
+                    handler.performEdit(id, clamped);
+                    handler.endEdit(id);
+                }
+            }
+        }
+        if let Ok(project_bytes) = self.project.lock()
+            && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&project_bytes)
+            && let Some(routes) = doc["presets"]
+                .as_array()
+                .and_then(|presets| presets.get(preset_idx))
+                .and_then(|preset| preset.get("modRoutes"))
+                .cloned()
+            && let Ok(mut pres) = self.presentation.lock()
+            && let Some(mod_obj) = pres
+                .as_object_mut()
+                .map(|o| {
+                    o.entry("modulation".to_owned())
+                        .or_insert_with(|| serde_json::json!({ "sources": [], "routes": [] }))
+                })
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            mod_obj.insert("routes".to_owned(), routes);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn upload_node_resource(
+        &self,
+        upload: &manifold_plugin_host::editor::NodeResourceUpload,
+    ) -> Result<(), &'static str> {
+        let payload = upload.encode_binary();
+        let len = u32::try_from(payload.len()).map_err(|_| "node resource too large")?;
+        let (message, peer) = self.capture_message(c"manifold.graph.node.resource.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe { attributes.setBinary(c"resource".as_ptr(), payload.as_ptr().cast(), len) }
+            != kResultOk
+        {
+            return Err("host rejected node resource message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected node resource");
+        }
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn send_node_command(
+        &self,
+        node_ids: &[u32],
+        op: u32,
+        args: &[f32],
+    ) -> Result<(), &'static str> {
+        let mut payload = Vec::with_capacity(4 * (3 + node_ids.len() + args.len()));
+        payload.extend_from_slice(&(node_ids.len() as u32).to_le_bytes());
+        for &id in node_ids {
+            payload.extend_from_slice(&id.to_le_bytes());
+        }
+        payload.extend_from_slice(&op.to_le_bytes());
+        payload.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        for &v in args {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        let (message, peer) = self.capture_message(c"manifold.graph.node.command.v1")?;
+        let attributes = unsafe { ComRef::from_raw(message.getAttributes()) }
+            .ok_or("host message has no attributes")?;
+        if unsafe {
+            attributes.setBinary(
+                c"command".as_ptr(),
+                payload.as_ptr().cast(),
+                payload.len() as u32,
+            )
+        } != kResultOk
+        {
+            return Err("host rejected node command message");
+        }
+        if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
+            return Err("processor rejected node command");
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Option<serde_json::Value> {
@@ -679,8 +919,12 @@ impl GraphShared {
         for item in presentation["controls"].as_array_mut()? {
             item["normalized"] = serde_json::Value::from(self.value(item["id"].as_u64()? as u32));
         }
-        if let Some(analysis) = self.fetch_analysis() {
+        let (analysis, mod_telemetry) = self.fetch_analysis_and_mod_telemetry();
+        if let Some(analysis) = analysis {
             presentation["analysis"] = analysis;
+        }
+        if let Some(mod_telemetry) = mod_telemetry {
+            presentation["modTelemetry"] = mod_telemetry;
         }
         Some(presentation)
     }
@@ -712,13 +956,18 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
             })
         })
         .collect();
-    Some(
-        serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::EXPORTED { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
-            "liveRoutes":project.supports_live_routes(),
-            "connections":document["signal"]["connections"],
-            "captureSources":document["signal"]["captureSources"],
-            "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"]}),
-    )
+    let mut pres = serde_json::json!({"schemaVersion":1,"id":"manifold.graph","hostSlotCount":if crate::product::EXPORTED { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },"nodes":nodes,"controls":controls,"captureGesture":true,
+        "liveRoutes":project.supports_live_routes(),
+        "connections":document["signal"]["connections"],
+        "captureSources":document["signal"]["captureSources"],
+        "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"]});
+    if let Some(modulation) = document.get("modulation") {
+        pres["modulation"] = modulation.clone();
+    }
+    if let Some(presets) = document.get("presets") {
+        pres["presets"] = presets.clone();
+    }
+    Some(pres)
 }
 
 fn reassigned_project(
