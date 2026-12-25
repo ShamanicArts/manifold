@@ -1111,10 +1111,15 @@ export class BrowserDeviceHost {
               if (td[i] === tgt.nodeId && td[i + 1] === tgt.paramId) {
                 const effL = td[i + 2];
                 const effR = td[i + 3];
-                if (fallback === null) fallback = [effL, effR];
                 const delta = Number.isFinite(base)
                   ? Math.abs(effL - base) + Math.abs(effR - base)
                   : Math.abs(effL) + Math.abs(effR);
+                if (v === 0) {
+                  if (delta > 1e-6) return [effL, effR];
+                  fallback = [effL, effR];
+                } else if (fallback === null) {
+                  fallback = [effL, effR];
+                }
                 if (delta > bestDelta) {
                   bestDelta = delta;
                   best = [effL, effR];
