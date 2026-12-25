@@ -50,7 +50,7 @@ synth.present((ui, live) => {
     }, { id: 'arp-r1' });
     g.row((r) => {
       r.knob(echoMix);
-      r.donut(wet);
+      r.knob(wet);
     }, { id: 'arp-r2' });
     g.label(\`Arp \${rate} Hz · Cutoff \${hz} Hz · Latch hold is On\`, { id: 'readout' });
   }, { id: 'arp-grp', palette: 'violet', span: 'full' });
@@ -114,11 +114,11 @@ synth.present((ui) => {
       id: 'tab-controls',
       label: 'Widgets & XY',
       build: (t) => {
-        t.group('Knobs, Donuts, Segmented & Fader', (g) => {
+        t.group('Knobs, Segmented & Fader', (g) => {
           g.row((r) => {
             r.knob(pos);
             r.knob(warp);
-            r.donut(wet);
+            r.knob(wet);
             r.fader(gain);
           }, { id: 'ui-row-1' });
           g.segmented(topo);
@@ -187,7 +187,7 @@ piano.present((ui, live) => {
       r.knob(damper);
       r.toggle(pedal);
       r.toggle(soft);
-      r.donut(wet);
+      r.knob(wet);
     }, { id: 'hb-r2' });
     g.label(\`Pedal \${live.value(pedal) > 0.5 ? 'DOWN' : 'UP'} · Coupling \${Math.round(live.value(coupling) * 100)}%\`, { id: 'status' });
   }, { id: 'hb-grp', palette: 'amber', span: 'full' });
@@ -238,7 +238,7 @@ pipe.present((ui) => {
       r.knob(breath);
       r.knob(attack);
       r.toggle(hold);
-      r.donut(wet);
+      r.knob(wet);
     }, { id: 'vr-r2' });
   }, { id: 'vr-grp', palette: 'green', span: 'full' });
   ui.keyboard({ id: 'keys', firstNote: 50, noteCount: 25, group: 'Play' });
@@ -342,7 +342,7 @@ organ.present((ui) => {
     g.row((r) => {
       r.knob(rotRate);
       r.knob(rotMix);
-      r.donut(wet);
+      r.knob(wet);
     }, { id: 'tw-r2' });
   }, { id: 'tw-grp-2', palette: 'violet', span: 'full' });
   ui.chordPads({ id: 'chords', group: 'Play' });
@@ -956,7 +956,7 @@ synth.present((ui) => {
     g.row((r) => {
       r.knob(dryLvl);
       r.knob(wetLvl);
-      r.donut(verb);
+      r.knob(verb);
     }, { id: 'mbp-bus-row' });
     g.row((r) => {
       r.knob(cutoff);
@@ -1120,7 +1120,7 @@ inst.present((ui) => {
       r.knob(lowLvl);
       r.knob(highLvl);
       r.knob(relLvl);
-      r.donut(wet);
+      r.knob(wet);
     }, { id: 'rs-r1' });
     g.label('Below C4 plays Saw Bass · C4+ plays Triangle Lead · Lifting any key fires the Hammer Bank release layer', { id: 'info' });
   }, { id: 'rs-grp', palette: 'blue', span: 'full' });
@@ -1137,7 +1137,7 @@ export const WORKBENCH_PRESETS = [
     category: 'UI Kit & Starters',
     file: 'ui-kit-showcase.mjs',
     label: 'UI Kit Showcase',
-    summary: 'Knobs, faders, donuts, segmented, XY pad, ADSR, wavetable, EQ & chord pads',
+    summary: 'Knobs, faders, segmented, XY pad, ADSR, wavetable, EQ & chord pads',
     source: UI_KIT_SHOWCASE_SOURCE,
     midi: true,
   },

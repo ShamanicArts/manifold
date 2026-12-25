@@ -25,7 +25,7 @@ dev.present((ui) => {
       r.fader(ctrls[0]);
       r.fader(ctrls[1]);
       r.knob(ctrls[2]);
-      r.knob(str);
+      r.donut(str);
       r.knob(wf);
     }, { id: 'r1' });
   }, { id: 'g1' });
@@ -54,6 +54,7 @@ export default dev;
   assert.ok(codes.has('crowded-row'), 'should catch 5-control mixed fader/knob row');
   assert.ok(codes.has('graph-node-budget'), 'should catch oversized live graph');
   assert.ok(codes.has('orphaned-controls'), 'should catch orphaned controls outside present()');
+  assert.ok(codes.has('donut-as-knob'), 'should catch loop donut misused as a rotary knob');
 });
 
 test('all 21 workbench presets compile cleanly and pass inspectDeviceSource with zero smells', async () => {

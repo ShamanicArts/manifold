@@ -499,6 +499,37 @@ export function inspectDeviceSource(source, options = {}) {
         }
       }
     }
+
+    // Rule I: donut() misused as a rotary parameter knob (donut is a circular looper playhead ring!)
+    if (
+      node.callee?.type === 'MemberExpression' &&
+      !node.callee.computed &&
+      node.callee.property?.type === 'Identifier' &&
+      node.callee.property.name === 'donut' &&
+      node.arguments.length >= 1
+    ) {
+      const arg0 = node.arguments[0];
+      const ctrlName =
+        arg0?.type === 'Identifier'
+          ? arg0.name
+          : arg0?.type === 'MemberExpression' && arg0.property?.type === 'Identifier'
+            ? arg0.property.name
+            : '';
+      const isLoopLike = /loop|playhead|progress|pos|phase|transport|capture|record/i.test(
+        ctrlName,
+      );
+      if (!isLoopLike) {
+        const { line, column } = locOf(node);
+        issues.push({
+          code: 'donut-as-knob',
+          severity: 'warn',
+          line,
+          column,
+          message: `donut(${ctrlName || 'control'}) is a circular looper playhead ring, not a rotary encoder`,
+          suggestion: `Replace .donut(${ctrlName || 'control'}) with .knob(${ctrlName || 'control'}) — reserve donut() strictly for looper/playhead rings.`,
+        });
+      }
+    }
   });
 
   // 3. Optional compiled graph & view checks

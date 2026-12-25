@@ -481,7 +481,7 @@ export function composeTransportBar(ui, options = {}) {
 }
 
 /**
- * Compose a Macro Bar out of a `grid` of `donut` rings.
+ * Compose a Macro Bar out of a `grid` of rotary `knob` controls.
  */
 export function composeMacroBar(ui, controls = [], options = {}) {
   const { id = 'macros', group = 'Macros', palette = 'violet', style } = options;
@@ -492,7 +492,7 @@ export function composeMacroBar(ui, controls = [], options = {}) {
         controls.forEach((entry, i) => {
           const ctrl = entry?.control ?? entry;
           const pal = entry?.palette ?? DEGREE_PALETTES[i % DEGREE_PALETTES.length];
-          g.donut(ctrl, { palette: pal, ...(entry?.label ? { label: entry.label } : {}) });
+          g.knob(ctrl, { palette: pal, ...(entry?.label ? { label: entry.label } : {}) });
         });
       },
       { id: `${id}-grid`, columns: cols, gap: 8 },

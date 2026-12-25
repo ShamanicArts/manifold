@@ -15,7 +15,8 @@ export interface SourceLintIssue {
     | 'graph-node-budget'
     | 'narrow-control-range'
     | 'crowded-row'
-    | 'region-selector-all-off';
+    | 'region-selector-all-off'
+    | 'donut-as-knob';
   severity: 'error' | 'warn';
   line: number;
   column: number;
