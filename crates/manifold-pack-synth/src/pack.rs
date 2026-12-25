@@ -176,7 +176,7 @@ pub fn wavetable_osc_factory() -> WavetableOscFactory {
             param(0, "table", 0.0_f32, 8.0_f32, 0.0_f32, true),
             param(1, "freqHz", 15.0_f32, 20000.0_f32, 220.0_f32, false),
             param(2, "tablePos", 0.0_f32, 1.0_f32, 0.0_f32, false),
-            param(3, "warpMode", 0.0_f32, 6.0_f32, 0.0_f32, true),
+            param(3, "warpMode", 0.0_f32, 9.0_f32, 0.0_f32, true),
             param(4, "warp", -1.0_f32, 1.0_f32, 0.0_f32, false),
             param(5, "unison", 1.0_f32, 8.0_f32, 1.0_f32, true),
             param(6, "detuneCents", 0.0_f32, 100.0_f32, 15.0_f32, false),
@@ -184,6 +184,8 @@ pub fn wavetable_osc_factory() -> WavetableOscFactory {
             param(8, "phaseRand", 0.0_f32, 1.0_f32, 0.25_f32, false),
             param(9, "pmIndex", 0.0_f32, 8.0_f32, 0.0_f32, false),
             param(10, "level", 0.0_f32, 2.0_f32, 0.8_f32, false),
+            param(11, "unisonBlend", 0.0_f32, 1.0_f32, 0.75_f32, false),
+            param(12, "unisonStack", 0.0_f32, 4.0_f32, 0.0_f32, true),
         ],
     })
 }
@@ -1082,5 +1084,142 @@ mod mod_matrix_pack_tests {
         b.process_block(srcs, 32);
         assert!((a.out_slice(0, 32)[31] - 1040.0).abs() < 1e-3);
         assert!((b.out_slice(0, 32)[31] - 1040.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod wavetable_osc_pack_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    fn run_osc_block(
+        node: &mut dyn CustomNode,
+        pm: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let frames = out_l.len();
+        let silence = vec![0.0f32; frames];
+        let (pm_l, pm_r, in_count) = match pm {
+            Some((l, r)) => (l, r, 1),
+            None => (silence.as_slice(), silence.as_slice(), 0),
+        };
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let in_ls = [pm_l; MAX_CUSTOM_PORTS];
+        let in_rs = [pm_r; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, 48_000.0, frames, in_count, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn wavetable_osc_prepare_matches_spec_defaults_for_all_13_params() {
+        let factory = wavetable_osc_factory();
+        let spec = factory.spec();
+        assert_eq!(spec.parameters.len(), crate::wavetable_osc::PARAM_COUNT);
+        assert_eq!(spec.parameters.len(), 13);
+
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+            .unwrap();
+        for p in &spec.parameters {
+            let actual = node
+                .parameter_target(p.id)
+                .expect("every spec param must have a target");
+            assert!(
+                (actual - p.default).abs() < 1e-6,
+                "param {} ({}) default mismatch: spec={}, node={}",
+                p.id,
+                p.name,
+                p.default,
+                actual
+            );
+        }
+        assert!(node.parameter_target(13).is_none());
+        assert!(!node.set_parameter(13, 0.5));
+        assert!(!node.set_parameter(11, f32::NAN));
+
+        // Verify new param bounds & rounding
+        assert!(node.set_parameter(3, 9.0));
+        assert_eq!(node.parameter_target(3), Some(9.0));
+        assert!(node.set_parameter(3, 99.0));
+        assert_eq!(node.parameter_target(3), Some(9.0));
+        assert!(node.set_parameter(11, 0.25));
+        assert_eq!(node.parameter_target(11), Some(0.25));
+        assert!(node.set_parameter(12, 4.0));
+        assert_eq!(node.parameter_target(12), Some(4.0));
+        assert!(node.set_parameter(12, 99.0));
+        assert_eq!(node.parameter_target(12), Some(4.0));
+    }
+
+    #[test]
+    fn wavetable_osc_stereo_param_split_and_reconvergence_on_unison_blend() {
+        let factory = wavetable_osc_factory();
+        assert!(factory.capabilities().supports_stereo_params);
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+            .unwrap();
+
+        // Configure 5-voice sawtooth unison with zero spread so L == R whenever unisonBlend matches.
+        assert!(node.set_parameter(0, 0.0)); // BasicShapes
+        assert!(node.set_parameter(1, 220.0));
+        assert!(node.set_parameter(2, 0.5)); // Saw
+        assert!(node.set_parameter(5, 5.0)); // 5-voice unison
+        assert!(node.set_parameter(6, 35.0)); // detune
+        assert!(node.set_parameter(7, 0.0)); // mono pan spread -> L/R identical unless stereo-split
+        assert!(node.set_parameter(10, 1.0));
+        assert!(node.set_parameter(11, 0.75));
+        node.reset();
+
+        let mut out_l = [0.0f32; 256];
+        let mut out_r = [0.0f32; 256];
+        for _ in 0..8 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let mono_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            mono_diff < 1e-6,
+            "Unsplit zero-spread unison must be bit-identical L/R: diff={mono_diff}"
+        );
+
+        // Split unisonBlend L=0.0 (center only) vs R=1.0 (full unison)
+        assert!(node.set_parameter_stereo(11, 0.0, 1.0));
+        let mut split_diff_sq = 0.0f32;
+        for _ in 0..16 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+            split_diff_sq += out_l
+                .iter()
+                .zip(out_r.iter())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f32>();
+        }
+        let split_diff_rms = (split_diff_sq / (16.0 * 256.0)).sqrt();
+        assert!(
+            split_diff_rms > 0.15,
+            "Stereo split on unisonBlend must diverge L and R: diff_rms={split_diff_rms}"
+        );
+
+        // Reconverge via set_parameter_stereo with equal L/R (delegates to set_parameter)
+        assert!(node.set_parameter_stereo(11, 0.75, 0.75));
+        for _ in 0..24 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let reconv_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            reconv_diff < 1e-3,
+            "Reconverged unisonBlend must collapse L/R difference: diff={reconv_diff}"
+        );
     }
 }
