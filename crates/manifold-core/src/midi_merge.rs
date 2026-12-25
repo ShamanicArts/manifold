@@ -135,15 +135,15 @@ impl MidiMerge {
             } => {
                 if note_id >= 0 || channel == 255 || note == 255 {
                     if channel == 255 || note == 255 {
-                        for ch in 0..CHANNELS {
+                        for (ch, notes) in self.holders.iter_mut().enumerate() {
                             if channel != 255 && ch != usize::from(channel) {
                                 continue;
                             }
-                            for n in 0..NOTES {
+                            for (n, mask) in notes.iter_mut().enumerate() {
                                 if note != 255 && n != usize::from(note) {
                                     continue;
                                 }
-                                self.holders[ch][n] &= !bit;
+                                *mask &= !bit;
                             }
                         }
                     }

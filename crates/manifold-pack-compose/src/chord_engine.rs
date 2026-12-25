@@ -229,6 +229,8 @@ impl ChordEngine {
                 // its notes before emitting the new chord so no NoteOn is ever orphaned.
                 let mut found_free = false;
                 let mut slot_index = 0usize;
+                // Indexed loop required: manifold-blood lowers this kernel without `.iter()`.
+                #[allow(clippy::needless_range_loop)]
                 for i in 0..self.held.len() {
                     if !self.held[i].active {
                         slot_index = i;
@@ -239,6 +241,7 @@ impl ChordEngine {
                 if !found_free {
                     let mut victim = 0usize;
                     let mut min_seq = self.held[0].seq;
+                    #[allow(clippy::needless_range_loop)]
                     for i in 1..self.held.len() {
                         if self.held[i].seq < min_seq {
                             min_seq = self.held[i].seq;

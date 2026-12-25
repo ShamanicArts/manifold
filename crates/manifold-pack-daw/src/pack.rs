@@ -497,8 +497,8 @@ impl CustomNode for MidiClipNode {
             if n == 0 {
                 break;
             }
-            for i in 0..n {
-                out[written + i] = (0, buf[i].0, buf[i].1);
+            for (dst, &(off, ev)) in out[written..written + n].iter_mut().zip(&buf[..n]) {
+                *dst = (0, off, ev);
             }
             written += n;
             if n < take {

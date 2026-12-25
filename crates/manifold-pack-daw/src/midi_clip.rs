@@ -358,6 +358,8 @@ impl MidiClip {
 
         let mut same_pitch_slot = MAX_ACTIVE;
         let mut free_slot = MAX_ACTIVE;
+        // Indexed loop required: manifold-blood lowers this kernel without `.iter().enumerate()`.
+        #[allow(clippy::needless_range_loop)]
         for index in 0..MAX_ACTIVE {
             let slot = self.active[index];
             if slot.active {

@@ -161,15 +161,15 @@ impl SplitTracker {
             }
             EventKind::NoteOff { channel, note } | EventKind::NoteOffId { channel, note, .. } => {
                 if channel == 255 || note == 255 {
-                    for ch in 0..CHANNELS {
+                    for (ch, notes) in self.route.iter_mut().enumerate() {
                         if channel != 255 && ch != usize::from(channel) {
                             continue;
                         }
-                        for n in 0..NOTES {
+                        for (n, route_slot) in notes.iter_mut().enumerate() {
                             if note != 255 && n != usize::from(note) {
                                 continue;
                             }
-                            self.route[ch][n] = UNROUTED;
+                            *route_slot = UNROUTED;
                         }
                     }
                     for port in 0..SPLIT_OUTPUTS {

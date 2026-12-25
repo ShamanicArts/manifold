@@ -96,15 +96,15 @@ impl MidiSwitch {
             }
             EventKind::NoteOffId { channel, note, .. } => {
                 if channel == 255 || note == 255 {
-                    for ch in 0..CHANNELS {
+                    for (ch, notes) in self.active.iter_mut().enumerate() {
                         if channel != 255 && ch != usize::from(channel) {
                             continue;
                         }
-                        for n in 0..NOTES {
+                        for (n, held) in notes.iter_mut().enumerate() {
                             if note != 255 && n != usize::from(note) {
                                 continue;
                             }
-                            self.active[ch][n] = false;
+                            *held = false;
                         }
                     }
                 } else if let Some(slot) = self.slot_mut(channel, note) {

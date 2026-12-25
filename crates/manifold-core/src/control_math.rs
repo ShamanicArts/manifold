@@ -465,18 +465,19 @@ impl Ramp {
         }
         self.trigger_high = trigger_high;
         let mut done = 0.0;
-        let value = (self.position as f32).min(1.0);
+        let value = (self.position as f32).clamp(0.0, 1.0);
         if self.running {
             let step = 1000.0_f64 / (f64::from(self.duration_ms) * f64::from(self.sample_rate));
             self.position += step;
-            if self.position >= 1.0 - 0.25 * step {
-                done = 1.0;
-                if self.mode == 0 {
+            if self.mode == 0 {
+                if self.position >= 1.0 - 0.25 * step {
+                    done = 1.0;
                     self.position = 1.0;
                     self.running = false;
-                } else {
-                    self.position = (self.position - 1.0).max(0.0);
                 }
+            } else if self.position >= 1.0 - (1e-9_f64).min(0.25 * step) {
+                done = 1.0;
+                self.position -= 1.0;
             }
         }
         self.last = RampOutput { value, done };
@@ -825,6 +826,33 @@ mod tests {
         }
         assert!(completed, "600s @ 192kHz ramp must reach done");
         assert_eq!(long_ramp.process_sample(1.0).value, 1.0);
+
+        // Free-running fractional periods must preserve signed phase debt across 10,000 wraps
+        // without drifting early (48.1875 -> 481875, 48.375 -> 483750, 48.75 -> 487500).
+        for (period_frames, expected_10k) in [
+            (48.0_f32, 480_000_usize),
+            (48.1875_f32, 481_875_usize),
+            (48.375_f32, 483_750_usize),
+            (48.75_f32, 487_500_usize),
+        ] {
+            let duration_ms = period_frames * 1000.0 / 48_000.0;
+            let mut free_ramp = Ramp::new(48_000.0, duration_ms, 2);
+            let mut wraps = 0usize;
+            let mut frames = 0usize;
+            while wraps < 10_000 && frames < expected_10k + 100 {
+                let out = free_ramp.process_sample(0.0);
+                assert!((0.0..=1.0).contains(&out.value));
+                frames += 1;
+                if out.done > 0.5 {
+                    wraps += 1;
+                }
+            }
+            assert_eq!(
+                (wraps, frames),
+                (10_000, expected_10k),
+                "free-run period {period_frames} drifted across 10,000 wraps"
+            );
+        }
     }
 
     #[test]
