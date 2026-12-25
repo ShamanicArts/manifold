@@ -20,6 +20,12 @@ export interface CustomViewAPI {
   value(path: string): number | undefined;
   set(path: string, value: number): Promise<unknown>;
   setBatch(edits: { path: string; value: number }[]): Promise<unknown>;
+  beginGesture(path: string): boolean | void;
+  endGesture(path: string): boolean | void;
+  network(): Record<string, unknown> | null;
+  configureNetwork(config: Record<string, unknown>): Promise<unknown>;
+  quality(): Record<string, unknown> | null;
+  setQualityMode(mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3): Promise<unknown>;
   request(command: LiveRequest): Promise<unknown>;
   /** Resolve an embedded image or SVG to a URL in browser and native hosts. */
   assetUrl(path: string): Promise<string>;
@@ -41,11 +47,25 @@ export function mountCustomView(
     Partial<Pick<LiveProjectRuntime, 'request'>> & {
       nodeMeters?: () => Record<string, number[]>;
       readMeter?: (nodeIdOrPath: number | string, slot?: number) => number | null;
+      beginGesture?: (path: string) => boolean | void;
+      endGesture?: (path: string) => boolean | void;
+      network?: () => Record<string, unknown> | null;
+      configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
+      quality?: () => Record<string, unknown> | null;
+      setQualityMode?: (
+        mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3,
+      ) => Promise<unknown>;
     },
   options?: {
     modules?: Record<string, { version: string; load: () => Promise<Record<string, unknown>> }>;
     request?: (command: LiveRequest) => Promise<unknown>;
     analysis?: () => AudioAnalysis | null;
+    beginGesture?: (path: string) => boolean | void;
+    endGesture?: (path: string) => boolean | void;
+    network?: () => Record<string, unknown> | null;
+    configureNetwork?: (config: Record<string, unknown>) => Promise<unknown>;
+    quality?: () => Record<string, unknown> | null;
+    setQualityMode?: (mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3) => Promise<unknown>;
     onError?: (error: unknown) => void;
   },
 ): Promise<{ updateDefinition(definition: WebView): boolean; dispose(): void }>;

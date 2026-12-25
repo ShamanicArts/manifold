@@ -5,6 +5,16 @@
 // Zero external dependencies.
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const GESTURE_STEP_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+]);
 
 function formatByMeta(meta) {
   if (meta?.choices?.length) {
@@ -126,6 +136,96 @@ export function createBindings(player, options = {}) {
   const tapBindings = new Set(); // { target, frames, onSnapshot }
   const presetBars = new Set();
   const mountedHandles = new Set();
+  const hasGestures =
+    typeof player.beginGesture === 'function' || typeof player.endGesture === 'function';
+  const activeGestures = new Set();
+  const gestureCleanups = new Set();
+
+  function gesturePathOf(name) {
+    return player.controls?.[name]?.path ?? name;
+  }
+
+  function beginGesture(path) {
+    if (destroyed || !hasGestures || !path || activeGestures.has(path)) return;
+    activeGestures.add(path);
+    player.beginGesture?.(path);
+  }
+
+  function endGesture(path) {
+    if (!hasGestures || !path || !activeGestures.has(path)) return;
+    activeGestures.delete(path);
+    player.endGesture?.(path);
+  }
+
+  function attachDomGesture(el, paths) {
+    if (!hasGestures || !el || typeof el.addEventListener !== 'function') return () => {};
+    const list = paths.filter(Boolean);
+    if (!list.length) return () => {};
+    let pointerActive = false;
+    let pointerId = null;
+    let keyActive = false;
+    const onPointerDown = (e) => {
+      if (e?.isPrimary === false) return;
+      if (e?.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+      pointerActive = true;
+      pointerId = e?.pointerId ?? null;
+      for (const p of list) beginGesture(p);
+    };
+    const onPointerEnd = (e) => {
+      if (!pointerActive) return;
+      if (pointerId !== null && e?.pointerId !== undefined && e.pointerId !== pointerId) return;
+      pointerActive = false;
+      pointerId = null;
+      if (!keyActive) {
+        for (const p of list) endGesture(p);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (!GESTURE_STEP_KEYS.has(e?.key)) return;
+      keyActive = true;
+      for (const p of list) beginGesture(p);
+    };
+    const onKeyUp = (e) => {
+      if (!keyActive) return;
+      if (e?.key && !GESTURE_STEP_KEYS.has(e.key)) return;
+      keyActive = false;
+      if (!pointerActive) {
+        for (const p of list) endGesture(p);
+      }
+    };
+    const onBlur = () => {
+      if (!pointerActive && !keyActive) return;
+      pointerActive = false;
+      pointerId = null;
+      keyActive = false;
+      for (const p of list) endGesture(p);
+    };
+    el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('pointerup', onPointerEnd);
+    el.addEventListener('pointercancel', onPointerEnd);
+    el.addEventListener('lostpointercapture', onPointerEnd);
+    el.addEventListener('keydown', onKeyDown, true);
+    el.addEventListener('keyup', onKeyUp);
+    el.addEventListener('blur', onBlur);
+    const detach = () => {
+      el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('pointerup', onPointerEnd);
+      el.removeEventListener('pointercancel', onPointerEnd);
+      el.removeEventListener('lostpointercapture', onPointerEnd);
+      el.removeEventListener('keydown', onKeyDown, true);
+      el.removeEventListener('keyup', onKeyUp);
+      el.removeEventListener('blur', onBlur);
+      if (pointerActive || keyActive) {
+        pointerActive = false;
+        pointerId = null;
+        keyActive = false;
+        for (const p of list) endGesture(p);
+      }
+      gestureCleanups.delete(detach);
+    };
+    gestureCleanups.add(detach);
+    return detach;
+  }
 
   // Undo / Redo + A/B snapshot state
   const history = [];
@@ -338,6 +438,9 @@ export function createBindings(player, options = {}) {
         : undefined;
       const userOnChange = overrides.onChange;
       const userOnMount = overrides.onMount;
+      const userOnGestureStart = overrides.onGestureStart;
+      const userOnGestureEnd = overrides.onGestureEnd;
+      const gPath = gesturePathOf(name);
 
       return {
         label: meta.label ?? name,
@@ -351,6 +454,14 @@ export function createBindings(player, options = {}) {
         value: isBool && typeof overrides.toggleStyle === 'string' ? Boolean(current) : current,
         format: formatByMeta(meta),
         ...overrides,
+        onGestureStart: (val) => {
+          beginGesture(gPath);
+          userOnGestureStart?.(val);
+        },
+        onGestureEnd: (val, info) => {
+          endGesture(gPath);
+          userOnGestureEnd?.(val, info);
+        },
         onChange: (val) => {
           const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val);
           writeControl(name, num);
@@ -358,6 +469,7 @@ export function createBindings(player, options = {}) {
         },
         onMount: (handle) => {
           mountedHandles.add(handle);
+          const detachGesture = attachDomGesture(handle?.element ?? overrides.element, [gPath]);
           const unsub = addControlSub(name, (nextVal) => {
             if (typeof handle.setValue === 'function') {
               handle.setValue(
@@ -369,6 +481,8 @@ export function createBindings(player, options = {}) {
           const origDestroy = handle.destroy?.bind(handle);
           if (origDestroy) {
             handle.destroy = () => {
+              detachGesture();
+              endGesture(gPath);
               unsub();
               mountedHandles.delete(handle);
               origDestroy();
@@ -389,10 +503,21 @@ export function createBindings(player, options = {}) {
       }
       const userOnChange = overrides.onChange;
       const userOnMount = overrides.onMount;
+      const userOnGestureStart = overrides.onGestureStart;
+      const userOnGestureEnd = overrides.onGestureEnd;
+      const gPaths = keys.filter((k) => Boolean(map[k])).map((k) => gesturePathOf(map[k]));
 
       return {
         ...initial,
         ...overrides,
+        onGestureStart: (val) => {
+          for (const p of gPaths) beginGesture(p);
+          userOnGestureStart?.(val);
+        },
+        onGestureEnd: (val, info) => {
+          for (const p of gPaths) endGesture(p);
+          userOnGestureEnd?.(val, info);
+        },
         onChange: (next) => {
           for (const k of keys) {
             const ctrlName = map[k];
@@ -402,6 +527,7 @@ export function createBindings(player, options = {}) {
         },
         onMount: (handle) => {
           mountedHandles.add(handle);
+          const detachGesture = attachDomGesture(handle?.element ?? overrides.element, gPaths);
           const unsubs = keys
             .filter((k) => Boolean(map[k]))
             .map((k) =>
@@ -412,6 +538,8 @@ export function createBindings(player, options = {}) {
           const origDestroy = handle.destroy?.bind(handle);
           if (origDestroy) {
             handle.destroy = () => {
+              detachGesture();
+              for (const p of gPaths) endGesture(p);
               for (const u of unsubs) u();
               mountedHandles.delete(handle);
               origDestroy();
@@ -430,6 +558,9 @@ export function createBindings(player, options = {}) {
       const denorm = (t, m) => m.min + clamp(t, 0, 1) * (m.max - m.min);
       const userOnChange = overrides.onChange;
       const userOnMount = overrides.onMount;
+      const userOnGestureStart = overrides.onGestureStart;
+      const userOnGestureEnd = overrides.onGestureEnd;
+      const gPaths = [gesturePathOf(xName), gesturePathOf(yName)];
 
       return {
         xLabel: mx.label ?? xName,
@@ -437,6 +568,14 @@ export function createBindings(player, options = {}) {
         x: norm(readValue(xName, mx), mx),
         y: norm(readValue(yName, my), my),
         ...overrides,
+        onGestureStart: (...args) => {
+          for (const p of gPaths) beginGesture(p);
+          userOnGestureStart?.(...args);
+        },
+        onGestureEnd: (...args) => {
+          for (const p of gPaths) endGesture(p);
+          userOnGestureEnd?.(...args);
+        },
         onChange: (nx, ny) => {
           writeControl(xName, denorm(nx, mx));
           writeControl(yName, denorm(ny, my));
@@ -444,6 +583,7 @@ export function createBindings(player, options = {}) {
         },
         onMount: (handle) => {
           mountedHandles.add(handle);
+          const detachGesture = attachDomGesture(handle?.element ?? overrides.element, gPaths);
           const syncBoth = () => {
             handle.setValues?.(
               norm(readValue(xName, mx), mx),
@@ -456,6 +596,8 @@ export function createBindings(player, options = {}) {
           const origDestroy = handle.destroy?.bind(handle);
           if (origDestroy) {
             handle.destroy = () => {
+              detachGesture();
+              for (const p of gPaths) endGesture(p);
               ux();
               uy();
               mountedHandles.delete(handle);
@@ -477,17 +619,29 @@ export function createBindings(player, options = {}) {
       const tapKey = overrides.tap;
       const userOnChange = overrides.onChange;
       const userOnMount = overrides.onMount;
+      const userOnGestureStart = overrides.onGestureStart;
+      const userOnGestureEnd = overrides.onGestureEnd;
+      const gPath = gesturePathOf(gainName);
 
       return {
         label: meta.label ?? gainName,
         value: toFaderDb(readValue(gainName, meta)),
         ...overrides,
+        onGestureStart: (db) => {
+          beginGesture(gPath);
+          userOnGestureStart?.(db);
+        },
+        onGestureEnd: (db) => {
+          endGesture(gPath);
+          userOnGestureEnd?.(db);
+        },
         onChange: (db) => {
           writeControl(gainName, fromFaderDb(db));
           userOnChange?.(db);
         },
         onMount: (handle) => {
           mountedHandles.add(handle);
+          const detachGesture = attachDomGesture(handle?.element ?? overrides.element, [gPath]);
           const unsubCtrl = addControlSub(gainName, (v) => {
             handle.setValue?.(toFaderDb(v), false);
           });
@@ -506,6 +660,8 @@ export function createBindings(player, options = {}) {
           const origDestroy = handle.destroy?.bind(handle);
           if (origDestroy) {
             handle.destroy = () => {
+              detachGesture();
+              endGesture(gPath);
               unsubCtrl();
               if (tapEntry) tapBindings.delete(tapEntry);
               mountedHandles.delete(handle);
@@ -661,6 +817,9 @@ export function createBindings(player, options = {}) {
     /** Tear down all subscriptions and tap polling loops. Pass `{ destroyWidgets: true }` to also destroy mounted widgets. */
     destroy({ destroyWidgets = false } = {}) {
       destroyed = true;
+      for (const detach of [...gestureCleanups]) detach();
+      gestureCleanups.clear();
+      for (const p of [...activeGestures]) endGesture(p);
       unsubPlayer?.();
       if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       rafId = 0;

@@ -61,6 +61,25 @@ const OVERLOAD_TIER2_BLOCKS = 6;
 const OVERLOAD_RECOVERY_MS = 750;
 const OUTPUT_SANITIZE_LIMIT = 16.0;
 
+// PC-064: QualityMode (0=auto, 1=studio, 2=live, 3=eco) and QualityTier (0=studio, 1=live, 2=eco).
+const QUALITY_MODE_AUTO = 0;
+const QUALITY_MODE_STUDIO = 1;
+const QUALITY_MODE_LIVE = 2;
+const QUALITY_MODE_ECO = 3;
+const QUALITY_MODE_NAMES = ['auto', 'studio', 'live', 'eco'];
+
+function normalizeQualityMode(mode) {
+  if (typeof mode === 'number') {
+    if (Number.isInteger(mode) && mode >= 0 && mode <= 3) return mode;
+    throw new RangeError(`Invalid quality mode: ${mode}`);
+  }
+  if (typeof mode === 'string') {
+    const idx = QUALITY_MODE_NAMES.indexOf(mode.trim().toLowerCase());
+    if (idx >= 0) return idx;
+  }
+  throw new RangeError(`Invalid quality mode: ${mode}`);
+}
+
 /** Zero non-finite samples (NaN / ±Infinity) and clamp extreme finite runaways to ±16.0. */
 function sanitizeOutputSample(sample) {
   if (sample >= -OUTPUT_SANITIZE_LIMIT && sample <= OUTPUT_SANITIZE_LIMIT) return sample;
@@ -565,6 +584,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.overloadTier2Streak = 0;
     this.overloadRecoveryStreak = 0;
     this.overloadManualTier = -1;
+    this.qualityMode = QUALITY_MODE_AUTO;
+    this.effectiveQualityTier = 0;
     this.nodeModules = new PreparedNodeModules();
     this.nodeModules.bind(this.memory);
     this.wasm = null;
@@ -653,6 +674,15 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
               requestId: data.requestId,
               tier: this.overloadLevel,
               manual: this.overloadManualTier >= 0,
+            });
+          }
+        } else if (data.type === 'set-quality-mode') {
+          const qualityState = this.setQualityMode(data.mode);
+          if (data.requestId !== undefined) {
+            this.port.postMessage({
+              type: 'quality-mode-updated',
+              requestId: data.requestId,
+              ...qualityState,
             });
           }
         } else if (data.type === 'release-nodes') {
@@ -1400,6 +1430,47 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       this.wasm.manifold_prepared_set_overload_tier(handle, tier);
     }
   }
+  applyQualityMode(handle, modeNum) {
+    if (handle && this.wasm && typeof this.wasm.manifold_prepared_set_quality_mode === 'function') {
+      this.wasm.manifold_prepared_set_quality_mode(handle, modeNum);
+    }
+  }
+  resolveEffectiveQualityTier() {
+    if (this.qualityMode === QUALITY_MODE_STUDIO) return 0;
+    if (this.qualityMode === QUALITY_MODE_LIVE) return 1;
+    if (this.qualityMode === QUALITY_MODE_ECO) return 2;
+    return this.overloadLevel <= 0 ? 0 : this.overloadLevel >= 2 ? 2 : 1;
+  }
+  publishQualityState() {
+    if (this.control && this.control.length >= 34) {
+      Atomics.store(this.control, 32, this.qualityMode);
+      Atomics.store(this.control, 33, this.effectiveQualityTier);
+    }
+  }
+  setQualityMode(mode) {
+    const modeNum = normalizeQualityMode(mode);
+    this.qualityMode = modeNum;
+    if (modeNum === QUALITY_MODE_AUTO) {
+      this.overloadTier1Streak = 0;
+      this.overloadTier2Streak = 0;
+      this.overloadRecoveryStreak = 0;
+    }
+    this.effectiveQualityTier = this.resolveEffectiveQualityTier();
+    this.publishQualityState();
+    if (this.active) {
+      this.applyQualityMode(this.active.handle, modeNum);
+      this.applyOverloadTier(this.active.handle, this.effectiveQualityTier);
+    }
+    if (this.pending) {
+      this.applyQualityMode(this.pending.handle, modeNum);
+      this.applyOverloadTier(this.pending.handle, this.effectiveQualityTier);
+    }
+    return {
+      mode: modeNum,
+      modeName: QUALITY_MODE_NAMES[modeNum],
+      effectiveTier: this.effectiveQualityTier,
+    };
+  }
   resetOverloadState(resetEvents) {
     this.cpuWindowMs.fill(0);
     this.cpuWindowIndex = 0;
@@ -1416,12 +1487,14 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     } else {
       this.overloadLevel = 0;
     }
+    this.effectiveQualityTier = this.resolveEffectiveQualityTier();
     if (this.control && this.control.length >= 32) {
       Atomics.store(this.control, 28, 0);
       Atomics.store(this.control, 29, 0);
       Atomics.store(this.control, 30, this.overloadLevel);
       if (resetEvents) Atomics.store(this.control, 31, 0);
     }
+    this.publishQualityState();
   }
   resetCpuTelemetry() {
     this.resetOverloadState(true);
@@ -1430,8 +1503,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       Atomics.store(this.control, 25, 0);
       Atomics.store(this.control, 26, 0);
     }
-    if (this.active) this.applyOverloadTier(this.active.handle, 0);
-    if (this.pending) this.applyOverloadTier(this.pending.handle, 0);
+    if (this.active) this.applyOverloadTier(this.active.handle, this.effectiveQualityTier);
+    if (this.pending) this.applyOverloadTier(this.pending.handle, this.effectiveQualityTier);
   }
   setOverloadTier(tier) {
     if (tier === null || tier === undefined || tier === -1 || tier === 'auto') {
@@ -1449,12 +1522,14 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.overloadRecoveryStreak = 0;
     if (clamped > prev) this.overloadEvents = (this.overloadEvents + 1) | 0;
     this.overloadLevel = clamped;
+    this.effectiveQualityTier = this.resolveEffectiveQualityTier();
     if (this.control && this.control.length >= 32) {
       Atomics.store(this.control, 30, clamped);
       Atomics.store(this.control, 31, this.overloadEvents);
     }
-    if (this.active) this.applyOverloadTier(this.active.handle, clamped);
-    if (this.pending) this.applyOverloadTier(this.pending.handle, clamped);
+    this.publishQualityState();
+    if (this.active) this.applyOverloadTier(this.active.handle, this.effectiveQualityTier);
+    if (this.pending) this.applyOverloadTier(this.pending.handle, this.effectiveQualityTier);
   }
   updateCpuTelemetry(handle, elapsedMs, sr, frames) {
     const budgetUs = (frames / sr) * 1_000_000;
@@ -1482,63 +1557,71 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     const avgBlockUs = Math.min(0x7fffffff, Math.max(0, Math.round(avgBlockUsFloat)));
     const avgCpuLoad = budgetUs > 0 ? avgBlockUsFloat / budgetUs : 0;
 
-    const prevLevel = this.overloadLevel;
-    let nextLevel = prevLevel;
-    if (this.overloadManualTier >= 0) {
-      nextLevel = this.overloadManualTier;
-    } else {
-      const recoveryBlocks = Math.max(
-        1,
-        Math.round((OVERLOAD_RECOVERY_MS / 1000) * (sr / Math.max(1, frames))),
-      );
-      if (avgCpuLoad > OVERLOAD_TIER2_LOAD) {
-        this.overloadTier2Streak++;
-        this.overloadTier1Streak++;
-        this.overloadRecoveryStreak = 0;
-      } else if (avgCpuLoad > OVERLOAD_TIER1_LOAD) {
-        this.overloadTier2Streak = 0;
-        this.overloadTier1Streak++;
-        this.overloadRecoveryStreak = 0;
-      } else if (avgCpuLoad < OVERLOAD_RECOVERY_LOAD) {
-        this.overloadTier2Streak = 0;
-        this.overloadTier1Streak = 0;
-        if (prevLevel > 0) this.overloadRecoveryStreak++;
-        else this.overloadRecoveryStreak = 0;
+    if (this.qualityMode === QUALITY_MODE_AUTO) {
+      const prevLevel = this.overloadLevel;
+      let nextLevel = prevLevel;
+      if (this.overloadManualTier >= 0) {
+        nextLevel = this.overloadManualTier;
       } else {
-        this.overloadTier2Streak = 0;
-        this.overloadTier1Streak = 0;
-        this.overloadRecoveryStreak = 0;
+        const recoveryBlocks = Math.max(
+          1,
+          Math.round((OVERLOAD_RECOVERY_MS / 1000) * (sr / Math.max(1, frames))),
+        );
+        if (avgCpuLoad > OVERLOAD_TIER2_LOAD) {
+          this.overloadTier2Streak++;
+          this.overloadTier1Streak++;
+          this.overloadRecoveryStreak = 0;
+        } else if (avgCpuLoad > OVERLOAD_TIER1_LOAD) {
+          this.overloadTier2Streak = 0;
+          this.overloadTier1Streak++;
+          this.overloadRecoveryStreak = 0;
+        } else if (avgCpuLoad < OVERLOAD_RECOVERY_LOAD) {
+          this.overloadTier2Streak = 0;
+          this.overloadTier1Streak = 0;
+          if (prevLevel > 0) this.overloadRecoveryStreak++;
+          else this.overloadRecoveryStreak = 0;
+        } else {
+          this.overloadTier2Streak = 0;
+          this.overloadTier1Streak = 0;
+          this.overloadRecoveryStreak = 0;
+        }
+
+        if (prevLevel === 0) {
+          if (this.overloadTier1Streak >= OVERLOAD_TIER1_BLOCKS) {
+            nextLevel = 1;
+            this.overloadTier1Streak = 0;
+            this.overloadTier2Streak = 0;
+            this.overloadRecoveryStreak = 0;
+          }
+        } else if (prevLevel === 1) {
+          if (this.overloadTier2Streak >= OVERLOAD_TIER2_BLOCKS) {
+            nextLevel = 2;
+            this.overloadTier1Streak = 0;
+            this.overloadTier2Streak = 0;
+            this.overloadRecoveryStreak = 0;
+          } else if (this.overloadRecoveryStreak >= recoveryBlocks) {
+            nextLevel = 0;
+            this.overloadRecoveryStreak = 0;
+          }
+        } else if (prevLevel >= 2) {
+          if (this.overloadRecoveryStreak >= recoveryBlocks) {
+            nextLevel = 1;
+            this.overloadRecoveryStreak = 0;
+          }
+        }
       }
 
-      if (prevLevel === 0) {
-        if (this.overloadTier1Streak >= OVERLOAD_TIER1_BLOCKS) {
-          nextLevel = 1;
-          this.overloadTier1Streak = 0;
-          this.overloadTier2Streak = 0;
-          this.overloadRecoveryStreak = 0;
-        }
-      } else if (prevLevel === 1) {
-        if (this.overloadTier2Streak >= OVERLOAD_TIER2_BLOCKS) {
-          nextLevel = 2;
-          this.overloadTier1Streak = 0;
-          this.overloadTier2Streak = 0;
-          this.overloadRecoveryStreak = 0;
-        } else if (this.overloadRecoveryStreak >= recoveryBlocks) {
-          nextLevel = 0;
-          this.overloadRecoveryStreak = 0;
-        }
-      } else if (prevLevel >= 2) {
-        if (this.overloadRecoveryStreak >= recoveryBlocks) {
-          nextLevel = 1;
-          this.overloadRecoveryStreak = 0;
-        }
+      if (nextLevel !== prevLevel) {
+        if (nextLevel > prevLevel) this.overloadEvents = (this.overloadEvents + 1) | 0;
+        this.overloadLevel = nextLevel;
+        this.effectiveQualityTier = this.resolveEffectiveQualityTier();
+        this.applyOverloadTier(handle, this.effectiveQualityTier);
       }
-    }
-
-    if (nextLevel !== prevLevel) {
-      if (nextLevel > prevLevel) this.overloadEvents = (this.overloadEvents + 1) | 0;
-      this.overloadLevel = nextLevel;
-      this.applyOverloadTier(handle, nextLevel);
+    } else {
+      this.overloadTier1Streak = 0;
+      this.overloadTier2Streak = 0;
+      this.overloadRecoveryStreak = 0;
+      this.effectiveQualityTier = this.resolveEffectiveQualityTier();
     }
 
     if (this.control && this.control.length >= 32) {
@@ -1548,6 +1631,7 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       Atomics.store(this.control, 30, this.overloadLevel);
       Atomics.store(this.control, 31, this.overloadEvents);
     }
+    this.publishQualityState();
   }
   publishPending() {
     if (!this.pending) return;
@@ -1561,7 +1645,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.deglitchArmed = Boolean(previous);
     this.deglitchPos = 0;
     this.resetOverloadState(false);
-    this.applyOverloadTier(next.handle, this.overloadLevel);
+    this.applyQualityMode(next.handle, this.qualityMode);
+    this.applyOverloadTier(next.handle, this.effectiveQualityTier);
     this.publishParameters(next);
     Atomics.store(this.control, 2, previous?.handle ?? 0);
     Atomics.store(this.control, 4, transferred);

@@ -16,6 +16,14 @@ import type {
   TransportPatch,
   TransportSnapshot,
 } from './graph-host.js';
+import type {
+  QualityModeInput,
+  QualityModeName,
+  QualityReport,
+  QualityTierLevel,
+} from './prepared-runtime.js';
+
+export type { QualityModeInput, QualityModeName, QualityReport, QualityTierLevel };
 
 /** Configuration options for Browser Device. */
 export type BrowserDeviceOptions = Pick<
@@ -213,6 +221,10 @@ export class BrowserDeviceHost {
   }): import('./graph-host.js').CpuTelemetry | null;
   /** Reset rolling CPU telemetry, peak/overrun counters, and overload hysteresis state. */
   resetCpuTelemetry(): void;
+  /** Set adaptive/pinned DSP quality mode (`'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3`). */
+  setQualityMode(mode: QualityModeInput): Promise<QualityReport>;
+  /** Snapshot active quality mode, effective quality tier, offline state, and CPU overload telemetry. */
+  getQualityReport(): QualityReport;
   /** Alias for `close()`. */
   dispose(): Promise<void>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */

@@ -101,6 +101,17 @@ function schemaOf(component) {
   });
 }
 
+const GESTURE_STEP_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+]);
+
 /** Retained kit projection of the same compositional component/endpoint model used by egui. */
 export function mountProjectView(
   element,
@@ -109,12 +120,168 @@ export function mountProjectView(
     request = (command) => runtime.request(command),
     onError = (error) => console.error(error),
     undo = true,
+    beginGesture,
+    endGesture,
   } = {},
 ) {
   const ownedGesture = !runtime?.[PARAMETER_GESTURE];
   const gesture = ownedGesture
     ? createParameterGesture(runtime, request, onError, { undo })
     : runtime;
+  const hostBeginGesture =
+    typeof beginGesture === 'function'
+      ? beginGesture
+      : typeof runtime?.beginGesture === 'function'
+        ? (path) => runtime.beginGesture(path)
+        : null;
+  const hostEndGesture =
+    typeof endGesture === 'function'
+      ? endGesture
+      : typeof runtime?.endGesture === 'function'
+        ? (path) => runtime.endGesture(path)
+        : null;
+  const hasHostGestures = Boolean(hostBeginGesture || hostEndGesture);
+  const activeGestures = new Map(); // path -> { token: number, dirty: boolean }
+  let gestureTokenSeq = 0;
+
+  const beginHostGesture = (paths) => {
+    if (!hasHostGestures) return;
+    const list = Array.isArray(paths) ? paths : [paths];
+    for (const path of list) {
+      if (!path) continue;
+      const existing = activeGestures.get(path);
+      if (existing) {
+        existing.token = ++gestureTokenSeq;
+        continue;
+      }
+      activeGestures.set(path, { token: ++gestureTokenSeq, dirty: false });
+      hostBeginGesture?.(path);
+    }
+  };
+
+  const markHostGestureDirty = (paths) => {
+    if (!hasHostGestures || activeGestures.size === 0) return;
+    const list = Array.isArray(paths) ? paths : [paths];
+    for (const path of list) {
+      const entry = activeGestures.get(path);
+      if (entry) entry.dirty = true;
+    }
+  };
+
+  const closeHostGestureNow = (path) => {
+    if (!activeGestures.has(path)) return;
+    activeGestures.delete(path);
+    hostEndGesture?.(path);
+  };
+
+  const endHostGesture = (paths) => {
+    if (!hasHostGestures) return;
+    const list = Array.isArray(paths) ? paths : [paths];
+    for (const path of list) {
+      const entry = activeGestures.get(path);
+      if (!entry) continue;
+      if (!entry.dirty || typeof gesture.settled !== 'function') {
+        closeHostGestureNow(path);
+      } else {
+        const expectedToken = entry.token;
+        gesture
+          .settled()
+          .catch(() => {})
+          .finally(() => {
+            const current = activeGestures.get(path);
+            if (current && current.token === expectedToken) {
+              closeHostGestureNow(path);
+            }
+          });
+      }
+    }
+  };
+
+  const flushHostGestures = () => {
+    if (!hasHostGestures || activeGestures.size === 0) return;
+    for (const path of [...activeGestures.keys()]) {
+      closeHostGestureNow(path);
+    }
+  };
+
+  // Attach start listeners before mounting the widget and end listeners after,
+  // so beginGesture fires before any pointerdown/keydown onChange and endGesture
+  // fires after the widget completes pointerup/cancel/blur.
+  const bindElementGesture = (el, paths, { pointer = true, keyboard = true } = {}) => {
+    const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
+    if (!hasHostGestures || !list.length || !el || typeof el.addEventListener !== 'function') {
+      return { afterMount: () => {}, detach: () => {} };
+    }
+    let pointerActive = false;
+    let pointerId = null;
+    let keyActive = false;
+    const onPointerDown = (e) => {
+      if (e?.isPrimary === false) return;
+      if (e?.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+      pointerActive = true;
+      pointerId = e?.pointerId ?? null;
+      beginHostGesture(list);
+    };
+    const onPointerEnd = (e) => {
+      if (!pointerActive) return;
+      if (pointerId !== null && e?.pointerId !== undefined && e.pointerId !== pointerId) return;
+      pointerActive = false;
+      pointerId = null;
+      if (!keyActive) endHostGesture(list);
+    };
+    const onKeyDown = (e) => {
+      if (!GESTURE_STEP_KEYS.has(e?.key)) return;
+      keyActive = true;
+      beginHostGesture(list);
+    };
+    const onKeyUp = (e) => {
+      if (!keyActive) return;
+      if (e?.key && !GESTURE_STEP_KEYS.has(e.key)) return;
+      keyActive = false;
+      if (!pointerActive) endHostGesture(list);
+    };
+    const onBlur = () => {
+      if (!pointerActive && !keyActive) return;
+      pointerActive = false;
+      pointerId = null;
+      keyActive = false;
+      endHostGesture(list);
+    };
+    if (pointer) el.addEventListener('pointerdown', onPointerDown);
+    if (keyboard) el.addEventListener('keydown', onKeyDown);
+    let endAttached = false;
+    const afterMount = () => {
+      if (endAttached) return;
+      endAttached = true;
+      if (pointer) {
+        el.addEventListener('pointerup', onPointerEnd);
+        el.addEventListener('pointercancel', onPointerEnd);
+        el.addEventListener('lostpointercapture', onPointerEnd);
+      }
+      if (keyboard) el.addEventListener('keyup', onKeyUp);
+      el.addEventListener('blur', onBlur);
+    };
+    const detach = () => {
+      if (pointer) el.removeEventListener('pointerdown', onPointerDown);
+      if (keyboard) el.removeEventListener('keydown', onKeyDown);
+      if (endAttached) {
+        if (pointer) {
+          el.removeEventListener('pointerup', onPointerEnd);
+          el.removeEventListener('pointercancel', onPointerEnd);
+          el.removeEventListener('lostpointercapture', onPointerEnd);
+        }
+        if (keyboard) el.removeEventListener('keyup', onKeyUp);
+        el.removeEventListener('blur', onBlur);
+      }
+      if (pointerActive || keyActive) {
+        pointerActive = false;
+        pointerId = null;
+        keyActive = false;
+        for (const p of list) closeHostGestureNow(p);
+      }
+    };
+    return { afterMount, detach };
+  };
   getSharedAnnouncer(element);
   let signature = '',
     bindings = [],
@@ -136,10 +303,14 @@ export function mountProjectView(
     while (parent.children.length > children.length) parent.lastElementChild.remove();
   };
 
-  const send = (path, value, operation = 'parameter.set') =>
-    gesture.set(path, value, 'retained', operation).catch(() => {});
-  const sendBatch = (edits, operation = 'parameter.set') =>
-    gesture.setBatch(edits, 'retained', operation).catch(() => {});
+  const send = (path, value, operation = 'parameter.set') => {
+    markHostGestureDirty(path);
+    return gesture.set(path, value, 'retained', operation).catch(() => {});
+  };
+  const sendBatch = (edits, operation = 'parameter.set') => {
+    markHostGestureDirty(edits.map((e) => e.path));
+    return gesture.setBatch(edits, 'retained', operation).catch(() => {});
+  };
 
   const value = (state, path) => {
     const control = state.graph.controls?.find((e) => e.path === path);
@@ -360,15 +531,21 @@ export function mountProjectView(
       canvas.className = 'manifold-filter-response';
       applyPortableStyle(canvas, component.style);
       const base = component.base ?? '/plugin/params';
+      const frPaths = [`${base}/cutoff`, `${base}/resonance`];
+      const frGesture = bindElementGesture(canvas, frPaths);
       const response = mountFilterResponse(canvas, (values) => {
         sendBatch([
           { path: `${base}/cutoff`, value: values.cutoff },
           { path: `${base}/resonance`, value: values.resonance },
         ]);
       });
+      frGesture.afterMount();
       outBindings.push({
         paint: response.paint,
-        destroy: response.destroy,
+        destroy: () => {
+          frGesture.detach();
+          response.destroy();
+        },
         sync: (st) =>
           response.sync({
             mode: value(st, `${base}/type`),
@@ -549,6 +726,7 @@ export function mountProjectView(
         row.className = 'manifold-numberbox';
         row.dataset.parameterPath = component.path;
         applyPortableStyle(row, component.style);
+        const numGesture = bindElementGesture(row, component.path);
         const num = mountNumberBox(row, {
           label: component.label ?? component.path.slice(1),
           min: endpoint.min,
@@ -569,9 +747,13 @@ export function mountProjectView(
             : {}),
           onChange: emitValue,
         });
+        numGesture.afterMount();
         outBindings.push({
           paint: num.paint,
-          destroy: num.destroy,
+          destroy: () => {
+            numGesture.detach();
+            num.destroy();
+          },
           sync: (st) => {
             const current = findCurrent(st);
             num.setLabel(current.label ?? current.path.slice(1));
@@ -605,6 +787,7 @@ export function mountProjectView(
                     discrete: isDiscrete,
                     unit,
                   });
+        const faderKeyGesture = bindElementGesture(row, component.path, { pointer: false });
         const fader = mountFader(row, {
           label: component.label ?? component.path.slice(1),
           ...(isDbFader
@@ -616,11 +799,18 @@ export function mountProjectView(
           height: component.height ?? UI_METRICS.faderHeight,
           showMeter: component.showMeter !== false,
           palette: palKey,
+          onGestureStart: () => beginHostGesture(component.path),
+          onGestureEnd: () => endHostGesture(component.path),
           onChange: emitValue,
         });
+        faderKeyGesture.afterMount();
         outBindings.push({
           paint: fader.paint,
-          destroy: fader.destroy,
+          destroy: () => {
+            faderKeyGesture.detach();
+            closeHostGestureNow(component.path);
+            fader.destroy();
+          },
           sync: (st) => {
             fader.setValue(Number(value(st, component.path)), false);
             const rms = st.analysis?.rms;
@@ -652,6 +842,7 @@ export function mountProjectView(
             discrete: isDiscrete,
             unit: component.unit ?? '',
           });
+        const donutGesture = bindElementGesture(row, component.path);
         const donut = mountDonut(row, {
           label: component.label ?? component.path.slice(1),
           playhead: toUnit(endpoint.default),
@@ -660,9 +851,13 @@ export function mountProjectView(
           ...(component.style?.accent ? { ringColour: component.style.accent } : {}),
           onSeek: (unit) => emitValue(fromUnit(unit)),
         });
+        donutGesture.afterMount();
         outBindings.push({
           paint: donut.paint,
-          destroy: donut.destroy,
+          destroy: () => {
+            donutGesture.detach();
+            donut.destroy();
+          },
           sync: (st) => {
             const curVal = Number(value(st, component.path));
             donut.setPlayhead(toUnit(curVal), fmt(curVal));
@@ -687,6 +882,7 @@ export function mountProjectView(
                   discrete: isDiscrete,
                   unit: component.unit ?? '',
                 });
+        const knobKeyGesture = bindElementGesture(row, component.path, { pointer: false });
         const knob = mountKnob(row, {
           label: component.label ?? component.path.slice(1),
           min: endpoint.min,
@@ -709,11 +905,18 @@ export function mountProjectView(
           ...(component.style?.accent
             ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
             : {}),
+          onGestureStart: () => beginHostGesture(component.path),
+          onGestureEnd: () => endHostGesture(component.path),
           onChange: emitValue,
         });
+        knobKeyGesture.afterMount();
         outBindings.push({
           paint: knob.paint,
-          destroy: knob.destroy,
+          destroy: () => {
+            knobKeyGesture.detach();
+            closeHostGestureNow(component.path);
+            knob.destroy();
+          },
           sync: (st) => {
             const current = findCurrent(st);
             knob.setLabel(current.label ?? current.path.slice(1));
@@ -738,6 +941,7 @@ export function mountProjectView(
                 discrete: isDiscrete,
                 unit: component.unit ?? '',
               });
+      const sliderGesture = bindElementGesture(row, component.path);
       const slider = mountCompactSlider(row, {
         label: component.label ?? component.path,
         min: endpoint.min,
@@ -758,8 +962,13 @@ export function mountProjectView(
           : {}),
       });
       slider.onChange(emitValue);
+      sliderGesture.afterMount();
       outBindings.push({
         paint: slider.paint,
+        destroy: () => {
+          sliderGesture.detach();
+          slider.destroy();
+        },
         sync: (st) => {
           const current = findCurrent(st);
           slider.setLabel(current.label ?? current.path);
@@ -785,6 +994,7 @@ export function mountProjectView(
       const yEp = findEndpoint(state, component.yPath);
       const norm = (v, ep) => (ep && ep.max > ep.min ? (v - ep.min) / (ep.max - ep.min) : v);
       const denorm = (t, ep) => (ep ? ep.min + t * (ep.max - ep.min) : t);
+      const xyGesture = bindElementGesture(padEl, [component.xPath, component.yPath]);
       const pad = mountXYPad(padEl, {
         title: component.label ?? '',
         xLabel: component.xLabel ?? 'X',
@@ -803,9 +1013,13 @@ export function mountProjectView(
           if (edits.length) sendBatch(edits);
         },
       });
+      xyGesture.afterMount();
       outBindings.push({
         paint: pad.paint,
-        destroy: pad.destroy,
+        destroy: () => {
+          xyGesture.detach();
+          pad.destroy();
+        },
         sync: (st) => {
           const xv = component.xPath ? value(st, component.xPath) : 0.5;
           const yv = component.yPath ? value(st, component.yPath) : 0.5;
@@ -1032,6 +1246,12 @@ export function mountProjectView(
         const v = path ? value(st, path) : undefined;
         return Number.isFinite(v) ? v : fb;
       };
+      const adsrGesture = bindElementGesture(adsrEl, [
+        component.attackPath,
+        component.decayPath,
+        component.sustainPath,
+        component.releasePath,
+      ]);
       const adsrHandle = mountAdsr(adsrEl, {
         title: component.title ?? component.label ?? '',
         palette: palKey,
@@ -1053,8 +1273,12 @@ export function mountProjectView(
           if (edits.length) sendBatch(edits);
         },
       });
+      adsrGesture.afterMount();
       outBindings.push({
-        destroy: adsrHandle.destroy,
+        destroy: () => {
+          adsrGesture.detach();
+          adsrHandle.destroy();
+        },
         sync: (st) => {
           adsrHandle.setValues(
             {
@@ -1140,6 +1364,7 @@ export function mountProjectView(
           palette: palKey,
         };
       };
+      const panGesture = bindElementGesture(panEl, [component.azimuthPath, component.distancePath]);
       const panHandle = mountSpatialPanner(panEl, {
         roomName: component.label ?? '360° SOUNDFIELD',
         height: component.height ?? UI_METRICS.spatialPannerHeight,
@@ -1163,8 +1388,12 @@ export function mountProjectView(
           if (edits.length) sendBatch(edits);
         },
       });
+      panGesture.afterMount();
       outBindings.push({
-        destroy: panHandle.destroy,
+        destroy: () => {
+          panGesture.detach();
+          panHandle.destroy();
+        },
         paint: panHandle.paint,
         sync: (st) => panHandle.setSources([toXY(st)]),
       });
@@ -1842,6 +2071,7 @@ export function mountProjectView(
   return {
     paint: () => display(gesture.snapshot()),
     destroy() {
+      flushHostGestures();
       unsubscribe();
       stopTheme();
       if (ownedGesture) gesture.destroy();
@@ -1977,7 +2207,17 @@ export function mountDeviceView(
   };
 
   const gesture = createParameterGesture(runtime, request, onError, { undo: false });
-  const mounted = mountProjectView(element, gesture, { request, onError, undo: false });
+  const mounted = mountProjectView(element, gesture, {
+    request,
+    onError,
+    undo: false,
+    ...(typeof player.beginGesture === 'function'
+      ? { beginGesture: (path) => player.beginGesture(path) }
+      : {}),
+    ...(typeof player.endGesture === 'function'
+      ? { endGesture: (path) => player.endGesture(path) }
+      : {}),
+  });
 
   let presetBar = null;
   let stopPresetSync = null;

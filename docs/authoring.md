@@ -169,7 +169,7 @@ export default synth;
 
 ## 2. Designing the Interface
 
-Manifold supports two interface paths. Start with **Path A** if you want instant browser + native plug-in parity; use **Path B** when building a bespoke studio canvas or web app.
+Manifold supports four UI authoring paths — from zero-WebView native `egui` (`device.present(ui)`) to full HTML/Canvas/WebGL (`device.webView(...)`) and dual-face Power/Lite builds. See [`docs/ui-paths.md`](ui-paths.md) for the complete comparison and native windowing tradeoffs. Start with **Path A** if you want instant browser + native plug-in parity; use **Path B** when building a bespoke studio canvas or web app.
 
 ### Path A: Portable Face (`device.present(ui)`)
 

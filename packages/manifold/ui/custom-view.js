@@ -20,6 +20,12 @@ export async function mountCustomView(
     modules = {},
     request = (command) => runtime.request(command),
     analysis = () => null,
+    beginGesture: optBeginGesture,
+    endGesture: optEndGesture,
+    network: optNetwork,
+    configureNetwork: optConfigureNetwork,
+    quality: optQuality,
+    setQualityMode: optSetQualityMode,
     onError = (error) => console.error(error),
   } = {},
 ) {
@@ -39,6 +45,57 @@ export async function mountCustomView(
   const controls = presentationControls(runtime, (command) =>
     request({ ...command, origin: 'custom-view' }),
   );
+  const openGestures = new Set();
+  const hostBeginGesture =
+    typeof optBeginGesture === 'function'
+      ? optBeginGesture
+      : typeof runtime.beginGesture === 'function'
+        ? (path) => runtime.beginGesture(path)
+        : null;
+  const hostEndGesture =
+    typeof optEndGesture === 'function'
+      ? optEndGesture
+      : typeof runtime.endGesture === 'function'
+        ? (path) => runtime.endGesture(path)
+        : null;
+  const beginGesture = (path) => {
+    if (!hostBeginGesture || typeof path !== 'string' || !path || openGestures.has(path)) {
+      return false;
+    }
+    openGestures.add(path);
+    return hostBeginGesture(path);
+  };
+  const endGesture = (path) => {
+    if (!hostEndGesture || typeof path !== 'string' || !path || !openGestures.has(path)) {
+      return false;
+    }
+    openGestures.delete(path);
+    return hostEndGesture(path);
+  };
+  const flushOpenGestures = () => {
+    if (openGestures.size === 0) return;
+    for (const path of [...openGestures]) endGesture(path);
+  };
+  const network = () => {
+    if (typeof optNetwork === 'function') return optNetwork();
+    if (typeof runtime.network === 'function') return runtime.network();
+    return runtime.snapshot?.()?.network ?? null;
+  };
+  const configureNetwork = (config) => {
+    if (typeof optConfigureNetwork === 'function') return optConfigureNetwork(config);
+    if (typeof runtime.configureNetwork === 'function') return runtime.configureNetwork(config);
+    return request({ operation: 'network.configure', config, origin: 'custom-view' });
+  };
+  const quality = () => {
+    if (typeof optQuality === 'function') return optQuality();
+    if (typeof runtime.quality === 'function') return runtime.quality();
+    return runtime.snapshot?.()?.quality ?? null;
+  };
+  const setQualityMode = (mode) => {
+    if (typeof optSetQualityMode === 'function') return optSetQualityMode(mode);
+    if (typeof runtime.setQualityMode === 'function') return runtime.setQualityMode(mode);
+    return request({ operation: 'quality.setMode', mode, origin: 'custom-view' });
+  };
   const api = Object.freeze({
     snapshot: () => runtime.snapshot(),
     analysis,
@@ -51,6 +108,12 @@ export async function mountCustomView(
     value: controls.value,
     set: controls.set,
     setBatch: controls.setBatch,
+    beginGesture,
+    endGesture,
+    network,
+    configureNetwork,
+    quality,
+    setQualityMode,
     request: (command) => request({ ...command, origin: 'custom-view' }),
     assetUrl: async (path) =>
       projectFileDataUrl(await request({ operation: 'file.read', path, origin: 'custom-view' })),
@@ -73,6 +136,7 @@ export async function mountCustomView(
     unsubscribe = runtime.subscribe(update);
     update(runtime.snapshot());
   } catch (error) {
+    flushOpenGestures();
     controls.dispose();
     instance?.dispose?.();
     element.replaceChildren();
@@ -97,6 +161,7 @@ export async function mountCustomView(
     dispose() {
       if (disposed) return;
       disposed = true;
+      flushOpenGestures();
       controls.dispose();
       unsubscribe?.();
       instance.dispose();

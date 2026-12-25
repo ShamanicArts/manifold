@@ -1,3 +1,4 @@
+// @ts-self-types="./prepared-runtime.d.ts"
 import { validEventPayload } from './midi-event.js';
 import { registerCustomManifest } from './custom-nodes.js';
 import { GraphWorkspace } from './graph-workspace.js';
@@ -267,6 +268,41 @@ const PREPARED_EVENT_TARGETS = new Set([
   'control-input',
   'link-clock',
 ]);
+
+export const QUALITY_MODES = Object.freeze(['auto', 'studio', 'live', 'eco']);
+
+export function normalizeQualityMode(mode) {
+  if (typeof mode === 'number') {
+    if (Number.isInteger(mode) && mode >= 0 && mode < QUALITY_MODES.length) {
+      return { mode, name: QUALITY_MODES[mode] };
+    }
+    throw new RangeError(`Invalid quality mode: ${mode}`);
+  }
+  if (typeof mode === 'string') {
+    const idx = QUALITY_MODES.indexOf(mode.trim().toLowerCase());
+    if (idx >= 0) return { mode: idx, name: QUALITY_MODES[idx] };
+  }
+  throw new RangeError(`Invalid quality mode: ${mode}`);
+}
+
+let activeRuntimeObserver = null;
+
+/** Capture a PreparedGraphRuntime created synchronously inside `fn`. */
+export function observePreparedRuntimeCreation(fn) {
+  let created = null;
+  const prev = activeRuntimeObserver;
+  activeRuntimeObserver = (rt) => {
+    created = rt;
+    prev?.(rt);
+  };
+  try {
+    const value = fn();
+    return { value, runtime: created };
+  } finally {
+    activeRuntimeObserver = prev;
+  }
+}
+
 export class PreparedGraphRuntime {
   constructor(
     context,
@@ -297,9 +333,11 @@ export class PreparedGraphRuntime {
     this.current = null;
     this.pendingPublication = null;
     this.commandTail = Promise.resolve();
-    // Control SAB (32 Int32 words): 0..17 graph/event counters, 18..23 transport seqlock,
-    // 24..27 instantaneous CPU/overrun telemetry, 28..31 rolling avg CPU & overload state.
-    this.control = new Int32Array(new SharedArrayBuffer(32 * 4));
+    // Control SAB (36 Int32 words): 0..17 graph/event counters, 18..23 transport seqlock,
+    // 24..27 instantaneous CPU/overrun telemetry, 28..31 rolling avg CPU & overload state,
+    // 32..33 QualityMode (0..3) & effective QualityTier (0..2), 34..35 reserved.
+    this.control = new Int32Array(new SharedArrayBuffer(36 * 4));
+    this.qualityMode = 0;
     this.transportScratchF64 = new Float64Array(1);
     this.transportScratchI32 = new Int32Array(this.transportScratchF64.buffer);
     this.transportState = {
@@ -321,6 +359,7 @@ export class PreparedGraphRuntime {
     this.busSources = new Map();
     this.ioShape = null;
     this.rollbackPool = new Map();
+    activeRuntimeObserver?.(this);
   }
   get diagnostics() {
     return {
@@ -412,6 +451,55 @@ export class PreparedGraphRuntime {
     if (this.node && !this.closed && !this.processorFailed) {
       this.node.port.postMessage({ type: 'reset-cpu-telemetry' });
     }
+  }
+  /** Set adaptive/pinned QualityMode ('auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3). */
+  async setQualityMode(mode) {
+    const { mode: modeNum } = normalizeQualityMode(mode);
+    this.qualityMode = modeNum;
+    const cpu = this.readCpuTelemetry();
+    const fallbackTier = modeNum === 0 ? cpu.overloadLevel : modeNum - 1;
+    if (this.control && this.control.length >= 34) {
+      Atomics.store(this.control, 32, modeNum);
+      Atomics.store(this.control, 33, fallbackTier);
+    }
+    if (this.node && !this.closed && !this.processorFailed) {
+      await this.send(this.node.port, { type: 'set-quality-mode', mode: modeNum });
+    }
+    return this.getQualityReport();
+  }
+  /** Lock-free snapshot of active QualityMode, effective tier, offline flag, and CPU overload telemetry. */
+  getQualityReport() {
+    const cpu = this.readCpuTelemetry();
+    const hasQualitySab = Boolean(this.control && this.control.length >= 34);
+    const rawMode = hasQualitySab ? Atomics.load(this.control, 32) : this.qualityMode;
+    const modeNum = rawMode >= 0 && rawMode <= 3 ? rawMode : this.qualityMode;
+    const rawTier = hasQualitySab
+      ? Atomics.load(this.control, 33)
+      : modeNum === 0
+        ? cpu.overloadLevel
+        : modeNum - 1;
+    const effectiveTier =
+      modeNum === 1
+        ? 0
+        : modeNum === 2
+          ? 1
+          : modeNum === 3
+            ? 2
+            : rawTier <= 0
+              ? 0
+              : rawTier >= 2
+                ? 2
+                : 1;
+    const offline =
+      typeof OfflineAudioContext !== 'undefined' && this.context instanceof OfflineAudioContext;
+    return {
+      mode: QUALITY_MODES[modeNum] ?? 'auto',
+      effectiveTier,
+      offline,
+      overloadLevel: cpu.overloadLevel,
+      overloadEvents: cpu.overloadEvents,
+      avgCpuLoad: cpu.avgCpuLoad,
+    };
   }
   receive(data) {
     const key = data.requestId ?? data.type;
@@ -657,6 +745,9 @@ export class PreparedGraphRuntime {
 
       const [, { customManifest }] = await Promise.all([audioReady, compilerReady]);
       if (customManifest) registerCustomManifest(customManifest);
+      if (this.qualityMode !== 0) {
+        await this.send(this.node.port, { type: 'set-quality-mode', mode: this.qualityMode });
+      }
       await this.replaceGraph(project, { preloadedPacks, validated: true });
       this.ready = true;
       return this;

@@ -5,6 +5,21 @@ const RESOURCE_CHUNK_BYTES = 2048;
 const MAX_MOD_ROUTES = 256;
 const MAX_MOD_SOURCES = 128;
 const MAX_NODE_CMD_ARGS = 64;
+const QUALITY_MODE_NAMES = Object.freeze(['auto', 'studio', 'live', 'eco']);
+
+function normalizeQualityMode(mode) {
+  if (typeof mode === 'number') {
+    if (Number.isInteger(mode) && mode >= 0 && mode < QUALITY_MODE_NAMES.length) {
+      return QUALITY_MODE_NAMES[mode];
+    }
+    throw new RangeError('Invalid quality mode: ' + mode);
+  }
+  if (typeof mode === 'string') {
+    const normalized = mode.trim().toLowerCase();
+    if (QUALITY_MODE_NAMES.includes(normalized)) return normalized;
+  }
+  throw new RangeError('Invalid quality mode: ' + mode);
+}
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -47,6 +62,7 @@ function normalizeFiniteFloats(input, label) {
 
 export function pluginRuntime(device, send) {
   const listeners = new Set();
+  const openGestures = new Set();
   const endpoints = device.endpoints ?? [];
   const view =
     device.presentation?.view ??
@@ -60,6 +76,38 @@ export function pluginRuntime(device, send) {
   let latestNodeMeters = {};
   let latestInstances = Array.isArray(device.instances) ? device.instances : [];
   let latestPresets = device.presets ?? [];
+  let latestNetwork = device.network ?? null;
+  let latestQuality = device.quality ?? null;
+
+  function beginGesture(path) {
+    if (typeof path !== 'string' || !path) return false;
+    const c = byPath.get(path);
+    if (!c || openGestures.has(c.id)) return false;
+    openGestures.add(c.id);
+    send({ kind: 'gesture-begin', id: c.id });
+    return true;
+  }
+
+  function endGesture(path) {
+    if (typeof path !== 'string' || !path) return false;
+    const c = byPath.get(path);
+    if (!c || !openGestures.has(c.id)) return false;
+    openGestures.delete(c.id);
+    send({ kind: 'gesture-end', id: c.id });
+    return true;
+  }
+
+  function flushOpenGestures() {
+    if (openGestures.size === 0) return;
+    for (const id of openGestures) {
+      send({ kind: 'gesture-end', id });
+    }
+    openGestures.clear();
+  }
+
+  const onUnload = () => flushOpenGestures();
+  const unloadTarget = typeof globalThis.addEventListener === 'function' ? globalThis : null;
+  unloadTarget?.addEventListener('beforeunload', onUnload);
 
   function receive(document) {
     const controls = new Map(
@@ -85,6 +133,8 @@ export function pluginRuntime(device, send) {
     if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
     if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
+    if (document.network !== undefined) latestNetwork = document.network;
+    if (document.quality !== undefined) latestQuality = document.quality;
     state = {
       view,
       presets: latestPresets,
@@ -92,6 +142,8 @@ export function pluginRuntime(device, send) {
       modTelemetry: latestModTelemetry,
       nodeMeters: latestNodeMeters,
       analysis: latestAnalysis,
+      network: latestNetwork,
+      quality: latestQuality,
       graph: {
         endpoints,
         signal: {
@@ -278,6 +330,44 @@ export function pluginRuntime(device, send) {
       return;
     }
 
+    if (command.operation === 'network.configure') {
+      let config = command.config ?? command.settings;
+      if (config === undefined) {
+        const { operation: _op, origin: _origin, ...rest } = command;
+        config = rest;
+      }
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw new TypeError('network.configure requires a config object');
+      }
+      send({ kind: 'network-configure', config: { ...config } });
+      return;
+    }
+
+    if (command.operation === 'network.status') {
+      return state?.network ?? latestNetwork;
+    }
+
+    if (command.operation === 'quality.setMode') {
+      const mode = normalizeQualityMode(command.mode);
+      send({ kind: 'quality-set-mode', mode });
+      return;
+    }
+
+    if (command.operation === 'parameter.beginGesture') {
+      const c = byPath.get(command.path);
+      if (!c) throw new Error('No host parameter for ' + command.path);
+      if (!openGestures.has(c.id)) {
+        openGestures.add(c.id);
+        send({ kind: 'gesture-begin', id: c.id });
+      }
+      return;
+    }
+
+    if (command.operation === 'parameter.endGesture') {
+      endGesture(command.path);
+      return;
+    }
+
     if (command.operation !== 'parameter.set' && command.operation !== 'parameter.batch')
       throw new Error('Unsupported native editor operation: ' + command.operation);
     const edits = command.operation === 'parameter.batch' ? command.edits : [command];
@@ -289,9 +379,13 @@ export function pluginRuntime(device, send) {
       return { id: c.id, value: (value - c.min) / (c.max - c.min) };
     });
     for (const { id, value } of messages) {
-      send({ kind: 'gesture-begin', id });
-      send({ kind: 'parameter', id, value });
-      send({ kind: 'gesture-end', id });
+      if (openGestures.has(id)) {
+        send({ kind: 'parameter', id, value });
+      } else {
+        send({ kind: 'gesture-begin', id });
+        send({ kind: 'parameter', id, value });
+        send({ kind: 'gesture-end', id });
+      }
     }
   }
 
@@ -330,13 +424,26 @@ export function pluginRuntime(device, send) {
   return {
     receive,
     request,
+    beginGesture,
+    endGesture,
     snapshot: () => state,
     analysis: () => latestAnalysis,
     nodeMeters: () => latestNodeMeters,
     readMeter,
+    network: () => state?.network ?? latestNetwork,
+    configureNetwork: (config) => request({ operation: 'network.configure', config }),
+    quality: () => state?.quality ?? latestQuality,
+    setQualityMode: (mode) => request({ operation: 'quality.setMode', mode }),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    dispose() {
+      flushOpenGestures();
+      if (unloadTarget && typeof unloadTarget.removeEventListener === 'function') {
+        unloadTarget.removeEventListener('beforeunload', onUnload);
+      }
+      listeners.clear();
     },
   };
 }

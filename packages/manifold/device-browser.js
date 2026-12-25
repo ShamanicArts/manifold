@@ -2,6 +2,11 @@
 import { encodeMidiEvent } from './midi-event.js';
 import { BrowserAudioRouting } from './audio-routing.js';
 import { BrowserGraphHost } from './graph-host.js';
+import {
+  QUALITY_MODES,
+  normalizeQualityMode,
+  observePreparedRuntimeCreation,
+} from './prepared-runtime.js';
 import { GRAPH_CMD, NODE_RESOURCE, encodeModRouteCommand } from './wasm-bridge.js';
 import {
   GraphContractError,
@@ -93,6 +98,8 @@ function controlTable(device, { graph, project, view }) {
 export class BrowserDeviceHost {
   #context;
   #host;
+  #preparedRuntime = null;
+  #qualityMode = 0;
   #device;
   #session;
   #started = false;
@@ -141,7 +148,11 @@ export class BrowserDeviceHost {
       (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
         ? 'prepared'
         : 'worklet');
-    this.#host = new BrowserGraphHost(context, { ...options, execution });
+    const { value: host, runtime } = observePreparedRuntimeCreation(
+      () => new BrowserGraphHost(context, { ...options, execution }),
+    );
+    this.#host = host;
+    this.#preparedRuntime = runtime;
   }
 
   get ready() {
@@ -159,6 +170,45 @@ export class BrowserDeviceHost {
   resetCpuTelemetry() {
     this.#requireReady();
     this.#host.resetCpuTelemetry();
+  }
+  /** Set adaptive/pinned DSP quality mode (`'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3`). */
+  async setQualityMode(mode) {
+    this.#requireReady();
+    const { mode: modeNum } = normalizeQualityMode(mode);
+    this.#qualityMode = modeNum;
+    if (typeof this.#host.setQualityMode === 'function') {
+      await this.#host.setQualityMode(modeNum);
+    } else if (
+      this.#preparedRuntime &&
+      !this.#preparedRuntime.closed &&
+      this.#preparedRuntime.ready
+    ) {
+      await this.#preparedRuntime.setQualityMode(modeNum);
+    }
+    return this.getQualityReport();
+  }
+  /** Snapshot active quality mode, effective quality tier, offline state, and CPU overload telemetry. */
+  getQualityReport() {
+    this.#requireReady();
+    if (typeof this.#host.getQualityReport === 'function') {
+      return this.#host.getQualityReport();
+    }
+    if (this.#preparedRuntime && !this.#preparedRuntime.closed && this.#preparedRuntime.ready) {
+      return this.#preparedRuntime.getQualityReport();
+    }
+    const cpu = this.#host.readCpuTelemetry();
+    const overloadLevel = cpu?.overloadLevel ?? 0;
+    const effectiveTier = this.#qualityMode === 0 ? overloadLevel : this.#qualityMode - 1;
+    const offline =
+      typeof OfflineAudioContext !== 'undefined' && this.#context instanceof OfflineAudioContext;
+    return {
+      mode: QUALITY_MODES[this.#qualityMode] ?? 'auto',
+      effectiveTier,
+      offline,
+      overloadLevel,
+      overloadEvents: cpu?.overloadEvents ?? 0,
+      avgCpuLoad: cpu?.avgCpuLoad ?? 0,
+    };
   }
   /** Accepted control values by name, as one frozen snapshot that changes identity only on change. */
   get values() {
