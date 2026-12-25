@@ -14,7 +14,7 @@
 //! - Audio-rate linear phase modulation (`pm` input port 0, `pmIndex`).
 //! - Zero heap allocations in `process`.
 
-use manifold_node::oversample::Decimator4x;
+use manifold_node::oversample::{Decimator2x, Decimator4x};
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
@@ -193,35 +193,26 @@ impl MipFrame {
         Self::from_harmonics(&harm_re, &harm_im)
     }
 
-    #[inline]
-    fn sample_mip(&self, mip: usize, phase: f32) -> f32 {
-        let p = manifold_node::dsp_math::wrap_unit_f32(phase) * TABLE_SIZE as f32;
-        let i1 = (p as usize) & TABLE_MASK;
-        let frac = p - (i1 as f32);
+    #[inline(always)]
+    fn sample_mip_linear(&self, mip: usize, phase: f32) -> f32 {
+        let p = phase * TABLE_SIZE as f32;
+        let idx = p as usize;
+        let frac = p - (idx as f32);
+        let i0 = idx & TABLE_MASK;
         let t = &self.mips[mip];
-        let y0 = t[(i1.wrapping_sub(1)) & TABLE_MASK];
-        let y1 = t[i1];
-        let y2 = t[(i1 + 1) & TABLE_MASK];
-        let y3 = t[(i1 + 2) & TABLE_MASK];
-        // 4-point Catmull-Rom / cubic Hermite interpolation eliminates linear-interp imaging
-        let c0 = y1;
-        let c1 = 0.5 * (y2 - y0);
-        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-        ((c3 * frac + c2) * frac + c1) * frac + c0
+        let y0 = t[i0];
+        let y1 = t[(i0 + 1) & TABLE_MASK];
+        y0 + (y1 - y0) * frac
     }
 
-    #[inline]
-    fn sample(&self, phase: f32, mip_f: f32) -> f32 {
-        let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
-        let m1 = (m0 + 1).min(NUM_MIPS - 1);
-        let frac = (mip_f - m0 as f32).clamp(0.0, 1.0);
-        let s0 = self.sample_mip(m0, phase);
-        if m0 == m1 || frac < 1e-4 {
+    #[inline(always)]
+    fn sample_precomputed(&self, phase: f32, m0: usize, m1: usize, mfrac: f32) -> f32 {
+        let s0 = self.sample_mip_linear(m0, phase);
+        if m0 == m1 {
             s0
         } else {
-            let s1 = self.sample_mip(m1, phase);
-            s0 + (s1 - s0) * frac
+            let s1 = self.sample_mip_linear(m1, phase);
+            s0 + (s1 - s0) * mfrac
         }
     }
 }
@@ -231,25 +222,21 @@ struct Wavetable {
 }
 
 impl Wavetable {
-    #[inline]
-    fn sample(&self, phase: f32, table_pos: f32, mip_f: f32) -> f32 {
-        let count = self.frames.len();
-        if count == 0 {
-            return (TAU * phase).sin();
-        }
-        if count == 1 {
-            return self.frames[0].sample(phase, mip_f);
-        }
-        let pos = table_pos.clamp(0.0, 1.0) * (count - 1) as f32;
-        let f0 = (pos.floor() as usize).min(count - 1);
-        let f1 = (f0 + 1).min(count - 1);
-        let frac = pos - f0 as f32;
-        let s0 = self.frames[f0].sample(phase, mip_f);
-        if f0 == f1 || frac < 1e-4 {
+    #[inline(always)]
+    fn sample_precomputed(
+        &self,
+        phase: f32,
+        frames: (usize, usize, f32),
+        mips: (usize, usize, f32),
+    ) -> f32 {
+        let (f0, f1, ffrac) = frames;
+        let (m0, m1, mfrac) = mips;
+        let s0 = self.frames[f0].sample_precomputed(phase, m0, m1, mfrac);
+        if f0 == f1 {
             s0
         } else {
-            let s1 = self.frames[f1].sample(phase, mip_f);
-            s0 + (s1 - s0) * frac
+            let s1 = self.frames[f1].sample_precomputed(phase, m0, m1, mfrac);
+            s0 + (s1 - s0) * ffrac
         }
     }
 }
@@ -535,9 +522,10 @@ pub struct WavetableOsc {
     smooth: f32,
     phases: [f64; MAX_UNISON],
     custom_table: Option<Wavetable>,
-    decimator: Decimator4x,
+    decimator2: Decimator2x,
+    decimator4: Decimator4x,
     prev_pm: f32,
-    was_oversampled: bool,
+    last_os_factor: u8,
     dc_r: f32,
     dc_x: [f32; 2],
     dc_y: [f32; 2],
@@ -568,9 +556,10 @@ impl WavetableOsc {
             smooth,
             phases: [0.0; MAX_UNISON],
             custom_table: None,
-            decimator: Decimator4x::new(),
+            decimator2: Decimator2x::new(),
+            decimator4: Decimator4x::new(),
             prev_pm: 0.0,
-            was_oversampled: false,
+            last_os_factor: 1,
             dc_r,
             dc_x: [0.0; 2],
             dc_y: [0.0; 2],
@@ -686,9 +675,10 @@ impl WavetableOsc {
         self.spread = self.target[7];
         self.pm_index = self.target[9];
         self.level = self.target[10];
-        self.decimator.reset();
+        self.decimator2.reset();
+        self.decimator4.reset();
         self.prev_pm = 0.0;
-        self.was_oversampled = false;
+        self.last_os_factor = 1;
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
         self.seed_phases();
@@ -763,9 +753,10 @@ impl WavetableOsc {
                 let vf = (base_f * ratio).clamp(10.0, max_vf);
                 *phase = manifold_node::dsp_math::wrap_unit_f64(*phase + f64::from(vf) * dt_block);
             }
-            if self.was_oversampled {
-                self.decimator.reset();
-                self.was_oversampled = false;
+            if self.last_os_factor != 1 {
+                self.decimator2.reset();
+                self.decimator4.reset();
+                self.last_os_factor = 1;
                 self.dc_x = [0.0; 2];
                 self.dc_y = [0.0; 2];
             }
@@ -774,22 +765,38 @@ impl WavetableOsc {
             out_r[..frames].fill(0.0);
             return;
         }
-        let use_os4 = (warp_mode != 0 && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4))
-            || (pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4));
-        if use_os4 != self.was_oversampled {
-            self.decimator.reset();
+        let warp_active = warp_mode != 0 && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4);
+        let pm_active = pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4);
+        // Reserve 4x OS for discontinuous warps (Sync, Quantize) and strong audio-rate PM;
+        // smooth continuous warps (Bend, PWM, Flip, Fold) and mild PM run cleanly at 2x OS
+        // (half the inner-loop cost and single-stage half-band decimation).
+        let os_factor: u8 = if (warp_active && matches!(warp_mode, 2 | 6))
+            || (pm_active && (self.pm_index > 0.25 || self.target[9] > 0.25))
+        {
+            4
+        } else if warp_active || pm_active {
+            2
+        } else {
+            1
+        };
+        if os_factor != self.last_os_factor {
+            self.decimator2.reset();
+            self.decimator4.reset();
             self.dc_x = [0.0; 2];
             self.dc_y = [0.0; 2];
-            self.was_oversampled = use_os4;
+            self.last_os_factor = os_factor;
         }
-        let eval_sr = if use_os4 {
-            self.sample_rate * 4.0
-        } else {
-            self.sample_rate
-        };
+        let eval_sr = self.sample_rate * f32::from(os_factor);
+        let inv_eval_sr = inv_sr / f64::from(os_factor);
         let table_over_sr = TABLE_SIZE as f32 / eval_sr;
-        let mut voice_mip = [0.0f32; MAX_UNISON];
+        let frame_count = wt.frames.len();
+        let mut voice_m0 = [0usize; MAX_UNISON];
+        let mut voice_m1 = [0usize; MAX_UNISON];
+        let mut voice_mfrac = [0.0f32; MAX_UNISON];
+        let mut voice_inc = [0.0f64; MAX_UNISON];
+        let mut voice_dt = [0.0f32; MAX_UNISON];
         let mut last_mip_key = -1.0f32;
+        let mut last_freq_key = -1.0f32;
 
         for i in 0..frames {
             self.freq_hz += (self.target[1] - self.freq_hz) * self.smooth;
@@ -798,8 +805,20 @@ impl WavetableOsc {
             self.pm_index += (self.target[9] - self.pm_index) * self.smooth;
             self.level += (self.target[10] - self.level) * self.smooth;
 
+            let base_f = self.freq_hz;
+            // Recompute per-voice phase increments only when frequency moves meaningfully.
+            if (base_f - last_freq_key).abs() > base_f * 1e-5 {
+                last_freq_key = base_f;
+                for v in 0..unison {
+                    let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+                    let inc = f64::from(vf) * inv_eval_sr;
+                    voice_inc[v] = inc;
+                    voice_dt[v] = inc as f32;
+                }
+            }
+
             // Account for phase-warp peak slope so warped partials select bandlimited mipmaps
-            // below the evaluation Nyquist (2*sr for 4x OS; decimator strips 20..96 kHz by 110 dB).
+            // below the evaluation Nyquist (decimator strips above passband by ~110 dB).
             let warp_stretch = match warp_mode {
                 1 => 1.0 / (1.0 - 0.88 * self.warp.abs()).max(0.12),
                 2 => 1.45 * (1.0 + self.warp.abs() * 6.0),
@@ -811,19 +830,43 @@ impl WavetableOsc {
                 5 => PI * ((1.0 + self.warp.abs() * 2.5).floor() + 1.0),
                 _ => 1.0,
             };
-            let base_f = self.freq_hz;
             let mip_key = base_f * warp_stretch;
             if (mip_key - last_mip_key).abs() > mip_key * 0.01 {
                 last_mip_key = mip_key;
                 for v in 0..unison {
                     let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
                     let cycles_per_table = (vf * warp_stretch) * table_over_sr;
-                    voice_mip[v] = (cycles_per_table * 2.0)
+                    let mip_f = (cycles_per_table * 2.0)
                         .max(1.0)
                         .log2()
                         .clamp(0.0, (NUM_MIPS - 1) as f32);
+                    let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
+                    let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
+                    let m1 = if mfrac < 0.02 {
+                        m0
+                    } else {
+                        (m0 + 1).min(NUM_MIPS - 1)
+                    };
+                    voice_m0[v] = m0;
+                    voice_m1[v] = m1;
+                    voice_mfrac[v] = mfrac;
                 }
             }
+
+            // Hoist wavetable frame indices once per sample (outside unison & oversample loops).
+            let (f0, f1, ffrac) = if frame_count <= 1 {
+                (0, 0, 0.0)
+            } else {
+                let pos = self.table_pos.clamp(0.0, 1.0) * (frame_count - 1) as f32;
+                let a = (pos.floor() as usize).min(frame_count - 1);
+                let frac = pos - a as f32;
+                let b = if frac < 0.005 {
+                    a
+                } else {
+                    (a + 1).min(frame_count - 1)
+                };
+                (a, b, frac)
+            };
 
             let (pm_l, pm_r) = match pm {
                 Some([a, b]) => (
@@ -835,55 +878,123 @@ impl WavetableOsc {
             let pm_mono = 0.5 * (pm_l + pm_r) * self.pm_index * inv_tau;
             let gain = voice_norm * self.level;
 
-            if !use_os4 {
-                let mut acc_l = 0.0f32;
-                let mut acc_r = 0.0f32;
-                for v in 0..unison {
-                    let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
-                    let raw_p =
-                        manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_mono);
-                    let sample = wt.sample(raw_p, self.table_pos, voice_mip[v]);
-                    acc_l += sample * voice_pan_l[v];
-                    acc_r += sample * voice_pan_r[v];
-                    self.phases[v] = manifold_node::dsp_math::wrap_unit_f64(
-                        self.phases[v] + f64::from(vf) * inv_sr,
-                    );
-                }
-                self.prev_pm = pm_mono;
-                out_l[i] = acc_l * gain;
-                out_r[i] = acc_r * gain;
-            } else {
-                let inv_sr4 = inv_sr * 0.25;
-                let pm_start = self.prev_pm;
-                let pm_delta = pm_mono - pm_start;
-                self.prev_pm = pm_mono;
-                let mut sub = [[0.0f32; 2]; 4];
-                for (step, slot) in sub.iter_mut().enumerate() {
-                    let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
+            match os_factor {
+                1 => {
                     let mut acc_l = 0.0f32;
                     let mut acc_r = 0.0f32;
-                    for v in 0..unison {
-                        let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
-                        let dt_os = (f64::from(vf) * inv_sr4) as f32;
-                        let raw_p =
-                            manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_sub);
-                        let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, dt_os);
-                        let sample = wt.sample(wp, self.table_pos, voice_mip[v]) * win;
-                        acc_l += sample * voice_pan_l[v];
-                        acc_r += sample * voice_pan_r[v];
-                        self.phases[v] = manifold_node::dsp_math::wrap_unit_f64(
-                            self.phases[v] + f64::from(vf) * inv_sr4,
-                        );
+                    if frame_count == 0 {
+                        for v in 0..unison {
+                            let sample = (TAU * self.phases[v] as f32).sin();
+                            acc_l += sample * voice_pan_l[v];
+                            acc_r += sample * voice_pan_r[v];
+                            let mut ph = self.phases[v] + voice_inc[v];
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                            self.phases[v] = ph;
+                        }
+                    } else {
+                        for v in 0..unison {
+                            let sample = wt.sample_precomputed(
+                                self.phases[v] as f32,
+                                (f0, f1, ffrac),
+                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                            );
+                            acc_l += sample * voice_pan_l[v];
+                            acc_r += sample * voice_pan_r[v];
+                            let mut ph = self.phases[v] + voice_inc[v];
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                            self.phases[v] = ph;
+                        }
                     }
-                    *slot = [acc_l * gain, acc_r * gain];
+                    self.prev_pm = pm_mono;
+                    out_l[i] = acc_l * gain;
+                    out_r[i] = acc_r * gain;
                 }
-                let [dl, dr] = self.decimator.process(sub);
-                let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
-                let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
-                self.dc_x = [dl, dr];
-                self.dc_y = [yl, yr];
-                out_l[i] = yl;
-                out_r[i] = yr;
+                2 => {
+                    let pm_start = self.prev_pm;
+                    let pm_delta = pm_mono - pm_start;
+                    self.prev_pm = pm_mono;
+                    let mut sub = [[0.0f32; 2]; 2];
+                    for (step, slot) in sub.iter_mut().enumerate() {
+                        let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.5);
+                        let mut acc_l = 0.0f32;
+                        let mut acc_r = 0.0f32;
+                        for v in 0..unison {
+                            let raw_p = if pm_active {
+                                manifold_node::dsp_math::wrap_unit_f32(
+                                    self.phases[v] as f32 + pm_sub,
+                                )
+                            } else {
+                                self.phases[v] as f32
+                            };
+                            let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
+                            let sample = wt.sample_precomputed(
+                                wp,
+                                (f0, f1, ffrac),
+                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                            ) * win;
+                            acc_l += sample * voice_pan_l[v];
+                            acc_r += sample * voice_pan_r[v];
+                            let mut ph = self.phases[v] + voice_inc[v];
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                            self.phases[v] = ph;
+                        }
+                        *slot = [acc_l * gain, acc_r * gain];
+                    }
+                    let [dl, dr] = self.decimator2.process(sub);
+                    let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                    let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                    self.dc_x = [dl, dr];
+                    self.dc_y = [yl, yr];
+                    out_l[i] = yl;
+                    out_r[i] = yr;
+                }
+                _ => {
+                    let pm_start = self.prev_pm;
+                    let pm_delta = pm_mono - pm_start;
+                    self.prev_pm = pm_mono;
+                    let mut sub = [[0.0f32; 2]; 4];
+                    for (step, slot) in sub.iter_mut().enumerate() {
+                        let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
+                        let mut acc_l = 0.0f32;
+                        let mut acc_r = 0.0f32;
+                        for v in 0..unison {
+                            let raw_p = if pm_active {
+                                manifold_node::dsp_math::wrap_unit_f32(
+                                    self.phases[v] as f32 + pm_sub,
+                                )
+                            } else {
+                                self.phases[v] as f32
+                            };
+                            let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
+                            let sample = wt.sample_precomputed(
+                                wp,
+                                (f0, f1, ffrac),
+                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                            ) * win;
+                            acc_l += sample * voice_pan_l[v];
+                            acc_r += sample * voice_pan_r[v];
+                            let mut ph = self.phases[v] + voice_inc[v];
+                            if ph >= 1.0 {
+                                ph -= 1.0;
+                            }
+                            self.phases[v] = ph;
+                        }
+                        *slot = [acc_l * gain, acc_r * gain];
+                    }
+                    let [dl, dr] = self.decimator4.process(sub);
+                    let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                    let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                    self.dc_x = [dl, dr];
+                    self.dc_y = [yl, yr];
+                    out_l[i] = yl;
+                    out_r[i] = yr;
+                }
             }
         }
     }
