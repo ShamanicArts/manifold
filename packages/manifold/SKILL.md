@@ -11,6 +11,7 @@ Read focused references only when you need them:
 - Browser embedding, iframes, Manifold UI Kit (`manifold-ui.css`, `theme`, `widgets`, `dsp-widgets`, `analysis-widgets`, `mixing-widgets`, `synth-widgets`, `workflow-widgets`, `sampler-widgets`, `scope-widgets`, `generative-widgets`, `daw-widgets`, `control-panel`, `mountDeviceView`), `LiveProjectRuntime`: `references/browser-ui.md` (visual reference: `references/house-reference.png`)
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
+- Preserve retriggers over held gates with [Step V2 and AttackGate](references/step-v2.md) in Rust.
 
 ## 1. Install
 
@@ -147,6 +148,8 @@ For overlapping strikes on the same key use [scoped note expression](references/
 
 ## 4. Authoring a Device (Quick Example)
 
+For layered native samples and key-up sounds see [sample region selection](references/region-selection.md).
+
 ```js
 import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
@@ -214,4 +217,5 @@ Manifold ships both **atomic building blocks** (bandlimited wavetable & TX81Z FM
 - Architecture & real-time boundaries: `docs/architecture.md`
 - Native plug-in export (zero-WebView `egui`, pack gating, AUv2): `docs/plugin-export.md` & `scripts/build-auv2.sh`
 - Custom Rust DSP nodes: `references/custom-rust-nodes.md` & `docs/custom-nodes.md`
+- Count irregular clock edges in Rust with [EventCounter](references/event-counter.md).
 - Contributor guide (working inside the Manifold repo): `AGENTS.md`

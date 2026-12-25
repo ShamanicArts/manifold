@@ -1,4 +1,7 @@
-//! `manifold-node-v1` dynamic module adapters for all 6 algorithmic & microtonal composition nodes.
+//! `manifold-node-v1` dynamic module adapters for composition nodes.
+
+mod counter;
+pub use counter::{EventCounterFactory, event_counter_factory};
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
@@ -175,53 +178,84 @@ impl CustomNodeFactory for EuclideanSeqFactory {
 // ---------------------------------------------------------------------------
 // manifold/step-sequencer
 // ---------------------------------------------------------------------------
-struct StepSequencerNode(crate::step_sequencer::StepSequencer);
+struct StepSequencerNode {
+    seq: crate::step_sequencer::StepSequencer,
+    pitch: Vec<f32>,
+    gate: Vec<f32>,
+    trigger_port: Option<usize>,
+    midi_port: usize,
+}
 impl CustomNode for StepSequencerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
         let span = ctx.transport_span();
-        let mut p_buf = [0.0f32; 2048];
-        let mut g_buf = [0.0f32; 2048];
-        if frames <= 2048 {
-            self.0.process_block_with_span(
+        let pitch = self.pitch.get_mut(..frames);
+        let gate = self.gate.get_mut(..frames);
+        if let Some(port) = self.trigger_port {
+            self.seq.process_block_with_triggers(
                 frames,
                 span,
-                Some(&mut p_buf[..frames]),
-                Some(&mut g_buf[..frames]),
+                pitch,
+                gate,
+                ctx.output_control(port),
             );
-            if let Some(p) = ctx.output_control(1) {
-                p.copy_from_slice(&p_buf[..frames]);
-            }
-            if let Some(g) = ctx.output_control(2) {
-                g.copy_from_slice(&g_buf[..frames]);
-            }
         } else {
-            self.0.process_block_with_span(frames, span, None, None);
+            self.seq.process_block_with_span(frames, span, pitch, gate);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(1), self.pitch.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(2), self.gate.get(..frames)) {
+            dst.copy_from_slice(src);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.seq.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.seq.target_parameter(id)
     }
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
-        self.0.drain_midi_output(out)
+        let count = self.seq.drain_midi_output(out);
+        for (port, _) in &mut out[..count] {
+            *port = self.midi_port;
+        }
+        count
     }
     fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
         let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
         let limit = out.len().min(tmp.len());
-        let count = self.0.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        let count = self.seq.drain_midi_output_with_offsets(&mut tmp[..limit]);
         for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
-            *dst = (0, offset, ev);
+            *dst = (self.midi_port, offset, ev);
         }
         count
     }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
-        self.0.apply_command(opcode, args)
+        // In V2, reject invalid complete rows before touching the pattern.
+        // Legacy commands retain their partial-import semantics.
+        if self.trigger_port.is_some()
+            && (args.len() > 5 * crate::step_sequencer::MAX_STEPS
+                || !args.iter().all(|v| v.is_finite()))
+        {
+            return false;
+        }
+        self.seq.apply_command(opcode, args)
+    }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        // A versioned initial pattern for project save/reload. Like ModMatrix,
+        // this node uses a float layout, with rows identical to the live command.
+        self.trigger_port.is_some()
+            && slot == 0
+            && kind == manifold_node::resource::OPAQUE_STATE
+            && meta == [1.0]
+            && self.apply_command(crate::step_sequencer::CMD_SET_STEPS, data)
+    }
+    fn meter(&self, band: usize) -> Option<f32> {
+        (band == 0).then(|| self.seq.dropped_midi_attacks() as f32)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.seq.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -289,6 +323,16 @@ pub fn step_sequencer_factory() -> StepSequencerFactory {
         ],
     })
 }
+/// A distinct type keeps the exact port contract of saved three-output patches.
+pub fn step_sequencer_v2_factory() -> StepSequencerFactory {
+    let mut spec = step_sequencer_factory().0;
+    spec.type_id = "manifold/step-sequencer-v2".into();
+    spec.display_name = "Step Sequencer with Trigger".into();
+    spec.version = "2.0.0".into();
+    spec.outputs.push(CustomPortSpec::control("trigger"));
+    StepSequencerFactory(spec)
+}
+
 impl CustomNodeFactory for StepSequencerFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
@@ -297,11 +341,24 @@ impl CustomNodeFactory for StepSequencerFactory {
         &self,
         _config: &CustomNodeConfig,
         sr: f32,
-        _mf: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(StepSequencerNode(
-            crate::step_sequencer::StepSequencer::new(sr),
-        )))
+        let midi_port = self
+            .0
+            .outputs
+            .iter()
+            .position(|port| port.signal == manifold_node::SignalKind::Midi && port.name == "midi")
+            .ok_or(GraphError::InvalidPreparation)?;
+        let trigger_port = self.0.outputs.iter().position(|port| {
+            port.signal == manifold_node::SignalKind::Control && port.name == "trigger"
+        });
+        Ok(Box::new(StepSequencerNode {
+            seq: crate::step_sequencer::StepSequencer::new(sr),
+            pitch: vec![0.0; max_frames],
+            gate: vec![0.0; max_frames],
+            trigger_port,
+            midi_port,
+        }))
     }
 }
 

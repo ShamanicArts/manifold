@@ -42,6 +42,9 @@ pub const SAMPLE_SLICER_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+pub use crate::region_router::{
+    REGION_SELECTOR_CAPABILITIES, RegionSelectorFactory, region_selector_factory,
+};
 use crate::sample_instrument::SampleInstrument;
 use crate::sample_region::{SampleRegion, StereoSampleUpload, ValidatedStereo};
 use crate::sample_slicer::SampleSlicer;
