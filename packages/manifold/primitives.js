@@ -152,6 +152,7 @@ export const sineBank = getPrimitive('sine-bank');
 export const slewAudio = getPrimitive('slew-audio');
 export const slewControl = getPrimitive('slew-control');
 export const spatialPanner = getPrimitive('spatial-panner');
+export const spectralFeatures = getPrimitive('spectral-features');
 export const spectralFreeze = getPrimitive('spectral-freeze');
 export const spectralSmear = getPrimitive('spectral-smear');
 export const spectrumAnalyzer = getPrimitive('spectrum-analyzer');

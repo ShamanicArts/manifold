@@ -21,15 +21,25 @@ pub(crate) struct WarmFactory<F> {
     inner: F,
     done: AtomicBool,
     prime: fn(&mut dyn CustomNode),
+    blocks: usize,
 }
 
 fn noop_prime(_: &mut dyn CustomNode) {}
 
 /// Wrap a factory for `export_node_module!`.
 pub(crate) fn warm<F: CustomNodeFactory>(make: fn() -> F) -> impl Fn() -> WarmFactory<F> {
+    warm_for(make, 0)
+}
+
+/// Rehearse through a full analysis window and any history-dependent work.
+pub(crate) fn warm_for<F: CustomNodeFactory>(
+    make: fn() -> F,
+    frames: usize,
+) -> impl Fn() -> WarmFactory<F> {
     move || WarmFactory {
         inner: make(),
         done: AtomicBool::new(false),
+        blocks: BLOCKS.max(frames.div_ceil(BLOCK)),
         prime: noop_prime,
     }
 }
@@ -44,10 +54,11 @@ pub(crate) fn warm_with<F: CustomNodeFactory>(
         inner: make(),
         done: AtomicBool::new(false),
         prime,
+        blocks: BLOCKS,
     }
 }
 
-fn play(node: &mut dyn CustomNode, spec: &CustomNodeSpec, sample_rate: f32) {
+fn play(node: &mut dyn CustomNode, spec: &CustomNodeSpec, sample_rate: f32, blocks: usize) {
     const _: () = assert!(PORT_SAMPLES >= PARTIALS_BLOCK_FLOATS);
     let mut seed = 1u32;
     let noise: Vec<f32> = (0..PORT_SAMPLES)
@@ -83,7 +94,7 @@ fn play(node: &mut dyn CustomNode, spec: &CustomNodeSpec, sample_rate: f32) {
     };
     let (mut left, mut right) = (vec![0.0; out0_len], vec![0.0; out0_len]);
     let mut extra = vec![vec![0.0; PORT_SAMPLES]; spec.outputs.len().saturating_sub(1)];
-    for _ in 0..BLOCKS {
+    for _ in 0..blocks {
         let mut ctx = CustomProcessCtx::new(
             BLOCK,
             sample_rate,
@@ -117,7 +128,12 @@ impl<F: CustomNodeFactory> CustomNodeFactory for WarmFactory<F> {
         if !self.done.swap(true, Ordering::Relaxed) {
             let mut rehearsal = self.inner.prepare(config, sample_rate, BLOCK)?;
             (self.prime)(rehearsal.as_mut());
-            play(rehearsal.as_mut(), self.inner.spec(), sample_rate);
+            play(
+                rehearsal.as_mut(),
+                self.inner.spec(),
+                sample_rate,
+                self.blocks,
+            );
         }
         self.inner.prepare(config, sample_rate, max_frames)
     }

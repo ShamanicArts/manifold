@@ -7,6 +7,15 @@ export interface WorkspaceType {
   readonly label: string;
   readonly category: string;
   readonly description: string;
+  /** The first tick is zero-based. Center age is the signal age at the tick. */
+  readonly analysis?: Readonly<{
+    window: string;
+    windowFrames: number;
+    hopFrames: number;
+    firstTickFrame: number;
+    centerAgeFrames: number;
+    channelPolicy: string;
+  }>;
   readonly fixedId?: number;
   readonly code: number;
   readonly args: Readonly<{ a?: number; b?: number }>;

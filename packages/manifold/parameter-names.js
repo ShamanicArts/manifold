@@ -1306,6 +1306,11 @@ export const PARAMETER_NAMES = {
     3: 'crossfade',
     4: 'mix',
   },
+  'spectral-features': {
+    0: 'minimumRms',
+    1: 'rolloff',
+    2: 'fluxThreshold',
+  },
   'spectral-freeze': {
     0: 'freeze',
     1: 'decay',

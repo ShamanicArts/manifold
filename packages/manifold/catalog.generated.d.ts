@@ -1246,6 +1246,14 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "spectral-features": {
+    readonly code: 194;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }];
+    readonly outputs: readonly [{ readonly name: "centroidHz"; readonly signal: "control" }, { readonly name: "spreadHz"; readonly signal: "control" }, { readonly name: "rolloffHz"; readonly signal: "control" }, { readonly name: "flatness"; readonly signal: "control" }, { readonly name: "flux"; readonly signal: "control" }, { readonly name: "valid"; readonly signal: "control" }, { readonly name: "tick"; readonly signal: "control" }, { readonly name: "crest"; readonly signal: "control" }, { readonly name: "novelty"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "spectral-freeze": {
     readonly code: 179;
     readonly args: {  };

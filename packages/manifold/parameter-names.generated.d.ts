@@ -323,6 +323,8 @@ export interface NamedParameters {
   'delay-tap': 'delayMs' | 'mode' | 'smoothMs' | 'freeze' | 'mix';
   /** loopMs [1..500, def 40], speed [-2..4, def 1], freeze [int 0..1, def 0], crossfade [0.02..0.5, def 0.2], mix [0..1, def 1] */
   'micro-looper': 'loopMs' | 'speed' | 'freeze' | 'crossfade' | 'mix';
+  /** minimumRms [0.000001..1, def 0.0001], rolloff [0.01..1, def 0.85], fluxThreshold [0.001..4096, def 1] */
+  'spectral-features': 'minimumRms' | 'rolloff' | 'fluxThreshold';
   /** freeze [int 0..1, def 0], decay [0..0.995, def 0.85], tiltDb [-12..12, def 0], mix [0..1, def 1] */
   'spectral-freeze': 'freeze' | 'decay' | 'tiltDb' | 'mix';
 }

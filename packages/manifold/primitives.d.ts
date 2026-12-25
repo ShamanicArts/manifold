@@ -305,6 +305,8 @@ export const slewAudio: AuthorPrimitive<'slew-audio'>;
 export const slewControl: AuthorPrimitive<'slew-control'>;
 /** Manifold DSP primitive `spatial-panner`. Inputs: audio(audio). Outputs: audio(audio). Parameters: azimuth, elevation, distance, rolloff, airAbsorption, occlusion, doppler, binaural. */
 export const spatialPanner: AuthorPrimitive<'spatial-panner'>;
+/** Manifold DSP primitive `spectral-features`. Inputs: audio(audio). Outputs: centroidHz(control), spreadHz(control), rolloffHz(control), flatness(control), flux(control), valid(control), tick(control), crest(control), novelty(control). Parameters: minimumRms, rolloff, fluxThreshold. */
+export const spectralFeatures: AuthorPrimitive<'spectral-features'>;
 /** Manifold DSP primitive `spectral-freeze`. Inputs: audio(audio). Outputs: out(audio). Parameters: freeze, decay, tiltDb, mix. */
 export const spectralFreeze: AuthorPrimitive<'spectral-freeze'>;
 /** Manifold DSP primitive `spectral-smear`. Inputs: audio(audio), detectedHz(control), smearCv(control), morphCv(control). Outputs: out(audio). Parameters: smear, morph, loopMs, decay, mix, freeze. */

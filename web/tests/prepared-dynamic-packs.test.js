@@ -134,6 +134,35 @@ test('prepared mode loads manifold-fx.wasm dynamically, renders stereo FX with z
   } finally { await host.close(); }
 });
 
+test('prepared spectral control lanes keep the hop clock and avoid callback allocation', async () => {
+  installBrowserShells();
+  const { spectralFeatures, modulatedGain, constant } = await import('../../packages/manifold/index.js');
+  const fx = createEffect({ id: 'prepared-features', name: 'Prepared spectral features' });
+  const analyser = fx.add('listen', spectralFeatures);
+  const dc = fx.add('dc', constant, { value: 0.5 });
+  const show = fx.add('show', modulatedGain, { base: 0, depth: 1 });
+  fx.connect(fx.inputs.audio, analyser.inputs.audio);
+  fx.connect(analyser.outputs.tick, show.inputs.cv);
+  fx.chain(dc, show, fx.outputs.audio);
+  const host = new BrowserDeviceHost(fakeContext());
+  try {
+    await host.prepare(fx);
+    const processor = processors.at(-1);
+    const memory = processor.nodeModules.modules[0].exports.memory;
+    const bytes = memory.buffer.byteLength;
+    const { left, right } = render(processor, 36);
+    const ticks = Array.from(left.keys()).filter(i => left[i] !== 0);
+    assert.deepEqual(ticks, [2047, 2559, 3071, 3583, 4095, 4607]);
+    assert.deepEqual(left, right);
+    assert.equal(host.diagnostics.rustProcessingFailures, 0);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+    assert.equal(host.diagnostics.rustCallbackDeallocations, 0);
+    assert.equal(memory.buffer.byteLength, bytes);
+  } finally {
+    await host.close();
+  }
+});
+
 test('prepared graph replacement adds a pack node on the audio owner and retires the old pack instance', async () => {
   installBrowserShells();
   const { BrowserGraphHost } = await import('../../packages/manifold/graph-host.js');

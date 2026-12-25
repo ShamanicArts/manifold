@@ -14442,6 +14442,93 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "spectral-features": {
+    "args": {},
+    "code": 194,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "centroidHz",
+        "signal": "control"
+      },
+      {
+        "name": "spreadHz",
+        "signal": "control"
+      },
+      {
+        "name": "rolloffHz",
+        "signal": "control"
+      },
+      {
+        "name": "flatness",
+        "signal": "control"
+      },
+      {
+        "name": "flux",
+        "signal": "control"
+      },
+      {
+        "name": "valid",
+        "signal": "control"
+      },
+      {
+        "name": "tick",
+        "signal": "control"
+      },
+      {
+        "name": "crest",
+        "signal": "control"
+      },
+      {
+        "name": "novelty",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0001,
+        "discrete": false,
+        "id": 0,
+        "max": 1.0,
+        "min": 1e-6
+      },
+      {
+        "default": 0.85,
+        "discrete": false,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.01
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 4096.0,
+        "min": 0.001
+      }
+    ]
+  },
   "spectral-freeze": {
     "args": {},
     "code": 179,

@@ -151,6 +151,7 @@ export {
   slewAudio,
   slewControl,
   spatialPanner,
+  spectralFeatures,
   spectralFreeze,
   spectralSmear,
   spectrumAnalyzer,
