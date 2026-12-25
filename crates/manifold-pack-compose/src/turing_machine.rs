@@ -19,15 +19,41 @@ pub const PARAM_RANGE_OCT: u32 = 6; // 1..3
 pub const PARAM_DIVISION: u32 = 7; // 0..5
 pub const PARAM_TEMPO: u32 = 8; // 40..240 BPM
 pub const PARAM_GATE: u32 = 9; // 0.1..0.95
+pub const PARAM_PITCH_TAP: u32 = 10; // 0=fixed byte, 1=active width, 2=endpoints
 
 const INITIAL_REG: u16 = 0b1011_0100_1101_0010;
 const INITIAL_RNG: u32 = 0xFACE_B00C;
+
+#[derive(Clone, Copy)]
+enum PitchTap {
+    FixedByte,
+    ActiveWidth,
+    Endpoints,
+}
+
+impl PitchTap {
+    // Keep the velocity tap and the mutation process independent of pitch scaling.
+    fn degree(self, register: u16, length: usize, count: usize) -> usize {
+        let width = match self {
+            Self::FixedByte => 8,
+            Self::ActiveWidth | Self::Endpoints => length.min(8),
+        };
+        let states = 1usize << width;
+        let value = usize::from(register) & (states - 1);
+        match self {
+            Self::FixedByte | Self::ActiveWidth => value * count / states,
+            // Round to nearest so both extremes are reachable even with two bits.
+            Self::Endpoints => (value * (count - 1) + (states - 1) / 2) / (states - 1),
+        }
+    }
+}
 
 pub struct TuringMachine {
     sample_rate: f32,
     play: bool,
     lock: f32,
     length: usize,
+    pitch_tap: PitchTap,
     root: u8,
     scale: u32,
     base_octave: u8,
@@ -57,6 +83,7 @@ impl TuringMachine {
             play: true,
             lock: 0.85,
             length: 8,
+            pitch_tap: PitchTap::FixedByte,
             root: 0,
             scale: 5, // Pentatonic Minor
             base_octave: 3,
@@ -89,6 +116,24 @@ impl TuringMachine {
         x as f32 / u32::MAX as f32
     }
 
+    fn advance_register(&mut self) -> (u8, u8) {
+        let len = self.length.clamp(2, 16);
+        let mut lsb = (self.reg >> (len - 1)) & 1;
+        let flip_prob = (1.0 - self.lock) * 0.5;
+        if flip_prob > 1e-4 && self.rand01() < flip_prob {
+            lsb ^= 1;
+        }
+        let mask = if len == 16 { 0xFFFF } else { (1u16 << len) - 1 };
+        self.reg = ((self.reg << 1) | lsb) & mask;
+
+        let deg_count = (scale_degrees(self.scale).len() * self.range_oct as usize).max(1);
+        let deg = self.pitch_tap.degree(self.reg, len, deg_count);
+        let note = degree_to_midi(self.root, self.scale, self.base_octave, deg as i32);
+        let vel = 76 + ((self.reg >> 3) & 0x1F) as u8;
+
+        (note, vel)
+    }
+
     #[inline]
     fn push_at(&mut self, offset: usize, ev: EventKind) {
         if self.q_len < self.queue.len() {
@@ -118,6 +163,13 @@ impl TuringMachine {
             PARAM_DIVISION => self.division = value.round().clamp(0.0, 5.0) as u32,
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
             PARAM_GATE => self.gate = value.clamp(0.1, 0.95),
+            PARAM_PITCH_TAP => {
+                self.pitch_tap = match value.round().clamp(0.0, 2.0) as u8 {
+                    0 => PitchTap::FixedByte,
+                    1 => PitchTap::ActiveWidth,
+                    _ => PitchTap::Endpoints,
+                }
+            }
             _ => return false,
         }
         true
@@ -135,6 +187,7 @@ impl TuringMachine {
             PARAM_DIVISION => self.division as f32,
             PARAM_TEMPO => self.tempo_bpm,
             PARAM_GATE => self.gate,
+            PARAM_PITCH_TAP => self.pitch_tap as u8 as f32,
             _ => return None,
         })
     }
@@ -346,19 +399,7 @@ impl TuringMachine {
             let step = (ppq / step_beats).floor() as i64;
             if step != self.last_step && step >= 0 {
                 self.last_step = step;
-                let len = self.length.clamp(2, 16);
-                let mut lsb = (self.reg >> (len - 1)) & 1;
-                let flip_prob = (1.0 - self.lock) * 0.5;
-                if flip_prob > 1e-4 && self.rand01() < flip_prob {
-                    lsb ^= 1;
-                }
-                let mask = if len == 16 { 0xFFFF } else { (1u16 << len) - 1 };
-                self.reg = ((self.reg << 1) | lsb) & mask;
-
-                let deg_count = (scale_degrees(self.scale).len() * self.range_oct as usize).max(1);
-                let deg = ((self.reg & 0xFF) as usize * deg_count) / 256;
-                let note = degree_to_midi(self.root, self.scale, self.base_octave, deg as i32);
-                let vel = 76 + ((self.reg >> 3) & 0x1F) as u8;
+                let (note, vel) = self.advance_register();
 
                 if let Some(prev) = self.sounding_note.take() {
                     self.push_at(
@@ -459,20 +500,7 @@ impl TuringMachine {
         let step = (cur_beat / step_beats).floor() as i64;
         if step != self.last_step && step >= 0 {
             self.last_step = step;
-            let len = self.length.clamp(2, 16);
-            let mut lsb = (self.reg >> (len - 1)) & 1;
-            let flip_prob = (1.0 - self.lock) * 0.5;
-            if flip_prob > 1e-4 && self.rand01() < flip_prob {
-                lsb ^= 1;
-            }
-            let mask = if len == 16 { 0xFFFF } else { (1u16 << len) - 1 };
-            self.reg = ((self.reg << 1) | lsb) & mask;
-
-            // Map low 8 bits of register to quantized scale degree across range_oct
-            let deg_count = (scale_degrees(self.scale).len() * self.range_oct as usize).max(1);
-            let deg = ((self.reg & 0xFF) as usize * deg_count) / 256;
-            let note = degree_to_midi(self.root, self.scale, self.base_octave, deg as i32);
-            let vel = 76 + ((self.reg >> 3) & 0x1F) as u8;
+            let (note, vel) = self.advance_register();
 
             if let Some(prev) = self.sounding_note.take() {
                 self.push(EventKind::NoteOff {
@@ -509,6 +537,93 @@ impl TuringMachine {
 mod tests {
     use super::*;
     use manifold_node::TempoMap;
+
+    #[test]
+    fn taps_cover_their_declared_degree_ranges_for_every_length_scale_and_range() {
+        for length in 2..=16 {
+            let states = 1usize << length.min(8);
+            for scale in 0..8 {
+                for octaves in 1..=3 {
+                    let count = scale_degrees(scale).len() * octaves;
+                    let mut bins = vec![0usize; count];
+                    let mut previous = 0;
+                    for value in 0..states {
+                        let reg = value as u16;
+                        let fixed = PitchTap::FixedByte.degree(reg, length, count);
+                        let scaled = PitchTap::ActiveWidth.degree(reg, length, count);
+                        let ends = PitchTap::Endpoints.degree(reg, length, count);
+                        assert_eq!(fixed, value * count / 256);
+                        if length >= 8 {
+                            assert_eq!(scaled, fixed);
+                        }
+                        bins[scaled] += 1;
+                        assert!((previous..count).contains(&ends));
+                        if value == 0 {
+                            assert_eq!(ends, 0);
+                        }
+                        previous = ends;
+                    }
+                    assert_eq!(previous, count - 1);
+                    assert_eq!(bins.iter().filter(|&&n| n > 0).count(), states.min(count));
+                    assert!(bins.iter().max().unwrap() - bins.iter().min().unwrap() <= 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_tap_changes_only_pitch_on_both_clock_paths() {
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let run = |mode: f32, use_span: bool| {
+            let mut tm = TuringMachine::new(8_000.0);
+            tm.set_parameter(PARAM_LOCK, 0.0);
+            tm.set_parameter(PARAM_LENGTH, 2.0);
+            tm.set_parameter(PARAM_PITCH_TAP, mode);
+            tm.reset();
+            assert_eq!(tm.target_parameter(PARAM_PITCH_TAP), Some(mode));
+            let mut played = Vec::new();
+            let mut history = Vec::new();
+            for step in 0..128 {
+                let mut pitch = [0.0; 1000];
+                let mut gate = [0.0; 1000];
+                if use_span {
+                    let span = map.span_for_block(step * 1000, 1000, 8_000.0, None);
+                    tm.process_block_with_span(1000, span, Some(&mut pitch), Some(&mut gate));
+                } else {
+                    tm.process_block(
+                        1000,
+                        TransportState::inactive(),
+                        Some(&mut pitch),
+                        Some(&mut gate),
+                    );
+                }
+                let mut events = [(0, EventKind::AllNotesOff); 4];
+                let n = tm.drain_midi_output_with_offsets(&mut events);
+                for &(offset, event) in &events[..n] {
+                    if let EventKind::NoteOn { note, velocity, .. } = event {
+                        assert_eq!(pitch[offset], midi_to_cv_1voct(note));
+                        assert_eq!(gate[offset], 1.0);
+                        played.push(note);
+                        history.push((tm.reg, tm.rng, velocity));
+                    }
+                }
+            }
+            assert_eq!(played.len(), 128);
+            played.sort_unstable();
+            played.dedup();
+            (played, history)
+        };
+        let (legacy, history) = run(0.0, false);
+        assert_eq!(legacy, [48]);
+        for use_span in [false, true] {
+            let (width, progress) = run(1.0, use_span);
+            assert_eq!(width, [48, 53, 60, 65]); // degrees 0, 2, 5, 7
+            assert_eq!(history, progress);
+            let (endpoints, progress) = run(2.0, use_span);
+            assert_eq!(endpoints, [48, 55, 63, 70]); // degrees 0, 3, 6, 9
+            assert_eq!(history, progress);
+        }
+    }
 
     #[test]
     fn reset_restores_register_rng_and_clears_queue_deterministically() {

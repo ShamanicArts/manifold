@@ -677,7 +677,7 @@ export const NODE_METADATA = {
   'turing-machine': {
     category: 'MIDI & Composition',
     description:
-      'West-Coast 16-bit probabilistic shift-register melody loop (lock from pure random to repeating loop) quantized to 8 musical scales with MIDI + Pitch/Gate CV.',
+      'West-Coast 16-bit probabilistic shift-register melody loop (lock from pure random to repeating loop) quantized to 8 musical scales with MIDI + Pitch/Gate CV. Select a fixed byte, active width or endpoint-inclusive pitch tap.',
   },
   'chord-engine': {
     category: 'MIDI & Composition',

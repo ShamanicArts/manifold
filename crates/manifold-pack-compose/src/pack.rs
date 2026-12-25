@@ -419,6 +419,16 @@ pub fn turing_machine_factory() -> TuringMachineFactory {
                 false,
             ),
             param(PARAM_GATE, "gate", "Gate", 0.1, 0.95, 0.55, "", false),
+            param(
+                PARAM_PITCH_TAP,
+                "pitchTap",
+                "Pitch tap",
+                0.0,
+                2.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }

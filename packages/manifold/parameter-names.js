@@ -1162,6 +1162,7 @@ export const PARAMETER_NAMES = {
     7: 'division',
     8: 'tempo',
     9: 'gate',
+    10: 'pitchTap',
   },
   'chord-engine': {
     0: 'root',

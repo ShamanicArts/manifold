@@ -285,8 +285,8 @@ export interface NamedParameters {
   'euclidean-seq': 'play' | 'steps' | 'pulses' | 'rotation' | 'note' | 'velocity' | 'accent' | 'gate' | 'probability' | 'swing' | 'division' | 'tempo' | 'seed';
   /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1] */
   'step-sequencer': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset';
-  /** play [int 0..1, def 1], lock [0..1, def 0.85], length [int 2..16, def 8], root [int 0..11, def 0], scale [int 0..7, def 5], baseOctave [int 2..6, def 3], rangeOct [int 1..3, def 2], division [int 0..5, def 3], tempo [40..240, def 120], gate [0.1..0.95, def 0.55] */
-  'turing-machine': 'play' | 'lock' | 'length' | 'root' | 'scale' | 'baseOctave' | 'rangeOct' | 'division' | 'tempo' | 'gate';
+  /** play [int 0..1, def 1], lock [0..1, def 0.85], length [int 2..16, def 8], root [int 0..11, def 0], scale [int 0..7, def 5], baseOctave [int 2..6, def 3], rangeOct [int 1..3, def 2], division [int 0..5, def 3], tempo [40..240, def 120], gate [0.1..0.95, def 0.55], pitchTap [int 0..2, def 0] */
+  'turing-machine': 'play' | 'lock' | 'length' | 'root' | 'scale' | 'baseOctave' | 'rangeOct' | 'division' | 'tempo' | 'gate' | 'pitchTap';
   /** root [int 0..11, def 0], scale [int 0..7, def 2], voicing [int 0..6, def 1], inversion [int 0..3, def 0], voiceLead [int 0..1, def 1], spreadOct [int 0..2, def 0], velSpread [0..1, def 0.18] */
   'chord-engine': 'root' | 'scale' | 'voicing' | 'inversion' | 'voiceLead' | 'spreadOct' | 'velSpread';
   /** play [int 0..1, def 1], root [int 0..11, def 0], scale [int 0..7, def 3], baseOctave [int 2..6, def 4], gravity [0..1, def 0.45], stepBias [0..1, def 0.7], restProb [0..0.7, def 0.15], phraseLen [int 4..32, def 8], division [int 0..5, def 1], tempo [40..240, def 118] */

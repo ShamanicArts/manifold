@@ -1072,6 +1072,7 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Division', choices: ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'] },
       { id: 8, label: 'Tempo', unit: 'BPM' },
       { id: 9, label: 'Gate' },
+      { id: 10, label: 'Pitch tap', choices: ['Fixed byte', 'Active width', 'Endpoints'] },
     ],
   },
   'chord-engine': {

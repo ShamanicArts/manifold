@@ -156,3 +156,27 @@ test('Euclidean chance seeds survive Device lowering and select distinct repeata
   assert.deepEqual(a, await run(27));
   assert.notDeepEqual(a, await run(28));
 });
+
+test('the two-bit Turing loop keeps its legacy pitch or expands through either pitch tap in Wasm', async () => {
+  const device = createInstrument({ id: 'tap-test', name: 'Tap' });
+  const lane = device.add('lane', turingMachine, {
+    length: 2,
+    lock: 1,
+    division: '1/4',
+    gate: 0.9,
+  });
+  const voice = device.add('voice', voiceSynth, { waveform: 'sine', attack: 0.002, release: 0.01 });
+  device.connect(lane.outputs.midi, voice.inputs.midi);
+  device.connect(voice, device.outputs.audio);
+  device.expose({ tap: lane.parameters.pitchTap });
+  const frequencies = [48, 53, 55].map((note) => 440 * 2 ** ((note - 69) / 12));
+  for (const [i, tap] of ['Fixed byte', 'Active width', 'Endpoints'].entries()) {
+    const render = await renderDevice(device, { seconds: 0.4, notes: [], controls: { tap } });
+    const samples = render.outputs[0].subarray(4096, 16800);
+    const magnitudes = frequencies.map((hz) => dftMag(samples, hz));
+    assert.ok(
+      magnitudes[i] > 5 * Math.max(...magnitudes.filter((_, j) => i !== j)),
+      tap + ' spectrum ' + magnitudes,
+    );
+  }
+});
