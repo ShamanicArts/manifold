@@ -2,6 +2,7 @@
 // Vertical console mixing fader and 2D acoustic spatial/room panner widgets.
 // Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import { attachContextMenu } from './context-menu.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
   mixHex,
@@ -415,7 +416,8 @@ export function mountFader(element, spec = {}) {
   });
 
   paint();
-  return finishMount(
+  let detachCtx = null;
+  const handle = finishMount(
     {
       element,
       paint,
@@ -432,11 +434,21 @@ export function mountFader(element, spec = {}) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        detachCtx?.();
+        detachCtx = null;
         cleanup();
       },
     },
     spec,
   );
+  if (spec.contextMenu !== undefined) {
+    detachCtx = attachContextMenu(element, (ev) =>
+      typeof spec.contextMenu === 'function' ? spec.contextMenu(ev, handle) : spec.contextMenu,
+    );
+  } else if (typeof spec.onContextMenu === 'function') {
+    detachCtx = attachContextMenu(element, (ev) => spec.onContextMenu(ev, handle));
+  }
+  return handle;
 }
 
 // ── 2. 2D Acoustic Spatial Panner & Early-Reflections Room View ──────────────

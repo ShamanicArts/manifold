@@ -4,6 +4,7 @@
  */
 
 import type { CompactSliderSpec } from './compact-slider.js';
+import type { ContextMenuSpec } from './context-menu.js';
 import type { DropdownOption, DropdownSpec, DropdownHandle } from './dropdown.js';
 import type { PalettePair } from './theme.js';
 
@@ -101,6 +102,13 @@ export interface NumberBoxSpec {
   readonly unit?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
+  readonly contextMenu?:
+    | ContextMenuSpec
+    | ((event: MouseEvent, handle: KnobHandle) => ContextMenuSpec | null | undefined | false);
+  readonly onContextMenu?: (
+    event: MouseEvent,
+    handle: KnobHandle,
+  ) => ContextMenuSpec | null | undefined | void;
 }
 
 /** Live control handle for Number Box. */
@@ -158,6 +166,13 @@ export interface KnobSpec {
   readonly modColour?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
+  readonly contextMenu?:
+    | ContextMenuSpec
+    | ((event: MouseEvent, handle: KnobHandle) => ContextMenuSpec | null | undefined | false);
+  readonly onContextMenu?: (
+    event: MouseEvent,
+    handle: KnobHandle,
+  ) => ContextMenuSpec | null | undefined | void;
 }
 
 /** Live control handle for Knob. */

@@ -269,6 +269,21 @@ export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js
 export type { IconName, IconOptions } from './icons.js';
 export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
 export type { AnnouncerHandle } from './a11y.js';
+export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
+export type {
+  ContextMenuHandle,
+  ContextMenuSectionItem,
+  ContextMenuSeparatorItem,
+  ContextMenuActionItem,
+  ContextMenuToggleItem,
+  ContextMenuChip,
+  ContextMenuChipsItem,
+  ContextMenuInlineAction,
+  ContextMenuSliderItem,
+  ContextMenuItem,
+  ContextMenuSpec,
+  AttachContextMenuOptions,
+} from './context-menu.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export interface WidgetCatalogEntry {
   readonly id: string;

@@ -85,6 +85,7 @@ export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';
 export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
 export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
 export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
+export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export {
   WIDGET_CATALOG,

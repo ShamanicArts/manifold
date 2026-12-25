@@ -3,6 +3,8 @@
  * @module
  */
 
+import type { ContextMenuSpec } from './context-menu.js';
+
 /** Contract specification for Fader. */
 export interface FaderSpec {
   readonly label?: string;
@@ -20,6 +22,13 @@ export interface FaderSpec {
   readonly palette?: string;
   readonly height?: number;
   readonly onChange?: (db: number) => void;
+  readonly contextMenu?:
+    | ContextMenuSpec
+    | ((event: MouseEvent, handle: FaderHandle) => ContextMenuSpec | null | undefined | false);
+  readonly onContextMenu?: (
+    event: MouseEvent,
+    handle: FaderHandle,
+  ) => ContextMenuSpec | null | undefined | void;
 }
 
 /** Live control handle for Fader. */

@@ -182,6 +182,10 @@
       "types": "./ui/a11y.d.ts",
       "default": "./ui/a11y.js"
     },
+    "./ui/context-menu": {
+      "types": "./ui/context-menu.d.ts",
+      "default": "./ui/context-menu.js"
+    },
     "./ui/styles": {
       "types": "./ui/styles.d.ts",
       "default": "./ui/styles.js"

@@ -40,6 +40,7 @@
     "./ui/touch-drag": "./ui/touch-drag.js",
     "./ui/icons": "./ui/icons.js",
     "./ui/a11y": "./ui/a11y.js",
+    "./ui/context-menu": "./ui/context-menu.js",
     "./ui/styles": "./ui/styles.js",
     "./ui/bind": "./ui/bind.js",
     "./ui/grid": "./ui/grid.js",

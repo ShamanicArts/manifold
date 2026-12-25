@@ -8,6 +8,7 @@ import {
   strokeRoundedRect,
 } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
+import { attachContextMenu } from './context-menu.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { drawIcon } from './icons.js';
 import {
@@ -1308,7 +1309,8 @@ export function mountKnob(element, spec = {}) {
   });
 
   paint();
-  return finishMount(
+  let detachCtx = null;
+  const handle = finishMount(
     {
       element,
       paint,
@@ -1328,11 +1330,21 @@ export function mountKnob(element, spec = {}) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        detachCtx?.();
+        detachCtx = null;
         cleanup();
       },
     },
     spec,
   );
+  if (spec.contextMenu !== undefined) {
+    detachCtx = attachContextMenu(element, (ev) =>
+      typeof spec.contextMenu === 'function' ? spec.contextMenu(ev, handle) : spec.contextMenu,
+    );
+  } else if (typeof spec.onContextMenu === 'function') {
+    detachCtx = attachContextMenu(element, (ev) => spec.onContextMenu(ev, handle));
+  }
+  return handle;
 }
 
 // ── Donut (ported from donut.lua — circular looper ring + playhead) ──────────
