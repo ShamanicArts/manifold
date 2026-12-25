@@ -431,3 +431,147 @@ fn glass_viola_panic_recalled_audio_and_failure_refusal() {
         "[#63] PASS: Glass Viola extreme notes, excitation/damping, Panic, bit-exact recall sha256={h_first}, and unsafe refusal verified"
     );
 }
+
+fn render_midi_partitioned(
+    audio: &mut NativeScriptAudio,
+    midi_node: u64,
+    events: &[(usize, EventKind)],
+    total_frames: usize,
+    partition: &[usize],
+) -> Vec<f32> {
+    let max_chunk = partition.iter().copied().max().unwrap_or(BLOCK_FRAMES);
+    let mut out = Vec::with_capacity(total_frames * 2);
+    let mut out_planar = vec![0.0f32; max_chunk * 2];
+    let mut block_events = Vec::new();
+    let mut frame = 0usize;
+    let mut p_idx = 0usize;
+    while frame < total_frames {
+        let chunk = partition[p_idx % partition.len()].min(total_frames - frame);
+        p_idx += 1;
+        block_events.clear();
+        for &(ev_frame, kind) in events {
+            if ev_frame >= frame && ev_frame < frame + chunk {
+                block_events.push(TimedEvent {
+                    offset: ev_frame - frame,
+                    node: midi_node,
+                    kind,
+                });
+            }
+        }
+        out_planar.fill(0.0);
+        audio
+            .process_io_planar(&[], &mut out_planar, max_chunk, chunk, &block_events)
+            .expect("process_io_planar");
+        for i in 0..chunk {
+            out.push(out_planar[i]);
+            out.push(out_planar[max_chunk + i]);
+        }
+        frame += chunk;
+    }
+    out
+}
+
+#[test]
+fn glass_viola_sustain_across_irregular_partitions_and_note_off_tail() {
+    let registry = full_registry();
+    let pkg = ProjectPackage::parse_with_registry(GLASS_VIOLA_BYTES, &registry).expect("parse");
+
+    let onset_frame = 37usize;
+    let release_frame = 24_037usize;
+    let total_frames = 96_037usize; // 500 ms held sustain + 1.5 s release tail at 48 kHz
+    let phrase = [
+        (
+            onset_frame,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 62,
+                velocity: 112,
+            },
+        ),
+        (
+            release_frame,
+            EventKind::NoteOff {
+                channel: 0,
+                note: 62,
+            },
+        ),
+    ];
+
+    let render_part = |partition: &[usize]| -> Vec<f32> {
+        let (ctrl, mut audio) = pkg
+            .prepare_native(SAMPLE_RATE, BLOCK_FRAMES)
+            .expect("prepare");
+        let midi = midi_input_node_id(ctrl.current_project());
+        render_midi_partitioned(&mut audio, midi, &phrase, total_frames, partition)
+    };
+
+    let fixed_128 = render_part(&[128]);
+    let irreg_a = render_part(&[19, 64, 113, 29, 128, 7]);
+    let irreg_b = render_part(&[31, 97, 53, 128]);
+
+    // 1. Zero pre-ringing before the mid-block NoteOn across every partition.
+    for (name, buf) in [
+        ("fixed_128", &fixed_128),
+        ("irreg_a", &irreg_a),
+        ("irreg_b", &irreg_b),
+    ] {
+        assert_eq!(
+            peak(&buf[..onset_frame * 2]),
+            0.0,
+            "{name}: zero pre-ringing required before onset frame {onset_frame}"
+        );
+    }
+
+    // 2. Held sustain stability and bounded amplitude.
+    let sustain_early = rms(&fixed_128[4_000 * 2..12_000 * 2]);
+    let sustain_late = rms(&fixed_128[16_000 * 2..24_000 * 2]);
+    let overall_peak = peak(&fixed_128);
+    assert!(
+        sustain_early > 1e-2 && sustain_late > 1e-2,
+        "held bow must sustain audibly (early={sustain_early:.6}, late={sustain_late:.6})"
+    );
+    assert!(
+        overall_peak.is_finite() && overall_peak < 2.0,
+        "sustained waveguide output must remain bounded, got peak={overall_peak}"
+    );
+
+    // 3. Monotonic note-off tail decay to silence (zero hanging bow excitation).
+    let tail_early = rms(&fixed_128[26_000 * 2..36_000 * 2]);
+    let tail_mid = rms(&fixed_128[48_000 * 2..60_000 * 2]);
+    let tail_end = rms(&fixed_128[80_000 * 2..total_frames * 2]);
+    assert!(
+        tail_early > tail_mid && tail_mid > tail_end,
+        "note-off tail must decay monotonically (early={tail_early:.6}, mid={tail_mid:.6}, end={tail_end:.6})"
+    );
+    assert!(
+        tail_end < 1e-3,
+        "note-off tail must settle cleanly after 1.5 s release, got tail_end={tail_end:.6}"
+    );
+
+    // 4. Exact partition invariance across [128], [19,64,113,29,128,7], and [31,97,53,128].
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter()
+            .zip(b)
+            .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()))
+    };
+    let diff_a = max_diff(&fixed_128, &irreg_a);
+    let diff_b = max_diff(&fixed_128, &irreg_b);
+    let h_128 = pcm_sha256(&fixed_128);
+    let h_a = pcm_sha256(&irreg_a);
+    let h_b = pcm_sha256(&irreg_b);
+
+    println!(
+        "[#63-SUSTAIN] sustain_early={sustain_early:.4} sustain_late={sustain_late:.4} peak={overall_peak:.4} | tail_early={tail_early:.5} tail_mid={tail_mid:.6} tail_end={tail_end:.7} | diff_a={diff_a:.6} diff_b={diff_b:.6} | sha_128={h_128} sha_a_match={} sha_b_match={}",
+        h_128 == h_a,
+        h_128 == h_b
+    );
+
+    assert_eq!(
+        h_128, h_a,
+        "Glass Viola sustain + note-off tail must be bit-exact across [19,64,113,29,128,7] (max_diff={diff_a})"
+    );
+    assert_eq!(
+        h_128, h_b,
+        "Glass Viola sustain + note-off tail must be bit-exact across [31,97,53,128] (max_diff={diff_b})"
+    );
+}
