@@ -479,7 +479,8 @@ impl CustomNode for BowedStringNode {
         self.0.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.0.tail_samples())
+        let tail = self.0.tail_samples();
+        (tail != u32::MAX).then_some(tail)
     }
 }
 
@@ -1919,10 +1920,65 @@ mod wavetable_osc_pack_tests {
     }
 
     #[test]
-    fn physical_model_instruments_report_bounded_sample_rate_scaled_tail_samples() {
-        let factories: [(&str, Box<dyn CustomNodeFactory>); 3] = [
+    fn bowed_string_reports_no_fixed_bound_for_its_measured_release() {
+        use crate::bowed_string::{
+            PARAM_BODY_RESONANCE, PARAM_BOW_POSITION, PARAM_BRIGHTNESS, PARAM_LEVEL,
+            PARAM_VIBRATO_DEPTH,
+        };
+        use manifold_node::EventKind;
+
+        let mut node = bowed_string_factory()
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        // A plan can cache the factory value before the preset is applied.
+        let initial = node.tail_samples();
+        for (id, value) in [
+            (PARAM_BOW_POSITION, 0.05),
+            (PARAM_BRIGHTNESS, 1.0),
+            (PARAM_BODY_RESONANCE, 1.0),
+            (PARAM_LEVEL, 1.0),
+            (PARAM_VIBRATO_DEPTH, 0.0),
+        ] {
+            assert!(node.set_parameter(id, value));
+        }
+        let mut left = [0.0; 128];
+        let mut right = [0.0; 128];
+        let mut render_second = |node: &mut dyn CustomNode| {
+            let mut peak = 0.0_f32;
+            for _ in 0..375 {
+                run_osc_block(node, None, &mut left, &mut right);
+                for sample in left.iter().chain(&right) {
+                    assert!(sample.is_finite());
+                    peak = peak.max(sample.abs());
+                }
+            }
+            peak
+        };
+        node.send_event(EventKind::NoteOn {
+            channel: 3,
+            note: 24,
+            velocity: 127,
+        });
+        assert!(render_second(node.as_mut()) > 0.01);
+        node.send_event(EventKind::NoteOff {
+            channel: 3,
+            note: 24,
+        });
+        for _ in 0..10 {
+            render_second(node.as_mut());
+        }
+        // Even a ten-second bound could discard signal above −100 dBFS.
+        assert!(render_second(node.as_mut()) > 1e-5);
+        assert_eq!(initial, None);
+        assert_eq!(node.tail_samples(), None);
+        node.send_event(EventKind::Panic);
+        assert_eq!(render_second(node.as_mut()), 0.0);
+    }
+
+    #[test]
+    fn pluck_and_membrane_report_bounded_sample_rate_scaled_tail_samples() {
+        let factories: [(&str, Box<dyn CustomNodeFactory>); 2] = [
             ("plucked-string", Box::new(plucked_string_factory())),
-            ("bowed-string", Box::new(bowed_string_factory())),
             ("membrane-drum", Box::new(membrane_drum_factory())),
         ];
         for (name, factory) in factories {
