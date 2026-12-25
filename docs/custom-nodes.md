@@ -255,3 +255,11 @@ These v1 packaging conventions describe dependencies for distributors:
 
 `wasmModule` points to the compiled `manifold-node-v1` `.wasm` binary loaded via
 `modules: [...]` (browsers) or `--module` (`manifold render`).
+
+## Timed MIDI from dynamic nodes
+
+Implement `drain_midi_output_timed` to emit (port, frame offset, event) in order for the current process span. Offsets are relative to the first frame of that span. Use the declared MIDI output port. Existing nodes implementing only `drain_midi_output` have offset zero.
+
+The version 1 node module still drains at most 32 events into the original six-word records. When available, `manifold_node_midi_out_offsets_ptr()` points to one parallel u32 per event in that same drain. Read both before the next drain. Existing hosts can ignore the extra export. Older packs have no offset array. Their events retain block-start delivery.
+
+The standard, worklet and prepared JS bridges accept an optional fourth argument on the core-side `ext_drain_midi` import, a pointer to a zero-initialized offset array. An older JS bridge ignores the extra argument. A custom strongly typed Wasm embedder must update its core import signature when updating the core binary. No new subsystem-specific core export is needed.

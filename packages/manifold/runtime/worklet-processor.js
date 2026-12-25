@@ -67,6 +67,7 @@ function createExternalNodeBridge() {
     if (buf !== slot.modBuf) {
       slot.modBuf = buf;
       slot.modF32 = new Float32Array(buf);
+      slot.modU32 = new Uint32Array(buf);
     }
     return slot.modF32;
   }
@@ -122,6 +123,7 @@ function createExternalNodeBridge() {
           copier: makeMultiMemCopier(core?.memory, mod.memory),
           modBuf: mod.memory.buffer,
           modF32: new Float32Array(mod.memory.buffer),
+          modU32: new Uint32Array(mod.memory.buffer),
           inIdx,
           outIdx,
           inKind,
@@ -239,17 +241,25 @@ function createExternalNodeBridge() {
         const s = slots[handle];
         if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value);
       },
-      ext_drain_midi(handle, outPtr, maxEvents) {
+      ext_drain_midi(handle, outPtr, maxEvents, offsetsPtr) {
         const s = slots[handle];
         if (!s || !core || typeof s.mod.manifold_node_drain_midi !== 'function') return 0;
         const count = s.mod.manifold_node_drain_midi(s.modHandle, maxEvents) >>> 0;
-        if (!count) return 0;
+        if (!count || count > maxEvents) return 0;
         syncCore();
-        const modU32 = new Uint32Array(s.mod.memory.buffer);
+        syncModF32(s);
+        const modU32 = s.modU32;
         const src = s.mod.manifold_node_midi_out_ptr() >>> 2;
         const dst = outPtr >>> 2;
         const words = count * 6;
         for (let i = 0; i < words; i++) coreU32[dst + i] = modU32[src + i];
+        if (offsetsPtr && typeof s.mod.manifold_node_midi_out_offsets_ptr === 'function') {
+          const times = s.mod.manifold_node_midi_out_offsets_ptr() >>> 2;
+          const offsets = offsetsPtr >>> 2;
+          if (times && times + count <= modU32.length) {
+            for (let i = 0; i < count; i++) coreU32[offsets + i] = modU32[times + i];
+          }
+        }
         return count;
       },
       ext_reset(handle) {

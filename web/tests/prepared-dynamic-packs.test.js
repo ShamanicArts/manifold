@@ -281,3 +281,35 @@ test('BrowserDeviceHost exposes and sets controls nested inside ui.group / ui.ro
     await host.close();
   }
 });
+
+for (const execution of ['prepared', 'worklet']) {
+  test(execution + ' dynamic MIDI keeps an attack halfway through a 128-frame callback', async () => {
+    const previous = globalThis.sampleRate;
+    globalThis.sampleRate = 48000;
+    installBrowserShells();
+    const { createInstrument, midiClip, voiceSynth } = await import('../../packages/manifold/index.js');
+    const d = createInstrument({ id: 'sample-clock', name: 'Sample clock' });
+    const clip = d.add('clip', midiClip, { play: 'Play', preset: 'Custom', tempo: 120 });
+    const synth = d.add('synth', voiceSynth, { waveform: 'sine' });
+    d.connect(clip.outputs.midi, synth.inputs.midi);
+    d.connect(synth.outputs.out, d.outputs.audio);
+    const host = new BrowserDeviceHost(fakeContext(), { execution });
+    try {
+      await host.prepare(d);
+      if (execution === 'prepared') assert.equal(host.diagnostics.execution, execution);
+      assert.equal(await host.sendCommand(clip, 1, [1, 0.125, 64, 100, 1]), true);
+      await host.setTransport({ playing: true, tempoBpm: 120, ppq: 0, valid: true });
+      const processor = processors.at(-1);
+      const { left } = render(processor, 192);
+      assert.equal(left.findIndex(s => Math.abs(s) > 1e-9), 24001);
+      if (execution === 'prepared') {
+        assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+        assert.equal(host.diagnostics.rustCallbackDeallocations, 0);
+      }
+    } finally {
+      await host.close();
+      if (previous === undefined) delete globalThis.sampleRate;
+      else globalThis.sampleRate = previous;
+    }
+  });
+}
