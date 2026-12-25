@@ -1,0 +1,98 @@
+{
+  "format": "manifold.missing-package-record",
+  "schemaVersion": 1,
+  "slotId": "bus-reverb:insert-1",
+  "packageId": "arts.shamanic.manifold.velvet-chamber",
+  "packageVersion": "1.0.0",
+  "packageSha256": "12402ebf0df245c4b4d20f6a189a00a54932a61600dcbbac80a573e1da0e60c6",
+  "busLayout": {
+    "inputChannels": 2,
+    "outputChannels": 2
+  },
+  "packRequirements": {
+    "format": "manifold.pack-requirements",
+    "schemaVersion": 1,
+    "packageId": "arts.shamanic.manifold.velvet-chamber",
+    "packageVersion": "1.0.0",
+    "packageSha256": "12402ebf0df245c4b4d20f6a189a00a54932a61600dcbbac80a573e1da0e60c6",
+    "engineRange": "^0.2.46",
+    "packs": [
+      {
+        "packId": "manifold-fx",
+        "versionRange": "^0.2.46",
+        "nodes": [
+          {
+            "typeId": "manifold/analog-filter",
+            "versionRange": "^0.1.0"
+          },
+          {
+            "typeId": "manifold/diffuser",
+            "versionRange": "=0.1.0"
+          },
+          {
+            "typeId": "manifold/fdn-tank",
+            "versionRange": ">=0.1.0, <0.2.0"
+          }
+        ]
+      }
+    ]
+  },
+  "opaqueStateJson": "{\"endpoints\":[{\"default\":4800,\"id\":1,\"kind\":\"parameter\",\"max\":20000,\"min\":20,\"nodeId\":8,\"path\":\"/cutoffHz\"},{\"default\":1.8,\"id\":1,\"kind\":\"parameter\",\"max\":60,\"min\":0.15,\"nodeId\":7,\"path\":\"/decaySec\"},{\"default\":0.82,\"id\":1,\"kind\":\"parameter\",\"max\":1,\"min\":0,\"nodeId\":5,\"path\":\"/diffusion\"},{\"default\":4.5,\"id\":3,\"kind\":\"parameter\",\"max\":24,\"min\":0,\"nodeId\":8,\"path\":\"/driveDb\"},{\"default\":5200,\"id\":3,\"kind\":\"parameter\",\"max\":18000,\"min\":500,\"nodeId\":7,\"path\":\"/highDampHz\"},{\"default\":1,\"id\":0,\"kind\":\"parameter\",\"max\":1.5,\"min\":0,\"nodeId\":6,\"path\":\"/outputLevel\"},{\"default\":0.22,\"id\":2,\"kind\":\"parameter\",\"max\":1.05,\"min\":0,\"nodeId\":8,\"path\":\"/resonance\"},{\"default\":0.9,\"id\":2,\"kind\":\"parameter\",\"max\":3,\"min\":0.25,\"nodeId\":7,\"path\":\"/size\"},{\"default\":0.38,\"id\":0,\"kind\":\"parameter\",\"max\":1,\"min\":0,\"nodeId\":9,\"path\":\"/wetMix\"}],\"format\":\"manifold.project\",\"hostAssignments\":[{\"path\":\"/cutoffHz\",\"slot\":0},{\"path\":\"/decaySec\",\"slot\":1},{\"path\":\"/diffusion\",\"slot\":2},{\"path\":\"/driveDb\",\"slot\":3},{\"path\":\"/highDampHz\",\"slot\":4},{\"path\":\"/outputLevel\",\"slot\":5},{\"path\":\"/resonance\",\"slot\":6},{\"path\":\"/size\",\"slot\":7},{\"path\":\"/wetMix\",\"slot\":8}],\"hostBindings\":[{\"id\":1,\"nodeId\":8,\"slot\":0},{\"id\":1,\"nodeId\":7,\"slot\":1},{\"id\":1,\"nodeId\":5,\"slot\":2},{\"id\":3,\"nodeId\":8,\"slot\":3},{\"id\":3,\"nodeId\":7,\"slot\":4},{\"id\":0,\"nodeId\":6,\"slot\":5},{\"id\":2,\"nodeId\":8,\"slot\":6},{\"id\":2,\"nodeId\":7,\"slot\":7},{\"id\":0,\"nodeId\":9,\"slot\":8}],\"instances\":[{\"nodeId\":4,\"path\":\"/device/velvet-chamber/inputs/audio\"},{\"nodeId\":5,\"path\":\"/device/velvet-chamber/processors/diffuser\"},{\"nodeId\":6,\"path\":\"/device/velvet-chamber/processors/master\"},{\"nodeId\":7,\"path\":\"/device/velvet-chamber/processors/tank\"},{\"nodeId\":8,\"path\":\"/device/velvet-chamber/processors/tone\"},{\"nodeId\":9,\"path\":\"/device/velvet-chamber/processors/wet_dry\"}],\"presets\":[{\"name\":\"Warm Studio Chamber\",\"values\":{\"/cutoffHz\":4800,\"/decaySec\":1.8,\"/diffusion\":0.82,\"/driveDb\":4.5,\"/highDampHz\":5200,\"/outputLevel\":1,\"/resonance\":0.22,\"/size\":0.9,\"/wetMix\":0.38}},{\"name\":\"Bright Slap Hall\",\"values\":{\"/cutoffHz\":11500,\"/decaySec\":0.65,\"/diffusion\":0.6,\"/driveDb\":9,\"/highDampHz\":12000,\"/outputLevel\":0.9,\"/resonance\":0.35,\"/size\":0.55,\"/wetMix\":0.58}}],\"projectId\":\"manifold.graph-workspace\",\"schemaVersion\":1,\"signal\":{\"connections\":[{\"from\":8,\"inputPort\":0,\"outputPort\":0,\"to\":5},{\"from\":9,\"inputPort\":0,\"outputPort\":0,\"to\":6},{\"from\":5,\"inputPort\":0,\"outputPort\":0,\"to\":7},{\"from\":4,\"inputPort\":0,\"outputPort\":0,\"to\":8},{\"from\":4,\"inputPort\":0,\"outputPort\":0,\"to\":9},{\"from\":7,\"inputPort\":1,\"outputPort\":0,\"to\":9}],\"initialParameters\":[{\"id\":0,\"nodeId\":5,\"value\":0.85},{\"id\":1,\"nodeId\":5,\"value\":0.82},{\"id\":2,\"nodeId\":5,\"value\":4},{\"id\":3,\"nodeId\":5,\"value\":0.4},{\"id\":4,\"nodeId\":5,\"value\":0.25},{\"id\":5,\"nodeId\":5,\"value\":1},{\"id\":6,\"nodeId\":5,\"value\":1},{\"id\":7,\"nodeId\":5,\"value\":0},{\"id\":8,\"nodeId\":5,\"value\":0.15},{\"id\":0,\"nodeId\":6,\"value\":0.55},{\"id\":0,\"nodeId\":7,\"value\":1},{\"id\":1,\"nodeId\":7,\"value\":4.2},{\"id\":2,\"nodeId\":7,\"value\":0.9},{\"id\":3,\"nodeId\":7,\"value\":5200},{\"id\":4,\"nodeId\":7,\"value\":0.45},{\"id\":5,\"nodeId\":7,\"value\":200},{\"id\":6,\"nodeId\":7,\"value\":1.1},{\"id\":7,\"nodeId\":7,\"value\":0.35},{\"id\":8,\"nodeId\":7,\"value\":0.28},{\"id\":9,\"nodeId\":7,\"value\":12},{\"id\":10,\"nodeId\":7,\"value\":0},{\"id\":11,\"nodeId\":7,\"value\":0},{\"id\":12,\"nodeId\":7,\"value\":1},{\"id\":13,\"nodeId\":7,\"value\":0},{\"id\":14,\"nodeId\":7,\"value\":0},{\"id\":15,\"nodeId\":7,\"value\":0.15},{\"id\":16,\"nodeId\":7,\"value\":1},{\"id\":17,\"nodeId\":7,\"value\":0},{\"id\":0,\"nodeId\":8,\"value\":0},{\"id\":1,\"nodeId\":8,\"value\":4800},{\"id\":2,\"nodeId\":8,\"value\":0.22},{\"id\":3,\"nodeId\":8,\"value\":14.0},{\"id\":4,\"nodeId\":8,\"value\":0.65},{\"id\":5,\"nodeId\":8,\"value\":0},{\"id\":6,\"nodeId\":8,\"value\":0},{\"id\":7,\"nodeId\":8,\"value\":1},{\"id\":0,\"nodeId\":9,\"value\":0.38}],\"inputs\":2,\"io\":{\"inputBindings\":[{\"channels\":[null,null],\"nodeId\":1},{\"channels\":[{\"bus\":0,\"channel\":0},{\"bus\":0,\"channel\":1}],\"nodeId\":4}],\"inputs\":[{\"channels\":2,\"id\":\"audio\",\"name\":\"audio\",\"optional\":false}],\"outputBindings\":[{\"channel\":0,\"nodeId\":6,\"outputPort\":0},{\"channel\":1,\"nodeId\":6,\"outputPort\":0}],\"outputs\":[{\"channels\":2,\"id\":\"audio\",\"name\":\"audio\",\"optional\":false}],\"version\":1},\"nodes\":[{\"id\":1,\"type\":\"input.raw\"},{\"id\":3,\"type\":\"output\"},{\"id\":4,\"type\":\"input.raw\"},{\"id\":5,\"type\":\"diffuser\"},{\"a\":0.7,\"id\":6,\"type\":\"gain\"},{\"id\":7,\"type\":\"fdn-tank\"},{\"a\":2,\"id\":8,\"type\":\"analog-filter\"},{\"a\":0.5,\"id\":9,\"type\":\"linear-blend\"}],\"outputs\":2},\"stateVersion\":1}",
+  "opaqueStateSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "routing": [
+    {
+      "source": "track-keys:send-1",
+      "destination": "bus-reverb:insert-1:in",
+      "gainDb": -3.5
+    },
+    {
+      "source": "bus-reverb:insert-1:out",
+      "destination": "master:in",
+      "gainDb": 0.0
+    }
+  ],
+  "automationLanes": [
+    {
+      "laneId": "lane-cutoff",
+      "savedSlot": 0,
+      "savedPath": "/cutoffHz",
+      "savedUnit": "Hz",
+      "savedDiscrete": false,
+      "points": [
+        [
+          0,
+          1200.0
+        ],
+        [
+          256,
+          8400.0
+        ],
+        [
+          768,
+          2200.0
+        ]
+      ]
+    },
+    {
+      "laneId": "lane-wet",
+      "savedSlot": 8,
+      "savedPath": "/wetMix",
+      "savedUnit": null,
+      "savedDiscrete": false,
+      "points": [
+        [
+          0,
+          0.25
+        ],
+        [
+          384,
+          0.8
+        ],
+        [
+          896,
+          0.55
+        ]
+      ]
+    }
+  ]
+}
