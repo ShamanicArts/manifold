@@ -231,6 +231,58 @@ impl PagedPlayback {
         None
     }
 
+    /// Prevent one side of a mapped sample, grain or prefetch pass from
+    /// evicting a page required by its other side.
+    pub(crate) fn protect(&self) -> u64 {
+        self.stamp.saturating_add(1)
+    }
+
+    pub(crate) fn request_range(
+        &mut self,
+        range: Range<u64>,
+        deadline: usize,
+        protected: u64,
+    ) -> bool {
+        let mut frame = range.start;
+        let mut ready = true;
+        while frame < range.end {
+            ready &= self.request(frame, deadline, protected).is_some();
+            frame += self.page_frames as u64 - frame % self.page_frames as u64;
+        }
+        ready
+    }
+
+    /// Copy one planar window, doing the page lookup once per crossed page.
+    /// The caller must discard the whole window when any page is missing.
+    pub(crate) fn copy_window(
+        &mut self,
+        channel: usize,
+        mut start: u64,
+        mut dst: &mut [f32],
+        protected: u64,
+    ) -> bool {
+        let channels = usize::from(self.format.channels);
+        debug_assert!(channel < channels && start + dst.len() as u64 <= self.format.total_frames);
+        let mut ready = true;
+        while !dst.is_empty() {
+            let first = (start % self.page_frames as u64) as usize;
+            let n = (self.page_frames - first).min(dst.len());
+            if let Some(index) = self.request(start, 0, protected) {
+                let samples = &self.shared.slots[index].samples;
+                for (offset, value) in dst[..n].iter_mut().enumerate() {
+                    let bits =
+                        samples[(first + offset) * channels + channel].load(Ordering::Relaxed);
+                    *value = f32::from_bits(bits);
+                }
+            } else {
+                ready = false;
+            }
+            start += n as u64;
+            dst = &mut dst[n..];
+        }
+        ready
+    }
+
     /// Request all voices in playback-time order, so a fast reverse voice
     /// competes on wall time with a slow forward voice. No waits. Returns true
     /// when all required taps are resident. An oversized window keeps the

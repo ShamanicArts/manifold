@@ -290,6 +290,98 @@ pub enum WarpMode {
     Wsola,
 }
 
+mod paged;
+pub use paged::{PagedWarp, WarpRead};
+
+/// Source adapters let both the resident and paged readers use exactly the
+/// same marker mapping, crossfade, grain search and overlap-add paths.
+trait Source {
+    fn channels(&self) -> usize;
+    fn frames(&self, channel: usize) -> u64;
+    fn cubic(&mut self, channel: usize, position: f64) -> f32;
+    fn grain(&mut self, engine: &mut WarpEngine, origin: f64, desired: f64);
+    fn missed_sample(&mut self) -> bool {
+        false
+    }
+}
+
+impl Source for &[&[f32]] {
+    fn channels(&self) -> usize {
+        self.len()
+    }
+    fn frames(&self, channel: usize) -> u64 {
+        self[channel].len() as u64
+    }
+    fn cubic(&mut self, channel: usize, position: f64) -> f32 {
+        cubic_hermite(self[channel], position)
+    }
+    fn grain(&mut self, engine: &mut WarpEngine, origin: f64, desired: f64) {
+        engine.generate_wsola_frame(self, origin, desired, None);
+    }
+}
+
+/// Copyable so page prefetch can follow the outgoing side of a de-click
+/// without advancing the actual playback state.
+#[derive(Clone, Copy)]
+struct Trajectory {
+    prev: Option<f64>,
+    step: f64,
+    old: f64,
+    old_step: f64,
+    remaining: usize,
+}
+impl Trajectory {
+    const NEW: Self = Self {
+        prev: None,
+        step: 1.0,
+        old: f64::NAN,
+        old_step: 1.0,
+        remaining: 0,
+    };
+    fn advance(
+        &mut self,
+        pos: f64,
+        index: usize,
+        expected: Option<f64>,
+        fade: usize,
+    ) -> (bool, usize, f64) {
+        let mut jump = false;
+        if let Some(prev) = self.prev {
+            let delta = pos - prev;
+            jump = !delta.is_finite()
+                || delta < -0.5
+                || match expected {
+                    Some(rate) => {
+                        let step = if index == 0 { self.step } else { rate };
+                        (pos - (prev + step)).abs() > 16.0
+                    }
+                    None => delta > 16.0,
+                };
+            if jump {
+                self.old_step = self.step.clamp(0.0, 64.0);
+                self.old = prev + self.old_step;
+                self.remaining = fade;
+            } else {
+                self.step = delta;
+            }
+        }
+        if pos.is_finite() {
+            self.prev = Some(pos);
+            if let Some(rate) = expected {
+                self.step = rate;
+            }
+        }
+        let point = (jump, self.remaining, self.old);
+        if self.remaining > 0 {
+            if self.old.is_finite() {
+                self.old += self.old_step;
+            }
+            self.remaining -= 1;
+        }
+        point
+    }
+}
+
 /// Preallocated real-time beat warp processor.
 pub struct WarpEngine {
     channels: usize,
@@ -307,13 +399,8 @@ pub struct WarpEngine {
     has_prev_source: bool,
     last_mode: Option<WarpMode>,
     last_out: [f32; 2],
-    varispeed_has_prev: bool,
-    varispeed_prev_pos: f64,
-    varispeed_prev_step: f64,
+    trajectory: Trajectory,
     varispeed_xfade_len: usize,
-    varispeed_xfade_rem: usize,
-    varispeed_old_pos: f64,
-    varispeed_old_step: f64,
     varispeed_old_last: [f32; 2],
     wsola_fade_rem: usize,
     wsola_fade_len: usize,
@@ -360,13 +447,8 @@ impl WarpEngine {
             has_prev_source: false,
             last_mode: None,
             last_out: [0.0; 2],
-            varispeed_has_prev: false,
-            varispeed_prev_pos: 0.0,
-            varispeed_prev_step: 1.0,
+            trajectory: Trajectory::NEW,
             varispeed_xfade_len,
-            varispeed_xfade_rem: 0,
-            varispeed_old_pos: f64::NAN,
-            varispeed_old_step: 1.0,
             varispeed_old_last: [0.0; 2],
             wsola_fade_rem: 0,
             wsola_fade_len,
@@ -412,12 +494,7 @@ impl WarpEngine {
         self.has_prev_source = false;
         self.last_mode = None;
         self.last_out = [0.0; 2];
-        self.varispeed_has_prev = false;
-        self.varispeed_prev_pos = 0.0;
-        self.varispeed_prev_step = 1.0;
-        self.varispeed_xfade_rem = 0;
-        self.varispeed_old_pos = f64::NAN;
-        self.varispeed_old_step = 1.0;
+        self.trajectory = Trajectory::NEW;
         self.varispeed_old_last = [0.0; 2];
         self.wsola_fade_rem = 0;
         self.wsola_fade_from = [0.0; 2];
@@ -486,7 +563,7 @@ impl WarpEngine {
     #[allow(clippy::too_many_arguments)]
     fn process_with_mapper<F>(
         &mut self,
-        source: &[&[f32]],
+        mut source: impl Source,
         source_base: f64,
         out: &mut [&mut [f32]],
         frames: usize,
@@ -497,7 +574,7 @@ impl WarpEngine {
     where
         F: Fn(usize) -> f64,
     {
-        if source.len() != self.channels || out.len() != self.channels {
+        if source.channels() != self.channels || out.len() != self.channels {
             return Err(WarpError::InvalidChannels);
         }
         if frames > self.max_frames {
@@ -516,13 +593,13 @@ impl WarpEngine {
             self.next_synthesis_frame = self.emit_frame;
             self.prev_source_start = 0.0;
             self.has_prev_source = false;
-            self.varispeed_has_prev = false;
+            self.trajectory.prev = None;
             if switching {
                 match mode {
                     WarpMode::Varispeed => {
-                        self.varispeed_old_pos = f64::NAN;
+                        self.trajectory.old = f64::NAN;
                         self.varispeed_old_last = self.last_out;
-                        self.varispeed_xfade_rem = self.varispeed_xfade_len;
+                        self.trajectory.remaining = self.varispeed_xfade_len;
                     }
                     WarpMode::Wsola => {
                         self.wsola_fade_from = self.last_out;
@@ -530,7 +607,7 @@ impl WarpEngine {
                     }
                 }
             } else {
-                self.varispeed_xfade_rem = 0;
+                self.trajectory.remaining = 0;
                 self.wsola_fade_rem = 0;
             }
             self.last_mode = Some(mode);
@@ -540,47 +617,29 @@ impl WarpEngine {
             WarpMode::Varispeed => {
                 for index in 0..frames {
                     let abs_pos = mapper(index);
-                    if self.varispeed_has_prev {
-                        let delta = abs_pos - self.varispeed_prev_pos;
-                        let discontinuous = match expected_step {
-                            Some(rate) => {
-                                let step_ref = if index == 0 {
-                                    self.varispeed_prev_step
-                                } else {
-                                    rate
-                                };
-                                let expected_pos = self.varispeed_prev_pos + step_ref;
-                                !delta.is_finite()
-                                    || delta < -0.5
-                                    || (abs_pos - expected_pos).abs() > 16.0
-                            }
-                            None => !delta.is_finite() || delta < -0.5 || delta > 16.0,
-                        };
-                        if discontinuous {
-                            let step = self.varispeed_prev_step.clamp(0.0, 64.0);
-                            self.varispeed_old_pos = self.varispeed_prev_pos + step;
-                            self.varispeed_old_step = step;
-                            self.varispeed_old_last = self.last_out;
-                            self.varispeed_xfade_rem = self.varispeed_xfade_len;
-                        } else if delta.is_finite() {
-                            self.varispeed_prev_step = delta;
-                        }
+                    let (jump, remaining, old) = self.trajectory.advance(
+                        abs_pos,
+                        index,
+                        expected_step,
+                        self.varispeed_xfade_len,
+                    );
+                    if jump {
+                        self.varispeed_old_last = self.last_out;
                     }
                     let local_pos = abs_pos - source_base;
-                    if self.varispeed_xfade_rem > 0 {
-                        let elapsed = self.varispeed_xfade_len - self.varispeed_xfade_rem;
+                    if remaining > 0 {
+                        let elapsed = self.varispeed_xfade_len - remaining;
                         let t = (elapsed + 1) as f64 / (self.varispeed_xfade_len + 1) as f64;
                         let w_new = (0.5 * (1.0 - (PI * t).cos())) as f32;
                         let w_old = 1.0 - w_new;
-                        let old_local = self.varispeed_old_pos - source_base;
+                        let old_local = old - source_base;
                         for (channel, channel_out) in out.iter_mut().enumerate() {
-                            let slice = source[channel];
-                            let new_sample = cubic_hermite(slice, local_pos);
+                            let new_sample = source.cubic(channel, local_pos);
                             let old_sample = if old_local.is_finite()
                                 && old_local >= 0.0
-                                && old_local <= slice.len().saturating_sub(2) as f64
+                                && old_local <= source.frames(channel).saturating_sub(2) as f64
                             {
-                                let s = cubic_hermite(slice, old_local);
+                                let s = source.cubic(channel, old_local);
                                 self.varispeed_old_last[channel] = s;
                                 s
                             } else {
@@ -590,23 +649,19 @@ impl WarpEngine {
                             channel_out[index] = mixed;
                             self.last_out[channel] = mixed;
                         }
-                        if self.varispeed_old_pos.is_finite() {
-                            self.varispeed_old_pos += self.varispeed_old_step;
-                        }
-                        self.varispeed_xfade_rem -= 1;
                     } else {
                         for (channel, channel_out) in out.iter_mut().enumerate() {
-                            let s = cubic_hermite(source[channel], local_pos);
+                            let s = source.cubic(channel, local_pos);
                             channel_out[index] = s;
                             self.last_out[channel] = s;
                         }
                     }
-                    if abs_pos.is_finite() {
-                        self.varispeed_prev_pos = abs_pos;
-                        if let Some(rate) = expected_step {
-                            self.varispeed_prev_step = rate;
+                    if source.missed_sample() {
+                        for channel in out.iter_mut() {
+                            channel[index] = 0.0;
                         }
-                        self.varispeed_has_prev = true;
+                        self.last_out = [0.0; 2];
+                        self.varispeed_old_last = [0.0; 2];
                     }
                 }
                 self.emit_frame = self.emit_frame.saturating_add(frames as u64);
@@ -620,7 +675,7 @@ impl WarpEngine {
                         let local_synth = synth_frame.saturating_sub(block_start) as usize;
                         let local_synth = local_synth.min(frames - 1);
                         let desired = mapper(local_synth);
-                        self.generate_wsola_frame(source, source_base, desired);
+                        source.grain(self, source_base, desired);
                         self.next_synthesis_frame =
                             self.next_synthesis_frame.saturating_add(self.hop as u64);
                     }
@@ -651,7 +706,13 @@ impl WarpEngine {
         Ok(())
     }
 
-    fn generate_wsola_frame(&mut self, source: &[&[f32]], source_base: f64, desired_abs: f64) {
+    fn generate_wsola_frame(
+        &mut self,
+        source: &[&[f32]],
+        source_base: f64,
+        desired_abs: f64,
+        prior: Option<&[Vec<f32>]>,
+    ) {
         let window_size = self.window_size;
         let hop = self.hop;
         let channels = self.channels;
@@ -679,10 +740,19 @@ impl WarpEngine {
             } else {
                 0
             };
+            // A paged source retains the previous second half-window. This
+            // also works across jumps larger than the entire page cache.
+            let template_for = |channel: usize| -> (&[f32], isize) {
+                match prior {
+                    Some(previous) => (&previous[channel], 0),
+                    None => (source[channel], template_start),
+                }
+            };
             let mut template_energy = 0.0f64;
-            for slice in source.iter().take(channels) {
+            for channel in 0..channels {
+                let (slice, start) = template_for(channel);
                 for offset in (0..hop).step_by(2) {
-                    let sample = source_sample(slice, template_start + offset as isize) as f64;
+                    let sample = source_sample(slice, start + offset as isize) as f64;
                     template_energy += sample * sample;
                 }
             }
@@ -694,9 +764,10 @@ impl WarpEngine {
                 let candidate = (base_start + offset).clamp(0, max_start);
                 let mut dot = 0.0f64;
                 let mut candidate_energy = 0.0f64;
-                for slice in source.iter().take(channels) {
+                for (channel, slice) in source.iter().take(channels).enumerate() {
+                    let (old, start) = template_for(channel);
                     for step in (0..hop).step_by(2) {
-                        let template = source_sample(slice, template_start + step as isize) as f64;
+                        let template = source_sample(old, start + step as isize) as f64;
                         let sample = source_sample(slice, candidate + step as isize) as f64;
                         dot += template * sample;
                         candidate_energy += sample * sample;
