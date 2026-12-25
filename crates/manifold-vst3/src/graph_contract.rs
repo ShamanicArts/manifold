@@ -73,25 +73,33 @@ pub(crate) fn decode_midi_param(id: u32, normalized: f64) -> Option<(usize, Even
     Some((bus, kind))
 }
 
-pub(crate) fn strip_vst3_bypass(bytes: Vec<u8>) -> (bool, Vec<u8>) {
+/// Strip adapter-only fields before strict project or package validation.
+/// Saved parameter values already include any edits made after selecting a
+/// program. The index is display state and must never trigger a preset load.
+pub(crate) fn strip_vst3_state(bytes: Vec<u8>) -> (bool, u32, Vec<u8>) {
     let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (false, bytes);
+        return (false, 0, bytes);
     };
-    let top_bypass = doc
-        .as_object_mut()
-        .and_then(|map| map.remove("vst3Bypass"))
-        .and_then(|v| v.as_bool());
-    let state_bypass = doc
-        .get_mut("state")
-        .and_then(|state| state.as_object_mut())
-        .and_then(|map| map.remove("vst3Bypass"))
-        .and_then(|v| v.as_bool());
-    if top_bypass.is_none() && state_bypass.is_none() {
-        return (false, bytes);
+    let mut remove = |key: &str| {
+        let top = doc.as_object_mut().and_then(|map| map.remove(key));
+        doc.get_mut("state")
+            .and_then(|state| state.as_object_mut())
+            .and_then(|map| map.remove(key))
+            .or(top)
+    };
+    let bypass = remove("vst3Bypass");
+    let program = remove("vst3Program");
+    if bypass.is_none() && program.is_none() {
+        return (false, 0, bytes);
     }
-    let bypassed = state_bypass.or(top_bypass).unwrap_or(false);
-    let cleaned = serde_json::to_vec(&doc).unwrap_or(bytes);
-    (bypassed, cleaned)
+    let bypassed = bypass.and_then(|v| v.as_bool()).unwrap_or(false);
+    let state = doc.get("state").unwrap_or(&doc);
+    let index = program
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| state["presets"].get(n as usize).is_some())
+        .unwrap_or(0);
+    (bypassed, index, serde_json::to_vec(&doc).unwrap_or(bytes))
 }
 
 pub(crate) const DEFAULT_PROJECT: &[u8] = crate::product::DEFAULT_GRAPH;

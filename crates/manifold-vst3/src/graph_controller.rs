@@ -1466,7 +1466,8 @@ impl IEditControllerTrait for GraphController {
         let Some(raw_bytes) = (unsafe { read_project_stream(stream) }) else {
             return kResultFalse;
         };
-        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(raw_bytes);
+        let (restored_bypass, program, clean_bytes) =
+            crate::graph_contract::strip_vst3_state(raw_bytes);
         let bytes = if serde_json::from_slice::<serde_json::Value>(&clean_bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package")
@@ -1516,6 +1517,10 @@ impl IEditControllerTrait for GraphController {
         };
         *saved_project = bytes;
         let parameters_changed = self.shared.replace_parameters(values, &project);
+        // Do not call set_value(PROGRAM_CHANGE_PARAM_ID): it would overwrite saved edits.
+        self.shared
+            .selected_program
+            .store(program, Ordering::Release);
         self.shared.version.fetch_add(1, Ordering::Release);
         drop(saved_project);
         drop(current);

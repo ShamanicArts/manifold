@@ -4,7 +4,7 @@
 use std::ffi::CStr;
 use std::ops::Deref;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use manifold_core::events::{EventKind, TimedEvent};
@@ -182,6 +182,10 @@ pub(crate) struct GraphProcessor {
     sidechain_active: AtomicBool,
     sidechain_arrangement: AtomicU64,
     bypassed: AtomicBool,
+    selected_program: AtomicU32,
+    // Control thread only. A live host load can stage a new graph until the
+    // next audio block or stop. Keep the previous selection for saves meanwhile.
+    outgoing_program: Mutex<Option<(u64, u32)>>,
     peer: Mutex<Option<ComPtr<IConnectionPoint>>>,
 }
 
@@ -218,6 +222,8 @@ impl GraphProcessor {
             sidechain_active: AtomicBool::new(false),
             sidechain_arrangement: AtomicU64::new(SpeakerArr::kStereo),
             bypassed: AtomicBool::new(false),
+            selected_program: AtomicU32::new(0),
+            outgoing_program: Mutex::new(None),
             peer: Mutex::new(None),
         };
         if crate::product::EXPORTED {
@@ -298,6 +304,7 @@ impl GraphProcessor {
         if let Some(routes) = project.preset_mod_routes_by_index(index) {
             let _ = self.core.apply_preset_mod_routes_to_state(index, routes);
         }
+        self.selected_program.store(index as u32, Ordering::Release);
         true
     }
 
@@ -356,20 +363,40 @@ impl GraphProcessor {
             })
     }
 
+    fn published_program(&self) -> (u64, u32) {
+        let generation = self.published_generation.load(Ordering::Acquire);
+        let index = self
+            .outgoing_program
+            .lock()
+            .ok()
+            .and_then(|previous| previous.filter(|&(id, _)| id == generation))
+            .map_or_else(
+                || self.selected_program.load(Ordering::Acquire),
+                |(_, index)| index,
+            );
+        (generation, index)
+    }
+
     fn host_state_bytes(&self) -> Option<Vec<u8>> {
         let bytes = self.core.host_state_bytes(true, true, &|doc, base| {
             self.replace_graph_from_script(doc, base)
         })?;
-        if !self.bypassed.load(Ordering::Acquire) {
+        let bypassed = self.bypassed.load(Ordering::Acquire);
+        let (_, program) = self.published_program();
+        if !bypassed && program == 0 {
             return Some(bytes);
         }
-        let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return Some(bytes);
-        };
-        if doc["format"] == "manifold.package" {
-            doc["state"]["vst3Bypass"] = serde_json::Value::Bool(true);
+        let mut doc = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+        let state = if doc["format"] == "manifold.package" {
+            &mut doc["state"]
         } else {
-            doc["vst3Bypass"] = serde_json::Value::Bool(true);
+            &mut doc
+        };
+        if bypassed {
+            state["vst3Bypass"] = true.into();
+        }
+        if program != 0 && state["presets"].get(program as usize).is_some() {
+            state["vst3Program"] = program.into();
         }
         serde_json::to_vec(&doc).ok().or(Some(bytes))
     }
@@ -911,10 +938,16 @@ impl IComponentTrait for GraphProcessor {
             bytes.len(),
             bytes.get(..8)
         ));
-        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(bytes);
+        let (restored_bypass, program, clean_bytes) =
+            crate::graph_contract::strip_vst3_state(bytes);
+        let outgoing = self.published_program();
         let result = self.restore_bytes_admission(clean_bytes, true);
         if result == kResultOk {
             self.bypassed.store(restored_bypass, Ordering::Release);
+            if let Ok(mut previous) = self.outgoing_program.lock() {
+                *previous = Some(outgoing);
+            }
+            self.selected_program.store(program, Ordering::Release);
         }
         io_ports::trace(format_args!("setState result={result}"));
         result
@@ -1708,15 +1741,8 @@ impl IAudioProcessorTrait for GraphProcessor {
         }
         let frames = data.numSamples as usize;
         runtime.events.clear();
-        if !unsafe {
-            collect_automation(
-                data.inputParameterChanges,
-                frames,
-                runtime,
-                &self.bypassed,
-                &self.core,
-            )
-        } || !unsafe { collect_events(data.inputEvents, frames, runtime) }
+        if !unsafe { collect_automation(data.inputParameterChanges, frames, runtime, self) }
+            || !unsafe { collect_events(data.inputEvents, frames, runtime) }
         {
             return kResultFalse;
         }
@@ -2024,8 +2050,7 @@ unsafe fn collect_automation(
     changes: *mut IParameterChanges,
     frames: usize,
     runtime: &mut Runtime,
-    bypassed: &AtomicBool,
-    host: &GraphHost<Vst3RuntimeExtra>,
+    host: &GraphProcessor,
 ) -> bool {
     runtime.automation.clear();
     runtime.automation_has_value = false;
@@ -2049,7 +2074,7 @@ unsafe fn collect_automation(
                 if unsafe { queue.getPoint(count - 1, &mut offset, &mut normalized) } == kResultOk
                     && normalized.is_finite()
                 {
-                    bypassed.store(normalized >= 0.5, Ordering::Release);
+                    host.bypassed.store(normalized >= 0.5, Ordering::Release);
                 }
             }
             continue;
@@ -2095,6 +2120,8 @@ unsafe fn collect_automation(
                         }
                     }
                     let _ = host.apply_mod_preset_on_audio(runtime, preset_idx);
+                    host.selected_program
+                        .store(preset_idx as u32, Ordering::Release);
                 }
             }
             continue;
