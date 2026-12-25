@@ -361,11 +361,18 @@ impl SineBank {
             self.current_detune += (self.target[5] - self.current_detune) * self.detune_smoothing;
             self.current_spread += (self.target[3] - self.current_spread) * self.spread_smoothing;
             let pitch_ratio = self.current_frequency.max(1.0) as f64 / reference_fundamental as f64;
+            let mut live_amp_sum = 0.0f32;
             for index in 0..active {
                 self.current_partial_amplitudes[index] += (self.partials.partials[index].amplitude
                     - self.current_partial_amplitudes[index])
                     * self.partial_smoothing;
+                live_amp_sum += self.current_partial_amplitudes[index].max(0.0);
             }
+            let live_normalizer = if live_amp_sum > 1e-6 {
+                1.0 / live_amp_sum
+            } else {
+                1.0
+            };
             let mut stereo = [0.0f32; 2];
             let mut contributing = 0;
             let mut higher_active = false;
@@ -409,7 +416,7 @@ impl SineBank {
                         *phase + TAU * rendered_frequency * inv_sr,
                     );
                 }
-                voice_sample *= bank_normalizer;
+                voice_sample *= live_normalizer;
                 if drive_active {
                     let wet =
                         ((apply_drive_transfer(voice_sample + drive_offset, drive, drive_shape)
@@ -605,5 +612,56 @@ mod tests {
         bank.reset();
         assert_eq!(bank.dc_x1, [0.0; 2]);
         assert_eq!(bank.dc_y1, [0.0; 2]);
+    }
+
+    #[test]
+    fn enabling_second_partial_at_crest_glides_normalization_without_step() {
+        let sr = 48_000.0;
+        let mut params = DEFAULTS;
+        params[0] = 440.0;
+        params[1] = 1.0;
+        params[6] = 0.0; // drive off
+        let mut bank = SineBank::new(sr, params);
+        let mut one = PartialSet {
+            fundamental: 440.0,
+            count: 1,
+            ..PartialSet::default()
+        };
+        one.partials[0] = Partial {
+            frequency: 440.0,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
+        assert!(bank.load_partials(one));
+        // Advance to near the positive sine crest (~27 samples at 440 Hz / 48 kHz = quarter cycle).
+        let mut l = [0.0_f32; 27];
+        let mut r = [0.0_f32; 27];
+        bank.process_planar(None, [&mut l, &mut r]);
+        let before_crest = l[26];
+        assert!(
+            before_crest > 0.5,
+            "expected near crest, got {before_crest}"
+        );
+
+        // Enable second partial with equal amplitude; first sample must NOT drop by 50%!
+        let mut two = one;
+        two.count = 2;
+        two.partials[1] = Partial {
+            frequency: 880.0,
+            amplitude: 1.0,
+            phase: 0.0,
+            decay_rate: 0.0,
+        };
+        assert!(bank.load_partials(two));
+        let mut next_l = [0.0_f32; 16];
+        let mut next_r = [0.0_f32; 16];
+        bank.process_planar(None, [&mut next_l, &mut next_r]);
+        let step = (next_l[0] - before_crest).abs();
+        assert!(
+            step < 0.05,
+            "enabling second partial at crest stepped by {step} (before={before_crest}, after={})",
+            next_l[0]
+        );
     }
 }

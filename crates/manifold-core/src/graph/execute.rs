@@ -2288,6 +2288,15 @@ impl ExecutionPlan {
         frames: usize,
         transport_span: TransportSpan,
     ) -> SpanContext<'a, 'b, 'c, 'd> {
+        let mut transport = self.transport;
+        if transport_span.valid {
+            if transport_span.start_ppq.is_finite() {
+                transport.ppq_position = transport_span.start_ppq;
+            }
+            if transport_span.start_bpm.is_finite() && transport_span.start_bpm > 0.0 {
+                transport.tempo_bpm = transport_span.start_bpm;
+            }
+        }
         SpanContext {
             nodes: self.nodes.as_mut_ptr(),
             scratch_headers: self.scratch_pool.as_mut_ptr(),
@@ -2301,7 +2310,7 @@ impl ExecutionPlan {
             demand_active: self.demand_active.as_ptr(),
             max_frames: self.max_frames,
             sample_rate: self.sample_rate,
-            transport: self.transport,
+            transport,
             transport_span,
             idle_sleep: self.idle_sleep,
             input,

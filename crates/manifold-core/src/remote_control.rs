@@ -119,6 +119,11 @@ pub struct LinkClock {
     beat: f64,
     playing: bool,
     synced: bool,
+    has_host_anchor: bool,
+    last_beat_idx: i64,
+    last_bar_idx: i64,
+    pending_beat_tick: bool,
+    pending_bar_tick: bool,
     bias: f64,
     last: LinkClockFrame,
 }
@@ -136,6 +141,11 @@ impl LinkClock {
             beat: 0.0,
             playing: false,
             synced: false,
+            has_host_anchor: false,
+            last_beat_idx: 0,
+            last_bar_idx: 0,
+            pending_beat_tick: false,
+            pending_bar_tick: false,
             bias: 0.0,
             last: LinkClockFrame::default(),
         };
@@ -161,6 +171,11 @@ impl LinkClock {
     }
 
     pub fn reset(&mut self) {
+        self.has_host_anchor = false;
+        self.last_beat_idx = self.beat.floor() as i64;
+        self.last_bar_idx = (self.beat / f64::from(self.quantum)).floor() as i64;
+        self.pending_beat_tick = false;
+        self.pending_bar_tick = false;
         self.last = LinkClockFrame::default();
     }
 
@@ -177,13 +192,37 @@ impl LinkClock {
         if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
             self.tempo = transport.tempo_bpm.clamp(20.0, 999.0);
         }
-        if transport.ppq_position.is_finite() {
-            self.beat = transport.ppq_position;
-        }
-        self.playing = transport.playing;
         if transport.time_sig_num > 0 {
             self.quantum = f32::from(transport.time_sig_num).clamp(1.0, 16.0);
         }
+        let quantum = f64::from(self.quantum);
+        if transport.ppq_position.is_finite() {
+            let next_beat = transport.ppq_position;
+            let next_beat_idx = next_beat.floor() as i64;
+            let next_bar_idx = (next_beat / quantum).floor() as i64;
+            let delta = next_beat - self.beat;
+            if self.has_host_anchor && transport.playing && delta.abs() < 0.5 {
+                // Preserve exact integer beat/bar crossings that land on a block
+                // or event-split boundary without double-firing when the previous
+                // sub-span already crossed the boundary.
+                if next_beat_idx > self.last_beat_idx {
+                    self.pending_beat_tick = true;
+                    self.last_beat_idx = next_beat_idx;
+                }
+                if next_bar_idx > self.last_bar_idx {
+                    self.pending_bar_tick = true;
+                    self.last_bar_idx = next_bar_idx;
+                }
+            } else {
+                self.last_beat_idx = next_beat_idx;
+                self.last_bar_idx = next_bar_idx;
+                self.pending_beat_tick = false;
+                self.pending_bar_tick = false;
+            }
+            self.beat = next_beat;
+            self.has_host_anchor = true;
+        }
+        self.playing = transport.playing;
     }
 
     pub fn event(&mut self, event: EventKind) {
@@ -206,6 +245,10 @@ impl LinkClock {
                 let error = beat - self.beat;
                 if !self.synced || error.abs() > 0.5 {
                     self.beat = beat;
+                    self.last_beat_idx = beat.floor() as i64;
+                    self.last_bar_idx = (beat / f64::from(self.quantum)).floor() as i64;
+                    self.pending_beat_tick = false;
+                    self.pending_bar_tick = false;
                     self.bias = 0.0;
                     self.synced = true;
                 } else {
@@ -226,10 +269,27 @@ impl LinkClock {
 
     pub fn process_sample(&mut self) -> LinkClockFrame {
         let quantum = f64::from(self.quantum);
-        let before = self.beat;
-        self.beat += self.tempo / 60.0 / self.sample_rate;
-        let beat_tick = before.floor() != self.beat.floor();
-        let bar_tick = (before / quantum).floor() != (self.beat / quantum).floor();
+        let should_advance = !self.has_host_anchor || self.synced || self.playing;
+        let (beat_tick, bar_tick) = if should_advance {
+            self.beat += self.tempo / 60.0 / self.sample_rate;
+            let after_beat_idx = self.beat.floor() as i64;
+            let after_bar_idx = (self.beat / quantum).floor() as i64;
+            let b_tick = self.pending_beat_tick || after_beat_idx > self.last_beat_idx;
+            let r_tick = self.pending_bar_tick || after_bar_idx > self.last_bar_idx;
+            if after_beat_idx > self.last_beat_idx {
+                self.last_beat_idx = after_beat_idx;
+            }
+            if after_bar_idx > self.last_bar_idx {
+                self.last_bar_idx = after_bar_idx;
+            }
+            self.pending_beat_tick = false;
+            self.pending_bar_tick = false;
+            (b_tick, r_tick)
+        } else {
+            self.pending_beat_tick = false;
+            self.pending_bar_tick = false;
+            (false, false)
+        };
         let within = self.beat.rem_euclid(quantum);
         self.last = LinkClockFrame {
             phase: (within / quantum) as f32,
@@ -352,5 +412,74 @@ mod tests {
             value: 0.0,
         });
         assert_eq!(node.process_sample().playing, 0.0);
+    }
+
+    #[test]
+    fn link_clock_host_transport_is_partition_and_split_invariant() {
+        // 48 kHz @ 120 BPM = 24_000 samples/beat; 8 beats = 192_000 samples.
+        let sr = 48_000.0_f64;
+        let total_frames = 192_000usize;
+        for block_size in [32usize, 64, 128, 512] {
+            let mut node = LinkClock::new(sr as f32, [4.0]);
+            let mut beats = 0u32;
+            let mut bars = 0u32;
+            let mut pos = 0usize;
+            while pos < total_frames {
+                let n = block_size.min(total_frames - pos);
+                let ppq = (pos as f64 / sr) * 2.0; // 120 BPM = 2 beats/sec
+                node.apply_host_transport(crate::TransportState {
+                    valid: true,
+                    playing: true,
+                    tempo_bpm: 120.0,
+                    ppq_position: ppq,
+                    bar_start_ppq: (ppq / 4.0).floor() * 4.0,
+                    time_sig_num: 4,
+                    time_sig_den: 4,
+                });
+                for _ in 0..n {
+                    let frame = node.process_sample();
+                    beats += frame.beat as u32;
+                    bars += frame.bar as u32;
+                }
+                pos += n;
+            }
+            // Final boundary anchor at exact beat 8.0 triggers the 8th beat / 2nd bar.
+            node.apply_host_transport(crate::TransportState {
+                valid: true,
+                playing: true,
+                tempo_bpm: 120.0,
+                ppq_position: 8.0,
+                bar_start_ppq: 8.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+            });
+            let f = node.process_sample();
+            beats += f.beat as u32;
+            bars += f.bar as u32;
+            assert_eq!(
+                (beats, bars),
+                (8, 2),
+                "block_size={block_size} missed or doubled pulses"
+            );
+        }
+
+        // Stopped host transport must emit zero beat/bar pulses.
+        let mut stopped = LinkClock::new(sr as f32, [4.0]);
+        for _ in 0..100 {
+            stopped.apply_host_transport(crate::TransportState {
+                valid: true,
+                playing: false,
+                tempo_bpm: 120.0,
+                ppq_position: 1.9999,
+                bar_start_ppq: 0.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+            });
+            for _ in 0..128 {
+                let frame = stopped.process_sample();
+                assert_eq!(frame.beat, 0.0);
+                assert_eq!(frame.bar, 0.0);
+            }
+        }
     }
 }

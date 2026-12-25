@@ -314,6 +314,17 @@ impl Vocoder {
 
         if self.mix <= 1e-5 && self.cur_mix <= 1e-5 {
             self.cur_mix = 0.0;
+            self.cur_level = self.level;
+            self.cur_sibilance = self.sibilance;
+            self.cur_formant_shift = self.formant_shift;
+            self.cur_bandwidth = self.bandwidth;
+            for k in 0..NUM_BANDS {
+                self.mod_bp[k].reset();
+                self.car_bp_l[k].reset();
+                self.car_bp_r[k].reset();
+                self.env[k] = 0.0;
+            }
+            self.sib_hp.reset();
             ol[..frames].copy_from_slice(&cl[..frames]);
             or[..frames].copy_from_slice(&cr[..frames]);
             return;
@@ -490,6 +501,41 @@ mod tests {
         assert!(
             rej_db < -35.0,
             "4th-order vocoder band isolation too weak: {rej_db:.1} dB"
+        );
+    }
+
+    #[test]
+    fn dry_bypass_clears_stale_envelope_before_silent_wet_reopen() {
+        let sr = 48_000.0;
+        let n = 4096usize;
+        let car: Vec<f32> = (0..n).map(|i| ((i % 100) as f32 / 50.0) - 1.0).collect();
+        let mod_sig: Vec<f32> = (0..n)
+            .map(|i| 0.8 * (2.0 * PI * 400.0 * i as f32 / sr).sin())
+            .collect();
+        let silence = vec![0.0_f32; n];
+        let mut ol = vec![0.0_f32; n];
+        let mut or = vec![0.0_f32; n];
+
+        let mut voc = Vocoder::new(sr);
+        voc.process_planar([&car, &car], Some([&mod_sig, &mod_sig]), [&mut ol, &mut or]);
+
+        // Switch fully dry (mix = 0) and run with silent modulator.
+        assert!(voc.set_parameter(PARAM_MIX, 0.0));
+        for _ in 0..8 {
+            voc.process_planar([&car, &car], Some([&silence, &silence]), [&mut ol, &mut or]);
+        }
+
+        // Reopen wet (mix = 1) with silent modulator: must stay silent (no stale burst).
+        assert!(voc.set_parameter(PARAM_MIX, 1.0));
+        voc.process_planar(
+            [&silence, &silence],
+            Some([&silence, &silence]),
+            [&mut ol, &mut or],
+        );
+        let rms = (ol.iter().map(|v| v * v).sum::<f32>() / n as f32).sqrt();
+        assert!(
+            rms < 1e-4,
+            "dry bypass leaked stale vocoder energy on reopen: rms={rms}"
         );
     }
 }
