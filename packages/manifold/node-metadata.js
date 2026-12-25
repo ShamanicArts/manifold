@@ -617,7 +617,7 @@ export const NODE_METADATA = {
   'midi-clip': {
     category: 'DAW & Mixing',
     description:
-      'Host-PPQ synced multi-bar polyphonic MIDI pattern & arrangement clip player with live note editing, swing, transpose, velocity/gate scaling, and zero stuck notes.',
+      'Host-PPQ synced MIDI pattern with swing, transpose, velocity/gate scaling and live note editing. A prepared A/B bank enables quantized patternSlot requests.',
   },
   'automation-lane': {
     category: 'DAW & Mixing',

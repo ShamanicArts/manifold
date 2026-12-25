@@ -16,6 +16,7 @@
     "./presentation": "./presentation.js",
     "./confined": "./confined-runner.js",
     "./engines": "./engines.js",
+    "./tracker": "./tracker.js",
     "./rack": "./rack.js",
     "./ui-perception": "./ui-perception.js",
     "./ui-propose": "./ui-propose.js",
@@ -58,6 +59,8 @@
     "include": [
       "device-browser.js",
       "device-browser.d.ts",
+      "tracker.js",
+      "tracker.d.ts",
       "rack.js",
       "rack.d.ts",
       "primitives.js",

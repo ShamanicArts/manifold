@@ -261,8 +261,8 @@ export interface NamedParameters {
   'bus-mixer': 'gain1' | 'gain2' | 'gain3' | 'gain4' | 'gain5' | 'gain6' | 'gain7' | 'gain8' | 'pan1' | 'pan2' | 'pan3' | 'pan4' | 'pan5' | 'pan6' | 'pan7' | 'pan8' | 'mute1' | 'mute2' | 'mute3' | 'mute4' | 'mute5' | 'mute6' | 'mute7' | 'mute8' | 'solo1' | 'solo2' | 'solo3' | 'solo4' | 'solo5' | 'solo6' | 'solo7' | 'solo8' | 'masterDb';
   /** play [int 0..1, def 0], loopMode [int 0..2, def 0], quantize [int 0..2, def 0], loopStart [0..0.99, def 0], loopEnd [0.01..1, def 1], speed [0.25..4, def 1], clipBpm [0..240, def 0], gainDb [-36..12, def 0], fadeMs [0..100, def 6], regionStartBeat [-1..1024, def -1], regionLengthBeats [0.25..1024, def 4] */
   'clip-player': 'play' | 'loopMode' | 'quantize' | 'loopStart' | 'loopEnd' | 'speed' | 'clipBpm' | 'gainDb' | 'fadeMs' | 'regionStartBeat' | 'regionLengthBeats';
-  /** play [int 0..1, def 1], lengthBeats [0.5..1024, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1] */
-  'midi-clip': 'play' | 'lengthBeats' | 'tempo' | 'swing' | 'transpose' | 'velScale' | 'gateScale' | 'preset';
+  /** play [int 0..1, def 1], lengthBeats [0.5..1024, def 4], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], velScale [0..2, def 1], gateScale [0.1..2, def 1], preset [int 0..4, def 1], patternSlot [int 0..1, def 0] */
+  'midi-clip': 'play' | 'lengthBeats' | 'tempo' | 'swing' | 'transpose' | 'velScale' | 'gateScale' | 'preset' | 'patternSlot';
   /** lengthBeats [0.5..1024, def 4], minOut [-20000..20000, def 0], maxOut [-20000..20000, def 1], tempo [40..240, def 120], smoothMs [0..100, def 4], loopEnabled [int 0..1, def 1], preset [int 0..5, def 3] */
   'automation-lane': 'lengthBeats' | 'minOut' | 'maxOut' | 'tempo' | 'smoothMs' | 'loopEnabled' | 'preset';
   /** resetIntegrated [int 0..1, def 0], targetLufs [-24..-6, def -14] */

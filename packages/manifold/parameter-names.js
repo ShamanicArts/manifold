@@ -1048,6 +1048,7 @@ export const PARAMETER_NAMES = {
     5: 'velScale',
     6: 'gateScale',
     7: 'preset',
+    8: 'patternSlot',
   },
   'automation-lane': {
     0: 'lengthBeats',

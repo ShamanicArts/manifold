@@ -85,6 +85,10 @@
       "types": "./engines.d.ts",
       "default": "./engines.js"
     },
+    "./tracker": {
+      "types": "./tracker.d.ts",
+      "default": "./tracker.js"
+    },
     "./rack": {
       "types": "./rack.d.ts",
       "default": "./rack.js"
@@ -240,6 +244,8 @@
   "files": [
     "device-browser.js",
     "device-browser.d.ts",
+    "tracker.js",
+    "tracker.d.ts",
     "rack.js",
     "rack.d.ts",
     "primitives.js",

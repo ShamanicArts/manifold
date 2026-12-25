@@ -6,9 +6,11 @@
 //!
 //! Runtime editing via `apply_command(opcode = 1, args)`:
 //! `args` is a packed slice of 5-float note tuples `[beat, duration, note, velocity, prob, ...]`
-//! (up to 128 notes). Built-in musical presets (`preset = 1..4`) work out of the box.
+//! (up to 1024 notes). Built-in musical presets (`preset = 1..4`) work out of the box.
 
 use manifold_node::{EventKind, TransportSpan, TransportState};
+
+mod bank;
 
 pub const PARAM_PLAY: u32 = 0;
 pub const PARAM_LENGTH_BEATS: u32 = 1;
@@ -18,6 +20,9 @@ pub const PARAM_TRANSPOSE: u32 = 4;
 pub const PARAM_VEL_SCALE: u32 = 5;
 pub const PARAM_GATE_SCALE: u32 = 6;
 pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BassGroove, 2=ChordStabs, 3=AcidArp, 4=PolyRhythm
+
+/// A/B request for a prepared pattern bank. A request matching the playing slot cancels.
+pub const PARAM_PATTERN_SLOT: u32 = 8;
 
 pub const CMD_SET_NOTES: u32 = 1;
 const MAX_NOTES: usize = 1024;
@@ -53,6 +58,13 @@ pub struct MidiClip {
 
     notes: [ClipNote; MAX_NOTES],
     note_count: usize,
+    // A zero quantum selects the original single-clip path.
+    quantum: f64,
+    pattern_lengths: [f64; 2],
+    pattern_counts: [usize; 2],
+    active_pattern: usize,
+    requested_pattern: usize,
+    origin: f64,
     active: [ActiveNote; MAX_ACTIVE],
     out_queue: [EventKind; MAX_QUEUE],
     out_offsets: [usize; MAX_QUEUE],
@@ -80,6 +92,12 @@ impl MidiClip {
             preset: 1,
             notes: [ClipNote::default(); MAX_NOTES],
             note_count: 0,
+            quantum: 0.0,
+            pattern_lengths: [0.0; 2],
+            pattern_counts: [0; 2],
+            active_pattern: 0,
+            requested_pattern: 0,
+            origin: 0.0,
             active: [ActiveNote::default(); MAX_ACTIVE],
             out_queue: [EventKind::AllNotesOff; MAX_QUEUE],
             out_offsets: [0; MAX_QUEUE],
@@ -144,6 +162,8 @@ impl MidiClip {
     }
 
     pub fn load_preset(&mut self, preset: u32) {
+        self.quantum = 0.0;
+        self.origin = 0.0;
         self.note_count = 0;
         let pat: &[(f32, f32, u8, u8)] = match preset {
             // 1: Deep house / synthwave bass groove (4 beats)
@@ -224,6 +244,8 @@ impl MidiClip {
             return false;
         }
         self.preset = 0;
+        self.quantum = 0.0;
+        self.origin = 0.0;
         self.note_count = 0;
         for row in 0..row_count {
             let base = row * 5;
@@ -258,6 +280,7 @@ impl MidiClip {
         }
         match id {
             PARAM_PLAY => self.play = value >= 0.5,
+            PARAM_PATTERN_SLOT => self.requested_pattern = (value >= 0.5) as usize,
             PARAM_LENGTH_BEATS => self.length_beats = value.clamp(0.5, 1024.0),
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
@@ -281,6 +304,7 @@ impl MidiClip {
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         Some(match id {
             PARAM_PLAY => f32::from(self.play),
+            PARAM_PATTERN_SLOT => self.requested_pattern as f32,
             PARAM_LENGTH_BEATS => self.length_beats,
             PARAM_TEMPO => self.tempo_bpm,
             PARAM_SWING => self.swing,
@@ -295,6 +319,8 @@ impl MidiClip {
     pub fn reset(&mut self) {
         self.release_all_active();
         self.beat_phase = 0.0;
+        self.active_pattern = 0;
+        self.origin = 0.0;
         self.was_playing = false;
         self.span_last_ppq = 0.0;
         self.span_end_ppq = 0.0;
@@ -451,8 +477,15 @@ impl MidiClip {
         len: f64,
     ) {
         const EPS: f64 = 1e-12;
-        let count = self.note_count;
-        for index in 0..count {
+        let (first, count) = if self.quantum > 0.0 {
+            (
+                self.active_pattern * bank::SLOT_CAPACITY,
+                self.pattern_counts[self.active_pattern],
+            )
+        } else {
+            (0, self.note_count)
+        };
+        for index in first..first + count {
             let note = self.notes[index];
             let pos = self.swung_beat(note.beat).rem_euclid(len);
             if !pos.is_finite() || !upper.is_finite() {
@@ -506,14 +539,33 @@ impl MidiClip {
     pub fn process_block_with_span(
         &mut self,
         frames: usize,
-        span: TransportSpan,
+        mut span: TransportSpan,
         mut phase_out: Option<&mut [f32]>,
     ) {
         if !span.valid {
-            self.process_block(frames, TransportState::inactive(), phase_out);
+            if self.quantum == 0.0 {
+                self.process_block(frames, TransportState::inactive(), phase_out);
+                return;
+            }
+            // Banks need an absolute free-running clock so a five-step loop
+            // does not move a launch grid that spans a different duration.
+            span = TransportState {
+                valid: true,
+                playing: true,
+                tempo_bpm: f64::from(self.tempo_bpm),
+                ppq_position: self.span_end_ppq,
+                ..TransportState::inactive()
+            }
+            .to_span(frames, f64::from(self.sample_rate));
+        }
+        if frames == 0 {
             return;
         }
-        let len = (self.length_beats as f64).max(0.5);
+        let mut len = if self.quantum > 0.0 {
+            self.pattern_lengths[self.active_pattern]
+        } else {
+            (self.length_beats as f64).max(0.5)
+        };
         if !self.play || !Self::span_is_playing(span) {
             if self.was_playing || !self.play {
                 self.release_all_active_at(0);
@@ -522,7 +574,7 @@ impl MidiClip {
             self.span_has_last = false;
             if let Some(p) = phase_out {
                 let held = if span.start_ppq.is_finite() {
-                    (span.start_ppq.rem_euclid(len) / len) as f32
+                    ((span.start_ppq - self.origin).rem_euclid(len) / len) as f32
                 } else {
                     0.0
                 };
@@ -566,22 +618,52 @@ impl MidiClip {
             let is_wrap = wrap != usize::MAX && i == wrap;
             let ppq = span.ppq_at_frame(i, frames);
             let ppq = if ppq.is_finite() { ppq } else { prev_ppq };
-            if is_wrap {
+            // The first sample at or beyond a grid boundary owns it. A cold
+            // start/seek is eligible only when it lands on a boundary.
+            let mut launch = false;
+            if self.quantum > 0.0 && self.requested_pattern != self.active_pattern {
+                const EPS: f64 = 1e-12;
+                let grid = ((ppq + EPS) / self.quantum).floor() * self.quantum;
+                launch = if has_prev && !is_wrap {
+                    grid > prev_ppq + EPS
+                } else {
+                    (ppq - grid).abs() <= EPS
+                };
+                if launch {
+                    self.release_all_active_at(i);
+                    self.active_pattern = self.requested_pattern;
+                    self.origin = grid;
+                    len = self.pattern_lengths[self.active_pattern];
+                }
+            }
+            let local = if launch {
+                (ppq - self.origin).max(0.0)
+            } else {
+                ppq - self.origin
+            };
+            if launch {
+                // Include zero and any pickups within the fractional sample.
+                self.trigger_onsets_at(i, -2e-12, local, false, len);
+                prev_ppq = ppq;
+                has_prev = true;
+            } else if is_wrap {
                 self.release_all_active_at(i);
                 prev_ppq = ppq;
                 has_prev = true;
-                self.trigger_onsets_at(i, ppq, ppq, true, len);
+                self.trigger_onsets_at(i, local, local, true, len);
             } else if i == 0 && !has_prev {
                 prev_ppq = ppq;
                 has_prev = true;
-                self.trigger_onsets_at(i, ppq, ppq, true, len);
+                self.trigger_onsets_at(i, local, local, true, len);
             } else {
                 let dppq = (ppq - prev_ppq).max(0.0);
                 if dppq > 0.0 {
                     for slot_index in 0..MAX_ACTIVE {
                         if self.active[slot_index].active {
                             self.active[slot_index].remaining_beats -= dppq;
-                            if self.active[slot_index].remaining_beats <= 0.0 {
+                            if self.active[slot_index].remaining_beats
+                                <= if self.quantum > 0.0 { 1e-12 } else { 0.0 }
+                            {
                                 let note = self.active[slot_index].note;
                                 if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
                                     self.active[slot_index].active = false;
@@ -590,13 +672,13 @@ impl MidiClip {
                         }
                     }
                 }
-                self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
+                self.trigger_onsets_at(i, prev_ppq - self.origin, local, false, len);
                 prev_ppq = ppq;
             }
             if let Some(p) = phase_out.as_deref_mut()
                 && i < p.len()
             {
-                let phase = (ppq.rem_euclid(len) / len) as f32;
+                let phase = (local.rem_euclid(len) / len) as f32;
                 p[i] = if phase.is_finite() { phase } else { 0.0 };
             }
         }
@@ -614,6 +696,8 @@ impl MidiClip {
         self.span_has_last = true;
     }
 
+    /// Legacy block-rate command-1 processor. For prepared A/B banks use
+    /// `process_block_with_span`, passing `TransportSpan::inactive()` for free run.
     pub fn process_block(
         &mut self,
         frames: usize,
