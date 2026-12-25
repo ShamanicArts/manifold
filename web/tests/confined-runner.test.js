@@ -107,6 +107,28 @@ test('confined JS and erasable TS poly devices lower to the native project and r
     }
   }));
 
+test('confined typed PCM matches native project bytes across the first encoding chunk', () =>
+  withScratch(async (scratch) => {
+    const source = `import { createInstrument, sampleSlicer } from '@shamanicarts/manifold';
+const d = createInstrument({ id: 'pcm', name: 'PCM' });
+const pcm = new Float32Array(2048);
+for (let i = 0; i < pcm.length; i++) pcm[i] = ((i % 59) - 29) / 32;
+const slicer = d.add('bank', sampleSlicer, { sliceCount: 1 })
+  .sample(pcm, { rate: 12000, label: 'Typed stereo' });
+d.chain(d.inputs.midi, slicer, d.outputs.audio);
+export default d;`;
+    const confined = await runConfinedDevice(source, { typescript: false, timeoutMs: 10000 });
+    assert.equal(confined.ok, true, JSON.stringify(confined.error));
+    const native = await nativeProject(scratch, 'pcm.js', source);
+    assert.equal(confined.project.assets[0].frames, 1024);
+    assert.deepEqual(confined.project.assets, native.assets);
+    const take = await renderDevice(confined.project, {
+      seconds: 0.1,
+      notes: [{ note: 60, velocity: 99, start: 0, duration: 0.08 }],
+    });
+    assert.ok(take.stats.peak > 0.1);
+  }));
+
 test('a top-level return works as well as export default, and console output comes back', async () => {
   const result = await runConfinedDevice(
     `import { createEffect, svf } from '@shamanicarts/manifold';

@@ -38,7 +38,17 @@ function rememberPayload(payload) {
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
-const HAS_UINT8_TO_BASE64 = typeof Uint8Array.prototype.toBase64 === 'function';
+// Interpreters can expose the typed-array prototype method without
+// implementing it on their views. Exercise a single byte before selecting
+// the fast path instead of swallowing errors while encoding real data.
+const HAS_UINT8_TO_BASE64 = (() => {
+  if (typeof Uint8Array.prototype.toBase64 !== 'function') return false;
+  try {
+    return new Uint8Array([0]).toBase64() === 'AA==';
+  } catch {
+    return false;
+  }
+})();
 const HAS_UINT8_FROM_BASE64 = typeof Uint8Array.fromBase64 === 'function';
 
 function encodedBytes(bytes) {
