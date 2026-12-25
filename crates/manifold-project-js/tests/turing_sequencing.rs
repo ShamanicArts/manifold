@@ -365,3 +365,271 @@ fn turing_invalid_lock_fixture_refused() {
         "expected PackageError::Project, got {err:?}"
     );
 }
+
+fn capture_partitioned_turing(
+    pkg_bytes: &[u8],
+    registry: &Arc<NodeRegistry>,
+    play_frames: usize,
+    partition: &[usize],
+    pre_roll_evolving_frames: usize,
+) -> (Vec<CapturedMidi>, Vec<f32>) {
+    let pkg = ProjectPackage::parse_with_registry(pkg_bytes, registry).expect("parse pkg");
+    let project = NativeProject::parse_with_registry(pkg.state(), registry).expect("parse proj");
+    let play_slot = host_slot_for_path(pkg.state(), "/play");
+    let lock_slot = host_slot_for_path(pkg.state(), "/lock");
+    let slots = host_slots(&project, HostSurface::Exported);
+    let play_param = slots[&(play_slot as usize)].unwrap();
+    let lock_param = slots[&(lock_slot as usize)].unwrap();
+    let max_block = partition.iter().copied().max().unwrap_or(BLOCK_FRAMES);
+    let mut prepared = project
+        .prepare_patchable_with_state(SAMPLE_RATE, max_block)
+        .expect("prepare partitioned turing");
+
+    let mut out_planar = vec![0.0f32; max_block * 2];
+
+    // Optional deterministic pre-roll at lock=0.0 to advance internal (rng, reg) seed state
+    // away from factory (0xFACE_B00C, 0b1011_0100_1101_0010), followed by reset_processing()
+    // which zeroes beat_phase/last_step while preserving the new (rng, reg) seed!
+    if pre_roll_evolving_frames > 0 {
+        let mut pre_pos = 0usize;
+        let mut pre_idx = 0usize;
+        while pre_pos < pre_roll_evolving_frames {
+            let chunk = BLOCK_FRAMES.min(pre_roll_evolving_frames - pre_pos);
+            let auto = if pre_idx == 0 {
+                vec![TimedAutomation {
+                    offset: 0,
+                    id: u64::from(HOST_SLOT_BASE) + u64::from(lock_slot),
+                    normalized: lock_param.to_normalized(0.0).unwrap(),
+                }]
+            } else {
+                Vec::new()
+            };
+            out_planar[..chunk * 2].fill(0.0);
+            prepared
+                .processor
+                .process_io_planar_host_automated(
+                    &[],
+                    &mut out_planar[..chunk * 2],
+                    chunk,
+                    chunk,
+                    &[],
+                    &auto,
+                )
+                .expect("pre-roll process");
+            pre_pos += chunk;
+            pre_idx += 1;
+        }
+        // Reset playback clock & preview voice while retaining evolved (rng, reg) seed,
+        // then restore authored lock=0.5 for the captured pass.
+        prepared.processor.reset_processing();
+        let restore_auto = vec![TimedAutomation {
+            offset: 0,
+            id: u64::from(HOST_SLOT_BASE) + u64::from(lock_slot),
+            normalized: lock_param.to_normalized(0.5).unwrap(),
+        }];
+        out_planar[..BLOCK_FRAMES * 2].fill(0.0);
+        // Apply lock restoration via reset after setting lock on a 0-step-change setup:
+        // process 1 frame with play=0 so beat_phase stays 0 and lock=0.5 takes effect cleanly.
+        let mut init_auto = restore_auto;
+        init_auto.push(TimedAutomation {
+            offset: 0,
+            id: u64::from(HOST_SLOT_BASE) + u64::from(play_slot),
+            normalized: play_param.to_normalized(0.0).unwrap(),
+        });
+        prepared
+            .processor
+            .process_io_planar_host_automated(&[], &mut out_planar[..2], 1, 1, &[], &init_auto)
+            .expect("restore lock");
+        prepared.processor.reset_processing();
+    }
+
+    let stop_tail = 512usize;
+    let total_frames = play_frames + stop_tail;
+    let mut events = Vec::new();
+    let mut pcm = Vec::with_capacity(total_frames * 2);
+    let mut pos = 0usize;
+    let mut step_idx = 0usize;
+    let mut stopped = false;
+
+    while pos < total_frames {
+        let chunk = partition[step_idx % partition.len()].min(total_frames - pos);
+        let mut auto = Vec::new();
+        if pos == 0 && pre_roll_evolving_frames > 0 {
+            auto.push(TimedAutomation {
+                offset: 0,
+                id: u64::from(HOST_SLOT_BASE) + u64::from(play_slot),
+                normalized: play_param.to_normalized(1.0).unwrap(),
+            });
+        }
+        if pos >= play_frames && !stopped {
+            stopped = true;
+            auto.push(TimedAutomation {
+                offset: 0,
+                id: u64::from(HOST_SLOT_BASE) + u64::from(play_slot),
+                normalized: play_param.to_normalized(0.0).unwrap(),
+            });
+        }
+
+        out_planar[..chunk * 2].fill(0.0);
+        prepared
+            .processor
+            .process_io_planar_host_automated(
+                &[],
+                &mut out_planar[..chunk * 2],
+                chunk,
+                chunk,
+                &[],
+                &auto,
+            )
+            .expect("process partitioned turing");
+
+        for ev in prepared.processor.midi_output_events() {
+            assert!(ev.offset < chunk);
+            events.push(CapturedMidi {
+                abs_frame: pos + ev.offset,
+                kind: ev.kind,
+            });
+        }
+        for i in 0..chunk {
+            pcm.push(out_planar[i]);
+            pcm.push(out_planar[chunk + i]);
+        }
+        pos += chunk;
+        step_idx += 1;
+    }
+
+    (events, pcm)
+}
+
+#[test]
+fn turing_fixed_seed_replay_across_host_block_partitions_with_different_seed_negative_control() {
+    let registry = full_registry();
+    // 2 bars of 16th notes @ 120 BPM = 192,000 frames = 32 steps (4 x 8-step cycles).
+    let play_frames = 192_000usize;
+    let partitions: [(&str, &[usize]); 4] = [
+        ("uniform_128", &[128]),
+        ("uniform_64", &[64]),
+        ("irregular_a", &[19, 64, 113, 29, 128, 7]),
+        ("irregular_b", &[31, 97, 53, 128]),
+    ];
+
+    let locked_bytes = patch_controls(TURING_BYTES, &[("/lock", 1.0)]);
+
+    // 1. Fixed factory seed replay across all 4 host block partitions for BOTH evolving
+    //    (`lock = 0.5`) and locked (`lock = 1.0`) modes.
+    let mut evo_ref_notes = Vec::new();
+    let mut max_frame_delta = 0usize;
+    for (mode_name, pkg_bytes) in [
+        ("evolving_lock05", TURING_BYTES),
+        ("locked_lock10", locked_bytes.as_slice()),
+    ] {
+        let (ref_ev_a, ref_pcm_a) =
+            capture_partitioned_turing(pkg_bytes, &registry, play_frames, partitions[0].1, 0);
+        let (ref_ev_b, ref_pcm_b) =
+            capture_partitioned_turing(pkg_bytes, &registry, play_frames, partitions[0].1, 0);
+        assert_eq!(ref_ev_a, ref_ev_b);
+        assert_eq!(pcm_sha256(&ref_pcm_a), pcm_sha256(&ref_pcm_b));
+        let ref_notes = verify_balance_and_extract_notes(&ref_ev_a);
+        assert_eq!(ref_notes.len(), 32, "{mode_name}: expected 32 notes");
+        let ref_frames: Vec<usize> = ref_ev_a
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::NoteOn { velocity, .. } if velocity > 0 => Some(e.abs_frame),
+                _ => None,
+            })
+            .collect();
+
+        if mode_name == "evolving_lock05" {
+            evo_ref_notes = ref_notes.clone();
+        }
+
+        for &(label, part) in &partitions[1..] {
+            let (ev1, pcm1) =
+                capture_partitioned_turing(pkg_bytes, &registry, play_frames, part, 0);
+            let (ev2, pcm2) =
+                capture_partitioned_turing(pkg_bytes, &registry, play_frames, part, 0);
+            // Within each partition, repeated fixed-seed runs are 100% bit-exact.
+            assert_eq!(ev1, ev2, "{mode_name}/{label}: repeated MIDI must match");
+            assert_eq!(
+                pcm_sha256(&pcm1),
+                pcm_sha256(&pcm2),
+                "{mode_name}/{label}: repeated preview PCM must be bit-exact"
+            );
+
+            // Across partitions, exact (note, velocity) sequence MUST match 32/32!
+            let notes = verify_balance_and_extract_notes(&ev1);
+            assert_eq!(
+                notes, ref_notes,
+                "{mode_name}/{label}: fixed-seed note/velocity sequence must be invariant across host block partitions"
+            );
+
+            let on_frames: Vec<usize> = ev1
+                .iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::NoteOn { velocity, .. } if velocity > 0 => Some(e.abs_frame),
+                    _ => None,
+                })
+                .collect();
+            for (&a, &b) in ref_frames.iter().zip(&on_frames) {
+                max_frame_delta = max_frame_delta.max(a.abs_diff(b));
+            }
+        }
+    }
+    assert!(
+        max_frame_delta <= BLOCK_FRAMES,
+        "block-boundary step quantization delta must stay <= {BLOCK_FRAMES} frames, got {max_frame_delta}"
+    );
+
+    // 2. Different-seed negative control:
+    //    `manifold/turing-machine` initializes a fixed factory seed (`0xFACE_B00C` /
+    //    `0b1011_0100_1101_0010`) with no public seed parameter; advancing internal `(rng, reg)`
+    //    by 1 bar (96,000 frames) at `lock = 0.0` then calling `reset_processing()` establishes
+    //    a genuinely different internal PRNG/register seed state!
+    let (diff_ev_128, _) = capture_partitioned_turing(
+        TURING_BYTES,
+        &registry,
+        play_frames,
+        partitions[0].1,
+        96_000,
+    );
+    let (diff_ev_irreg, _) = capture_partitioned_turing(
+        TURING_BYTES,
+        &registry,
+        play_frames,
+        partitions[2].1,
+        96_000,
+    );
+    let diff_notes_128 = verify_balance_and_extract_notes(&diff_ev_128);
+    let diff_notes_irreg = verify_balance_and_extract_notes(&diff_ev_irreg);
+    assert_eq!(diff_notes_128.len(), 32);
+    assert_eq!(
+        diff_notes_128, diff_notes_irreg,
+        "different-seed run must itself replay identically across host block partitions"
+    );
+    let differing_steps = evo_ref_notes
+        .iter()
+        .zip(&diff_notes_128)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        differing_steps >= 12,
+        "different internal seed must diverge strongly from factory seed ({differing_steps}/32 steps differed)"
+    );
+
+    // 3. Second negative control: altering register length (`length = 12` vs `8`) produces
+    //    a distinct evolving sequence while also remaining partition-invariant.
+    let len12_bytes = patch_controls(TURING_BYTES, &[("/length", 12.0)]);
+    let (len12_128, _) =
+        capture_partitioned_turing(&len12_bytes, &registry, play_frames, partitions[0].1, 0);
+    let (len12_irreg, _) =
+        capture_partitioned_turing(&len12_bytes, &registry, play_frames, partitions[2].1, 0);
+    let len12_notes_128 = verify_balance_and_extract_notes(&len12_128);
+    let len12_notes_irreg = verify_balance_and_extract_notes(&len12_irreg);
+    assert_eq!(len12_notes_128, len12_notes_irreg);
+    assert_ne!(len12_notes_128, evo_ref_notes);
+
+    println!(
+        "[#67-verify-seed-partitions] PASS turing_sha={} | partitions=4 (128,64,irreg_a,irreg_b) modes=lock05+lock10 notes=32/32_exact max_frame_delta={max_frame_delta} | neg_diff_seed_differing={differing_steps}/32 neg_diff_seed_partition_exact=true",
+        sha256_hex(TURING_BYTES)
+    );
+}
