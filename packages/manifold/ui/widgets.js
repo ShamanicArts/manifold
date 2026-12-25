@@ -1327,13 +1327,21 @@ export function mountKnob(element, spec = {}) {
   });
   on(element, 'dblclick', () => setValue(defaultValue, true));
   on(element, 'keydown', (e) => {
-    const inc = (step || (max - min) / 50) * (e.shiftKey ? 0.2 : 1);
-    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+    const dir =
+      e.key === 'ArrowUp' || e.key === 'ArrowRight'
+        ? 1
+        : e.key === 'ArrowDown' || e.key === 'ArrowLeft'
+          ? -1
+          : 0;
+    if (dir !== 0) {
       e.preventDefault();
-      setValue(value + inc, true);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setValue(value - inc, true);
+      if (logarithmic) {
+        const normStep = e.altKey ? 0.002 : e.shiftKey ? 0.1 : 0.01;
+        setValue(fromNorm(toNorm(value) + dir * normStep), true);
+      } else {
+        const inc = (step || (max - min) / 50) * (e.altKey ? 0.2 : e.shiftKey ? 0.2 : 1);
+        setValue(value + dir * inc, true);
+      }
     } else if (e.key === 'PageUp') {
       e.preventDefault();
       setValue(fromNorm(toNorm(value) + 0.1), true);

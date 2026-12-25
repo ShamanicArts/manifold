@@ -11,6 +11,7 @@ import {
 } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';
 import { lowerDevice, deviceControlPath } from './device.js';
+import { MAX_MOD_ROUTES, preflightModRouteSlots } from './device-modulation.js';
 
 const fail = (message, details) => {
   throw new GraphContractError('invalid-control', message, details);
@@ -109,7 +110,8 @@ export class BrowserDeviceHost {
   #modSourceByKey = new Map();
   #modRoutes = new Map();
   #modRoutesSnapshot = Object.freeze([]);
-  #modSlotOwners = new Array(256).fill(null);
+  #maxModRoutes = MAX_MOD_ROUTES;
+  #modSlotOwners = new Array(MAX_MOD_ROUTES).fill(null);
   #modPreview = null;
   #modTelemetryActive = undefined;
   #polyTargetsByPath = new Map();
@@ -118,6 +120,14 @@ export class BrowserDeviceHost {
 
   constructor(context, options = {}) {
     this.#context = context;
+    if (options.maxModRoutes !== undefined) {
+      const limit = Number(options.maxModRoutes);
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MOD_ROUTES) {
+        fail(`maxModRoutes must be an integer in [1, ${MAX_MOD_ROUTES}]`);
+      }
+      this.#maxModRoutes = limit;
+      this.#modSlotOwners = new Array(limit).fill(null);
+    }
     // Both modes load manifold-node-v1 packs and `modules` dynamically, so the
     // choice depends only on whether shared memory is available.
     const execution =
@@ -641,17 +651,7 @@ export class BrowserDeviceHost {
   }
 
   #allocModSlots(id, count, reuseSlots = []) {
-    const slots = [];
-    for (const s of reuseSlots) {
-      if (slots.length < count && this.#modSlotOwners[s] === id) slots.push(s);
-    }
-    for (let s = 0; s < 256 && slots.length < count; s++) {
-      if (this.#modSlotOwners[s] === null) slots.push(s);
-    }
-    if (slots.length < count) {
-      fail('Exceeded the 256 active modulation route slots');
-    }
-    return slots;
+    return preflightModRouteSlots(this.#modSlotOwners, id, count, reuseSlots, this.#maxModRoutes);
   }
 
   async #applyRawModRoutes(rawRoutes) {
@@ -684,13 +684,14 @@ export class BrowserDeviceHost {
       typeof route.id === 'string' && route.id.trim()
         ? route.id.trim()
         : `${srcMeta.key}->${dstMeta.name}`;
-    const existing = this.#modRoutes.get(id);
-    const slots = this.#allocModSlots(id, dstMeta.targets.length, existing?.slots ?? []);
     const amount = Number(route.amount ?? 0);
     if (!Number.isFinite(amount) || Math.abs(amount) > 4) {
       fail(`Invalid modulation amount ${route.amount}; expected [-4, 4]`);
     }
     const power = Number(route.power ?? 0);
+    if (!Number.isFinite(power) || Math.abs(power) > 4) {
+      fail(`Invalid modulation power ${route.power}; expected [-4, 4]`);
+    }
     const scale = route.scale === 'log' ? 'log' : 'linear';
     const bipolar = Boolean(route.bipolar);
     const stereo = Boolean(route.stereo);
@@ -698,21 +699,21 @@ export class BrowserDeviceHost {
     const min = Number.isFinite(route.min) ? route.min : dstMeta.min;
     const max = Number.isFinite(route.max) ? route.max : dstMeta.max;
     const auxAmount = Number.isFinite(route.auxAmount) ? route.auxAmount : 1;
-
-    // Release any extra slots if this route shrunk.
-    if (existing) {
-      for (const oldSlot of existing.slots) {
-        if (!slots.includes(oldSlot)) {
-          this.#modSlotOwners[oldSlot] = null;
-          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [oldSlot]);
-        }
-      }
+    if (Math.abs(auxAmount) > 4) {
+      fail(`Invalid modulation auxAmount ${route.auxAmount}; expected [-4, 4]`);
     }
 
-    const concreteRoutes = [];
-    const cmds = dstMeta.targets.map((target, idx) => {
+    // Atomic slot-budget preflight before mutating any ownership or sending any
+    // host commands: an over-budget polyphonic route fails cleanly with the
+    // previous patch untouched.
+    const existing = this.#modRoutes.get(id);
+    const slots = this.#allocModSlots(id, dstMeta.targets.length, existing?.slots ?? []);
+    const existingSlotSet = new Set(existing?.slots ?? []);
+    const newlyAllocatedSlots = slots.filter((s) => !existingSlotSet.has(s));
+    const shrunkSlots = existing ? existing.slots.filter((s) => !slots.includes(s)) : [];
+
+    const concreteRoutes = dstMeta.targets.map((target, idx) => {
       const slot = slots[idx];
-      this.#modSlotOwners[slot] = id;
       const srcSlot =
         dstMeta.isPoly && srcMeta.voiceSlots && srcMeta.voiceSlots[idx] !== undefined
           ? srcMeta.voiceSlots[idx]
@@ -722,7 +723,7 @@ export class BrowserDeviceHost {
           ? auxMeta.voiceSlots[idx]
           : auxMeta.slot
         : undefined;
-      const concrete = {
+      return {
         slot,
         id,
         srcKey: srcMeta.key,
@@ -740,17 +741,43 @@ export class BrowserDeviceHost {
         max,
         ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
       };
-      concreteRoutes.push(concrete);
-      return this.#host.sendNodeCommand(
-        0,
-        GRAPH_CMD.MOD_SET_ROUTE,
-        encodeModRouteCommand({ ...concrete, active: true }),
-      );
     });
-    const results = await Promise.all(cmds);
+
+    let results;
+    try {
+      results = await Promise.all(
+        concreteRoutes.map((concrete) =>
+          this.#host.sendNodeCommand(
+            0,
+            GRAPH_CMD.MOD_SET_ROUTE,
+            encodeModRouteCommand({ ...concrete, active: true }),
+          ),
+        ),
+      );
+    } catch (err) {
+      await this.#rollbackModRoute(newlyAllocatedSlots, existing);
+      throw err;
+    }
     if (!results.every(Boolean)) {
+      await this.#rollbackModRoute(newlyAllocatedSlots, existing);
       fail(`Rust engine rejected modulation route "${id}"`);
     }
+
+    // Release any extra slots only after the replacement batch succeeded.
+    if (shrunkSlots.length) {
+      await Promise.all(
+        shrunkSlots.map((oldSlot) =>
+          this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [oldSlot]),
+        ),
+      );
+      for (const oldSlot of shrunkSlots) {
+        this.#modSlotOwners[oldSlot] = null;
+      }
+    }
+    for (const slot of slots) {
+      this.#modSlotOwners[slot] = id;
+    }
+
     const stored = {
       id,
       src: srcMeta.key,
@@ -777,6 +804,31 @@ export class BrowserDeviceHost {
     }
     this.#publishModRoutes();
     return this.#modRoutesSnapshot.find((r) => r.id === id);
+  }
+
+  async #rollbackModRoute(newlyAllocatedSlots, existing) {
+    const cleanup = [];
+    for (const slot of newlyAllocatedSlots) {
+      cleanup.push(
+        this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]).catch(() => false),
+      );
+    }
+    if (existing?.concreteRoutes?.length) {
+      for (const concrete of existing.concreteRoutes) {
+        cleanup.push(
+          this.#host
+            .sendNodeCommand(
+              0,
+              GRAPH_CMD.MOD_SET_ROUTE,
+              encodeModRouteCommand({ ...concrete, active: true }),
+            )
+            .catch(() => false),
+        );
+      }
+    }
+    if (cleanup.length) {
+      await Promise.all(cleanup);
+    }
   }
 
   /** Add or update a live additive modulation route (auto-expands across poly() voices). */
@@ -832,11 +884,13 @@ export class BrowserDeviceHost {
     const existing = this.#modRoutes.get(id);
     if (!existing) return false;
     await Promise.all(
-      existing.slots.map((slot) => {
-        this.#modSlotOwners[slot] = null;
-        return this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]);
-      }),
+      existing.slots.map((slot) =>
+        this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]),
+      ),
     );
+    for (const slot of existing.slots) {
+      this.#modSlotOwners[slot] = null;
+    }
     this.#modRoutes.delete(id);
     if (this.#modPreview?.id === id) this.#modPreview = null;
     this.#syncSessionModulation();

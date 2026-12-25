@@ -28,7 +28,10 @@ export type BrowserDeviceOptions = Pick<
   | 'preparedWorkletUrl'
   | 'preparedCompilerUrl'
   | 'onDiagnostic'
->;
+> & {
+  /** Optional upper bound on active concrete modulation route slots (1..=256). */
+  maxModRoutes?: number;
+};
 
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
  *  and automatically falls back to AudioWorklet execution in non-isolated pages/iframes. */

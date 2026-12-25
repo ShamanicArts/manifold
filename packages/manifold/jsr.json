@@ -149,6 +149,8 @@
       "fx-engines.d.ts",
       "modulation-engines.js",
       "modulation-engines.d.ts",
+      "spectral-engines.js",
+      "spectral-engines.d.ts",
       "synth-engines.js",
       "audio-routing.js",
       "device-midi.js",

@@ -118,6 +118,9 @@ export {
   createChorusEngine,
   createFlangerEngine,
   createTimeScrubEngine,
+  createVocoderEngine,
+  createFilterBankEngine,
+  createHarmonicShifterEngine,
   REVERB_PRESETS,
   DELAY_PRESETS,
   WAVETABLE_SYNTH_PRESETS,
@@ -132,5 +135,8 @@ export {
   CHORUS_PRESETS,
   FLANGER_PRESETS,
   TIME_SCRUB_PRESETS,
+  VOCODER_PRESETS,
+  FILTER_BANK_PRESETS,
+  HARMONIC_SHIFTER_PRESETS,
 } from './engines.js';
 export { createRack } from './rack.js';
