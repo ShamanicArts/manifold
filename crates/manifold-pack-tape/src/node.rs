@@ -116,6 +116,10 @@ impl CustomNode for TapeDeckNode {
         }
     }
 
+    fn reset(&mut self) {
+        self.deck.reset_processing();
+    }
+
     fn tail_samples(&self) -> Option<u32> {
         None
     }
@@ -337,6 +341,64 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
 mod tests {
     use super::*;
     use manifold_node::node_abi::ModuleHost;
+
+    #[test]
+    fn reset_rewinds_the_loaded_reel_and_discards_scrub_and_capture_history() {
+        let mut host = ModuleHost::new();
+        host.ensure_init(|r| register_all(r).unwrap());
+        let handle = host.create(
+            "manifold/tape-deck",
+            r#"{"tracks":1,"captureSeconds":1}"#,
+            48_000.0,
+            256,
+        );
+        assert_ne!(handle, 0);
+        let frames = 2048;
+        let data = host.resource_buffer(3 + frames * 2);
+        let pcm = unsafe { std::slice::from_raw_parts_mut(data, 3 + frames * 2) };
+        pcm[..3].copy_from_slice(&[48_000.0, 0.125, 0.7]);
+        for (i, sample) in pcm[3..].iter_mut().enumerate() {
+            *sample = (i as f32 * 0.37).sin() * 0.5;
+        }
+        assert_eq!(
+            host.receive_resource(handle, 0, resource::STEREO_PCM, 3, frames * 2),
+            1
+        );
+        assert_eq!(host.set_parameter(handle, PARAM_SPEED, -0.75), 1);
+        assert_eq!(host.set_parameter(handle, PARAM_BPM, 132.0), 1);
+        assert_eq!(host.apply_command(handle, command::PLAY, 0), 1);
+        let render = |host: &mut ModuleHost| {
+            assert_eq!(host.process(handle, 256), 1);
+            unsafe { std::slice::from_raw_parts(host.output_ptr(handle, 0, 0), 256).to_vec() }
+        };
+        let initial = render(&mut host);
+        assert!(initial.iter().any(|s| s.abs() > 0.1));
+        assert_eq!(host.apply_command(handle, command::FIRST_LOOP_START, 0), 1);
+        assert_eq!(host.apply_command(handle, command::SCRUB_START, 0), 1);
+        unsafe {
+            *host.resource_buffer(1) = 1.5;
+        }
+        assert_eq!(host.apply_command(handle, command::SCRUB_VELOCITY, 1), 1);
+        for _ in 0..40 {
+            render(&mut host);
+        }
+        assert!(host.meter(handle, 4) > 1.0);
+        assert!(host.meter(handle, 5) > 0.1);
+        assert!(host.meter(handle, 10) > 0.0);
+
+        host.reset(handle);
+        for meter in [0, 3, 4, 5, 10, 14] {
+            assert_eq!(host.meter(handle, meter), 0.0, "meter {meter}");
+        }
+        assert_eq!(host.meter(handle, 2), 1.0);
+        assert_eq!(host.meter(handle, 6), 0.125);
+        assert_eq!(host.parameter_target(handle, PARAM_SPEED), -0.75);
+        assert_eq!(host.parameter_target(handle, PARAM_BPM), 132.0);
+        assert_eq!(render(&mut host), initial);
+        assert_eq!(host.apply_command(handle, command::PAUSE, 0), 1);
+        host.reset(handle);
+        assert!(render(&mut host).iter().all(|s| *s == 0.0));
+    }
 
     #[test]
     fn tape_deck_node_plays_a_reel_loaded_through_the_resource_port() {
