@@ -293,7 +293,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         mount: "mountKnob",
         kind: "parameter",
         category: "control",
-        description: "Rotary arc dial knob with double-click reset and fine drag",
+        description: "270° rotary potentiometer knob or 360° continuous rotary encoder (mode: 'encoder') with double-click reset and fine drag",
     },
     WidgetCatalogEntry {
         id: "fader",
@@ -342,7 +342,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         mount: "mountDonut",
         kind: "parameter",
         category: "looper",
-        description: "Circular radial loop ring and progress donut control",
+        description: "Circular looper playhead and waveform ring (looper-only — never use as a rotary knob or encoder; use knob with mode: 'encoder' for 360° rotary encoders)",
     },
     WidgetCatalogEntry {
         id: "button",

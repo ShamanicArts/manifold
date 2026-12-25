@@ -54,7 +54,9 @@ export default dev;
   assert.ok(codes.has('crowded-row'), 'should catch 5-control mixed fader/knob row');
   assert.ok(codes.has('graph-node-budget'), 'should catch oversized live graph');
   assert.ok(codes.has('orphaned-controls'), 'should catch orphaned controls outside present()');
-  assert.ok(codes.has('donut-as-knob'), 'should catch loop donut misused as a rotary knob');
+  const donutIssue = report.issues.find((i) => i.code === 'donut-as-knob');
+  assert.ok(donutIssue, 'should catch loop donut misused as a rotary knob');
+  assert.equal(donutIssue.severity, 'error', 'donut-as-knob must be a hard error');
 });
 
 test('all 21 workbench presets compile cleanly and pass inspectDeviceSource with zero smells', async () => {

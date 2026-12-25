@@ -965,3 +965,72 @@ test('PC-053: mountSpectrum supports narrow tick decimation, role="reference", p
     dom.restore();
   }
 });
+
+test('mountKnob mode="encoder" renders full 360-degree sweep, wraps endlessly when wrap=true, emits onDelta, and toggles mode cleanly', () => {
+  const dom = installRecordingDom();
+  try {
+    const root = dom.createElement('div');
+    dom.body.append(root);
+    applyTheme(root, 'manifold-slate');
+
+    const captured = [];
+    const unregister = registerControlStyle('knob', 'probe-encoder', (_ctx, state) => {
+      captured.push({
+        mode: state.mode,
+        startAngle: state.startAngle,
+        sweepAngle: state.sweepAngle,
+        pointerAngle: state.pointerAngle,
+        wrap: state.wrap,
+        detents: state.detents,
+        turns: state.turns,
+      });
+    });
+
+    const el = dom.createElement('div');
+    root.append(el);
+    const deltas = [];
+    const knob = mountKnob(el, {
+      label: 'Phase',
+      min: 0,
+      max: 360,
+      step: 30,
+      value: 330,
+      mode: 'encoder',
+      wrap: true,
+      detents: 12,
+      turns: 1,
+      variant: 'probe-encoder',
+      onDelta: (d, v) => deltas.push([d, v]),
+    });
+
+    assert.equal(el.dataset.mfKnobMode, 'encoder');
+    const first = captured.at(-1);
+    assert.equal(first.mode, 'encoder');
+    assert.ok(Math.abs(first.startAngle - -Math.PI * 0.5) < 1e-6);
+    assert.ok(Math.abs(first.sweepAngle - Math.PI * 2) < 1e-6);
+    assert.equal(first.wrap, true);
+    assert.equal(first.detents, 12);
+
+    // Stepping past max (330 + 30 = 360) wraps smoothly back to 0
+    el.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+    assert.equal(knob.getValue(), 0, 'encoder with wrap=true must wrap 330+30 -> 0');
+    assert.deepEqual(deltas.at(-1), [30, 0]);
+
+    // Stepping below min (0 - 30) wraps back to 330
+    el.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    assert.equal(knob.getValue(), 330, 'encoder with wrap=true must wrap 0-30 -> 330');
+    assert.deepEqual(deltas.at(-1), [-30, 330]);
+
+    // Switching back to pot mode restores 270-degree sweep and clears dataset flag
+    knob.setMode('pot');
+    assert.equal(el.dataset.mfKnobMode, undefined);
+    const potState = captured.at(-1);
+    assert.equal(potState.mode, 'pot');
+    assert.ok(Math.abs(potState.sweepAngle - Math.PI * 1.5) < 1e-6);
+
+    knob.destroy();
+    unregister();
+  } finally {
+    dom.restore();
+  }
+});

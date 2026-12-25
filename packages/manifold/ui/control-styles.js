@@ -466,6 +466,42 @@ function applyDisabledAlpha(ctx, state) {
 
 // ── Built-in 'knob' styles ───────────────────────────────────────────────────
 
+function drawEncoderDetents(
+  ctx,
+  { cx, cy, radius, detents, startAngle, activeCol, surfaceInk, disabled },
+) {
+  const count = detents > 0 ? Math.min(48, Math.max(6, detents)) : 12;
+  for (let i = 0; i < count; i++) {
+    const a = startAngle + (i / count) * Math.PI * 2;
+    const isTop = i === 0;
+    const isMajor = i % Math.max(1, Math.round(count / 4)) === 0;
+    ctx.strokeStyle =
+      isTop && !disabled ? activeCol : isMajor ? surfaceInk.muted : surfaceInk.border;
+    ctx.lineWidth = isTop ? 1.6 : isMajor ? 1.15 : 0.85;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+    ctx.lineTo(
+      cx + Math.cos(a) * (radius + (isTop ? 4.2 : isMajor ? 3 : 2)),
+      cy + Math.sin(a) * (radius + (isTop ? 4.2 : isMajor ? 3 : 2)),
+    );
+    ctx.stroke();
+  }
+}
+
+function drawEncoderCapDimple(ctx, { cx, cy, capR, angle, activeCol, surfaceInk, disabled }) {
+  const dotR = clamp(capR * 0.16, 1.8, 3.2);
+  const dist = Math.max(2, capR - dotR - 2.4);
+  const dx = cx + Math.cos(angle) * dist;
+  const dy = cy + Math.sin(angle) * dist;
+  ctx.fillStyle = disabled ? surfaceInk.dim : activeCol;
+  ctx.beginPath();
+  ctx.arc(dx, dy, dotR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = themeMod.withAlpha(surfaceInk.text, 0.4);
+  ctx.lineWidth = 0.7;
+  ctx.stroke();
+}
+
 function drawKnobDefault(ctx, state) {
   const {
     unit,
@@ -473,6 +509,9 @@ function drawKnobDefault(ctx, state) {
     hovered,
     dragging,
     disabled,
+    mode,
+    wrap,
+    detents,
     startAngle,
     sweepAngle,
     ring2,
@@ -482,6 +521,8 @@ function drawKnobDefault(ctx, state) {
     theme,
     element,
   } = state;
+  const isEncoder = mode === 'encoder';
+  const pointerAngle = state.pointerAngle ?? startAngle + unit * sweepAngle;
   const layout = computeKnobLayout(state);
   const { cx, cy, r } = layout;
   const arcW = clamp(r * 0.19, 2.5, 4.5);
@@ -490,16 +531,37 @@ function drawKnobDefault(ctx, state) {
   ctx.save();
   applyDisabledAlpha(ctx, state);
 
-  // Background 270° track
-  ctx.lineCap = 'round';
+  if (isEncoder) {
+    drawEncoderDetents(ctx, {
+      cx,
+      cy,
+      radius: r + arcW * 0.55 + 1.2,
+      detents,
+      startAngle,
+      activeCol,
+      surfaceInk,
+      disabled,
+    });
+  }
+
+  // Background track (270° pot or full 360° encoder collar)
+  ctx.lineCap = isEncoder ? 'butt' : 'round';
   ctx.strokeStyle = surfaceInk.track;
   ctx.lineWidth = arcW;
   ctx.beginPath();
   ctx.arc(cx, cy, r, startAngle, startAngle + sweepAngle);
   ctx.stroke();
 
-  // Active value arc
-  if (unit > 0.002) {
+  // Active value arc (or endless rotating comet marker when wrap=true)
+  if (isEncoder && wrap) {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = activeCol;
+    ctx.lineWidth = arcW;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, pointerAngle - 0.28, pointerAngle + 0.28);
+    ctx.stroke();
+  } else if (unit > 0.002) {
+    ctx.lineCap = isEncoder ? 'butt' : 'round';
     ctx.strokeStyle = activeCol;
     ctx.lineWidth = arcW;
     ctx.beginPath();
@@ -548,15 +610,32 @@ function drawKnobDefault(ctx, state) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Pointer indicator
+  // Pointer indicator (radial needle for 270° pot, machined dimple + notch for 360° encoder)
   if (state.valuePosition !== 'inside') {
-    const angle = startAngle + unit * sweepAngle;
-    ctx.strokeStyle = disabled ? surfaceInk.dim : surfaceInk.text;
-    ctx.lineWidth = clamp(r * 0.09, 1.4, 2.2);
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * (capR * 0.24), cy + Math.sin(angle) * (capR * 0.24));
-    ctx.lineTo(cx + Math.cos(angle) * (capR - 1.5), cy + Math.sin(angle) * (capR - 1.5));
-    ctx.stroke();
+    if (isEncoder) {
+      drawEncoderCapDimple(ctx, {
+        cx,
+        cy,
+        capR,
+        angle: pointerAngle,
+        activeCol,
+        surfaceInk,
+        disabled,
+      });
+    } else {
+      ctx.strokeStyle = disabled ? surfaceInk.dim : surfaceInk.text;
+      ctx.lineWidth = clamp(r * 0.09, 1.4, 2.2);
+      ctx.beginPath();
+      ctx.moveTo(
+        cx + Math.cos(pointerAngle) * (capR * 0.24),
+        cy + Math.sin(pointerAngle) * (capR * 0.24),
+      );
+      ctx.lineTo(
+        cx + Math.cos(pointerAngle) * (capR - 1.5),
+        cy + Math.sin(pointerAngle) * (capR - 1.5),
+      );
+      ctx.stroke();
+    }
   }
 
   drawKnobLabelsAndValue(ctx, state, layout);
@@ -589,12 +668,25 @@ function drawKnobBevelCap(ctx, state) {
   applyDisabledAlpha(ctx, state);
 
   // Outer tick scale ring
-  const ticks = 10;
-  for (let i = 0; i <= ticks; i++) {
+  const isEncoder = state.mode === 'encoder';
+  const pointerAngle = state.pointerAngle ?? startAngle + unit * sweepAngle;
+  const ticks = isEncoder
+    ? state.detents > 0
+      ? Math.min(36, Math.max(8, state.detents))
+      : 16
+    : 10;
+  const tickEnd = isEncoder ? ticks - 1 : ticks;
+  for (let i = 0; i <= tickEnd; i++) {
     const t = i / ticks;
     const a = startAngle + t * sweepAngle;
-    const major = i === 0 || i === 5 || i === 10;
-    const lit = t <= unit + 0.01 && !disabled;
+    const major = isEncoder
+      ? i % Math.max(1, Math.round(ticks / 4)) === 0
+      : i === 0 || i === 5 || i === 10;
+    const lit =
+      isEncoder && state.wrap
+        ? Math.abs(Math.atan2(Math.sin(a - pointerAngle), Math.cos(a - pointerAngle))) < 0.35 &&
+          !disabled
+        : t <= unit + 0.01 && !disabled;
     ctx.strokeStyle = lit ? activeCol : surfaceInk.border;
     ctx.lineWidth = major ? 1.5 : 1;
     ctx.beginPath();
@@ -669,16 +761,30 @@ function drawKnobBevelCap(ctx, state) {
   ctx.lineWidth = 0.8;
   ctx.stroke();
 
-  // Crisp milled pointer notch
+  // Crisp milled pointer notch (or rotary encoder dimple)
   if (state.valuePosition !== 'inside') {
-    const angle = startAngle + unit * sweepAngle;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = activeCol;
-    ctx.lineWidth = clamp(r * 0.13, 1.8, 2.8);
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * (r * 0.26), cy + Math.sin(angle) * (r * 0.26));
-    ctx.lineTo(cx + Math.cos(angle) * (r * 0.9), cy + Math.sin(angle) * (r * 0.9));
-    ctx.stroke();
+    if (isEncoder) {
+      drawEncoderCapDimple(ctx, {
+        cx,
+        cy,
+        capR: r * 0.92,
+        angle: pointerAngle,
+        activeCol,
+        surfaceInk,
+        disabled,
+      });
+    } else {
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = activeCol;
+      ctx.lineWidth = clamp(r * 0.13, 1.8, 2.8);
+      ctx.beginPath();
+      ctx.moveTo(
+        cx + Math.cos(pointerAngle) * (r * 0.26),
+        cy + Math.sin(pointerAngle) * (r * 0.26),
+      );
+      ctx.lineTo(cx + Math.cos(pointerAngle) * (r * 0.9), cy + Math.sin(pointerAngle) * (r * 0.9));
+      ctx.stroke();
+    }
   }
 
   drawKnobLabelsAndValue(ctx, state, layout);
@@ -773,7 +879,7 @@ function drawKnobArcPill(ctx, state) {
 
   // Short crisp radial needle inside open arc when value isn't inside
   if (state.valuePosition !== 'inside') {
-    const angle = startAngle + unit * sweepAngle;
+    const angle = state.pointerAngle ?? startAngle + unit * sweepAngle;
     ctx.strokeStyle = dragging && !disabled ? activeCol : surfaceInk.muted;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
@@ -854,7 +960,7 @@ function drawKnobMiniArc(ctx, state) {
 
   // Minimal center pivot dot + short tick
   if (state.valuePosition !== 'inside') {
-    const angle = startAngle + unit * sweepAngle;
+    const angle = state.pointerAngle ?? startAngle + unit * sweepAngle;
     ctx.strokeStyle = hovered || dragging ? activeCol : surfaceInk.text;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -996,15 +1102,27 @@ function drawKnobHeroRing(ctx, state) {
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // High-contrast mastering pointer
+  // High-contrast mastering pointer (or 360° rotary encoder dimple)
   if (state.valuePosition !== 'inside') {
-    const angle = startAngle + unit * sweepAngle;
-    ctx.strokeStyle = dragging && !disabled ? activeCol : surfaceInk.text;
-    ctx.lineWidth = clamp(capR * 0.11, 1.8, 2.8);
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * (capR * 0.3), cy + Math.sin(angle) * (capR * 0.3));
-    ctx.lineTo(cx + Math.cos(angle) * (capR - 2), cy + Math.sin(angle) * (capR - 2));
-    ctx.stroke();
+    const angle = state.pointerAngle ?? startAngle + unit * sweepAngle;
+    if (state.mode === 'encoder') {
+      drawEncoderCapDimple(ctx, {
+        cx,
+        cy,
+        capR,
+        angle,
+        activeCol,
+        surfaceInk,
+        disabled,
+      });
+    } else {
+      ctx.strokeStyle = dragging && !disabled ? activeCol : surfaceInk.text;
+      ctx.lineWidth = clamp(capR * 0.11, 1.8, 2.8);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * (capR * 0.3), cy + Math.sin(angle) * (capR * 0.3));
+      ctx.lineTo(cx + Math.cos(angle) * (capR - 2), cy + Math.sin(angle) * (capR - 2));
+      ctx.stroke();
+    }
   }
 
   drawKnobLabelsAndValue(ctx, state, layout);

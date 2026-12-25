@@ -797,8 +797,12 @@ export interface DeviceSurface {
   // Leaf value controls
   control(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   slider(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  /** 270° rotary pot knob, or 360° continuous rotary encoder via `{ mode: 'encoder', wrap?, detents?, turns? }`. */
   knob(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  /** 360° continuous rotary encoder knob (shorthand for `knob(control, { mode: 'encoder', ...options })`). */
+  encoder(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   fader(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  /** Circular looper playhead ring — strictly for looper/transport rings, NEVER for rotary knobs or encoders. */
   donut(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   toggle(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   segmented(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;

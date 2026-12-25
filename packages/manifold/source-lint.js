@@ -24,6 +24,7 @@ const LEAF_WIDGETS = new Set([
   'control',
   'slider',
   'knob',
+  'encoder',
   'fader',
   'donut',
   'toggle',
@@ -522,11 +523,11 @@ export function inspectDeviceSource(source, options = {}) {
         const { line, column } = locOf(node);
         issues.push({
           code: 'donut-as-knob',
-          severity: 'warn',
+          severity: 'error',
           line,
           column,
-          message: `donut(${ctrlName || 'control'}) is a circular looper playhead ring, not a rotary encoder`,
-          suggestion: `Replace .donut(${ctrlName || 'control'}) with .knob(${ctrlName || 'control'}) — reserve donut() strictly for looper/playhead rings.`,
+          message: `donut(${ctrlName || 'control'}) is a circular looper playhead ring, NOT a rotary knob or encoder`,
+          suggestion: `Use .knob(${ctrlName || 'control'}) (270° pot) or .encoder(${ctrlName || 'control'}) / .knob(${ctrlName || 'control'}, { mode: 'encoder' }) (360° rotary encoder) — reserve donut() strictly for looper playhead rings.`,
         });
       }
     }

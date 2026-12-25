@@ -1127,7 +1127,7 @@ export function mountButton(element, spec = {}) {
   );
 }
 
-// ── Knob (ported from knob.lua — 270° rotary arc or skin renderer) ───────────
+// ── Knob (270° rotary pot or 360° continuous rotary encoder) ─────────────────
 
 export function mountKnob(element, spec = {}) {
   const min = spec.min ?? 0;
@@ -1140,6 +1140,19 @@ export function mountKnob(element, spec = {}) {
   const colourOverride = spec.colour ?? spec.color ?? null;
   let variant =
     typeof spec.variant === 'string' && spec.variant.trim() ? spec.variant.trim() : null;
+  let mode = spec.mode === 'encoder' ? 'encoder' : 'pot';
+  const wrap = Boolean(spec.wrap ?? false);
+  const turns =
+    typeof spec.turns === 'number' && Number.isFinite(spec.turns) && spec.turns >= 0.25
+      ? spec.turns
+      : 1;
+  const detents =
+    typeof spec.detents === 'number' && Number.isFinite(spec.detents) && spec.detents > 0
+      ? Math.round(spec.detents)
+      : step > 0 && max > min && Math.round((max - min) / step) <= 48
+        ? Math.max(4, Math.round((max - min) / step))
+        : 0;
+  const onDelta = typeof spec.onDelta === 'function' ? spec.onDelta : null;
   const sizeSpec = spec.size ?? null;
   const diameter = resolveKnobDiameter(sizeSpec);
   const labelPosition =
@@ -1192,7 +1205,12 @@ export function mountKnob(element, spec = {}) {
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-label', label || 'Knob');
   element.style.touchAction = 'none';
+  const syncModeAttr = () => {
+    if (mode === 'encoder') element.dataset.mfKnobMode = 'encoder';
+    else delete element.dataset.mfKnobMode;
+  };
   syncDisabledAria();
+  syncModeAttr();
 
   const scale = spec.scale ?? 'linear';
   const logarithmic = scale === 'log' && min > 0 && max > min;
@@ -1204,14 +1222,20 @@ export function mountKnob(element, spec = {}) {
     const k = clamp(t, 0, 1);
     return logarithmic ? min * Math.pow(max / min, k) : min + k * (max - min);
   };
+  const wrapNorm = (t) => {
+    const m = t % 1;
+    return m < 0 ? m + 1 : m;
+  };
   const fmtVal = () => {
     if (format) return format(value);
     return formatControlValue(value, { min, max, discrete: step >= 1, unit });
   };
   element.setAttribute('aria-valuetext', fmtVal());
 
-  const START_ANGLE = Math.PI * 0.75;
-  const SWEEP = Math.PI * 1.5;
+  const getAngles = () =>
+    mode === 'encoder'
+      ? { startAngle: -Math.PI * 0.5, sweepAngle: Math.PI * 2 }
+      : { startAngle: Math.PI * 0.75, sweepAngle: Math.PI * 1.5 };
 
   const resolveValuePos = (activeVariant) => {
     if (explicitValuePos) return explicitValuePos;
@@ -1248,7 +1272,11 @@ export function mountKnob(element, spec = {}) {
       valuePx: diameter && diameter <= 32 ? 8.5 : 9.5,
     });
 
-    if (!variant && typeof theme.renderers?.knob === 'function') {
+    const { startAngle, sweepAngle } = getAngles();
+    const pointerAngle =
+      mode === 'encoder' ? startAngle + norm * turns * Math.PI * 2 : startAngle + norm * sweepAngle;
+
+    if (!variant && mode !== 'encoder' && typeof theme.renderers?.knob === 'function') {
       theme.renderers.knob(ctx, {
         width: w,
         height: h,
@@ -1262,8 +1290,13 @@ export function mountKnob(element, spec = {}) {
         hovered,
         dragging,
         disabled,
-        startAngle: START_ANGLE,
-        sweepAngle: SWEEP,
+        mode,
+        wrap,
+        detents,
+        turns,
+        pointerAngle,
+        startAngle,
+        sweepAngle,
         modDepth: modLive.active ? modLive.deltaL : 0,
         modColour: resolveModColour(element, theme, modState.colour, '--mf-mod'),
         modRange,
@@ -1284,8 +1317,8 @@ export function mountKnob(element, spec = {}) {
           cx,
           cy,
           radius: r,
-          startAngle: START_ANGLE,
-          sweepAngle: SWEEP,
+          startAngle,
+          sweepAngle,
           norm,
           modRange,
           modState,
@@ -1314,13 +1347,18 @@ export function mountKnob(element, spec = {}) {
         disabled,
         disabledStyle,
         variant: activeVariant,
+        mode,
+        wrap,
+        detents,
+        turns,
+        pointerAngle,
         size: sizeSpec,
         diameter,
         labelPosition,
         valuePosition,
         labelCase,
-        startAngle: START_ANGLE,
-        sweepAngle: SWEEP,
+        startAngle,
+        sweepAngle,
         ring2: normalizedRing2,
         modRange,
         modState,
@@ -1334,17 +1372,33 @@ export function mountKnob(element, spec = {}) {
     }
   });
 
-  function setValue(next, emit = false) {
+  function setValue(next, emit = false, deltaOverride = null) {
     const n = Number(next);
     if (!Number.isFinite(n)) return;
-    const snapped = step > 0 ? Math.round((n - min) / step) * step + min : n;
-    const clamped = clamp(snapped, min, max);
-    if (clamped === value) return;
+    let resolved = n;
+    if (mode === 'encoder' && wrap && max > min) {
+      const span = max - min;
+      const offset = (((resolved - min) % span) + span) % span;
+      resolved = min + offset;
+    }
+    const snapped = step > 0 ? Math.round((resolved - min) / step) * step + min : resolved;
+    const clamped =
+      mode === 'encoder' && wrap && max > min
+        ? snapped >= max
+          ? min
+          : clamp(snapped, min, max)
+        : clamp(snapped, min, max);
+    if (clamped === value && deltaOverride === null) return;
+    const prev = value;
     value = clamped;
     element.setAttribute('aria-valuenow', String(value));
     element.setAttribute('aria-valuetext', fmtVal());
     paint();
-    if (emit) onChange(value);
+    if (emit) {
+      const delta = deltaOverride !== null ? deltaOverride : value - prev;
+      if (delta !== 0) onDelta?.(delta, value);
+      if (value !== prev) onChange(value);
+    }
   }
 
   let knobPointerId = null;
@@ -1368,8 +1422,10 @@ export function mountKnob(element, spec = {}) {
     if (disabled || !dragging || (knobPointerId !== null && e.pointerId !== knobPointerId)) return;
     e.preventDefault();
     const dy = dragStartY - e.clientY;
-    const sens = e.shiftKey ? 500 : 140;
-    const nextNorm = clamp(dragStartNorm + dy / sens, 0, 1);
+    const baseSens = mode === 'encoder' ? 140 * Math.max(1, turns) : 140;
+    const sens = e.shiftKey ? baseSens * 3.5 : baseSens;
+    const rawNorm = dragStartNorm + dy / sens;
+    const nextNorm = mode === 'encoder' && wrap ? wrapNorm(rawNorm) : clamp(rawNorm, 0, 1);
     setValue(fromNorm(nextNorm), true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -1407,10 +1463,11 @@ export function mountKnob(element, spec = {}) {
       e.preventDefault();
       if (logarithmic) {
         const normStep = e.altKey ? 0.002 : e.shiftKey ? 0.1 : 0.01;
-        setValue(fromNorm(toNorm(value) + dir * normStep), true);
+        const rawNext = toNorm(value) + dir * normStep;
+        setValue(fromNorm(mode === 'encoder' && wrap ? wrapNorm(rawNext) : rawNext), true);
       } else {
         const inc = (step || (max - min) / 50) * (e.altKey ? 0.2 : e.shiftKey ? 0.2 : 1);
-        setValue(value + dir * inc, true);
+        setValue(value + dir * inc, true, dir * inc);
       }
     } else if (e.key === 'PageUp') {
       e.preventDefault();
@@ -1458,6 +1515,11 @@ export function mountKnob(element, spec = {}) {
       },
       setVariant(next) {
         variant = typeof next === 'string' && next.trim() ? next.trim() : null;
+        paint();
+      },
+      setMode(next) {
+        mode = next === 'encoder' ? 'encoder' : 'pot';
+        syncModeAttr();
         paint();
       },
       setModulation(depth, colour) {

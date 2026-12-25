@@ -96,7 +96,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "kind": "parameter",
     "category": "control",
     "surfaceMethod": "knob",
-    "description": "Rotary arc dial knob with double-click reset and fine drag"
+    "description": "270° rotary potentiometer knob or 360° continuous rotary encoder (mode: 'encoder') with double-click reset and fine drag"
   },
   {
     "id": "fader",
@@ -152,7 +152,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "kind": "parameter",
     "category": "looper",
     "surfaceMethod": "donut",
-    "description": "Circular radial loop ring and progress donut control"
+    "description": "Circular looper playhead and waveform ring (looper-only — never use as a rotary knob or encoder; use knob with mode: 'encoder' for 360° rotary encoders)"
   },
   {
     "id": "button",

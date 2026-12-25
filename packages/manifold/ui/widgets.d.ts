@@ -1,5 +1,5 @@
 /**
- * Core accessible studio widgets: knobs, donuts, toggles, segmented buttons, radios, number boxes, XY pads, meters, tabs, and settings panels.
+ * Core accessible studio widgets: knobs (270° pots & 360° rotary encoders), looper playhead donuts, toggles, segmented buttons, radios, number boxes, XY pads, meters, tabs, and settings panels.
  * @module
  */
 
@@ -167,6 +167,9 @@ export interface ButtonHandle {
 export function mountButton(element: HTMLElement, spec?: ButtonSpec): ButtonHandle;
 
 /** Contract specification for Knob. */
+/** Knob travel mode: bounded 270° potentiometer (`'pot'`) or full 360° rotary encoder (`'encoder'`). */
+export type KnobMode = 'pot' | 'encoder';
+
 export interface KnobSpec {
   readonly label?: string;
   readonly min?: number;
@@ -179,6 +182,16 @@ export interface KnobSpec {
   readonly colour?: string;
   readonly color?: string;
   readonly variant?: KnobVariant;
+  /** `'pot'` (default 270° bounded knob) or `'encoder'` (full 360° rotary encoder). */
+  readonly mode?: KnobMode;
+  /** In `'encoder'` mode, wrap seamlessly past `max` back to `min` (endless 360° turn). */
+  readonly wrap?: boolean;
+  /** Optional detent tick count rendered around the 360° encoder collar. */
+  readonly detents?: number;
+  /** Full 360° cap rotations across `[min, max]` in `'encoder'` mode (default `1`). */
+  readonly turns?: number;
+  /** Optional relative delta callback for rotary encoder turns. */
+  readonly onDelta?: (delta: number, value: number) => void;
   readonly size?: KnobSizeToken | number;
   readonly labelPosition?: 'below' | 'above' | 'left' | 'none';
   readonly valuePosition?: 'below' | 'inside' | 'pill' | 'none';
@@ -215,6 +228,7 @@ export interface KnobHandle {
   setRing2(next: number | KnobRing2Spec | null): void;
   setDisabled(next: boolean): void;
   setVariant(next: KnobVariant | null): void;
+  setMode(next: KnobMode): void;
   setModulation(depth: ModulationInput, colour?: string | null): void;
   setModulationRange(
     minNorm: number | null | undefined,
@@ -228,7 +242,10 @@ export interface KnobHandle {
 /** Mount a Manifold Knob widget into a DOM container. */
 export function mountKnob(element: HTMLElement, spec?: KnobSpec): KnobHandle;
 
-/** Contract specification for Donut. */
+/**
+ * Contract specification for Donut — strictly a circular looper playhead & waveform ring.
+ * Never use `mountDonut` as a rotary knob or encoder; use `mountKnob(..., { mode: 'encoder' })` instead.
+ */
 export interface DonutSpec {
   readonly label?: string;
   readonly playhead?: number;
@@ -250,7 +267,10 @@ export interface DonutHandle {
   destroy(): void;
 }
 
-/** Mount a Manifold Donut widget into a DOM container. */
+/**
+ * Mount a circular looper playhead Donut widget into a DOM container.
+ * Strictly for looper/transport rings — never a rotary knob or encoder.
+ */
 export function mountDonut(element: HTMLElement, spec?: DonutSpec): DonutHandle;
 
 /** Contract specification for XY Pad. */

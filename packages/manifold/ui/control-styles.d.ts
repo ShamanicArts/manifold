@@ -87,6 +87,11 @@ export interface KnobDrawState {
   readonly disabled: boolean;
   readonly disabledStyle: 'dim' | 'muted' | 'outline';
   readonly variant: string;
+  readonly mode?: 'pot' | 'encoder';
+  readonly wrap?: boolean;
+  readonly detents?: number;
+  readonly turns?: number;
+  readonly pointerAngle?: number;
   readonly size: KnobSizeToken | number | null;
   readonly diameter: number | null;
   readonly labelPosition: 'below' | 'above' | 'left' | 'none';

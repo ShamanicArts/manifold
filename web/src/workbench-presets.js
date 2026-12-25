@@ -340,7 +340,7 @@ organ.present((ui) => {
   }, { id: 'tw-grp-1', palette: 'amber', span: 'full' });
   ui.group('Rotary & Room', (g) => {
     g.row((r) => {
-      r.knob(rotRate);
+      r.encoder(rotRate, { detents: 16 });
       r.knob(rotMix);
       r.knob(wet);
     }, { id: 'tw-r2' });

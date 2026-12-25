@@ -696,6 +696,15 @@ export function mountProjectView(
           scale: component.scale ?? 'linear',
           unit: component.unit ?? '',
           format: formatVal,
+          ...(component.mode ? { mode: component.mode } : {}),
+          ...(component.wrap !== undefined ? { wrap: component.wrap } : {}),
+          ...(component.detents !== undefined ? { detents: component.detents } : {}),
+          ...(component.turns !== undefined ? { turns: component.turns } : {}),
+          ...(component.variant ? { variant: component.variant } : {}),
+          ...(component.size !== undefined ? { size: component.size } : {}),
+          ...(component.labelPosition ? { labelPosition: component.labelPosition } : {}),
+          ...(component.valuePosition ? { valuePosition: component.valuePosition } : {}),
+          ...(component.labelCase ? { labelCase: component.labelCase } : {}),
           palette: component.style?.accent ? undefined : palKey,
           ...(component.style?.accent
             ? { colour: component.style.accent, bg: component.style.background ?? '#1e293b' }
