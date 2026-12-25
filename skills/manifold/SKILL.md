@@ -12,6 +12,8 @@ Read focused references only when you need them:
 - External custom Rust DSP nodes (`CustomNode`, `defineCustomNode`): `references/custom-rust-nodes.md`
 - Native Rust, CLAP & VST3 plug-in builds: `references/native-plugins.md`
 
+A granulator with `config: {resetSeed: 17, immediateFirstGrain: true}` restarts its random stream on engine reset and schedules a grain immediately. The window may start at zero gain. Seeds 1–16777215 are exact across the portable formats. Omit both options for the existing free-running effect. Zero continues the stream. A MIDI gate downstream does not reset the source.
+
 ## 1. Install
 
 **Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), and the self-contained `manifold` CLI installs from GitHub Releases (`install.sh` / `manifold.tgz`) or Deno JSR — never run bare `npx manifold`.

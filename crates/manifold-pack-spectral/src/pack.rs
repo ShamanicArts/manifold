@@ -464,15 +464,22 @@ impl CustomNodeFactory for GranulatorFactory {
     }
     fn prepare(
         &self,
-        _config: &CustomNodeConfig,
+        config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(GranulatorNode(Granulator::new(
-            sr,
-            max_frames,
-            granulator::DEFAULTS,
-        ))))
+        let seed = config.get_f32("resetSeed").unwrap_or(0.0);
+        let immediate = config.get_f32("immediateFirstGrain").unwrap_or(0.0);
+        // Zero is the legacy continuous stream. Positive seeds are exactly
+        // representable through both positional f32 and named config paths.
+        let behavior = granulator::GranulatorBehavior {
+            reset_seed: (seed.fract() == 0.0 && (1.0..=16_777_215.0).contains(&seed))
+                .then_some(seed as u64),
+            immediate_first_grain: immediate == 1.0,
+        };
+        Ok(Box::new(GranulatorNode(
+            Granulator::new(sr, max_frames, granulator::DEFAULTS).with_behavior(behavior),
+        )))
     }
 }
 
@@ -1636,6 +1643,47 @@ mod tests {
         let mut host = ModuleHost::new();
         host.ensure_init(|r| register_all(r).unwrap());
         host
+    }
+
+    #[test]
+    fn granulator_replays_on_reset_through_the_pack() {
+        fn render(seed: u32) -> (Vec<f32>, Vec<f32>) {
+            let mut h = host();
+            let config = format!(r#"{{"resetSeed":{seed},"immediateFirstGrain":1}}"#);
+            let id = h.create("manifold/granulator", &config, 48000., 128);
+            assert_ne!(id, 0);
+            let size = 9600;
+            let ptr = h.resource_buffer(1 + size * 2);
+            let src = unsafe { std::slice::from_raw_parts_mut(ptr, 1 + size * 2) };
+            src[0] = 48000.;
+            for i in 0..size {
+                let x = (i as f32 * 0.071).sin() * 0.6;
+                src[2 * i + 1] = x;
+                src[2 * i + 2] = x;
+            }
+            assert_eq!(
+                h.receive_resource(id, 0, resource::STEREO_PCM, 1, size * 2),
+                1
+            );
+            let mut run = || {
+                h.reset(id);
+                let mut out = Vec::new();
+                for _ in 0..88 {
+                    assert_eq!(h.process(id, 128), 1);
+                    out.extend_from_slice(unsafe {
+                        std::slice::from_raw_parts(h.output_ptr(id, 0, 0), 128)
+                    });
+                }
+                out
+            };
+            (run(), run())
+        }
+        let (a, b) = render(17);
+        assert_eq!(a, b);
+        assert!(a[..128].iter().any(|x| x.abs() > 1e-6));
+        assert_ne!(a, render(18).0);
+        let (a, b) = render(0);
+        assert_ne!(a, b);
     }
 
     #[test]

@@ -149,6 +149,7 @@ export const PACK_CONSTRUCTOR_ARGS = Object.freeze({
   comb: Object.freeze(['maxDelayMs']),
   'delay-tap': Object.freeze(['maxDelayMs']),
   distortion: Object.freeze(['oversample']),
+  granulator: Object.freeze(['resetSeed', 'immediateFirstGrain']),
   limiter: Object.freeze(['lookaheadMs', 'truePeak']),
   'loop-capture': Object.freeze(['capacitySeconds', 'mix']),
   'loop-layer': Object.freeze(['capacitySeconds']),

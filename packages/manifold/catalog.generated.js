@@ -6434,14 +6434,30 @@ export const PORT_CATALOG = {
     ]
   },
   "granulator": {
-    "args": {},
+    "args": {
+      "a": 0.0,
+      "b": 0.0
+    },
     "capabilities": {
       "acceptsPcmAsset": true,
       "supportsAtomicParameterCommit": true,
       "transfersState": true
     },
     "code": 51,
-    "configuration": {},
+    "configuration": {
+      "immediateFirstGrain": {
+        "argument": "b",
+        "default": 0.0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      "resetSeed": {
+        "argument": "a",
+        "default": 0.0,
+        "max": 16777215.0,
+        "min": 0.0
+      }
+    },
     "inputs": [
       {
         "name": "audio",

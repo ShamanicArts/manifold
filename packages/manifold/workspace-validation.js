@@ -166,6 +166,7 @@ export const configuredNode = (type, node, config) => {
       !Number.isFinite(value) ||
       value < field.min ||
       value > (field.max ?? Infinity) ||
+      (type === 'granulator' && !Number.isInteger(value)) ||
       (type === 'mixer' && name === 'inputs' && !validMixerInputs(value)) ||
       (name === 'capacitySeconds' && value <= 0)
     )

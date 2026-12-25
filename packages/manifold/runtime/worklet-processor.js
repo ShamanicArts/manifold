@@ -441,6 +441,7 @@ function createExternalNodeBridge() {
 const PACK_CONSTRUCTOR_ARGS = {
   allpass: ['maxDelayMs'],
   comb: ['maxDelayMs'],
+  granulator: ['resetSeed', 'immediateFirstGrain'],
   'loop-capture': ['capacitySeconds', 'mix'],
   'loop-layer': ['capacitySeconds'],
   'main-voice-bank': ['fftOrder'],
