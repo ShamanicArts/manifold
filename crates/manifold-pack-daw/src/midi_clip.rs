@@ -61,6 +61,7 @@ pub struct MidiClip {
     beat_phase: f64,
     was_playing: bool,
     span_last_ppq: f64,
+    span_end_ppq: f64,
     span_has_last: bool,
     rng: u32,
 }
@@ -86,6 +87,7 @@ impl MidiClip {
             beat_phase: 0.0,
             was_playing: false,
             span_last_ppq: 0.0,
+            span_end_ppq: 0.0,
             span_has_last: false,
             rng: 0x1234_5678,
         };
@@ -295,6 +297,7 @@ impl MidiClip {
         self.beat_phase = 0.0;
         self.was_playing = false;
         self.span_last_ppq = 0.0;
+        self.span_end_ppq = 0.0;
         self.span_has_last = false;
     }
 
@@ -340,16 +343,20 @@ impl MidiClip {
 
     #[inline]
     fn swung_beat(&self, beat: f32) -> f64 {
-        // Apply classic 16th/8th offbeat swing
-        let eighth = (beat * 2.0).floor();
-        let frac = (beat * 2.0) - eighth;
-        let is_off = (eighth as i32) & 1 != 0;
-        let offset = if is_off && frac < 0.1 {
-            (self.swing as f64) * 0.25
+        // Monotone piecewise-linear swing over each 1-beat pair (two eighth-note
+        // subdivisions): maps [0, 0.5] -> [0, mid] and [0.5, 1.0] -> [mid, 1.0]
+        // with mid = 0.5 + 0.25 * swing strictly inside (0, 1), preserving strict
+        // note ordering for arbitrary microtiming.
+        let b = f64::from(beat);
+        let pair_start = b.floor();
+        let u = b - pair_start;
+        let mid = 0.5 + f64::from(self.swing.clamp(0.0, 0.75)) * 0.25;
+        let swung_u = if u < 0.5 {
+            u * (2.0 * mid)
         } else {
-            0.0
+            mid + (u - 0.5) * (2.0 * (1.0 - mid))
         };
-        (beat as f64) + offset
+        pair_start + swung_u
     }
 
     #[inline]
@@ -544,7 +551,11 @@ impl MidiClip {
         } else {
             start_ppq
         };
-        if has_prev && start_ppq + 1e-9 < prev_ppq {
+        const SEEK_DISCONTINUITY_BEATS: f64 = 1e-5;
+        let is_backward_jump = start_ppq + 1e-9 < prev_ppq;
+        let is_forward_seek = self.span_end_ppq.is_finite()
+            && (start_ppq - self.span_end_ppq) > SEEK_DISCONTINUITY_BEATS;
+        if has_prev && (is_backward_jump || is_forward_seek) {
             self.release_all_active_at(0);
             has_prev = false;
             prev_ppq = start_ppq;
@@ -595,6 +606,11 @@ impl MidiClip {
             prev_ppq.rem_euclid(len)
         };
         self.span_last_ppq = prev_ppq;
+        self.span_end_ppq = if span.end_ppq.is_finite() {
+            span.end_ppq
+        } else {
+            prev_ppq
+        };
         self.span_has_last = true;
     }
 
@@ -723,5 +739,103 @@ mod tests {
         assert!(!clip.apply_command(CMD_SET_NOTES, &malformed));
         assert_eq!(clip.note_count, MAX_NOTES);
         assert_eq!(clip.notes[0].note, 48);
+    }
+
+    #[test]
+    fn forward_seek_past_short_note_does_not_fire_skipped_attack() {
+        use manifold_node::TempoMap;
+
+        let sr = 48_000.0;
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let mut clip = MidiClip::new(sr as f32);
+        assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 4.0));
+        // Single short note at PPQ 1.0, duration 0.25 beats.
+        assert!(clip.apply_command(CMD_SET_NOTES, &[1.0, 0.25, 60.0, 100.0, 1.0]));
+
+        let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+
+        // Block 1: play 32 samples starting at PPQ 0.0.
+        let span0 = map.span_for_block(0, 32, sr, None);
+        clip.process_block_with_span(32, span0, None);
+        assert_eq!(clip.drain_midi_output_with_offsets(&mut buf), 0);
+
+        // Block 2: jump forward directly to PPQ 2.0 (sample 48_000 at 120 BPM).
+        let span_seek = map.span_for_block(48_000, 32, sr, None);
+        assert!((span_seek.start_ppq - 2.0).abs() < 1e-12);
+        clip.process_block_with_span(32, span_seek, None);
+        let n = clip.drain_midi_output_with_offsets(&mut buf);
+        let note_ons: Vec<_> = buf[..n]
+            .iter()
+            .filter(|(_, ev)| matches!(ev, EventKind::NoteOn { .. }))
+            .collect();
+        assert!(
+            note_ons.is_empty(),
+            "seeking from PPQ 0 past note at PPQ 1 to PPQ 2 must not replay skipped attack, got {note_ons:?}"
+        );
+
+        // Jumping directly onto a note at the destination boundary still fires it once.
+        assert!(clip.apply_command(CMD_SET_NOTES, &[3.0, 0.25, 64.0, 100.0, 1.0]));
+        let span_dest = map.span_for_block(72_000, 32, sr, None);
+        assert!((span_dest.start_ppq - 3.0).abs() < 1e-12);
+        clip.process_block_with_span(32, span_dest, None);
+        let n_dest = clip.drain_midi_output_with_offsets(&mut buf);
+        let dest_ons: Vec<_> = buf[..n_dest]
+            .iter()
+            .filter(|(_, ev)| matches!(ev, EventKind::NoteOn { note: 64, .. }))
+            .collect();
+        assert_eq!(dest_ons.len(), 1);
+        assert_eq!(dest_ons[0].0, 0);
+    }
+
+    #[test]
+    fn swing_preserves_monotone_order_across_adjacent_notes() {
+        use manifold_node::TempoMap;
+
+        let sr = 48_000.0;
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let mut clip = MidiClip::new(sr as f32);
+        assert!(clip.set_parameter(PARAM_LENGTH_BEATS, 4.0));
+        assert!(clip.set_parameter(PARAM_SWING, 0.5));
+
+        // On-grid offbeat eighth (0.5) still shifts to 0.5 + 0.25 * 0.5 = 0.625.
+        assert!((clip.swung_beat(0.5) - 0.625).abs() < 1e-12);
+        // Adjacent microtimed notes straddling the legacy 0.55 cutoff preserve strict order.
+        let s_early = clip.swung_beat(0.549);
+        let s_late = clip.swung_beat(0.551);
+        assert!(
+            s_early < s_late,
+            "swing must remain strictly monotone: 0.549 -> {s_early}, 0.551 -> {s_late}"
+        );
+
+        // Verify in rendered playback that velocity 20 (at 0.549) arrives before velocity 80 (at 0.551).
+        assert!(clip.apply_command(
+            CMD_SET_NOTES,
+            &[
+                0.549, 0.1, 60.0, 20.0, 1.0, // earlier note
+                0.551, 0.1, 62.0, 80.0, 1.0, // later note
+            ]
+        ));
+        let mut attacks = Vec::new();
+        let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+        for block in 0..200u64 {
+            let start = block * 128;
+            let span = map.span_for_block(start, 128, sr, None);
+            clip.process_block_with_span(128, span, None);
+            let n = clip.drain_midi_output_with_offsets(&mut buf);
+            for &(off, ev) in &buf[..n] {
+                if let EventKind::NoteOn { note, velocity, .. } = ev {
+                    attacks.push((start + off as u64, note, velocity));
+                }
+            }
+        }
+        assert_eq!(attacks.len(), 2, "expected both attacks, got {attacks:?}");
+        assert_eq!(attacks[0].1, 60);
+        assert_eq!(attacks[0].2, 20);
+        assert_eq!(attacks[1].1, 62);
+        assert_eq!(attacks[1].2, 80);
+        assert!(
+            attacks[0].0 < attacks[1].0,
+            "earlier note (0.549) must trigger before later note (0.551): {attacks:?}"
+        );
     }
 }

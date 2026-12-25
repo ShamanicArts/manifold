@@ -197,7 +197,7 @@ impl AutomationLane {
         if self.count == 0 {
             return 0.0;
         }
-        if self.count == 1 || beat <= self.points[0].beat {
+        if self.count == 1 || beat < self.points[0].beat {
             return self.points[0].value;
         }
         let last = self.count - 1;
@@ -207,7 +207,7 @@ impl AutomationLane {
         for i in 0..last {
             let a = self.points[i];
             let b = self.points[i + 1];
-            if beat >= a.beat && beat <= b.beat {
+            if beat >= a.beat && beat < b.beat {
                 let span = (b.beat - a.beat).max(1e-6);
                 let t = ((beat - a.beat) / span).clamp(0.0, 1.0);
                 let shaped = match a.curve {
@@ -338,5 +338,55 @@ impl AutomationLane {
         } else {
             end_b.clamp(0.0, len)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::TempoMap;
+
+    #[test]
+    fn step_curve_transitions_on_exact_step_sample_for_interior_and_final_edges() {
+        let sr = 48_000.0;
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let mut lane = AutomationLane::new(sr as f32);
+        assert!(lane.set_parameter(PARAM_SMOOTH_MS, 0.0));
+        assert!(lane.set_parameter(PARAM_LOOP, 0.0));
+        assert!(lane.set_parameter(PARAM_LENGTH_BEATS, 4.0));
+        assert!(lane.set_parameter(PARAM_MIN_OUT, 0.0));
+        assert!(lane.set_parameter(PARAM_MAX_OUT, 1.0));
+        // Step lane: 0 at PPQ 0, 1 at PPQ 1 (sample 24_000), 0 at PPQ 2 (sample 48_000).
+        assert!(lane.apply_command(
+            CMD_SET_POINTS,
+            &[
+                0.0, 0.0, 3.0, //
+                1.0, 1.0, 3.0, //
+                2.0, 0.0, 3.0, //
+            ]
+        ));
+
+        let total = 48_128usize;
+        let mut out = vec![0.0f32; total];
+        let mut pos = 0usize;
+        while pos < total {
+            let n = 128.min(total - pos);
+            let span = map.span_for_block(pos as u64, n, sr, None);
+            lane.process_control_with_span(span, &mut out[pos..pos + n]);
+            pos += n;
+        }
+
+        // Interior step at beat 1.0 (sample 24_000): [step - 1, step, step + 1] == [0, 1, 1]
+        assert_eq!(
+            [out[23_999], out[24_000], out[24_001]],
+            [0.0, 1.0, 1.0],
+            "interior step must transition at the exact step sample"
+        );
+        // Final step at beat 2.0 (sample 48_000): [step - 1, step, step + 1] == [1, 0, 0]
+        assert_eq!(
+            [out[47_999], out[48_000], out[48_001]],
+            [1.0, 0.0, 0.0],
+            "final step must follow the same right-continuous rule as interior steps"
+        );
     }
 }

@@ -101,6 +101,78 @@ pub struct BarBeatPosition {
     pub denominator: u16,
 }
 
+/// Maximum number of piecewise tempo segments captured inline in one [`TransportSpan`].
+pub const MAX_SPAN_TEMPO_SEGMENTS: usize = 8;
+
+/// One piecewise tempo segment within a [`TransportSpan`] in normalized block time `[0.0, 1.0]`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpanTempoSegment {
+    pub start_frac: f64,
+    pub end_frac: f64,
+    pub start_ppq: f64,
+    pub end_ppq: f64,
+    pub start_bpm: f64,
+    pub end_bpm: f64,
+    /// `0` = Step, `1` = Linear, `2` = Exponential.
+    pub curve: u8,
+}
+
+impl SpanTempoSegment {
+    pub const fn zeroed() -> Self {
+        Self {
+            start_frac: 0.0,
+            end_frac: 0.0,
+            start_ppq: 0.0,
+            end_ppq: 0.0,
+            start_bpm: 120.0,
+            end_bpm: 120.0,
+            curve: 0,
+        }
+    }
+
+    #[inline]
+    fn ppq_at_frac(&self, s: f64) -> f64 {
+        let span_frac = self.end_frac - self.start_frac;
+        if !span_frac.is_finite() || span_frac <= 0.0 {
+            return self.start_ppq;
+        }
+        let local_s = ((s - self.start_frac) / span_frac).clamp(0.0, 1.0);
+        let delta = self.end_ppq - self.start_ppq;
+        match self.curve {
+            1 => {
+                let v0 = self.start_bpm;
+                let v1 = self.end_bpm;
+                let mean = 0.5 * (v0 + v1);
+                if v0.is_finite() && v1.is_finite() && v0 > 0.0 && v1 > 0.0 && mean > 0.0 {
+                    let shape = (v0 * local_s + 0.5 * (v1 - v0) * local_s * local_s) / mean;
+                    let ppq = self.start_ppq + delta * shape;
+                    if ppq.is_finite() {
+                        return ppq;
+                    }
+                }
+                self.start_ppq + delta * local_s
+            }
+            2 => {
+                let v0 = self.start_bpm;
+                let v1 = self.end_bpm;
+                if v0.is_finite() && v1.is_finite() && v0 > 0.0 && v1 > 0.0 {
+                    let ratio = v1 / v0;
+                    if (ratio - 1.0).abs() > 1e-9 {
+                        let shape = (ratio.ln() * local_s).exp_m1() / (ratio - 1.0);
+                        let ppq = self.start_ppq + delta * shape;
+                        if ppq.is_finite() {
+                            return ppq;
+                        }
+                    }
+                }
+                self.start_ppq + delta * local_s
+            }
+            _ => self.start_ppq + delta * local_s,
+        }
+    }
+}
+
 /// Flat, `#[repr(C)]` transport summary for one audio block.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,14 +192,20 @@ pub struct TransportSpan {
     /// offset in `0..frames` where the transport wrapped to the loop start.
     pub loop_wrap_sample: i32,
     pub valid: bool,
+    /// Inline piecewise tempo segments covering `[0.0, 1.0]` for non-wrapping blocks.
+    pub tempo_segments: [SpanTempoSegment; MAX_SPAN_TEMPO_SEGMENTS],
+    /// Number of valid entries in `tempo_segments` (`0` uses endpoint fallback).
+    pub tempo_segment_count: u8,
 }
 
 impl TransportSpan {
     /// Evaluate the sub-block PPQ at `frame`.
     ///
-    /// For continuous spans this uses the exact position integral of a
-    /// linear-in-time BPM ramp between `start_bpm` and `end_bpm` (which reduces
-    /// to linear interpolation for a constant tempo). When
+    /// When piecewise tempo segments are present (`tempo_segment_count > 0`)
+    /// each segment is integrated exactly according to its curve (`Step`,
+    /// `Linear`, or `Exponential`) so mid-block tempo jumps never smear beat
+    /// crossings. When `tempo_segment_count == 0`, continuous spans fall back
+    /// to the linear-in-time BPM ramp between `start_bpm` and `end_bpm`. When
     /// `loop_wrap_sample >= 0` the span is split at the wrap sample: frames
     /// before the wrap advance monotonically from `start_ppq` to `loop_end_ppq`,
     /// and frames from the wrap onward advance monotonically from
@@ -158,6 +236,18 @@ impl TransportSpan {
             return self.start_ppq;
         }
         let s = frame as f64 / frames as f64;
+        if self.tempo_segment_count > 0 {
+            let seg_count = (self.tempo_segment_count as usize).min(MAX_SPAN_TEMPO_SEGMENTS);
+            let segments = &self.tempo_segments[..seg_count];
+            let mut chosen = segments[seg_count - 1];
+            for seg in segments {
+                if s < seg.end_frac {
+                    chosen = *seg;
+                    break;
+                }
+            }
+            return chosen.ppq_at_frac(s);
+        }
         let delta = self.end_ppq - self.start_ppq;
         let v0 = self.start_bpm;
         let v1 = self.end_bpm;
@@ -727,6 +817,8 @@ impl TempoMap {
                 time_sig_den: self.first_meter.1,
                 loop_wrap_sample: -1,
                 valid: false,
+                tempo_segments: [SpanTempoSegment::zeroed(); MAX_SPAN_TEMPO_SEGMENTS],
+                tempo_segment_count: 0,
             };
         };
 
@@ -788,11 +880,34 @@ impl TempoMap {
         };
 
         let bar = self.bar_beat_at_ppq(start_ppq);
+        let (tempo_segments, tempo_segment_count, end_bpm) =
+            if frames > 0 && loop_wrap_sample < 0 && end_time > start_time {
+                let (seg_start_sec, seg_end_sec) = match loop_bounds {
+                    Some((_, _, loop_start_sec, cycle_sec)) if start_time >= loop_start_sec => {
+                        let cycle = cycle_index_right(start_time, loop_start_sec, cycle_sec);
+                        let mut phase = start_time - (loop_start_sec + cycle * cycle_sec);
+                        if !phase.is_finite() || phase < 0.0 || phase >= cycle_sec {
+                            phase = 0.0;
+                        }
+                        let s0 = loop_start_sec + phase;
+                        (s0, s0 + (end_time - start_time))
+                    }
+                    _ => (start_time, end_time),
+                };
+                self.collect_span_segments(seg_start_sec, seg_end_sec, end_ppq)
+            } else {
+                (
+                    [SpanTempoSegment::zeroed(); MAX_SPAN_TEMPO_SEGMENTS],
+                    0u8,
+                    self.tempo_at_ppq(end_ppq),
+                )
+            };
+
         TransportSpan {
             start_ppq,
             end_ppq,
             start_bpm: self.tempo_at_ppq(start_ppq),
-            end_bpm: self.tempo_at_ppq(end_ppq),
+            end_bpm,
             bar_start_ppq: bar.bar_start_ppq,
             loop_start_ppq,
             loop_end_ppq,
@@ -800,7 +915,92 @@ impl TempoMap {
             time_sig_den: bar.denominator,
             loop_wrap_sample,
             valid: true,
+            tempo_segments,
+            tempo_segment_count,
         }
+    }
+
+    fn collect_span_segments(
+        &self,
+        seg_start_sec: f64,
+        seg_end_sec: f64,
+        end_ppq: f64,
+    ) -> ([SpanTempoSegment; MAX_SPAN_TEMPO_SEGMENTS], u8, f64) {
+        let mut out = [SpanTempoSegment::zeroed(); MAX_SPAN_TEMPO_SEGMENTS];
+        let dur = seg_end_sec - seg_start_sec;
+        if !dur.is_finite() || dur <= 0.0 {
+            return (out, 0, self.tempo_at_ppq(end_ppq));
+        }
+        let mut count = 0usize;
+        let mut idx = self
+            .segments
+            .partition_point(|s| s.start_sec + s.dur_sec <= seg_start_sec);
+
+        while idx < self.segments.len() && count < MAX_SPAN_TEMPO_SEGMENTS {
+            let seg = self.segments[idx];
+            if seg.start_sec >= seg_end_sec {
+                break;
+            }
+            let t0 = seg_start_sec.max(seg.start_sec);
+            let seg_end = seg.start_sec + seg.dur_sec;
+            let t1 = seg_end_sec.min(seg_end);
+            if t1 > t0 {
+                let u0 = t0 - seg.start_sec;
+                let u1 = t1 - seg.start_sec;
+                let p0 = seg.ppq_at_u(u0);
+                let p1 = seg.ppq_at_u(u1);
+                let b0 = seg.bpm_at_u(u0);
+                let b1 = match seg.kind {
+                    SegmentKind::Step => seg.start_bpm,
+                    _ => seg.bpm_at_u(u1),
+                };
+                let curve = match seg.kind {
+                    SegmentKind::Step => 0,
+                    SegmentKind::Linear { .. } => 1,
+                    SegmentKind::Exponential { .. } => 2,
+                };
+                out[count] = SpanTempoSegment {
+                    start_frac: ((t0 - seg_start_sec) / dur).clamp(0.0, 1.0),
+                    end_frac: ((t1 - seg_start_sec) / dur).clamp(0.0, 1.0),
+                    start_ppq: p0,
+                    end_ppq: p1,
+                    start_bpm: b0,
+                    end_bpm: b1,
+                    curve,
+                };
+                count += 1;
+            }
+            idx += 1;
+        }
+
+        if seg_end_sec > self.last_sec && count < MAX_SPAN_TEMPO_SEGMENTS {
+            let t0 = seg_start_sec.max(self.last_sec);
+            let t1 = seg_end_sec;
+            if t1 > t0 {
+                let p0 = self.last_ppq + (t0 - self.last_sec) * self.last_bpm / 60.0;
+                let p1 = self.last_ppq + (t1 - self.last_sec) * self.last_bpm / 60.0;
+                out[count] = SpanTempoSegment {
+                    start_frac: ((t0 - seg_start_sec) / dur).clamp(0.0, 1.0),
+                    end_frac: 1.0,
+                    start_ppq: p0,
+                    end_ppq: p1,
+                    start_bpm: self.last_bpm,
+                    end_bpm: self.last_bpm,
+                    curve: 0,
+                };
+                count += 1;
+            }
+        }
+
+        if count == 0 {
+            return (out, 0, self.tempo_at_ppq(end_ppq));
+        }
+        if out[count - 1].end_frac < 1.0 {
+            out[count - 1].end_frac = 1.0;
+            out[count - 1].end_ppq = end_ppq;
+        }
+        let closing_bpm = out[count - 1].end_bpm;
+        (out, count as u8, closing_bpm)
     }
 
     #[inline]
@@ -2042,5 +2242,60 @@ mod tests {
             assert_close(span.end_ppq, 0.0, 0.0, "invalid span end");
             assert_eq!((span.time_sig_num, span.time_sig_den), (4, 4));
         }
+    }
+
+    #[test]
+    fn mid_block_step_tempo_jump_integrates_piecewise_segments_across_block_sizes() {
+        let sr = 48_000.0;
+        // 60 BPM from PPQ 0..1 (1.0 second = 48_000 samples), then step jump to 180 BPM.
+        let map = TempoMap::new(
+            vec![
+                TempoPoint {
+                    ppq: 0.0,
+                    bpm: 60.0,
+                    curve: TempoCurve::Step,
+                },
+                TempoPoint {
+                    ppq: 1.0,
+                    bpm: 180.0,
+                    curve: TempoCurve::Step,
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+
+        let jump_sample = 48_000u64;
+        for &frames in &[32usize, 128usize, 512usize] {
+            let half = frames / 2;
+            let start_sample = jump_sample - half as u64;
+            let span = map.span_for_block(start_sample, frames, sr, None);
+            assert_eq!(span.tempo_segment_count, 2);
+            assert_close(span.start_bpm, 60.0, 1e-12, "start bpm");
+            assert_close(span.end_bpm, 180.0, 1e-12, "end bpm");
+
+            // Exact beat 1.0 crossing must occur at frame == frames / 2.
+            let mid_ppq = span.ppq_at_frame(half, frames);
+            assert_close(mid_ppq, 1.0, 1e-12, "mid-block step crossing");
+
+            // Every sample in the span must match exact map.sample_to_ppq within 1e-12.
+            for i in 0..frames {
+                let expected = map.sample_to_ppq(start_sample + i as u64, sr);
+                let actual = span.ppq_at_frame(i, frames);
+                assert_close(actual, expected, 1e-12, "per-sample piecewise ppq");
+            }
+        }
+
+        // Closing boundary case: a span ending *exactly* on the step at PPQ 1.0
+        // must preserve the left-hand 60 BPM slope throughout the block.
+        let closing = map.span_for_block(jump_sample - 128, 128, sr, None);
+        assert_close(closing.start_bpm, 60.0, 1e-12, "closing start bpm");
+        assert_close(closing.end_bpm, 60.0, 1e-12, "closing left-hand end bpm");
+        assert_close(
+            closing.ppq_at_frame(64, 128),
+            map.sample_to_ppq(jump_sample - 64, sr),
+            1e-12,
+            "closing midpoint ppq",
+        );
     }
 }

@@ -505,6 +505,7 @@ fn span_ppq_at_frame_works_when_constructed_directly() {
         time_sig_den: 4,
         loop_wrap_sample: -1,
         valid: true,
+        ..TransportSpan::inactive()
     };
     let mut lane = AutomationLane::new(SR as f32);
     let mut out = vec![0.0f32; 32];
@@ -528,6 +529,7 @@ fn midi_clip_inclusive_start_boundary_does_not_double_trigger_before_onset() {
         time_sig_den: 4,
         loop_wrap_sample: -1,
         valid: true,
+        ..TransportSpan::inactive()
     };
     let frames = 64usize;
     let mut phase = vec![0.0f32; frames];

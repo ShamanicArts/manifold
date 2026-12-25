@@ -188,6 +188,9 @@ impl TransportSpan {
             time_sig_den: 4,
             loop_wrap_sample: -1,
             valid: false,
+            tempo_segments: [tempo_map::SpanTempoSegment::zeroed();
+                tempo_map::MAX_SPAN_TEMPO_SEGMENTS],
+            tempo_segment_count: 0,
         }
     }
 }
@@ -245,6 +248,9 @@ impl TransportState {
             time_sig_den: self.time_sig_den,
             loop_wrap_sample: -1,
             valid: true,
+            tempo_segments: [tempo_map::SpanTempoSegment::zeroed();
+                tempo_map::MAX_SPAN_TEMPO_SEGMENTS],
+            tempo_segment_count: 0,
         }
     }
 }
@@ -338,7 +344,8 @@ pub use presentation::{
     is_bin_below_nyquist, log_freq_bin_hz, parse_presentation_json,
 };
 pub use tempo_map::{
-    BarBeatPosition, MeterPoint, TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan,
+    BarBeatPosition, MAX_SPAN_TEMPO_SEGMENTS, MeterPoint, SpanTempoSegment, TempoCurve, TempoMap,
+    TempoMapError, TempoPoint, TransportSpan,
 };
 pub use timeline::{
     BlockClipSlice, FadeCurve, PunchWindow, TimelineClip, TransportLoopSlice, fade_gain,

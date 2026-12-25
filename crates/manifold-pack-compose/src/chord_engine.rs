@@ -133,16 +133,26 @@ impl ChordEngine {
         let rel = (trigger_note as i32 - self.root as i32).rem_euclid(12) as u8;
         let oct_base = trigger_note as i32 - rel as i32;
 
-        // Snap trigger pitch to nearest scale degree
+        // Snap trigger pitch to nearest scale degree across adjacent octave periods.
+        let trigger_i32 = trigger_note as i32;
         let mut best_deg = 0usize;
-        let mut best_dist = 99i32;
-        for (i, &d) in degs.iter().enumerate() {
-            let dist = (d as i32 - rel as i32).abs();
-            if dist < best_dist {
-                best_dist = dist;
-                best_deg = i;
+        let mut best_oct_shift = 0i32;
+        let mut best_dist = i32::MAX;
+        for oct_shift in -1..=1 {
+            for (i, &d) in degs.iter().enumerate() {
+                let candidate = oct_base + oct_shift * 12 + d as i32;
+                if !(0..=127).contains(&candidate) {
+                    continue;
+                }
+                let dist = (candidate - trigger_i32).abs();
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_deg = i;
+                    best_oct_shift = oct_shift;
+                }
             }
         }
+        let snapped_oct_base = oct_base + best_oct_shift * 12;
 
         // Stack scale-degree offsets for the requested voicing
         let offsets: &[usize] = match self.voicing {
@@ -161,7 +171,7 @@ impl ChordEngine {
             let deg_idx = best_deg + off;
             let extra_oct = (deg_idx / dlen) as i32;
             let semi = degs[deg_idx % dlen] as i32;
-            notes[k] = oct_base + extra_oct * 12 + semi;
+            notes[k] = snapped_oct_base + extra_oct * 12 + semi;
         }
 
         // Apply inversion
@@ -390,5 +400,36 @@ mod tests {
             pitch_balance.iter().all(|&b| b == 0),
             "orphaned pitch balance: {pitch_balance:?}"
         );
+    }
+
+    #[test]
+    fn closest_scale_degree_search_crosses_adjacent_octave_boundary() {
+        let mut engine = ChordEngine::new();
+        assert!(engine.set_parameter(PARAM_ROOT, 0.0));
+        assert!(engine.set_parameter(PARAM_SCALE, 6.0)); // Hirajoshi: [0, 2, 3, 7, 8]
+        assert!(engine.set_parameter(PARAM_VOICING, 0.0)); // Triad
+        assert!(engine.set_parameter(PARAM_VOICE_LEAD, 0.0)); // Disabled
+
+        engine.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 71,
+            velocity: 100,
+        });
+        let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+        let n = engine.drain_midi_output(&mut buf);
+        let pitches: Vec<u8> = buf[..n]
+            .iter()
+            .filter_map(|&(_, ev)| match ev {
+                EventKind::NoteOn { note, .. } => Some(note),
+                _ => None,
+            })
+            .collect();
+        // 71 is 1 semitone from 72 (next octave root) vs 3 semitones from 68.
+        assert_eq!(
+            pitches.first().copied(),
+            Some(72),
+            "trigger 71 must snap to adjacent-octave 72 over 68, got {pitches:?}"
+        );
+        assert_eq!(pitches, vec![72, 75, 80]);
     }
 }

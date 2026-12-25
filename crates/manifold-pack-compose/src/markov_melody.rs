@@ -35,6 +35,7 @@ pub struct MarkovMelody {
     phrase_len: usize,
     division: u32,
     tempo_bpm: f32,
+    free_run: bool,
 
     custom_matrix: Option<[f32; STATES * STATES]>,
     cur_state: usize,
@@ -63,6 +64,7 @@ impl MarkovMelody {
             phrase_len: 8,
             division: 1, // 1/8 notes
             tempo_bpm: 118.0,
+            free_run: false,
             custom_matrix: None,
             cur_state: 0,
             step_in_phrase: 0,
@@ -143,6 +145,14 @@ impl MarkovMelody {
         })
     }
 
+    pub fn set_free_run(&mut self, free_run: bool) {
+        self.free_run = free_run;
+    }
+
+    pub fn is_free_run(&self) -> bool {
+        self.free_run
+    }
+
     pub fn reset(&mut self) {
         self.cur_state = 0;
         self.step_in_phrase = 0;
@@ -218,7 +228,8 @@ impl MarkovMelody {
         mut pitch_cv: Option<&mut [f32]>,
         mut gate_cv: Option<&mut [f32]>,
     ) {
-        if !self.play {
+        let host_follow_stopped = !self.free_run && transport.valid && !transport.playing;
+        if !self.play || host_follow_stopped {
             if let Some(n) = self.sounding_note.take() {
                 self.push(EventKind::NoteOff {
                     channel: 0,
@@ -234,14 +245,15 @@ impl MarkovMelody {
             return;
         }
 
-        let bpm = if transport.valid && transport.tempo_bpm > 1.0 {
+        let follow_host = !self.free_run && transport.valid && transport.playing;
+        let bpm = if follow_host && transport.tempo_bpm > 1.0 {
             transport.tempo_bpm
         } else {
             self.tempo_bpm as f64
         };
         let step_beats = division_beats(self.division);
         let block_beats = (bpm / 60.0) * (frames as f64 / self.sample_rate as f64);
-        let cur_beat = if transport.valid && transport.playing {
+        let cur_beat = if follow_host {
             transport.ppq_position
         } else {
             self.beat_phase
@@ -348,5 +360,50 @@ mod tests {
         assert_eq!(first.0, second.0);
         assert_eq!(first.1, second.1);
         assert_eq!(first.2, second.2);
+    }
+
+    #[test]
+    fn stopped_host_emits_zero_events_in_follow_mode_but_runs_in_free_run() {
+        let sr = 48_000.0f32;
+        let stopped_host = TransportState {
+            playing: false,
+            tempo_bpm: 120.0,
+            ppq_position: 0.0,
+            bar_start_ppq: 0.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            valid: true,
+        };
+
+        // Host-follow mode (default): valid stopped host must emit zero events.
+        let mut follow = MarkovMelody::new(sr);
+        assert!(follow.set_parameter(PARAM_REST_PROB, 0.0));
+        let mut buf = [(0usize, EventKind::AllNotesOff); 16];
+        for _ in 0..16 {
+            let mut p = [0.0f32; 128];
+            let mut g = [0.0f32; 128];
+            follow.process_block(128, stopped_host, Some(&mut p), Some(&mut g));
+            assert_eq!(
+                follow.drain_midi_output(&mut buf),
+                0,
+                "stopped host in follow mode must emit zero MIDI events"
+            );
+            assert!(g.iter().all(|&v| v == 0.0));
+        }
+
+        // Free-run mode explicitly ignores host stop and emits notes on internal clock.
+        let mut free = MarkovMelody::new(sr);
+        assert!(free.set_parameter(PARAM_REST_PROB, 0.0));
+        free.set_free_run(true);
+        let mut p = [0.0f32; 128];
+        let mut g = [0.0f32; 128];
+        free.process_block(128, stopped_host, Some(&mut p), Some(&mut g));
+        let n = free.drain_midi_output(&mut buf);
+        assert!(
+            buf[..n]
+                .iter()
+                .any(|&(_, ev)| matches!(ev, EventKind::NoteOn { .. })),
+            "free-run mode must still emit attacks when host is stopped"
+        );
     }
 }

@@ -326,8 +326,16 @@ impl ClipPlayer {
             let post_wrap = wrap != usize::MAX && i >= wrap;
             let beat = Self::beat_index_at_ppq(ppq);
             let bar = Self::bar_anchor_at_ppq(span, ppq, post_wrap);
-            let beat_changed = !has_state || last_beat == i64::MIN || beat != last_beat;
-            let bar_changed = !has_state || !last_bar.is_finite() || (bar - last_bar).abs() > 1e-9;
+            let beat_changed = if has_state && last_beat != i64::MIN {
+                beat != last_beat
+            } else {
+                (ppq - ppq.round()).abs() <= 1e-9
+            };
+            let bar_changed = if has_state && last_bar.is_finite() {
+                (bar - last_bar).abs() > 1e-9
+            } else {
+                (ppq - bar).abs() <= 1e-9
+            };
             if self.armed_launch && trigger.is_none() {
                 let fire = match self.quantize {
                     1 => beat_changed,
@@ -368,13 +376,29 @@ impl ClipPlayer {
             if !transport.valid || !transport.playing {
                 self.trigger_now();
             } else {
-                let beat = transport.ppq_position.floor() as i64;
+                let beat = Self::beat_index_at_ppq(transport.ppq_position);
                 let beats_per_bar = (transport.time_sig_num.max(1) as f64)
                     * (4.0 / (transport.time_sig_den.max(1) as f64));
-                let bar = (transport.ppq_position / beats_per_bar.max(1.0)).floor();
+                let bar_phase = transport.ppq_position / beats_per_bar.max(1.0);
+                let bar = bar_phase.floor();
+                let at_beat_boundary =
+                    (transport.ppq_position - transport.ppq_position.round()).abs() <= 1e-9;
+                let at_bar_boundary = (bar_phase - bar_phase.round()).abs() <= 1e-9;
                 let fire = match self.quantize {
-                    1 => beat != self.last_quant_beat,
-                    2 => !self.has_quant_state || bar != self.last_quant_bar_anchor,
+                    1 => {
+                        if self.has_quant_state {
+                            beat != self.last_quant_beat
+                        } else {
+                            at_beat_boundary
+                        }
+                    }
+                    2 => {
+                        if self.has_quant_state {
+                            bar != self.last_quant_bar_anchor
+                        } else {
+                            at_bar_boundary
+                        }
+                    }
                     _ => true,
                 };
                 if fire {
@@ -801,6 +825,62 @@ mod tests {
         assert!(
             (actual - expected).abs() <= 1e-9,
             "actual={actual} expected={expected}"
+        );
+    }
+
+    #[test]
+    fn cold_and_primed_quantized_bar_launch_align_on_same_bar() {
+        let sr = 48_000.0;
+        let map = TempoMap::constant(120.0, 4, 4).unwrap();
+        let make_player = || {
+            let mut p = ClipPlayer::new(sr as f32);
+            let pcm = vec![0.5f32; 8192];
+            assert!(p.load_stereo_interleaved(&pcm, sr as f32));
+            assert!(p.set_parameter(PARAM_FADE_MS, 0.0));
+            assert!(p.set_parameter(PARAM_QUANTIZE, 2.0)); // Bar quantize
+            p
+        };
+
+        let mut cold = make_player();
+        let mut primed = make_player();
+
+        // Prime the second node with one playing span while play == 0 immediately before frame 36_000.
+        let mut l = [0.0f32; 128];
+        let mut r = [0.0f32; 128];
+        let prime_span = map.span_for_block(36_000 - 128, 128, sr, None);
+        primed.process_planar_with_span(None, prime_span, [&mut l, &mut r]);
+
+        // Arm both at frame 36_000 (beat 1.5, mid-bar).
+        assert!(cold.set_parameter(PARAM_PLAY, 1.0));
+        assert!(primed.set_parameter(PARAM_PLAY, 1.0));
+
+        let mut cold_first = None;
+        let mut primed_first = None;
+        let mut frame = 36_000u64;
+        while frame < 100_000 {
+            let span = map.span_for_block(frame, 128, sr, None);
+            let mut cl = [0.0f32; 128];
+            let mut cr = [0.0f32; 128];
+            let mut pl = [0.0f32; 128];
+            let mut pr = [0.0f32; 128];
+            cold.process_planar_with_span(None, span, [&mut cl, &mut cr]);
+            primed.process_planar_with_span(None, span, [&mut pl, &mut pr]);
+            for i in 0..128 {
+                if cold_first.is_none() && cl[i].abs() > 0.0 {
+                    cold_first = Some(frame + i as u64);
+                }
+                if primed_first.is_none() && pl[i].abs() > 0.0 {
+                    primed_first = Some(frame + i as u64);
+                }
+            }
+            frame += 128;
+        }
+
+        // Next bar (beat 4.0 at 120 BPM, 48 kHz) is sample 96_000.
+        assert_eq!(primed_first, Some(96_000));
+        assert_eq!(
+            cold_first, primed_first,
+            "cold and primed nodes must launch on the exact same bar"
         );
     }
 }
