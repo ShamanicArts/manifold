@@ -10,6 +10,7 @@ pub mod foa_encoder;
 pub mod foa_mixer;
 pub mod foa_reverb;
 pub mod foa_rotator;
+pub mod measured;
 pub mod spatial_panner;
 #[cfg(all(feature = "module", target_arch = "wasm32"))]
 mod warm;
