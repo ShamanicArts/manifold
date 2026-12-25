@@ -56,3 +56,31 @@ test('a voiced middle segment shifts up an octave, then lets the fricative throu
   );
   assert(tail < 1e-5, String(tail));
 });
+
+test('unrelated automation splits cannot retime the detector crossfade', async () => {
+  const d = createVoicedShiftEngine();
+  const rate = 48000,
+    n = rate / 2;
+  const x = Float32Array.from({ length: n }, (_, i) =>
+    i < 16000 ? 0.25 * Math.sin((2 * Math.PI * 220 * i) / rate) : 0,
+  );
+  const pass = async (size) => {
+    const automation = Array.from({ length: Math.floor(n / size) }, (_, i) => ({
+      time: (i * size) / rate,
+      control: 'threshold',
+      value: 0.15,
+    }));
+    const result = await renderDevice(d, {
+      sampleRate: rate,
+      seconds: 0.5,
+      input: [x, x],
+      notes: [],
+      automation,
+    });
+    return result.outputs[0];
+  };
+  const a = await pass(128),
+    b = await pass(17);
+  const peak = a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), 0);
+  assert(peak < 1e-6, String(peak));
+});
