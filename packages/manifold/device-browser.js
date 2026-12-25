@@ -457,7 +457,7 @@ export class BrowserDeviceHost {
         if (!dstNode) continue;
         const spec = configuredWorkspaceType(dstNode);
         const paramId = spec?.inputParameters?.[edge.inputPort];
-        if (paramId !== undefined) {
+        if (Number.isInteger(paramId)) {
           fanout.push({ nodeId: edge.to, paramId });
         }
       }

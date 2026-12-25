@@ -171,14 +171,25 @@ function resolveControlTarget(context, root, nameOrPath, parameterFn) {
   const found = search(context, clean) ?? (context !== root ? search(root, clean) : null);
   if (!found) return null;
   const target = found.entry.target;
-  const polyTargets = found.entry.polyTargets;
+  let curCtx = found.ctx;
+  let curEntry = found.entry;
+  const seen = new Set([curEntry]);
+  while (curEntry.target?.node?.device && curEntry.target?.parameter) {
+    const childCtx = curCtx.children.get(curEntry.target.node);
+    const nextEntry = childCtx?.state.controls.get(curEntry.target.parameter);
+    if (!childCtx || !nextEntry || seen.has(nextEntry)) break;
+    seen.add(nextEntry);
+    curCtx = childCtx;
+    curEntry = nextEntry;
+  }
+  const polyTargets = curEntry.polyTargets;
   if (Array.isArray(polyTargets) && polyTargets.length > 0) {
     return {
       path: found.path,
-      min: found.entry.control.min,
-      max: found.entry.control.max,
+      min: found.entry.control.min ?? curEntry.control.min,
+      max: found.entry.control.max ?? curEntry.control.max,
       polyTargets: polyTargets.map((pt) => {
-        const p = parameterFn(found.ctx, { node: pt.node, parameter: pt.parameter });
+        const p = parameterFn(curCtx, { node: pt.node, parameter: pt.parameter });
         return {
           voiceIndex: pt.voiceIndex,
           nodeId: p.node.id,
@@ -214,17 +225,18 @@ function resolveRouteDestination(context, root, dst, parameterFn) {
   const data = references.get(dst);
   if (!data) fail('modRoute destination is not a valid Device parameter or control reference');
   // DeviceControl reference (`device.controls.cutoff` or `voices.controls.cutoff`)
-  if (data.control && data.key) {
+  const controlKey = data.key ?? (data.target && typeof dst?.id === 'string' ? dst.id : null);
+  if (controlKey && (data.control || data.target)) {
     const ownerCtx =
-      context.state.controls.get(data.key)?.control === dst
+      context.state.controls.get(controlKey)?.control === dst
         ? context
         : [...context.children.values()].find(
-            (c) => c.state.controls.get(data.key)?.control === dst,
+            (c) => c.state.controls.get(controlKey)?.control === dst,
           );
     if (ownerCtx) {
       const prefix = contextControlPrefix(ownerCtx, root);
-      const fullPath = prefix ? `${prefix}/${data.key}` : data.key;
-      const resolved = resolveControlTarget(ownerCtx, root, data.key, parameterFn);
+      const fullPath = prefix ? `${prefix}/${controlKey}` : controlKey;
+      const resolved = resolveControlTarget(ownerCtx, root, controlKey, parameterFn);
       if (resolved) return { ...resolved, path: `/${fullPath}` };
     }
   }

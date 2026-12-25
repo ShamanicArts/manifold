@@ -641,4 +641,149 @@ describe('PC-018 core ModulationTable, opt-in stereo params, poly() lowering & S
       globalThis.postMessage = prev.postMessage;
     }
   });
+
+  it('PC-026: unwraps forwarded root poly() controls to per-voice stereo targets at compile time and live runtime', async () => {
+    const buildSynth = ({ includeInitialRoutes = true, stereo = true } = {}) => {
+      const synth = createInstrument({ id: 'poly-fwd-mod', name: 'Poly Forwarded Mod' });
+      const globalLfo = synth.add('lfo1', lfo, { waveform: 'sine', rate: 4.5 });
+      const voices = synth.poly('voices', 2, (v) => {
+        const osc = v.add('osc', wavetableOsc, { level: 0.45, unison: 1 });
+        const env = v.add('env', adsr, { attack: 0.004, decay: 0.12, sustain: 0.85, release: 0.1 });
+        const modEnv = v.add('env2', adsr, {
+          attack: 0.005,
+          decay: 0.08,
+          sustain: 0.05,
+          release: 0.05,
+        });
+        const filt = v.add('filt', analogFilter, { cutoffHz: 700, resonance: 0.35, mix: 1 });
+        const vca = v.add('vca', gain, { level: 0 });
+        v.connect(v.inputs.pitch, osc.inputs.freqHz);
+        v.connect(v.inputs.gate, env.inputs.gate);
+        v.connect(v.inputs.gate, modEnv.inputs.gate);
+        v.connect(env.outputs.level, vca.inputs.level);
+        v.chain(osc, filt, vca, v.outputs.audio);
+        v.level(env.outputs.level);
+        v.control('cutoff', filt.parameters.cutoffHz, { scale: 'log' });
+        v.modSource('env2', modEnv.outputs.level, { label: 'ENV 2', reduction: 'maxAbs' });
+      });
+      synth.connect(synth.inputs.midi, voices.inputs.midi);
+      synth.chain(voices, synth.outputs.audio);
+      // Forward the poly() voice control onto the root device (standard instrument pattern).
+      synth.control('cutoff', voices.controls.cutoff, { scale: 'log' });
+      synth.modSource('lfo1', globalLfo.outputs.out, { bipolar: true, label: 'LFO 1' });
+      if (includeInitialRoutes) {
+        // Target the forwarded root control by string name AND by root DeviceControl ref.
+        synth.modRoute('lfo1', 'cutoff', {
+          id: 'lfo1->cutoff',
+          amount: 0.45,
+          bipolar: true,
+          stereo,
+          scale: 'log',
+        });
+        synth.modRoute('voices/env2', synth.controls.cutoff, {
+          id: 'env2->cutoff',
+          amount: 0.35,
+          scale: 'log',
+        });
+      }
+      return synth;
+    };
+
+    const stereoSynth = buildSynth({ includeInitialRoutes: true, stereo: true });
+    const monoSynth = buildSynth({ includeInitialRoutes: true, stereo: false });
+    const { project } = lowerDevice(stereoSynth);
+    const nodesById = new Map(project.signal.nodes.map((n) => [n.id, n]));
+    const filterIds = new Set(
+      project.signal.nodes.filter((n) => n.type === 'analog-filter').map((n) => n.id),
+    );
+    assert.equal(filterIds.size, 2);
+
+    // Forwarded 'cutoff' must expand 1:N onto both AnalogFilter nodes (paramId 1), NOT the shared control-value fanout!
+    const lfoRoutes = project.modulation.routes.filter((r) => r.id === 'lfo1->cutoff');
+    assert.equal(lfoRoutes.length, 2, 'lfo1->cutoff must expand to 2 per-voice slots');
+    assert.deepEqual(
+      new Set(lfoRoutes.map((r) => r.dstNodeId)),
+      filterIds,
+      'lfo1->cutoff must target both voice analog-filter nodes directly',
+    );
+    for (const r of lfoRoutes) {
+      assert.equal(r.dstPath, '/cutoff');
+      assert.equal(nodesById.get(r.dstNodeId).type, 'analog-filter');
+      assert.equal(r.dstParamId, 1);
+      assert.equal(r.stereo, true);
+    }
+
+    const envRoutes = project.modulation.routes.filter((r) => r.id === 'env2->cutoff');
+    assert.equal(envRoutes.length, 2, 'env2->cutoff must expand to 2 per-voice slots');
+    assert.equal(
+      new Set(envRoutes.map((r) => r.srcSlot)).size,
+      2,
+      'forwarded voice->voice route must pair distinct per-voice env2 slots 1:1',
+    );
+    assert.deepEqual(new Set(envRoutes.map((r) => r.dstNodeId)), filterIds);
+
+    // Real audio check: forwarded stereo route must diverge L vs R; mono route keeps L == R.
+    const notes = [
+      { note: 48, velocity: 105, start: 0.01, duration: 0.42 },
+      { note: 60, velocity: 100, start: 0.12, duration: 0.31 },
+    ];
+    const [stereoOut, monoOut] = await Promise.all([
+      renderDevice(stereoSynth, { seconds: 0.45, notes }),
+      renderDevice(monoSynth, { seconds: 0.45, notes }),
+    ]);
+    let stereoDiffSq = 0;
+    let monoDiffSq = 0;
+    const len = stereoOut.outputs[0].length;
+    for (let i = 1024; i < len; i++) {
+      const ds = stereoOut.outputs[0][i] - stereoOut.outputs[1][i];
+      const dm = monoOut.outputs[0][i] - monoOut.outputs[1][i];
+      stereoDiffSq += ds * ds;
+      monoDiffSq += dm * dm;
+    }
+    const stereoDiffRms = Math.sqrt(stereoDiffSq / (len - 1024));
+    const monoDiffRms = Math.sqrt(monoDiffSq / (len - 1024));
+    assert.ok(monoDiffRms < 1e-4, `expected mono forwarded route L == R, got ${monoDiffRms}`);
+    assert.ok(
+      stereoDiffRms > 0.01,
+      `expected real stereo L/R divergence on forwarded poly control, got ${stereoDiffRms}`,
+    );
+
+    // Live runtime BrowserDeviceHost.setModRoute on forwarded root control must also expand 1:1 per-voice.
+    await withIframeAudioWorklet(async ({ ctx }) => {
+      const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+      try {
+        await host.prepare(buildSynth({ includeInitialRoutes: false }));
+        await host.setModRoute({
+          id: 'live-env2->cutoff',
+          src: 'env2',
+          dst: 'cutoff',
+          amount: 0.4,
+          stereo: true,
+          scale: 'log',
+        });
+        const liveProject = JSON.parse(host.toProjectJson());
+        const liveRoutes = liveProject.modulation?.routes?.filter(
+          (r) => r.id === 'live-env2->cutoff',
+        );
+        assert.equal(liveRoutes?.length, 2, 'live setModRoute must expand to 2 per-voice targets');
+        assert.equal(
+          new Set(liveRoutes.map((r) => r.srcSlot)).size,
+          2,
+          'live setModRoute must pair distinct per-voice env2 slots 1:1',
+        );
+        assert.equal(
+          new Set(liveRoutes.map((r) => r.dstNodeId)).size,
+          2,
+          'live setModRoute must target both voice analog-filter nodes',
+        );
+        for (const r of liveRoutes) {
+          assert.equal(r.dstPath, '/cutoff');
+          assert.equal(r.dstParamId, 1);
+          assert.equal(r.stereo, true);
+        }
+      } finally {
+        await host.close();
+      }
+    });
+  });
 });
