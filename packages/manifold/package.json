@@ -45,6 +45,10 @@
       "types": "./headless.d.ts",
       "default": "./headless.js"
     },
+    "./host-services": {
+      "types": "./host-services.d.ts",
+      "default": "./host-services.js"
+    },
     "./live-project": {
       "types": "./live-project.d.ts",
       "default": "./live-project.js"

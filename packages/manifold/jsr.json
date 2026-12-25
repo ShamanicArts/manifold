@@ -6,6 +6,7 @@
     ".": "./index.js",
     "./browser": "./browser.js",
     "./headless": "./headless.js",
+    "./host-services": "./host-services.js",
     "./live-project": "./live-project.js",
     "./graph": "./graph.js",
     "./wasm-bridge": "./wasm-bridge.js",

@@ -1,6 +1,7 @@
 //! Native networking services. These APIs belong on host/control workers, never
 //! on an audio callback. Each session owns and closes its sockets and Link peer.
 mod link;
+mod osc;
 mod query;
 
 use rosc::{OscMessage, OscPacket, OscType};
@@ -16,7 +17,7 @@ const MAX_RESOURCES: usize = 32;
 const MAX_EVENTS: usize = 128;
 
 enum Resource {
-    Udp(UdpSocket, bool),
+    Udp(UdpSocket, Option<osc::LatePolicy>),
     Listener(TcpListener),
     Stream(TcpStream, VecDeque<u8>),
 }
@@ -26,6 +27,7 @@ pub struct ServiceSession {
     resources: BTreeMap<u64, Resource>,
     next_id: u64,
     events: VecDeque<Value>,
+    osc: osc::Schedule,
     dropped: u64,
     pub endpoints: Arc<Mutex<Value>>,
     query: Option<query::QueryServer>,
@@ -44,6 +46,7 @@ impl ServiceSession {
             resources: BTreeMap::new(),
             next_id: 0,
             events: VecDeque::new(),
+            osc: osc::Schedule::new(),
             dropped: 0,
             endpoints: Arc::new(Mutex::new(json!([]))),
             query: None,
@@ -80,13 +83,18 @@ impl ServiceSession {
         };
         match operation {
             "capabilities" => Ok(
-                json!({"tcp":true,"udp":true,"osc":true,"oscQuery":true,"link":true,"maxPayload":MAX_PAYLOAD,"maxResources":MAX_RESOURCES}),
+                json!({"tcp":true,"udp":true,"osc":true,"oscBundles":true,"oscQuery":true,"link":true,"maxPayload":MAX_PAYLOAD,"maxResources":MAX_RESOURCES}),
             ),
             "udp.bind" | "osc.bind" => {
                 let socket = UdpSocket::bind(address()?).map_err(|e| e.to_string())?;
                 socket.set_nonblocking(true).map_err(|e| e.to_string())?;
                 let local = socket.local_addr().map_err(|e| e.to_string())?;
-                let id = self.insert(Resource::Udp(socket, operation == "osc.bind"))?;
+                let late = if operation == "osc.bind" {
+                    Some(osc::LatePolicy::parse(&command["latePolicy"])?)
+                } else {
+                    None
+                };
+                let id = self.insert(Resource::Udp(socket, late))?;
                 Ok(json!({"id":id,"address":local.to_string()}))
             }
             "tcp.listen" => {
@@ -110,10 +118,13 @@ impl ServiceSession {
                 if self.resources.remove(&id).is_none() {
                     return Err("Unknown socket".into());
                 }
+                self.osc.cancel(id);
                 Ok(json!({"closed":id}))
             }
-            "udp.send" | "tcp.write" | "osc.send" => {
-                let bytes = if operation == "osc.send" {
+            "udp.send" | "tcp.write" | "osc.send" | "osc.sendBundle" => {
+                let bytes = if operation == "osc.sendBundle" {
+                    osc::encode_bundle(command)?
+                } else if operation == "osc.send" {
                     encode_osc(
                         command["path"].as_str().ok_or("Missing OSC path")?,
                         &command["args"],
@@ -189,13 +200,28 @@ impl ServiceSession {
                 )
             }
             "session.inspect" => Ok(
-                json!({"resources":self.resources.len(),"queuedEvents":self.events.len(),"dropped":self.dropped,"link":self.link.snapshot()}),
+                json!({"resources":self.resources.len(),"queuedEvents":self.events.len(),"scheduledOsc":self.osc.len(),"dropped":self.dropped,"link":self.link.snapshot()}),
             ),
             _ => Err(format!("Unknown service operation {operation}")),
         }
     }
 
     pub fn poll(&mut self) {
+        self.poll_at(self.osc.now());
+    }
+
+    fn dispatch_osc(&mut self, now: i128) {
+        for group in self.osc.ready(now) {
+            if self.events.len() + group.len() <= MAX_EVENTS {
+                self.events.extend(group);
+            } else {
+                self.dropped += group.len() as u64;
+            }
+        }
+    }
+
+    fn poll_at(&mut self, now: i128) {
+        self.dispatch_osc(now);
         let mut events = vec![];
         let mut accepted = vec![];
         let mut closed = vec![];
@@ -206,17 +232,17 @@ impl ServiceSession {
                     for _ in 0..8 {
                         match socket.recv_from(&mut buffer) {
                             Ok((n, peer)) if n <= MAX_PAYLOAD => {
-                                if *osc {
-                                    match rosc::decoder::decode_udp(&buffer[..n]) {
-                                        Ok(([], packet)) => {
-                                            let peer = peer.to_string();
-                                            osc_events(id, &peer, packet, &mut events, 0);
-                                        }
-                                        _ => events.push(json!({
-                                            "type": "error",
-                                            "id": id,
-                                            "error": "Malformed OSC packet",
-                                        })),
+                                if let Some(late) = osc {
+                                    match self.osc.receive(
+                                        id,
+                                        &peer.to_string(),
+                                        &buffer[..n],
+                                        now,
+                                        *late,
+                                    ) {
+                                        Ok(dropped) => self.dropped += dropped as u64,
+                                        Err(error) => events
+                                            .push(json!({"type":"error","id":id,"error":error})),
                                     }
                                 } else {
                                     events.push(json!({
@@ -291,6 +317,7 @@ impl ServiceSession {
                 }
             }
         }
+        self.dispatch_osc(now);
         for (listener, stream, peer) in accepted {
             match self.insert(Resource::Stream(stream, VecDeque::new())) {
                 Ok(id) => events.push(
@@ -360,39 +387,6 @@ pub fn encode_osc(path: &str, args: &Value) -> Result<Vec<u8>, String> {
         args,
     }))
     .map_err(|e| e.to_string())
-}
-fn osc_events(id: u64, peer: &str, packet: OscPacket, events: &mut Vec<Value>, depth: usize) {
-    if depth > 8 || events.len() >= 64 {
-        return;
-    }
-    match packet {
-        OscPacket::Message(message) => {
-            let args = message
-                .args
-                .into_iter()
-                .map(|a| match a {
-                    OscType::Float(v) => json!(v),
-                    OscType::Double(v) => json!(v),
-                    OscType::Int(v) => json!(v),
-                    OscType::Long(v) => json!(v),
-                    OscType::Bool(v) => json!(v),
-                    OscType::String(v) => json!(v),
-                    _ => Value::Null,
-                })
-                .collect::<Vec<_>>();
-            events.push(json!({"type":"osc","id":id,"peer":peer,"path":message.addr,"args":args}));
-        }
-        // Future timetags need a graph scheduler; reject instead of executing early.
-        OscPacket::Bundle(bundle) => {
-            if bundle.timetag.seconds != 0 || bundle.timetag.fractional != 1 {
-                events.push(json!({"type":"error","id":id,"error":"Scheduled OSC bundles require transport scheduling"}));
-                return;
-            }
-            for packet in bundle.content {
-                osc_events(id, peer, packet, events, depth + 1);
-            }
-        }
-    }
 }
 
 struct Job {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JsonLineDecoder } from '../../packages/manifold/host-services.js';
+import { JsonLineDecoder, HostServices } from '../../packages/manifold/host-services.js';
 import { LiveProjectRuntime } from '../../packages/manifold/live-project.js';
 import { source } from '../../packages/manifold/examples/network-services.mjs';
 
@@ -76,4 +76,19 @@ test('Link start/stop and tempo map atomically to core controls', async () => {
   const parameters = runtime.presentation().parameters;
   assert.equal(parameters.find(p => p.path === '/pulse').value, 3);
   assert.equal(parameters.find(p => p.path === '/play').value, 0);
+});
+
+
+test('OSC binding and bundle commands preserve two unsigned tag words and wire order', async () => {
+  const transport = new HostServices({ request: async command => command });
+  const address = '127.0.0.1:8000';
+  assert.deepEqual(await transport.bindOsc(address), { operation: 'osc.bind', address });
+  assert.deepEqual(await transport.bindOsc(address, { latePolicy: 'drop' }), {
+    operation: 'osc.bind', address, latePolicy: 'drop',
+  });
+  const timeTag = { seconds: 3950000000, fractional: 4294967295 };
+  const messages = [{ path: '/pitch', args: [330] }, { path: '/gate', args: [true] }];
+  assert.deepEqual(await transport.sendOscBundle(2, address, timeTag, messages), {
+    operation: 'osc.sendBundle', id: 2, address, timeTag, messages,
+  });
 });

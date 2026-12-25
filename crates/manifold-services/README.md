@@ -32,7 +32,7 @@ The included Vite adapter proxies `/__manifold/services` to the local bridge. An
 external application can provide its own HTTP route or transport:
 
 ```js
-import { HostServices } from 'manifold/host-services';
+import { HostServices } from '@shamanicarts/manifold/host-services';
 
 const network = new HostServices({ endpoint: '/my-service-bridge' });
 const socket = await network.bindUdp('127.0.0.1:0');
@@ -61,14 +61,29 @@ IPv6. Name resolution and encrypted raw socket transports are not implemented.
 
 Operations: `capabilities`, `session.inspect`, `events.poll`, `udp.bind`,
 `udp.send`, `tcp.listen`, `tcp.connect`, `tcp.write`, `socket.close`, `osc.bind`,
-`osc.send`, `endpoints.publish`, `oscQuery.start`, `oscQuery.stop`,
+`osc.send`, `osc.sendBundle`, `endpoints.publish`, `oscQuery.start`, `oscQuery.stop`,
 `link.configure` and `link.inspect`. Typed JS definitions describe their arguments.
 TCP writes acknowledge queue admission, not remote receipt; example response
 messages separately confirm accepted graph changes.
 
-OSC decoding/encoding uses `rosc`. Numeric/string/bool messages and immediate
-bundles are supported. Future-timetag bundles are explicitly rejected until the
-transport scheduler can honor them. OSCQuery supplies HTTP trees, HOST_INFO,
+OSC messages use `rosc`. The worker accepts at most 64 messages and eight levels
+per datagram. Equal-timetag messages within a datagram retain their wire order.
+Each group reaches the poll queue together, or the worker drops the whole group
+and increments `dropped` by its message count. The separate schedule holds at most
+128 messages up to 60 seconds ahead. Inspect its depth with `session.inspect`
+(`scheduledOsc`). Closing the input socket cancels its pending groups.
+
+Use `osc.bind` with `latePolicy` set to `dispatch` (default) or `drop`. This applies
+at receipt. The worker releases scheduled messages on the first poll at or after
+the deadline, using the session's initial wall clock advanced by monotonic elapsed
+time. Immediate tags inherit an enclosing deadline. An earlier explicit nested
+deadline rejects the datagram. Use NTP seconds and fractional words to preserve
+all bits across JSON. The tag `{ seconds: 0, fractional: 1 }` means immediate.
+Each bundled `osc` event includes `bundle` with the effective words, group ID,
+zero-based index, count and a late-at-receipt flag. Graph updates remain separate
+requests. Audio-sample alignment requires the receiving host's own scheduler.
+
+OSCQuery supplies HTTP trees, HOST_INFO,
 attributes and binary OSC value notifications through WebSocket LISTEN/IGNORE;
 PATH_CHANGED reports changes to the published endpoint set. Automatic mDNS
 advertisement and legacy custom dynamic query handlers remain open.

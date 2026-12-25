@@ -54,8 +54,11 @@ export class HostServices {
   poll() {
     return this.request('events.poll');
   }
-  bindOsc(address) {
-    return this.request('osc.bind', { address });
+  bindOsc(address, options = {}) {
+    return this.request('osc.bind', { ...options, address });
+  }
+  sendOscBundle(id, address, timeTag, messages) {
+    return this.request('osc.sendBundle', { id, address, timeTag, messages });
   }
   sendOsc(id, address, path, args) {
     return this.request('osc.send', { id, address, path, args });
