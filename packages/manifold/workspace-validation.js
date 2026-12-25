@@ -153,8 +153,14 @@ export const configuredNode = (type, node, config) => {
     }
   }
   const result = { ...node };
-  for (const [name, value] of Object.entries(config)) {
+  for (const [name, rawValue] of Object.entries(config)) {
     const field = PORT_CATALOG[type].configuration[name];
+    const value =
+      typeof rawValue === 'boolean' && field && field.min === 0 && field.max === 1
+        ? rawValue
+          ? 1
+          : 0
+        : rawValue;
     if (
       !Object.hasOwn(PORT_CATALOG[type].configuration, name) ||
       !Number.isFinite(value) ||

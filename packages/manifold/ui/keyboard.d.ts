@@ -12,6 +12,7 @@ export interface KeyboardComponentSpec {
   root?: number | string;
   scale?: 'chromatic' | ScaleKey;
   scaleMode?: KeyboardScaleMode;
+  onOctaveChange?: (firstNote: number) => void;
   player?: {
     sendMidi(input: string, event: { type: string; note?: number; velocity?: number }): unknown;
   };
@@ -20,6 +21,10 @@ export interface KeyboardComponentSpec {
 /** Live control handle for Keyboard. */
 export interface KeyboardHandle {
   sync(notes?: number[]): void;
+  setFirstNote(firstNote: number): number;
+  getFirstNote(): number;
+  setOctave(octave: number): number;
+  shiftOctave(delta: number): number;
   setScale(next?: {
     root?: number | string;
     scale?: 'chromatic' | ScaleKey;

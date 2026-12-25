@@ -943,6 +943,7 @@ export class GraphWorkspace {
         inputPort: to.index,
       });
     const descendants = new Set([to.nodeId]);
+    const parentOf = new Map();
     const queue = [to.nodeId];
     for (let i = 0; i < queue.length; i++) {
       for (const edge of this.#edges.values()) {
@@ -953,14 +954,36 @@ export class GraphWorkspace {
           this.#nodes.get(edge.to)?.type !== 'cv-feedback'
         ) {
           descendants.add(edge.to);
+          parentOf.set(edge.to, queue[i]);
           queue.push(edge.to);
         }
       }
     }
     // A cv-feedback node reads its source one block late, so an edge into it
     // closes no cycle; the Rust compiler applies the same exemption.
-    if (descendants.has(from.nodeId) && this.#nodes.get(to.nodeId).type !== 'cv-feedback')
-      fail('cycle', 'Connection would create a graph cycle');
+    if (descendants.has(from.nodeId) && this.#nodes.get(to.nodeId).type !== 'cv-feedback') {
+      const pathById = new Map();
+      for (const [instPath, instNodeId] of this.#instances) pathById.set(instNodeId, instPath);
+      const labelNode = (id) => {
+        const instPath = pathById.get(id);
+        const type = this.#nodes.get(id)?.type ?? 'node';
+        return instPath ? `${instPath.split('/').pop()}#${id}(${type})` : `#${id}(${type})`;
+      };
+      const chain = [from.nodeId];
+      let cursor = from.nodeId;
+      while (cursor !== to.nodeId && parentOf.has(cursor)) {
+        cursor = parentOf.get(cursor);
+        chain.push(cursor);
+      }
+      chain.reverse();
+      chain.push(to.nodeId);
+      const pathText = chain.map(labelNode).join(' -> ');
+      fail(
+        'cycle',
+        `Connection ${labelNode(from.nodeId)}.${from.name} -> ${labelNode(to.nodeId)}.${to.name} would create a graph cycle: ${pathText}`,
+        { from: from.nodeId, to: to.nodeId, path: chain },
+      );
+    }
     this.#edges.set(key, {
       from: from.nodeId,
       outputPort: from.index,

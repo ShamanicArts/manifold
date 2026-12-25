@@ -55,17 +55,17 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
       '@shamanicarts/manifold/catalog': '/__manifold/catalog.generated.js',
       ...(hasUiWeb
         ? {
-            '@shamanicarts/manifold/ui': '/__manifold_ui/index.js',
-            '@shamanicarts/manifold/ui/widgets': '/__manifold_ui/widgets.js',
-            '@shamanicarts/manifold/ui/slider': '/__manifold_ui/compact-slider.js',
-            '@shamanicarts/manifold/ui/dropdown': '/__manifold_ui/dropdown.js',
-            '@shamanicarts/manifold/ui/': '/__manifold_ui/',
+            '@shamanicarts/manifold/ui': '/__manifold/ui/index.js',
+            '@shamanicarts/manifold/ui/widgets': '/__manifold/ui/widgets.js',
+            '@shamanicarts/manifold/ui/slider': '/__manifold/ui/compact-slider.js',
+            '@shamanicarts/manifold/ui/dropdown': '/__manifold/ui/dropdown.js',
+            '@shamanicarts/manifold/ui/': '/__manifold/ui/',
           }
         : {}),
     },
   };
   const uiHead = hasUiWeb
-    ? `<link rel="stylesheet" href="/__manifold_ui/project-view.css">`
+    ? `<link rel="stylesheet" href="/__manifold/ui/project-view.css">`
     : `<style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: #0b1120; color: #dae1f0; }

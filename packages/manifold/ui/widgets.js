@@ -916,6 +916,22 @@ export function mountButton(element, spec = {}) {
   element.setAttribute('role', 'button');
   element.setAttribute('aria-label', spec.ariaLabel ?? (label || icon || 'Button'));
 
+  const syncButtonWidth = () => {
+    if (typeof spec.width === 'number' && Number.isFinite(spec.width) && spec.width > 0) {
+      element.style.width = `${Math.round(spec.width)}px`;
+      element.style.flexShrink = '0';
+    } else if (typeof spec.width === 'string' && spec.width.trim()) {
+      element.style.width = spec.width;
+      element.style.flexShrink = '0';
+    } else if (spec.fitContent) {
+      const pad = icon && label ? 36 : icon ? 28 : 22;
+      const estimated = Math.max(32, Math.ceil(String(label).length * 7.2 + pad));
+      element.style.width = `${estimated}px`;
+      element.style.flexShrink = '0';
+    }
+  };
+  syncButtonWidth();
+
   const { paint, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 96, 24);
     const theme = resolveTheme(element);

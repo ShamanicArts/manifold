@@ -1,5 +1,6 @@
 // @ts-self-types="./keyboard.d.ts"
-// Presentation-only keyboard with optional scale highlighting and scale-fold mode.
+// Presentation-only keyboard with octave shifting, scale highlighting/fold, and
+// clean separation between software keybed input and external/hardware MIDI display.
 // Note events go to the project's authored controller, or directly to a started Manifold player.
 
 const SCALE_INTERVALS = Object.freeze({
@@ -36,6 +37,11 @@ function resolveScaleKey(scale) {
 }
 
 const NOTE_LABELS = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+
+function formatMidiNote(note) {
+  const n = Math.max(0, Math.min(127, Math.round(note)));
+  return `${NOTE_LABELS[n % 12]}${Math.floor(n / 12) - 1}`;
+}
 
 function normalizeRoot(root) {
   if (typeof root === 'number' && Number.isFinite(root)) return ((Math.round(root) % 12) + 12) % 12;
@@ -75,11 +81,12 @@ function makeSender(request, onError) {
   if (request && typeof request.sendMidi === 'function') {
     return (event) => {
       if (event.type === 'note-on') {
+        const vel = Math.max(1, Math.min(127, Math.round(event.velocity ?? 100)));
         return Promise.resolve(
           request.sendMidi('midi', {
             type: 'noteOn',
             note: event.note,
-            velocity: (event.velocity ?? 100) / 127,
+            velocity: vel,
           }),
         ).catch(onError);
       }
@@ -97,10 +104,13 @@ function makeSender(request, onError) {
 }
 
 export function mountKeyboard(element, component = {}, request, onError = console.error) {
-  const first = component.firstNote ?? 48;
-  const count = component.noteCount ?? 25;
+  const count = Math.max(12, Math.min(61, Math.round(component.noteCount ?? 25)));
+  const clampFirst = (n) => Math.max(0, Math.min(127 - count, Math.round(n)));
+  let first = clampFirst(component.firstNote ?? 48);
+
   const pointers = new Map();
   const keys = new Map();
+  const externalNotes = new Set();
   let buttons = [];
   let playableNotes = [];
 
@@ -117,21 +127,64 @@ export function mountKeyboard(element, component = {}, request, onError = consol
   element.tabIndex = 0;
   element.setAttribute('aria-label', 'Instrument keyboard');
 
+  let rangeBadge = null;
+  let oorBadge = null;
+
   function inScaleSet() {
     const ivs = SCALE_INTERVALS[scaleState.scale] ?? SCALE_INTERVALS.chromatic;
     return new Set(ivs.map((iv) => (scaleState.root + iv) % 12));
   }
 
-  function releaseAll() {
+  function renderActive() {
+    const softNotes = new Set();
+    for (const n of keys.values()) softNotes.add(n);
+    for (const n of pointers.values()) softNotes.add(n);
+
+    for (const b of buttons) {
+      const note = Number(b.dataset.note);
+      const isSoft = softNotes.has(note);
+      const isExt = externalNotes.has(note);
+      b.classList.toggle('active', isSoft || isExt);
+      b.classList.toggle('is-external', isExt && !isSoft);
+    }
+
+    if (oorBadge) {
+      const lo = playableNotes[0] ?? first;
+      const hi = playableNotes[playableNotes.length - 1] ?? first + count - 1;
+      const below = [];
+      const above = [];
+      for (const n of externalNotes) {
+        if (n < lo) below.push(n);
+        else if (n > hi) above.push(n);
+      }
+      below.sort((a, b) => a - b);
+      above.sort((a, b) => a - b);
+      const parts = [];
+      if (below.length) parts.push(`◀ ${below.map(formatMidiNote).join(' ')}`);
+      if (above.length) parts.push(`${above.map(formatMidiNote).join(' ')} ▶`);
+      oorBadge.textContent = parts.join(' · ');
+      oorBadge.style.display = parts.length ? '' : 'none';
+    }
+  }
+
+  function updateRangeBadge() {
+    if (!rangeBadge) return;
+    const lo = playableNotes[0] ?? first;
+    const hi = playableNotes[playableNotes.length - 1] ?? first + count - 1;
+    rangeBadge.textContent = `${formatMidiNote(lo)}–${formatMidiNote(hi)}`;
+  }
+
+  function releaseSoftware() {
     for (const note of keys.values()) send({ type: 'note-off', note, owner: owner + ':keys' });
     keys.clear();
     for (const note of pointers.values())
       send({ type: 'note-off', note, owner: owner + ':pointer' });
     pointers.clear();
+    renderActive();
   }
 
   function buildKeys() {
-    releaseAll();
+    releaseSoftware();
     if (typeof element.replaceChildren === 'function') element.replaceChildren();
     else element.textContent = '';
     buttons = [];
@@ -145,7 +198,7 @@ export function mountKeyboard(element, component = {}, request, onError = consol
     element.classList?.toggle?.('is-scale-highlight', highlight);
 
     let whiteCount = 0;
-    const endNote = folded ? first + Math.max(count, 24) : first + count;
+    const endNote = Math.min(128, folded ? first + Math.max(count, 24) : first + count);
 
     for (let note = first; note < endNote; note++) {
       const pc = ((note % 12) + 12) % 12;
@@ -190,14 +243,14 @@ export function mountKeyboard(element, component = {}, request, onError = consol
         element.focus();
         button.setPointerCapture(event.pointerId);
         pointers.set(event.pointerId, note);
-        button.classList.add('active');
+        renderActive();
         send({ type: 'note-on', note, owner: owner + ':pointer', velocity: 100 });
       };
       const release = (event) => {
         const held = pointers.get(event.pointerId);
         if (held !== undefined) {
           pointers.delete(event.pointerId);
-          button.classList.remove('active');
+          renderActive();
           send({ type: 'note-off', note: held, owner: owner + ':pointer' });
         }
       };
@@ -207,6 +260,21 @@ export function mountKeyboard(element, component = {}, request, onError = consol
     }
 
     element.style?.setProperty?.('--kb-white-keys', String(Math.max(1, whiteCount)));
+    updateRangeBadge();
+    renderActive();
+  }
+
+  function setFirstNote(nextFirst) {
+    const clamped = clampFirst(nextFirst);
+    if (clamped === first) return first;
+    first = clamped;
+    buildKeys();
+    component.onOctaveChange?.(first);
+    return first;
+  }
+
+  function shiftOctave(delta) {
+    return setFirstNote(first + Math.round(delta) * 12);
   }
 
   buildKeys();
@@ -224,13 +292,24 @@ export function mountKeyboard(element, component = {}, request, onError = consol
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTextTarget(event.target)) return;
     if (element.offsetParent === null) return;
-    const index = mapping.indexOf(event.key.toLowerCase());
+    const lower = event.key.toLowerCase();
+    if (!event.repeat && lower === 'z') {
+      event.preventDefault();
+      shiftOctave(-1);
+      return;
+    }
+    if (!event.repeat && lower === 'x') {
+      event.preventDefault();
+      shiftOctave(1);
+      return;
+    }
+    const index = mapping.indexOf(lower);
     if (index < 0 || index >= playableNotes.length || event.repeat) return;
     event.preventDefault();
     if (!keys.has(event.code)) {
       const note = playableNotes[index];
       keys.set(event.code, note);
-      buttons[index]?.classList.add('active');
+      renderActive();
       send({ type: 'note-on', note, owner: owner + ':keys', velocity: 100 });
     }
   };
@@ -243,40 +322,77 @@ export function mountKeyboard(element, component = {}, request, onError = consol
     const note = keys.get(event.code);
     if (note !== undefined) {
       keys.delete(event.code);
-      const b = buttons.find((btn) => Number(btn.dataset.note) === note);
-      b?.classList.remove('active');
+      renderActive();
       send({ type: 'note-off', note, owner: owner + ':keys' });
     }
   };
   window.addEventListener('keyup', up);
-  window.addEventListener('blur', releaseAll);
-  if (!globalKeys) element.onblur = releaseAll;
+  window.addEventListener('blur', releaseSoftware);
+  if (!globalKeys) element.onblur = releaseSoftware;
 
   const parent = element.parentElement;
-  let panic = null;
-  let hint = null;
+  let footer = null;
   if (parent) {
-    panic = document.createElement('button');
+    footer = document.createElement('div');
+    footer.className = 'keyboard-toolbar';
+
+    const octDown = document.createElement('button');
+    octDown.type = 'button';
+    octDown.className = 'keyboard-oct-btn';
+    octDown.textContent = 'Oct −';
+    octDown.title = 'Shift on-screen / QWERTY keyboard down 1 octave (Z)';
+    octDown.onclick = () => shiftOctave(-1);
+
+    rangeBadge = document.createElement('span');
+    rangeBadge.className = 'keyboard-range';
+
+    const octUp = document.createElement('button');
+    octUp.type = 'button';
+    octUp.className = 'keyboard-oct-btn';
+    octUp.textContent = 'Oct +';
+    octUp.title = 'Shift on-screen / QWERTY keyboard up 1 octave (X)';
+    octUp.onclick = () => shiftOctave(1);
+
+    const panic = document.createElement('button');
     panic.type = 'button';
     panic.textContent = 'Release all notes';
     panic.className = 'keyboard-panic';
     panic.onclick = () => {
-      releaseAll();
-      for (const b of buttons) b.classList.remove('active');
+      releaseSoftware();
+      externalNotes.clear();
+      renderActive();
       send({ type: 'panic' });
     };
-    parent.append(panic);
-    hint = document.createElement('small');
-    hint.textContent = globalKeys
-      ? 'Keys • A W S E D F T G Y H U J'
-      : 'Focus keyboard • A W S E D F T G Y H U J';
-    parent.append(hint);
+
+    oorBadge = document.createElement('span');
+    oorBadge.className = 'keyboard-oor';
+    oorBadge.style.display = 'none';
+
+    const hint = document.createElement('small');
+    hint.className = 'keyboard-hint';
+    hint.textContent = globalKeys ? 'Keys A–K · Z/X octave' : 'Focus keyboard · A–K · Z/X octave';
+
+    footer.append(octDown, rangeBadge, octUp, panic, oorBadge, hint);
+    parent.append(footer);
+    updateRangeBadge();
   }
 
   return {
     sync(notes = []) {
-      for (const b of buttons) b.classList.toggle('active', notes.includes(Number(b.dataset.note)));
+      externalNotes.clear();
+      for (const n of notes) {
+        if (Number.isFinite(n)) externalNotes.add(Math.round(n));
+      }
+      renderActive();
     },
+    setFirstNote,
+    getFirstNote() {
+      return first;
+    },
+    setOctave(oct) {
+      return setFirstNote(12 * (Math.round(oct) + 1));
+    },
+    shiftOctave,
     setScale(next = {}) {
       if (next.root !== undefined) scaleState.root = normalizeRoot(next.root);
       if (next.scale && SCALE_INTERVALS[next.scale]) scaleState.scale = next.scale;
@@ -284,12 +400,11 @@ export function mountKeyboard(element, component = {}, request, onError = consol
       buildKeys();
     },
     destroy() {
-      releaseAll();
+      releaseSoftware();
       if (globalKeys) window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', releaseAll);
-      panic?.remove();
-      hint?.remove();
+      window.removeEventListener('blur', releaseSoftware);
+      footer?.remove();
     },
   };
 }

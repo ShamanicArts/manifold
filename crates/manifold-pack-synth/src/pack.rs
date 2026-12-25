@@ -45,6 +45,18 @@ impl CustomNode for WavetableOscNode {
             && kind == manifold_node::resource::WAVETABLE
             && self.0.set_custom_wavetable(meta, data)
     }
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        (kind == manifold_node::resource::WAVETABLE)
+            .then(|| self.0.export_wavetable(slot, offset, meta_out, data_out))
+            .flatten()
+    }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
     }
@@ -611,6 +623,23 @@ impl CustomNode for ModMatrixNode {
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         self.0.apply_command(opcode, args)
     }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        slot == 0
+            && kind == manifold_node::resource::OPAQUE_STATE
+            && self.0.receive_opaque_state(meta, data)
+    }
+    fn export_resource(
+        &self,
+        slot: u32,
+        kind: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        (slot == 0 && kind == manifold_node::resource::OPAQUE_STATE)
+            .then(|| self.0.export_opaque_state(offset, meta_out, data_out))
+            .flatten()
+    }
     fn meter(&self, band: usize) -> Option<f32> {
         self.0.meter_band(band)
     }
@@ -635,14 +664,15 @@ impl CustomNodeFactory for ModMatrixFactory {
     }
     fn prepare(
         &self,
-        _config: &CustomNodeConfig,
+        config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(ModMatrixNode(crate::mod_matrix::ModMatrix::new(
-            sr,
-            max_frames.max(4096),
-        ))))
+        let mut matrix = crate::mod_matrix::ModMatrix::new(sr, max_frames.max(4096));
+        if !config.values.is_empty() {
+            matrix.apply_config(&config.values);
+        }
+        Ok(Box::new(ModMatrixNode(matrix)))
     }
 }
 

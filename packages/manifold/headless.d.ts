@@ -147,8 +147,13 @@ export function decodeWav(buffer: Uint8Array): {
   readonly sampleRate: number;
   readonly channels: Float32Array[];
 };
-/** Run acoustic or spectral analysis for Audio. */
-export function analyzeAudio(channels: readonly Float32Array[], sampleRate?: number): AudioStats;
+/** Run acoustic or spectral analysis for Audio (accepts planar channels or a `decodeWav` object). */
+export function analyzeAudio(
+  channels:
+    | readonly Float32Array[]
+    | { readonly channels: readonly Float32Array[]; readonly sampleRate?: number },
+  sampleRate?: number,
+): AudioStats;
 /** Run acoustic or spectral analysis for Pitches. */
 export function analyzePitches(
   channels: readonly Float32Array[],

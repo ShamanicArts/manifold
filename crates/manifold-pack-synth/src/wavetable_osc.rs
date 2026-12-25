@@ -606,6 +606,56 @@ impl WavetableOsc {
         true
     }
 
+    /// Export mip-0 single-cycle waveforms for the selected table (`slot == 0`)
+    /// or explicit table index (`slot = 1..=9` -> table `0..=8`).
+    /// `meta = [frame_count, TABLE_SIZE, table_index]`, zero heap allocation.
+    pub fn export_wavetable(
+        &self,
+        slot: u32,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        let table_idx = if slot == 0 {
+            (self.target[0].round() as usize).min(NUM_TABLES - 1)
+        } else if (slot as usize) <= NUM_TABLES {
+            (slot as usize) - 1
+        } else {
+            return None;
+        };
+        let bank = builtin_bank();
+        let wt: &Wavetable = if table_idx == CUSTOM_TABLE_INDEX {
+            self.custom_table.as_ref().unwrap_or(&bank.tables[0])
+        } else {
+            &bank.tables[table_idx.min(BUILTIN_TABLES - 1)]
+        };
+        let frame_count = wt.frames.len();
+        let total = frame_count * TABLE_SIZE;
+        if meta_out.is_empty() && data_out.is_empty() {
+            return Some((3, total));
+        }
+        let meta = [frame_count as f32, TABLE_SIZE as f32, table_idx as f32];
+        let meta_written = meta.len().min(meta_out.len());
+        meta_out[..meta_written].copy_from_slice(&meta[..meta_written]);
+
+        let start = offset as usize;
+        if start >= total || data_out.is_empty() {
+            return Some((meta_written, 0));
+        }
+        let count = (total - start).min(data_out.len());
+        let mut written = 0usize;
+        while written < count {
+            let pos = start + written;
+            let f_idx = pos / TABLE_SIZE;
+            let s_idx = pos % TABLE_SIZE;
+            let chunk = (TABLE_SIZE - s_idx).min(count - written);
+            data_out[written..written + chunk]
+                .copy_from_slice(&wt.frames[f_idx].mips[0][s_idx..s_idx + chunk]);
+            written += chunk;
+        }
+        Some((meta_written, written))
+    }
+
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)
     }
@@ -682,6 +732,30 @@ impl WavetableOsc {
         }
 
         let max_vf = self.sample_rate * 0.45;
+        // Zero-cost silent oscillator fast path: when muted (`level == 0`), skip
+        // 4x oversampling and mipmap interpolation while keeping smoothers and
+        // phases advancing coherently so unmuting stays click-free.
+        if self.level <= 1e-6 && self.target[10] <= 1e-6 {
+            self.level = 0.0;
+            self.freq_hz += (self.target[1] - self.freq_hz) * block_smooth;
+            self.table_pos += (self.target[2] - self.table_pos) * block_smooth;
+            self.warp += (self.target[4] - self.warp) * block_smooth;
+            self.pm_index += (self.target[9] - self.pm_index) * block_smooth;
+            let base_f = self.freq_hz;
+            let dt_block = frames as f64 * inv_sr;
+            for (phase, &ratio) in self.phases.iter_mut().zip(voice_ratio.iter()).take(unison) {
+                let vf = (base_f * ratio).clamp(10.0, max_vf);
+                *phase = manifold_node::dsp_math::wrap_unit_f64(*phase + f64::from(vf) * dt_block);
+            }
+            if self.was_oversampled {
+                self.decimator.reset();
+                self.was_oversampled = false;
+            }
+            self.prev_pm = 0.0;
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            return;
+        }
         let use_os4 = (warp_mode != 0 && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4))
             || (pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4));
         if use_os4 != self.was_oversampled {
@@ -896,5 +970,32 @@ mod tests {
                 "Warp mode {mode} failed: rms={rms}"
             );
         }
+
+        // Built-in & custom wavetable export_wavetable readback works chunked
+        let (ml, dl) = uni.export_wavetable(0, 0, &mut [], &mut []).unwrap();
+        assert_eq!(ml, 3);
+        assert_eq!(dl, BUILTIN_FRAMES * TABLE_SIZE);
+        let mut meta = [0.0f32; 3];
+        let mut chunk = vec![0.0f32; TABLE_SIZE];
+        let (mw, dw) = uni.export_wavetable(0, 0, &mut meta, &mut chunk).unwrap();
+        assert_eq!((mw, dw), (3, TABLE_SIZE));
+        assert_eq!(meta[0] as usize, BUILTIN_FRAMES);
+        assert_eq!(meta[1] as usize, TABLE_SIZE);
+        assert!(chunk.iter().any(|&v| v.abs() > 0.5));
+        let (cml, cdl) = osc.export_wavetable(0, 0, &mut [], &mut []).unwrap();
+        assert_eq!((cml, cdl), (3, 2 * TABLE_SIZE));
+
+        // Silent level fast path outputs exact zeros and advances phase
+        let mut muted_init = DEFAULTS;
+        muted_init[3] = 2.0; // Sync warp
+        muted_init[4] = 0.8;
+        muted_init[5] = 8.0; // 8-voice unison
+        muted_init[10] = 0.0; // Muted
+        let mut muted = WavetableOsc::new(sr, muted_init);
+        let p0 = muted.phases[0];
+        let (mut ml_buf, mut mr_buf) = (vec![1.0f32; 256], vec![1.0f32; 256]);
+        muted.process_planar(None, [&mut ml_buf, &mut mr_buf]);
+        assert!(ml_buf.iter().all(|&s| s == 0.0) && mr_buf.iter().all(|&s| s == 0.0));
+        assert!((muted.phases[0] - p0).abs() > 1e-3);
     }
 }

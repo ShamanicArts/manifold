@@ -124,6 +124,8 @@ export interface ButtonSpec {
   readonly ariaLabel?: string;
   readonly variant?: 'default' | 'primary' | 'accent' | 'danger';
   readonly bg?: string;
+  readonly width?: number | string;
+  readonly fitContent?: boolean;
   readonly onClick?: () => void;
 }
 

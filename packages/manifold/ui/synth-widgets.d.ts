@@ -63,6 +63,10 @@ export interface MsegHandle {
   setPoints(next: readonly MsegPoint[]): void;
   setSnap(snap: boolean): void;
   setGrid(divs: number): void;
+  setWaveform(samples: ArrayLike<number> | null): void;
+  setPlayhead(phase01: number): void;
+  flipHorizontal(): void;
+  flipVertical(): void;
   onChange(cb: (points: MsegPoint[]) => void): void;
   destroy(): void;
 }

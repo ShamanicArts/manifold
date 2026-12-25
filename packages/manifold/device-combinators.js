@@ -482,8 +482,57 @@ export function addPoly(
     name: options.name ?? key,
   });
   const polyState = devices.get(poly);
+  polyState.polyVoiceCount = voiceCount;
   poly.input('midi', midi.events);
   poly.output('audio', audio.stereo);
+
+  const RESERVED_VOICE_INPUTS = new Set([
+    'midi',
+    'gate',
+    'note',
+    'pitch',
+    'velocity',
+    'pressure',
+    'slide',
+  ]);
+  const extraInputs = {};
+  const autoConnectInputs = [];
+  if (options.inputs !== undefined) {
+    const entries = Array.isArray(options.inputs)
+      ? options.inputs.map((name) => [name, 'control'])
+      : options.inputs && typeof options.inputs === 'object'
+        ? Object.entries(options.inputs)
+        : fail(
+            `poly("${key}") options.inputs expects an array of names or { name: 'control' | port }`,
+          );
+    for (const [inputName, spec] of entries) {
+      named(inputName);
+      if (RESERVED_VOICE_INPUTS.has(inputName) || polyState.inputs.has(inputName)) {
+        fail(`poly("${key}") external input "${inputName}" collides with a built-in voice input`);
+      }
+      if (spec !== 'control') {
+        const refData = references.get(spec);
+        if (!refData || refData.signal !== 'control' || refData.direction !== 'outputs') {
+          fail(
+            `poly("${key}") external input "${inputName}" must be 'control' or a control output port`,
+          );
+        }
+        autoConnectInputs.push([spec, inputName]);
+      }
+      const boundaryRef = reference(
+        {
+          owner: poly,
+          boundary: 'inputs',
+          key: inputName,
+          direction: 'outputs',
+          signal: 'control',
+        },
+        { name: inputName, signal: 'control' },
+      );
+      polyState.inputs.set(inputName, boundaryRef);
+      extraInputs[inputName] = boundaryRef;
+    }
+  }
 
   const alloc = poly.add('allocator', voiceAllocator, {
     config: { voices: voiceCount },
@@ -510,6 +559,7 @@ export function addPoly(
       number: i,
       voices: voiceCount,
       inputs: Object.freeze({
+        ...extraInputs,
         gate: alloc.outputs[`gate-${i}`],
         note: alloc.outputs[`note-${i}`],
         pitch: alloc.outputs[`pitch-${i}`],
@@ -612,7 +662,11 @@ export function addPoly(
     }
   }
 
-  return device.add(key, poly);
+  const instance = device.add(key, poly);
+  for (const [srcPort, inputName] of autoConnectInputs) {
+    device.connect(srcPort, instance.inputs[inputName]);
+  }
+  return instance;
 }
 
 /** Validate a Device structurally and surface silent issues (disconnected nodes/controls). */

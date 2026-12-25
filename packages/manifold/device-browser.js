@@ -486,16 +486,30 @@ export class BrowserDeviceHost {
     fail('readMetersBatch expects an array of processor requests or a { [key]: count } map');
   }
 
-  /** Apply a bounded node-defined command (`CustomNode::apply_command`, e.g. updating `midiClip` notes or `automationLane` breakpoints live). */
+  /** Apply a bounded node-defined command (`CustomNode::apply_command`, e.g. updating `midiClip` notes or `automationLane` breakpoints live). Pass an array (such as `voices.voiceKeys('modMat')`) to broadcast to all matching nodes. */
   async sendCommand(processorOrKey, opcode, args = []) {
     this.#requireReady();
+    if (Array.isArray(processorOrKey)) {
+      const nodeIds = processorOrKey.map((item) => this.#resolveNodeId(item, 'sendCommand'));
+      const results = await Promise.all(
+        nodeIds.map((nodeId) => this.#host.sendNodeCommand(nodeId, opcode, args)),
+      );
+      return results.every(Boolean);
+    }
     const nodeId = this.#resolveNodeId(processorOrKey, 'sendCommand');
     return this.#host.sendNodeCommand(nodeId, opcode, args);
   }
 
-  /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. */
+  /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. Pass an array (such as `voices.voiceKeys('oscA')`) to broadcast to all matching nodes. */
   async uploadResource(processorOrKey, { slot = 0, kind, meta = [], data = [] }) {
     this.#requireReady();
+    if (Array.isArray(processorOrKey)) {
+      const nodeIds = processorOrKey.map((item) => this.#resolveNodeId(item, 'uploadResource'));
+      const results = await Promise.all(
+        nodeIds.map((nodeId) => this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data })),
+      );
+      return results.every(Boolean);
+    }
     const nodeId = this.#resolveNodeId(processorOrKey, 'uploadResource');
     return this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data });
   }

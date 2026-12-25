@@ -248,6 +248,89 @@ export function addInstance(device, state, key, definition, options = {}) {
       }
       return instance.resource({ slot: 0, kind: 8, meta: [], data: packed });
     },
+    // Convenience helper for modMatrix initial target ranges, routes, and xmods (NODE_RESOURCE.OPAQUE_STATE = 10).
+    modMatrix({ targets = [], routes = [], xmods = [] } = {}) {
+      const targetTable = Array.from({ length: 16 }, (_, idx) => ({
+        base: Number.isFinite(node.values[`base${idx + 1}`]) ? node.values[`base${idx + 1}`] : 0,
+        span: 1,
+        min: -1e6,
+        max: 1e6,
+      }));
+      let hasExplicitBase = false;
+      for (const entry of targets ?? []) {
+        const [dst, span, min, max, base] = Array.isArray(entry)
+          ? [entry[0], entry[1], entry[2], entry[3], entry[4]]
+          : [entry?.dst, entry?.span, entry?.min, entry?.max, entry?.base];
+        if (!Number.isInteger(dst) || dst < 0 || dst >= 16) {
+          fail('Each modMatrix target must have integer dst in 0..15');
+        }
+        if (base !== undefined) {
+          if (!Number.isFinite(base)) fail('modMatrix target base must be finite');
+          hasExplicitBase = true;
+          targetTable[dst].base = base;
+        }
+        if (span !== undefined) {
+          if (!Number.isFinite(span)) fail('modMatrix target span must be finite');
+          targetTable[dst].span = span;
+        }
+        if (min !== undefined || max !== undefined) {
+          const lo = min ?? targetTable[dst].min;
+          const hi = max ?? targetTable[dst].max;
+          if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+            fail('modMatrix target min/max must be finite');
+          }
+          targetTable[dst].min = Math.min(lo, hi);
+          targetTable[dst].max = Math.max(lo, hi);
+        }
+      }
+      const packed = [];
+      for (const t of targetTable) packed.push(t.base, t.span, t.min, t.max);
+      const routeList = [];
+      for (const entry of routes ?? []) {
+        const [src, dst, depth] = Array.isArray(entry)
+          ? entry
+          : [entry?.src, entry?.dst, entry?.depth];
+        if (
+          !Number.isInteger(src) ||
+          src < 0 ||
+          src >= 8 ||
+          !Number.isInteger(dst) ||
+          dst < 0 ||
+          dst >= 16 ||
+          !Number.isFinite(depth)
+        ) {
+          fail('Each modMatrix route must have src 0..7, dst 0..15, and finite depth');
+        }
+        routeList.push([src, dst, depth]);
+        packed.push(src, dst, depth);
+      }
+      const xmodList = [];
+      for (const entry of xmods ?? []) {
+        const [a, b, depth] = Array.isArray(entry)
+          ? entry
+          : [entry?.srcA ?? entry?.a, entry?.srcB ?? entry?.b, entry?.depth];
+        if (
+          !Number.isInteger(a) ||
+          a < 0 ||
+          a >= 8 ||
+          !Number.isInteger(b) ||
+          b < 0 ||
+          b >= 8 ||
+          a === b ||
+          !Number.isFinite(depth)
+        ) {
+          fail('Each modMatrix xmod must have distinct srcA/srcB in 0..7 and finite depth');
+        }
+        xmodList.push([a, b, depth]);
+        packed.push(a, b, depth);
+      }
+      return instance.resource({
+        slot: 0,
+        kind: 10,
+        meta: [1, 16, routeList.length, xmodList.length, hasExplicitBase ? 0 : 1],
+        data: packed,
+      });
+    },
   });
   if (Object.keys(initial).length) instance.configure(initial);
   node.instance = instance;
@@ -288,6 +371,27 @@ export function addDevice(owner, state, key, definition) {
       }),
     ),
   );
+  const polyHelpers =
+    Number.isInteger(child.polyVoiceCount) && child.polyVoiceCount > 0
+      ? {
+          voiceCount: child.polyVoiceCount,
+          voiceKey(index, processorName) {
+            if (!Number.isInteger(index) || index < 0 || index >= child.polyVoiceCount) {
+              fail(
+                `voiceKey index ${index} out of range 0..${child.polyVoiceCount - 1} for ${key}`,
+              );
+            }
+            return `${key}/v${index + 1}_${named(processorName)}`;
+          },
+          voiceKeys(processorName) {
+            const suffix = named(processorName);
+            return Array.from(
+              { length: child.polyVoiceCount },
+              (_, i) => `${key}/v${i + 1}_${suffix}`,
+            );
+          },
+        }
+      : {};
   const instance = Object.freeze({
     name: key,
     definition,
@@ -295,6 +399,7 @@ export function addDevice(owner, state, key, definition) {
     outputs: ports('outputs'),
     controls,
     parameters: controls,
+    ...polyHelpers,
     configure(values) {
       if (!values || Array.isArray(values) || typeof values !== 'object')
         fail(

@@ -605,6 +605,57 @@ body.mf-app {
   color: var(--mf-accent-ink);
 }
 
+.manifold-keyboard:has(> .white-key) > button.is-external {
+  background: var(--mf-amber, #f59e0b);
+  color: #0b101b;
+}
+
+.keyboard-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.keyboard-oct-btn,
+.keyboard-toolbar > .keyboard-panic {
+  background: var(--mf-surface-well, #0c111d);
+  color: var(--mf-text, #dbe3f4);
+  border: 1px solid var(--mf-border-strong, #334155);
+  border-radius: var(--mf-radius-control, 4px);
+  padding: 4px 9px;
+  font: 600 11px var(--mf-mono, monospace);
+  cursor: pointer;
+}
+
+.keyboard-oct-btn:hover,
+.keyboard-toolbar > .keyboard-panic:hover {
+  border-color: var(--mf-accent, #22d3ee);
+  color: var(--mf-accent, #22d3ee);
+}
+
+.keyboard-range {
+  font: 700 11px var(--mf-mono, monospace);
+  color: var(--mf-accent, #22d3ee);
+  min-width: 48px;
+  text-align: center;
+}
+
+.keyboard-oor {
+  font: 700 11px var(--mf-mono, monospace);
+  color: var(--mf-amber, #f59e0b);
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--mf-amber, #f59e0b) 50%, transparent);
+  border-radius: 3px;
+}
+
+.keyboard-hint {
+  margin-left: auto;
+  font: 500 11px var(--mf-mono, monospace);
+  color: var(--mf-text-muted);
+}
+
 /* Scale-aware keyboard highlighting & folded scale keybed */
 .manifold-keyboard.is-scale-highlight > button.white-key.is-out-scale {
   background: linear-gradient(180deg, #bcc3cf 0%, #a5aebd 100%);

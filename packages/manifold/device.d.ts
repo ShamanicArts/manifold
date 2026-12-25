@@ -117,6 +117,33 @@ export interface DeviceProcessor<T extends PrimitiveType> {
       | readonly [number, number, number]
     )[],
   ): this;
+  /** Declarative initial target ranges, routes, and xmods for modMatrix (NODE_RESOURCE.OPAQUE_STATE = 10). */
+  modMatrix(spec: {
+    readonly targets?: readonly (
+      | {
+          readonly dst: number;
+          readonly span?: number;
+          readonly min?: number;
+          readonly max?: number;
+          readonly base?: number;
+        }
+      | readonly [number, number, number, number, number?]
+    )[];
+    readonly routes?: readonly (
+      | { readonly src: number; readonly dst: number; readonly depth: number }
+      | readonly [number, number, number]
+    )[];
+    readonly xmods?: readonly (
+      | {
+          readonly srcA?: number;
+          readonly srcB?: number;
+          readonly a?: number;
+          readonly b?: number;
+          readonly depth: number;
+        }
+      | readonly [number, number, number]
+    )[];
+  }): this;
 }
 /** A partial set: up to 32 (frequency, amplitude, phase, decay) rows around a fundamental. */
 export interface PartialSetData {
@@ -350,6 +377,7 @@ export interface PolyVoiceScope {
     readonly velocity: DevicePort<'control', 'outputs'>;
     readonly pressure: DevicePort<'control', 'outputs'>;
     readonly slide: DevicePort<'control', 'outputs'>;
+    readonly [extraInput: string]: DevicePort<'control', 'outputs'>;
   };
   readonly outputs: {
     readonly audio: DevicePort<'audio', 'inputs'>;
@@ -563,11 +591,21 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly mpeMode?: number;
       readonly mpeBendRange?: number;
       readonly gain?: number;
+      readonly inputs?:
+        | readonly string[]
+        | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
     },
   ): DeviceInstance<
-    { readonly midi: DevicePort<'midi', 'outputs'> },
+    {
+      readonly midi: DevicePort<'midi', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
+    },
     { readonly audio: DevicePort<'audio', 'inputs'> }
-  >;
+  > & {
+    readonly voiceCount: number;
+    voiceKey(index: number, processorName: string): string;
+    voiceKeys(processorName: string): string[];
+  };
   poly(
     voices: number,
     buildVoice: (voice: PolyVoiceScope, index: number) => void,
@@ -577,11 +615,21 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly mpeMode?: number;
       readonly mpeBendRange?: number;
       readonly gain?: number;
+      readonly inputs?:
+        | readonly string[]
+        | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
     },
   ): DeviceInstance<
-    { readonly midi: DevicePort<'midi', 'outputs'> },
+    {
+      readonly midi: DevicePort<'midi', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
+    },
     { readonly audio: DevicePort<'audio', 'inputs'> }
-  >;
+  > & {
+    readonly voiceCount: number;
+    voiceKey(index: number, processorName: string): string;
+    voiceKeys(processorName: string): string[];
+  };
   network(
     settings: {
       readonly tcp?: string;

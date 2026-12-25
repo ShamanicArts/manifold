@@ -100,16 +100,11 @@ function styleNumber(node, key, fallback) {
 }
 
 /**
- * Normalize a flat auto-generated view (no top-level containers) into grouped
- * cards mirroring how `mountDeviceView` and native `egui` lay it out.
+ * Group a run of flat items (no layout containers) into titled cards in a
+ * 1–3 column grid, mirroring how `mountDeviceView` and native `egui` lay out
+ * grouped flat controls (both at top level and inside `ui.tabs()` panels).
  */
-function normalizeViewTree(view, metrics) {
-  const items = Array.isArray(view) ? view : [];
-  const hasContainers = items.some((n) =>
-    ['group', 'row', 'column', 'grid', 'tabs'].includes(n?.type),
-  );
-  if (hasContainers) return items;
-
+function groupFlatItems(items, metrics, idPrefix = 'auto') {
   const grouped = new Map();
   const decks = [];
   for (const item of items) {
@@ -130,7 +125,7 @@ function normalizeViewTree(view, metrics) {
   const cards = [];
   for (const [title, children] of grouped.entries()) {
     cards.push({
-      id: `auto-group-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      id: `${idPrefix}-group-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
       type: 'group',
       title,
       children,
@@ -141,7 +136,7 @@ function normalizeViewTree(view, metrics) {
   if (cards.length > 1) {
     const cols = Math.min(3, cards.length);
     root.push({
-      id: 'auto-grid',
+      id: `${idPrefix}-grid`,
       type: 'grid',
       columns: cols,
       gap: metrics.gutter,
@@ -152,7 +147,7 @@ function normalizeViewTree(view, metrics) {
   }
   for (const deck of decks) {
     root.push({
-      id: 'auto-deck',
+      id: `${idPrefix}-deck`,
       type: 'group',
       title: 'Play',
       span: 'full',
@@ -160,6 +155,68 @@ function normalizeViewTree(view, metrics) {
     });
   }
   return root;
+}
+
+const CONTAINER_TYPES = new Set(['group', 'row', 'column', 'grid', 'tabs']);
+
+/**
+ * Normalize a view tree into grouped cards mirroring how `mountDeviceView` and
+ * native `egui` lay it out — including flat grouped children inside `ui.tabs()`
+ * panels and any trailing unplaced controls appended after top-level containers.
+ */
+function normalizeViewTree(view, metrics, idPrefix = 'auto') {
+  const items = Array.isArray(view) ? view : [];
+  const hasContainers = items.some((n) => CONTAINER_TYPES.has(n?.type));
+  if (!hasContainers) return groupFlatItems(items, metrics, idPrefix);
+
+  const out = [];
+  let flatRun = [];
+  let runIdx = 0;
+  const flushFlat = () => {
+    if (!flatRun.length) return;
+    // Preserve lone keyboards/standalone decks without wrapping if it's just one deck item,
+    // otherwise group flat parameters/controls by their `group` into cards/grid.
+    const onlyDecks = flatRun.every((n) => n?.type === 'keyboard');
+    if (onlyDecks) {
+      out.push(...flatRun);
+    } else {
+      out.push(...groupFlatItems(flatRun, metrics, `${idPrefix}-r${runIdx++}`));
+    }
+    flatRun = [];
+  };
+
+  for (const item of items) {
+    if (!item) continue;
+    if (CONTAINER_TYPES.has(item.type)) {
+      flushFlat();
+      if (item.type === 'tabs') {
+        out.push({
+          ...item,
+          tabs: (item.tabs ?? []).map((tab, tIdx) => ({
+            ...tab,
+            children: normalizeViewTree(
+              tab.children ?? [],
+              metrics,
+              `${idPrefix}-tab-${tab.id ?? tIdx}`,
+            ),
+          })),
+        });
+      } else if (Array.isArray(item.children)) {
+        out.push({
+          ...item,
+          children: item.children.map((ch, cIdx) =>
+            ch?.type === 'tabs' ? normalizeViewTree([ch], metrics, `${idPrefix}-c${cIdx}`)[0] : ch,
+          ),
+        });
+      } else {
+        out.push(item);
+      }
+    } else {
+      flatRun.push(item);
+    }
+  }
+  flushFlat();
+  return out;
 }
 
 function classifyRole(node) {
@@ -472,6 +529,14 @@ function layoutNode(node, x, y, width, forcedHeight, metrics, ctx) {
     flushRow();
   } else if (t === 'tabs') {
     const tabs = node.tabs ?? [];
+    ctx.tabBars.push({
+      id: box.id,
+      labels: tabs.map((tab, idx) => tab.label || tab.id || `Tab ${idx + 1}`),
+      x: round1(x),
+      y: round1(y),
+      w: round1(width),
+      h: metrics.tabHeight,
+    });
     const active = tabs[0];
     if (active) {
       const colBox = layoutNode(
@@ -600,7 +665,7 @@ export function inspectDeviceUi(lowered, options = {}) {
   }
 
   const normalized = normalizeViewTree(view, metrics);
-  const ctx = { boxes: [], cards: [], leaves: [], rowImbalances: [] };
+  const ctx = { boxes: [], cards: [], leaves: [], rowImbalances: [], tabBars: [] };
   const rootBoxes = [];
   for (const node of normalized) {
     const b = layoutNode(node, pad, cursorY, innerW, null, metrics, ctx);
@@ -647,6 +712,18 @@ export function inspectDeviceUi(lowered, options = {}) {
       controlArea += area;
       firstControlY = Math.min(firstControlY, leaf.y);
     }
+  }
+
+  // Emit tab bars so tabbed sections are visible in the wireframe
+  for (const bar of ctx.tabBars) {
+    svgSections.push({
+      kind: 'presets',
+      label: `Tabs: ${bar.labels.join(' | ')}`,
+      x: bar.x,
+      y: bar.y,
+      w: bar.w,
+      h: bar.h,
+    });
   }
 
   // Emit card-level boxes + explicit void rects into the compact SVG

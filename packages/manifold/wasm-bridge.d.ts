@@ -42,6 +42,8 @@ export const NODE_RESOURCE: Readonly<{
   TAP_TABLE: 6;
   WAVETABLE: 7;
   MODAL_TABLE: 8;
+  MSEG_POINTS: 9;
+  OPAQUE_STATE: 10;
 }>;
 
 /** Type definition for Manifold node resource. */

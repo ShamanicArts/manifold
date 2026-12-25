@@ -595,6 +595,7 @@ export function mountPerformanceDeck(element, spec = {}) {
       scaleState.scale = next.scale;
       scaleState.chordSet = next.chordSet;
       scaleState.octave = next.octave;
+      kbHandle.setOctave?.(scaleState.octave);
       kbHandle.setScale?.({
         root: scaleState.root,
         scale: scaleState.scale,

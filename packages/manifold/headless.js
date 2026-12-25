@@ -224,8 +224,19 @@ export function decodeWav(buffer) {
 
 const toDb = (linear) => (linear > 1e-12 ? +(20 * Math.log10(linear)).toFixed(2) : -Infinity);
 
-/** Compute calibrated DSP health and level metrics on planar Float32Array channels. */
-export function analyzeAudio(channels, sampleRate = 48000) {
+/** Compute calibrated DSP health and level metrics on planar Float32Array channels (or a `decodeWav` result). */
+export function analyzeAudio(channelsOrDecoded, sampleRate = 48000) {
+  let channels = channelsOrDecoded;
+  if (
+    channelsOrDecoded &&
+    !Array.isArray(channelsOrDecoded) &&
+    Array.isArray(channelsOrDecoded.channels)
+  ) {
+    channels = channelsOrDecoded.channels;
+    if (Number.isFinite(channelsOrDecoded.sampleRate) && arguments.length < 2) {
+      sampleRate = channelsOrDecoded.sampleRate;
+    }
+  }
   const numChannels = channels.length;
   const frames = channels[0]?.length ?? 0;
   let sumSq = 0;

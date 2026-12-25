@@ -97,13 +97,21 @@ export class BrowserDeviceHost {
   ): Promise<Record<K, Float32Array>>;
   /** Apply a node-defined command (`CustomNode::apply_command`) between audio blocks. */
   sendCommand(
-    processorOrKey: string | number | { readonly name: string },
+    processorOrKey:
+      | string
+      | number
+      | { readonly name: string }
+      | readonly (string | number | { readonly name: string })[],
     opcode: number,
     args?: readonly number[] | Float32Array,
   ): Promise<boolean>;
   /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. */
   uploadResource(
-    processorOrKey: string | number | { readonly name: string },
+    processorOrKey:
+      | string
+      | number
+      | { readonly name: string }
+      | readonly (string | number | { readonly name: string })[],
     options: {
       slot?: number;
       kind: number;

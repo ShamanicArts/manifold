@@ -532,6 +532,10 @@ export const NODE_RESOURCE = Object.freeze({
   WAVETABLE: 7,
   /** Custom modal resonator table (`[ratio, decayMult, amp, ...]`, 3 floats per mode). */
   MODAL_TABLE: 8,
+  /** MSEG breakpoints (`[x, y, curve, ...]`, 3 floats per point; meta `[sustainIdx, loopStart, loopEnd]`). */
+  MSEG_POINTS: 9,
+  /** Opaque node-defined state blob serialized as packed `f32` words (e.g., mod-matrix / hosted plugin state). */
+  OPAQUE_STATE: 10,
 });
 
 /**
