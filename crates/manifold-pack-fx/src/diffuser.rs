@@ -294,16 +294,21 @@ impl Diffuser {
         let input = [&input[0][..frames], &input[1][..frames]];
         let phase_step = TAU * f64::from(self.target[3]) / f64::from(self.sample_rate);
         let input_peak = block_peak(input);
+        let mut start = self.gate.wake_offset(input, input_peak);
         if self.gate.skip(input_peak) {
-            out_l[..frames].fill(0.0);
-            out_r[..frames].fill(0.0);
-            self.land_controls();
-            self.lfo_phase = (self.lfo_phase + phase_step * frames as f64) % TAU;
-            return;
+            start = frames;
         }
-        let goal = Glides::landed(&self.target);
+        if start > 0 {
+            out_l[..start].fill(0.0);
+            out_r[..start].fill(0.0);
+            self.land_controls();
+            self.lfo_phase = (self.lfo_phase + phase_step * start as f64) % TAU;
+            if start == frames {
+                return;
+            }
+        }
         let mut activity = input_peak;
-        let mut start = 0;
+        let goal = Glides::landed(&self.target);
         while start < frames {
             let end = (start + CHUNK).min(frames);
             let count = end - start;

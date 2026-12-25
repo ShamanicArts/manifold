@@ -91,7 +91,7 @@ pub struct Reverb {
     lines: DelayBank,
     chunk: usize,
     damped: [f32; LINES],
-    sway_phase: [f32; 2],
+    sway_phase: [f64; 2],
     wander: [Wander; LINES],
     wander_rate: f32,
     gate: SleepGate,
@@ -202,14 +202,19 @@ impl Reverb {
             .min(out_r.len());
         let input = [&input[0][..frames], &input[1][..frames]];
         let input_peak = block_peak(input);
+        let mut start = self.gate.wake_offset(input, input_peak);
         if self.gate.skip(input_peak) {
-            out_l[..frames].fill(0.0);
-            out_r[..frames].fill(0.0);
+            start = frames;
+        }
+        if start > 0 {
+            out_l[..start].fill(0.0);
+            out_r[..start].fill(0.0);
             self.land_controls();
-            return;
+            if start == frames {
+                return;
+            }
         }
         let mut activity = input_peak;
-        let mut start = 0;
         while start < frames {
             let end = (start + self.chunk).min(frames);
             let dry = [&input[0][start..end], &input[1][start..end]];
@@ -287,13 +292,14 @@ impl Reverb {
 
     #[inline]
     fn swaying_delays(&mut self, frames: usize) -> [f32; LINES] {
-        use manifold_node::dsp_math::{fast_sin_unit, wrap_unit_f32};
+        use manifold_node::dsp_math::{fast_sin_unit, wrap_unit_f64};
         for (phase, hz) in self.sway_phase.iter_mut().zip(SWAY_HZ) {
-            *phase = wrap_unit_f32(*phase + hz * frames as f32 / self.sample_rate);
+            *phase =
+                wrap_unit_f64(*phase + f64::from(hz) * frames as f64 / f64::from(self.sample_rate));
         }
         let reach = SWAY_MS * 0.001 * self.sample_rate;
         std::array::from_fn(|line| {
-            let turn = self.sway_phase[line & 1] + line as f32 * 0.125;
+            let turn = self.sway_phase[line & 1] as f32 + line as f32 * 0.125;
             let wander = self.wander[line].advance(self.wander_rate, frames);
             self.room.delays[line] + reach * (0.65 * fast_sin_unit(turn) + 0.35 * wander)
         })
