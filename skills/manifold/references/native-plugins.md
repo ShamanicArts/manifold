@@ -18,6 +18,8 @@ manifold export instrument.js --out ./dist-plugin
 
 In JavaScript, you can also build the same validated contracts directly from `@shamanicarts/manifold/package` using `createDevicePackage(device, opts)` and `createPluginExportManifest(opts)`.
 
+**Bowed-string releases.** A low `bowedString` note can ring for more than ten seconds. The node reports an unknown tail (`None` in the graph, `u32::MAX` in the pack ABI). For an offline bounce, send a note-off and use `TailPolicy::PlanTailOrSilence` with a silence threshold and a maximum duration that suit the patch. A fixed duration will cut the render at the requested frame.
+
 ## 2. Building from the Manifold Source Checkout
 
 ```bash

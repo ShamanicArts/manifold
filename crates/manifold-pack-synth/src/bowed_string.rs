@@ -227,10 +227,11 @@ impl BowedString {
         })
     }
 
-    /// Bounded post-release waveguide and body resonance tail estimate in samples.
+    /// Returns the `manifold-node-v1` sentinel `u32::MAX` for no known upper bound.
+    /// The bow stops driving the string after release, but the waveguide can
+    /// keep ringing for many seconds. Its silence detector retires it by level.
     pub fn tail_samples(&self) -> u32 {
-        let tail_sec = (0.8 + 1.2 * self.brightness + 0.5 * self.body_resonance).clamp(0.5, 10.0);
-        (tail_sec * self.sample_rate).round() as u32
+        u32::MAX
     }
 
     pub fn send_event(&mut self, event: EventKind) {
