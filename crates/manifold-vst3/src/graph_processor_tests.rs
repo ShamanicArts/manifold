@@ -3155,3 +3155,91 @@ fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
         0.0
     );
 }
+
+#[test]
+fn vst3_telemetry_and_analysis_message_include_node_meters() {
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.set_input_source(manifold_native::author::InputSource::External);
+    ws.add(4, "loudness-meter").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "audio", 3, "in").unwrap();
+    let bytes = ws.to_project_json().unwrap();
+
+    let component = GraphProcessor::new();
+    assert_eq!(component.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    component
+        .core
+        .editor_open
+        .store(true, std::sync::atomic::Ordering::Release);
+
+    let (in_l, in_r) = ([0.25_f32; 128], [0.25_f32; 128]);
+    let (mut out_l, mut out_r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    let mut in_ptrs = [in_l.as_ptr() as *mut f32, in_r.as_ptr() as *mut f32];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    for _ in 0..8 {
+        let mut in_bus = AudioBusBuffers {
+            numChannels: 2,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 {
+                channelBuffers32: in_ptrs.as_mut_ptr(),
+            },
+        };
+        let mut out_bus = AudioBusBuffers {
+            numChannels: 2,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 {
+                channelBuffers32: out_ptrs.as_mut_ptr(),
+            },
+        };
+        let mut data = ProcessData {
+            processMode: 0,
+            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+            numSamples: 128,
+            numInputs: 1,
+            numOutputs: 1,
+            inputs: &mut in_bus,
+            outputs: &mut out_bus,
+            inputParameterChanges: std::ptr::null_mut(),
+            outputParameterChanges: std::ptr::null_mut(),
+            inputEvents: std::ptr::null_mut(),
+            outputEvents: std::ptr::null_mut(),
+            processContext: std::ptr::null_mut(),
+        };
+        assert_eq!(unsafe { component.process(&mut data) }, kResultOk);
+    }
+
+    let meters = component
+        .core
+        .node_meters_json()
+        .expect("VST3 processor must publish nodeMeters");
+    let slots = meters["4"].as_array().expect("node 4 meter array");
+    assert_eq!(slots.len(), 8);
+    assert!(slots.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)));
+
+    // Verify the VST3 IMessage (`manifold.graph.analysis.v1`) attaches `nodeMeters`.
+    let message = capture_message("manifold.graph.analysis.v1");
+    assert_eq!(unsafe { component.notify(message.as_ptr()) }, kResultOk);
+    let attrs = unsafe { ComRef::from_raw(message.getAttributes()).unwrap() };
+    let mut ptr: *const std::ffi::c_void = std::ptr::null();
+    let mut size: u32 = 0;
+    assert_eq!(
+        unsafe { attrs.getBinary(c"nodeMeters".as_ptr(), &mut ptr, &mut size) },
+        kResultOk
+    );
+    assert!(!ptr.is_null() && size > 0);
+    let payload: serde_json::Value = serde_json::from_slice(unsafe {
+        std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize)
+    })
+    .expect("valid nodeMeters JSON payload");
+    assert_eq!(payload["4"].as_array().unwrap().len(), 8);
+
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}

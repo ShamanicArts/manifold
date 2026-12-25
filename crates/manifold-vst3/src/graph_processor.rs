@@ -963,6 +963,17 @@ impl IConnectionPointTrait for GraphProcessor {
                     )
                 };
             }
+            if let Some(node_meters) = self.core.node_meters_json()
+                && let Ok(meter_bytes) = serde_json::to_vec(&node_meters)
+            {
+                let _ = unsafe {
+                    attributes.setBinary(
+                        c"nodeMeters".as_ptr(),
+                        meter_bytes.as_ptr().cast(),
+                        meter_bytes.len() as u32,
+                    )
+                };
+            }
             return kResultOk;
         }
         if kind == b"manifold.graph.mod.set.v1" {

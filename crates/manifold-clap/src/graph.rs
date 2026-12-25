@@ -287,6 +287,9 @@ impl Instance {
         if let Some(presets) = published.get("presets") {
             document["presets"] = presets.clone();
         }
+        if let Some(instances) = published.get("instances") {
+            document["instances"] = instances.clone();
+        }
         let values = self.values.lock().ok()?.read_all();
         for control in document["controls"].as_array_mut()? {
             let id = u32::try_from(control["id"].as_u64()?).ok()?;
@@ -296,6 +299,9 @@ impl Instance {
         document["analysis"] = self.core.analysis_json();
         if let Some(mod_telemetry) = self.core.mod_telemetry_json() {
             document["modTelemetry"] = mod_telemetry;
+        }
+        if let Some(node_meters) = self.core.node_meters_json() {
+            document["nodeMeters"] = node_meters;
         }
         Some(document)
     }
