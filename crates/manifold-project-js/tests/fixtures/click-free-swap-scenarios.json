@@ -1,0 +1,19 @@
+{
+  "format": "manifold.click-free-swap-scenarios",
+  "schemaVersion": 1,
+  "sampleRate": 48000,
+  "blockFrames": 128,
+  "effectRapidSwaps": {
+    "fixture": "velvet-chamber.manifold.json",
+    "expectedLatencySamples": 29,
+    "swapCount": 10,
+    "cutoffSequenceHz": [2200.0, 4800.0, 1800.0, 6400.0, 3200.0, 5200.0, 2600.0, 7200.0, 3600.0, 4800.0],
+    "wetMixSequence": [0.42, 0.55, 0.38, 0.60, 0.45, 0.52, 0.40, 0.58, 0.44, 0.50]
+  },
+  "instrumentHeldNoteSwaps": {
+    "fixture": "koto-harp.manifold.json",
+    "chordNotes": [60, 64, 67, 72],
+    "swapCount": 6,
+    "brightnessSequence": [0.75, 0.45, 0.85, 0.55, 0.80, 0.65]
+  }
+}
