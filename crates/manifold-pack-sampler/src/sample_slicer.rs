@@ -9,6 +9,11 @@
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+mod boundary;
+#[cfg(test)]
+mod boundary_tests;
+pub use boundary::SliceBoundaries;
+
 use manifold_node::events::EventKind;
 
 use crate::sample_region::{PreparedStereo, RetiredStereo, ValidatedStereo};
@@ -158,6 +163,7 @@ struct Voice {
     start_frame: f64,
     end_frame: f64,
     position: f64,
+    cursor_error: f64,
     rate_ratio: f64,
     velocity_gain: f32,
     attack_ms: f32,
@@ -186,6 +192,7 @@ impl Default for Voice {
             start_frame: 0.0,
             end_frame: 0.0,
             position: 0.0,
+            cursor_error: 0.0,
             rate_ratio: 1.0,
             velocity_gain: 1.0,
             attack_ms: 1.5,
@@ -213,6 +220,7 @@ pub struct SampleSlicer {
     slice_count: usize,
     voices: [Voice; MAX_VOICES],
     voice_counter: u64,
+    pending: SliceBoundaries,
 
     // Global parameters
     speed: f32,
@@ -258,6 +266,7 @@ impl SampleSlicer {
             slice_count: 16,
             voices: [Voice::default(); MAX_VOICES],
             voice_counter: 0,
+            pending: SliceBoundaries::default(),
             speed: 1.0,
             pitch_semitones: 0.0,
             global_pitch_mult: 1.0,
@@ -314,6 +323,7 @@ impl SampleSlicer {
     pub fn replace_prepared(&mut self, prepared: &PreparedStereo) -> RetiredStereo {
         let prev = std::mem::replace(&mut self.stereo, prepared.stereo_arc());
         self.source_rate = prepared.source_rate();
+        self.pending = SliceBoundaries::default();
         let frames = self.sample_frames();
         if frames < 2 {
             self.stop_all_immediately();
@@ -325,6 +335,7 @@ impl SampleSlicer {
                     v.end_frame = v.end_frame.clamp(v.start_frame + 1.0, frames as f64);
                     v.position = v.position.clamp(v.start_frame, v.end_frame - 1.0);
                     v.grain_anchor_a = v.position;
+                    v.cursor_error = 0.0;
                     v.grain_anchor_b = v.position;
                 }
             }
@@ -739,6 +750,7 @@ impl SampleSlicer {
                 self.release_note(channel, note);
             }
             EventKind::AllNotesOff | EventKind::Panic => {
+                self.pending = SliceBoundaries::default();
                 for v in &mut self.voices {
                     if v.stage != VoiceStage::Idle {
                         v.stage = VoiceStage::Choke;
@@ -806,9 +818,12 @@ impl SampleSlicer {
             return;
         }
         let slice = self.slices[slice_idx];
-        let start_frame = ((slice.start as f64) * (frames as f64)).clamp(0.0, (frames - 2) as f64);
-        let end_frame =
-            ((slice.end as f64) * (frames as f64)).clamp(start_frame + 2.0, frames as f64);
+        let start_frame = ((slice.start as f64) * (frames as f64))
+            .round()
+            .clamp(0.0, (frames - 2) as f64);
+        let end_frame = ((slice.end as f64) * (frames as f64))
+            .round()
+            .clamp(start_frame + 2.0, frames as f64);
         let span = (end_frame - start_frame).max(2.0);
         let reverse = self.reverse_all ^ slice.reverse ^ bank_reverse;
 
@@ -856,6 +871,7 @@ impl SampleSlicer {
             start_frame,
             end_frame,
             position: init_pos,
+            cursor_error: 0.0,
             rate_ratio,
             velocity_gain: velocity * slice.gain,
             attack_ms,
@@ -963,7 +979,8 @@ impl SampleSlicer {
 
     #[inline]
     pub fn has_active_voices(&self) -> bool {
-        self.voices.iter().any(|v| v.stage != VoiceStage::Idle)
+        self.pending != SliceBoundaries::default()
+            || self.voices.iter().any(|v| v.stage != VoiceStage::Idle)
     }
 
     /// Zero-work block advance when all voices are idle (preserves meter decay & slew state).
@@ -981,6 +998,21 @@ impl SampleSlicer {
 
     #[inline]
     pub fn process_sample(&mut self, speed_cv: Option<f32>) -> [f32; 2] {
+        self.process_sample_with_boundaries(speed_cv).0
+    }
+
+    /// Returns audio and crossings due on this sample, including crossings
+    /// scheduled on the last frame of the previous process block.
+    #[inline]
+    pub fn process_sample_with_boundaries(
+        &mut self,
+        speed_cv: Option<f32>,
+    ) -> ([f32; 2], SliceBoundaries) {
+        let due = std::mem::take(&mut self.pending);
+        (self.advance_sample(speed_cv), due)
+    }
+
+    fn advance_sample(&mut self, speed_cv: Option<f32>) -> [f32; 2] {
         let frames = self.sample_frames();
         if frames < 2 {
             self.meter_active_voices = 0.0;
@@ -1161,7 +1193,18 @@ impl SampleSlicer {
                     voice.grain_anchor_b = voice.position;
                     voice.grain_phase = 0.0;
                 }
-                Self::read_linear(pcm, max_idx, voice.position)
+                // Keep fractional reads of the last interval within the
+                // sounding slice. Release tails and scratch may cross cuts.
+                let pos = if !self.scratch_engage
+                    && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
+                {
+                    voice
+                        .position
+                        .clamp(voice.start_frame, voice.end_frame - 1.0)
+                } else {
+                    voice.position
+                };
+                Self::read_linear(pcm, max_idx, pos)
             };
             voice.samples_played = voice.samples_played.saturating_add(1);
 
@@ -1197,6 +1240,7 @@ impl SampleSlicer {
             if self.scratch_engage {
                 // Continuous through-zero scrub across the entire loaded break buffer
                 let step = voice.rate_ratio * self.scratch_vel_smooth;
+                voice.cursor_error = 0.0;
                 voice.position += step;
                 if voice.position < 0.0 {
                     voice.position += frames_f64 - 1.0;
@@ -1213,43 +1257,7 @@ impl SampleSlicer {
                     1.0
                 };
                 let step = voice.rate_ratio * speed_mult * cursor_scale;
-                if voice.reverse {
-                    voice.position -= step;
-                    if voice.position <= voice.start_frame
-                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                    {
-                        if self.loop_slice {
-                            let span = (voice.end_frame - voice.start_frame).max(1.0);
-                            voice.position += span;
-                            if voice.position > voice.end_frame - 1.0 {
-                                voice.position = (voice.end_frame - 1.0).max(0.0);
-                            }
-                        } else {
-                            voice.stage = VoiceStage::Release;
-                        }
-                    } else if voice.position <= 0.0 {
-                        voice.position = 0.0;
-                        voice.stage = VoiceStage::Idle;
-                    }
-                } else {
-                    voice.position += step;
-                    if voice.position >= voice.end_frame - 1.0
-                        && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
-                    {
-                        if self.loop_slice {
-                            let span = (voice.end_frame - voice.start_frame).max(1.0);
-                            voice.position -= span;
-                            if voice.position < voice.start_frame {
-                                voice.position = voice.start_frame;
-                            }
-                        } else {
-                            voice.stage = VoiceStage::Release;
-                        }
-                    } else if voice.position >= frames_f64 - 1.0 {
-                        voice.position = frames_f64 - 1.0;
-                        voice.stage = VoiceStage::Idle;
-                    }
-                }
+                voice.advance_slice(step, self.loop_slice, frames_f64, &mut self.pending);
             }
         }
 
@@ -1285,6 +1293,7 @@ impl SampleSlicer {
     }
 
     fn stop_all_immediately(&mut self) {
+        self.pending = SliceBoundaries::default();
         for v in &mut self.voices {
             *v = Voice::default();
         }
@@ -1305,6 +1314,7 @@ impl SampleSlicer {
         self.slice_count = previous.slice_count;
         self.voices = previous.voices;
         self.voice_counter = previous.voice_counter;
+        self.pending = previous.pending;
         self.last_triggered_voice = previous.last_triggered_voice;
         self.last_slice_index = previous.last_slice_index;
         self.meter_playhead = previous.meter_playhead;
