@@ -2,53 +2,11 @@
 //! zero deallocations on every participating thread while executing a
 //! 65-node parallel fan-out/fan-in DAG across 1,000 consecutive blocks.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[path = "support/parallel_counter.rs"]
+mod parallel_counter;
 
-use manifold_core::graph::{AudioWorkerPool, DagRunScratch};
-
-static ARMED: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
-struct CountingAllocator;
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-fn record_alloc() {
-    if ARMED.load(Ordering::Relaxed) {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-fn record_dealloc() {
-    if ARMED.load(Ordering::Relaxed) {
-        DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_alloc();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        record_dealloc();
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use manifold_core::graph::DagRunScratch;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn execute_dag_is_zero_alloc_and_zero_dealloc() {
@@ -79,7 +37,7 @@ fn execute_dag_is_zero_alloc_and_zero_dealloc() {
     }
     let roots = [0usize];
 
-    let pool = AudioWorkerPool::new(3);
+    let pool = parallel_counter::measured_pool(3);
     let mut scratch = DagRunScratch::new(NODE_COUNT);
     let executed = AtomicUsize::new(0);
     let task = |_: usize| {
@@ -99,9 +57,7 @@ fn execute_dag_is_zero_alloc_and_zero_dealloc() {
     assert_eq!(executed.load(Ordering::Acquire), NODE_COUNT);
     executed.store(0, Ordering::Release);
 
-    ALLOCATIONS.store(0, Ordering::Release);
-    DEALLOCATIONS.store(0, Ordering::Release);
-    ARMED.store(true, Ordering::SeqCst);
+    parallel_counter::start();
     for _ in 0..CALLS {
         pool.execute_dag(
             NODE_COUNT,
@@ -113,10 +69,8 @@ fn execute_dag_is_zero_alloc_and_zero_dealloc() {
             &task,
         );
     }
-    ARMED.store(false, Ordering::SeqCst);
+    let (allocations, deallocations) = parallel_counter::stop();
 
-    let allocations = ALLOCATIONS.load(Ordering::SeqCst);
-    let deallocations = DEALLOCATIONS.load(Ordering::SeqCst);
     let total = executed.load(Ordering::Acquire);
     assert_eq!(
         total,

@@ -2,53 +2,10 @@
 //! zero heap deallocations on the caller and all worker threads across 200
 //! consecutive blocks of a 64-track graph after construction and warm-up.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[path = "support/parallel_counter.rs"]
+mod parallel_counter;
 
-use manifold_core::graph::{AudioWorkerPool, Connection, GraphDescription, NodeKind, NodeSpec};
-
-static ARMED: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
-struct CountingAllocator;
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-fn record_alloc() {
-    if ARMED.load(Ordering::Relaxed) {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-fn record_dealloc() {
-    if ARMED.load(Ordering::Relaxed) {
-        DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_alloc();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        record_dealloc();
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
 
 fn connect(from: u64, to: u64, to_port: usize) -> Connection {
     Connection {
@@ -127,7 +84,7 @@ fn process_parallel_is_zero_alloc_and_zero_dealloc() {
         let delay = 1000 + track * 4 + 2;
         assert!(patch_plan.set_parameter(delay, 0, 2.0));
     }
-    let pool = AudioWorkerPool::new(4);
+    let pool = parallel_counter::measured_pool(4);
     let input = vec![0.0f32; FRAMES];
     let mut out_l = vec![0.0f32; FRAMES];
     let mut out_r = vec![0.0f32; FRAMES];
@@ -135,23 +92,18 @@ fn process_parallel_is_zero_alloc_and_zero_dealloc() {
     for _ in 0..16 {
         plan.process_parallel(&pool, [&input, &input], [&mut out_l, &mut out_r], FRAMES);
     }
-    ARMED.store(false, Ordering::SeqCst);
-    ALLOCATIONS.store(0, Ordering::Release);
-    DEALLOCATIONS.store(0, Ordering::Release);
-    ARMED.store(true, Ordering::SeqCst);
+    parallel_counter::start();
     for _ in 0..BLOCKS {
         plan.process_parallel(&pool, [&input, &input], [&mut out_l, &mut out_r], FRAMES);
     }
     // Live route edit on a patchable plan rebuilds the ParallelDag in place.
     let route_result = patch_plan.set_route_from(1003, 0, Some((1004, 0)));
-    ARMED.store(false, Ordering::SeqCst);
+    let (allocations, deallocations) = parallel_counter::stop();
 
     assert!(
         route_result.is_ok(),
         "live set_route_from must succeed: {route_result:?}"
     );
-    let allocations = ALLOCATIONS.load(Ordering::SeqCst);
-    let deallocations = DEALLOCATIONS.load(Ordering::SeqCst);
     let peak = out_l
         .iter()
         .chain(&out_r)
