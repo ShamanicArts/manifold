@@ -2076,6 +2076,16 @@ pub(super) fn lower_call(
             )
         }
         [single] if single == "block_peak" => {
+            if let Some((name, slot)) = &ctx.active_opt_input_port
+                && slot.chan_count == 2
+                && args.len() == 1
+                && is_full_stereo_pair(&args[0], name)
+            {
+                return Ok(format!(
+                    "block_peak_buf({}, {}, frames)",
+                    slot.blood_ptrs[0], slot.blood_ptrs[1]
+                ));
+            }
             // Detect whether argument references output (`left`/`out_l`) vs input (`input`/`in_l`)!
             let is_out = args.first().is_some_and(|a| expr_mentions_output(a, ctx));
             if is_out {
@@ -3330,7 +3340,7 @@ pub(super) fn infer_expr_type(expr: &Expr, ctx: &EmitCtx) -> Option<ValueType> {
                     }
                     None
                 }
-                "latency_samples" => Some(ValueType::Elem(ElemType::U64)),
+                "latency_samples" | "wake_offset" => Some(ValueType::Elem(ElemType::U64)),
                 "is_none" | "validate" => Some(ValueType::Elem(ElemType::Bool)),
                 "div_euclid" => infer_expr_type(&mc.receiver, ctx),
                 "step" => {

@@ -3094,6 +3094,38 @@ fn lower_method_call_tail(
     if let Some(ValueType::Elem(elem)) = infer_expr_type(&mc.receiver, ctx) {
         let recv = lower_expr(&mc.receiver, ctx, None)?;
         match (elem, method) {
+            (ElemType::SleepGate, "wake_offset")
+                if mc.args.len() == 2 && ctx.current_fn_is_process_planar =>
+            {
+                // Only whole, bound planar inputs can be scanned for all frames.
+                // In particular, an insert may wake a tank ahead of the main input.
+                let input = &mc.args[0];
+                let slot = if let Some((name, slot)) = &ctx.active_opt_input_port
+                    && is_full_stereo_pair(input, name)
+                {
+                    Some(slot)
+                } else {
+                    ctx.port_plan.inputs.iter().find(|slot| {
+                        slot.chan_count == 2
+                            && !slot.is_optional
+                            && !ctx.shadowed_planar_args.contains(&slot.rust_param)
+                            && (expr_ident_name(input).as_ref() == Some(&slot.rust_param)
+                                || matches!(input, Expr::Array(a) if a.elems.len() == 2
+                                && a.elems.iter().zip(&slot.blood_ptrs).all(|(el, ptr)|
+                                    map_full_input_buf_or_slice(el,ctx).as_ref() == Some(ptr))))
+                    })
+                };
+                let slot = slot.filter(|s| s.chan_count == 2).ok_or_else(|| {
+                    LowerError::UnsupportedConstruct(
+                        "wake_offset requires a full stereo input".into(),
+                    )
+                })?;
+                let [left, right] = [slot.blood_ptrs[0].clone(), slot.blood_ptrs[1].clone()];
+                let peak = lower_expr(&mc.args[1], ctx, Some(ValueType::Elem(ElemType::F32)))?;
+                return Ok(format!(
+                    "sleep_gate_wake_offset({recv}, {left}, {right}, frames, {peak})"
+                ));
+            }
             (ElemType::SleepGate, "skip") => {
                 let a = lower_expr(&mc.args[0], ctx, Some(ValueType::Elem(ElemType::F32)))?;
                 return Ok(format!(

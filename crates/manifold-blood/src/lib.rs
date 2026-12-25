@@ -7379,6 +7379,64 @@ impl MutClRet {
 
     #[cfg(feature = "lowerer")]
     #[test]
+    fn tank_wake_uses_the_selected_port_and_rejects_short_views() {
+        use crate::lowerer::{CtorArgBinding, LowerConfig, LowerTailSpec, lower_rust_dsp_to_blood};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../manifold-pack-fx/src");
+        for (file, ty, factory, params, tail) in [
+            (
+                "fdn_tank.rs",
+                "FdnTank",
+                &manifold_pack_fx::pack::fdn_tank_factory()
+                    as &dyn manifold_node::custom_node::CustomNodeFactory,
+                18,
+                12.0,
+            ),
+            (
+                "diffuser.rs",
+                "Diffuser",
+                &manifold_pack_fx::pack::diffuser_factory(),
+                9,
+                2.0,
+            ),
+        ] {
+            let src = std::fs::read_to_string(root.join(file)).unwrap();
+            let config = LowerConfig {
+                struct_name: Some(ty),
+                ctor_args: vec![CtorArgBinding {
+                    config_key: None,
+                    default_blood: "DEFAULTS".into(),
+                    blood_type: format!("[f32; {params}]"),
+                    clamp_range: None,
+                }],
+                tail: LowerTailSpec::Seconds(tail),
+                ..LowerConfig::for_factory("tank_wake", factory)
+            };
+            let code = lower_rust_dsp_to_blood(&src, &config)
+                .expect("lower tank")
+                .lib_blood;
+            assert!(
+                code.contains(
+                    "sleep_gate_wake_offset(__self.gate, in_l, in_r, frames, input_peak)"
+                )
+            );
+            assert!(code.contains("w.remaining = 32u64"));
+            if ty == "FdnTank" {
+                assert!(code.contains("block_peak_buf(sc_l, sc_r, frames)"));
+                assert!(code.contains(
+                    "sleep_gate_wake_offset(__self.gate, sc_l, sc_r, frames, input_peak)"
+                ));
+            }
+            let bad = src.replace(
+                ".wake_offset(input, input_peak)",
+                ".wake_offset([&input[0][..1], &input[1][..1]], input_peak)",
+            );
+            assert_ne!(bad, src);
+            assert!(lower_rust_dsp_to_blood(&bad, &config).is_err());
+        }
+    }
+
+    #[cfg(feature = "lowerer")]
+    #[test]
     fn round13_and_wave_m_regressions() {
         use crate::lowerer::{LowerConfig, LowerResourceSpec, lower_rust_dsp_to_blood};
         use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
