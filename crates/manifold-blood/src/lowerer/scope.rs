@@ -920,7 +920,11 @@ pub(super) fn is_sidechain_block_peak_call(expr: &Expr, bus_ident: &str) -> bool
     if expr_ident_name(func).as_deref() != Some("block_peak") || args.len() != 1 {
         return false;
     }
-    let Expr::Array(arr) = &args[0] else {
+    is_full_stereo_pair(&args[0], bus_ident)
+}
+
+pub(super) fn is_full_stereo_pair(arg: &Expr, bus_ident: &str) -> bool {
+    let Expr::Array(arr) = arg else {
         return false;
     };
     if arr.elems.len() != 2 {

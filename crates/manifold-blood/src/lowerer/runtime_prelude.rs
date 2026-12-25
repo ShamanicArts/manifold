@@ -540,6 +540,17 @@ fn sleep_gate_reset(mut g: SleepGate) {
     g.quiet = 0u64
 }
 
+@overflow(wrap)
+fn sleep_gate_wake_offset(g: SleepGate, left: std.ffi.Ptr<f32>, right: std.ffi.Ptr<f32>, n: u64, peak: f32) -> u64 needs { std.Unsafe } {
+    if !g.asleep || peak <= TAIL_SILENCE { return 0u64 }
+    let i: u64 = 0u64
+    while i < n {
+        if abs_f32(left.read_at(i)) > TAIL_SILENCE || abs_f32(right.read_at(i)) > TAIL_SILENCE { return i }
+        i += 1u64
+    }
+    n
+}
+
 @inline
 fn sleep_gate_skip(mut g: SleepGate, input_peak: f32) -> bool {
     let silent: bool = input_peak <= TAIL_SILENCE
@@ -2368,27 +2379,49 @@ pub struct Wander {
     rng: u32,
     first: f32,
     second: f32,
+    start: f32,
+    end: f32,
+    remaining: u64,
 }
 
 @inline fn wander_new(seed: u32) -> Wander {
     let initial: u32 = seed | 1u32
-    Wander { seed: initial, rng: initial, first: 0.0f32, second: 0.0f32 }
+    Wander { seed: initial, rng: initial, first: 0.0f32, second: 0.0f32, start: 0.0f32, end: 0.0f32, remaining: 0u64 }
 }
-@inline fn wander_reset(mut w: Wander) { w.rng = w.seed; w.first = 0.0f32; w.second = 0.0f32 }
+@inline fn wander_reset(mut w: Wander) { w.rng = w.seed; w.first = 0.0f32; w.second = 0.0f32; w.start = 0.0f32; w.end = 0.0f32; w.remaining = 0u64 }
 
 @inline @overflow(wrap)
-fn wander_advance(mut w: Wander, per_sample: f32, frames: u64) -> f32 {
+fn wander_draw(mut w: Wander, per_sample: f32) -> f32 {
     let x: u32 = w.rng
     x = x ^ (x << 13u32)
     x = x ^ (x >> 17u32)
     x = x ^ (x << 5u32)
     w.rng = x
-    let fr: f32 = frames.to_f32()
+    let fr: f32 = 32.0f32
     let noise: f32 = (x.to_f32() * (2.0f32 / 4294967295.0f32) - 1.0f32) / std.f32.sqrt(fr)
     let k: f32 = min_f32(per_sample * fr, 0.5f32)
     w.first += (noise - w.first) * k
     w.second += (w.first - w.second) * k
     clamp_f32(w.second * 18.0f32, -1.0f32, 1.0f32)
+}
+
+@inline @overflow(wrap)
+fn wander_advance(mut w: Wander, per_sample: f32, frames: u64) -> f32 {
+    let left: u64 = frames
+    while left > 0u64 {
+        if w.remaining == 0u64 {
+            w.start = w.end
+            let next_value: f32 = wander_draw(mut w, per_sample)
+            w.end = next_value
+            w.remaining = 32u64
+        }
+        let count: u64 = min_u64(left, w.remaining)
+        w.remaining -= count
+        left -= count
+    }
+    if w.remaining == 0u64 { return w.end }
+    let t: f32 = (32u64 - w.remaining).to_f32() / 32.0f32
+    w.start + t * (w.end - w.start)
 }
 "#;
 

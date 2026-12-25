@@ -418,10 +418,11 @@ impl FdnTank {
             out_r[..start].fill(0.0);
             self.land_controls();
             self.lfo_phase = (self.lfo_phase + phase_step * start as f64) % TAU;
-            if let Some(send) = &mut send {
-                for side in send.iter_mut() {
-                    side.iter_mut().take(start).for_each(|s| *s = 0.0);
-                }
+            if let Some([sl, sr]) = &mut send {
+                let ln = start.min(sl.len());
+                let rn = start.min(sr.len());
+                sl[..ln].fill(0.0);
+                sr[..rn].fill(0.0);
             }
         }
         while start < frames {
