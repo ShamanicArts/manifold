@@ -146,6 +146,7 @@ export const sampleHold = getPrimitive('sample-hold');
 export const sampleInstrument = getPrimitive('sample-instrument');
 export const sampleRegion = getPrimitive('sample-region');
 export const sampleSlicer = getPrimitive('sample-slicer');
+export const scannedBank = getPrimitive('scanned-bank');
 export const schmittTrigger = getPrimitive('schmitt-trigger');
 export const shimmer = getPrimitive('shimmer');
 export const signalAnalysis = getPrimitive('signal-analysis');

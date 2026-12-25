@@ -22,6 +22,8 @@ Read focused references only when you need them:
 
 Older projects may omit sample-region pingPong, gain-computer floorDb and wavetable-osc unisonBlend, unisonStack, phaseOffset, spectralMode and spectralAmount. Both readers keep processor defaults for those additions. Always supply required original parameters.
 
+For a moving table of partials use `scannedBank`. Load consecutive `.partials({target,fundamental,values})` slots before starting. Connect a 0–1 control to position. It reads that lane every 16 synth frames and carries the remaining interval across host calls. Smooth, contrast and speed match temporalResynth. Use separate partial ports when transforming sets between processors at graph block rate. Reset keeps the table. Command 1 clears it.
+
 ## 1. Install
 
 **Manifold is NOT published to npmjs.org — by design.** Rust crates publish to **[crates.io](https://crates.io/crates/manifold-audio)** (`cargo add manifold-audio`); JS/TS packages publish to **[JSR](https://jsr.io/@shamanicarts)** (`jsr:@shamanicarts/manifold`, including `@shamanicarts/manifold/ui*`), and the self-contained `manifold` CLI installs from GitHub Releases (`install.sh` / `manifold.tgz`) or Deno JSR — never run bare `npx manifold`.

@@ -1236,6 +1236,13 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 173] = [
         b: 0.0,
         arg_count: 0,
     },
+    WorkspaceType {
+        id: "scanned-bank",
+        code: 192,
+        a: 0.0,
+        b: 0.0,
+        arg_count: 0,
+    },
 ];
 
 pub fn workspace_type(id: &str) -> Option<&'static WorkspaceType> {

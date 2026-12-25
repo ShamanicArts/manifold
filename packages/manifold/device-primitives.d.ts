@@ -145,6 +145,7 @@ export {
   sampleInstrument,
   sampleRegion,
   sampleSlicer,
+  scannedBank,
   schmittTrigger,
   shimmer,
   signalAnalysis,
