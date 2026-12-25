@@ -3,6 +3,11 @@
 // Zero dependencies, preallocated ring buffers (no per-frame heap churn),
 // and live-reactive to Manifold ThemeTokens (`applyTheme` / `THEME_PRESETS`).
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
+import {
+  readCssToken,
+  resolveWidgetAccentColour,
+  resolveWidgetSurfaceInk,
+} from './control-styles.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
   mixHex,
@@ -16,6 +21,59 @@ import {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+/**
+ * Priority-aware collision decimation for horizontal axis tick labels & callouts.
+ * Each candidate `{ x, label, width, priority?, align? }` is tested with at least
+ * `minGapPx` clearance against already-accepted items, keeping higher-priority ticks
+ * first and returning the accepted subset sorted left-to-right by `x`.
+ */
+export function selectNonCollidingTicks(ticks, minGapPx = 6, bounds = null) {
+  if (!Array.isArray(ticks) || ticks.length === 0) return [];
+  const gap = Math.max(0, Number(minGapPx) || 0);
+  const minX = bounds && Number.isFinite(bounds.minX) ? bounds.minX : -Infinity;
+  const maxX = bounds && Number.isFinite(bounds.maxX) ? bounds.maxX : Infinity;
+
+  const candidates = [];
+  for (let i = 0; i < ticks.length; i++) {
+    const tick = ticks[i];
+    if (!tick || !Number.isFinite(tick.x)) continue;
+    const width = Math.max(0, Number(tick.width) || 0);
+    const align = tick.align ?? 'center';
+    const left =
+      align === 'left' ? tick.x : align === 'right' ? tick.x - width : tick.x - width / 2;
+    const right = left + width;
+    if (left < minX || right > maxX) continue;
+    candidates.push({
+      tick,
+      left,
+      right,
+      priority: Number.isFinite(tick.priority) ? tick.priority : 0,
+      index: i,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    if (a.tick.x !== b.tick.x) return a.tick.x - b.tick.x;
+    return a.index - b.index;
+  });
+
+  const accepted = [];
+  for (const cand of candidates) {
+    let collides = false;
+    for (const prev of accepted) {
+      if (cand.left < prev.right + gap && prev.left < cand.right + gap) {
+        collides = true;
+        break;
+      }
+    }
+    if (!collides) accepted.push(cand);
+  }
+
+  accepted.sort((a, b) => a.tick.x - b.tick.x);
+  return accepted.map((entry) => entry.tick);
+}
 
 function freqToNoteLabel(hz) {
   if (!(hz > 15)) return '';
@@ -110,10 +168,22 @@ export function mountSpectrum(element, spec = {}) {
   const maxDb = spec.maxDb ?? 0;
   const sampleRate = spec.sampleRate ?? 48000;
   const title = spec.title ?? 'SPECTRUM';
-  const paletteKey = typeof spec.palette === 'string' ? spec.palette : 'cyan';
+  const explicitPaletteKey = typeof spec.palette === 'string' ? spec.palette : null;
+  const colourOverride = spec.colour ?? spec.color ?? null;
   const peakDecay = clamp(Number(spec.peakDecay ?? 0.35), 0.02, 5);
   const smoothing = clamp(Number(spec.smoothing ?? 0.55), 0, 0.96);
   let mode = spec.mode === 'waterfall' || spec.mode === 'split' ? spec.mode : 'fft';
+  let role = spec.role === 'reference' ? 'reference' : 'primary';
+  let peakLabelsOpt = spec.peakLabels ?? false;
+  let tiltDbPerOct =
+    typeof spec.tiltDbPerOct === 'number' && Number.isFinite(spec.tiltDbPerOct)
+      ? spec.tiltDbPerOct
+      : null;
+  const tiltPivotHz = clamp(Number(spec.tiltPivotHz ?? 1000), 20, 20000);
+  const tiltAnchorDb =
+    typeof spec.tiltAnchorDb === 'number' && Number.isFinite(spec.tiltAnchorDb)
+      ? clamp(spec.tiltAnchorDb, minDb, maxDb)
+      : minDb + (maxDb - minDb) * 0.62;
 
   const smoothed = spec.empty ? new Float32Array(binCount).fill(minDb) : makeDemoSpectrum(binCount);
   const peaks = new Float32Array(smoothed);
@@ -208,9 +278,26 @@ export function mountSpectrum(element, spec = {}) {
   const { paint, cleanup } = setupCanvas(element, 'mf-spectrum', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 360, 148);
     const theme = resolveTheme(element);
+    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
     const r = theme.radii.well;
-    const primary = resolvePalettePair(theme, paletteKey).colour;
+    const isRef = role === 'reference';
+    const wellText = theme.ink.wellText ?? surfaceInk.text;
+    const wellMuted = theme.ink.wellMuted ?? surfaceInk.muted;
+    const primary = resolveWidgetAccentColour(element, theme, {
+      palette: explicitPaletteKey,
+      colour: colourOverride,
+      fallback: resolvePalettePair(theme, 'cyan').colour,
+      surfaceInk,
+    });
     const warm = resolvePalettePair(theme, 'amber').colour;
+    const refFill =
+      readCssToken(element, '--mf-analyzer-ref-fill') ||
+      withAlpha(wellMuted, theme.mode === 'light' ? 0.14 : 0.12);
+    const refStroke =
+      readCssToken(element, '--mf-analyzer-ref-stroke') ||
+      withAlpha(wellMuted, theme.mode === 'light' ? 0.48 : 0.42);
+    const measureW = (txt) =>
+      typeof ctx.measureText === 'function' ? ctx.measureText(txt).width : txt.length * 5.4;
 
     fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
 
@@ -222,22 +309,45 @@ export function mountSpectrum(element, spec = {}) {
     const wfH =
       mode === 'split' ? Math.max(12, totalGh - fftH - 3) : mode === 'waterfall' ? totalGh : 0;
 
-    // Frequency grid lines + labels
-    const freqs = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
+    // Frequency grid lines + collision-decimated axis tick labels
+    const freqSpecs = [
+      { f: 50, priority: 1 },
+      { f: 100, priority: 2 },
+      { f: 200, priority: 0 },
+      { f: 500, priority: 1 },
+      { f: 1000, priority: 2 },
+      { f: 2000, priority: 0 },
+      { f: 5000, priority: 1 },
+      { f: 10000, priority: 2 },
+    ];
     ctx.strokeStyle = theme.surfaces.grid;
     ctx.lineWidth = 1;
     ctx.font = `500 8.5px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
+    ctx.fillStyle = wellMuted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    for (const f of freqs) {
+    const tickCandidates = [];
+    for (const { f, priority } of freqSpecs) {
       const gx = Math.round(padL + freqToX(f, gw)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(gx, padT);
       ctx.lineTo(gx, h - padB);
       ctx.stroke();
       const label = f >= 1000 ? `${f / 1000}k` : String(f);
-      ctx.fillText(label, gx, h - 2);
+      tickCandidates.push({
+        x: gx,
+        label,
+        width: measureW(label),
+        priority,
+        align: 'center',
+      });
+    }
+    const visibleTicks = selectNonCollidingTicks(tickCandidates, 6, {
+      minX: padL - 2,
+      maxX: w - 2,
+    });
+    for (const tick of visibleTicks) {
+      ctx.fillText(tick.label, tick.x, h - 2);
     }
 
     // Waterfall spectrogram band (if waterfall or split)
@@ -252,7 +362,7 @@ export function mountSpectrum(element, spec = {}) {
       }
     }
 
-    // FFT dB grid + spectrum curve + peak hold
+    // FFT dB grid + optional tilt guide + spectrum curve + peak hold + optional peak labels
     if (fftH > 0) {
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
@@ -264,19 +374,55 @@ export function mountSpectrum(element, spec = {}) {
         ctx.moveTo(padL, gy);
         ctx.lineTo(w - padR, gy);
         ctx.stroke();
-        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
+        ctx.fillStyle = wellMuted;
         ctx.fillText(String(db), padL - 4, gy);
       }
 
       const samples = Math.max(48, Math.min(220, Math.round(gw / 2)));
       const bottomY = fftTop + fftH;
 
-      // Filled gradient spectrum area
-      const grad = ctx.createLinearGradient(0, fftTop, 0, bottomY);
-      grad.addColorStop(0, withAlpha(warm, theme.mode === 'light' ? 0.35 : 0.42));
-      grad.addColorStop(0.35, withAlpha(primary, theme.mode === 'light' ? 0.24 : 0.3));
-      grad.addColorStop(1, withAlpha(primary, 0.03));
-      ctx.fillStyle = grad;
+      // Optional pink-noise / mastering reference tilt slope guide line (dB/octave)
+      if (tiltDbPerOct !== null) {
+        const dbAt20 = tiltAnchorDb + tiltDbPerOct * Math.log2(20 / tiltPivotHz);
+        const dbAt20k = tiltAnchorDb + tiltDbPerOct * Math.log2(20000 / tiltPivotHz);
+        const yRaw = (db) => fftTop + ((maxDb - db) / Math.max(1, maxDb - minDb)) * fftH;
+        const y0 = yRaw(dbAt20);
+        const y1 = yRaw(dbAt20k);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padL, fftTop, gw, fftH);
+        ctx.clip();
+        ctx.strokeStyle = withAlpha(wellMuted, 0.55);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y0);
+        ctx.lineTo(padL + gw, y1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (gw >= 150) {
+          const sign = tiltDbPerOct > 0 ? '+' : '';
+          const slopeTag = `${sign}${tiltDbPerOct.toFixed(1)} dB/oct`;
+          ctx.font = `500 8px ${theme.typography.mono}`;
+          ctx.fillStyle = withAlpha(wellMuted, 0.85);
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'bottom';
+          const tagY = clamp(y1 - 3, fftTop + 11, bottomY - 3);
+          ctx.fillText(slopeTag, padL + gw - 3, tagY);
+        }
+        ctx.restore();
+      }
+
+      // Filled spectrum area
+      if (isRef) {
+        ctx.fillStyle = refFill;
+      } else {
+        const grad = ctx.createLinearGradient(0, fftTop, 0, bottomY);
+        grad.addColorStop(0, withAlpha(warm, theme.mode === 'light' ? 0.35 : 0.42));
+        grad.addColorStop(0.35, withAlpha(primary, theme.mode === 'light' ? 0.24 : 0.3));
+        grad.addColorStop(1, withAlpha(primary, 0.03));
+        ctx.fillStyle = grad;
+      }
       ctx.beginPath();
       ctx.moveTo(padL, bottomY);
       for (let i = 0; i <= samples; i++) {
@@ -290,8 +436,8 @@ export function mountSpectrum(element, spec = {}) {
       ctx.fill();
 
       // Main spectrum trace
-      ctx.strokeStyle = primary;
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = isRef ? refStroke : primary;
+      ctx.lineWidth = isRef ? 1.15 : 1.6;
       ctx.beginPath();
       for (let i = 0; i <= samples; i++) {
         const u = i / samples;
@@ -303,7 +449,7 @@ export function mountSpectrum(element, spec = {}) {
       ctx.stroke();
 
       // Peak-hold dashed trace
-      ctx.strokeStyle = withAlpha(warm, 0.72);
+      ctx.strokeStyle = isRef ? withAlpha(wellMuted, 0.28) : withAlpha(warm, 0.72);
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 2]);
       ctx.beginPath();
@@ -316,6 +462,86 @@ export function mountSpectrum(element, spec = {}) {
       }
       ctx.stroke();
       ctx.setLineDash([]);
+
+      // Optional non-overlapping peak callout labels
+      if (peakLabelsOpt) {
+        const maxPeaks =
+          typeof peakLabelsOpt === 'object' && Number.isFinite(peakLabelsOpt.max)
+            ? clamp(Math.floor(peakLabelsOpt.max), 1, 8)
+            : 4;
+        const floorDb =
+          typeof peakLabelsOpt === 'object' && Number.isFinite(peakLabelsOpt.minDb)
+            ? peakLabelsOpt.minDb
+            : minDb + 18;
+        const localPeaks = [];
+        for (let i = 2; i < binCount - 2; i++) {
+          const v = smoothed[i];
+          if (v <= floorDb) continue;
+          if (
+            v >= smoothed[i - 1] &&
+            v >= smoothed[i + 1] &&
+            v > smoothed[i - 2] + 0.5 &&
+            v > smoothed[i + 2] + 0.5
+          ) {
+            const u = i / Math.max(1, binCount - 1);
+            const hz = 20 * Math.pow(1000, u);
+            const px = padL + u * gw;
+            const py = dbToY(v, fftTop, fftH);
+            const hzStr = hz >= 1000 ? `${(hz / 1000).toFixed(1)}k` : `${Math.round(hz)}Hz`;
+            const lbl = `${hzStr} ${Math.round(v)}dB`;
+            localPeaks.push({ hz, db: v, x: px, y: py, label: lbl });
+          }
+        }
+        ctx.font = `600 8px ${theme.typography.mono}`;
+        const peakCandidates = localPeaks.map((p) => ({
+          ...p,
+          width: measureW(p.label) + 8,
+          priority: p.db,
+          align: 'center',
+        }));
+        const chosenPeaks = selectNonCollidingTicks(peakCandidates, 6, {
+          minX: padL + 2,
+          maxX: padL + gw - 2,
+        })
+          .sort((a, b) => b.db - a.db)
+          .slice(0, maxPeaks);
+
+        const markerCol = isRef ? wellMuted : primary;
+        for (const pk of chosenPeaks) {
+          ctx.fillStyle = markerCol;
+          ctx.beginPath();
+          ctx.arc(pk.x, pk.y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          const pillW = Math.ceil(pk.width);
+          const pillH = 12;
+          const pillX = clamp(
+            pk.x - pillW / 2,
+            padL + 1,
+            Math.max(padL + 1, padL + gw - pillW - 1),
+          );
+          const pillY = clamp(
+            pk.y - pillH - 4,
+            fftTop + 1,
+            Math.max(fftTop + 1, bottomY - pillH - 1),
+          );
+          fillRoundedRect(ctx, pillX, pillY, pillW, pillH, 2, withAlpha(theme.surfaces.well, 0.82));
+          strokeRoundedRect(
+            ctx,
+            pillX + 0.5,
+            pillY + 0.5,
+            pillW - 1,
+            pillH - 1,
+            2,
+            withAlpha(markerCol, 0.55),
+            0.8,
+          );
+          ctx.fillStyle = wellText;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pk.label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+        }
+      }
     }
 
     // Hover crosshair & exact Hz / musical note / dB readout
@@ -324,7 +550,7 @@ export function mountSpectrum(element, spec = {}) {
       const u = (hoverX - padL) / gw;
       const hz = xToFreq(hoverX - padL, gw);
       const db = sampleSmoothedAtLog(u);
-      ctx.strokeStyle = withAlpha(theme.ink.wellText ?? theme.ink.text, 0.45);
+      ctx.strokeStyle = withAlpha(wellText, 0.45);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(hoverX + 0.5, padT);
@@ -338,10 +564,10 @@ export function mountSpectrum(element, spec = {}) {
     ctx.font = `600 9.5px ${theme.typography.mono}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = primary;
+    ctx.fillStyle = isRef ? wellMuted : primary;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
+    ctx.fillStyle = wellMuted;
     ctx.fillText(readout, w - 6, 4);
     ctx.textAlign = 'left';
 
@@ -410,6 +636,20 @@ export function mountSpectrum(element, spec = {}) {
           mode = next;
           paint();
         }
+      },
+      setRole(next) {
+        if (next === 'reference' || next === 'primary') {
+          role = next;
+          paint();
+        }
+      },
+      setPeakLabels(next) {
+        peakLabelsOpt = next ?? false;
+        paint();
+      },
+      setTiltDbPerOct(next) {
+        tiltDbPerOct = typeof next === 'number' && Number.isFinite(next) ? next : null;
+        paint();
       },
       resetPeaks() {
         peaks.set(smoothed);

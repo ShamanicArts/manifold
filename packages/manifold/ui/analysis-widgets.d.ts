@@ -6,6 +6,37 @@
 /** Type definition for Manifold UI spectrum mode. */
 export type SpectrumMode = 'fft' | 'waterfall' | 'split';
 
+/** Visual hierarchy role for analyzer overlays. */
+export type SpectrumRole = 'primary' | 'reference';
+
+/** Horizontal tick label candidate for collision-aware decimation. */
+export interface AxisTickCandidate {
+  readonly x: number;
+  readonly label: string;
+  readonly width: number;
+  readonly priority?: number;
+  readonly align?: 'center' | 'left' | 'right';
+}
+
+/** Optional bounds for collision-aware tick filtering. */
+export interface AxisTickBounds {
+  readonly minX?: number;
+  readonly maxX?: number;
+}
+
+/** Priority-aware horizontal collision decimation guaranteeing at least `minGapPx` clearance. */
+export function selectNonCollidingTicks<T extends AxisTickCandidate>(
+  ticks: readonly T[],
+  minGapPx?: number,
+  bounds?: AxisTickBounds | null,
+): T[];
+
+/** Peak callout display configuration for `mountSpectrum`. */
+export interface SpectrumPeakLabelsOptions {
+  readonly max?: number;
+  readonly minDb?: number;
+}
+
 /** Contract specification for Spectrum. */
 export interface SpectrumSpec {
   readonly title?: string;
@@ -14,6 +45,13 @@ export interface SpectrumSpec {
   readonly maxDb?: number;
   readonly sampleRate?: number;
   readonly palette?: string;
+  readonly colour?: string;
+  readonly color?: string;
+  readonly role?: SpectrumRole;
+  readonly peakLabels?: boolean | SpectrumPeakLabelsOptions;
+  readonly tiltDbPerOct?: number | null;
+  readonly tiltPivotHz?: number;
+  readonly tiltAnchorDb?: number;
   readonly peakDecay?: number;
   readonly smoothing?: number;
   readonly mode?: SpectrumMode;
@@ -31,6 +69,9 @@ export interface SpectrumHandle {
   ): void;
   getMode(): SpectrumMode;
   setMode(mode: SpectrumMode): void;
+  setRole(role: SpectrumRole): void;
+  setPeakLabels(enabled: boolean | SpectrumPeakLabelsOptions): void;
+  setTiltDbPerOct(dbPerOct: number | null): void;
   resetPeaks(): void;
   destroy(): void;
 }

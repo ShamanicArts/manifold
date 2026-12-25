@@ -5,6 +5,8 @@
 // - mountTransferPlot  : Log-frequency Bode Magnitude+Phase OR 3-Band Reverb RT60 Decay plot
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
+import { selectNonCollidingTicks } from './analysis-widgets.js';
+import { resolveWidgetAccentColour } from './control-styles.js';
 import {
   mixHex,
   observeResize,
@@ -111,7 +113,11 @@ export function mountOscilloscope(element, spec = {}) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const isLight = theme.mode === 'light';
-    const colA = resolvePalette(theme, spec.palette ?? 'cyan', theme.accent);
+    const colA = spec.palette
+      ? resolvePalette(theme, spec.palette, theme.accent)
+      : resolveWidgetAccentColour(element, theme, {
+          fallback: resolvePalette(theme, 'cyan', theme.accent),
+        });
     const colB = resolvePalette(theme, spec.comparePalette ?? 'amber', theme.accentAlt);
     const padL = 34;
     const padR = 10;
@@ -576,7 +582,11 @@ export function mountTransferPlot(element, spec = {}) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const isLight = theme.mode === 'light';
-    const colMag = resolvePalette(theme, spec.palette ?? 'cyan', theme.accent);
+    const colMag = spec.palette
+      ? resolvePalette(theme, spec.palette, theme.accent)
+      : resolveWidgetAccentColour(element, theme, {
+          fallback: resolvePalette(theme, 'cyan', theme.accent),
+        });
     const colPhase = resolvePalette(theme, 'amber', theme.status.warn);
     const padL = 36;
     const padR = 10;
@@ -588,11 +598,25 @@ export function mountTransferPlot(element, spec = {}) {
     ctx.fillStyle = theme.surfaces.well;
     ctx.fillRect(0, 0, w, h);
 
-    // Log frequency gridlines
-    const freqs = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+    // Log frequency gridlines + collision-aware axis labels
+    const freqs = [
+      { f: 20, priority: 2 },
+      { f: 50, priority: 0 },
+      { f: 100, priority: 2 },
+      { f: 200, priority: 0 },
+      { f: 500, priority: 1 },
+      { f: 1000, priority: 2 },
+      { f: 2000, priority: 0 },
+      { f: 5000, priority: 1 },
+      { f: 10000, priority: 1 },
+      { f: 20000, priority: 2 },
+    ];
     ctx.font = `600 8px ${theme.typography.mono}`;
     ctx.textBaseline = 'middle';
-    for (const f of freqs) {
+    const measureW = (txt) =>
+      typeof ctx.measureText === 'function' ? ctx.measureText(txt).width : txt.length * 5.2;
+    const tickCandidates = [];
+    for (const { f, priority } of freqs) {
       const x = Math.round(freqToX(f, padL, gw)) + 0.5;
       ctx.strokeStyle = withAlpha(theme.surfaces.grid, 0.85);
       ctx.lineWidth = 1;
@@ -601,11 +625,23 @@ export function mountTransferPlot(element, spec = {}) {
       ctx.lineTo(x, padT + gh);
       ctx.stroke();
 
-      if ([20, 100, 500, 1000, 5000, 20000].includes(f)) {
-        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
-        ctx.textAlign = 'center';
-        ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), x, padT + gh + 10);
-      }
+      const label = f >= 1000 ? `${f / 1000}k` : String(f);
+      tickCandidates.push({
+        x,
+        label,
+        width: measureW(label),
+        priority,
+        align: 'center',
+      });
+    }
+    const visibleTicks = selectNonCollidingTicks(tickCandidates, 6, {
+      minX: padL - 6,
+      maxX: w - 2,
+    });
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
+    ctx.textAlign = 'center';
+    for (const tick of visibleTicks) {
+      ctx.fillText(tick.label, tick.x, padT + gh + 10);
     }
     ctx.textAlign = 'left';
 

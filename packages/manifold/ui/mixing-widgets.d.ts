@@ -23,10 +23,16 @@ export interface FaderSpec {
   readonly scale?: 'linear' | 'log' | 'db';
   readonly step?: number;
   readonly format?: (value: number) => string;
+  readonly variant?: 'console' | 'default' | 'rail';
+  readonly orientation?: 'vertical';
+  readonly showValue?: boolean;
+  readonly disabled?: boolean;
   readonly levelL?: number;
   readonly levelR?: number;
   readonly showMeter?: boolean;
   readonly palette?: string;
+  readonly colour?: string;
+  readonly color?: string;
   readonly height?: number;
   readonly modDepth?: ModulationInput;
   readonly modColour?: string;
@@ -35,6 +41,8 @@ export interface FaderSpec {
   readonly modRangeColour?: string;
   readonly modRangeColor?: string;
   readonly onChange?: (db: number) => void;
+  readonly onGestureStart?: (value: number) => void;
+  readonly onGestureEnd?: (value: number) => void;
   readonly contextMenu?:
     | ContextMenuSpec
     | ((event: MouseEvent, handle: FaderHandle) => ContextMenuSpec | null | undefined | false);
@@ -50,6 +58,8 @@ export interface FaderHandle {
   paint(): void;
   getValue(): number;
   setValue(db: number, emit?: boolean): void;
+  setLabel(next: string): void;
+  setDisabled(next: boolean): void;
   setLevel(left: number, right?: number): void;
   setModulation(depth: ModulationInput, colour?: string | null): void;
   setModulationRange(

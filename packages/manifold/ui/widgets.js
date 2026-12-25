@@ -19,7 +19,17 @@ import {
   resolveModColour,
 } from './modulation-visuals.js';
 import {
+  getControlStyle,
+  normalizeKnobRing2,
+  resolveControlTypography,
+  resolveKnobDiameter,
+  resolveWidgetAccentColour,
+  resolveWidgetScopeAccent,
+  resolveWidgetSurfaceInk,
+} from './control-styles.js';
+import {
   THEME_PRESETS,
+  contrastInk,
   mixHex,
   observeResize,
   onThemeChange,
@@ -151,6 +161,7 @@ export function mountToggle(element, spec = {}) {
   let label = spec.label ?? '';
   const onLabel = spec.onLabel ?? label;
   const offLabel = spec.offLabel ?? label;
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   let onColourOverride = spec.onColour ?? spec.accent ?? null;
   const explicitStyle = spec.toggleStyle ?? null;
   let hovered = false;
@@ -165,7 +176,12 @@ export function mountToggle(element, spec = {}) {
   const { paint, on, cleanup } = setupCanvas(element, 'mf-toggle', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 140, 24);
     const theme = resolveTheme(element);
-    const accent = onColourOverride ?? theme.accent;
+    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
+    const accent = resolveWidgetAccentColour(element, theme, {
+      palette: paletteKey,
+      colour: onColourOverride,
+      surfaceInk,
+    });
     const text = value ? onLabel || label : offLabel || label;
 
     if (typeof theme.renderers?.toggle === 'function' && explicitStyle !== 'fill') {
@@ -177,6 +193,7 @@ export function mountToggle(element, spec = {}) {
         accent,
         hovered,
         pressed,
+        surfaceInk,
         theme,
       });
       return;
@@ -187,8 +204,8 @@ export function mountToggle(element, spec = {}) {
     const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
 
     if (mode === 'fill') {
-      const bg = value ? accent : hovered ? theme.surfaces.controlHover : theme.surfaces.control;
-      const border = value ? accent : hovered ? theme.surfaces.borderStrong : theme.surfaces.border;
+      const bg = value ? accent : hovered ? surfaceInk.capHover : surfaceInk.cap;
+      const border = value ? accent : hovered ? theme.surfaces.borderStrong : surfaceInk.border;
       fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
       strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
       drawText(
@@ -198,7 +215,7 @@ export function mountToggle(element, spec = {}) {
         0,
         Math.max(0, w - 12),
         h,
-        value ? theme.ink.accentInk : theme.ink.text,
+        value ? contrastInk(accent, theme) : surfaceInk.text,
         'center',
         fontSize,
       );
@@ -206,16 +223,19 @@ export function mountToggle(element, spec = {}) {
     }
 
     // Recessed matte control body for 'led' and 'switch' (clearly distinct from action buttons)
-    const bg = hovered
-      ? theme.surfaces.controlHover
-      : value
-        ? theme.surfaces.control
-        : theme.surfaces.well;
+    const isWellSurface = surfaceInk.surface === 'well';
+    const bg = hovered ? surfaceInk.capHover : value ? surfaceInk.cap : theme.surfaces.well;
     const border = value
-      ? mixHex(accent, theme.surfaces.borderStrong, 0.35)
+      ? mixHex(accent, isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong, 0.35)
       : hovered
-        ? theme.surfaces.borderStrong
-        : theme.surfaces.border;
+        ? isWellSurface
+          ? surfaceInk.muted
+          : theme.surfaces.borderStrong
+        : surfaceInk.border;
+    const inactiveText = isWellSurface
+      ? surfaceInk.muted
+      : (theme.ink.wellMuted ?? surfaceInk.muted);
+    const activeText = surfaceInk.text;
     fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
     strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
 
@@ -224,10 +244,18 @@ export function mountToggle(element, spec = {}) {
       const swH = 11;
       const sx = 6;
       const sy = Math.round((h - swH) / 2);
-      fillRoundedRect(ctx, sx, sy, swW, swH, swH / 2, value ? accent : theme.surfaces.borderStrong);
+      fillRoundedRect(
+        ctx,
+        sx,
+        sy,
+        swW,
+        swH,
+        swH / 2,
+        value ? accent : isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong,
+      );
       const knobR = 3.5;
       const kx = value ? sx + swW - knobR - 2 : sx + knobR + 2;
-      ctx.fillStyle = value ? theme.ink.accentInk : theme.surfaces.panel;
+      ctx.fillStyle = value ? contrastInk(accent, theme) : surfaceInk.text;
       ctx.beginPath();
       ctx.arc(kx, sy + swH / 2, knobR, 0, Math.PI * 2);
       ctx.fill();
@@ -238,7 +266,7 @@ export function mountToggle(element, spec = {}) {
         0,
         Math.max(0, w - (sx + swW + 10)),
         h,
-        value || hovered ? theme.ink.text : (theme.ink.wellMuted ?? theme.ink.muted),
+        value || hovered ? activeText : inactiveText,
         'left',
         fontSize,
       );
@@ -254,7 +282,11 @@ export function mountToggle(element, spec = {}) {
       ctx.arc(ledX, ledY, 6, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = value ? accent : theme.surfaces.borderStrong;
+    ctx.fillStyle = value
+      ? accent
+      : isWellSurface
+        ? surfaceInk.border
+        : theme.surfaces.borderStrong;
     ctx.beginPath();
     ctx.arc(ledX, ledY, 3.2, 0, Math.PI * 2);
     ctx.fill();
@@ -266,7 +298,7 @@ export function mountToggle(element, spec = {}) {
       0,
       Math.max(0, w - 27),
       h,
-      value || hovered ? theme.ink.text : (theme.ink.wellMuted ?? theme.ink.muted),
+      value || hovered ? activeText : inactiveText,
       'left',
       fontSize,
     );
@@ -1106,6 +1138,29 @@ export function mountKnob(element, spec = {}) {
   const format = typeof spec.format === 'function' ? spec.format : null;
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   const colourOverride = spec.colour ?? spec.color ?? null;
+  let variant =
+    typeof spec.variant === 'string' && spec.variant.trim() ? spec.variant.trim() : null;
+  const sizeSpec = spec.size ?? null;
+  const diameter = resolveKnobDiameter(sizeSpec);
+  const labelPosition =
+    spec.labelPosition === 'above' ||
+    spec.labelPosition === 'left' ||
+    spec.labelPosition === 'none' ||
+    spec.labelPosition === 'below'
+      ? spec.labelPosition
+      : 'below';
+  const explicitValuePos =
+    spec.valuePosition === 'below' ||
+    spec.valuePosition === 'inside' ||
+    spec.valuePosition === 'pill' ||
+    spec.valuePosition === 'none'
+      ? spec.valuePosition
+      : null;
+  const labelCase = spec.labelCase === 'upper' ? 'upper' : 'none';
+  const disabledStyle =
+    spec.disabledStyle === 'muted' || spec.disabledStyle === 'outline' ? spec.disabledStyle : 'dim';
+  let disabled = Boolean(spec.disabled ?? false);
+  let ring2Raw = spec.ring2 ?? null;
   let value = clamp(Number(defaultValue), min, max);
   let label = spec.label ?? '';
   const defaultModColour = spec.modColour ?? spec.modColor ?? null;
@@ -1122,14 +1177,22 @@ export function mountKnob(element, spec = {}) {
   let dragStartY = 0;
   let dragStartNorm = 0;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+  const onGestureStart = typeof spec.onGestureStart === 'function' ? spec.onGestureStart : null;
+  const onGestureEnd = typeof spec.onGestureEnd === 'function' ? spec.onGestureEnd : null;
 
-  element.tabIndex = 0;
+  const syncDisabledAria = () => {
+    element.tabIndex = disabled ? -1 : 0;
+    if (disabled) element.setAttribute('aria-disabled', 'true');
+    else element.removeAttribute?.('aria-disabled');
+  };
+
   element.setAttribute('role', 'slider');
   element.setAttribute('aria-valuemin', String(min));
   element.setAttribute('aria-valuemax', String(max));
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-label', label || 'Knob');
   element.style.touchAction = 'none';
+  syncDisabledAria();
 
   const scale = spec.scale ?? 'linear';
   const logarithmic = scale === 'log' && min > 0 && max > min;
@@ -1150,16 +1213,42 @@ export function mountKnob(element, spec = {}) {
   const START_ANGLE = Math.PI * 0.75;
   const SWEEP = Math.PI * 1.5;
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 66, 76);
-    const theme = resolveTheme(element);
-    const colour = paletteKey
-      ? resolvePalettePair(theme, paletteKey).colour
-      : (colourOverride ?? theme.accent);
-    const norm = toNorm(value);
+  const resolveValuePos = (activeVariant) => {
+    if (explicitValuePos) return explicitValuePos;
+    if (activeVariant === 'arc-pill') return 'pill';
+    if (activeVariant === 'mini-arc') return 'none';
+    return 'below';
+  };
 
-    if (typeof theme.renderers?.knob === 'function') {
-      const modLive = resolveLiveModulation(modState, norm);
+  const { paint, on, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
+    const activeVariant = variant ?? 'default';
+    const valuePosition = resolveValuePos(activeVariant);
+    const fallbackW = diameter ? Math.max(diameter + 16, 40) : 66;
+    const fallbackH = diameter
+      ? diameter + (valuePosition === 'none' ? 12 : 26) + (labelPosition === 'none' ? 0 : 14)
+      : 76;
+    const { ctx, w, h } = getCtx(canvas, element, fallbackW, fallbackH);
+    const theme = resolveTheme(element);
+    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
+    const scopeAccent = resolveWidgetScopeAccent(element, theme);
+    const colour = resolveWidgetAccentColour(element, theme, {
+      palette: paletteKey,
+      colour: colourOverride,
+      surfaceInk,
+    });
+    const norm = toNorm(value);
+    const displayLabel = labelCase === 'upper' ? label.toUpperCase() : label;
+    const modLive = resolveLiveModulation(modState, norm);
+    const normalizedRing2 = normalizeKnobRing2(
+      ring2Raw,
+      theme.status?.warn ?? theme.accentAlt ?? colour,
+    );
+    const typography = resolveControlTypography(element, theme, {
+      labelPx: diameter && diameter <= 32 ? 8.5 : 9.5,
+      valuePx: diameter && diameter <= 32 ? 8.5 : 9.5,
+    });
+
+    if (!variant && typeof theme.renderers?.knob === 'function') {
       theme.renderers.knob(ctx, {
         width: w,
         height: h,
@@ -1168,16 +1257,21 @@ export function mountKnob(element, spec = {}) {
         min,
         max,
         colour,
-        label,
+        label: displayLabel,
         valueText: fmtVal(),
         hovered,
         dragging,
+        disabled,
         startAngle: START_ANGLE,
         sweepAngle: SWEEP,
         modDepth: modLive.active ? modLive.deltaL : 0,
         modColour: resolveModColour(element, theme, modState.colour, '--mf-mod'),
         modRange,
         modLive,
+        ring2: normalizedRing2,
+        surfaceInk,
+        scopeAccent,
+        typography,
         theme,
       });
       if (modRange || modLive.active) {
@@ -1200,75 +1294,44 @@ export function mountKnob(element, spec = {}) {
       return;
     }
 
-    const cx = w / 2;
-    const r = Math.max(12, Math.min(w * 0.36, (h - 24) * 0.44));
-    const cy = r + 6;
-
-    // Background arc track
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = theme.surfaces.well;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, START_ANGLE, START_ANGLE + SWEEP);
-    ctx.stroke();
-
-    // Active value arc
-    if (norm > 0.002) {
-      ctx.strokeStyle = colour;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, START_ANGLE, START_ANGLE + norm * SWEEP);
-      ctx.stroke();
+    const drawStyle = getControlStyle('knob', activeVariant) ?? getControlStyle('knob', 'default');
+    if (drawStyle) {
+      drawStyle(ctx, {
+        width: w,
+        height: h,
+        unit: norm,
+        value,
+        min,
+        max,
+        colour,
+        color: colour,
+        accent: colour,
+        label: displayLabel,
+        rawLabel: label,
+        valueText: fmtVal(),
+        hovered,
+        dragging,
+        disabled,
+        disabledStyle,
+        variant: activeVariant,
+        size: sizeSpec,
+        diameter,
+        labelPosition,
+        valuePosition,
+        labelCase,
+        startAngle: START_ANGLE,
+        sweepAngle: SWEEP,
+        ring2: normalizedRing2,
+        modRange,
+        modState,
+        modLive,
+        surfaceInk,
+        scopeAccent,
+        typography,
+        theme,
+        element,
+      });
     }
-
-    // Static modulation range preview + live mono/stereo modulation rings
-    drawKnobModulation(ctx, {
-      element,
-      theme,
-      cx,
-      cy,
-      radius: r + 3.8,
-      startAngle: START_ANGLE,
-      sweepAngle: SWEEP,
-      norm,
-      modRange,
-      modState,
-    });
-
-    // Center cap
-    ctx.fillStyle = dragging
-      ? theme.surfaces.controlActive
-      : hovered
-        ? theme.surfaces.controlHover
-        : theme.surfaces.control;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = dragging ? colour : theme.surfaces.border;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Pointer indicator
-    const angle = START_ANGLE + norm * SWEEP;
-    ctx.strokeStyle = theme.ink.text;
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(angle) * (r * 0.2), cy + Math.sin(angle) * (r * 0.2));
-    ctx.lineTo(cx + Math.cos(angle) * (r - 5), cy + Math.sin(angle) * (r - 5));
-    ctx.stroke();
-
-    // Value & label
-    ctx.font = `600 9.5px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.text;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText(fmtVal(), cx, cy + r + 3);
-    if (label) {
-      ctx.font = `500 9.5px ${theme.typography.ui}`;
-      ctx.fillStyle = theme.ink.muted;
-      ctx.fillText(label, cx, Math.min(h - 11, cy + r + 15));
-    }
-    ctx.textAlign = 'left';
   });
 
   function setValue(next, emit = false) {
@@ -1286,6 +1349,7 @@ export function mountKnob(element, spec = {}) {
 
   let knobPointerId = null;
   on(element, 'pointerdown', (e) => {
+    if (disabled) return;
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
@@ -1297,10 +1361,11 @@ export function mountKnob(element, spec = {}) {
     try {
       element.setPointerCapture?.(e.pointerId);
     } catch {}
+    onGestureStart?.(value);
     paint();
   });
   on(element, 'pointermove', (e) => {
-    if (!dragging || (knobPointerId !== null && e.pointerId !== knobPointerId)) return;
+    if (disabled || !dragging || (knobPointerId !== null && e.pointerId !== knobPointerId)) return;
     e.preventDefault();
     const dy = dragStartY - e.clientY;
     const sens = e.shiftKey ? 500 : 140;
@@ -1313,6 +1378,7 @@ export function mountKnob(element, spec = {}) {
       if (dragging) {
         dragging = false;
         knobPointerId = null;
+        onGestureEnd?.(value);
         paint();
       }
     });
@@ -1325,8 +1391,12 @@ export function mountKnob(element, spec = {}) {
     hovered = false;
     paint();
   });
-  on(element, 'dblclick', () => setValue(defaultValue, true));
+  on(element, 'dblclick', () => {
+    if (disabled) return;
+    setValue(defaultValue, true);
+  });
   on(element, 'keydown', (e) => {
+    if (disabled) return;
     const dir =
       e.key === 'ArrowUp' || e.key === 'ArrowRight'
         ? 1
@@ -1371,6 +1441,23 @@ export function mountKnob(element, spec = {}) {
       setLabel(next) {
         label = String(next ?? '');
         element.setAttribute('aria-label', label || 'Knob');
+        paint();
+      },
+      setRing2(next) {
+        ring2Raw = next ?? null;
+        paint();
+      },
+      setDisabled(next) {
+        disabled = Boolean(next);
+        if (disabled) {
+          dragging = false;
+          knobPointerId = null;
+        }
+        syncDisabledAria();
+        paint();
+      },
+      setVariant(next) {
+        variant = typeof next === 'string' && next.trim() ? next.trim() : null;
         paint();
       },
       setModulation(depth, colour) {
@@ -1735,16 +1822,24 @@ export function mountMeter(element, spec = {}) {
   let value = clamp(Number(spec.value ?? 0), 0, 1);
   let peak = value;
   const orientation = spec.orientation ?? 'horizontal';
-  const colourOverride = spec.colour ?? null;
+  const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
+  const colourOverride = spec.colour ?? spec.color ?? null;
   const showPeak = spec.showPeak !== false;
 
   const { paint, cleanup } = setupCanvas(element, 'mf-meter', (canvas) => {
     const { ctx, w, h } = getCtx(canvas, element, 100, 12);
     const theme = resolveTheme(element);
+    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
     const r = theme.radii.control;
-    const fillCol = colourOverride ?? theme.status.live;
+    const fillCol = resolveWidgetAccentColour(element, theme, {
+      palette: paletteKey,
+      colour: colourOverride,
+      fallback: theme.meter?.low ?? theme.status.live,
+      surfaceInk,
+    });
+    const trackBg = surfaceInk.surface === 'well' ? surfaceInk.cap : theme.surfaces.well;
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, trackBg);
     if (orientation === 'vertical') {
       const fh = Math.round((h - 2) * value);
       if (fh > 0) fillRoundedRect(ctx, 1, h - 1 - fh, w - 2, fh, r, fillCol);
@@ -1772,7 +1867,7 @@ export function mountMeter(element, spec = {}) {
         ctx.fillRect(px, 1, 2, h - 2);
       }
     }
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
+    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, surfaceInk.border, 1);
   });
 
   paint();

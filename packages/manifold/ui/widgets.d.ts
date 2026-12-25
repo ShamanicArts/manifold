@@ -5,6 +5,7 @@
 
 import type { CompactSliderSpec } from './compact-slider.js';
 import type { ContextMenuSpec } from './context-menu.js';
+import type { KnobRing2Spec, KnobSizeToken, KnobVariant } from './control-styles.js';
 import type { DropdownOption, DropdownSpec, DropdownHandle } from './dropdown.js';
 import type {
   ModulationColourOption,
@@ -34,6 +35,7 @@ export interface ToggleSpec {
   readonly onLabel?: string;
   readonly offLabel?: string;
   readonly value?: boolean;
+  readonly palette?: string;
   readonly onColour?: string;
   readonly accent?: string;
   readonly toggleStyle?: 'led' | 'switch' | 'fill';
@@ -170,11 +172,20 @@ export interface KnobSpec {
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
+  readonly scale?: 'linear' | 'log';
   readonly value?: number;
   readonly unit?: string;
   readonly palette?: string;
   readonly colour?: string;
   readonly color?: string;
+  readonly variant?: KnobVariant;
+  readonly size?: KnobSizeToken | number;
+  readonly labelPosition?: 'below' | 'above' | 'left' | 'none';
+  readonly valuePosition?: 'below' | 'inside' | 'pill' | 'none';
+  readonly labelCase?: 'none' | 'upper';
+  readonly ring2?: number | KnobRing2Spec | null;
+  readonly disabled?: boolean;
+  readonly disabledStyle?: 'dim' | 'muted' | 'outline';
   readonly modDepth?: ModulationInput;
   readonly modColour?: string;
   readonly modColor?: string;
@@ -183,6 +194,8 @@ export interface KnobSpec {
   readonly modRangeColor?: string;
   readonly format?: (value: number) => string;
   readonly onChange?: (value: number) => void;
+  readonly onGestureStart?: (value: number) => void;
+  readonly onGestureEnd?: (value: number) => void;
   readonly contextMenu?:
     | ContextMenuSpec
     | ((event: MouseEvent, handle: KnobHandle) => ContextMenuSpec | null | undefined | false);
@@ -199,6 +212,9 @@ export interface KnobHandle {
   getValue(): number;
   setValue(next: number, emit?: boolean): void;
   setLabel(next: string): void;
+  setRing2(next: number | KnobRing2Spec | null): void;
+  setDisabled(next: boolean): void;
+  setVariant(next: KnobVariant | null): void;
   setModulation(depth: ModulationInput, colour?: string | null): void;
   setModulationRange(
     minNorm: number | null | undefined,
@@ -266,7 +282,9 @@ export function mountXYPad(element: HTMLElement, spec?: XYPadSpec): XYPadHandle;
 export interface MeterSpec {
   readonly value?: number;
   readonly orientation?: 'horizontal' | 'vertical';
+  readonly palette?: string;
   readonly colour?: string;
+  readonly color?: string;
   readonly showPeak?: boolean;
   readonly decay?: number;
 }
