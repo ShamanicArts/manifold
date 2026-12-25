@@ -733,6 +733,7 @@ impl NativeProject {
                     && !seen.contains(&(node, id))
                     && !(kind == "sample-region" && (9..=12).contains(&id))
                     && !(kind == "wavetable-osc" && (11..=15).contains(&id))
+                    && !(kind == "eq8" && (42..=57).contains(&id))
                     && !(kind == "gain-computer" && id == 7)
                     && !(kind == "midi-clip" && id == 8)
                     && !(kind == "svf" && id == 3)
