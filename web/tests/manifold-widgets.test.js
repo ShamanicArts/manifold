@@ -11,6 +11,7 @@ import {
   THEME_PRESETS,
   applyTheme,
   createTheme,
+  observeResize,
   resolveTheme,
 } from '../../packages/manifold/ui/theme.js';
 import {
@@ -159,6 +160,12 @@ function installMiniDom() {
       getAttribute(k) {
         return attrs.get(k) ?? null;
       },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
       addEventListener(type, fn) {
         if (!listeners.has(type)) listeners.set(type, []);
         listeners.get(type).push(fn);
@@ -193,6 +200,9 @@ function installMiniDom() {
       },
       contains(target) {
         return target === this || this.children.some((c) => c.contains?.(target));
+      },
+      querySelectorAll() {
+        return [];
       },
       getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 28, width: 200, height: 28 }),
       getContext: () => ({
@@ -252,12 +262,24 @@ function installMiniDom() {
     window: globalThis.window,
     devicePixelRatio: globalThis.devicePixelRatio,
   };
+  const docListeners = new Map();
   globalThis.document = {
     documentElement: docEl,
     body,
     createElement,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(docListeners.get(type) ?? [])]) fn(event);
+    },
   };
   globalThis.window = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
   globalThis.devicePixelRatio = 1;
@@ -1791,7 +1813,14 @@ test('mountKnob, mountCompactSlider, and mountFader remove keydown/pointer liste
       {
         name: 'mountCompactSlider',
         mount: (el, onChange) =>
-          mountCompactSlider(el, { label: 'Cutoff', min: 0, max: 100, value: 50, step: 1, onChange }),
+          mountCompactSlider(el, {
+            label: 'Cutoff',
+            min: 0,
+            max: 100,
+            value: 50,
+            step: 1,
+            onChange,
+          }),
       },
       {
         name: 'mountFader',
@@ -1814,7 +1843,11 @@ test('mountKnob, mountCompactSlider, and mountFader remove keydown/pointer liste
       // Dispatching keydown/dblclick after destroy must not invoke the destroyed handler.
       el.dispatch('keydown', { key: 'ArrowUp' });
       el.dispatch('dblclick');
-      assert.equal(oldCalls.length, 1, `${name}: destroyed widget must not respond to keydown/dblclick`);
+      assert.equal(
+        oldCalls.length,
+        1,
+        `${name}: destroyed widget must not respond to keydown/dblclick`,
+      );
 
       // Remount on the SAME DOM element and dispatch ArrowUp: ONLY the new handler fires once.
       const second = mount(el, (v) => newCalls.push(v));
@@ -1825,7 +1858,11 @@ test('mountKnob, mountCompactSlider, and mountFader remove keydown/pointer liste
 
       second.destroy();
       el.dispatch('keydown', { key: 'ArrowUp' });
-      assert.equal(newCalls.length, 1, `${name}: second destroyed widget removes its listeners too`);
+      assert.equal(
+        newCalls.length,
+        1,
+        `${name}: second destroyed widget removes its listeners too`,
+      );
     }
   } finally {
     dom.restore();
@@ -1897,6 +1934,243 @@ test('PC-020: mountOscilloscope prevents title/readout text overlap at narrow wi
       scope.destroy();
     }
   } finally {
+    dom.restore();
+  }
+});
+
+test('PC-021: mountPresetBar portals preset drawer to document.body with fixed clamping and cleans up', () => {
+  const dom = installMiniDom();
+  try {
+    const host = dom.createElement('div');
+    document.body.append(host);
+    let selected = null;
+    const bar = mountPresetBar(host, {
+      presets: [
+        { id: 'p1', name: 'Init Lead', category: 'Lead' },
+        { id: 'p2', name: 'Sub Bass', category: 'Bass' },
+      ],
+      activeId: 'p1',
+      onSelect(p) {
+        selected = p.id;
+      },
+    });
+    const findByClass = (node, cls) => {
+      if (!node) return null;
+      if (node.className === cls) return node;
+      for (const ch of node.children ?? []) {
+        const hit = findByClass(ch, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const trigger = findByClass(host, 'mf-preset-trigger');
+    assert.ok(trigger, 'trigger must exist');
+    trigger.getBoundingClientRect = () => ({
+      left: 1100,
+      top: 20,
+      bottom: 44,
+      width: 220,
+      height: 24,
+    });
+    trigger.dispatch('click', { target: trigger });
+
+    const drawerInBody = document.body.children.find((el) => el.className === 'mf-preset-drawer');
+    assert.ok(drawerInBody, 'drawer must be portaled to document.body');
+    assert.equal(drawerInBody.style.position, 'fixed');
+    assert.ok(
+      parseInt(drawerInBody.style.left, 10) <= 1280 - 280,
+      'drawer left must be viewport-clamped',
+    );
+    assert.equal(
+      findByClass(host, 'mf-preset-drawer'),
+      null,
+      'drawer must not remain inside clipped host',
+    );
+
+    // Clicking inside the portaled drawer must NOT dismiss it.
+    const input = drawerInBody.children[0];
+    document.dispatch('pointerdown', { target: input });
+    assert.ok(
+      document.body.children.some((el) => el.className === 'mf-preset-drawer'),
+      'clicking inside portaled drawer must keep it open',
+    );
+
+    // Selecting an item closes & removes the portaled drawer.
+    const listEl = drawerInBody.children[2];
+    const secondBtn = listEl.children[1];
+    secondBtn.dispatch('click', { target: secondBtn });
+    assert.equal(selected, 'p2');
+    assert.equal(
+      document.body.children.some((el) => el.className === 'mf-preset-drawer'),
+      false,
+      'drawer must be removed from document.body after selection',
+    );
+
+    // Reopen then destroy cleans up portaled drawer.
+    const trigger2 = findByClass(host, 'mf-preset-trigger');
+    trigger2.dispatch('click', { target: trigger2 });
+    assert.ok(document.body.children.some((el) => el.className === 'mf-preset-drawer'));
+    bar.destroy();
+    assert.equal(
+      document.body.children.some((el) => el.className === 'mf-preset-drawer'),
+      false,
+      'destroy() must remove portaled drawer from document.body',
+    );
+  } finally {
+    dom.restore();
+  }
+});
+
+test('PC-022: mountDropdown mouse click tolerates drift, scrollbar drags, and observeResize coalesces via rAF', () => {
+  const dom = installMiniDom();
+  const prevRO = globalThis.ResizeObserver;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+  try {
+    const el = dom.createElement('div');
+    el.clientWidth = 200;
+    el.clientHeight = 26;
+    el.getBoundingClientRect = () => ({ left: 10, top: 10, bottom: 36, width: 200, height: 26 });
+    document.body.append(el);
+
+    const options = Array.from({ length: 28 }, (_, i) => ({
+      label: `Theme ${i + 1}`,
+      value: `theme-${i + 1}`,
+    }));
+    const picked = [];
+    const dd = mountDropdown(el, {
+      options,
+      selected: 0,
+      maxVisibleRows: 10,
+      onChange(val) {
+        picked.push(val);
+      },
+    });
+    const overlay = document.body.children.find((node) => node.className === 'mf-dropdown-overlay');
+    assert.ok(overlay, 'dropdown overlay must mount on document.body');
+    overlay.clientWidth = 200;
+    overlay.clientHeight = 244;
+    overlay.getBoundingClientRect = () => ({
+      left: 10,
+      top: 38,
+      bottom: 282,
+      width: 200,
+      height: 244,
+    });
+
+    // Open dropdown, mouse pointerdown + 9px vertical drift + pointerup MUST still select option!
+    el.dispatch('click', { target: el });
+    assert.equal(overlay.hidden, false);
+    overlay.dispatch('pointerdown', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 60,
+      clientY: 38 + 2 + 24 * 2 + 4, // row 2
+    });
+    overlay.dispatch('pointermove', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      clientX: 60,
+      clientY: 38 + 2 + 24 * 2 + 13, // +9px drift still inside row 2
+    });
+    overlay.dispatch('pointerup', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      clientX: 60,
+      clientY: 38 + 2 + 24 * 2 + 13,
+    });
+    assert.deepEqual(picked, ['theme-3'], 'mouse click with 9px drift must select option');
+    assert.equal(overlay.hidden, true, 'overlay must close after mouse selection');
+
+    // Reopen and drag the painted scrollbar track/thumb down to the bottom; must scroll without closing!
+    el.dispatch('click', { target: el });
+    assert.equal(overlay.hidden, false);
+    overlay.dispatch('pointerdown', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 10 + 194, // inside right scrollbar track (trackX = 200 - 10 - 2 = 188)
+      clientY: 38 + 20,
+    });
+    overlay.dispatch('pointermove', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      clientX: 10 + 194,
+      clientY: 38 + 230, // drag thumb near bottom
+    });
+    overlay.dispatch('pointerup', {
+      pointerId: 2,
+      pointerType: 'mouse',
+      clientX: 10 + 194,
+      clientY: 38 + 230,
+    });
+    assert.equal(overlay.hidden, false, 'dragging scrollbar must keep dropdown open');
+    // Clicking row 0 now should pick a scrolled-down option (> index 10), not theme-1!
+    overlay.dispatch('pointerdown', {
+      pointerId: 3,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 60,
+      clientY: 38 + 10,
+    });
+    overlay.dispatch('pointerup', {
+      pointerId: 3,
+      pointerType: 'mouse',
+      clientX: 60,
+      clientY: 38 + 10,
+    });
+    assert.ok(
+      dd.getSelected() >= 10,
+      `dragging scrollbar thumb must scroll list (selected index=${dd.getSelected()})`,
+    );
+    dd.destroy();
+
+    // observeResize must coalesce bursts into a single rAF and cancel on cleanup.
+    let triggerRO = null;
+    const queued = new Map();
+    let nextId = 1;
+    globalThis.ResizeObserver = class {
+      constructor(cb) {
+        triggerRO = cb;
+      }
+      observe() {}
+      disconnect() {
+        triggerRO = null;
+      }
+    };
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextId++;
+      queued.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      queued.delete(id);
+    };
+
+    let paints = 0;
+    const stop = observeResize(el, () => {
+      paints += 1;
+    });
+    triggerRO?.();
+    triggerRO?.();
+    triggerRO?.();
+    assert.equal(paints, 0, 'ResizeObserver callback must not paint synchronously');
+    assert.equal(queued.size, 1, 'multiple resize callbacks must coalesce into 1 rAF');
+    for (const [id, fn] of [...queued.entries()]) {
+      queued.delete(id);
+      fn();
+    }
+    assert.equal(paints, 1, 'flushing rAF must paint exactly once');
+
+    triggerRO?.();
+    assert.equal(queued.size, 1);
+    stop();
+    assert.equal(queued.size, 0, 'cleanup must cancel pending rAF');
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
     dom.restore();
   }
 });

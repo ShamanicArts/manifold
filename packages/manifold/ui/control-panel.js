@@ -1,5 +1,6 @@
 // @ts-self-types="./control-panel.d.ts"
 import { mountCompactSlider } from './compact-slider.js';
+import { observeResize } from './theme.js';
 import { WORKSPACE_TYPES } from '../graph.js';
 
 /** Keep real, accessible kit controls on a renderer's projected physical panel.
@@ -128,13 +129,14 @@ export function mountControlPanel(
   }
   const update = () => bindings.forEach(({ path, control }) => control.setValue(api.value(path)));
   const unsubscribe = api.subscribe(update);
-  const resize = new ResizeObserver(() => bindings.forEach(({ control }) => control.paint()));
-  resize.observe(element);
+  const stopResize = observeResize(element, () =>
+    bindings.forEach(({ control }) => control.paint()),
+  );
   update();
   return {
     dispose() {
       unsubscribe();
-      resize.disconnect();
+      stopResize();
       element.replaceChildren();
     },
   };

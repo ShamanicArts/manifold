@@ -219,7 +219,9 @@ impl VoiceAllocator {
                 note,
                 note_id,
                 velocity,
-            } if velocity.is_finite() && velocity > 0.0 => {
+            } if velocity.is_finite() && (0.0..=1.0).contains(&velocity) => {
+                // Per CLAP `events.h`, typed `NoteOnId` with `velocity == 0.0`
+                // is a valid attack (distinct from raw MIDI 1.0 `0x90 vel=0`).
                 let ch = channel & 15;
                 let ch_idx = usize::from(ch);
                 let index = self.choose();
@@ -237,7 +239,7 @@ impl VoiceAllocator {
                     channel: ch,
                     note,
                     note_id: (note_id >= 0).then_some(note_id),
-                    velocity: velocity.clamp(0.0, 1.0),
+                    velocity,
                     note_tuning_semitones: 0.0,
                     note_pressure: init_pressure,
                     note_slide: self.channel_slide[ch_idx],
@@ -246,13 +248,10 @@ impl VoiceAllocator {
                 };
                 return;
             }
-            EventKind::NoteOnId {
-                channel,
-                note,
-                note_id,
-                ..
+            EventKind::NoteOnId { .. } => {
+                return;
             }
-            | EventKind::NoteOffId {
+            EventKind::NoteOffId {
                 channel,
                 note,
                 note_id,
@@ -837,5 +836,22 @@ mod tests {
             note_id: 102,
         });
         assert_eq!(allocator.outputs(1)[0], 0.0);
+
+        // Native CLAP typed NoteOnId with velocity == 0.0 is an attack (not NoteOff).
+        allocator.event(EventKind::NoteOnId {
+            channel: 0,
+            note: 60,
+            note_id: 103,
+            velocity: 0.0,
+        });
+        assert_eq!(allocator.outputs(0)[0], 1.0);
+        assert_eq!(allocator.outputs(0)[3], 0.0);
+        // Wildcard NoteOffId (note_id == -1) releases all matching (channel, note) lanes.
+        allocator.event(EventKind::NoteOffId {
+            channel: 0,
+            note: 60,
+            note_id: -1,
+        });
+        assert_eq!(allocator.outputs(0)[0], 0.0);
     }
 }

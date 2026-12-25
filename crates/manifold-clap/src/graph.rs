@@ -1462,25 +1462,28 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 {
                     return false;
                 }
-                // The core currently identifies notes by channel and key,
-                // not CLAP note ID. A wildcard release clears all held notes
-                // conservatively until filtered note-offs have a core event.
-                // Velocity-0 NoteOn normalizes to NoteOff (matching MIDI 1.0
-                // and VST3 semantics so zero-velocity releases never stick),
-                // while any strictly positive velocity clamps to >= 1 so quiet
-                // notes never silently turn into velocity-0 releases.
-                let kind = if !on && (event.channel == -1 || event.key == -1) {
-                    EventKind::AllNotesOff
-                } else if !on || event.velocity == 0. {
-                    EventKind::NoteOff {
+                // Per CLAP `events.h`, native `CLAP_EVENT_NOTE_ON` preserves
+                // `note_id` and explicitly allows `velocity == 0.0` as an attack
+                // (raw MIDI 1.0 `0x90 vel=0` release is handled separately in
+                // the `CLAP_EVENT_MIDI` branch below).
+                let kind = if on {
+                    EventKind::NoteOnId {
                         channel: event.channel as u8,
                         note: event.key as u8,
+                        note_id: event.note_id,
+                        velocity: event.velocity as f32,
                     }
+                } else if event.note_id < 0 && (event.channel == -1 || event.key == -1) {
+                    EventKind::AllNotesOff
                 } else {
-                    EventKind::NoteOn {
-                        channel: event.channel as u8,
-                        note: event.key as u8,
-                        velocity: ((event.velocity * 127.).round() as u8).max(1),
+                    EventKind::NoteOffId {
+                        channel: if event.channel < 0 {
+                            255
+                        } else {
+                            event.channel as u8
+                        },
+                        note: if event.key < 0 { 255 } else { event.key as u8 },
+                        note_id: event.note_id,
                     }
                 };
                 runtime.events.push(TimedEvent {
@@ -1650,17 +1653,19 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                 note_id,
                 velocity,
             } => {
-                let (type_, vel) = if !velocity.is_finite() || velocity <= 0.0 {
-                    (CLAP_EVENT_NOTE_OFF, 0.0)
+                // Per CLAP `events.h`, typed `NoteOnId` keeps `CLAP_EVENT_NOTE_ON`
+                // even at `velocity == 0.0`.
+                let vel = if velocity.is_finite() {
+                    f64::from(velocity.clamp(0.0, 1.0))
                 } else {
-                    (CLAP_EVENT_NOTE_ON, f64::from(velocity.clamp(0.0, 1.0)))
+                    0.0
                 };
                 let ev = clap_event_note {
                     header: clap_event_header {
                         size: std::mem::size_of::<clap_event_note>() as u32,
                         time,
                         space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        type_,
+                        type_: CLAP_EVENT_NOTE_ON,
                         flags: 0,
                     },
                     note_id,
@@ -1686,8 +1691,16 @@ unsafe fn emit_midi_output_events(out: *const clap_output_events, runtime: &Runt
                     },
                     note_id,
                     port_index: port_i16,
-                    channel: i16::from(channel & 0x0F),
-                    key: i16::from(note & 0x7F),
+                    channel: if channel == 255 {
+                        -1
+                    } else {
+                        i16::from(channel & 0x0F)
+                    },
+                    key: if note == 255 {
+                        -1
+                    } else {
+                        i16::from(note & 0x7F)
+                    },
                     velocity: 0.0,
                 };
                 unsafe { try_push(out, &ev.header) };

@@ -2923,7 +2923,7 @@ fn clap_param_mod_modulates_dsp_nondestructively_without_altering_host_value() {
 }
 
 #[test]
-fn clap_typed_note_on_zero_velocity_releases_cleanly_and_tiny_velocity_triggers() {
+fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_distinct_from_midi1() {
     let instance = Instance::new(null(), &crate::GRAPH_DESCRIPTOR);
     let plugin = &instance.plugin as *const clap_plugin;
     let mut ws = manifold_native::author::GraphWorkspace::new();
@@ -2936,28 +2936,46 @@ fn clap_typed_note_on_zero_velocity_releases_cleanly_and_tiny_velocity_triggers(
     assert!(unsafe { activate(plugin, 48_000., 1, 128) });
     assert!(unsafe { start(plugin) });
 
-    let make_note_on = |time: u32, key: i16, velocity: f64| clap_event_note {
+    let make_note =
+        |type_: u16, time: u32, note_id: i32, key: i16, velocity: f64| clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_,
+                flags: 0,
+            },
+            note_id,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity,
+        };
+
+    // 1. Native CLAP NoteOn: ordinary (id 101), zero velocity attack (id 102),
+    //    tiny positive (wildcard id -1), paired NoteOff for id 101 only,
+    //    and raw MIDI 1.0 0x90 vel=0 (must still normalize to NoteOff).
+    let on_ordinary = make_note(CLAP_EVENT_NOTE_ON, 0, 101, 60, 0.8);
+    let on_zero = make_note(CLAP_EVENT_NOTE_ON, 16, 102, 60, 0.0);
+    let on_tiny = make_note(CLAP_EVENT_NOTE_ON, 32, -1, 64, 0.001);
+    let off_id101 = make_note(CLAP_EVENT_NOTE_OFF, 48, 101, 60, 0.0);
+    let raw_midi_vel0 = clap_event_midi {
         header: clap_event_header {
-            size: std::mem::size_of::<clap_event_note>() as u32,
-            time,
+            size: std::mem::size_of::<clap_event_midi>() as u32,
+            time: 64,
             space_id: CLAP_CORE_EVENT_SPACE_ID,
-            type_: CLAP_EVENT_NOTE_ON,
+            type_: CLAP_EVENT_MIDI,
             flags: 0,
         },
-        note_id: -1,
         port_index: 0,
-        channel: 0,
-        key,
-        velocity,
+        data: [0x90, 64, 0],
     };
-
-    let on_normal = make_note_on(0, 60, 0.8);
-    let on_zero = make_note_on(16, 60, 0.0);
-    let on_tiny = make_note_on(32, 64, 0.001);
     let ptrs = vec![
-        &on_normal.header as *const clap_event_header,
+        &on_ordinary.header as *const clap_event_header,
         &on_zero.header as *const clap_event_header,
         &on_tiny.header as *const clap_event_header,
+        &off_id101.header as *const clap_event_header,
+        &raw_midi_vel0.header as *const clap_event_header,
     ];
     let in_events = clap_input_events {
         ctx: &ptrs as *const _ as *mut c_void,
@@ -2965,16 +2983,16 @@ fn clap_typed_note_on_zero_velocity_releases_cleanly_and_tiny_velocity_triggers(
         get: Some(event_get),
     };
 
-    let mut captured: Vec<(u16, u32, i16, f64)> = Vec::new();
+    let mut captured: Vec<(u16, u32, i32, i16, f64)> = Vec::new();
     unsafe extern "C" fn capture_all_notes(
         list: *const clap_output_events,
         header: *const clap_event_header,
     ) -> bool {
-        let out = unsafe { &mut *((*list).ctx as *mut Vec<(u16, u32, i16, f64)>) };
+        let out = unsafe { &mut *((*list).ctx as *mut Vec<(u16, u32, i32, i16, f64)>) };
         let h = unsafe { &*header };
         if h.type_ == CLAP_EVENT_NOTE_ON || h.type_ == CLAP_EVENT_NOTE_OFF {
             let note = unsafe { &*(header as *const clap_event_note) };
-            out.push((h.type_, h.time, note.key, note.velocity));
+            out.push((h.type_, h.time, note.note_id, note.key, note.velocity));
         }
         true
     }
@@ -3018,21 +3036,30 @@ fn clap_typed_note_on_zero_velocity_releases_cleanly_and_tiny_velocity_triggers(
         CLAP_PROCESS_CONTINUE
     );
 
-    assert_eq!(captured.len(), 3, "captured={captured:?}");
+    assert_eq!(captured.len(), 5, "captured={captured:?}");
+    // Ordinary NoteOn with note_id=101
     assert_eq!(captured[0].0, CLAP_EVENT_NOTE_ON);
-    assert_eq!(captured[0].1, 0);
-    assert_eq!(captured[0].2, 60);
-    assert!(captured[0].3 > 0.7);
-    // Velocity-0 NoteOn normalizes consistently to NoteOff (no stuck note).
-    assert_eq!(captured[1].0, CLAP_EVENT_NOTE_OFF);
-    assert_eq!(captured[1].1, 16);
-    assert_eq!(captured[1].2, 60);
-    assert_eq!(captured[1].3, 0.0);
-    // Tiny positive velocity (0.001) must clamp to >= 1/127 and remain NoteOn.
+    assert_eq!(captured[0].2, 101);
+    assert_eq!(captured[0].3, 60);
+    assert!((captured[0].4 - 0.8).abs() < 1e-5);
+    // Native CLAP velocity-0 NoteOn stays CLAP_EVENT_NOTE_ON (attack) with note_id=102!
+    assert_eq!(captured[1].0, CLAP_EVENT_NOTE_ON);
+    assert_eq!(captured[1].2, 102);
+    assert_eq!(captured[1].3, 60);
+    assert_eq!(captured[1].4, 0.0);
+    // Tiny positive velocity NoteOn with wildcard note_id=-1 stays CLAP_EVENT_NOTE_ON!
     assert_eq!(captured[2].0, CLAP_EVENT_NOTE_ON);
-    assert_eq!(captured[2].1, 32);
-    assert_eq!(captured[2].2, 64);
-    assert!(captured[2].3 > 0.0);
+    assert_eq!(captured[2].2, -1);
+    assert_eq!(captured[2].3, 64);
+    assert!((captured[2].4 - 0.001).abs() < 1e-5);
+    // Paired NoteOff preserves note_id=101
+    assert_eq!(captured[3].0, CLAP_EVENT_NOTE_OFF);
+    assert_eq!(captured[3].2, 101);
+    assert_eq!(captured[3].3, 60);
+    // Raw MIDI 1.0 0x90 vel=0 remains NoteOff (note_id=-1)
+    assert_eq!(captured[4].0, CLAP_EVENT_NOTE_OFF);
+    assert_eq!(captured[4].2, -1);
+    assert_eq!(captured[4].3, 64);
 
     unsafe {
         stop(plugin);

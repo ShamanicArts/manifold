@@ -80,6 +80,13 @@ impl MidiSwitch {
                 out[0] = event;
                 1
             }
+            EventKind::NoteOnId { channel, note, .. } => {
+                if let Some(slot) = self.slot_mut(channel, note) {
+                    *slot = true;
+                }
+                out[0] = event;
+                1
+            }
             EventKind::NoteOn { channel, note, .. } | EventKind::NoteOff { channel, note } => {
                 if let Some(slot) = self.slot_mut(channel, note) {
                     *slot = false;
@@ -87,7 +94,26 @@ impl MidiSwitch {
                 out[0] = event;
                 1
             }
-            EventKind::AllNotesOff => {
+            EventKind::NoteOffId { channel, note, .. } => {
+                if channel == 255 || note == 255 {
+                    for ch in 0..CHANNELS {
+                        if channel != 255 && ch != usize::from(channel) {
+                            continue;
+                        }
+                        for n in 0..NOTES {
+                            if note != 255 && n != usize::from(note) {
+                                continue;
+                            }
+                            self.active[ch][n] = false;
+                        }
+                    }
+                } else if let Some(slot) = self.slot_mut(channel, note) {
+                    *slot = false;
+                }
+                out[0] = event;
+                1
+            }
+            EventKind::AllNotesOff | EventKind::Panic => {
                 self.reset();
                 out[0] = event;
                 1

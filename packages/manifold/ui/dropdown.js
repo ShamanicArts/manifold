@@ -2,7 +2,7 @@
 // Direct browser port of manifold/ui/widgets/dropdown.lua's retained main and
 // overlay display lists, driven live by Manifold ThemeTokens.
 import { drawText, fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
-import { onThemeChange, resolveTheme, finishMount } from './theme.js';
+import { observeResize, onThemeChange, resolveTheme, finishMount } from './theme.js';
 import { getSharedAnnouncer } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 
@@ -156,6 +156,34 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     );
   }
 
+  function scrollbarMetrics(width, height, visibleRows) {
+    const hasScroll = options.length > visibleRows;
+    const scrollbarWidth = hasScroll ? 10 : 0;
+    const trackX = width - scrollbarWidth - 2;
+    const trackY = 3;
+    const trackHeight = Math.max(1, height - 6);
+    const travel = Math.max(1, trackHeight - 4);
+    const thumbHeight = hasScroll
+      ? Math.max(14, Math.floor((visibleRows / options.length) * travel))
+      : 0;
+    const maxScroll = Math.max(0, options.length - visibleRows);
+    const thumbTravel = Math.max(1, travel - thumbHeight);
+    const thumbY =
+      trackY + 2 + (maxScroll > 0 ? Math.floor((thumbTravel * scrollRow) / maxScroll) : 0);
+    return {
+      hasScroll,
+      scrollbarWidth,
+      trackX,
+      trackY,
+      trackHeight,
+      travel,
+      thumbHeight,
+      thumbTravel,
+      thumbY,
+      maxScroll,
+    };
+  }
+
   function paintOverlay() {
     if (!opened) return;
     const theme = resolveTheme(element);
@@ -177,9 +205,8 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       1,
     );
 
-    const hasScroll = options.length > visibleRows;
-    const scrollbarWidth = hasScroll ? 10 : 0;
-    const textWidth = width - 18 - scrollbarWidth;
+    const sb = scrollbarMetrics(width, height, visibleRows);
+    const textWidth = width - 18 - sb.scrollbarWidth;
     for (let row = 0; row < visibleRows && scrollRow + row < options.length; row++) {
       const index = scrollRow + row;
       const opt = options[index];
@@ -191,7 +218,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
           ctx,
           2,
           y,
-          Math.max(0, width - 4 - scrollbarWidth),
+          Math.max(0, width - 4 - sb.scrollbarWidth),
           itemHeight,
           Math.max(0, radius - 0.5),
           accent,
@@ -201,7 +228,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
           ctx,
           2,
           y,
-          Math.max(0, width - 4 - scrollbarWidth),
+          Math.max(0, width - 4 - sb.scrollbarWidth),
           itemHeight,
           Math.max(0, radius - 0.5),
           theme.surfaces.controlHover,
@@ -211,29 +238,22 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       drawText(ctx, opt.label, 9, y, Math.max(0, textWidth), itemHeight, textCol, 'left', 11.5);
     }
 
-    if (hasScroll) {
-      const trackX = width - scrollbarWidth - 2;
-      const trackY = 3;
-      const trackHeight = height - 6;
-      const travel = Math.max(1, trackHeight - 4);
-      const thumbHeight = Math.max(14, Math.floor((visibleRows / options.length) * travel));
-      const maxScroll = Math.max(1, options.length - visibleRows);
-      const thumbY = trackY + 2 + Math.floor(((travel - thumbHeight) * scrollRow) / maxScroll);
+    if (sb.hasScroll) {
       fillRoundedRect(
         ctx,
-        trackX,
-        trackY,
-        scrollbarWidth,
-        trackHeight,
+        sb.trackX,
+        sb.trackY,
+        sb.scrollbarWidth,
+        sb.trackHeight,
         radius,
         theme.surfaces.well,
       );
       fillRoundedRect(
         ctx,
-        trackX + 2,
-        thumbY,
-        Math.max(4, scrollbarWidth - 4),
-        thumbHeight,
+        sb.trackX + 2,
+        sb.thumbY,
+        Math.max(4, sb.scrollbarWidth - 4),
+        sb.thumbHeight,
         radius,
         accent,
       );
@@ -326,9 +346,21 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     paint();
   });
   let overlayPointerId = null;
+  let overlayPointerType = 'mouse';
   let overlayDownY = 0;
   let overlayStartScroll = 0;
   let overlayDragScrolled = false;
+  let overlayScrollbarDrag = false;
+  let scrollbarGrabOffset = 0;
+
+  const localOverlayPoint = (clientX, clientY) => {
+    const bounds = overlay.getBoundingClientRect();
+    const s = scaleOf(overlay);
+    return {
+      x: (clientX - bounds.left) / s,
+      y: (clientY - bounds.top) / s,
+    };
+  };
 
   const rowAtClientY = (clientY) => {
     const bounds = overlay.getBoundingClientRect();
@@ -336,19 +368,46 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     return Math.floor((y - 2) / itemHeight);
   };
 
+  const scrollToThumbY = (localY, sb) => {
+    if (sb.maxScroll <= 0) return;
+    const trackTop = sb.trackY + 2;
+    const rawThumbY = localY - scrollbarGrabOffset;
+    const frac = clamp((rawThumbY - trackTop) / sb.thumbTravel, 0, 1);
+    scrollRow = clamp(Math.round(frac * sb.maxScroll), 0, sb.maxScroll);
+    paintOverlay();
+  };
+
   overlay.addEventListener('pointerdown', (event) => {
     if (event.isPrimary === false) return;
     if (event.pointerType === 'mouse' && event.button !== undefined && event.button !== 0) return;
     event.preventDefault();
     overlayPointerId = event.pointerId;
+    overlayPointerType = event.pointerType || 'mouse';
     overlayDownY = event.clientY;
     overlayStartScroll = scrollRow;
     overlayDragScrolled = false;
+    overlayScrollbarDrag = false;
     try {
       overlay.setPointerCapture?.(event.pointerId);
     } catch {}
-    const row = rowAtClientY(event.clientY);
-    const idx = row >= 0 && row < Math.min(options.length, maxRows) ? scrollRow + row : -1;
+    const width = overlay.clientWidth || 200;
+    const height = overlay.clientHeight || itemHeight + 4;
+    const visibleRows = Math.max(1, Math.min(options.length, maxRows));
+    const sb = scrollbarMetrics(width, height, visibleRows);
+    const pt = localOverlayPoint(event.clientX, event.clientY);
+    if (sb.hasScroll && pt.x >= sb.trackX - 2) {
+      overlayScrollbarDrag = true;
+      overlayDragScrolled = true;
+      if (pt.y >= sb.thumbY && pt.y <= sb.thumbY + sb.thumbHeight) {
+        scrollbarGrabOffset = pt.y - sb.thumbY;
+      } else {
+        scrollbarGrabOffset = sb.thumbHeight / 2;
+        scrollToThumbY(pt.y, sb);
+      }
+      return;
+    }
+    const row = Math.floor((pt.y - 2) / itemHeight);
+    const idx = row >= 0 && row < visibleRows ? scrollRow + row : -1;
     if (idx !== hoveredRow) {
       hoveredRow = idx;
       paintOverlay();
@@ -357,10 +416,20 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   overlay.addEventListener('pointermove', (event) => {
     if (overlayPointerId !== null && event.pointerId === overlayPointerId) {
       event.preventDefault();
-      const dy = event.clientY - overlayDownY;
+      const width = overlay.clientWidth || 200;
+      const height = overlay.clientHeight || itemHeight + 4;
       const rows = Math.max(1, Math.min(options.length, maxRows));
+      if (overlayScrollbarDrag) {
+        const sb = scrollbarMetrics(width, height, rows);
+        const pt = localOverlayPoint(event.clientX, event.clientY);
+        scrollToThumbY(pt.y, sb);
+        return;
+      }
+      const dy = event.clientY - overlayDownY;
       const maxScroll = Math.max(0, options.length - rows);
-      if (maxScroll > 0 && Math.abs(dy) > 6) {
+      // Restrict content drag-scroll to touch/pen so desktop mouse clicks with
+      // minor pointer drift still select the hovered option reliably.
+      if (overlayPointerType !== 'mouse' && maxScroll > 0 && Math.abs(dy) > 6) {
         overlayDragScrolled = true;
         scrollRow = clamp(overlayStartScroll - Math.round(dy / itemHeight), 0, maxScroll);
         paintOverlay();
@@ -376,9 +445,10 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   });
   const finishOverlayPointer = (event, cancelled) => {
     if (overlayPointerId === null || event.pointerId !== overlayPointerId) return;
-    const wasScroll = overlayDragScrolled;
+    const wasScroll = overlayDragScrolled || overlayScrollbarDrag;
     overlayPointerId = null;
     overlayDragScrolled = false;
+    overlayScrollbarDrag = false;
     try {
       if (overlay.hasPointerCapture?.(event.pointerId)) {
         overlay.releasePointerCapture(event.pointerId);
@@ -462,23 +532,28 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
   };
   document.addEventListener?.('pointerdown', closeOnOutsidePointer);
 
-  const resizeObserver =
-    typeof globalThis.ResizeObserver === 'function'
-      ? new globalThis.ResizeObserver(() => paint())
-      : null;
-  resizeObserver?.observe(element);
+  let disposed = false;
+  const safePaint = () => {
+    if (!disposed) paint();
+  };
+  const stopResize = observeResize(element, safePaint);
 
   element.dataset.value = String(options[selected]?.value ?? '');
   element.dataset.selectedIndex = String(selected);
   element.dataset.optionCount = String(options.length);
   element.setAttribute('aria-valuetext', options[selected]?.label ?? '---');
   const unsubTheme = onThemeChange(() => {
+    if (disposed) return;
     paint();
     if (opened) paintOverlay();
   });
   paint();
+  let initRafId = null;
   if (typeof globalThis.requestAnimationFrame === 'function') {
-    globalThis.requestAnimationFrame(() => paint());
+    initRafId = globalThis.requestAnimationFrame(() => {
+      initRafId = null;
+      safePaint();
+    });
   }
 
   return finishMount(
@@ -510,9 +585,14 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        disposed = true;
+        if (initRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+          globalThis.cancelAnimationFrame(initRafId);
+          initRafId = null;
+        }
         close();
         unsubTheme();
-        resizeObserver?.disconnect();
+        stopResize();
         document.removeEventListener?.('pointerdown', closeOnOutsidePointer);
         overlay.remove();
         element.replaceChildren();

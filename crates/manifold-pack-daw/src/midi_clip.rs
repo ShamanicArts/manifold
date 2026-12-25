@@ -323,27 +323,6 @@ impl MidiClip {
         n
     }
 
-    /// Drain queued MIDI events directly into `(port_index, sample_offset, event)`
-    /// tuples for `CustomNode::drain_midi_output_timed` without an intermediate cap.
-    pub fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
-        let n = self.out_count.min(out.len());
-        for (dst, (&ev, &offset)) in out
-            .iter_mut()
-            .zip(self.out_queue[..n].iter().zip(&self.out_offsets[..n]))
-        {
-            *dst = (0, offset, ev);
-        }
-        if n < self.out_count {
-            let rem = self.out_count - n;
-            self.out_queue.copy_within(n..self.out_count, 0);
-            self.out_offsets.copy_within(n..self.out_count, 0);
-            self.out_count = rem;
-        } else {
-            self.out_count = 0;
-        }
-        n
-    }
-
     #[inline]
     fn swung_beat(&self, beat: f32) -> f64 {
         // Apply classic 16th/8th offbeat swing
@@ -377,30 +356,30 @@ impl MidiClip {
         let dur = (n.duration as f64) * (self.gate_scale as f64);
         let dur = if dur.is_finite() { dur.max(0.02) } else { 0.02 };
 
-        let mut same_pitch_slot: Option<usize> = None;
-        let mut free_slot: Option<usize> = None;
-        for (index, slot) in self.active.iter().enumerate() {
+        let mut same_pitch_slot = MAX_ACTIVE;
+        let mut free_slot = MAX_ACTIVE;
+        for index in 0..MAX_ACTIVE {
+            let slot = self.active[index];
             if slot.active {
-                if slot.note == pitched && same_pitch_slot.is_none() {
-                    same_pitch_slot = Some(index);
+                if slot.note == pitched && same_pitch_slot == MAX_ACTIVE {
+                    same_pitch_slot = index;
                 }
-            } else if free_slot.is_none() {
-                free_slot = Some(index);
+            } else if free_slot == MAX_ACTIVE {
+                free_slot = index;
             }
         }
-        let steal_slot = if same_pitch_slot.is_none() && free_slot.is_none() {
-            Some(0usize)
+        let needs_steal = same_pitch_slot == MAX_ACTIVE && free_slot == MAX_ACTIVE;
+        let extra_off = if same_pitch_slot != MAX_ACTIVE || needs_steal {
+            1usize
         } else {
-            None
+            0usize
         };
-        let needed_events =
-            1 + usize::from(same_pitch_slot.is_some()) + usize::from(steal_slot.is_some());
-        if self.out_count + needed_events > MAX_QUEUE {
+        if self.out_count + 1 + extra_off > MAX_QUEUE {
             return;
         }
 
-        let slot_index = if let Some(idx) = same_pitch_slot {
-            self.active[idx].active = false;
+        let slot_index = if same_pitch_slot != MAX_ACTIVE {
+            self.active[same_pitch_slot].active = false;
             self.push_event_at(
                 offset,
                 EventKind::NoteOff {
@@ -408,13 +387,12 @@ impl MidiClip {
                     note: pitched,
                 },
             );
-            idx
-        } else if let Some(idx) = free_slot {
-            idx
+            same_pitch_slot
+        } else if free_slot != MAX_ACTIVE {
+            free_slot
         } else {
-            let idx = steal_slot.unwrap_or(0);
-            let old_note = self.active[idx].note;
-            self.active[idx].active = false;
+            let old_note = self.active[0].note;
+            self.active[0].active = false;
             self.push_event_at(
                 offset,
                 EventKind::NoteOff {
@@ -422,7 +400,7 @@ impl MidiClip {
                     note: old_note,
                 },
             );
-            idx
+            0
         };
 
         self.push_event_at(

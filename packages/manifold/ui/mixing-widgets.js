@@ -11,6 +11,7 @@ import {
 } from './modulation-visuals.js';
 import {
   mixHex,
+  observeResize,
   onThemeChange,
   resolvePalettePair,
   resolveTheme,
@@ -36,17 +37,17 @@ function setupCanvas(element, className, paintFn) {
     target.addEventListener(type, fn, options);
     listeners.push([target, type, fn, options]);
   };
-  let resizeObserver = null;
   const paint = () => {
     if (!disposed) paintFn(canvas);
   };
-  if (typeof globalThis.ResizeObserver === 'function') {
-    resizeObserver = new globalThis.ResizeObserver(() => paint());
-    resizeObserver.observe(element);
-  }
+  const stopResize = observeResize(element, paint);
   const unsubTheme = onThemeChange(() => paint());
+  let initRafId = null;
   if (typeof globalThis.requestAnimationFrame === 'function') {
-    globalThis.requestAnimationFrame(() => paint());
+    initRafId = globalThis.requestAnimationFrame(() => {
+      initRafId = null;
+      paint();
+    });
   }
   return {
     canvas,
@@ -54,12 +55,16 @@ function setupCanvas(element, className, paintFn) {
     on,
     cleanup() {
       disposed = true;
+      if (initRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(initRafId);
+        initRafId = null;
+      }
       for (const [target, type, fn, options] of listeners) {
         target.removeEventListener(type, fn, options);
       }
       listeners.length = 0;
       unsubTheme();
-      resizeObserver?.disconnect();
+      stopResize();
       element.replaceChildren();
     },
   };

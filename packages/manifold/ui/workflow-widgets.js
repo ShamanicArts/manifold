@@ -5,7 +5,14 @@
 // - mountPresetBar  : Commercial plugin preset bar (prev/next, searchable drawer, A/B, undo/redo)
 // Zero external dependencies. Theme-reactive via getTheme() / subscribeTheme().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import {
+  mixHex,
+  observeResize,
+  onThemeChange,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 import { bindDialogFocus, getSharedAnnouncer } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 
@@ -38,13 +45,6 @@ function setupCanvas(element, widthHint, heightHint) {
     };
   };
   return { canvas, measure };
-}
-
-function observeResize(element, fn) {
-  if (typeof ResizeObserver === 'undefined') return () => {};
-  const ro = new ResizeObserver(fn);
-  ro.observe(element);
-  return () => ro.disconnect();
 }
 
 function resolvePaletteColour(theme, key, fallback) {
@@ -1281,9 +1281,15 @@ export function mountPresetBar(element, spec = {}) {
   }
 
   let cleanupDialogFocus = null;
-  function render() {
+  let activeDrawer = null;
+  function removeDrawer() {
     cleanupDialogFocus?.();
     cleanupDialogFocus = null;
+    activeDrawer?.remove?.();
+    activeDrawer = null;
+  }
+  function render() {
+    removeDrawer();
     root.replaceChildren();
     const current = presets.find((p) => p.id === activeId) ?? presets[0];
 
@@ -1395,21 +1401,34 @@ export function mountPresetBar(element, spec = {}) {
 
     root.append(prevBtn, triggerWrap, nextBtn, abWrap, undoBtn, redoBtn);
 
-    // Dropdown searchable browser drawer anchored cleanly to the preset trigger
+    // Dropdown searchable browser drawer portaled to document.body with viewport clamping
     if (drawerOpen) {
       const theme = resolveTheme(element);
+      const rect = trigger.getBoundingClientRect?.() ?? {
+        left: 0,
+        top: 0,
+        bottom: 28,
+        width: 280,
+      };
+      const vw = globalThis.innerWidth || 1280;
+      const vh = globalThis.innerHeight || 800;
+      const drawerW = Math.min(
+        460,
+        Math.max(280, Math.round(rect.width || 280)),
+        Math.max(200, vw - 16),
+      );
+      const left = clamp(Math.round(rect.left), 8, Math.max(8, vw - drawerW - 8));
       const drawer = document.createElement('div');
       drawer.className = 'mf-preset-drawer';
       drawer.setAttribute('role', 'dialog');
       drawer.setAttribute('aria-modal', 'true');
       drawer.setAttribute('aria-label', 'Preset browser');
-      drawer.style.position = 'absolute';
-      drawer.style.left = '0';
-      drawer.style.top = 'calc(100% + 4px)';
-      drawer.style.width = '100%';
-      drawer.style.minWidth = '280px';
-      drawer.style.maxWidth = '460px';
-      drawer.style.zIndex = '200';
+      drawer.style.position = 'fixed';
+      drawer.style.left = `${left}px`;
+      drawer.style.top = `${clamp(Math.round(rect.bottom + 4), 8, Math.max(8, vh - 80))}px`;
+      drawer.style.width = `${drawerW}px`;
+      drawer.style.maxWidth = 'calc(100vw - 16px)';
+      drawer.style.zIndex = '9999';
       drawer.style.boxSizing = 'border-box';
       drawer.style.background = `var(--mf-surface, ${theme.surfaces.panel})`;
       drawer.style.border = `1px solid var(--mf-border-strong, ${theme.surfaces.borderStrong})`;
@@ -1521,7 +1540,18 @@ export function mountPresetBar(element, spec = {}) {
 
       renderList();
       drawer.append(input, catRow, listEl);
-      triggerWrap.append(drawer);
+      const portalHost = document.body ?? triggerWrap;
+      portalHost.append(drawer);
+      activeDrawer = drawer;
+      const measuredH = drawer.getBoundingClientRect?.().height || 0;
+      if (measuredH > 0) {
+        let top = Math.round(rect.bottom + 4);
+        if (top + measuredH > vh - 8) {
+          const above = Math.round(rect.top - measuredH - 4);
+          top = above >= 8 ? above : Math.max(8, vh - measuredH - 8);
+        }
+        drawer.style.top = `${top}px`;
+      }
       cleanupDialogFocus = bindDialogFocus(drawer, trigger, {
         label: 'Preset browser',
         onClose: () => {
@@ -1535,7 +1565,7 @@ export function mountPresetBar(element, spec = {}) {
   }
 
   const onDocPointer = (e) => {
-    if (drawerOpen && !root.contains(e.target)) {
+    if (drawerOpen && !root.contains(e.target) && !activeDrawer?.contains?.(e.target)) {
       drawerOpen = false;
       render();
     }
@@ -1568,8 +1598,7 @@ export function mountPresetBar(element, spec = {}) {
         render();
       },
       destroy() {
-        cleanupDialogFocus?.();
-        cleanupDialogFocus = null;
+        removeDrawer();
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsub();
       },

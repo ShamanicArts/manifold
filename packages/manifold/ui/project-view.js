@@ -10,7 +10,13 @@ import { mountChordPads } from './chord-pads.js';
 import { mountWavetableView, mountGranularView } from './synth-widgets.js';
 import { mountTimeline } from './daw-widgets.js';
 import { mountEuclidean } from './generative-widgets.js';
-import { applyTheme, onThemeChange, resolvePalettePair, resolveTheme } from './theme.js';
+import {
+  applyTheme,
+  observeResize,
+  onThemeChange,
+  resolvePalettePair,
+  resolveTheme,
+} from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { GROUP_PALETTES, UI_METRICS } from './ui-spec.generated.js';
 import {
@@ -1820,10 +1826,9 @@ export function mountProjectView(
 
   const unsubscribe = gesture.subscribe(display);
   const stopTheme = onThemeChange(() => display(gesture.snapshot()));
-  const observer = new ResizeObserver(() => {
+  const stopResize = observeResize(element, () => {
     for (const binding of bindings) binding.paint?.();
   });
-  observer.observe(element);
   display(gesture.snapshot());
   return {
     paint: () => display(gesture.snapshot()),
@@ -1831,7 +1836,7 @@ export function mountProjectView(
       unsubscribe();
       stopTheme();
       if (ownedGesture) gesture.destroy();
-      observer.disconnect();
+      stopResize();
       for (const binding of bindings) binding.destroy?.();
       element.replaceChildren();
     },

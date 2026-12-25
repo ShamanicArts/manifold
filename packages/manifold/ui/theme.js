@@ -765,6 +765,35 @@ export function onThemeChange(fn) {
   return () => themeListeners.delete(fn);
 }
 
+export function observeResize(element, fn) {
+  if (!element || typeof fn !== 'function' || typeof globalThis.ResizeObserver !== 'function') {
+    return () => {};
+  }
+  let rafId = null;
+  let disposed = false;
+  const schedule = () => {
+    if (disposed || rafId !== null) return;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      rafId = globalThis.requestAnimationFrame(() => {
+        rafId = null;
+        if (!disposed) fn();
+      });
+    } else {
+      fn();
+    }
+  };
+  const ro = new globalThis.ResizeObserver(schedule);
+  ro.observe(element);
+  return () => {
+    disposed = true;
+    if (rafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    ro.disconnect();
+  };
+}
+
 export function resolvePalettePair(theme, key) {
   const pal = theme?.palette ?? THEME_PRESETS['manifold-slate'].palette;
   if (!key) return pal.blue;

@@ -6,6 +6,7 @@ import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
   mixHex,
+  observeResize,
   onThemeChange,
   resolvePalettePair,
   resolveTheme,
@@ -37,22 +38,30 @@ function setupCanvas(element, className, paintFn) {
   enableTouchSurface(canvas);
   element.replaceChildren(canvas);
 
-  let resizeObserver = null;
-  const paint = () => paintFn(canvas);
-  if (typeof globalThis.ResizeObserver === 'function') {
-    resizeObserver = new globalThis.ResizeObserver(() => paint());
-    resizeObserver.observe(element);
-  }
+  let disposed = false;
+  const paint = () => {
+    if (!disposed) paintFn(canvas);
+  };
+  const stopResize = observeResize(element, paint);
   const unsubTheme = onThemeChange(() => paint());
+  let initRafId = null;
   if (typeof globalThis.requestAnimationFrame === 'function') {
-    globalThis.requestAnimationFrame(() => paint());
+    initRafId = globalThis.requestAnimationFrame(() => {
+      initRafId = null;
+      paint();
+    });
   }
   return {
     canvas,
     paint,
     cleanup() {
+      disposed = true;
+      if (initRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(initRafId);
+        initRafId = null;
+      }
       unsubTheme();
-      resizeObserver?.disconnect();
+      stopResize();
       element.replaceChildren();
     },
   };

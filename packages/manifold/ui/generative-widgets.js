@@ -6,7 +6,14 @@
 // - mountChainRack      : Horizontal drag-reorder signal-flow module strip with inter-stage meters
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import {
+  mixHex,
+  observeResize,
+  onThemeChange,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -34,13 +41,6 @@ function setupCanvas(element, widthHint, heightHint) {
     };
   };
   return { canvas, measure };
-}
-
-function observeResize(element, fn) {
-  if (typeof ResizeObserver === 'undefined') return () => {};
-  const ro = new ResizeObserver(fn);
-  ro.observe(element);
-  return () => ro.disconnect();
 }
 
 function resolvePalette(theme, key, fallback) {

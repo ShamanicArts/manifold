@@ -1,5 +1,6 @@
 // @ts-self-types="./filter.d.ts"
 import { mountCompactSlider } from './compact-slider.js';
+import { observeResize } from './theme.js';
 import { enableTouchSurface } from './touch-drag.js';
 
 const minFreq = 80,
@@ -140,8 +141,7 @@ export function mountFilterResponse(canvas, parameter) {
       dragging = false;
       activePointerId = null;
     });
-  const observer = new ResizeObserver(paint);
-  observer.observe(canvas);
+  const stopResize = observeResize(canvas, paint);
   paint();
   return {
     paint,
@@ -152,7 +152,7 @@ export function mountFilterResponse(canvas, parameter) {
       paint();
     },
     destroy() {
-      observer.disconnect();
+      stopResize();
     },
   };
 }

@@ -5,7 +5,14 @@
 // - mountDrumRack     : 4x4 drum pad bank with mini waveforms, M/S, choke tags & hit flash
 // Zero external dependencies. Theme-reactive via resolveTheme() / onThemeChange().
 
-import { mixHex, onThemeChange, resolveTheme, withAlpha, finishMount } from './theme.js';
+import {
+  mixHex,
+  observeResize,
+  onThemeChange,
+  resolveTheme,
+  withAlpha,
+  finishMount,
+} from './theme.js';
 import { getSharedAnnouncer } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 
@@ -35,13 +42,6 @@ function setupCanvas(element, widthHint, heightHint) {
     };
   };
   return { canvas, measure };
-}
-
-function observeResize(element, fn) {
-  if (typeof ResizeObserver === 'undefined') return () => {};
-  const ro = new ResizeObserver(fn);
-  ro.observe(element);
-  return () => ro.disconnect();
 }
 
 function resolvePalette(theme, key, fallback) {

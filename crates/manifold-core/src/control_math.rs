@@ -399,7 +399,7 @@ pub struct Ramp {
     sample_rate: f32,
     duration_ms: f32,
     mode: u32,
-    position: f32,
+    position: f64,
     running: bool,
     trigger_high: bool,
     last: RampOutput,
@@ -465,24 +465,21 @@ impl Ramp {
         }
         self.trigger_high = trigger_high;
         let mut done = 0.0;
-        let value = self.position;
+        let value = (self.position as f32).min(1.0);
         if self.running {
-            let step = 1000.0 / (self.duration_ms * self.sample_rate);
+            let step = 1000.0_f64 / (f64::from(self.duration_ms) * f64::from(self.sample_rate));
             self.position += step;
-            if self.position >= 1.0 {
+            if self.position >= 1.0 - 0.25 * step {
                 done = 1.0;
                 if self.mode == 0 {
                     self.position = 1.0;
                     self.running = false;
                 } else {
-                    self.position -= 1.0;
+                    self.position = (self.position - 1.0).max(0.0);
                 }
             }
         }
-        self.last = RampOutput {
-            value: value.min(1.0),
-            done,
-        };
+        self.last = RampOutput { value, done };
         self.last
     }
 
@@ -785,6 +782,49 @@ mod tests {
         let mut free = Ramp::new(1000.0, 4.0, 2);
         assert!(free.process_sample(0.0).value == 0.0);
         assert!(free.process_sample(0.0).value > 0.0);
+    }
+
+    #[test]
+    fn ramp_f64_phase_reaches_exact_endpoint_without_stalling() {
+        // 1000 ms @ 48 kHz = 48_000 samples: done fires on sample 47_999, value hits 1.0 on 48_000.
+        let mut ramp = Ramp::new(48_000.0, 1000.0, 0);
+        let mut first_one = None;
+        let mut done_at = None;
+        for i in 0..48_005 {
+            let out = ramp.process_sample(1.0);
+            if done_at.is_none() && out.done > 0.5 {
+                done_at = Some(i);
+            }
+            if first_one.is_none() && out.value >= 1.0 {
+                first_one = Some(i);
+            }
+        }
+        assert_eq!(done_at, Some(47_999));
+        assert_eq!(first_one, Some(48_000));
+
+        // 600_000 ms @ 192 kHz = 115_200_000 samples: verify step is not rounded to zero past 0.25.
+        let mut long_ramp = Ramp::new(192_000.0, 600_000.0, 0);
+        long_ramp.process_sample(1.0);
+        long_ramp.position = 0.25;
+        let before = long_ramp.position;
+        long_ramp.process_sample(1.0);
+        assert!(
+            long_ramp.position > before,
+            "long ramp stalled at {}",
+            long_ramp.position
+        );
+        // Advancing from 10 samples before completion finishes cleanly and raises done.
+        let step = 1000.0_f64 / (600_000.0_f64 * 192_000.0_f64);
+        long_ramp.position = 1.0 - 10.0 * step;
+        let mut completed = false;
+        for _ in 0..12 {
+            if long_ramp.process_sample(1.0).done > 0.5 {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "600s @ 192kHz ramp must reach done");
+        assert_eq!(long_ramp.process_sample(1.0).value, 1.0);
     }
 
     #[test]

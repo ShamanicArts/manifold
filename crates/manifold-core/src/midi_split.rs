@@ -141,7 +141,7 @@ impl SplitTracker {
                 route_channel,
                 out,
             ),
-            EventKind::NoteOn { channel, note, .. } => {
+            EventKind::NoteOn { channel, note, .. } | EventKind::NoteOnId { channel, note, .. } => {
                 let port = route(channel, note);
                 let Some(slot) = self.slot_mut(channel, note) else {
                     return;
@@ -159,7 +159,24 @@ impl SplitTracker {
                 }
                 self.emit(port, event, out);
             }
-            EventKind::NoteOff { channel, note } => {
+            EventKind::NoteOff { channel, note } | EventKind::NoteOffId { channel, note, .. } => {
+                if channel == 255 || note == 255 {
+                    for ch in 0..CHANNELS {
+                        if channel != 255 && ch != usize::from(channel) {
+                            continue;
+                        }
+                        for n in 0..NOTES {
+                            if note != 255 && n != usize::from(note) {
+                                continue;
+                            }
+                            self.route[ch][n] = UNROUTED;
+                        }
+                    }
+                    for port in 0..SPLIT_OUTPUTS {
+                        self.emit(port, event, out);
+                    }
+                    return;
+                }
                 let Some(slot) = self.slot_mut(channel, note) else {
                     return;
                 };
@@ -168,7 +185,7 @@ impl SplitTracker {
                     self.emit(usize::from(held), event, out);
                 }
             }
-            EventKind::AllNotesOff => {
+            EventKind::AllNotesOff | EventKind::Panic => {
                 self.reset();
                 for port in 0..SPLIT_OUTPUTS {
                     self.emit(port, event, out);

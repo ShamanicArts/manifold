@@ -372,7 +372,8 @@ impl SampleRegion {
     pub fn event(&mut self, event: EventKind) {
         match event {
             EventKind::NoteOn { velocity, .. } if velocity > 0 => self.trigger(),
-            EventKind::AllNotesOff => self.playing = false,
+            EventKind::NoteOnId { velocity, .. } if velocity.is_finite() => self.trigger(),
+            EventKind::AllNotesOff | EventKind::Panic => self.playing = false,
             EventKind::PitchBend { .. } => {}
             _ => {}
         }

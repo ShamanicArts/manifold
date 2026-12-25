@@ -91,6 +91,28 @@ impl MidiMerge {
                     0
                 }
             }
+            EventKind::NoteOnId {
+                channel,
+                note,
+                note_id,
+                ..
+            } => {
+                if note_id >= 0 {
+                    out[0] = event;
+                    return 1;
+                }
+                let Some(mask) = self.holders_mut(channel, note) else {
+                    return 0;
+                };
+                let first = *mask == 0;
+                *mask |= bit;
+                if first {
+                    out[0] = event;
+                    1
+                } else {
+                    0
+                }
+            }
             EventKind::NoteOff { channel, note } => {
                 let Some(mask) = self.holders_mut(channel, note) else {
                     return 0;
@@ -106,7 +128,48 @@ impl MidiMerge {
                     0
                 }
             }
+            EventKind::NoteOffId {
+                channel,
+                note,
+                note_id,
+            } => {
+                if note_id >= 0 || channel == 255 || note == 255 {
+                    if channel == 255 || note == 255 {
+                        for ch in 0..CHANNELS {
+                            if channel != 255 && ch != usize::from(channel) {
+                                continue;
+                            }
+                            for n in 0..NOTES {
+                                if note != 255 && n != usize::from(note) {
+                                    continue;
+                                }
+                                self.holders[ch][n] &= !bit;
+                            }
+                        }
+                    }
+                    out[0] = event;
+                    return 1;
+                }
+                let Some(mask) = self.holders_mut(channel, note) else {
+                    return 0;
+                };
+                if *mask & bit == 0 {
+                    return 0;
+                }
+                *mask &= !bit;
+                if *mask == 0 {
+                    out[0] = event;
+                    1
+                } else {
+                    0
+                }
+            }
             EventKind::AllNotesOff => self.release_input(input_port, out),
+            EventKind::Panic => {
+                self.holders = [[0; NOTES]; CHANNELS];
+                out[0] = event;
+                1
+            }
             other => {
                 out[0] = other;
                 1

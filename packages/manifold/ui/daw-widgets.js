@@ -9,6 +9,7 @@
 
 import {
   mixHex,
+  observeResize,
   onThemeChange,
   resolvePalettePair,
   resolveTheme,
@@ -27,13 +28,6 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 function resolveColor(theme, key, fallback) {
   if (!key) return fallback;
   return resolvePalettePair(theme, key)?.colour ?? fallback;
-}
-
-function observeResize(element, fn) {
-  if (typeof ResizeObserver === 'undefined') return () => {};
-  const ro = new ResizeObserver(fn);
-  ro.observe(element);
-  return () => ro.disconnect();
 }
 
 function formatBarBeatTick(beat, beatsPerBar = 4) {

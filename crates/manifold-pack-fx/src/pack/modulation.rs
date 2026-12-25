@@ -54,13 +54,16 @@ impl CustomNode for ChorusNode {
         if (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
+        if !self.stereo_split_active {
+            self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
-            self.stereo_split_active = true;
         }
         ok
     }
@@ -232,13 +235,16 @@ impl CustomNode for PhaserNode {
         if (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
+        if !self.stereo_split_active {
+            self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
         let ok = self.inner.set_parameter(id, left);
         if ok {
             let _ = self.inner_r.set_parameter(id, right);
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
-            self.stereo_split_active = true;
         }
         ok
     }
@@ -360,4 +366,81 @@ pub fn pitch_shifter_factory() -> PitchShifterFactory {
             param(3, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::{
+        CustomNodeConfig, CustomNodeFactory, CustomProcessCtx, MAX_CUSTOM_PORTS, SignalKind,
+    };
+
+    fn run_stereo_block(
+        node: &mut dyn CustomNode,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let in_ls = [in_l; MAX_CUSTOM_PORTS];
+        let in_rs = [in_r; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, 48_000.0, frames, 1, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn chorus_and_phaser_first_stereo_split_preserve_right_channel_history() {
+        let mut chorus = chorus_factory()
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        assert!(chorus.set_parameter(0, 0.5)); // rateHz
+        assert!(chorus.set_parameter(1, 0.0)); // depth
+        assert!(chorus.set_parameter(2, 1.0)); // voices
+        assert!(chorus.set_parameter(3, 0.0)); // spread
+        assert!(chorus.set_parameter(4, 0.0)); // feedback
+        assert!(chorus.set_parameter(6, 1.0)); // mix
+
+        let in_l = [0.2_f32; 128];
+        let in_r = [0.2_f32; 128];
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        for _ in 0..32 {
+            run_stereo_block(chorus.as_mut(), &in_l, &in_r, &mut out_l, &mut out_r);
+        }
+        assert!(out_r[127] > 0.15);
+
+        // First-time stereo split must not drop R to 0 for 12ms (576 frames).
+        assert!(chorus.set_parameter_stereo(0, 0.5, 0.9));
+        run_stereo_block(chorus.as_mut(), &in_l, &in_r, &mut out_l, &mut out_r);
+        assert!(
+            (out_l[0] - out_r[0]).abs() < 1e-3 && out_r[0] > 0.15,
+            "chorus first stereo split dropped R: L={} R={}",
+            out_l[0],
+            out_r[0]
+        );
+
+        let mut phaser = phaser_factory()
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        assert!(phaser.set_parameter(1, 0.0));
+        assert!(phaser.set_parameter(3, 0.5));
+        for _ in 0..16 {
+            run_stereo_block(phaser.as_mut(), &in_l, &in_r, &mut out_l, &mut out_r);
+        }
+        assert!(phaser.set_parameter_stereo(0, 0.4, 0.8));
+        run_stereo_block(phaser.as_mut(), &in_l, &in_r, &mut out_l, &mut out_r);
+        assert!(
+            (out_l[0] - out_r[0]).abs() < 1e-3,
+            "phaser first stereo split jumped: L={} R={}",
+            out_l[0],
+            out_r[0]
+        );
+    }
 }

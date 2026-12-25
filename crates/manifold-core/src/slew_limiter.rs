@@ -5,7 +5,7 @@ pub struct SlewLimiter {
     target_down: f32,
     current_up: f32,
     current_down: f32,
-    last: [f32; 2],
+    last: [f64; 2],
 }
 
 impl SlewLimiter {
@@ -67,14 +67,14 @@ impl SlewLimiter {
             for frame in 0..frames {
                 up += up_step;
                 down += down_step;
-                let source = input[channel][frame];
+                let source = f64::from(input[channel][frame]);
                 let divisor = if source > last {
-                    up.max(1.0)
+                    f64::from(up.max(1.0))
                 } else {
-                    down.max(1.0)
+                    f64::from(down.max(1.0))
                 };
                 last += (source - last) / divisor;
-                output[channel][frame] = last;
+                output[channel][frame] = last as f32;
             }
             self.last[channel] = last;
         }
@@ -105,5 +105,24 @@ mod tests {
         assert!(direct_left[0] > out_left[0]);
         assert!(!slew.set_parameter(2, 1.0));
         assert!(!slew.set_parameter(0, f32::NAN));
+    }
+
+    #[test]
+    fn high_divisor_converges_without_f32_ulp_stall() {
+        let mut slew = SlewLimiter::new(96_000.0, 96_000.0);
+        let input = [1.0_f32; 1024];
+        let zero = [0.0_f32; 1024];
+        let mut out_l = [0.0_f32; 1024];
+        let mut out_r = [0.0_f32; 1024];
+        // ~12.5 time constants (~1.2M samples) should converge well past 0.99999
+        // instead of stalling at f32 ULP limit (~0.997139).
+        for _ in 0..1_200 {
+            slew.process_planar([&input, &zero], [&mut out_l, &mut out_r]);
+        }
+        assert!(
+            out_l[1023] > 0.99999,
+            "96k slew stalled early at {}",
+            out_l[1023]
+        );
     }
 }

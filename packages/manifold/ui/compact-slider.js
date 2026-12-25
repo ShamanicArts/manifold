@@ -4,6 +4,7 @@
 // and optional skin renderer hooks (`theme.renderers.slider`).
 import {
   isLightColor,
+  observeResize,
   onThemeChange,
   resolvePalettePair,
   resolveTheme,
@@ -409,15 +410,13 @@ export function mountCompactSlider(element, spec = {}) {
   const unsubTheme = onThemeChange(() => {
     if (!disposed) paint();
   });
-  let resizeObserver = null;
-  if (typeof globalThis.ResizeObserver === 'function') {
-    resizeObserver = new globalThis.ResizeObserver(() => {
-      if (!disposed) paint();
-    });
-    resizeObserver.observe(element);
-  }
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => {
+  const stopResize = observeResize(element, () => {
+    if (!disposed) paint();
+  });
+  let initRafId = null;
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    initRafId = globalThis.requestAnimationFrame(() => {
+      initRafId = null;
       if (!disposed) paint();
     });
   }
@@ -449,12 +448,16 @@ export function mountCompactSlider(element, spec = {}) {
       paint,
       destroy() {
         disposed = true;
+        if (initRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+          globalThis.cancelAnimationFrame(initRafId);
+          initRafId = null;
+        }
         for (const [target, type, fn, options] of listeners) {
           target.removeEventListener(type, fn, options);
         }
         listeners.length = 0;
         unsubTheme();
-        resizeObserver?.disconnect();
+        stopResize();
         canvas.remove();
       },
     },

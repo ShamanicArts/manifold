@@ -227,32 +227,39 @@ impl ChordEngine {
                 let (chord, count) = self.build_chord(note);
                 // Select a free slot, or steal the oldest active slot and release
                 // its notes before emitting the new chord so no NoteOn is ever orphaned.
-                let slot_index = match self.held.iter().position(|s| !s.active) {
-                    Some(idx) => idx,
-                    None => {
-                        let victim = self
-                            .held
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, s)| s.seq)
-                            .map(|(i, _)| i)
-                            .unwrap_or(0);
-                        if self.q_len + self.held[victim].count + count > self.queue.len() {
-                            return;
-                        }
-                        let v_ch = self.held[victim].channel;
-                        let v_count = self.held[victim].count;
-                        let v_notes = self.held[victim].notes;
-                        for &cn in &v_notes[..v_count] {
-                            self.push(EventKind::NoteOff {
-                                channel: v_ch,
-                                note: cn,
-                            });
-                        }
-                        self.held[victim].active = false;
-                        victim
+                let mut found_free = false;
+                let mut slot_index = 0usize;
+                for i in 0..self.held.len() {
+                    if !self.held[i].active {
+                        slot_index = i;
+                        found_free = true;
+                        break;
                     }
-                };
+                }
+                if !found_free {
+                    let mut victim = 0usize;
+                    let mut min_seq = self.held[0].seq;
+                    for i in 1..self.held.len() {
+                        if self.held[i].seq < min_seq {
+                            min_seq = self.held[i].seq;
+                            victim = i;
+                        }
+                    }
+                    if self.q_len + self.held[victim].count + count > self.queue.len() {
+                        return;
+                    }
+                    let v_ch = self.held[victim].channel;
+                    let v_count = self.held[victim].count;
+                    let v_notes = self.held[victim].notes;
+                    for &cn in &v_notes[..v_count] {
+                        self.push(EventKind::NoteOff {
+                            channel: v_ch,
+                            note: cn,
+                        });
+                    }
+                    self.held[victim].active = false;
+                    slot_index = victim;
+                }
                 if self.q_len + count > self.queue.len() {
                     return;
                 }

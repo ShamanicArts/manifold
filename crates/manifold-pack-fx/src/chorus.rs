@@ -147,6 +147,23 @@ impl Chorus {
         self.reconfigure(self.target);
     }
 
+    /// Copy live delay/LFO/filter state from another instance at the same sample rate
+    /// with zero allocation (used when splitting a mono-parameter chorus into stereo).
+    pub fn transfer_state_from(&mut self, previous: &Self) {
+        if self.sample_rate != previous.sample_rate {
+            return;
+        }
+        self.target = previous.target;
+        self.current = previous.current;
+        self.phase = previous.phase;
+        self.clock = previous.clock;
+        self.lines[0].copy_state_from(&previous.lines[0]);
+        self.lines[1].copy_state_from(&previous.lines[1]);
+        self.anti_alias = previous.anti_alias;
+        self.reconstruct = previous.reconstruct;
+        self.gate = previous.gate;
+    }
+
     fn advance_phases(&mut self, frames: usize) {
         let step = self.target[0] / self.sample_rate * frames as f32;
         for phase in self.phase.iter_mut().flatten() {

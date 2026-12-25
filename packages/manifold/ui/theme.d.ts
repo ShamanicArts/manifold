@@ -181,6 +181,8 @@ export function applyTheme(
 export function resolveTheme(element?: HTMLElement | null): ManifoldTheme;
 /** Manifold UI helper function `onThemeChange` (on theme change). */
 export function onThemeChange(fn: () => void): () => void;
+/** Observe element resize with requestAnimationFrame coalescing and safe cleanup. */
+export function observeResize(element: Element | null | undefined, fn: () => void): () => void;
 /** Resolve Palette Pair for a Manifold graph or package. */
 export function resolvePalettePair(
   theme: ManifoldTheme,

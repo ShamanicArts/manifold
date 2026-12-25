@@ -154,6 +154,19 @@ impl Phaser {
         self.gate.reset();
     }
 
+    /// Copy live allpass/LFO/parameter state from another instance at the same sample rate
+    /// with zero allocation (used when splitting a mono-parameter phaser into stereo).
+    pub fn transfer_state_from(&mut self, previous: &Self) {
+        if self.sample_rate != previous.sample_rate {
+            return;
+        }
+        self.target = previous.target;
+        self.current = previous.current;
+        self.chains = previous.chains;
+        self.phase = previous.phase;
+        self.gate = previous.gate;
+    }
+
     /// Allpass coefficient of one channel at LFO position `turn`.
     #[inline]
     fn coefficient(&self, turn: f32) -> f32 {

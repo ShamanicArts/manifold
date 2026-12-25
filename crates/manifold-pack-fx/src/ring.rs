@@ -86,6 +86,13 @@ impl Ring {
         self.mask + 1
     }
 
+    /// Copy delay history from another ring of identical size with zero heap allocation.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        if self.buf.len() == other.buf.len() && self.mask == other.mask {
+            self.buf.copy_from_slice(&other.buf);
+        }
+    }
+
     /// Longest delay [`Ring::read`] accepts.
     #[inline(always)]
     pub fn max_delay(&self) -> f32 {

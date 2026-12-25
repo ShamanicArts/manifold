@@ -489,7 +489,23 @@ impl CustomNode for MidiClipNode {
         self.0.drain_midi_output(out)
     }
     fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
-        self.0.drain_midi_output_timed(out)
+        let mut written = 0usize;
+        let mut buf = [(0usize, EventKind::AllNotesOff); 64];
+        while written < out.len() {
+            let take = (out.len() - written).min(buf.len());
+            let n = self.0.drain_midi_output_with_offsets(&mut buf[..take]);
+            if n == 0 {
+                break;
+            }
+            for i in 0..n {
+                out[written + i] = (0, buf[i].0, buf[i].1);
+            }
+            written += n;
+            if n < take {
+                break;
+            }
+        }
+        written
     }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
         self.0.apply_command(opcode, args)

@@ -8137,7 +8137,7 @@ impl UsizePort {
                 .lib_blood
                 .contains("@export(\"manifold_node_handle_midi_out_ptr\")")
         );
-        assert!(mc_pkg.lib_blood.contains("if !(s.active) { break }"));
+        assert!(mc_pkg.lib_blood.contains("fire_note_at"));
     }
 
     #[cfg(feature = "lowerer")]

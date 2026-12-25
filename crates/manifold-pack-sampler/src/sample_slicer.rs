@@ -724,10 +724,21 @@ impl SampleSlicer {
                     self.trigger_slice_internal(slice_idx, vel, bank_reverse, channel, note);
                 }
             }
-            EventKind::NoteOff { channel, note } => {
+            EventKind::NoteOnId {
+                channel,
+                note,
+                velocity,
+                ..
+            } if velocity.is_finite() => {
+                if let Some((slice_idx, bank_reverse)) = self.map_note(note) {
+                    let vel = velocity.clamp(0.05, 1.0);
+                    self.trigger_slice_internal(slice_idx, vel, bank_reverse, channel, note);
+                }
+            }
+            EventKind::NoteOff { channel, note } | EventKind::NoteOffId { channel, note, .. } => {
                 self.release_note(channel, note);
             }
-            EventKind::AllNotesOff => {
+            EventKind::AllNotesOff | EventKind::Panic => {
                 for v in &mut self.voices {
                     if v.stage != VoiceStage::Idle {
                         v.stage = VoiceStage::Choke;
