@@ -212,4 +212,5 @@ Manifold ships both **atomic building blocks** (bandlimited wavetable & TX81Z FM
 - Architecture & real-time boundaries: `docs/architecture.md`
 - Native plug-in export (zero-WebView `egui`, pack gating, AUv2): `docs/plugin-export.md` & `scripts/build-auv2.sh`
 - Custom Rust DSP nodes: `references/custom-rust-nodes.md` & `docs/custom-nodes.md`
+- Count irregular clock edges in Rust with [EventCounter](references/event-counter.md).
 - Contributor guide (working inside the Manifold repo): `AGENTS.md`

@@ -1,4 +1,7 @@
-//! `manifold-node-v1` dynamic module adapters for all 6 algorithmic & microtonal composition nodes.
+//! `manifold-node-v1` dynamic module adapters for composition nodes.
+
+mod counter;
+pub use counter::{EventCounterFactory, event_counter_factory};
 
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,

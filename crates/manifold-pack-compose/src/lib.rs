@@ -15,3 +15,6 @@ mod warm;
 
 pub mod pack;
 pub use pack::register_all;
+
+mod event_counter;
+pub use event_counter::EventCounter;
