@@ -21,7 +21,15 @@ pub const PARAM_SWING: u32 = 9; // 0..0.75
 pub const PARAM_DIVISION: u32 = 10; // 0..5 (1/4 .. 1/32)
 pub const PARAM_TEMPO: u32 = 11; // 40..240 BPM
 
+/// Zero keeps the historical stream. Positive seeds select a roll by absolute grid step.
+pub const PARAM_SEED: u32 = 12;
+
 pub const MAX_STEPS: usize = 32;
+const INITIAL_RNG: u32 = 0x517C_C1B7;
+
+// Span interpolation can put an exact boundary a few ULPs below the grid.
+// Keep the tolerance much smaller than one sample even at the slowest tempo.
+const GRID_EPSILON: f64 = 1e-10;
 
 /// Classic Bjorklund / Bresenham maximally-even Euclidean pattern `E(k, n)`
 /// (legacy sequencer orientation: hit whenever `floor((i + 1) * k / n) > floor(i * k / n)`).
@@ -98,6 +106,7 @@ pub struct EuclideanSeq {
     beat_phase: f64,
     last_step: i64,
     sounding_note: Option<u8>,
+    delivered_note: Option<u8>,
     gate_remaining_beats: f64,
     cur_vel_cv: f32,
     queue: [EventKind; 16],
@@ -105,6 +114,7 @@ pub struct EuclideanSeq {
     q_len: usize,
     span_last_ppq: f64,
     span_has_last: bool,
+    seed: u16,
     rng: u32,
 }
 
@@ -128,6 +138,7 @@ impl EuclideanSeq {
             beat_phase: 0.0,
             last_step: -1,
             sounding_note: None,
+            delivered_note: None,
             gate_remaining_beats: 0.0,
             cur_vel_cv: 0.0,
             queue: [EventKind::AllNotesOff; 16],
@@ -135,7 +146,8 @@ impl EuclideanSeq {
             q_len: 0,
             span_last_ppq: 0.0,
             span_has_last: false,
-            rng: 0x517C_C1B7,
+            seed: 0,
+            rng: INITIAL_RNG,
         };
         s.rebuild_pattern();
         s
@@ -169,6 +181,33 @@ impl EuclideanSeq {
         x as f32 / u32::MAX as f32
     }
 
+    fn effective_step(&self, position: f64) -> i64 {
+        let grid = position + GRID_EPSILON;
+        let step = grid.floor() as i64;
+        if (step & 1) != 0 && grid - (step as f64) < f64::from(self.swing) * 0.45 {
+            step - 1 // Only odd steps reach this branch, so i64::MIN is excluded.
+        } else {
+            step
+        }
+    }
+
+    fn admit(&mut self, step: i64) -> bool {
+        if self.seed == 0 {
+            // Preserve the order of draws, including the near-certainty shortcut.
+            return self.probability >= 0.999 || self.rand01() <= self.probability;
+        }
+        // SplitMix64 finalizer. The upper 24 bits give an exactly representable
+        // f32 in [0, 1). Repeated grid positions make the same decision even
+        // after seeks, loop wraps or edits to earlier pulses.
+        let mut x = (step as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(self.seed as u64);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let roll = ((x ^ (x >> 31)) >> 40) as f32 / 16_777_216.0;
+        roll < self.probability
+    }
+
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         if !value.is_finite() {
             return false;
@@ -195,6 +234,7 @@ impl EuclideanSeq {
             PARAM_SWING => self.swing = value.clamp(0.0, 0.75),
             PARAM_DIVISION => self.division = value.round().clamp(0.0, 5.0) as u32,
             PARAM_TEMPO => self.tempo_bpm = value.clamp(40.0, 240.0),
+            PARAM_SEED => self.seed = value.round().clamp(0.0, f32::from(u16::MAX)) as u16,
             _ => return false,
         }
         true
@@ -214,17 +254,20 @@ impl EuclideanSeq {
             PARAM_SWING => self.swing,
             PARAM_DIVISION => self.division as f32,
             PARAM_TEMPO => self.tempo_bpm,
+            PARAM_SEED => f32::from(self.seed),
             _ => return None,
         })
     }
 
+    /// Rewind the stream and discard undelivered events. Preserve a release
+    /// for the note already sent to the receiver, even after a partial drain.
     pub fn reset(&mut self) {
-        if let Some(n) = self.sounding_note.take() {
-            self.push(EventKind::NoteOff {
-                channel: 0,
-                note: n,
-            });
+        self.q_len = 0;
+        if let Some(note) = self.delivered_note {
+            self.push(EventKind::NoteOff { channel: 0, note });
         }
+        self.sounding_note = None;
+        self.rng = INITIAL_RNG;
         self.beat_phase = 0.0;
         self.last_step = -1;
         self.gate_remaining_beats = 0.0;
@@ -233,19 +276,27 @@ impl EuclideanSeq {
         self.span_has_last = false;
     }
 
+    fn consume_events(&mut self, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        // This lane is monophonic and emits only note-on / note-off pairs.
+        self.delivered_note = match self.queue[n - 1] {
+            EventKind::NoteOn { note, .. } => Some(note),
+            _ => None,
+        };
+        self.queue.copy_within(n..self.q_len, 0);
+        self.q_offsets.copy_within(n..self.q_len, 0);
+        self.q_len -= n;
+        n
+    }
+
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
         let n = self.q_len.min(out.len());
         for (dst, &ev) in out.iter_mut().zip(&self.queue[..n]) {
             *dst = (0, ev);
         }
-        if n < self.q_len {
-            self.queue.copy_within(n..self.q_len, 0);
-            self.q_offsets.copy_within(n..self.q_len, 0);
-            self.q_len -= n;
-        } else {
-            self.q_len = 0;
-        }
-        n
+        self.consume_events(n)
     }
 
     /// Drain queued MIDI events as `(sample_offset, event)` pairs.
@@ -257,14 +308,7 @@ impl EuclideanSeq {
         {
             *dst = (offset, ev);
         }
-        if n < self.q_len {
-            self.queue.copy_within(n..self.q_len, 0);
-            self.q_offsets.copy_within(n..self.q_len, 0);
-            self.q_len -= n;
-        } else {
-            self.q_len = 0;
-        }
-        n
+        self.consume_events(n)
     }
 
     #[inline]
@@ -409,7 +453,7 @@ impl EuclideanSeq {
 
             if dppq > 0.0 && self.sounding_note.is_some() {
                 self.gate_remaining_beats -= dppq;
-                if self.gate_remaining_beats <= 0.0
+                if self.gate_remaining_beats <= GRID_EPSILON
                     && let Some(n) = self.sounding_note.take()
                 {
                     self.push_at(
@@ -422,19 +466,11 @@ impl EuclideanSeq {
                 }
             }
 
-            let raw_step = (ppq / step_beats).floor() as i64;
-            let step_frac = (ppq / step_beats) - raw_step as f64;
-            let effective_step = if (raw_step & 1) != 0 && step_frac < (self.swing as f64) * 0.45 {
-                raw_step - 1
-            } else {
-                raw_step
-            };
+            let effective_step = self.effective_step(ppq / step_beats);
             if effective_step != self.last_step && effective_step >= 0 {
                 self.last_step = effective_step;
                 let idx = (effective_step as usize) % self.steps;
-                if self.pattern[idx]
-                    && (self.probability >= 0.999 || self.rand01() <= self.probability)
-                {
+                if self.pattern[idx] && self.admit(effective_step) {
                     if let Some(prev) = self.sounding_note.take() {
                         self.push_at(
                             i,
@@ -535,7 +571,7 @@ impl EuclideanSeq {
         // Tick gate expiration
         if self.sounding_note.is_some() {
             self.gate_remaining_beats -= block_beats;
-            if self.gate_remaining_beats <= 0.0
+            if self.gate_remaining_beats <= GRID_EPSILON
                 && let Some(n) = self.sounding_note.take()
             {
                 self.push(EventKind::NoteOff {
@@ -546,19 +582,11 @@ impl EuclideanSeq {
         }
 
         // Apply swing delay on odd steps
-        let raw_step = (cur_beat / step_beats).floor() as i64;
-        let step_frac = (cur_beat / step_beats) - raw_step as f64;
-        let effective_step = if (raw_step & 1) != 0 && step_frac < (self.swing as f64) * 0.45 {
-            raw_step - 1
-        } else {
-            raw_step
-        };
-
+        let effective_step = self.effective_step(cur_beat / step_beats);
         if effective_step != self.last_step && effective_step >= 0 {
             self.last_step = effective_step;
             let idx = (effective_step as usize) % self.steps;
-            if self.pattern[idx] && (self.probability >= 0.999 || self.rand01() <= self.probability)
-            {
+            if self.pattern[idx] && self.admit(effective_step) {
                 if let Some(prev) = self.sounding_note.take() {
                     self.push(EventKind::NoteOff {
                         channel: 0,

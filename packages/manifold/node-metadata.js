@@ -667,7 +667,7 @@ export const NODE_METADATA = {
   'euclidean-seq': {
     category: 'MIDI & Composition',
     description:
-      'Bjorklund Euclidean rhythm generator (E(k, n)) synced to host PPQ with rotation, accents, probability, swing, and MIDI + Gate/Velocity CV outputs.',
+      'Bjorklund Euclidean rhythm generator (E(k, n)) synced to host PPQ with rotation, accents, swing, and MIDI + Gate/Velocity CV. Seed zero replays the original chance stream on reset. Positive seeds repeat decisions by grid step.',
   },
   'step-sequencer': {
     category: 'MIDI & Composition',
@@ -677,7 +677,7 @@ export const NODE_METADATA = {
   'turing-machine': {
     category: 'MIDI & Composition',
     description:
-      'West-Coast 16-bit probabilistic shift-register melody loop (lock from pure random to repeating loop) quantized to 8 musical scales with MIDI + Pitch/Gate CV.',
+      'West-Coast 16-bit probabilistic shift-register melody loop (lock from pure random to repeating loop) quantized to 8 musical scales with MIDI + Pitch/Gate CV. Select a fixed byte, active width or endpoint-inclusive pitch tap.',
   },
   'chord-engine': {
     category: 'MIDI & Composition',
