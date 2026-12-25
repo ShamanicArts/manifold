@@ -12,6 +12,7 @@ struct ChorusNode {
     scratch_r: Vec<f32>,
     tail: u32,
     stereo_mask: u32,
+    stereo_split_active: bool,
 }
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -21,7 +22,7 @@ impl CustomNode for ChorusNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             self.inner.process_planar(input, output);
             return;
         }
@@ -59,6 +60,7 @@ impl CustomNode for ChorusNode {
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
+            self.stereo_split_active = true;
         }
         ok
     }
@@ -68,6 +70,7 @@ impl CustomNode for ChorusNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
@@ -97,6 +100,7 @@ impl CustomNodeFactory for ChorusFactory {
             scratch_r: vec![0.0; cap],
             tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
+            stereo_split_active: false,
         }))
     }
 }
@@ -186,6 +190,7 @@ struct PhaserNode {
     scratch_r: Vec<f32>,
     tail: u32,
     stereo_mask: u32,
+    stereo_split_active: bool,
 }
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -195,7 +200,7 @@ impl CustomNode for PhaserNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             self.inner.process_planar(input, output);
             return;
         }
@@ -233,6 +238,7 @@ impl CustomNode for PhaserNode {
             if id < 32 {
                 self.stereo_mask |= 1u32 << id;
             }
+            self.stereo_split_active = true;
         }
         ok
     }
@@ -242,6 +248,7 @@ impl CustomNode for PhaserNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
         Some(self.tail)
@@ -271,6 +278,7 @@ impl CustomNodeFactory for PhaserFactory {
             scratch_r: vec![0.0; cap],
             tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
+            stereo_split_active: false,
         }))
     }
 }

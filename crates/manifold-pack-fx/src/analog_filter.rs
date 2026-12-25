@@ -195,6 +195,15 @@ impl AnalogFilter {
         if (self.target[0] - previous.target[0]).abs() <= 0.5 {
             self.channels = previous.channels;
         }
+        self.cutoff_hz = previous.cutoff_hz;
+        self.resonance = previous.resonance;
+        self.drive_gain = previous.drive_gain;
+        self.bass_comp = previous.bass_comp;
+        self.morph = previous.morph;
+        self.fm_depth = previous.fm_depth;
+        self.mix = previous.mix;
+        self.cached_fc = previous.cached_fc;
+        self.cached_g = previous.cached_g;
         true
     }
 

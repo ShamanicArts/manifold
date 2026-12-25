@@ -34,6 +34,7 @@ struct WavetableOscNode {
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
     stereo_mask: u32,
+    stereo_split_active: bool,
 }
 impl CustomNode for WavetableOscNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -41,7 +42,7 @@ impl CustomNode for WavetableOscNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             self.inner.process_planar(pm, output);
             return;
         }
@@ -73,8 +74,9 @@ impl CustomNode for WavetableOscNode {
         if (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
@@ -91,6 +93,7 @@ impl CustomNode for WavetableOscNode {
     fn reset(&mut self) {
         self.inner.reset();
         self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
         if slot == 0 && kind == manifold_node::resource::WAVETABLE {
@@ -126,6 +129,7 @@ impl CustomNode for WavetableOscNode {
         if ok {
             let _ = self.inner_r.transfer_state_from(&prev.inner_r);
             self.stereo_mask = prev.stereo_mask;
+            self.stereo_split_active = prev.stereo_split_active;
         }
         ok
     }
@@ -156,6 +160,7 @@ impl CustomNodeFactory for WavetableOscFactory {
             scratch_l: vec![0.0; cap],
             scratch_r: vec![0.0; cap],
             stereo_mask: 0,
+            stereo_split_active: false,
         }))
     }
 }

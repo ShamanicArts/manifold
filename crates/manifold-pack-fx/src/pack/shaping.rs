@@ -75,6 +75,7 @@ struct DistortionNode {
     inner_r: crate::distortion::Distortion,
     oversample: OversampleStage,
     stereo_mask: u32,
+    stereo_split_active: bool,
 }
 impl CustomNode for DistortionNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -86,15 +87,20 @@ impl CustomNode for DistortionNode {
             return;
         };
         let (in_l, in_r) = (&in_l[..frames], &in_r[..frames]);
-        if self.stereo_mask == 0 && self.inner.skip([in_l, in_r]) {
+        if (!self.stereo_split_active && self.inner.skip([in_l, in_r]))
+            || (self.stereo_split_active
+                && self.inner.skip([in_l, in_r])
+                && self.inner_r.skip([in_l, in_r]))
+        {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.inner.reset();
             self.inner_r.reset();
             self.oversample.reset();
+            self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
-        let stereo_split = self.stereo_mask != 0;
+        let stereo_split = self.stereo_split_active;
         match &mut self.oversample {
             OversampleStage::Off => {
                 if !stereo_split {
@@ -171,8 +177,9 @@ impl CustomNode for DistortionNode {
         if (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             self.inner_r.transfer_processing_state_from(&self.inner);
+            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
@@ -193,6 +200,7 @@ impl CustomNode for DistortionNode {
         self.inner.reset();
         self.inner_r.reset();
         self.oversample.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = sibling::<Self>(previous) else {
@@ -204,6 +212,7 @@ impl CustomNode for DistortionNode {
         self.inner.transfer_processing_state_from(&prev.inner);
         self.inner_r.transfer_processing_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
         true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -233,6 +242,7 @@ impl CustomNodeFactory for DistortionFactory {
             inner_r: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
             oversample,
             stereo_mask: 0,
+            stereo_split_active: false,
         }))
     }
 }
@@ -507,4 +517,65 @@ pub fn wavefolder_factory() -> WavefolderFactory {
             param(4, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod distortion_stereo_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    #[test]
+    fn distortion_stereo_split_and_reconverge_stays_continuous() {
+        let factory = distortion_factory();
+        let config = CustomNodeConfig::new().with("oversample", 1.0);
+        let mut node = factory.prepare(&config, 48_000.0, 256).unwrap();
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        let run = |node: &mut dyn CustomNode, out_l: &mut [f32], out_r: &mut [f32]| {
+            let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let mut extra = Vec::new();
+            let mut ctx = CustomProcessCtx::new(
+                128,
+                48_000.0,
+                128,
+                1,
+                in_sigs,
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                [&tone[..]; MAX_CUSTOM_PORTS],
+                1,
+                out_sigs,
+                out_l,
+                out_r,
+                &mut extra,
+            );
+            node.process(&mut ctx);
+        };
+
+        for _ in 0..8 {
+            run(node.as_mut(), &mut out_l, &mut out_r);
+        }
+        assert!(node.set_parameter_stereo(0, 4.0, 6.0));
+        for _ in 0..8 {
+            run(node.as_mut(), &mut out_l, &mut out_r);
+        }
+        assert!(node.set_parameter_stereo(0, 4.0, 4.0));
+        let mut prev_r = out_r[127];
+        let mut max_step = 0.0_f32;
+        for _ in 0..4 {
+            run(node.as_mut(), &mut out_l, &mut out_r);
+            for &s in &out_r {
+                max_step = max_step.max((s - prev_r).abs());
+                prev_r = s;
+            }
+        }
+        assert!(
+            max_step < 0.25,
+            "Distortion clicked on stereo reconverge: max_step={max_step}"
+        );
+    }
 }

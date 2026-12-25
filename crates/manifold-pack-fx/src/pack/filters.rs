@@ -134,6 +134,7 @@ struct AnalogFilterNode {
     oversample: OversampleStage,
     tail: u32,
     stereo_mask: u32,
+    stereo_split_active: bool,
 }
 
 impl CustomNode for AnalogFilterNode {
@@ -145,7 +146,9 @@ impl CustomNode for AnalogFilterNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.stereo_mask == 0 && self.inner.is_bypassed() {
+        if (!self.stereo_split_active && self.inner.is_bypassed())
+            || (self.stereo_split_active && self.inner.is_bypassed() && self.inner_r.is_bypassed())
+        {
             let n = output[0]
                 .len()
                 .min(output[1].len())
@@ -155,9 +158,10 @@ impl CustomNode for AnalogFilterNode {
             output[1][..n].copy_from_slice(&input[1][..n]);
             self.inner.snap_bypassed();
             self.inner_r.snap_bypassed();
+            self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
-        let stereo_split = self.stereo_mask != 0;
+        let stereo_split = self.stereo_split_active;
         match &mut self.oversample {
             OversampleStage::Off => {
                 if !stereo_split {
@@ -267,8 +271,9 @@ impl CustomNode for AnalogFilterNode {
         if (left - right).abs() <= 1e-6 {
             return self.set_parameter(id, left);
         }
-        if self.stereo_mask == 0 {
+        if !self.stereo_split_active {
             let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
         }
         let ok = self.inner.set_parameter(id, left);
         if ok {
@@ -292,6 +297,7 @@ impl CustomNode for AnalogFilterNode {
         self.inner.reset();
         self.inner_r.reset();
         self.oversample.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
         let Some(prev) = sibling::<Self>(previous) else {
@@ -304,6 +310,7 @@ impl CustomNode for AnalogFilterNode {
         }
         let _ = self.inner_r.transfer_state_from(&prev.inner_r);
         self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
         self.oversample.transfer_state_from(&prev.oversample)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -337,6 +344,7 @@ impl CustomNodeFactory for AnalogFilterFactory {
             oversample,
             tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
+            stereo_split_active: false,
         }))
     }
 }
@@ -435,4 +443,96 @@ pub fn modal_bank_factory() -> ModalBankFactory {
             param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod analog_filter_stereo_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    fn run_block(
+        node: &mut dyn CustomNode,
+        in_l: &[f32],
+        in_r: &[f32],
+        fm_l: &[f32],
+        fm_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut in_ls = [fm_l; MAX_CUSTOM_PORTS];
+        let mut in_rs = [fm_r; MAX_CUSTOM_PORTS];
+        in_ls[0] = in_l;
+        in_rs[0] = in_r;
+        in_ls[1] = fm_l;
+        in_rs[1] = fm_r;
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, 48_000.0, frames, 2, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn stereo_param_split_and_reconverge_has_zero_lr_step_at_1x_and_8x() {
+        let factory = analog_filter_factory();
+        for os in [1.0_f64, 8.0_f64] {
+            let config = CustomNodeConfig::new().with("oversample", os);
+            let mut node = factory.prepare(&config, 48_000.0, 256).unwrap();
+            let dc = [0.2_f32; 128];
+            let zero = [0.0_f32; 128];
+            let mut out_l = [0.0_f32; 128];
+            let mut out_r = [0.0_f32; 128];
+
+            // Warm 16 blocks at 0.2 DC
+            for _ in 0..16 {
+                run_block(
+                    node.as_mut(),
+                    &dc,
+                    &dc,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+            }
+            // Split stereo fmDepth (0.1, 0.2) for 16 blocks
+            assert!(node.set_parameter_stereo(6, 0.1, 0.2));
+            for _ in 0..16 {
+                run_block(
+                    node.as_mut(),
+                    &dc,
+                    &dc,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+            }
+            // Reconverge to (0.0, 0.0) and verify zero L-R step/click across next blocks
+            assert!(node.set_parameter_stereo(6, 0.0, 0.0));
+            let mut max_lr_diff = 0.0_f32;
+            for _ in 0..4 {
+                run_block(
+                    node.as_mut(),
+                    &dc,
+                    &dc,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+                for i in 0..128 {
+                    max_lr_diff = max_lr_diff.max((out_l[i] - out_r[i]).abs());
+                }
+            }
+            assert!(
+                max_lr_diff < 1e-4,
+                "AnalogFilter oversample={os}x clicked on stereo reconverge: max |L-R|={max_lr_diff}"
+            );
+        }
+    }
 }
