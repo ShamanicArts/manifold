@@ -132,3 +132,27 @@ test('microtonalMapper drives exact 5-Limit Just Intonation (550.0 Hz) and Bohle
     'expected Bohlen-Pierce +13 steps to resonate at exact 3:1 tritave (1320 Hz)',
   );
 });
+
+test('Euclidean chance seeds survive Device lowering and select distinct repeatable Wasm rhythms', async () => {
+  const d = createInstrument({ id: 'chance-test', name: 'Chance' });
+  const lane = d.add('lane', euclideanSeq, {
+    steps: 8,
+    pulses: 8,
+    probability: 0.5,
+    division: '1/32',
+    gate: 0.4,
+    seed: 27,
+  });
+  const voice = d.add('voice', voiceSynth, { waveform: 'sine', release: 0.01 });
+  d.connect(lane.outputs.midi, voice.inputs.midi);
+  d.connect(voice, d.outputs.audio);
+  d.expose({ seed: lane.parameters.seed });
+  const run = async (seed) => {
+    const result = await renderDevice(d, { seconds: 1.2, notes: [], controls: { seed } });
+    assert.equal(result.stats.silent, false);
+    return result.outputs[0];
+  };
+  const a = await run(27);
+  assert.deepEqual(a, await run(27));
+  assert.notDeepEqual(a, await run(28));
+});

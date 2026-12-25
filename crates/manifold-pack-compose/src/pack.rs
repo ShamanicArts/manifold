@@ -153,6 +153,7 @@ pub fn euclidean_seq_factory() -> EuclideanSeqFactory {
                 "BPM",
                 false,
             ),
+            param(PARAM_SEED, "seed", "Seed", 0.0, 65535.0, 0.0, "", true),
         ],
     })
 }

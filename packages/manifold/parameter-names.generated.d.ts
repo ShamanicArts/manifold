@@ -281,8 +281,8 @@ export interface NamedParameters {
   'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger';
   /** mode [int 0..3, def 0], rateHz [0.05..4000, def 110], chaos [0..1, def 0.65], stereoSpread [0..1, def 0.85], level [0..1.5, def 0.45] */
   'chaos-osc': 'mode' | 'rateHz' | 'chaos' | 'stereoSpread' | 'level';
-  /** play [int 0..1, def 1], steps [int 1..32, def 16], pulses [int 0..32, def 5], rotation [int 0..31, def 0], note [int 0..127, def 60], velocity [int 1..127, def 100], accent [0..1, def 0.25], gate [0.05..0.95, def 0.45], probability [0..1, def 1], swing [0..0.75, def 0], division [int 0..5, def 3], tempo [40..240, def 120] */
-  'euclidean-seq': 'play' | 'steps' | 'pulses' | 'rotation' | 'note' | 'velocity' | 'accent' | 'gate' | 'probability' | 'swing' | 'division' | 'tempo';
+  /** play [int 0..1, def 1], steps [int 1..32, def 16], pulses [int 0..32, def 5], rotation [int 0..31, def 0], note [int 0..127, def 60], velocity [int 1..127, def 100], accent [0..1, def 0.25], gate [0.05..0.95, def 0.45], probability [0..1, def 1], swing [0..0.75, def 0], division [int 0..5, def 3], tempo [40..240, def 120], seed [int 0..65535, def 0] */
+  'euclidean-seq': 'play' | 'steps' | 'pulses' | 'rotation' | 'note' | 'velocity' | 'accent' | 'gate' | 'probability' | 'swing' | 'division' | 'tempo' | 'seed';
   /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1] */
   'step-sequencer': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset';
   /** play [int 0..1, def 1], lock [0..1, def 0.85], length [int 2..16, def 8], root [int 0..11, def 0], scale [int 0..7, def 5], baseOctave [int 2..6, def 3], rangeOct [int 1..3, def 2], division [int 0..5, def 3], tempo [40..240, def 120], gate [0.1..0.95, def 0.55] */

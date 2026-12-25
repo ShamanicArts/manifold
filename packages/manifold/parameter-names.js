@@ -1139,6 +1139,7 @@ export const PARAMETER_NAMES = {
     9: 'swing',
     10: 'division',
     11: 'tempo',
+    12: 'seed',
   },
   'step-sequencer': {
     0: 'play',
