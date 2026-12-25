@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          fetch-depth: 0
         with:
           targets: wasm32-unknown-unknown
 
@@ -105,14 +105,21 @@ jobs:
       - name: Publish @shamanicarts/manifold to JSR (OIDC, zero stored tokens)
         run: deno publish --allow-dirty
 
-      - name: Publish GitHub Release with versioned + stable manifold.tgz
+      - name: Publish GitHub Release with release notes and versioned + stable manifold.tgz
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
+          node scripts/generate-changelog.mjs \
+            --extract "${GITHUB_REF_NAME}" \
+            --changelog CHANGELOG.md \
+            --out dist-release/RELEASE_NOTES.md
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file dist-release/RELEASE_NOTES.md
             gh release upload "${GITHUB_REF_NAME}" \
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
@@ -122,7 +129,7 @@ jobs:
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
               --title "${GITHUB_REF_NAME}" \
-              --generate-notes
+              --notes-file dist-release/RELEASE_NOTES.md
           fi
 
       - name: Publish Rust crates to crates.io (parallel topological waves)
@@ -153,8 +160,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          fetch-depth: 0
 
       - uses: Swatinem/rust-cache@v2
 

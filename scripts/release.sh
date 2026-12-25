@@ -135,6 +135,13 @@ if [ "$JS_ONLY" -eq 0 ]; then
     || cargo +1.99.1 metadata --format-version 1 >/dev/null
 fi
 
+echo "==> Updating CHANGELOG.md for v${NEXT_JS}"
+CHANGELOG_ARGS=(--release "${NEXT_JS}" --crates-version "${NEXT_CRATES}" --write CHANGELOG.md)
+if [ "$JS_ONLY" -eq 1 ]; then
+  CHANGELOG_ARGS+=(--js-only)
+fi
+node scripts/generate-changelog.mjs "${CHANGELOG_ARGS[@]}"
+
 echo "==> Checking SKILL.md parity & formatting"
 diff -u skills/manifold/SKILL.md packages/manifold/SKILL.md
 diff -ru skills/manifold/references packages/manifold/references
