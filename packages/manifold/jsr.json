@@ -151,6 +151,8 @@
       "modulation-engines.d.ts",
       "spectral-engines.js",
       "spectral-engines.d.ts",
+      "tonewheel-engine.js",
+      "tonewheel-engine.d.ts",
       "synth-engines.js",
       "audio-routing.js",
       "device-midi.js",
