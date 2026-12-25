@@ -379,6 +379,8 @@ impl GraphDescription {
                 .collect();
             let signal_inputs = self.nodes[index].kind.signal_input_count();
             let modulated = Vec::with_capacity(parameter_ports.len());
+            let modulated_target_idx = Vec::with_capacity(parameter_ports.len());
+            let modulated_cache = Vec::with_capacity(parameter_ports.len());
             let input_aligners = (0..sources[index].len()).map(|_| None).collect();
             let has_connected_audio_in = (0..signal_inputs).any(|port| {
                 matches!(
@@ -462,6 +464,9 @@ impl GraphDescription {
                 signal_inputs,
                 parameter_ports,
                 modulated,
+                modulated_target_idx,
+                modulated_cache,
+                has_valid_modulated_cache: false,
                 input_signals: (0..self.nodes[index].kind.input_count())
                     .map(|port| self.nodes[index].kind.input_signal(port))
                     .collect(),
@@ -712,6 +717,7 @@ impl GraphDescription {
             compiled_io.as_ref(),
             patchable,
         );
+        let scratch_slots_unique = pool_len == node_count;
         let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
         let parallel_scratch = DagRunScratch::new(node_count);
         let mut mod_table = ModulationTable::new(&nodes);
@@ -771,8 +777,13 @@ impl GraphDescription {
             midi_trace_sequence: 0,
             frame_clock: 0,
             idle_sleep: false,
+            scratch_slots_unique,
             demand_active: vec![true; node_count],
             node_sleeping: vec![false; node_count],
+            node_scratch_zeroed: vec![false; node_count],
+            node_cv_zero_state: vec![u32::MAX; node_count],
+            demand_dirty: AtomicBool::new(true),
+            overload_tier: 0,
             node_output_silent: vec![false; node_count],
             node_silent_samples: vec![0; node_count],
             node_span_origin: vec![0; node_count],
@@ -780,6 +791,10 @@ impl GraphDescription {
             parallel_dag,
             parallel_scratch,
             modulation: mod_table,
+            #[cfg(test)]
+            demand_recompute_count: 0,
+            #[cfg(test)]
+            scratch_zero_count: AtomicUsize::new(0),
         })
     }
 }

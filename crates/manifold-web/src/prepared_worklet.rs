@@ -188,6 +188,19 @@ pub unsafe extern "C" fn manifold_prepared_set_idle_sleep(
     })
 }
 
+/// Set the RT-safe overload degradation tier (`0` = normal, `1` = soft degrade,
+/// `2` = overload shedding) on a prepared engine. Zero allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_set_overload_tier(
+    handle: *mut c_void,
+    tier: u32,
+) -> u32 {
+    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared| {
+        prepared.engine.plan.set_overload_tier(tier.min(2) as u8);
+        1
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn manifold_prepared_parameter(
     handle: *mut c_void,

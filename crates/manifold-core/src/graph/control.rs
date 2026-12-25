@@ -256,6 +256,7 @@ impl ExecutionPlan {
                 _ => {}
             }
         }
+        self.demand_dirty.store(true, Ordering::Relaxed);
         transferred
     }
 
@@ -663,6 +664,12 @@ impl ExecutionPlan {
         if self.tempo_map.is_some() && self.transport.valid {
             self.sync_transport_from_map();
         }
+        for node in &mut self.nodes {
+            node.invalidate_modulated_cache();
+        }
+        self.node_scratch_zeroed.fill(false);
+        self.node_cv_zero_state.fill(0);
+        self.demand_dirty.store(true, Ordering::Relaxed);
         transferred
     }
 
@@ -910,6 +917,7 @@ impl ExecutionPlan {
                 let (param_id, base_value) = node.parameter_ports[slot];
                 node.kernel.set_parameter(param_id, base_value);
             }
+            node.invalidate_modulated_cache();
             node.kernel.reset_processing();
             for aligner in node.input_aligners.iter_mut().flatten() {
                 aligner.reset();
@@ -929,6 +937,9 @@ impl ExecutionPlan {
             bus.reset();
         }
         self.node_sleeping.fill(false);
+        self.node_scratch_zeroed.fill(false);
+        self.node_cv_zero_state.fill(u32::MAX);
+        self.demand_dirty.store(true, Ordering::Relaxed);
         self.node_output_silent.fill(false);
         self.node_silent_samples.fill(0);
         self.midi_stack.clear();
@@ -1245,7 +1256,7 @@ impl ExecutionPlan {
                 *idx = scratch.old_to_new[*idx];
             }
             self.modulation
-                .remap_nodes(&scratch.old_to_new, &self.nodes);
+                .remap_nodes(&scratch.old_to_new, &mut self.nodes);
             if self.resource_history_evaluated {
                 for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
                     self.live_continuity_scratch[new_idx] = self.resource_match_scratch[old_idx];
@@ -1261,6 +1272,8 @@ impl ExecutionPlan {
                 self.nodes[idx].refresh_modulated();
                 self.node_latencies[idx] = scratch.candidate_latencies[idx];
             }
+            self.modulation.refresh_node_target_indices(&mut self.nodes);
+            self.modulation.invalidate_caches();
         }
         self.commit_validated_latencies_and_tail(&mut scratch.tail_scratch);
         if prev_edge_id != source
@@ -1301,6 +1314,9 @@ impl ExecutionPlan {
         }
         self.demand_active.fill(true);
         self.node_sleeping.fill(false);
+        self.node_scratch_zeroed.fill(false);
+        self.node_cv_zero_state.fill(0);
+        self.demand_dirty.store(true, Ordering::Relaxed);
         self.node_output_silent.fill(false);
         self.node_silent_samples.fill(0);
         Ok(())

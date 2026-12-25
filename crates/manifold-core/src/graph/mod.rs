@@ -56,6 +56,9 @@ use crate::slew_limiter::SlewLimiter;
 use crate::voice::VoiceSynth;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use manifold_node::{GraphError, NodeId, SignalKind, TempoMap, TransportSpan, TransportState};
 pub const MIDI_TRACE_CAPACITY: usize = 32;
@@ -1126,6 +1129,14 @@ impl DelayAligner {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct CachedParamWrite {
+    pub(super) eff_l_bits: u32,
+    pub(super) eff_r_bits: u32,
+    pub(super) was_stereo: bool,
+    pub(super) valid: bool,
+}
+
 struct CompiledNode {
     id: NodeId,
     kernel: Kernel,
@@ -1139,6 +1150,14 @@ struct CompiledNode {
     /// Indices into `parameter_ports` whose port has a source; refreshed on
     /// compile and route changes so the callback never scans unplugged ports.
     modulated: Vec<usize>,
+    /// Parallel to `modulated`: index into `ModulationTable::targets`, or
+    /// `u16::MAX` when no additive modulation target matches `(node, param)`.
+    modulated_target_idx: Vec<u16>,
+    /// Parallel to `modulated`: last dispatched `(eff_l, eff_r, is_stereo)` so
+    /// static CV-wired parameters skip redundant `set_parameter` calls.
+    modulated_cache: Vec<CachedParamWrite>,
+    /// True when at least one entry in `modulated_cache` is valid (O(1) sleep guard).
+    has_valid_modulated_cache: bool,
     input_signals: Vec<SignalKind>,
     output_signals: Vec<SignalKind>,
     active: bool,
@@ -1181,10 +1200,25 @@ struct CompiledNode {
 impl CompiledNode {
     fn refresh_modulated(&mut self) {
         self.modulated.clear();
+        self.modulated_target_idx.clear();
+        self.modulated_cache.clear();
+        self.has_valid_modulated_cache = false;
         for (index, port) in (self.signal_inputs..self.sources.len()).enumerate() {
             if self.sources[port].is_some() {
                 self.modulated.push(index);
+                self.modulated_target_idx.push(u16::MAX);
+                self.modulated_cache.push(CachedParamWrite::default());
             }
+        }
+    }
+
+    #[inline]
+    pub(super) fn invalidate_modulated_cache(&mut self) {
+        if self.has_valid_modulated_cache {
+            for entry in &mut self.modulated_cache {
+                entry.valid = false;
+            }
+            self.has_valid_modulated_cache = false;
         }
     }
 
@@ -1289,10 +1323,23 @@ pub struct ExecutionPlan {
     frame_clock: u64,
     /// Universal opt-in zero-CPU idle sleep for unused/silent FX branches.
     idle_sleep: bool,
+    /// True when every node owns a distinct non-aliased scratch slot (e.g. patchable graphs).
+    scratch_slots_unique: bool,
     /// Preallocated demand-liveness mask for zero-alloc backward pass in `process()`.
     demand_active: Vec<bool>,
     /// Preallocated per-node sleep flag (tracks sleep->wake transitions).
     node_sleeping: Vec<bool>,
+    /// Preallocated per-node flag tracking whether a sleeping node's non-aliased
+    /// scratch buffers have already been zeroed since its last active execution.
+    node_scratch_zeroed: Vec<bool>,
+    /// Tracks ping-pong CV latch zeroing per sleeping node (`0` = dirty,
+    /// `swap_gen` = current latch zeroed, `u32::MAX` = both ping-pong latches zeroed).
+    node_cv_zero_state: Vec<u32>,
+    /// Set whenever MIDI events, parameter edits, route changes, overload tier
+    /// updates, or voice/envelope/smoothing transitions require recomputing `demand_active`.
+    demand_dirty: AtomicBool,
+    /// RT-safe overload degradation tier (`0` = normal, `1` = soft degrade, `2` = shedding).
+    overload_tier: u8,
     /// Preallocated per-node output silence flag (for finite-tail input-silence sleep).
     node_output_silent: Vec<bool>,
     /// Consecutive silent input samples seen by each node.
@@ -1307,6 +1354,10 @@ pub struct ExecutionPlan {
     parallel_scratch: DagRunScratch,
     /// Preallocated additive modulation table + ping-pong CV latch.
     modulation: ModulationTable,
+    #[cfg(test)]
+    pub(crate) demand_recompute_count: usize,
+    #[cfg(test)]
+    pub(crate) scratch_zero_count: AtomicUsize,
 }
 
 impl ExecutionPlan {
@@ -1326,33 +1377,48 @@ impl ExecutionPlan {
 
     /// Register or update a modulation source slot (`0..MAX_MOD_SOURCES`) without allocation.
     pub fn register_mod_source(&mut self, spec: &ModSourceSpec) -> bool {
-        self.modulation.register_source(spec, &self.nodes)
+        let ok = self.modulation.register_source(spec, &self.nodes);
+        if ok {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Set or update an additive modulation route (`0..MAX_MOD_ROUTES`) without allocation.
     /// Restores the target's base parameter value automatically when its last route is removed/bypassed.
     pub fn set_mod_route(&mut self, spec: &ModRouteSpec) -> bool {
-        self.modulation.set_route(spec, &mut self.nodes)
+        let ok = self.modulation.set_route(spec, &mut self.nodes);
+        if ok {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Remove a modulation route slot and restore its target's base value if no routes remain.
     pub fn remove_mod_route(&mut self, slot: usize) -> bool {
-        self.modulation.remove_route(slot, &mut self.nodes)
+        let ok = self.modulation.remove_route(slot, &mut self.nodes);
+        if ok {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Clear all modulation routes and restore all modulated targets to their base values.
     pub fn clear_mod_routes(&mut self) {
         self.modulation.clear_routes(&mut self.nodes);
+        self.demand_dirty.store(true, Ordering::Relaxed);
     }
 
     /// Clear all registered modulation source slots.
     pub fn clear_mod_sources(&mut self) {
         self.modulation.clear_sources();
+        self.demand_dirty.store(true, Ordering::Relaxed);
     }
 
     /// Keep non-voice registered modulation sources awake under `idle_sleep` for live UI telemetry.
     pub fn set_mod_telemetry_active(&mut self, active: bool) {
         self.modulation.telemetry_active = active;
+        self.demand_dirty.store(true, Ordering::Relaxed);
     }
 
     /// Read the most recently reduced scalar value for a registered modulation source slot.
@@ -1632,16 +1698,65 @@ impl ExecutionPlan {
     /// `Sum2`, `Mixer`) and silent finite-tail FX chains. Zero allocation.
     pub fn set_idle_sleep(&mut self, enabled: bool) {
         self.idle_sleep = enabled;
+        self.demand_dirty.store(true, Ordering::Relaxed);
         if !enabled {
             self.demand_active.fill(true);
             self.node_sleeping.fill(false);
+            self.node_scratch_zeroed.fill(false);
+            self.node_cv_zero_state.fill(0);
             self.node_output_silent.fill(false);
             self.node_silent_samples.fill(0);
+            for node in &mut self.nodes {
+                node.invalidate_modulated_cache();
+            }
+            self.modulation.invalidate_caches();
         }
     }
 
     pub fn idle_sleep(&self) -> bool {
         self.idle_sleep
+    }
+
+    /// Set the RT-safe overload degradation tier (`0` = full polyphony, `1` = soft
+    /// degrade, `2` = overload shedding). Clamped to `0..=2`, zero allocations or
+    /// locks. Never permanently mutates configured voice counts; returning to `0`
+    /// restores full polyphony cleanly.
+    pub fn set_overload_tier(&mut self, tier: u8) {
+        let clamped = tier.min(2);
+        let changed = self.overload_tier != clamped;
+        self.overload_tier = clamped;
+        let mut shed_any = false;
+        for alloc_idx in 0..self.nodes.len() {
+            let mut shed_mask = [0u64; 4];
+            let shed = match &mut self.nodes[alloc_idx].kernel {
+                Kernel::VoiceAllocator(alloc) => {
+                    alloc.set_overload_tier_with_mask(clamped, &mut shed_mask)
+                }
+                _ => false,
+            };
+            if shed {
+                shed_any = true;
+                for node in &mut self.nodes {
+                    if let Some((owner, voice_idx)) = node.voice_owner
+                        && owner == alloc_idx
+                        && voice_idx < 256
+                        && (shed_mask[voice_idx / 64] & (1u64 << (voice_idx % 64))) != 0
+                    {
+                        if let Kernel::AdsrEnvelope(env) = &mut node.kernel {
+                            env.reset();
+                        }
+                        node.invalidate_modulated_cache();
+                    }
+                }
+            }
+        }
+        if changed || shed_any {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn overload_tier(&self) -> u8 {
+        self.overload_tier
     }
 
     /// Count of compiled nodes currently sleeping at 0% CPU.

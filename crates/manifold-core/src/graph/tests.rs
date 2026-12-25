@@ -2432,3 +2432,822 @@ fn idle_sleep_telemetry_wakes_unrouted_modulator_only_on_active_voice() {
         "idle voice 1 unrouted mod env must stay asleep"
     );
 }
+
+struct SpyStereoNode {
+    gain_l: f32,
+    gain_r: f32,
+    mono_calls: Arc<AtomicUsize>,
+    stereo_calls: Arc<AtomicUsize>,
+    process_calls: Arc<AtomicUsize>,
+    last_l_bits: Arc<std::sync::atomic::AtomicU32>,
+    last_r_bits: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl CustomNode for SpyStereoNode {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.process_calls.fetch_add(1, Ordering::Relaxed);
+        let frames = ctx.frames();
+        let [in_l, in_r] = ctx.input_audio(0).unwrap();
+        let [out_l, out_r] = ctx.output_audio(0).unwrap();
+        for i in 0..frames {
+            out_l[i] = in_l[i] * self.gain_l;
+            out_r[i] = in_r[i] * self.gain_r;
+        }
+    }
+
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if id == 0 && value.is_finite() {
+            self.gain_l = value;
+            self.gain_r = value;
+            self.mono_calls.fetch_add(1, Ordering::Relaxed);
+            self.last_l_bits.store(value.to_bits(), Ordering::Relaxed);
+            self.last_r_bits.store(value.to_bits(), Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if id == 0 && left.is_finite() && right.is_finite() {
+            self.gain_l = left;
+            self.gain_r = right;
+            self.stereo_calls.fetch_add(1, Ordering::Relaxed);
+            self.last_l_bits.store(left.to_bits(), Ordering::Relaxed);
+            self.last_r_bits.store(right.to_bits(), Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        (id == 0).then_some(0.5 * (self.gain_l + self.gain_r))
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(0)
+    }
+}
+
+struct SpyStereoFactory {
+    spec: CustomNodeSpec,
+    mono_calls: Arc<AtomicUsize>,
+    stereo_calls: Arc<AtomicUsize>,
+    process_calls: Arc<AtomicUsize>,
+    last_l_bits: Arc<std::sync::atomic::AtomicU32>,
+    last_r_bits: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl crate::custom_node::CustomNodeFactory for SpyStereoFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.spec
+    }
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities {
+            supports_stereo_params: true,
+            ..NodeCapabilities::NONE
+        }
+    }
+
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        _sample_rate: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(SpyStereoNode {
+            gain_l: 0.5,
+            gain_r: 0.5,
+            mono_calls: self.mono_calls.clone(),
+            stereo_calls: self.stereo_calls.clone(),
+            process_calls: self.process_calls.clone(),
+            last_l_bits: self.last_l_bits.clone(),
+            last_r_bits: self.last_r_bits.clone(),
+        }))
+    }
+}
+
+#[derive(Clone)]
+struct SpyCounters {
+    mono_calls: Arc<AtomicUsize>,
+    stereo_calls: Arc<AtomicUsize>,
+    process_calls: Arc<AtomicUsize>,
+    last_l_bits: Arc<std::sync::atomic::AtomicU32>,
+    last_r_bits: Arc<std::sync::atomic::AtomicU32>,
+}
+
+fn make_spy_factory(type_id: &str) -> (SpyStereoFactory, SpyCounters) {
+    let counters = SpyCounters {
+        mono_calls: Arc::new(AtomicUsize::new(0)),
+        stereo_calls: Arc::new(AtomicUsize::new(0)),
+        process_calls: Arc::new(AtomicUsize::new(0)),
+        last_l_bits: Arc::new(std::sync::atomic::AtomicU32::new(0.5f32.to_bits())),
+        last_r_bits: Arc::new(std::sync::atomic::AtomicU32::new(0.5f32.to_bits())),
+    };
+    let spec = CustomNodeSpec {
+        type_id: type_id.into(),
+        display_name: "Spy Stereo".into(),
+        version: "0.1.0".into(),
+        inputs: vec![crate::custom_node::CustomPortSpec::audio("audio")],
+        outputs: vec![crate::custom_node::CustomPortSpec::audio("out")],
+        parameters: vec![crate::custom_node::CustomParamSpec::float(
+            0, "gain", "Gain", 0.0, 2.0, 0.5, "x",
+        )],
+    };
+    let factory = SpyStereoFactory {
+        spec,
+        mono_calls: counters.mono_calls.clone(),
+        stereo_calls: counters.stereo_calls.clone(),
+        process_calls: counters.process_calls.clone(),
+        last_l_bits: counters.last_l_bits.clone(),
+        last_r_bits: counters.last_r_bits.clone(),
+    };
+    (factory, counters)
+}
+
+#[test]
+fn pc058ab_deduplicates_static_params_and_syncs_changes_stereo_and_wake() {
+    use std::sync::atomic::Ordering;
+    let (spy_cv_factory, cv_spy) = make_spy_factory("test/spy-cv");
+    let (spy_mod_factory, mod_spy) = make_spy_factory("test/spy-mod");
+    let (cv_mono, cv_stereo, cv_l, cv_r) = (
+        cv_spy.mono_calls,
+        cv_spy.stereo_calls,
+        cv_spy.last_l_bits,
+        cv_spy.last_r_bits,
+    );
+    let (mod_mono, mod_stereo, mod_l, mod_r) = (
+        mod_spy.mono_calls,
+        mod_spy.stereo_calls,
+        mod_spy.last_l_bits,
+        mod_spy.last_r_bits,
+    );
+    let cv_spec = Arc::new(spy_cv_factory.spec.clone());
+    let mod_spec = Arc::new(spy_mod_factory.spec.clone());
+    let mut registry = NodeRegistry::new();
+    registry.register(spy_cv_factory).unwrap();
+    registry.register(spy_mod_factory).unwrap();
+
+    // Node 1: InputRaw
+    // Node 2: ControlValue(0.4) -> CV-wired to Node 4 (SpyCv) param 0
+    // Node 3: ControlValue(0.5) -> ModulationTable source 0
+    // Node 4: SpyCv (CV-wired param 0, also targeted by ModTable route 0)
+    // Node 5: SpyMod (unwired param 0, targeted by ModTable route 1, behind LinearBlend)
+    // Node 6: LinearBlend(mix=1.0): port 0 = SpyCv, port 1 = SpyMod
+    // Node 7: Output
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, NodeKind::ControlValue { value: 0.4 }),
+            node(3, NodeKind::ControlValue { value: 0.5 }),
+            node(
+                4,
+                NodeKind::Custom {
+                    spec: cv_spec,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(
+                5,
+                NodeKind::Custom {
+                    spec: mod_spec,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(6, NodeKind::LinearBlend { mix: 1.0 }),
+            node(7, NodeKind::Output),
+        ],
+        connections: vec![
+            edge(1, 4, 0),
+            edge(2, 4, 1), // param 0 of SpyCv
+            edge(1, 5, 0),
+            edge(4, 6, 0),
+            edge(5, 6, 1),
+            edge(6, 7, 0),
+        ],
+    };
+    let mod_cfg = ModulationConfig {
+        sources: vec![ModSourceSpec {
+            slot: 0,
+            reduction: ModReduction::First,
+            bipolar: false,
+            lanes: vec![(3, 0)],
+        }],
+        routes: vec![ModRouteSpec {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: false,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 5,
+            dst_param: 0,
+            amount: 0.2,
+            power: 0.0,
+            scale: ModScale::Linear,
+            min: 0.0,
+            max: 2.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+        }],
+        telemetry_active: true,
+    };
+    let mut plan = graph
+        .compile_with_modulation(48_000.0, 128, true, None, &registry, &mod_cfg)
+        .unwrap();
+    plan.set_idle_sleep(true);
+    // Keep both branches awake initially (mix = 0.5).
+    assert!(plan.set_parameter(6, 0, 0.5));
+
+    let inp = [1.0f32; 128];
+    // Block 1 (4x32 sub-blocks):
+    // - SpyCv sees CV = 0.4 on sub-block 1, then unchanged on sub-blocks 2..4 -> 1 mono call total!
+    // - SpyMod sees latch = 0.0 on sub-block 1 (eff = 0.5), then latch = 0.5 on sub-block 2 (eff = 0.7),
+    //   then unchanged on sub-blocks 3..4 -> 2 mono calls total!
+    process(&mut plan, &inp, &inp);
+    assert_eq!(cv_mono.load(Ordering::Relaxed), 1);
+    assert_eq!(cv_stereo.load(Ordering::Relaxed), 0);
+    assert!((f32::from_bits(cv_l.load(Ordering::Relaxed)) - 0.4).abs() < 1e-6);
+    assert_eq!(mod_mono.load(Ordering::Relaxed), 2);
+    assert!((f32::from_bits(mod_l.load(Ordering::Relaxed)) - 0.7).abs() < 1e-6);
+
+    // Subsequent 5 blocks (20 sub-blocks) with unchanged controls: ZERO extra set_parameter calls!
+    for _ in 0..5 {
+        process(&mut plan, &inp, &inp);
+    }
+    assert_eq!(cv_mono.load(Ordering::Relaxed), 1);
+    assert_eq!(mod_mono.load(Ordering::Relaxed), 2);
+
+    // Moving CV ControlValue dispatches exactly 1 new call with exact new value.
+    assert!(plan.set_parameter(2, 0, 0.75));
+    process(&mut plan, &inp, &inp);
+    assert_eq!(cv_mono.load(Ordering::Relaxed), 2);
+    assert!((f32::from_bits(cv_l.load(Ordering::Relaxed)) - 0.75).abs() < 1e-6);
+
+    // Mono -> Stereo transition on CV-wired SpyCv via ModulationTable (O(1) target lookup).
+    assert!(plan.set_mod_route(&ModRouteSpec {
+        slot: 1,
+        active: true,
+        bypass: false,
+        bipolar: false,
+        stereo: true,
+        src_slot: 0,
+        dst_node: 4,
+        dst_param: 0,
+        amount: 0.1,
+        power: 0.0,
+        scale: ModScale::Linear,
+        min: 0.0,
+        max: 2.0,
+        aux_src_slot: None,
+        aux_amount: 1.0,
+    }));
+    process(&mut plan, &inp, &inp);
+    let stereo_after_add = cv_stereo.load(Ordering::Relaxed);
+    assert_eq!(stereo_after_add, 1, "mono->stereo must dispatch once");
+    let eff_l = f32::from_bits(cv_l.load(Ordering::Relaxed));
+    let eff_r = f32::from_bits(cv_r.load(Ordering::Relaxed));
+    assert!((eff_l - 0.85).abs() < 1e-5, "left={eff_l}");
+    assert!((eff_r - 0.65).abs() < 1e-5, "right={eff_r}");
+    // Repeated blocks with unchanged stereo mod produce zero additional stereo calls.
+    process(&mut plan, &inp, &inp);
+    process(&mut plan, &inp, &inp);
+    assert_eq!(cv_stereo.load(Ordering::Relaxed), stereo_after_add);
+
+    // Stereo -> Mono transition: remove stereo route, verify SpyCv returns cleanly to 0.75 L/R.
+    assert!(plan.remove_mod_route(1));
+    process(&mut plan, &inp, &inp);
+    assert!((f32::from_bits(cv_l.load(Ordering::Relaxed)) - 0.75).abs() < 1e-5);
+    assert!((f32::from_bits(cv_r.load(Ordering::Relaxed)) - 0.75).abs() < 1e-5);
+
+    // Sleep SpyMod (LinearBlend mix = 0.0 -> port 1 bypassed) and change mod source while asleep.
+    assert!(plan.set_parameter(6, 0, 0.0));
+    process(&mut plan, &inp, &inp);
+    let mod_calls_at_sleep = mod_mono.load(Ordering::Relaxed);
+    assert!(plan.set_parameter(3, 0, 1.0)); // would push eff = 0.5 + 0.4 = 0.9 if awake
+    for _ in 0..4 {
+        process(&mut plan, &inp, &inp);
+    }
+    assert_eq!(
+        mod_mono.load(Ordering::Relaxed),
+        mod_calls_at_sleep,
+        "sleeping ModTable target must skip set_parameter dispatches while asleep"
+    );
+
+    // Wake SpyMod (mix = 1.0): must immediately receive the latest modulated value (0.9)!
+    assert!(plan.set_parameter(6, 0, 1.0));
+    let [out_l, out_r] = process(&mut plan, &inp, &inp);
+    assert_eq!(mod_mono.load(Ordering::Relaxed), mod_calls_at_sleep + 1);
+    assert!((f32::from_bits(mod_l.load(Ordering::Relaxed)) - 0.9).abs() < 1e-5);
+    assert!((f32::from_bits(mod_r.load(Ordering::Relaxed)) - 0.9).abs() < 1e-5);
+    assert!((out_l[0] - 0.9).abs() < 1e-5, "wake sample 0={}", out_l[0]);
+    assert!((out_r[0] - 0.9).abs() < 1e-5, "wake sample 0={}", out_r[0]);
+    assert_eq!(mod_stereo.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn pc058c_idle_sleep_skips_redundant_scratch_zeroing_and_demand_recompute() {
+    use std::sync::atomic::Ordering;
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let osc_freq_port = NodeKind::Oscillator {
+        frequency: 440.0,
+        amplitude: 0.5,
+        waveform: 0,
+    }
+    .signal_input_count()
+        + NodeKind::Oscillator {
+            frequency: 440.0,
+            amplitude: 0.5,
+            waveform: 0,
+        }
+        .parameter_port_ids()
+        .iter()
+        .position(|&id| id == 0)
+        .unwrap();
+
+    // 4-voice poly synth with LFO modulation so each 128-sample block splits into 4x32 sub-blocks.
+    let voices = 4usize;
+    let mut nodes = vec![
+        node(1, NodeKind::MidiInput),
+        node(2, NodeKind::VoiceAllocator { voices }),
+        node(
+            3,
+            NodeKind::Lfo {
+                waveform: 0,
+                rate: 2.0,
+            },
+        ),
+        node(
+            50,
+            NodeKind::Mixer {
+                inputs: voices,
+                gains: vec![0.5; voices],
+                pans: vec![0.0; voices],
+                master: 1.0,
+            },
+        ),
+        node(60, NodeKind::Output),
+    ];
+    let mut connections = vec![edge(1, 2, 0), edge(50, 60, 0)];
+    for v in 0..voices {
+        let osc = 10 + v as u64 * 3;
+        let env = osc + 1;
+        let fb = osc + 2;
+        nodes.push(node(
+            osc,
+            NodeKind::Oscillator {
+                frequency: 440.0,
+                amplitude: 0.5,
+                waveform: 0,
+            },
+        ));
+        nodes.push(node(env, NodeKind::AdsrEnvelope));
+        nodes.push(node(fb, NodeKind::CvFeedback));
+        connections.push(Connection {
+            from: 2,
+            output_port: v * 4 + 2, // pitch
+            to: osc,
+            input_port: osc_freq_port,
+        });
+        connections.push(edge(osc, env, 0));
+        connections.push(Connection {
+            from: 2,
+            output_port: v * 4, // gate
+            to: env,
+            input_port: gate_port,
+        });
+        connections.push(Connection {
+            from: env,
+            output_port: 1, // level
+            to: fb,
+            input_port: 0,
+        });
+        connections.push(edge(fb, 2, 1 + v));
+        connections.push(edge(env, 50, v));
+    }
+    let graph = GraphDescription { nodes, connections };
+    let mod_cfg = ModulationConfig {
+        sources: vec![ModSourceSpec {
+            slot: 0,
+            reduction: ModReduction::First,
+            bipolar: true,
+            lanes: vec![(3, 0)],
+        }],
+        routes: vec![ModRouteSpec {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: true,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 50,
+            dst_param: 0,
+            amount: 0.05,
+            power: 0.0,
+            scale: ModScale::Linear,
+            min: 0.0,
+            max: 2.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+        }],
+        telemetry_active: true,
+    };
+    let mut plan = graph
+        .compile_with_modulation(48_000.0, 128, true, None, &NodeRegistry::new(), &mod_cfg)
+        .unwrap();
+    for v in 0..voices {
+        let env = 10 + v as u64 * 3 + 1;
+        assert!(plan.set_parameter(env, 0, 0.002));
+        assert!(plan.set_parameter(env, 3, 0.005));
+    }
+    plan.set_idle_sleep(true);
+
+    let zeros = [0.0f32; 128];
+    let [mut l, mut r] = [[0.0f32; 128], [0.0f32; 128]];
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+        .unwrap();
+    assert!(l.iter().all(|&s| s == 0.0) && r.iter().all(|&s| s == 0.0));
+    assert_eq!(
+        plan.demand_recompute_count, 1,
+        "4-sub-block idle block must only compute demand_active once (skipping sub-blocks 2..4)"
+    );
+    let zeros_after_first = plan.scratch_zero_count.load(Ordering::Relaxed);
+    assert!(zeros_after_first > 0);
+
+    // Next 8 idle blocks (32 sub-blocks): zero additional scratch zeroes and zero demand recomputes!
+    for _ in 0..8 {
+        plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+            .unwrap();
+        assert!(l.iter().all(|&s| s == 0.0) && r.iter().all(|&s| s == 0.0));
+    }
+    assert_eq!(
+        plan.scratch_zero_count.load(Ordering::Relaxed),
+        zeros_after_first,
+        "sleeping nodes with unique scratch slots must not be re-zeroed across idle blocks"
+    );
+    assert_eq!(
+        plan.demand_recompute_count, 1,
+        "idle blocks with no events/mutations must not re-run compute_demand_active"
+    );
+
+    // NoteOn wakes voice 0 immediately with clean non-silent audio!
+    let note_on = [TimedEvent {
+        offset: 0,
+        node: 1,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 120,
+        },
+    }];
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &note_on)
+        .unwrap();
+    let peak = l.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak > 0.05,
+        "voice 0 must wake cleanly on NoteOn (peak={peak})"
+    );
+    assert!(plan.demand_recompute_count >= 2);
+}
+
+#[test]
+fn pc058d_const_control_value_and_cv_math_prune_bypassed_branches_and_wake() {
+    use std::sync::atomic::Ordering;
+    let (f_blend, s_blend_c) = make_spy_factory("test/pc058d-blend");
+    let (f_gain, s_gain_c) = make_spy_factory("test/pc058d-gain");
+    let (f_mix, s_mix_c) = make_spy_factory("test/pc058d-mix");
+    let (f_math, s_math_c) = make_spy_factory("test/pc058d-math");
+    let (proc_blend, proc_gain, proc_mix, proc_math) = (
+        s_blend_c.process_calls,
+        s_gain_c.process_calls,
+        s_mix_c.process_calls,
+        s_math_c.process_calls,
+    );
+    let s_blend = Arc::new(f_blend.spec.clone());
+    let s_gain = Arc::new(f_gain.spec.clone());
+    let s_mix = Arc::new(f_mix.spec.clone());
+    let s_math = Arc::new(f_math.spec.clone());
+    let mut registry = NodeRegistry::new();
+    registry.register(f_blend).unwrap();
+    registry.register(f_gain).unwrap();
+    registry.register(f_mix).unwrap();
+    registry.register(f_math).unwrap();
+
+    let blend_mix_port = NodeKind::LinearBlend { mix: 0.5 }.signal_input_count();
+    let gain_lvl_port = NodeKind::Gain { gain: 0.0 }.signal_input_count();
+    let mixer_kind = NodeKind::Mixer {
+        inputs: 4,
+        gains: vec![1.0, 1.0, 0.0, 0.0],
+        pans: vec![0.0; 4],
+        master: 1.0,
+    };
+    let mixer_gain3_port = mixer_kind.signal_input_count()
+        + mixer_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 3)
+            .unwrap();
+    let mixer_gain4_port = mixer_kind.signal_input_count()
+        + mixer_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+
+    // 4 parallel branches summed into Mixer(4) -> Output:
+    // - Port 0: LinearBlend(mix=0.5) with mix CV-wired to ControlValue(0.0) -> SpyBlend on wet port 1
+    // - Port 1: Gain(0.0) with level CV-wired to ControlValue(0.0) -> SpyGain upstream
+    // - Port 2: SpyMix -> Mixer port 2 with input3Gain CV-wired to ControlValue(0.0)
+    // - Port 3: SpyMath -> Mixer port 3 with input4Gain CV-wired to CvMath(Sub, ControlValue(0.5), Constant(0.5)) == 0.0
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(
+                10,
+                NodeKind::Custom {
+                    spec: s_blend,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(11, NodeKind::ControlValue { value: 0.0 }),
+            node(12, NodeKind::LinearBlend { mix: 0.5 }),
+            node(
+                20,
+                NodeKind::Custom {
+                    spec: s_gain,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(21, NodeKind::ControlValue { value: 0.0 }),
+            node(22, NodeKind::Gain { gain: 0.0 }),
+            node(
+                30,
+                NodeKind::Custom {
+                    spec: s_mix,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(31, NodeKind::ControlValue { value: 0.0 }),
+            node(
+                40,
+                NodeKind::Custom {
+                    spec: s_math,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(41, NodeKind::ControlValue { value: 0.5 }),
+            node(42, NodeKind::ControlValue { value: 0.5 }),
+            node(
+                43,
+                NodeKind::CvMath {
+                    operation: 1, // a - b
+                    constant: 0.0,
+                },
+            ),
+            node(50, mixer_kind),
+            node(60, NodeKind::Output),
+        ],
+        connections: vec![
+            // Branch 0: LinearBlend wet pruned by ControlValue(0.0)
+            edge(1, 10, 0),
+            edge(1, 12, 0),
+            edge(10, 12, 1),
+            edge(11, 12, blend_mix_port),
+            edge(12, 50, 0),
+            // Branch 1: Gain pruned by ControlValue(0.0)
+            edge(1, 20, 0),
+            edge(20, 22, 0),
+            edge(21, 22, gain_lvl_port),
+            edge(22, 50, 1),
+            // Branch 2: Mixer input 2 pruned by ControlValue(0.0)
+            edge(1, 30, 0),
+            edge(30, 50, 2),
+            edge(31, 50, mixer_gain3_port),
+            // Branch 3: Mixer input 3 pruned by CvMath(0.5 - 0.5 == 0.0)
+            edge(1, 40, 0),
+            edge(40, 50, 3),
+            edge(41, 43, 0),
+            edge(42, 43, 1),
+            edge(43, 50, mixer_gain4_port),
+            edge(50, 60, 0),
+        ],
+    };
+
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 128, true, None, &registry)
+        .unwrap();
+    plan.set_idle_sleep(true);
+
+    let inp = [0.5f32; 128];
+    for _ in 0..4 {
+        process(&mut plan, &inp, &inp);
+    }
+    assert_eq!(
+        proc_blend.load(Ordering::Relaxed),
+        0,
+        "LinearBlend wet branch with ControlValue(0.0) must be pruned"
+    );
+    assert_eq!(
+        proc_gain.load(Ordering::Relaxed),
+        0,
+        "Gain upstream with ControlValue(0.0) must be pruned"
+    );
+    assert_eq!(
+        proc_mix.load(Ordering::Relaxed),
+        0,
+        "Mixer input with ControlValue(0.0) must be pruned"
+    );
+    assert_eq!(
+        proc_math.load(Ordering::Relaxed),
+        0,
+        "Mixer input with constant CvMath(0.5 - 0.5 == 0.0) must be pruned"
+    );
+
+    // Moving each ControlValue off 0.0 wakes its upstream custom node immediately!
+    assert!(plan.set_parameter(11, 0, 0.5));
+    assert!(plan.set_parameter(21, 0, 0.5));
+    assert!(plan.set_parameter(31, 0, 0.5));
+    assert!(plan.set_parameter(41, 0, 1.0)); // 1.0 - 0.5 = 0.5
+    process(&mut plan, &inp, &inp);
+    assert!(proc_blend.load(Ordering::Relaxed) > 0);
+    assert!(proc_gain.load(Ordering::Relaxed) > 0);
+    assert!(proc_mix.load(Ordering::Relaxed) > 0);
+    assert!(proc_math.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn pc061_overload_tier_caps_poly_voices_cleanly_and_recovers_at_tier_zero() {
+    let voices = 6usize;
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let osc_freq_port = NodeKind::Oscillator {
+        frequency: 440.0,
+        amplitude: 0.4,
+        waveform: 0,
+    }
+    .signal_input_count()
+        + NodeKind::Oscillator {
+            frequency: 440.0,
+            amplitude: 0.4,
+            waveform: 0,
+        }
+        .parameter_port_ids()
+        .iter()
+        .position(|&id| id == 0)
+        .unwrap();
+
+    let mut nodes = vec![
+        node(1, NodeKind::MidiInput),
+        node(2, NodeKind::VoiceAllocator { voices }),
+        node(
+            50,
+            NodeKind::Mixer {
+                inputs: voices,
+                gains: vec![0.25; voices],
+                pans: vec![0.0; voices],
+                master: 1.0,
+            },
+        ),
+        node(60, NodeKind::Output),
+    ];
+    let mut connections = vec![edge(1, 2, 0), edge(50, 60, 0)];
+    for v in 0..voices {
+        let osc = 10 + v as u64 * 3;
+        let env = osc + 1;
+        let fb = osc + 2;
+        nodes.push(node(
+            osc,
+            NodeKind::Oscillator {
+                frequency: 440.0,
+                amplitude: 0.4,
+                waveform: 0,
+            },
+        ));
+        nodes.push(node(env, NodeKind::AdsrEnvelope));
+        nodes.push(node(fb, NodeKind::CvFeedback));
+        connections.push(Connection {
+            from: 2,
+            output_port: v * 4 + 2,
+            to: osc,
+            input_port: osc_freq_port,
+        });
+        connections.push(edge(osc, env, 0));
+        connections.push(Connection {
+            from: 2,
+            output_port: v * 4,
+            to: env,
+            input_port: gate_port,
+        });
+        connections.push(Connection {
+            from: env,
+            output_port: 1,
+            to: fb,
+            input_port: 0,
+        });
+        connections.push(edge(fb, 2, 1 + v));
+        connections.push(edge(env, 50, v));
+    }
+    let mut plan = GraphDescription { nodes, connections }
+        .compile_patchable(48_000.0, 128)
+        .unwrap();
+    for v in 0..voices {
+        let env = 10 + v as u64 * 3 + 1;
+        assert!(plan.set_parameter(env, 0, 0.001));
+        assert!(plan.set_parameter(env, 3, 0.5));
+    }
+    plan.set_idle_sleep(true);
+    assert_eq!(plan.overload_tier(), 0);
+
+    let zeros = [0.0f32; 128];
+    let [mut l, mut r] = [[0.0f32; 128], [0.0f32; 128]];
+    let active_voices = |p: &ExecutionPlan| -> usize {
+        let idx = p.find_node(2).unwrap();
+        match &p.nodes[idx].kernel {
+            Kernel::VoiceAllocator(alloc) => alloc.active_voice_count(),
+            _ => unreachable!(),
+        }
+    };
+
+    // Prime level feedback, then trigger all 6 notes.
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+        .unwrap();
+    let six_notes: Vec<TimedEvent> = (0..6u8)
+        .map(|i| TimedEvent {
+            offset: 0,
+            node: 1,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60 + i,
+                velocity: 100,
+            },
+        })
+        .collect();
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &six_notes)
+        .unwrap();
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(active_voices(&plan), 6);
+
+    // Tier 1 caps 6 voices to max(2, 6 - 2) = 4, leaving shed voices sleeping cleanly.
+    plan.set_overload_tier(1);
+    assert_eq!(plan.overload_tier(), 1);
+    assert_eq!(active_voices(&plan), 4);
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+        .unwrap();
+    let peak_t1 = l.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(peak_t1 > 0.05, "remaining 4 voices must stay audible");
+
+    // Tier 2 caps 6 voices to max(2, 6 / 2) = 3; new note stays audible without exceeding 3.
+    plan.set_overload_tier(2);
+    assert_eq!(plan.overload_tier(), 2);
+    assert_eq!(active_voices(&plan), 3);
+    plan.process_with_events(
+        [&zeros, &zeros],
+        [&mut l, &mut r],
+        &[TimedEvent {
+            offset: 0,
+            node: 1,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 72,
+                velocity: 110,
+            },
+        }],
+    )
+    .unwrap();
+    assert_eq!(active_voices(&plan), 3);
+    let peak_t2 = l.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak_t2 > 0.05,
+        "newly played note at tier 2 must be audible"
+    );
+
+    // Return to tier 0: full 6-voice polyphony is restored cleanly.
+    plan.set_overload_tier(0);
+    assert_eq!(plan.overload_tier(), 0);
+    let three_more: Vec<TimedEvent> = (0..3u8)
+        .map(|i| TimedEvent {
+            offset: 0,
+            node: 1,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 76 + i,
+                velocity: 100,
+            },
+        })
+        .collect();
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &three_more)
+        .unwrap();
+    assert_eq!(active_voices(&plan), 6);
+}

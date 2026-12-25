@@ -47,6 +47,8 @@ pub struct VoiceAllocator {
     mpe_mode: u8,
     /// Per-note member channel bend range in semitones when `mpe_mode != 0`.
     mpe_bend_range: f32,
+    /// RT-safe overload degradation tier (`0` = normal, `1` = soft degrade, `2` = shedding).
+    overload_tier: u8,
     stamp: u64,
 }
 
@@ -61,6 +63,7 @@ impl VoiceAllocator {
             bend_range: 2.0,
             mpe_mode: 0,
             mpe_bend_range: 48.0,
+            overload_tier: 0,
             stamp: 0,
         }
     }
@@ -84,6 +87,86 @@ impl VoiceAllocator {
 
     pub fn voices(&self) -> usize {
         self.lanes.len()
+    }
+
+    #[inline]
+    pub fn overload_tier(&self) -> u8 {
+        self.overload_tier
+    }
+
+    /// Maximum simultaneous active voices permitted under the current overload
+    /// degradation tier without permanently mutating the configured voice count.
+    #[inline]
+    pub fn effective_voice_cap(&self) -> usize {
+        let total = self.lanes.len();
+        match self.overload_tier {
+            0 => total,
+            1 => total.saturating_sub(2).max(2).min(total),
+            _ => (total / 2).max(2).min(total),
+        }
+    }
+
+    #[inline]
+    pub fn active_voice_count(&self) -> usize {
+        self.lanes.iter().filter(|lane| lane.active).count()
+    }
+
+    /// Set the overload degradation tier (`0..=2`), shedding oldest releasing
+    /// voices first and then oldest held voices if active voices exceed the new
+    /// cap. Zero allocations. Returns `true` if any lane was shed.
+    pub fn set_overload_tier(&mut self, tier: u8) -> bool {
+        let mut shed_mask = [0u64; 4];
+        self.set_overload_tier_with_mask(tier, &mut shed_mask)
+    }
+
+    /// Same as [`Self::set_overload_tier`], also recording shed lane indices
+    /// (for lanes `< 256`) into `shed_mask` without heap allocation.
+    pub(crate) fn set_overload_tier_with_mask(
+        &mut self,
+        tier: u8,
+        shed_mask: &mut [u64; 4],
+    ) -> bool {
+        shed_mask.fill(0);
+        self.overload_tier = tier.min(2);
+        if self.overload_tier == 0 {
+            return false;
+        }
+        let cap = self.effective_voice_cap();
+        let mut active_count = self.active_voice_count();
+        let mut shed_any = false;
+        while active_count > cap {
+            let victim = self
+                .lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, lane)| lane.releasing())
+                .min_by_key(|(_, lane)| lane.stamp)
+                .or_else(|| {
+                    self.lanes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, lane)| lane.active)
+                        .min_by_key(|(_, lane)| lane.stamp)
+                })
+                .map(|(index, _)| index);
+            let Some(index) = victim else {
+                break;
+            };
+            let lane = &mut self.lanes[index];
+            lane.active = false;
+            lane.gate = false;
+            lane.sustained = false;
+            lane.note_id = None;
+            if lane.level.is_some() {
+                lane.level = Some(0.0);
+            }
+            if index < 256 {
+                shed_mask[index / 64] |= 1u64 << (index % 64);
+            }
+            active_count -= 1;
+            shed_any = true;
+        }
+        shed_any
     }
 
     pub fn lane(&self, index: usize) -> Option<&VoiceLane> {
@@ -158,21 +241,46 @@ impl VoiceAllocator {
 
     /// Report a voice's envelope level from its `level` input, or `None` when
     /// nothing is plugged in. A released voice whose level has died is free.
-    pub fn report_level(&mut self, index: usize, level: Option<f32>) {
+    /// Returns `true` when this update transitioned the voice from active to inactive.
+    pub fn report_level(&mut self, index: usize, level: Option<f32>) -> bool {
         let Some(lane) = self.lanes.get_mut(index) else {
-            return;
+            return false;
         };
         lane.level = level
             .filter(|level| level.is_finite())
             .map(|level| level.clamp(0.0, 1.0));
         if lane.releasing() && lane.level.is_some_and(|level| level <= 1e-4) {
             lane.active = false;
+            return true;
         }
+        false
     }
 
     fn choose(&self) -> usize {
-        if let Some(index) = self.lanes.iter().position(|lane| !lane.active) {
+        let cap = self.effective_voice_cap();
+        let active_count = self.active_voice_count();
+        if active_count < cap
+            && let Some(index) = self.lanes.iter().position(|lane| !lane.active)
+        {
             return index;
+        }
+        if self.overload_tier > 0 {
+            if let Some((index, _)) = self
+                .lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, lane)| lane.releasing())
+                .min_by_key(|(_, lane)| lane.stamp)
+            {
+                return index;
+            }
+            return self
+                .lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, lane)| lane.active)
+                .min_by_key(|(_, lane)| lane.stamp)
+                .map_or(0, |(index, _)| index);
         }
         let mut best = None;
         let mut best_level = f32::INFINITY;
@@ -849,5 +957,69 @@ mod tests {
             note_id: -1,
         });
         assert_eq!(allocator.outputs(0)[0], 0.0);
+    }
+
+    #[test]
+    fn overload_tiers_cap_voices_releasing_first_and_recover_cleanly() {
+        let mut alloc = VoiceAllocator::new(8);
+        for v in 0..8 {
+            alloc.report_level(v, Some(0.0));
+        }
+        for n in 0..8u8 {
+            alloc.event(on(60 + n, 100));
+            alloc.report_level(usize::from(n), Some(0.8));
+        }
+        assert_eq!(alloc.voices(), 8);
+        assert_eq!(alloc.active_voice_count(), 8);
+
+        // Release notes 61 (lane 1) and 63 (lane 3) so they are releasing.
+        alloc.event(off(61));
+        alloc.event(off(63));
+        assert_eq!(alloc.active_voice_count(), 8);
+
+        // Tier 1 caps 8 voices to max(2, 8 - 2) = 6, preferentially shedding the 2 releasing lanes.
+        assert!(alloc.set_overload_tier(1));
+        assert_eq!(alloc.overload_tier(), 1);
+        assert_eq!(alloc.effective_voice_cap(), 6);
+        assert_eq!(alloc.active_voice_count(), 6);
+        assert!(!alloc.lane(1).unwrap().active);
+        assert!(!alloc.lane(3).unwrap().active);
+        for held in [0, 2, 4, 5, 6, 7] {
+            assert!(
+                alloc.lane(held).unwrap().active && alloc.lane(held).unwrap().gate,
+                "held lane {held} should remain active when releasing lanes satisfy tier 1 cap"
+            );
+        }
+
+        // Tier 2 caps 8 voices to max(2, 8 / 2) = 4, shedding the 2 oldest held lanes (0 and 2).
+        assert!(alloc.set_overload_tier(2));
+        assert_eq!(alloc.effective_voice_cap(), 4);
+        assert_eq!(alloc.active_voice_count(), 4);
+        assert!(!alloc.lane(0).unwrap().active);
+        assert!(!alloc.lane(2).unwrap().active);
+        for newest in [4, 5, 6, 7] {
+            assert!(
+                alloc.lane(newest).unwrap().active && alloc.lane(newest).unwrap().gate,
+                "newest held lane {newest} must survive tier 2 shedding"
+            );
+        }
+
+        // Playing another note under tier 2 steals oldest active (lane 4) and never exceeds cap 4.
+        alloc.event(on(72, 110));
+        assert_eq!(alloc.active_voice_count(), 4);
+        assert_eq!(alloc.lane(4).unwrap().note, 72);
+
+        // Clamping values > 2 stays at tier 2.
+        alloc.set_overload_tier(99);
+        assert_eq!(alloc.overload_tier(), 2);
+
+        // Returning to tier 0 restores full 8-voice polyphony without mutating configured voices.
+        alloc.set_overload_tier(0);
+        assert_eq!(alloc.voices(), 8);
+        assert_eq!(alloc.effective_voice_cap(), 8);
+        for n in 0..4u8 {
+            alloc.event(on(80 + n, 100));
+        }
+        assert_eq!(alloc.active_voice_count(), 8);
     }
 }

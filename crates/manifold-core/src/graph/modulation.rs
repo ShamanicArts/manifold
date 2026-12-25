@@ -389,6 +389,11 @@ pub(super) struct CompiledModTarget {
     pub(super) sum_log_r: f32,
     pub(super) eff_l: f32,
     pub(super) eff_r: f32,
+    last_eff_l_bits: u32,
+    last_eff_r_bits: u32,
+    last_was_stereo: bool,
+    last_valid: bool,
+    deferred_while_sleeping: bool,
     voice_generation: u64,
 }
 
@@ -444,6 +449,8 @@ pub(super) struct ModulationTable {
     prev_target_count: usize,
     sub_block_remaining: usize,
     needs_apply: bool,
+    has_deferred_targets: bool,
+    cv_latch_swap_gen: u32,
     pub(super) telemetry_active: bool,
 }
 
@@ -475,7 +482,49 @@ impl ModulationTable {
             prev_target_count: 0,
             sub_block_remaining: CONTROL_SUB_BLOCK,
             needs_apply: true,
+            has_deferred_targets: false,
+            cv_latch_swap_gen: 1,
             telemetry_active: false,
+        }
+    }
+
+    #[inline]
+    pub(super) fn cv_latch_swap_gen(&self) -> u32 {
+        self.cv_latch_swap_gen
+    }
+
+    #[inline]
+    pub(super) fn has_deferred_targets(&self) -> bool {
+        self.has_deferred_targets
+    }
+
+    pub(super) fn invalidate_caches(&mut self) {
+        for t in &mut self.targets[..self.target_count] {
+            t.last_valid = false;
+            t.deferred_while_sleeping = false;
+        }
+        self.has_deferred_targets = false;
+        self.needs_apply = true;
+    }
+
+    /// Populate each node's `O(1)` `modulated_target_idx` lookup table parallel to
+    /// `node.modulated` (`u16::MAX` when no active modulation target matches).
+    /// Zero heap allocations.
+    pub(super) fn refresh_node_target_indices(&self, nodes: &mut [CompiledNode]) {
+        for node in nodes.iter_mut() {
+            node.modulated_target_idx.fill(u16::MAX);
+        }
+        for t_idx in 0..self.target_count {
+            let t = &self.targets[t_idx];
+            if t.dst_idx < nodes.len() {
+                let node = &mut nodes[t.dst_idx];
+                for (slot, &port_index) in node.modulated.iter().enumerate() {
+                    if node.parameter_ports[port_index].0 == t.dst_param {
+                        node.modulated_target_idx[slot] = t_idx as u16;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -496,6 +545,7 @@ impl ModulationTable {
         for t in &mut self.targets[..self.target_count] {
             if t.dst_idx == dst_idx && t.dst_param == dst_param {
                 t.base_fallback = value;
+                t.last_valid = false;
                 self.needs_apply = true;
                 return true;
             }
@@ -858,20 +908,91 @@ impl ModulationTable {
 
     /// Apply modulation only at exact 32-sample latch boundaries or after a
     /// target base/route edit, keeping unrelated mid-block splits bit-exact.
+    /// Also flushes any targets deferred while their destination node was sleeping
+    /// as soon as that node wakes.
     #[inline]
-    pub(super) fn apply_if_needed(&mut self, nodes: &mut [CompiledNode]) {
-        if !self.needs_apply {
-            return;
+    pub(super) fn apply_if_needed(
+        &mut self,
+        nodes: &mut [CompiledNode],
+        idle_sleep: bool,
+        demand_active: &[bool],
+    ) {
+        if self.needs_apply {
+            self.apply_sub_block(nodes, idle_sleep, demand_active);
+            self.needs_apply = false;
+        } else if self.has_deferred_targets {
+            self.flush_deferred_targets(nodes, idle_sleep, demand_active);
         }
-        self.apply_sub_block(nodes);
-        self.needs_apply = false;
+    }
+
+    /// Push previously computed `(eff_l, eff_r)` for any target whose destination
+    /// node was sleeping during the last `apply_sub_block` and has since woken.
+    pub(super) fn flush_deferred_targets(
+        &mut self,
+        nodes: &mut [CompiledNode],
+        idle_sleep: bool,
+        demand_active: &[bool],
+    ) {
+        let mut any_deferred = false;
+        for t in &mut self.targets[..self.target_count] {
+            if !t.deferred_while_sleeping {
+                continue;
+            }
+            if !is_node_awake(nodes, t.dst_idx, idle_sleep, demand_active) {
+                any_deferred = true;
+                continue;
+            }
+            let node = &mut nodes[t.dst_idx];
+            let is_cv_wired = !matches!(node.kernel, Kernel::FeedbackZone(_))
+                && t.dst_param_slot
+                    .is_some_and(|slot| node.sources[node.signal_inputs + slot].is_some());
+            if is_cv_wired {
+                t.deferred_while_sleeping = false;
+                continue;
+            }
+            let is_stereo = t.has_stereo && node.kernel.supports_stereo_params();
+            let (val_l, val_r) = if is_stereo {
+                (t.eff_l, t.eff_r)
+            } else {
+                let mono = if t.has_stereo {
+                    0.5 * (t.eff_l + t.eff_r)
+                } else {
+                    t.eff_l
+                };
+                (mono, mono)
+            };
+            let l_bits = val_l.to_bits();
+            let r_bits = val_r.to_bits();
+            if !t.last_valid
+                || t.last_was_stereo != is_stereo
+                || t.last_eff_l_bits != l_bits
+                || t.last_eff_r_bits != r_bits
+            {
+                if is_stereo {
+                    node.kernel.set_parameter_stereo(t.dst_param, val_l, val_r);
+                } else {
+                    node.kernel.set_parameter(t.dst_param, val_l);
+                }
+                t.last_eff_l_bits = l_bits;
+                t.last_eff_r_bits = r_bits;
+                t.last_was_stereo = is_stereo;
+                t.last_valid = true;
+            }
+            t.deferred_while_sleeping = false;
+        }
+        self.has_deferred_targets = any_deferred;
     }
 
     /// Evaluate all registered source values from `cv_latch_prev`, accumulate active
     /// modulation routes onto each target's unmodulated base value, and push modulated
     /// mono/stereo parameters to target kernels. Strictly zero heap allocations and
     /// strictly commutative across route order even when routes use distinct domains.
-    pub(super) fn apply_sub_block(&mut self, nodes: &mut [CompiledNode]) {
+    pub(super) fn apply_sub_block(
+        &mut self,
+        nodes: &mut [CompiledNode],
+        idle_sleep: bool,
+        demand_active: &[bool],
+    ) {
         // 1. Reduce every registered modulation source slot from `cv_latch_prev`.
         for s in 0..self.source_slot_count {
             let src = &self.sources[s];
@@ -946,6 +1067,7 @@ impl ModulationTable {
         }
 
         // 4. Apply accumulated deltas onto each target's authored base value.
+        let mut any_deferred = false;
         for t in &mut self.targets[..self.target_count] {
             t.voice_generation = nodes[t.dst_idx]
                 .voice_owner
@@ -959,6 +1081,7 @@ impl ModulationTable {
                         .map(|voice| voice.stamp)
                 })
                 .unwrap_or(0);
+            let awake = is_node_awake(nodes, t.dst_idx, idle_sleep, demand_active);
             let node = &mut nodes[t.dst_idx];
             let base = if let Some(slot) = t.dst_param_slot {
                 node.parameter_ports[slot].1
@@ -968,19 +1091,56 @@ impl ModulationTable {
             let (eff_l, eff_r) = t.apply_onto(base);
             t.eff_l = eff_l;
             t.eff_r = eff_r;
-            if t.has_stereo && node.kernel.supports_stereo_params() {
-                node.kernel.set_parameter_stereo(t.dst_param, eff_l, eff_r);
-            } else {
-                node.kernel.set_parameter(
-                    t.dst_param,
-                    if t.has_stereo {
-                        0.5 * (eff_l + eff_r)
-                    } else {
-                        eff_l
-                    },
-                );
+            let is_cv_wired = !matches!(node.kernel, Kernel::FeedbackZone(_))
+                && t.dst_param_slot
+                    .is_some_and(|slot| node.sources[node.signal_inputs + slot].is_some());
+            if !awake {
+                t.last_valid = false;
+                if !is_cv_wired {
+                    t.deferred_while_sleeping = true;
+                    any_deferred = true;
+                } else {
+                    t.deferred_while_sleeping = false;
+                }
+                continue;
             }
+            if is_cv_wired {
+                // `process_node_span` evaluates `t.apply_onto(cv_wire_value)` and owns
+                // kernel parameter dispatch + deduplication for CV-wired parameter ports.
+                t.deferred_while_sleeping = false;
+                continue;
+            }
+            let is_stereo = t.has_stereo && node.kernel.supports_stereo_params();
+            let (val_l, val_r) = if is_stereo {
+                (eff_l, eff_r)
+            } else {
+                let mono = if t.has_stereo {
+                    0.5 * (eff_l + eff_r)
+                } else {
+                    eff_l
+                };
+                (mono, mono)
+            };
+            let l_bits = val_l.to_bits();
+            let r_bits = val_r.to_bits();
+            if !t.last_valid
+                || t.last_was_stereo != is_stereo
+                || t.last_eff_l_bits != l_bits
+                || t.last_eff_r_bits != r_bits
+            {
+                if is_stereo {
+                    node.kernel.set_parameter_stereo(t.dst_param, val_l, val_r);
+                } else {
+                    node.kernel.set_parameter(t.dst_param, val_l);
+                }
+                t.last_eff_l_bits = l_bits;
+                t.last_eff_r_bits = r_bits;
+                t.last_was_stereo = is_stereo;
+                t.last_valid = true;
+            }
+            t.deferred_while_sleeping = false;
         }
+        self.has_deferred_targets = any_deferred;
     }
 
     /// Advance the fixed 32-sample CV latch clock by `frames` and swap latches
@@ -1002,6 +1162,11 @@ impl ModulationTable {
             }
         }
         std::mem::swap(&mut self.cv_latch_prev, &mut self.cv_latch_next);
+        self.cv_latch_swap_gen = if self.cv_latch_swap_gen >= u32::MAX - 1 {
+            1
+        } else {
+            self.cv_latch_swap_gen + 1
+        };
         let rem = (frames - self.sub_block_remaining) % CONTROL_SUB_BLOCK;
         self.sub_block_remaining = CONTROL_SUB_BLOCK - rem;
         self.needs_apply = true;
@@ -1016,6 +1181,8 @@ impl ModulationTable {
         }
         self.sub_block_remaining = CONTROL_SUB_BLOCK;
         self.needs_apply = true;
+        self.has_deferred_targets = false;
+        self.cv_latch_swap_gen = 1;
         for t in &mut self.targets[..self.target_count] {
             let node = &mut nodes[t.dst_idx];
             let base = if let Some(slot) = t.dst_param_slot {
@@ -1030,6 +1197,9 @@ impl ModulationTable {
             t.has_log = false;
             t.eff_l = base;
             t.eff_r = base;
+            t.last_valid = false;
+            t.deferred_while_sleeping = false;
+            node.invalidate_modulated_cache();
             if node.kernel.supports_stereo_params() {
                 node.kernel.set_parameter_stereo(t.dst_param, base, base);
             } else {
@@ -1040,7 +1210,7 @@ impl ModulationTable {
 
     /// Remap all compiled node indices after a live `set_route_from` topological reorder.
     /// Zero heap allocations.
-    pub(super) fn remap_nodes(&mut self, old_to_new: &[usize], nodes: &[CompiledNode]) {
+    pub(super) fn remap_nodes(&mut self, old_to_new: &[usize], nodes: &mut [CompiledNode]) {
         let mut total_ports = 0usize;
         for (idx, node) in nodes.iter().enumerate() {
             let count = node.output_signals.len().max(1);
@@ -1050,6 +1220,7 @@ impl ModulationTable {
         }
         self.cv_latch_prev.fill(0.0);
         self.cv_latch_next.fill(0.0);
+        self.cv_latch_swap_gen = 1;
 
         for src in &mut self.sources[..self.source_slot_count] {
             if !src.active {
@@ -1071,7 +1242,12 @@ impl ModulationTable {
             if t.dst_idx < old_to_new.len() {
                 t.dst_idx = old_to_new[t.dst_idx];
             }
+            t.last_valid = false;
+            t.deferred_while_sleeping = false;
         }
+        self.has_deferred_targets = false;
+        self.needs_apply = true;
+        self.refresh_node_target_indices(nodes);
     }
 
     /// Export compact flat modulation telemetry through `export_node_resource(0, 0, MOD_TELEMETRY, ...)`.
@@ -1275,6 +1451,11 @@ impl ModulationTable {
                     sum_log_r: 0.0,
                     eff_l: base,
                     eff_r: base,
+                    last_eff_l_bits: 0,
+                    last_eff_r_bits: 0,
+                    last_was_stereo: false,
+                    last_valid: false,
+                    deferred_while_sleeping: false,
                     voice_generation: 0,
                 };
                 self.target_count += 1;
@@ -1290,6 +1471,9 @@ impl ModulationTable {
         // Restore unmodulated base value for any target that lost all active routes.
         for i in 0..self.prev_target_count {
             let prev = self.prev_targets[i];
+            if prev.dst_idx < nodes.len() {
+                nodes[prev.dst_idx].invalidate_modulated_cache();
+            }
             let still_active = self.targets[..self.target_count]
                 .iter()
                 .any(|t| t.dst_idx == prev.dst_idx && t.dst_param == prev.dst_param);
@@ -1307,8 +1491,43 @@ impl ModulationTable {
                 }
             }
         }
+        for t in &self.targets[..self.target_count] {
+            if t.dst_idx < nodes.len() {
+                nodes[t.dst_idx].invalidate_modulated_cache();
+            }
+        }
+        self.refresh_node_target_indices(nodes);
+        self.has_deferred_targets = false;
         self.needs_apply = true;
     }
+}
+
+#[inline]
+fn is_node_awake(
+    nodes: &[CompiledNode],
+    idx: usize,
+    idle_sleep: bool,
+    demand_active: &[bool],
+) -> bool {
+    let node = &nodes[idx];
+    if !node.active {
+        return false;
+    }
+    if idle_sleep && idx < demand_active.len() && !demand_active[idx] {
+        return false;
+    }
+    if let Some((alloc_idx, voice_idx)) = node.voice_owner
+        && let Kernel::VoiceAllocator(alloc) = &nodes[alloc_idx].kernel
+    {
+        let has_level = nodes[alloc_idx]
+            .sources
+            .get(1 + voice_idx)
+            .is_some_and(Option::is_some);
+        if alloc.is_voice_sleeping(voice_idx, has_level, node.voice_sleep_post_release) {
+            return false;
+        }
+    }
+    true
 }
 
 fn voice_owner(nodes: &[CompiledNode], (node, port): (usize, usize)) -> Option<(usize, usize)> {

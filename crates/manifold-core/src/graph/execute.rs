@@ -20,6 +20,9 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     feedback_buses: *mut FeedbackBus,
     feedback_bus_count: usize,
     node_sleeping: *mut bool,
+    node_scratch_zeroed: *mut bool,
+    node_cv_zero_state: *mut u32,
+    demand_dirty: *const AtomicBool,
     node_output_silent: *mut bool,
     node_silent_samples: *mut u32,
     node_span_origin: *const usize,
@@ -30,6 +33,8 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     transport: TransportState,
     transport_span: TransportSpan,
     idle_sleep: bool,
+    scratch_slots_unique: bool,
+    cv_latch_swap_gen: u32,
     input: [&'a [f32]; 2],
     sidechain: Option<[&'a [f32]; 2]>,
     io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
@@ -45,6 +50,8 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     cv_latch_len: usize,
     mod_targets: *mut CompiledModTarget,
     mod_target_count: usize,
+    #[cfg(test)]
+    scratch_zero_count: *const AtomicUsize,
 }
 
 // SAFETY: the `parallel_dag` guarantees every concurrent node touches a
@@ -179,6 +186,47 @@ unsafe fn zero_sleeping_node_outputs(
     }
 }
 
+#[inline]
+unsafe fn zero_sleeping_node_outputs_if_needed(
+    span: &SpanContext<'_, '_, '_, '_>,
+    index: usize,
+    frames: usize,
+    max_frames: usize,
+) {
+    unsafe {
+        if span.scratch_slots_unique {
+            if !*span.node_scratch_zeroed.add(index) {
+                let node = &mut *span.nodes.add(index);
+                let slot = node.scratch_slot;
+                let buf =
+                    std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
+                buf.fill(0.0);
+                for extra in &mut node.additional_outputs {
+                    extra.fill(0.0);
+                }
+                if !node.ambisonics_output.is_empty() {
+                    node.ambisonics_output.fill(0.0);
+                }
+                write_cv_latch_zero(span, index);
+                *span.node_scratch_zeroed.add(index) = true;
+                *span.node_cv_zero_state.add(index) = span.cv_latch_swap_gen;
+                #[cfg(test)]
+                (*span.scratch_zero_count).fetch_add(1, Ordering::Relaxed);
+            } else {
+                let cv_state = *span.node_cv_zero_state.add(index);
+                if cv_state != u32::MAX && cv_state != span.cv_latch_swap_gen {
+                    write_cv_latch_zero(span, index);
+                    *span.node_cv_zero_state.add(index) = u32::MAX;
+                }
+            }
+        } else {
+            zero_sleeping_node_outputs(span, index, frames, max_frames);
+            #[cfg(test)]
+            (*span.scratch_zero_count).fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 unsafe fn process_node_span<'a, 'b, 'c, 'd>(
     span: &SpanContext<'a, 'b, 'c, 'd>,
     index: usize,
@@ -195,9 +243,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
         }
         if span.idle_sleep {
             if !*span.demand_active.add(index) {
-                // Always zero the node's scratch slot because non-patchable `compile()`
-                // aliases scratch slots across non-overlapping live ranges.
-                zero_sleeping_node_outputs(span, index, frames, max_frames);
+                zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
+                (*nodes.add(index)).invalidate_modulated_cache();
                 if !*span.node_sleeping.add(index) {
                     *span.node_sleeping.add(index) = true;
                     *span.node_output_silent.add(index) = true;
@@ -209,9 +256,10 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 *span.node_sleeping.add(index) = false;
                 *span.node_silent_samples.add(index) = 0;
                 *span.node_output_silent.add(index) = false;
-                let is_audio_fx = (*nodes.add(index)).is_audio_fx;
-                if is_audio_fx {
-                    (*nodes.add(index)).kernel.reset_processing();
+                let node = &mut *nodes.add(index);
+                node.invalidate_modulated_cache();
+                if node.is_audio_fx {
+                    node.kernel.reset_processing();
                 }
             }
             let idle_tail_samples = (*nodes.add(index)).idle_tail_samples;
@@ -235,7 +283,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         && *span.node_silent_samples.add(index) >= tail
                     {
                         *span.node_sleeping.add(index) = true;
-                        zero_sleeping_node_outputs(span, index, frames, max_frames);
+                        (*nodes.add(index)).invalidate_modulated_cache();
+                        zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
                         return;
                     }
                     *span.node_silent_samples.add(index) =
@@ -262,10 +311,13 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 _ => false,
             };
             if sleeping {
-                zero_sleeping_node_outputs(span, index, frames, max_frames);
+                (*nodes.add(index)).invalidate_modulated_cache();
+                zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
                 return;
             }
         }
+        *span.node_scratch_zeroed.add(index) = false;
+        *span.node_cv_zero_state.add(index) = 0;
         if matches!(&(*nodes.add(index)).kernel, Kernel::CvFeedback) {
             let current_slot = (*nodes.add(index)).scratch_slot;
             let edge = node_ref(nodes, index).sources.first().copied().flatten();
@@ -368,36 +420,45 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 };
                 let value = buffer[src_offset];
                 let id = current.parameter_ports[port_index].0;
-                let mut applied_additive = false;
-                if span.mod_target_count > 0 && !span.mod_targets.is_null() {
+                let t_idx = current.modulated_target_idx[slot];
+                let (eff_l, eff_r, is_stereo) = if t_idx != u16::MAX
+                    && (t_idx as usize) < span.mod_target_count
+                    && !span.mod_targets.is_null()
+                {
                     // SAFETY: each `(dst_idx, dst_param)` target belongs to one unique node
                     // `index`, and `ParallelDag` guarantees a node runs on at most one worker
                     // at a time, so updating `t.eff_l/eff_r` for `t.dst_idx == index` is disjoint.
-                    for t_idx in 0..span.mod_target_count {
-                        let t = &mut *span.mod_targets.add(t_idx);
-                        if t.dst_idx == index && t.dst_param == id {
-                            let (eff_l, eff_r) = t.apply_onto(value);
-                            t.eff_l = eff_l;
-                            t.eff_r = eff_r;
-                            if t.has_stereo && current.kernel.supports_stereo_params() {
-                                current.kernel.set_parameter_stereo(id, eff_l, eff_r);
-                            } else {
-                                current.kernel.set_parameter(
-                                    id,
-                                    if t.has_stereo {
-                                        0.5 * (eff_l + eff_r)
-                                    } else {
-                                        eff_l
-                                    },
-                                );
-                            }
-                            applied_additive = true;
-                            break;
-                        }
+                    let t = &mut *span.mod_targets.add(t_idx as usize);
+                    let (l, r) = t.apply_onto(value);
+                    t.eff_l = l;
+                    t.eff_r = r;
+                    if t.has_stereo && current.kernel.supports_stereo_params() {
+                        (l, r, true)
+                    } else {
+                        let mono = if t.has_stereo { 0.5 * (l + r) } else { l };
+                        (mono, mono, false)
                     }
-                }
-                if !applied_additive {
-                    current.kernel.set_parameter(id, value);
+                } else {
+                    (value, value, false)
+                };
+                let l_bits = eff_l.to_bits();
+                let r_bits = eff_r.to_bits();
+                let cache = &mut current.modulated_cache[slot];
+                if !cache.valid
+                    || cache.was_stereo != is_stereo
+                    || cache.eff_l_bits != l_bits
+                    || cache.eff_r_bits != r_bits
+                {
+                    if is_stereo {
+                        current.kernel.set_parameter_stereo(id, eff_l, eff_r);
+                    } else {
+                        current.kernel.set_parameter(id, eff_l);
+                    }
+                    cache.eff_l_bits = l_bits;
+                    cache.eff_r_bits = r_bits;
+                    cache.was_stereo = is_stereo;
+                    cache.valid = true;
+                    current.has_valid_modulated_cache = true;
                 }
             }
         }
@@ -584,6 +645,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let from_right = source(0, 1);
                 let requested_l = if *muted { 0.0 } else { *target };
                 let requested_r = if *muted { 0.0 } else { *target_r };
+                let was_nonzero = current.abs() > 1e-7 || current_r.abs() > 1e-7;
                 if requested_l == requested_r && *current == *current_r {
                     for frame in 0..frames {
                         let next = *current + (requested_l - *current) * *smoothing;
@@ -611,6 +673,13 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         left[frame] = from_left[frame] * *current;
                         right[frame] = from_right[frame] * *current_r;
                     }
+                }
+                if span.idle_sleep
+                    && was_nonzero
+                    && current.abs() <= 1e-7
+                    && current_r.abs() <= 1e-7
+                {
+                    (*span.demand_dirty).store(true, Ordering::Relaxed);
                 }
             }
             Kernel::FixedGain { gain } => {
@@ -670,6 +739,10 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         right[frame] = a_right[frame] * total_a + b_right[frame] * total_b;
                     }
                 } else {
+                    let mix_was_zero = state.current[2] <= 1e-6;
+                    let mix_was_full = state.current[2] >= 1.0 - 1e-6;
+                    let was_full_a = state.current[0] <= -0.9999;
+                    let was_full_b = state.current[0] >= 0.9999;
                     for frame in 0..frames {
                         for index in 0..3 {
                             state.current[index] +=
@@ -686,6 +759,15 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                             + (a_left[frame] * gain_a + b_left[frame] * gain_b) * mix;
                         right[frame] = a_right[frame] * dry
                             + (a_right[frame] * gain_a + b_right[frame] * gain_b) * mix;
+                    }
+                    if span.idle_sleep {
+                        let crossed = (!mix_was_zero && state.current[2] <= 1e-6)
+                            || (!mix_was_full && state.current[2] >= 1.0 - 1e-6)
+                            || (!was_full_a && state.current[0] <= -0.9999)
+                            || (!was_full_b && state.current[0] >= 0.9999);
+                        if crossed {
+                            (*span.demand_dirty).store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -719,6 +801,12 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         }
                     }
                 } else {
+                    let master_was_nz = state.master.abs() > 1e-7;
+                    let mut bus_crossed_zero = false;
+                    let mut bus_was_nz = [false; 64];
+                    for (bus, slot) in bus_was_nz.iter_mut().enumerate().take(bus_count.min(64)) {
+                        *slot = state.gains[bus].abs() > 1e-7;
+                    }
                     for frame in 0..frames {
                         let mut out_left = 0.0;
                         let mut out_right = 0.0;
@@ -735,6 +823,18 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         state.master += (state.target_master - state.master) * state.smoothing;
                         left[frame] = out_left * state.master;
                         right[frame] = out_right * state.master;
+                    }
+                    if span.idle_sleep {
+                        for (bus, &was_nz) in bus_was_nz.iter().enumerate().take(bus_count.min(64))
+                        {
+                            if was_nz && state.gains[bus].abs() <= 1e-7 {
+                                bus_crossed_zero = true;
+                                break;
+                            }
+                        }
+                        if (master_was_nz && state.master.abs() <= 1e-7) || bus_crossed_zero {
+                            (*span.demand_dirty).store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -810,9 +910,13 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             Kernel::VoiceAllocator(node) => {
                 // Level feedback is read once per span; lanes hold their
                 // values across the span since events land at span starts.
+                let mut voice_slept = false;
                 for voice in 0..node.voices() {
                     let level = current.sources[1 + voice].map(|_| source(1 + voice, 0)[0]);
-                    node.report_level(voice, level);
+                    voice_slept |= node.report_level(voice, level);
+                }
+                if voice_slept && span.idle_sleep {
+                    (*span.demand_dirty).store(true, Ordering::Relaxed);
                 }
                 let voice_count = node.voices();
                 for voice in 0..voice_count {
@@ -839,12 +943,21 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 }
             }
             Kernel::AudioSwitch(node) => {
+                let mix_before = node.mix();
                 node.process_planar(
                     [source(0, 0), source(0, 1)],
                     [source(1, 0), source(1, 1)],
                     source(2, 0),
                     [left, right],
                 );
+                if span.idle_sleep {
+                    let mix_after = node.mix();
+                    let crossed = (mix_before > 1e-4 && mix_after <= 1e-4)
+                        || (mix_before < 1.0 - 1e-4 && mix_after >= 1.0 - 1e-4);
+                    if crossed {
+                        (*span.demand_dirty).store(true, Ordering::Relaxed);
+                    }
+                }
             }
             Kernel::CvMath(node) => {
                 let (a, b) = (source(0, 0), source(1, 0));
@@ -1060,6 +1173,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 oscillator.process_stereo_block(sync, &mut left[..frames], &mut right[..frames]);
             }
             Kernel::AdsrEnvelope(envelope) => {
+                let was_idle = envelope.is_idle();
                 let from_left = source(0, 0);
                 let from_right = source(0, 1);
                 let (level_left, level_right) =
@@ -1070,6 +1184,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     right[frame] = from_right[frame] * level;
                     level_left[frame] = level;
                     level_right[frame] = level;
+                }
+                if span.idle_sleep && was_idle != envelope.is_idle() {
+                    (*span.demand_dirty).store(true, Ordering::Relaxed);
                 }
             }
             Kernel::AdEnvelope(envelope) => {
@@ -1169,6 +1286,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let from_left = source(0, 0);
                 let from_right = source(0, 1);
                 let cv = source(1, 0);
+                let was_nz0 = current[0].abs() > 1e-7;
+                let was_nz1 = current[1].abs() > 1e-7;
                 for frame in 0..frames {
                     for index in 0..2 {
                         current[index] += (target[index] - current[index]) * *smoothing;
@@ -1177,6 +1296,12 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     *last_effective = effective;
                     left[frame] = from_left[frame] * effective;
                     right[frame] = from_right[frame] * effective;
+                }
+                if span.idle_sleep
+                    && ((was_nz0 && current[0].abs() <= 1e-7)
+                        || (was_nz1 && current[1].abs() <= 1e-7))
+                {
+                    (*span.demand_dirty).store(true, Ordering::Relaxed);
                 }
             }
             Kernel::PhraseGain(gain) => {
@@ -1445,9 +1570,18 @@ impl ExecutionPlan {
         let Some(index) = self.find_node(node) else {
             return false;
         };
+        self.demand_dirty.store(true, Ordering::Relaxed);
         if value.is_finite() {
             if let Some(slot) = self.nodes[index].parameter_port_slot(parameter) {
                 self.nodes[index].parameter_ports[slot].1 = value;
+            }
+            if self.nodes[index].has_valid_modulated_cache {
+                let node_mut = &mut self.nodes[index];
+                for (mod_slot, &port_index) in node_mut.modulated.iter().enumerate() {
+                    if node_mut.parameter_ports[port_index].0 == parameter {
+                        node_mut.modulated_cache[mod_slot].valid = false;
+                    }
+                }
             }
             self.modulation
                 .on_target_base_changed(index, parameter, value);
@@ -1600,6 +1734,9 @@ impl ExecutionPlan {
     }
 
     fn drain_midi_stack(&mut self, offset: usize) {
+        if !self.midi_stack.is_empty() {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
         while let Some((index, input_port, event)) = self.midi_stack.pop() {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let mut split_out = SplitEvents::new();
@@ -1700,6 +1837,7 @@ impl ExecutionPlan {
         let Some(index) = self.find_node(target) else {
             return;
         };
+        self.demand_dirty.store(true, Ordering::Relaxed);
         let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
         let mut split_out = SplitEvents::new();
         let mut is_split = false;
@@ -1766,6 +1904,7 @@ impl ExecutionPlan {
         let Some(index) = self.find_node(node) else {
             return false;
         };
+        self.demand_dirty.store(true, Ordering::Relaxed);
         match &mut self.nodes[index].kernel {
             // Pack/custom nodes (e.g. a dynamically loaded granulator/sampler/looper) take
             // the same stereo PCM through the typed resource port.
@@ -1791,6 +1930,7 @@ impl ExecutionPlan {
         let Some(index) = self.find_node(node) else {
             return false;
         };
+        self.demand_dirty.store(true, Ordering::Relaxed);
         match &mut self.nodes[index].kernel {
             Kernel::Custom { node, .. } => node.receive_resource(slot, kind, meta, data),
             _ => false,
@@ -1800,6 +1940,7 @@ impl ExecutionPlan {
     /// Apply a node-defined command to a custom/pack node (or graph-level command
     /// when `node == 0`) between process calls.
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
+        self.demand_dirty.store(true, Ordering::Relaxed);
         if node == 0 {
             return self
                 .modulation
@@ -2147,6 +2288,113 @@ impl ExecutionPlan {
                 .any(|&slot| node_ref.parameter_ports[slot].0 == param_id)
     }
 
+    /// Resolve a statically constant control output (`Constant`, unmodulated
+    /// `ControlValue`, or `CvMath` over constant inputs) up to `depth` hops.
+    /// Zero allocations, zero locks.
+    fn const_control_value(&self, src: usize, out_port: u8, depth: u8) -> Option<f32> {
+        if depth == 0 || src >= self.nodes.len() || out_port != 0 {
+            return None;
+        }
+        let node = &self.nodes[src];
+        if !node.active {
+            return Some(0.0);
+        }
+        match &node.kernel {
+            Kernel::Constant { value } => {
+                if self.is_param_modulated(src, 0) {
+                    None
+                } else {
+                    Some(if value.is_finite() { *value } else { 0.0 })
+                }
+            }
+            Kernel::ControlValue { value } => {
+                if self.modulation.is_param_modulated(src, 0) {
+                    return None;
+                }
+                for &slot in &node.modulated {
+                    if node.parameter_ports[slot].0 == 0 {
+                        let (up_src, up_port) = node.sources[node.signal_inputs + slot]?;
+                        let up_port = u8::try_from(up_port).ok()?;
+                        return self.const_control_value(up_src, up_port, depth - 1);
+                    }
+                }
+                Some(if value.is_finite() { *value } else { 0.0 })
+            }
+            Kernel::CvMath(math) => {
+                if self.is_param_modulated(src, 0) || self.is_param_modulated(src, 1) {
+                    return None;
+                }
+                let op = math.target_parameter(0).unwrap_or(0.0).round() as u32;
+                let constant = math.target_parameter(1).unwrap_or(0.0);
+                let a_val = match node.sources.first().copied().flatten() {
+                    None => Some(0.0),
+                    Some((s, p)) => u8::try_from(p)
+                        .ok()
+                        .and_then(|p| self.const_control_value(s, p, depth - 1)),
+                };
+                let b_val = match node.sources.get(1).copied().flatten() {
+                    None => Some(0.0),
+                    Some((s, p)) => u8::try_from(p)
+                        .ok()
+                        .and_then(|p| self.const_control_value(s, p, depth - 1)),
+                };
+                if op == 2 {
+                    if a_val.is_some_and(|a| a.abs() <= 1e-7) {
+                        return Some(0.0);
+                    }
+                    if b_val.is_some_and(|b| (b + constant).abs() <= 1e-7) {
+                        return Some(0.0);
+                    }
+                }
+                let a = a_val?;
+                let b = b_val? + constant;
+                let out = match op {
+                    0 => a + b,
+                    1 => a - b,
+                    2 => a * b,
+                    3 => {
+                        if b.abs() > 1e-9 {
+                            a / b
+                        } else {
+                            0.0
+                        }
+                    }
+                    4 => a.min(b),
+                    5 => a.max(b),
+                    6 => 0.5 * (a + b),
+                    _ => {
+                        if b.abs() > 1e-9 {
+                            a.rem_euclid(b.abs())
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                Some(if out.is_finite() { out } else { 0.0 })
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve the effective static scalar value of `(index, param_id)` when it
+    /// is not targeted by `ModulationTable` and any connected CV wire resolves
+    /// to a constant control value. Returns `None` when dynamically modulated.
+    #[inline]
+    fn resolve_static_param(&self, index: usize, param_id: u32, fallback: f32) -> Option<f32> {
+        if self.modulation.is_param_modulated(index, param_id) {
+            return None;
+        }
+        let node_ref = &self.nodes[index];
+        for &slot in &node_ref.modulated {
+            if node_ref.parameter_ports[slot].0 == param_id {
+                let (src, out_port) = node_ref.sources[node_ref.signal_inputs + slot]?;
+                let out_port = u8::try_from(out_port).ok()?;
+                return self.const_control_value(src, out_port, 4);
+            }
+        }
+        Some(fallback)
+    }
+
     /// Returns true when control output `(index, out_port)` is provably `0.0`
     /// for the entire upcoming audio span (zero locks, zero allocs, bounded depth).
     fn control_source_provably_silent(&self, index: usize, out_port: usize, depth: u8) -> bool {
@@ -2294,14 +2542,15 @@ impl ExecutionPlan {
         }
         match &node_ref.kernel {
             Kernel::LinearBlend { mix } => {
-                if self.is_param_modulated(index, 0) {
-                    true
-                } else {
+                if let Some(m) = self.resolve_static_param(index, 0, *mix) {
+                    let m = m.clamp(0.0, 1.0);
                     match port {
-                        0 => *mix < 1.0 - 1e-6,
-                        1 => *mix > 1e-6,
+                        0 => m < 1.0 - 1e-7,
+                        1 => m > 1e-7,
                         _ => true,
                     }
+                } else {
+                    true
                 }
             }
             Kernel::AudioSwitch(sw) => {
@@ -2341,15 +2590,23 @@ impl ExecutionPlan {
                 muted,
                 ..
             } => {
-                if *muted {
+                let eff_muted =
+                    match self.resolve_static_param(index, 1, if *muted { 1.0 } else { 0.0 }) {
+                        Some(m) => m >= 0.5,
+                        None => false,
+                    };
+                if eff_muted {
                     false
-                } else if self.is_param_modulated(index, 0) {
-                    true
+                } else if let Some(level) = self.resolve_static_param(index, 0, *target) {
+                    let level = level.max(0.0);
+                    let cv_wired = node_ref
+                        .modulated
+                        .iter()
+                        .any(|&slot| node_ref.parameter_ports[slot].0 == 0);
+                    let r_zero = cv_wired || target_r.abs() <= 1e-7;
+                    !(level <= 1e-7 && current.abs() <= 1e-7 && r_zero && current_r.abs() <= 1e-7)
                 } else {
-                    !(target.abs() <= 1e-7
-                        && current.abs() <= 1e-7
-                        && target_r.abs() <= 1e-7
-                        && current_r.abs() <= 1e-7)
+                    true
                 }
             }
             Kernel::FixedGain { gain } => gain.abs() > 1e-7,
@@ -2359,15 +2616,30 @@ impl ExecutionPlan {
                 _ => true,
             },
             Kernel::Mixer(st) => {
-                let master_active = self.is_param_modulated(index, 0)
-                    || st.master.abs() > 1e-7
-                    || st.target_master.abs() > 1e-7;
+                let master_active = match self.resolve_static_param(index, 0, st.target_master) {
+                    Some(m) => m.abs() > 1e-7 || st.master.abs() > 1e-7,
+                    None => true,
+                };
                 if !master_active {
                     false
                 } else if port < st.gains.len() {
-                    self.is_param_modulated(index, (1 + port) as u32)
-                        || st.gains[port].abs() > 1e-7
-                        || st.target_gains[port].abs() > 1e-7
+                    if st.linked_enabled {
+                        self.is_param_modulated(index, 65)
+                            || self.is_param_modulated(index, 66)
+                            || st.gains[port].abs() > 1e-7
+                            || st.target_gains[port].abs() > 1e-7
+                    } else if self.is_param_modulated(index, 66) {
+                        true
+                    } else if let Some(param_id) =
+                        crate::parameter_catalog::mixer_input_parameter(port, false)
+                    {
+                        match self.resolve_static_param(index, param_id, st.target_gains[port]) {
+                            Some(g) => g.abs() > 1e-7 || st.gains[port].abs() > 1e-7,
+                            None => true,
+                        }
+                    } else {
+                        true
+                    }
                 } else {
                     true
                 }
@@ -2444,6 +2716,10 @@ impl ExecutionPlan {
     /// `AdsrEnvelope`, while always keeping control/CV/MIDI modulation sources alive
     /// so live controls and note-on events wake slots on sample 0.
     fn compute_demand_active(&mut self) {
+        #[cfg(test)]
+        {
+            self.demand_recompute_count += 1;
+        }
         self.demand_active.fill(false);
         if let Some(out) = self.output_index
             && out < self.nodes.len()
@@ -2500,6 +2776,9 @@ impl ExecutionPlan {
             feedback_buses: self.feedback_buses.as_mut_ptr(),
             feedback_bus_count: self.feedback_buses.len(),
             node_sleeping: self.node_sleeping.as_mut_ptr(),
+            node_scratch_zeroed: self.node_scratch_zeroed.as_mut_ptr(),
+            node_cv_zero_state: self.node_cv_zero_state.as_mut_ptr(),
+            demand_dirty: &self.demand_dirty as *const AtomicBool,
             node_output_silent: self.node_output_silent.as_mut_ptr(),
             node_silent_samples: self.node_silent_samples.as_mut_ptr(),
             node_span_origin: self.node_span_origin.as_ptr(),
@@ -2510,6 +2789,8 @@ impl ExecutionPlan {
             transport,
             transport_span,
             idle_sleep: self.idle_sleep,
+            scratch_slots_unique: self.scratch_slots_unique,
+            cv_latch_swap_gen: self.modulation.cv_latch_swap_gen(),
             input,
             sidechain,
             io_input,
@@ -2528,6 +2809,8 @@ impl ExecutionPlan {
             cv_latch_len: self.modulation.cv_latch_next.len(),
             mod_targets: self.modulation.targets_mut_ptr(),
             mod_target_count: self.modulation.target_count(),
+            #[cfg(test)]
+            scratch_zero_count: &self.scratch_zero_count as *const AtomicUsize,
         }
     }
 
@@ -2632,6 +2915,14 @@ impl ExecutionPlan {
                     self.drain_midi_stack(midi_offset);
                     if self.idle_sleep {
                         self.compute_demand_active();
+                        self.demand_dirty.store(false, Ordering::Relaxed);
+                    }
+                    if self.modulation.has_deferred_targets() {
+                        self.modulation.flush_deferred_targets(
+                            &mut self.nodes,
+                            self.idle_sleep,
+                            &self.demand_active,
+                        );
                     }
                     midi_out.count = 0;
                 } else {
@@ -2711,6 +3002,14 @@ impl ExecutionPlan {
                         self.drain_midi_stack(midi_offset + ev_at);
                         if self.idle_sleep {
                             self.compute_demand_active();
+                            self.demand_dirty.store(false, Ordering::Relaxed);
+                        }
+                        if self.modulation.has_deferred_targets() {
+                            self.modulation.flush_deferred_targets(
+                                &mut self.nodes,
+                                self.idle_sleep,
+                                &self.demand_active,
+                            );
                         }
                     }
                     if cur < sub_frames {
@@ -2860,10 +3159,11 @@ impl ExecutionPlan {
         for bus in &mut self.feedback_buses {
             bus.has_written = false;
         }
-        if self.idle_sleep {
+        if self.idle_sleep && self.demand_dirty.swap(false, Ordering::Relaxed) {
             self.compute_demand_active();
         }
-        self.modulation.apply_if_needed(&mut self.nodes);
+        self.modulation
+            .apply_if_needed(&mut self.nodes, self.idle_sleep, &self.demand_active);
         let node_count = self.nodes.len();
         if let Some(pool) = pool {
             let transport_span = self.compute_span_for_frames(frames);
