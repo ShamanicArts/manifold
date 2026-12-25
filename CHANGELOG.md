@@ -3,6 +3,22 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.62] - 2026-12-25
+
+> JS/JSR: `0.2.62` · Rust crates: `0.2.62` (lockstep Rust crates + JSR)
+
+### Added
+
+- **native, clap, vst3:** wire PC-063c CLAP per-note poly mod, PC-064 offline Studio render & PC-063b network/quality IPC ([`1bbc835d`](https://github.com/ShamanicArts/manifold/commit/1bbc835d71ed931c92063afaa1597597fc2f97b8))
+- **wasm, skill:** wire ext_set_quality_tier JS bridges, sync SKILL.md, and rebuild Wasm runtimes (PC-063d, PC-064) ([`44258d6f`](https://github.com/ShamanicArts/manifold/commit/44258d6fa83a10bad2edd41011604d5e05890663))
+- **ui, browser:** split automation gestures, browser QualityMode wiring, and UI paths guide (PC-063a, PC-064) ([`94846d32`](https://github.com/ShamanicArts/manifold/commit/94846d3217c55ef08bc6a92a830c576fd95511d8))
+- **packs:** wire timeShaper transport sync, wavetableOsc PDC, and QualityTier DSP scaling (PC-063d, PC-064) ([`cbebaa11`](https://github.com/ShamanicArts/manifold/commit/cbebaa118552e158eb1d4d37e95db349900db552))
+- **plugin-host, services:** add opt-in OSC/OSCQuery/Link bridge and QualityMode IPC (PC-063b, PC-064) ([`9f038b8f`](https://github.com/ShamanicArts/manifold/commit/9f038b8f73051e09478735d0fa8c4915e958bbfa))
+- **core, web:** PC-064 quality mode/offline Studio restore & PC-063c voice note_id param offsets ([`dece3245`](https://github.com/ShamanicArts/manifold/commit/dece3245f988e508de71493843f1842219163509))
+- **node:** add QualityMode, QualityTier, CustomProcessCtx::quality_tier, and manifold_node_set_quality_tier ABI (PC-064) ([`06eb9358`](https://github.com/ShamanicArts/manifold/commit/06eb935804cff8d3275e58f5c7e9c7a84edfdf87))
+
+**Full Changelog:** [`v0.2.61...v0.2.62`](https://github.com/ShamanicArts/manifold/compare/v0.2.61...v0.2.62)
+
 ## [v0.2.61] - 2026-12-25
 
 > JS/JSR: `0.2.61` · Rust crates: `0.2.61` (lockstep Rust crates + JSR)

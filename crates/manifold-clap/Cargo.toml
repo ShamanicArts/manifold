@@ -41,15 +41,15 @@ libc = "0.2"
 base64 = "0.22.1"
 clap-sys = "0.5.0"
 crossbeam-queue = "0.3.14"
-manifold-core = { version = "0.2.61", path = "../manifold-core" }
-manifold-native = { version = "0.2.61", path = "../manifold-native", default-features = false }
-manifold-plugin-host = { version = "0.2.61", path = "../manifold-plugin-host", default-features = false }
-manifold-project-js = { version = "0.2.61", path = "../manifold-project-js", default-features = false }
+manifold-core = { version = "0.2.62", path = "../manifold-core" }
+manifold-native = { version = "0.2.62", path = "../manifold-native", default-features = false }
+manifold-plugin-host = { version = "0.2.62", path = "../manifold-plugin-host", default-features = false }
+manifold-project-js = { version = "0.2.62", path = "../manifold-project-js", default-features = false }
 serde_json = "1"
 
 [dev-dependencies]
 libc = "0.2"
-manifold-native-gui = { version = "0.2.61", path = "../manifold-native-gui" }
+manifold-native-gui = { version = "0.2.62", path = "../manifold-native-gui" }
 sha2 = "0.10"
 
 [build-dependencies]
