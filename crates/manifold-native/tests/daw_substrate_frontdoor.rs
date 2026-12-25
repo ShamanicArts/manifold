@@ -741,7 +741,7 @@ fn declared_stereo_bounce_honors_output_bindings_and_timed_events() {
         downmix
             .iter()
             .copied()
-            .eq(pcm.chunks_exact(2).map(|pair| 0.5 * pair[1]))
+            .eq(pcm.as_chunks::<2>().0.iter().map(|pair| 0.5 * pair[1]))
     );
 
     let ramp = TimelineAutomationRamp {
