@@ -1,6 +1,19 @@
 // @ts-self-types="./web-view.d.ts"
 import { parse } from 'acorn';
 
+function hasDefaultExport(body) {
+  return body.some(
+    (node) =>
+      node.type === 'ExportDefaultDeclaration' ||
+      (node.type === 'ExportNamedDeclaration' &&
+        !node.source &&
+        Array.isArray(node.specifiers) &&
+        node.specifiers.some(
+          (specifier) => (specifier.exported?.name ?? specifier.exported?.value) === 'default',
+        )),
+  );
+}
+
 /** View code is data in the control runtime; only a view host executes it. */
 export function validateWebView(value) {
   if (value == null) return null;
@@ -14,7 +27,7 @@ export function validateWebView(value) {
       throw new Error('Web view dependencies require exact versions');
   }
   const tree = parse(value.source, { ecmaVersion: 2022, sourceType: 'module' });
-  if (!tree.body.some((node) => node.type === 'ExportDefaultDeclaration'))
+  if (!hasDefaultExport(tree.body))
     throw new Error('Web views export a default synchronous view factory');
   for (const node of tree.body) {
     if (node.type === 'ImportDeclaration' && !Object.hasOwn(dependencies, node.source.value))

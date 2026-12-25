@@ -911,17 +911,8 @@ impl IComponentTrait for GraphProcessor {
             bytes.len(),
             bytes.get(..8)
         ));
-        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|doc| {
-                if doc["format"] == "manifold.package" {
-                    doc["state"]["vst3Bypass"].as_bool()
-                } else {
-                    doc["vst3Bypass"].as_bool()
-                }
-            })
-            .unwrap_or(false);
-        let result = self.restore_bytes_admission(bytes, true);
+        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(bytes);
+        let result = self.restore_bytes_admission(clean_bytes, true);
         if result == kResultOk {
             self.bypassed.store(restored_bypass, Ordering::Release);
         }
