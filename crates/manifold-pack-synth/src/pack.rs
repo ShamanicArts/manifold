@@ -28,6 +28,20 @@ fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) 
     p
 }
 
+fn param_labeled(
+    id: u32,
+    name: &str,
+    label: &str,
+    min: f32,
+    max: f32,
+    default: f32,
+    discrete: bool,
+) -> CustomParamSpec {
+    let mut p = CustomParamSpec::float(id, name, label, min, max, default, "");
+    p.discrete = discrete;
+    p
+}
+
 struct WavetableOscNode {
     inner: crate::wavetable_osc::WavetableOsc,
     inner_r: crate::wavetable_osc::WavetableOsc,
@@ -176,7 +190,7 @@ pub fn wavetable_osc_factory() -> WavetableOscFactory {
             param(0, "table", 0.0_f32, 8.0_f32, 0.0_f32, true),
             param(1, "freqHz", 15.0_f32, 20000.0_f32, 220.0_f32, false),
             param(2, "tablePos", 0.0_f32, 1.0_f32, 0.0_f32, false),
-            param(3, "warpMode", 0.0_f32, 9.0_f32, 0.0_f32, true),
+            param(3, "warpMode", 0.0_f32, 10.0_f32, 0.0_f32, true),
             param(4, "warp", -1.0_f32, 1.0_f32, 0.0_f32, false),
             param(5, "unison", 1.0_f32, 16.0_f32, 1.0_f32, true),
             param(6, "detuneCents", 0.0_f32, 100.0_f32, 15.0_f32, false),
@@ -187,6 +201,24 @@ pub fn wavetable_osc_factory() -> WavetableOscFactory {
             param(11, "unisonBlend", 0.0_f32, 1.0_f32, 0.75_f32, false),
             param(12, "unisonStack", 0.0_f32, 6.0_f32, 0.0_f32, true),
             param(13, "phaseOffset", 0.0_f32, 1.0_f32, 0.0_f32, false),
+            param_labeled(
+                14,
+                "spectralMode",
+                "Spectral Mode",
+                0.0_f32,
+                11.0_f32,
+                0.0_f32,
+                true,
+            ),
+            param_labeled(
+                15,
+                "spectralAmount",
+                "Spectral Amount",
+                -1.0_f32,
+                1.0_f32,
+                0.0_f32,
+                false,
+            ),
         ],
     })
 }
@@ -1478,11 +1510,11 @@ mod wavetable_osc_pack_tests {
     }
 
     #[test]
-    fn wavetable_osc_prepare_matches_spec_defaults_for_all_14_params() {
+    fn wavetable_osc_prepare_matches_spec_defaults_for_all_16_params() {
         let factory = wavetable_osc_factory();
         let spec = factory.spec();
         assert_eq!(spec.parameters.len(), crate::wavetable_osc::PARAM_COUNT);
-        assert_eq!(spec.parameters.len(), 14);
+        assert_eq!(spec.parameters.len(), 16);
 
         let mut node = factory
             .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
@@ -1500,16 +1532,18 @@ mod wavetable_osc_pack_tests {
                 actual
             );
         }
-        assert!(node.parameter_target(14).is_none());
-        assert!(!node.set_parameter(14, 0.5));
+        assert!(node.parameter_target(16).is_none());
+        assert!(!node.set_parameter(16, 0.5));
         assert!(!node.set_parameter(11, f32::NAN));
         assert!(!node.set_parameter(13, f32::NAN));
+        assert!(!node.set_parameter(14, f32::NAN));
+        assert!(!node.set_parameter(15, f32::NAN));
 
         // Verify widened and appended param bounds & rounding
-        assert!(node.set_parameter(3, 9.0));
-        assert_eq!(node.parameter_target(3), Some(9.0));
+        assert!(node.set_parameter(3, 10.0));
+        assert_eq!(node.parameter_target(3), Some(10.0));
         assert!(node.set_parameter(3, 99.0));
-        assert_eq!(node.parameter_target(3), Some(9.0));
+        assert_eq!(node.parameter_target(3), Some(10.0));
         assert!(node.set_parameter(5, 16.0));
         assert_eq!(node.parameter_target(5), Some(16.0));
         assert!(node.set_parameter(5, 99.0));
@@ -1526,6 +1560,16 @@ mod wavetable_osc_pack_tests {
         assert_eq!(node.parameter_target(13), Some(1.0));
         assert!(node.set_parameter(13, -0.5));
         assert_eq!(node.parameter_target(13), Some(0.0));
+        assert!(node.set_parameter(14, 11.0));
+        assert_eq!(node.parameter_target(14), Some(11.0));
+        assert!(node.set_parameter(14, 99.0));
+        assert_eq!(node.parameter_target(14), Some(11.0));
+        assert!(node.set_parameter(15, -0.75));
+        assert_eq!(node.parameter_target(15), Some(-0.75));
+        assert!(node.set_parameter(15, 2.0));
+        assert_eq!(node.parameter_target(15), Some(1.0));
+        assert!(node.set_parameter(15, -2.0));
+        assert_eq!(node.parameter_target(15), Some(-1.0));
     }
 
     #[test]
@@ -1638,6 +1682,80 @@ mod wavetable_osc_pack_tests {
         assert!(
             reconv_diff < 1e-3,
             "Reconverged unisonBlend must collapse L/R difference: diff={reconv_diff}"
+        );
+    }
+
+    #[test]
+    fn wavetable_osc_stereo_param_spectral_amount_diverges_and_reconverges_click_free() {
+        let factory = wavetable_osc_factory();
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 256)
+            .unwrap();
+
+        assert!(node.set_parameter(0, 0.0)); // BasicShapes
+        assert!(node.set_parameter(1, 220.0));
+        assert!(node.set_parameter(2, 0.5)); // Sawtooth
+        assert!(node.set_parameter(5, 1.0)); // 1 voice
+        assert!(node.set_parameter(10, 1.0)); // unity level
+        assert!(node.set_parameter(14, 7.0)); // LowPass spectral mode
+        assert!(node.set_parameter(15, 0.1));
+        node.reset();
+
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        for _ in 0..4 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let mono_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            mono_diff < 1e-6,
+            "Unsplit spectralAmount must match L/R: diff={mono_diff}"
+        );
+
+        // Split spectralAmount L=0.0 (bright saw) vs R=0.85 (dark lowpass)
+        assert!(node.set_parameter_stereo(15, 0.0, 0.85));
+        let mut split_diff_sq = 0.0f32;
+        let mut prev_r = out_r[127];
+        let mut max_step_r = 0.0f32;
+        for _ in 0..16 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+            for &s in &out_r {
+                max_step_r = max_step_r.max((s - prev_r).abs());
+                prev_r = s;
+            }
+            split_diff_sq += out_l
+                .iter()
+                .zip(out_r.iter())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f32>();
+        }
+        let split_diff_rms = (split_diff_sq / (16.0 * 128.0)).sqrt();
+        assert!(
+            split_diff_rms > 0.1,
+            "Stereo split on spectralAmount must diverge L and R: diff_rms={split_diff_rms}"
+        );
+        assert!(
+            max_step_r < 0.45,
+            "Stereo split transition on spectralAmount caused click: max_step_r={max_step_r}"
+        );
+
+        // Reconverge L and R to equal spectralAmount=0.4
+        assert!(node.set_parameter_stereo(15, 0.4, 0.4));
+        for _ in 0..24 {
+            run_osc_block(node.as_mut(), None, &mut out_l, &mut out_r);
+        }
+        let reconv_diff = out_l
+            .iter()
+            .zip(out_r.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            reconv_diff < 1e-3,
+            "Reconverged spectralAmount must collapse L/R difference: diff={reconv_diff}"
         );
     }
 

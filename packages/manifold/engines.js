@@ -654,11 +654,13 @@ export {
   CHANNEL_STRIP_PRESETS,
   FREQUENCY_SHIFTER_PRESETS,
   TRANSIENT_SHAPER_PRESETS,
+  DYNAMIC_EQ_PRESETS,
   createDynamicsEngine,
   createMultibandDynamicsEngine,
   createChannelStripEngine,
   createFrequencyShifterEngine,
   createTransientShaperEngine,
+  createDynamicEqEngine,
 } from './fx-engines.js';
 
 export {
