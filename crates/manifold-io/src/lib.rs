@@ -13,6 +13,7 @@ pub mod audio;
 pub mod cpal_backend;
 pub mod latency_ping;
 pub mod midi;
+pub mod midi_transport;
 #[cfg(feature = "midir-backend")]
 pub mod midir_backend;
 pub mod presentation;

@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_node::NodeId;
 
+use crate::midi_transport::{MidiTransport, TimedMidiTransport};
+
 /// Maximum number of release events emitted by a single device disconnect:
 /// every note on every channel plus every channel's sustain pedal.
 pub const MAX_DEVICE_DISCONNECT_EVENTS: usize = 16 * 128 + 16;
@@ -176,6 +178,7 @@ struct MidiInputRing {
     slots: Box<[UnsafeCell<RawMidiPacket>]>,
     head: CachePadded<AtomicUsize>,
     tail: CachePadded<AtomicUsize>,
+    dropped: CachePadded<AtomicUsize>,
     mask: usize,
     capacity: usize,
 }
@@ -193,6 +196,20 @@ struct ConsumerMarker(PhantomData<Cell<()>>);
 pub struct MidiInputQueue;
 
 impl MidiInputQueue {
+    /// Return one hardware producer and independent (channel, transport)
+    /// consumers. Each queue is FIFO by capture time. A distant clock cannot
+    /// delay a note, and either queue may fill without blocking the other.
+    /// Unsupported system messages are discarded in this mode.
+    pub fn with_transport(
+        note_capacity: usize,
+        transport_capacity: usize,
+    ) -> (MidiInputProducer, MidiInputConsumer, MidiInputConsumer) {
+        let (mut producer, notes) = Self::new(note_capacity);
+        let (clock, transport) = Self::new(transport_capacity);
+        producer.transport = Some(clock.ring);
+        (producer, notes, transport)
+    }
+
     // Factory returns the disjoint producer/consumer halves rather than Self.
     #[allow(clippy::new_ret_no_self)]
     pub fn new(capacity: usize) -> (MidiInputProducer, MidiInputConsumer) {
@@ -205,12 +222,14 @@ impl MidiInputQueue {
             slots,
             head: CachePadded(AtomicUsize::new(0)),
             tail: CachePadded(AtomicUsize::new(0)),
+            dropped: CachePadded(AtomicUsize::new(0)),
             mask: capacity - 1,
             capacity,
         });
         (
             MidiInputProducer {
                 ring: ring.clone(),
+                transport: None,
                 _marker: ProducerMarker(PhantomData),
             },
             MidiInputConsumer {
@@ -223,11 +242,17 @@ impl MidiInputQueue {
 
 /// Single-producer handle for pushing hardware MIDI packets. `Send + !Sync + !Clone`.
 pub struct MidiInputProducer {
+    transport: Option<Arc<MidiInputRing>>,
     ring: Arc<MidiInputRing>,
     _marker: ProducerMarker,
 }
 
 impl MidiInputProducer {
+    pub fn wants_transport(&self) -> bool {
+        self.transport.is_some()
+    }
+
+    /// Channel queue capacity. Length and fullness also refer to this queue.
     pub fn capacity(&self) -> usize {
         self.ring.capacity
     }
@@ -249,21 +274,28 @@ impl MidiInputProducer {
     /// Push one packet. Returns `Err(packet)` when the ring is full; cursors are
     /// never rewound.
     pub fn try_push(&mut self, packet: RawMidiPacket) -> Result<(), RawMidiPacket> {
-        let tail = self.ring.tail.0.load(Ordering::Relaxed);
-        let head = self.ring.head.0.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= self.ring.capacity {
+        let ring = match &self.transport {
+            Some(transport) if packet.bytes[0] >= 0xf0 => {
+                if MidiTransport::decode(packet).is_none() {
+                    return Ok(());
+                }
+                transport
+            }
+            _ => &self.ring,
+        };
+        let tail = ring.tail.0.load(Ordering::Relaxed);
+        let head = ring.head.0.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) >= ring.capacity {
+            ring.dropped.0.fetch_add(1, Ordering::Relaxed);
             return Err(packet);
         }
-        let index = tail & self.ring.mask;
+        let index = tail & ring.mask;
         // SAFETY: single producer owns this slot until tail is published.
         unsafe {
-            let slot = self.ring.slots.get_unchecked(index).get();
+            let slot = ring.slots.get_unchecked(index).get();
             *slot = packet;
         }
-        self.ring
-            .tail
-            .0
-            .store(tail.wrapping_add(1), Ordering::Release);
+        ring.tail.0.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())
     }
 }
@@ -276,6 +308,12 @@ pub struct MidiInputConsumer {
 }
 
 impl MidiInputConsumer {
+    /// Number of rejected pushes on this lane, modulo usize. An observed
+    /// change on the transport lane can mean a dropped Stop or pointer.
+    pub fn dropped(&self) -> usize {
+        self.ring.dropped.0.load(Ordering::Relaxed)
+    }
+
     pub fn capacity(&self) -> usize {
         self.ring.capacity
     }
@@ -477,45 +515,89 @@ impl MidiBlockAligner {
         block_frames: usize,
         out: &mut [TimedEvent],
     ) -> usize {
+        self.drain_lane::<_, false>(
+            consumer,
+            block_start_ns,
+            block_frames,
+            out,
+            Self::decode_packet,
+            |event| event.offset,
+        )
+    }
+
+    /// Align a dedicated transport lane without modifying note ownership.
+    /// Equal-offset messages retain wire order (e.g. SPP then Continue).
+    pub fn drain_transport_into_block(
+        &mut self,
+        consumer: &mut MidiInputConsumer,
+        block_start_ns: u64,
+        block_frames: usize,
+        out: &mut [TimedMidiTransport],
+    ) -> usize {
+        self.drain_lane::<_, true>(
+            consumer,
+            block_start_ns,
+            block_frames,
+            out,
+            |_, packet, offset| {
+                Some(TimedMidiTransport {
+                    offset,
+                    timestamp_ns: packet.timestamp_ns,
+                    kind: MidiTransport::decode(packet)?,
+                })
+            },
+            |event| event.offset,
+        )
+    }
+
+    fn drain_lane<T, const TRANSPORT: bool>(
+        &mut self,
+        consumer: &mut MidiInputConsumer,
+        block_start_ns: u64,
+        block_frames: usize,
+        out: &mut [T],
+        decode: fn(&mut Self, RawMidiPacket, usize) -> Option<T>,
+        offset_of: fn(&T) -> usize,
+    ) -> usize {
         const MAX_FUTURE_SCHEDULE_NS: i128 = 5_000_000_000;
-        if block_frames == 0 {
+        if block_frames == 0 || out.is_empty() {
             return 0;
         }
         let block_duration_ns =
             (block_frames as i128).saturating_mul(1_000_000_000i128) / (self.sample_rate as i128);
         let max_future_ns = block_duration_ns.saturating_add(MAX_FUTURE_SCHEDULE_NS);
         let mut written = 0usize;
-        while written < out.len() {
+        // One finite snapshot bounds work even while malformed input arrives.
+        for _ in 0..consumer.len() {
+            if written == out.len() {
+                break;
+            }
             let Some(packet) = consumer.try_peek() else {
                 break;
             };
             let relative_ns = self.relative_ns_for_timestamp(packet.timestamp_ns, block_start_ns);
-            if relative_ns > max_future_ns {
-                if consumer.try_pop().is_none() {
-                    break;
-                }
+            // The legacy channel-only queue can still receive system traffic.
+            // Ignore it before checking deadlines to avoid starving notes.
+            if (!TRANSPORT && packet.bytes[0] >= 0xf0) || relative_ns > max_future_ns {
+                consumer.try_pop();
                 continue;
             }
             let frame_offset = ns_to_frames_round(relative_ns, self.sample_rate);
             if frame_offset >= block_frames as i128 {
                 break;
             }
-            let offset = if frame_offset <= 0 {
-                0
-            } else {
-                frame_offset as usize
-            };
+            let offset = frame_offset.max(0) as usize;
             if consumer.try_pop().is_none() {
                 break;
             }
-            if let Some(event) = self.decode_packet(packet, offset) {
+            if let Some(event) = decode(self, packet, offset) {
                 out[written] = event;
                 written += 1;
             }
         }
         for index in 1..written {
             let mut cursor = index;
-            while cursor > 0 && out[cursor - 1].offset > out[cursor].offset {
+            while cursor > 0 && offset_of(&out[cursor - 1]) > offset_of(&out[cursor]) {
                 out.swap(cursor - 1, cursor);
                 cursor -= 1;
             }
