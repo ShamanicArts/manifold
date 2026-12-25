@@ -5693,6 +5693,10 @@ export const PORT_CATALOG = {
       {
         "name": "rear",
         "signal": "audio"
+      },
+      {
+        "name": "centerLfe",
+        "signal": "audio"
       }
     ],
     "parameters": [
@@ -6353,11 +6357,20 @@ export const PORT_CATALOG = {
         "name": "parameter:6",
         "parameter": 6,
         "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
       }
     ],
     "outputs": [
       {
         "name": "gain",
+        "signal": "control"
+      },
+      {
+        "name": "gainDb",
         "signal": "control"
       }
     ],
@@ -6410,6 +6423,13 @@ export const PORT_CATALOG = {
         "id": 6,
         "max": 24.0,
         "min": -24.0
+      },
+      {
+        "default": -115.0,
+        "discrete": false,
+        "id": 7,
+        "max": 0.0,
+        "min": -120.0
       }
     ]
   },

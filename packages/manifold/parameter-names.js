@@ -1273,6 +1273,7 @@ export const PARAMETER_NAMES = {
     4: 'hysteresisDb',
     5: 'rangeDb',
     6: 'makeupDb',
+    7: 'floorDb',
   },
   'hilbert-transform': {
     0: 'phaseDeg',

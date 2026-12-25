@@ -1308,6 +1308,7 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Hysteresis', unit: 'dB' },
       { id: 5, label: 'Range', unit: 'dB' },
       { id: 6, label: 'Makeup', unit: 'dB' },
+      { id: 7, label: 'Floor', unit: 'dB' },
     ],
   },
   'hilbert-transform': {
