@@ -16,6 +16,7 @@ import { autocompletion } from '@codemirror/autocomplete';
 import * as manifoldApi from '@shamanicarts/manifold';
 import { LiveProjectRuntime } from '@shamanicarts/manifold/live-project';
 import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
+import { decodeMidiControl } from '../../packages/manifold/midi-control.js';
 import { mountProjectView } from '@shamanicarts/manifold/ui/project-view';
 
 import manifoldSkillMd from '../../skills/manifold/SKILL.md?raw';
@@ -46,6 +47,8 @@ const btnReset = document.getElementById('btnReset');
 const btnCopy = document.getElementById('btnCopy');
 const btnExport = document.getElementById('btnExport');
 const btnApply = document.getElementById('btnApply');
+const btnMidi = document.getElementById('btnMidi');
+const midiSelect = document.getElementById('midiSelect');
 const btnAudio = document.getElementById('btnAudio');
 const statusBar = document.getElementById('statusBar');
 const statusText = document.getElementById('statusText');
@@ -77,6 +80,155 @@ let fftBuf = new Float32Array(1024);
 let autoApply = true;
 let autoTimer = null;
 let lastAppliedSource = '';
+
+// --- Hardware Web MIDI Input (All ports or selected port, live hot-plug) ---
+let midiAccess = null;
+let midiSelectedId = '__all__';
+const midiBoundPorts = new Set();
+let midiPulseTimer = null;
+
+function pulseMidiLed() {
+  btnMidi?.classList.add('midi-pulse');
+  clearTimeout(midiPulseTimer);
+  midiPulseTimer = setTimeout(() => btnMidi?.classList.remove('midi-pulse'), 90);
+}
+
+function handleHardwareMidiMessage(port, msg) {
+  const event = decodeMidiControl(msg.data, 'midi:' + port.id);
+  if (!event) return;
+  pulseMidiLed();
+  if (!hasMidiInput()) return;
+  const dispatch = async () => {
+    if (!host?.ready) {
+      if (event.type !== 'note-on') return;
+      try {
+        await startAudio();
+      } catch {
+        return;
+      }
+    }
+    await runtime?.request({ operation: 'event.send', event, origin: 'midi' });
+  };
+  void dispatch().catch(() => {});
+}
+
+function unbindMidiPorts() {
+  for (const port of midiBoundPorts) {
+    port.onmidimessage = null;
+  }
+  midiBoundPorts.clear();
+}
+
+function refreshMidiInputs() {
+  if (!midiAccess) return;
+  unbindMidiPorts();
+  const inputs = [...midiAccess.inputs.values()].filter((p) => p.state !== 'disconnected');
+  midiSelect.innerHTML = '';
+  const allOpt = document.createElement('option');
+  allOpt.value = '__all__';
+  allOpt.textContent = inputs.length ? `All MIDI (${inputs.length})` : 'No MIDI inputs';
+  midiSelect.append(allOpt);
+  for (const port of inputs) {
+    const opt = document.createElement('option');
+    opt.value = port.id;
+    opt.textContent = port.name || port.manufacturer || `MIDI ${port.id}`;
+    midiSelect.append(opt);
+  }
+  const offOpt = document.createElement('option');
+  offOpt.value = '__off__';
+  offOpt.textContent = 'Disconnect MIDI';
+  midiSelect.append(offOpt);
+
+  if (midiSelectedId !== '__all__' && midiSelectedId !== '__off__') {
+    if (!inputs.some((p) => p.id === midiSelectedId)) {
+      midiSelectedId = '__all__';
+    }
+  }
+  midiSelect.value = midiSelectedId;
+  midiSelect.hidden = false;
+
+  const activePorts =
+    midiSelectedId === '__off__'
+      ? []
+      : midiSelectedId === '__all__'
+        ? inputs
+        : inputs.filter((p) => p.id === midiSelectedId);
+
+  for (const port of activePorts) {
+    port.onmidimessage = (msg) => handleHardwareMidiMessage(port, msg);
+    midiBoundPorts.add(port);
+    if (port.connection !== 'open' && typeof port.open === 'function') {
+      void port.open().catch(() => {});
+    }
+  }
+  const connected = activePorts.length > 0;
+  btnMidi.classList.toggle('midi-on', connected);
+  btnMidi.classList.toggle('active', connected);
+  btnMidi.title = connected
+    ? `MIDI connected: ${activePorts.map((p) => p.name || p.id).join(', ')}`
+    : inputs.length
+      ? 'MIDI disconnected — pick an input or click MIDI'
+      : 'Web MIDI active — plug in a USB/virtual MIDI controller';
+}
+
+async function connectWebMidi() {
+  if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
+    setStatus('Web MIDI is not supported in this browser (use Chromium/Chrome/Edge)', true);
+    logLine('Web MIDI unavailable (navigator.requestMIDIAccess not supported)', {
+      tag: 'MIDI',
+      cls: 'err',
+    });
+    return;
+  }
+  if (midiAccess) {
+    if (midiSelectedId === '__off__') {
+      midiSelectedId = '__all__';
+      refreshMidiInputs();
+      logLine('Hardware MIDI reconnected (all inputs)', { tag: 'MIDI' });
+    } else {
+      midiSelectedId = '__off__';
+      refreshMidiInputs();
+      logLine('Hardware MIDI disconnected', { tag: 'MIDI', cls: 'dim' });
+    }
+    return;
+  }
+  try {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+    midiSelectedId = '__all__';
+    midiAccess.onstatechange = () => {
+      refreshMidiInputs();
+    };
+    refreshMidiInputs();
+    const names = [...midiBoundPorts].map((p) => p.name || p.id);
+    if (names.length) {
+      logLine(`Web MIDI connected: ${names.join(', ')}`, { tag: 'MIDI' });
+      setStatus(`MIDI connected (${names.length} input${names.length === 1 ? '' : 's'})`);
+    } else {
+      logLine('Web MIDI enabled — waiting for a MIDI controller to connect', {
+        tag: 'MIDI',
+        cls: 'dim',
+      });
+      setStatus('Web MIDI enabled — plug in a MIDI controller');
+    }
+  } catch (err) {
+    setStatus(`Web MIDI access denied: ${err?.message || err}`, true);
+    logLine(`Web MIDI error: ${err?.message || err}`, { tag: 'MIDI', cls: 'err' });
+  }
+}
+
+btnMidi?.addEventListener('click', () => {
+  void connectWebMidi();
+});
+midiSelect?.addEventListener('change', () => {
+  midiSelectedId = midiSelect.value;
+  refreshMidiInputs();
+  if (midiSelectedId === '__off__') {
+    logLine('Hardware MIDI disconnected', { tag: 'MIDI', cls: 'dim' });
+  } else {
+    const names = [...midiBoundPorts].map((p) => p.name || p.id);
+    logLine(`MIDI input: ${names.join(', ') || 'none'}`, { tag: 'MIDI' });
+  }
+});
 const cmdHistory = [];
 let cmdHistoryIdx = -1;
 

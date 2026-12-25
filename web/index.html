@@ -270,6 +270,22 @@
     .scope-meter { display: flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 10.5px; color: var(--quiet); }
     .meter-track { width: 48px; height: 4px; background: var(--line); overflow: hidden; }
     .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--signal), var(--accent) 72%, var(--err)); transition: width 45ms linear; }
+    .midi-dot {
+      display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+      background: var(--faint); margin-right: 5px; vertical-align: 1px;
+      transition: background 80ms ease, box-shadow 80ms ease;
+    }
+    .cmd-btn.midi-on .midi-dot { background: var(--tag-midi); }
+    .cmd-btn.midi-pulse .midi-dot {
+      background: #fff; box-shadow: 0 0 8px var(--tag-midi);
+    }
+    .midi-select {
+      height: 24px; max-width: 170px; padding: 0 6px;
+      border: 1px solid var(--line); border-radius: 2px;
+      background: var(--well); color: var(--ink-bright);
+      font-family: var(--mono); font-size: 10.5px; cursor: pointer; outline: none;
+    }
+    .midi-select:hover, .midi-select:focus { border-color: var(--tag-midi); }
 
     /* Device Face — rendered 100% by @manifold/ui-web/project-view from the Device source! */
     .face-zone {
@@ -411,6 +427,8 @@
                 <span id="dbReadout">-inf dB</span>
               </div>
             </div>
+            <select class="midi-select" id="midiSelect" hidden aria-label="MIDI input device"></select>
+            <button class="cmd-btn" id="btnMidi" type="button" title="Connect hardware MIDI keyboard/controller via Web MIDI"><span class="midi-dot" id="midiDot"></span>MIDI</button>
             <button class="cmd-btn run-btn" id="btnAudio" type="button">&#9654; PLAY</button>
           </div>
         </div>
