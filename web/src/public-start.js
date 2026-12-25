@@ -102,6 +102,26 @@ function showMidiActivity(text, live = true) {
   midiActivity.classList.toggle('live', live);
 }
 
+let audioStartPromise = null;
+let midiWaitingForAudioGesture = false;
+
+function armOneShotAudioUnlock() {
+  if (midiWaitingForAudioGesture) return;
+  midiWaitingForAudioGesture = true;
+  const unlock = () => {
+    midiWaitingForAudioGesture = false;
+    window.removeEventListener('pointerdown', unlock, true);
+    window.removeEventListener('keydown', unlock, true);
+    if (!host?.ready) {
+      void startAudio();
+    } else if (audioCtx?.state === 'suspended') {
+      void audioCtx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener('pointerdown', unlock, true);
+  window.addEventListener('keydown', unlock, true);
+}
+
 function handleHardwareMidiMessage(port, msg) {
   const event = decodeMidiControl(msg.data, 'midi:' + port.id);
   if (!event) return;
@@ -118,15 +138,31 @@ function handleHardwareMidiMessage(port, msg) {
     showMidiActivity(`${label} (FX has no MIDI in)`, false);
     return;
   }
-  showMidiActivity(label, true);
   const dispatch = async () => {
     if (!host?.ready) {
       if (event.type !== 'note-on') return;
-      await startAudio();
+      const started = await startAudio({ timeoutMs: 250 });
+      if (!started) {
+        showMidiActivity(`${label} — click page or ▶ PLAY for audio`, false);
+        armOneShotAudioUnlock();
+        return;
+      }
     }
     if (audioCtx?.state === 'suspended') {
-      await audioCtx.resume();
+      const resumed = await Promise.race([
+        audioCtx
+          .resume()
+          .then(() => audioCtx.state === 'running')
+          .catch(() => false),
+        new Promise((resolve) => setTimeout(() => resolve(false), 150)),
+      ]);
+      if (!resumed) {
+        showMidiActivity(`${label} — click page or ▶ PLAY for audio`, false);
+        armOneShotAudioUnlock();
+        return;
+      }
     }
+    showMidiActivity(label, true);
     await runtime?.request({ operation: 'event.send', event, origin: 'midi' });
   };
   void dispatch().catch((err) => {
@@ -189,10 +225,14 @@ function refreshMidiInputs() {
     }
   }
   const connected = activePorts.length > 0;
+  const shortPortLabel =
+    activePorts.length === 1
+      ? `MIDI: ${(activePorts[0].name || activePorts[0].id).slice(0, 18)}`
+      : `MIDI On (${activePorts.length})`;
   btnMidi.classList.toggle('midi-on', connected);
-  btnMidi.innerHTML = `<span class="midi-dot" id="midiDot"></span>${connected ? 'MIDI On' : 'Connect MIDI'}`;
+  btnMidi.innerHTML = `<span class="midi-dot" id="midiDot"></span>${connected ? shortPortLabel : 'Connect MIDI'}`;
   btnMidi.title = connected
-    ? `MIDI connected: ${activePorts.map((p) => p.name || p.id).join(', ')}`
+    ? `MIDI connected: ${activePorts.map((p) => p.name || p.id).join(', ')} (click to re-scan / unlock audio)`
     : inputs.length
       ? 'MIDI disconnected — pick an input or click Connect MIDI'
       : 'Web MIDI active — plug in a USB/virtual MIDI controller';
@@ -206,31 +246,39 @@ function refreshMidiInputs() {
   );
 }
 
-async function connectWebMidi() {
+async function connectWebMidi({ silent = false, fromUserGesture = true } = {}) {
   if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
-    setStatus('Web MIDI is not supported in this browser (use Chromium/Chrome/Edge)', true);
+    if (!silent) {
+      setStatus('Web MIDI is not supported in this browser (use Chromium/Chrome/Edge)', true);
+      logLine('Web MIDI unavailable (navigator.requestMIDIAccess not supported)', {
+        tag: 'MIDI',
+        cls: 'err',
+      });
+    }
     showMidiActivity('unsupported browser', false);
-    logLine('Web MIDI unavailable (navigator.requestMIDIAccess not supported)', {
-      tag: 'MIDI',
-      cls: 'err',
-    });
     return;
   }
-  // Clicking Connect MIDI is a user gesture — unlock Web Audio too so hardware keys sound right away!
-  if (!host?.ready) {
-    void startAudio().catch(() => {});
-  } else if (audioCtx?.state === 'suspended') {
-    void audioCtx.resume().catch(() => {});
+  if (fromUserGesture) {
+    // Clicking Connect MIDI is a user gesture — unlock Web Audio too so hardware keys sound right away!
+    if (!host?.ready) {
+      void startAudio().catch(() => {});
+    } else if (audioCtx?.state === 'suspended') {
+      void audioCtx.resume().catch(() => {});
+    }
   }
   if (midiAccess) {
     if (midiSelectedId === '__off__') {
       midiSelectedId = '__all__';
-      refreshMidiInputs();
-      logLine('Hardware MIDI reconnected (all inputs)', { tag: 'MIDI' });
-    } else {
-      midiSelectedId = '__off__';
-      refreshMidiInputs();
-      logLine('Hardware MIDI disconnected', { tag: 'MIDI', cls: 'dim' });
+    }
+    refreshMidiInputs();
+    const names = [...midiBoundPorts].map((p) => p.name || p.id);
+    if (!silent) {
+      logLine(
+        names.length
+          ? `Hardware MIDI live: ${names.join(', ')}`
+          : 'Web MIDI active — no MIDI inputs detected yet',
+        { tag: 'MIDI', cls: names.length ? '' : 'dim' },
+      );
     }
     return;
   }
@@ -244,8 +292,9 @@ async function connectWebMidi() {
     const names = [...midiBoundPorts].map((p) => p.name || p.id);
     if (names.length) {
       logLine(`Web MIDI connected: ${names.join(', ')}`, { tag: 'MIDI' });
-      setStatus(`MIDI connected (${names.length} input${names.length === 1 ? '' : 's'})`);
-    } else {
+      if (!silent)
+        setStatus(`MIDI connected (${names.length} input${names.length === 1 ? '' : 's'})`);
+    } else if (!silent) {
       logLine('Web MIDI enabled — waiting for a MIDI controller to connect', {
         tag: 'MIDI',
         cls: 'dim',
@@ -253,14 +302,16 @@ async function connectWebMidi() {
       setStatus('Web MIDI enabled — plug in a MIDI controller');
     }
   } catch (err) {
-    setStatus(`Web MIDI access denied: ${err?.message || err}`, true);
-    showMidiActivity('access denied', false);
-    logLine(`Web MIDI error: ${err?.message || err}`, { tag: 'MIDI', cls: 'err' });
+    if (!silent) {
+      setStatus(`Web MIDI access denied: ${err?.message || err}`, true);
+      showMidiActivity('access denied', false);
+      logLine(`Web MIDI error: ${err?.message || err}`, { tag: 'MIDI', cls: 'err' });
+    }
   }
 }
 
 btnMidi?.addEventListener('click', () => {
-  void connectWebMidi();
+  void connectWebMidi({ silent: false, fromUserGesture: true });
 });
 midiSelect?.addEventListener('change', () => {
   midiSelectedId = midiSelect.value;
@@ -747,7 +798,7 @@ async function applySource(source, { quiet = false } = {}) {
   }
 }
 
-async function mountHost() {
+async function mountHost({ timeoutMs = 0 } = {}) {
   if (!audioCtx) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioCtx({ latencyHint: 'interactive' });
@@ -756,7 +807,20 @@ async function mountHost() {
     analyser.smoothingTimeConstant = 0.78;
     fftBuf = new Float32Array(analyser.frequencyBinCount);
   }
-  if (audioCtx.state === 'suspended') await audioCtx.resume();
+  if (audioCtx.state === 'suspended') {
+    if (timeoutMs > 0) {
+      const resumed = await Promise.race([
+        audioCtx
+          .resume()
+          .then(() => audioCtx.state === 'running')
+          .catch(() => false),
+        new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+      ]);
+      if (!resumed) return false;
+    } else {
+      await audioCtx.resume();
+    }
+  }
   host = new BrowserGraphHost(audioCtx, { execution: 'prepared' });
   await host.prepare(runtime.project);
   host.connectOutput('audio', analyser);
@@ -764,16 +828,27 @@ async function mountHost() {
   btnAudio.textContent = '■ STOP';
   btnAudio.classList.add('live');
   scopeBadge.textContent = `${(audioCtx.sampleRate / 1000).toFixed(0)} kHz`;
+  return true;
 }
 
-async function startAudio() {
-  try {
-    await mountHost();
-    logLine(`manifold.wasm active @ ${audioCtx.sampleRate} Hz`, { tag: 'WASM' });
-    setStatus(`Running inside manifold.wasm (${audioCtx.sampleRate} Hz)`);
-  } catch (err) {
-    setStatus(err?.message || String(err), true);
-  }
+async function startAudio({ timeoutMs = 0 } = {}) {
+  if (host?.ready) return true;
+  if (audioStartPromise) return audioStartPromise;
+  audioStartPromise = (async () => {
+    try {
+      const ok = await mountHost({ timeoutMs });
+      if (!ok) return false;
+      logLine(`manifold.wasm active @ ${audioCtx.sampleRate} Hz`, { tag: 'WASM' });
+      setStatus(`Running inside manifold.wasm (${audioCtx.sampleRate} Hz)`);
+      return true;
+    } catch (err) {
+      setStatus(err?.message || String(err), true);
+      return false;
+    } finally {
+      audioStartPromise = null;
+    }
+  })();
+  return audioStartPromise;
 }
 
 async function stopAudio() {
@@ -1327,6 +1402,8 @@ btnAuto.addEventListener('click', () => {
 btnReset.addEventListener('click', () => {
   setSource(activePreset.source);
   void applySource(activePreset.source);
+  // Auto-connect hardware Web MIDI on startup (matching standalone Manifold VST shells)
+  void connectWebMidi({ silent: true, fromUserGesture: false });
 });
 
 btnCopy.addEventListener('click', async () => {
@@ -1425,6 +1502,8 @@ logLine(
   { cls: 'dim' },
 );
 void applySource(activePreset.source);
+// Auto-connect hardware Web MIDI on startup (matching standalone Manifold VST shells)
+void connectWebMidi({ silent: true, fromUserGesture: false });
 
 // Calibrated Dual Oscilloscope + Log-FFT Spectrum
 function drawScope() {

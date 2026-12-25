@@ -102,9 +102,9 @@ const voice = synth.add('voice', voiceSynth);
 const filter = synth.add('filter', lowPassFilter);
 const delay = synth.add('delay', stereoDelay);
 
-voice.configure({ waveform: 1, attack: 0.01, decay: 0.25, sustain: 0.4, release: 0.35, level: 0.25 });
+voice.configure({ waveform: 'Saw', attack: 0.01, decay: 0.25, sustain: 0.4, release: 0.35, level: 0.25 });
 filter.configure({ cutoff: 2400, resonance: 0.5 });
-delay.configure({ leftTimeMs: 250, rightTimeMs: 375, feedback: 0.35, mix: 0.28, pingPong: 1 });
+delay.configure({ leftTimeMs: 250, rightTimeMs: 375, feedback: 0.35, mix: 0.28, pingPong: 'On' });
 
 export const cutoff = synth.control('cutoff', filter.parameters.cutoff, {
   label: 'Cutoff', min: 120, max: 12000, default: 2400, unit: 'Hz', group: 'Tone',
@@ -127,6 +127,7 @@ synth.present((ui, live) => {
   ui.control(resonance);
   ui.label(\`\${Math.round(live.value(cutoff))} Hz\`, { group: 'Tone' });
   ui.control(delayMix);
+  ui.keyboard({ id: 'keys', firstNote: 48, noteCount: 25, group: 'Play' });
 });
 
 export default synth;
@@ -135,8 +136,8 @@ export default synth;
 
 const fx = createEffect({ id: '${name}', name: '${name}' });
 const driveNode = fx.add('drive', distortion).configure({ drive: 3.5, wetMix: 1, output: 0.85 });
-const filter = fx.add('filter', modulatedSvf).configure({ mode: 0, cutoff: 1400, resonance: 0.55, cvDepthHz: 1800 });
-const mod = fx.add('lfo', lfo).configure({ waveform: 0, rate: 1.5 });
+const filter = fx.add('filter', modulatedSvf).configure({ mode: 'Lowpass', cutoff: 1400, resonance: 0.55, cvDepthHz: 1800 });
+const mod = fx.add('lfo', lfo).configure({ waveform: 'Sine', rate: 1.5 });
 const blend = fx.add('blend', crossfader).configure({ position: 0.6, wetMix: 1 });
 
 export const drive = fx.control('drive', driveNode.parameters.drive, { label: 'Drive', min: 1, max: 20, default: 3.5, group: 'Tone' });
@@ -198,6 +199,11 @@ export default fx;
     "@shamanicarts/manifold/ui/slider": "/node_modules/@shamanicarts/manifold/ui/compact-slider.js",
     "@shamanicarts/manifold/ui/dropdown": "/node_modules/@shamanicarts/manifold/ui/dropdown.js",
     "@shamanicarts/manifold/ui/scope-widgets": "/node_modules/@shamanicarts/manifold/ui/scope-widgets.js",
+    "@shamanicarts/manifold/ui/workflow-widgets": "/node_modules/@shamanicarts/manifold/ui/workflow-widgets.js",
+    "@shamanicarts/manifold/ui/value-controls": "/node_modules/@shamanicarts/manifold/ui/value-controls.js",
+    "@shamanicarts/manifold/ui/overlays": "/node_modules/@shamanicarts/manifold/ui/overlays.js",
+    "@shamanicarts/manifold/ui/layout-primitives": "/node_modules/@shamanicarts/manifold/ui/layout-primitives.js",
+    "@shamanicarts/manifold/ui/control-styles": "/node_modules/@shamanicarts/manifold/ui/control-styles.js",
     "@shamanicarts/manifold/": "/node_modules/@shamanicarts/manifold/"
   }
 }`;
@@ -237,19 +243,14 @@ import { startEffect } from '@shamanicarts/manifold/browser';
 import {
   applyTheme,
   createBindings,
-  listThemes,
   mountButton,
-  mountDropdown,
   mountRack,
+  mountThemeSwitcher,
 } from '@shamanicarts/manifold/ui';
 
 applyTheme(document.documentElement, 'manifold-slate');
-const themes = listThemes();
-mountDropdown(document.getElementById('themeSlot'), {
-  label: 'Theme',
-  options: themes.map((t) => ({ label: t.name, value: t.id })),
-  value: 'manifold-slate',
-  onChange: (id) => applyTheme(document.documentElement, String(id)),
+mountThemeSwitcher(document.getElementById('themeSlot'), {
+  active: 'manifold-slate',
 });
 
 const statusEl = document.getElementById('status');
@@ -339,7 +340,8 @@ ${importMapJson}
     <span class="mf-status" id="status">Idle</span>
     <span class="mf-spacer"></span>
     <span class="mf-card-meta" id="mode"></span>
-    <div id="themeSlot" style="width: 152px;"></div>
+    ${isInst ? '<button type="button" class="mf-btn" id="midiStatus" title="Click to connect Web MIDI controller">MIDI</button>' : ''}
+    <div id="themeSlot" style="width: 172px;"></div>
     <div id="startSlot" style="width: 112px;"></div>
   </header>
 
@@ -365,21 +367,16 @@ import { ${isInst ? 'startInstrument' : 'startEffect'} } from '@shamanicarts/man
 import {
   MANIFOLD_PALETTE,
   applyTheme,
-  listThemes,
   mountButton,
   mountDeviceView,
-  mountDropdown,
   mountOscilloscope,
   mountSettingsPanel,
+  mountThemeSwitcher,
 } from '@shamanicarts/manifold/ui';
 
 applyTheme(document.documentElement, 'manifold-slate');
-const themes = listThemes();
-mountDropdown(document.getElementById('themeSlot'), {
-  label: 'Theme',
-  options: themes.map((t) => ({ label: t.name, value: t.id })),
-  value: 'manifold-slate',
-  onChange: (id) => applyTheme(document.documentElement, String(id)),
+mountThemeSwitcher(document.getElementById('themeSlot'), {
+  active: 'manifold-slate',
 });
 
 const statusEl = document.getElementById('status');
@@ -400,6 +397,64 @@ const sessionSettings = mountSettingsPanel(document.getElementById('sessionSetti
 });
 
 let ctx = null, player = null, view = null, analyser = null, stopSrc = null, scopeBuf = null;
+${
+  isInst
+    ? `const midiBtn = document.getElementById('midiStatus');
+const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const fmtNote = (n) => NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
+let midiAccess = null;
+const boundMidi = new Set();
+function updateMidiBadge() {
+  if (!midiBtn) return;
+  const names = midiAccess ? [...midiAccess.inputs.values()].filter((p) => p.state === 'connected').map((p) => p.name || p.id) : [];
+  midiBtn.textContent = names.length ? 'MIDI · ' + names[0].slice(0, 16) : (midiAccess ? 'MIDI Ready' : 'MIDI');
+  midiBtn.title = names.length ? 'Connected: ' + names.join(', ') : 'Click to connect Web MIDI controller';
+}
+function bindMidiInput(input) {
+  if (boundMidi.has(input.id)) return;
+  boundMidi.add(input.id);
+  input.onmidimessage = (ev) => {
+    const d = ev.data;
+    if (!d || d.length < 2) return;
+    const type = d[0] & 0xf0, ch = d[0] & 0x0f, d1 = d[1], d2 = d[2] ?? 0;
+    if (type === 0x90 && d2 > 0) {
+      if (midiBtn) midiBtn.textContent = 'MIDI · ' + fmtNote(d1);
+      if (player) player.noteOn?.(d1, d2, ch)?.catch(() => {});
+      else statusEl.textContent = 'MIDI ' + fmtNote(d1) + ' — press Start audio';
+    } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
+      player?.noteOff?.(d1, ch)?.catch(() => {});
+    } else if (type === 0xe0) {
+      player?.pitchBend?.(d1 | (d2 << 7), ch)?.catch(() => {});
+    } else if (type === 0xb0) {
+      if (d1 === 120 || d1 === 123) player?.allNotesOff?.(ch)?.catch(() => {});
+      else player?.controlChange?.(d1, d2, ch)?.catch(() => {});
+    }
+  };
+}
+async function requestHardwareMidi() {
+  if (!navigator.requestMIDIAccess) {
+    if (midiBtn) midiBtn.textContent = 'MIDI Off';
+    return;
+  }
+  try {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+    for (const input of midiAccess.inputs.values()) bindMidiInput(input);
+    midiAccess.onstatechange = (ev) => {
+      if (ev.port?.type === 'input' && ev.port.state === 'connected') bindMidiInput(ev.port);
+      updateMidiBadge();
+    };
+    updateMidiBadge();
+  } catch {
+    if (midiBtn) midiBtn.textContent = 'MIDI';
+  }
+}
+midiBtn?.addEventListener('click', () => {
+  void requestHardwareMidi();
+  if (!player) startBtn?.element?.click?.();
+});
+void requestHardwareMidi();`
+    : ''
+}
 
 function tickScope() {
   if (analyser && sessionSettings.get('scopeMode') !== 1) {

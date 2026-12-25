@@ -65,7 +65,8 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
     },
   };
   const uiHead = hasUiWeb
-    ? `<link rel="stylesheet" href="/__manifold/ui/project-view.css">`
+    ? `<link rel="stylesheet" href="/__manifold/ui/manifold-ui.css">
+<link rel="stylesheet" href="/__manifold/ui/project-view.css">`
     : `<style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: #0b1120; color: #dae1f0; }
@@ -103,7 +104,8 @@ ${uiHead}
     <span class="mf-status" id="status">Idle</span>
     <span class="mf-spacer"></span>
     <span class="mf-card-meta" id="mode"></span>
-    ${hasUiWeb ? '<div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
+    ${hasMidiIn ? '<button type="button" class="mf-btn" id="midiStatus" title="Click to connect Web MIDI controller">MIDI</button>' : ''}
+    ${hasUiWeb ? '<div id="themeSlot" style="width: 172px;"></div><div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
   </header>
   <main class="mf-main">
     ${hasUiWeb && hasAudioIn ? '<div id="auditionHost"></div>' : ''}
@@ -116,13 +118,17 @@ ${uiHead}
 <script type="module">
 import mod from ${JSON.stringify(moduleRelUrl)};
 import { startEffect, startInstrument } from '@shamanicarts/manifold/browser';
-${hasUiWeb ? "import { mountAuditionBar, mountButton, mountDeviceView } from '@shamanicarts/manifold/ui';" : ''}
+${hasUiWeb ? "import { applyTheme, mountAuditionBar, mountButton, mountDeviceView, mountThemeSwitcher } from '@shamanicarts/manifold/ui';" : ''}
 const device = mod;
 const specs = ${JSON.stringify(controls)};
 const hasAudioIn = ${JSON.stringify(hasAudioIn)};
 const hasMidiIn = ${JSON.stringify(hasMidiIn)};
 const isInst = ${JSON.stringify(isInst)};
 const hasUiWeb = ${JSON.stringify(hasUiWeb)};
+if (hasUiWeb) {
+  applyTheme(document.documentElement, 'manifold-slate');
+  mountThemeSwitcher(document.getElementById('themeSlot'), { active: 'manifold-slate' });
+}
 document.getElementById('mode').textContent = window.crossOriginIsolated ? 'prepared · SAB' : 'worklet';
 let ctx = null, player = null, view = null, analyser = null, stopSrc = null, wetGain = null, dryBypassGain = null;
 const auditionBar = hasUiWeb && hasAudioIn
@@ -277,6 +283,63 @@ if (hasUiWeb) {
   toggleBtn = mountButton(document.getElementById('toggleSlot'), { label: 'Start audio', variant: 'run', onClick: toggleAudio });
 } else {
   document.getElementById('toggle').onclick = toggleAudio;
+}
+
+if (hasMidiIn) {
+  const midiBtn = document.getElementById('midiStatus');
+  const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const fmtNote = (n) => NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
+  let midiAccess = null;
+  const boundMidi = new Set();
+  const updateMidiBadge = () => {
+    if (!midiBtn) return;
+    const names = midiAccess ? [...midiAccess.inputs.values()].filter((p) => p.state === 'connected').map((p) => p.name || p.id) : [];
+    midiBtn.textContent = names.length ? 'MIDI · ' + names[0].slice(0, 16) : (midiAccess ? 'MIDI Ready' : 'MIDI');
+    midiBtn.title = names.length ? 'Connected: ' + names.join(', ') : 'Click to connect Web MIDI controller';
+  };
+  const bindMidiInput = (input) => {
+    if (boundMidi.has(input.id)) return;
+    boundMidi.add(input.id);
+    input.onmidimessage = (ev) => {
+      const d = ev.data;
+      if (!d || d.length < 2) return;
+      const type = d[0] & 0xf0, ch = d[0] & 0x0f, d1 = d[1], d2 = d[2] ?? 0;
+      if (type === 0x90 && d2 > 0) {
+        if (midiBtn) midiBtn.textContent = 'MIDI · ' + fmtNote(d1);
+        if (player) player.noteOn?.(d1, d2, ch)?.catch(() => {});
+        else status.textContent = 'MIDI ' + fmtNote(d1) + ' — press Start audio';
+      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
+        player?.noteOff?.(d1, ch)?.catch(() => {});
+      } else if (type === 0xe0) {
+        player?.pitchBend?.(d1 | (d2 << 7), ch)?.catch(() => {});
+      } else if (type === 0xb0) {
+        if (d1 === 120 || d1 === 123) player?.allNotesOff?.(ch)?.catch(() => {});
+        else player?.controlChange?.(d1, d2, ch)?.catch(() => {});
+      }
+    };
+  };
+  const requestHardwareMidi = async () => {
+    if (!navigator.requestMIDIAccess) {
+      if (midiBtn) midiBtn.textContent = 'MIDI Off';
+      return;
+    }
+    try {
+      midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+      for (const input of midiAccess.inputs.values()) bindMidiInput(input);
+      midiAccess.onstatechange = (ev) => {
+        if (ev.port?.type === 'input' && ev.port.state === 'connected') bindMidiInput(ev.port);
+        updateMidiBadge();
+      };
+      updateMidiBadge();
+    } catch {
+      if (midiBtn) midiBtn.textContent = 'MIDI';
+    }
+  };
+  midiBtn?.addEventListener('click', () => {
+    void requestHardwareMidi();
+    if (!player) void toggleAudio();
+  });
+  void requestHardwareMidi();
 }
 </script>
 </body>
