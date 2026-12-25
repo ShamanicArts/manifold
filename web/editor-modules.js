@@ -26,6 +26,10 @@ const bind = mod(() => import('@shamanicarts/manifold/ui/bind'));
 const styles = mod(() => import('@shamanicarts/manifold/ui/styles'));
 const icons = mod(() => import('@shamanicarts/manifold/ui/icons'));
 const a11y = mod(() => import('@shamanicarts/manifold/ui/a11y'));
+const contextMenu = mod(() => import('@shamanicarts/manifold/ui/context-menu'));
+const pieDial = mod(() => import('@shamanicarts/manifold/ui/pie-dial'));
+const modSession = mod(() => import('@shamanicarts/manifold/ui/mod-session'));
+const pieModOverlay = mod(() => import('@shamanicarts/manifold/ui/pie-mod-overlay'));
 
 export const editorModules = {
   three: { version: web.dependencies.three, load: () => import('three') },
@@ -52,4 +56,8 @@ export const editorModules = {
   '@shamanicarts/manifold/ui/styles': styles,
   '@shamanicarts/manifold/ui/icons': icons,
   '@shamanicarts/manifold/ui/a11y': a11y,
+  '@shamanicarts/manifold/ui/context-menu': contextMenu,
+  '@shamanicarts/manifold/ui/pie-dial': pieDial,
+  '@shamanicarts/manifold/ui/mod-session': modSession,
+  '@shamanicarts/manifold/ui/pie-mod-overlay': pieModOverlay,
 };

@@ -734,6 +734,7 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   webView(view: {
     readonly source: string;
     readonly dependencies?: Readonly<Record<string, string>>;
+    readonly width?: number;
     readonly height?: number;
     readonly role?: string;
     readonly layout?: readonly unknown[];

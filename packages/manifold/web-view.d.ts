@@ -14,6 +14,7 @@ export interface WebView {
   version: 1;
   source: string;
   dependencies: Record<string, string>;
+  width?: number;
   height?: number;
   role?: 'visual' | 'instrument';
   layout?: PresentationControl[];

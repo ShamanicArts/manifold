@@ -279,14 +279,33 @@ pub fn estimate_view_size(view: &[Value], has_header: bool) -> (u32, u32) {
 }
 
 /// Compute a content-fitted initial logical `(width, height)` for an exported
-/// native egui face, or `(WIDTH, HEIGHT)` for Studio / WebView faces.
+/// native egui face, or the authored `presentation.webView.{width,height}`
+/// dimensions (clamped to `MIN..MAX`, falling back to `WIDTH x HEIGHT`) for
+/// WebView faces.
 pub fn preferred_size(editor_json: &[u8], native: bool) -> (u32, u32) {
-    if !native || editor_json.is_empty() {
+    if editor_json.is_empty() {
         return (WIDTH, HEIGHT);
     }
     let Ok(device) = serde_json::from_slice::<Value>(editor_json) else {
         return (WIDTH, HEIGHT);
     };
+    if !native {
+        let wv = &device["presentation"]["webView"];
+        if wv.is_object() {
+            let w = wv["width"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| (v.round() as u32).clamp(MIN_WIDTH, MAX_WIDTH))
+                .unwrap_or(WIDTH);
+            let h = wv["height"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| (v.round() as u32).clamp(MIN_HEIGHT, MAX_HEIGHT))
+                .unwrap_or(HEIGHT);
+            return (w, h);
+        }
+        return (WIDTH, HEIGHT);
+    }
     if let Some(view) = device["presentation"]["view"].as_array() {
         return estimate_view_size(view, true);
     }
@@ -1549,5 +1568,36 @@ mod tests {
         assert_eq!(classic.assets, sibling_assets);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preferred_size_reads_authored_webview_dimensions_and_clamps() {
+        let authored = serde_json::to_vec(&json!({
+            "presentation": {
+                "webView": { "version": 1, "width": 1440, "height": 900 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(preferred_size(&authored, false), (1440, 900));
+
+        let height_only = serde_json::to_vec(&json!({
+            "presentation": {
+                "webView": { "version": 1, "height": 860 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(preferred_size(&height_only, false), (WIDTH, 860));
+
+        let out_of_bounds = serde_json::to_vec(&json!({
+            "presentation": {
+                "webView": { "version": 1, "width": 9999, "height": 50 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            preferred_size(&out_of_bounds, false),
+            (MAX_WIDTH, MIN_HEIGHT)
+        );
+        assert_eq!(preferred_size(b"{}", false), (WIDTH, HEIGHT));
     }
 }

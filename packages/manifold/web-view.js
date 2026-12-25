@@ -21,8 +21,11 @@ export function validateWebView(value) {
       throw new Error(`Declare the web view dependency ${node.source.value}`);
   }
   const height = value.height ?? 300;
-  if (!Number.isFinite(height) || height < 160 || height > 800)
-    throw new Error('Web view height must be between 160 and 800 pixels');
+  if (!Number.isFinite(height) || height < 160 || height > 1600)
+    throw new Error('Web view height must be between 160 and 1600 pixels');
+  const width = value.width;
+  if (width !== undefined && (!Number.isFinite(width) || width < 320 || width > 2560))
+    throw new Error('Web view width must be between 320 and 2560 pixels');
   const role = value.role ?? 'visual';
   if (!['visual', 'instrument'].includes(role)) throw new Error('Unknown web view role');
   const layout = value.layout ?? [];
@@ -64,6 +67,7 @@ export function validateWebView(value) {
     version: 1,
     source: value.source,
     dependencies: { ...dependencies },
+    ...(width !== undefined ? { width } : {}),
     height,
     ...(value.role ? { role } : {}),
     ...(value.layout
