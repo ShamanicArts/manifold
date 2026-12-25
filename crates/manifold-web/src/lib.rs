@@ -569,6 +569,12 @@ fn midi_trace_field(entry: manifold_core::graph::MidiTraceEntry, field: u32) -> 
             expression_id,
             ..
         } => (8, channel as u32, note as u32, expression_id),
+        EventKind::NoteExpressionId {
+            channel,
+            note,
+            expression_id,
+            ..
+        } => (12, channel as u32, note as u32, expression_id),
         _ => (u32::MAX, 0, 0, 0),
     };
     match field {
@@ -711,7 +717,9 @@ pub extern "C" fn manifold_event_push(
     })
 }
 
-/// `value_bits` carries an IEEE-754 f32 for kind 5; MIDI kinds ignore it.
+/// Kinds 9–12 share the typed manifold-node-v1 codec. Kind 12 packs
+/// channel | (note << 8) in the first word, expression ID in the second,
+/// note ID in the third. `value_bits` is IEEE-754 f32 for kinds 5, 8, 9, 12.
 fn decode_graph_event(
     kind: u32,
     channel: u32,
@@ -720,6 +728,33 @@ fn decode_graph_event(
     value_bits: u32,
 ) -> Option<EventKind> {
     Some(match kind {
+        9 if channel <= 15 && note <= 127 => {
+            return manifold_core::node_abi::decode_event(
+                kind,
+                channel,
+                note,
+                velocity,
+                f32::from_bits(value_bits),
+            );
+        }
+        10 if (channel <= 15 || channel == 255) && (note <= 127 || note == 255) => {
+            return manifold_core::node_abi::decode_event(
+                kind,
+                channel,
+                note,
+                velocity,
+                f32::from_bits(value_bits),
+            );
+        }
+        11 | 12 => {
+            return manifold_core::node_abi::decode_event(
+                kind,
+                channel,
+                note,
+                velocity,
+                f32::from_bits(value_bits),
+            );
+        }
         0 if channel <= 15 && note <= 127 && velocity <= 127 => EventKind::NoteOn {
             channel: channel as u8,
             note: note as u8,

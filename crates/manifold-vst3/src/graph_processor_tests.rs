@@ -2782,6 +2782,72 @@ fn vst3_midi_output_emits_note_on_id_note_off_id_and_panic() {
         assert_eq!(events[3].sampleOffset, 20);
         assert_eq!(events[3].__field0.midiCCOut.controlNumber, 123);
     }
+    drop(events);
+    recorded.0.lock().unwrap().clear();
+    // Exercise the VST3 input conversion too. A pair of overlapping IDs
+    // must survive a note-scoped tuning change (0.55 = +12 semitones).
+    let mut on: Event = unsafe { std::mem::zeroed() };
+    on.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+    on.__field0.noteOn = NoteOnEvent {
+        channel: 1,
+        pitch: 61,
+        tuning: 0.0,
+        velocity: 0.75,
+        length: 0,
+        noteId: 3001,
+    };
+    let mut second = on;
+    second.sampleOffset = 3;
+    second.__field0.noteOn.noteId = 3002;
+    let mut gesture: Event = unsafe { std::mem::zeroed() };
+    gesture.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
+    gesture.sampleOffset = 19;
+    gesture.__field0.noteExpressionValue = NoteExpressionValueEvent {
+        typeId: 2,
+        noteId: 3002,
+        value: 0.55,
+    };
+    let mut off: Event = unsafe { std::mem::zeroed() };
+    off.sampleOffset = 41;
+    off.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+    off.__field0.noteOff = NoteOffEvent {
+        channel: 1,
+        pitch: 61,
+        tuning: 0.0,
+        velocity: 0.0,
+        noteId: 3001,
+    };
+    let input = ComWrapper::new(TestEvents(vec![on, second, gesture, off]))
+        .to_com_ptr::<IEventList>()
+        .unwrap();
+    rt.events.clear();
+    assert!(unsafe { collect_events(input.as_ptr(), 64, rt) });
+    assert!(matches!(rt.events[2].kind,EventKind::NoteExpressionId{
+        expression_id:2, note_id:3002, value, .. } if (value-12.).abs()<1e-9));
+    rt.prepared
+        .processor
+        .process(manifold_native::AudioBlock {
+            main: Some([&silence, &silence]),
+            sidechain: None,
+            output: [&mut out_l, &mut out_r],
+            events: &rt.events,
+        })
+        .unwrap();
+    unsafe { emit_vst3_midi_output_events(out_ptr.as_ptr(), rt) };
+    let events = recorded.0.lock().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        events[2].r#type,
+        Event_::EventTypes_::kNoteExpressionValueEvent as u16
+    );
+    assert_eq!(events[2].sampleOffset, 19);
+    unsafe {
+        assert_eq!(events[0].__field0.noteOn.noteId, 3001);
+        assert_eq!(events[1].__field0.noteOn.noteId, 3002);
+        assert_eq!(events[2].__field0.noteExpressionValue.noteId, 3002);
+        assert!((events[2].__field0.noteExpressionValue.value - 0.55).abs() < 1e-10);
+        assert_eq!(events[3].__field0.noteOff.noteId, 3001);
+    }
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 }
 

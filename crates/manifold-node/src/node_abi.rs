@@ -766,6 +766,21 @@ pub fn encode_event(event: EventKind) -> (u32, u32, u32, u32, f32) {
             u32::from(pressure),
             0.0,
         ),
+        // Extension tag 12 keeps all v1 fields and tags unchanged. The
+        // address is two bytes. IDs travel in integer lanes, never as f32.
+        EventKind::NoteExpressionId {
+            channel,
+            note,
+            note_id,
+            expression_id,
+            value,
+        } => (
+            12,
+            u32::from(channel) | (u32::from(note) << 8),
+            expression_id,
+            note_id as u32,
+            value as f32,
+        ),
         EventKind::NoteExpression {
             channel,
             note,
@@ -805,6 +820,16 @@ pub fn decode_event(kind: u32, a: u32, b: u32, c: u32, value: f32) -> Option<Eve
             note_id: c as i32,
         }),
         11 => Some(EventKind::Panic),
+        12 if a <= u32::from(u16::MAX) => {
+            let event = EventKind::NoteExpressionId {
+                channel: a as u8,
+                note: (a >> 8) as u8,
+                note_id: c as i32,
+                expression_id: b,
+                value: f64::from(value),
+            };
+            event.is_valid().then_some(event)
+        }
         3 => Some(EventKind::PitchBend {
             channel: u8::try_from(a).ok()?,
             value: u16::try_from(b).ok()?,

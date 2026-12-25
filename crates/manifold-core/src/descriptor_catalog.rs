@@ -661,20 +661,27 @@ fn describe_core_kind(type_id: &str, engine_version: &str, kind: &NodeKind) -> N
         NodeKind::MidiInput | NodeKind::MidiOutput | NodeKind::MidiVelocityMapper { .. } => {
             NodeCapabilities {
                 supports_note_occurrence_id: true,
+                supports_note_expression_id: true,
                 supports_panic: true,
                 supports_note_expression: true,
                 supports_poly_pressure: true,
                 ..NodeCapabilities::NONE
             }
         }
-        NodeKind::MidiTranspose { .. }
+        NodeKind::MidiChannelSplit { .. }
+        | NodeKind::MidiNoteSplit { .. }
+        | NodeKind::MidiTranspose { .. }
         | NodeKind::MidiNoteFilter { .. }
         | NodeKind::MidiScaleQuantizer { .. } => NodeCapabilities {
             supports_note_occurrence_id: true,
+            supports_note_expression_id: true,
             supports_panic: true,
             ..NodeCapabilities::NONE
         },
         NodeKind::VoiceSynth | NodeKind::VoiceAllocator { .. } => NodeCapabilities {
+            supports_note_occurrence_id: true,
+            supports_note_expression_id: true,
+            supports_panic: true,
             supports_note_expression: true,
             supports_poly_pressure: true,
             ..NodeCapabilities::NONE
@@ -804,6 +811,7 @@ mod tests {
             transpose.capabilities,
             NodeCapabilities {
                 supports_note_occurrence_id: true,
+                supports_note_expression_id: true,
                 supports_panic: true,
                 ..NodeCapabilities::NONE
             }
@@ -847,12 +855,14 @@ mod tests {
             crate::custom_node::EventNegotiation::Unsupported
         );
 
-        // VoiceSynth supports per-note expression and poly pressure separately
-        // from signed occurrence ownership and Panic.
+        // VoiceSynth preserves occurrence identity alongside key expression.
         let voice_synth = catalog.get("voice-synth").unwrap();
         assert_eq!(
             voice_synth.capabilities,
             NodeCapabilities {
+                supports_note_occurrence_id: true,
+                supports_note_expression_id: true,
+                supports_panic: true,
                 supports_note_expression: true,
                 supports_poly_pressure: true,
                 ..NodeCapabilities::NONE
@@ -867,13 +877,13 @@ mod tests {
                     note_id: -2,
                     velocity: 0.75,
                 }),
-            crate::custom_node::EventNegotiation::LegacyDowngradeRequired
+            crate::custom_node::EventNegotiation::Native
         );
         assert_eq!(
             voice_synth
                 .capabilities
                 .negotiate_event(crate::events::EventKind::Panic),
-            crate::custom_node::EventNegotiation::LegacyDowngradeRequired
+            crate::custom_node::EventNegotiation::Native
         );
         assert_eq!(
             voice_synth

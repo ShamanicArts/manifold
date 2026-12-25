@@ -35,7 +35,7 @@ const bend: GraphEvent = { nodeId: 4, kind: 3, note: 0, velocity: 64 };
 host.sendEventBatch([bend]);
 const trace: Promise<MidiTrace> = host.readMidiTrace();
 // @ts-expect-error Unknown MIDI event kind.
-host.sendEventBatch([{ nodeId: 4, kind: 4, note: 60 }]);
+host.sendEventBatch([{ nodeId: 4, kind: 88, note: 60 }]);
 
 const graph = createGraphWorkspace();
 const oscillator = graph.add('oscillator', { id: 4 });

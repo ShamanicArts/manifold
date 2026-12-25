@@ -51,13 +51,25 @@ export class BrowserDeviceHost {
   connectOutput(name: string, destination: AudioNode, destinationInput?: number): this;
   sendMidi(
     input: string,
-    event: {
-      type: 'noteOn' | 'noteOff' | 'allNotesOff' | 'pitchBend' | 'controlChange' | 'control';
-      controller?: number;
-      index?: number;
-      value?: number;
-      note?: number;
-      velocity?: number;
+    event: (
+      | { type: 'noteOnId'; noteId: number; note: number; velocity: number }
+      | { type: 'noteOffId'; noteId: number; note: number }
+      | {
+          type: 'noteExpressionId';
+          noteId: number;
+          note: number;
+          expression: 'tuning' | 'pressure' | 'brightness';
+          value: number;
+        }
+      | {
+          type: 'noteOn' | 'noteOff' | 'allNotesOff' | 'pitchBend' | 'controlChange' | 'control';
+          controller?: number;
+          index?: number;
+          value?: number;
+          note?: number;
+          velocity?: number;
+        }
+    ) & {
       channel?: number;
       offset?: number;
     },

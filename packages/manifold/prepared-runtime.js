@@ -1,3 +1,4 @@
+import { validEventPayload } from './midi-event.js';
 import { registerCustomManifest } from './custom-nodes.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { nodeCapabilities } from './workspace-validation.js';
@@ -802,14 +803,7 @@ export class PreparedGraphRuntime {
       ![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) ||
       !Number.isFinite(value) ||
       nodeId < 1 ||
-      kind < 0 ||
-      kind > 5 ||
-      channel < 0 ||
-      channel > 15 ||
-      note < 0 ||
-      note > 127 ||
-      velocity < 0 ||
-      velocity > 127 ||
+      !validEventPayload(kind, channel, note, velocity, value) ||
       offset < 0 ||
       offset >= quantum
     )
@@ -850,14 +844,7 @@ export class PreparedGraphRuntime {
           ![nodeId, kind, channel, note, velocity, offset].every(Number.isInteger) ||
           !Number.isFinite(value) ||
           nodeId < 1 ||
-          kind < 0 ||
-          kind > 5 ||
-          channel < 0 ||
-          channel > 15 ||
-          note < 0 ||
-          note > 127 ||
-          velocity < 0 ||
-          velocity > 127 ||
+          !validEventPayload(kind, channel, note, velocity, value) ||
           offset < 0 ||
           offset >= quantum
         )

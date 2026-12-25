@@ -372,12 +372,19 @@ fn make_clap_event(time: u32, event: EventKind) -> Option<ClapInEvent> {
         )),
         EventKind::AllNotesOff => Some(midi_event(time, [0xB0, 123, 0])),
         EventKind::Panic => Some(midi_event(time, [0xB0, 120, 0])),
-        EventKind::NoteExpression {
+        EventKind::NoteExpressionId {
             channel,
             note,
             expression_id,
             value,
-        } if value.is_finite() => Some(ClapInEvent {
+            ..
+        }
+        | EventKind::NoteExpression {
+            channel,
+            note,
+            expression_id,
+            value,
+        } if event.is_valid() => Some(ClapInEvent {
             note_expression: clap_event_note_expression {
                 header: event_header(
                     std::mem::size_of::<clap_event_note_expression>() as u32,
@@ -385,10 +392,17 @@ fn make_clap_event(time: u32, event: EventKind) -> Option<ClapInEvent> {
                     CLAP_EVENT_NOTE_EXPRESSION,
                 ),
                 expression_id: i32::try_from(expression_id).unwrap_or(i32::MAX),
-                note_id: -1,
+                note_id: match event {
+                    EventKind::NoteExpressionId { note_id, .. } => note_id,
+                    _ => -1,
+                },
                 port_index: 0,
-                channel: i16::from(channel),
-                key: i16::from(note),
+                channel: if channel == 255 {
+                    -1
+                } else {
+                    i16::from(channel)
+                },
+                key: if note == 255 { -1 } else { i16::from(note) },
                 value,
             },
         }),

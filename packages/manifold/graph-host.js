@@ -1,4 +1,5 @@
 // @ts-self-types="./graph-host.d.ts"
+import { validEventPayload } from './midi-event.js';
 import { PORT_CATALOG } from './catalog.generated.js';
 import { GraphWorkspace } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';
@@ -802,14 +803,7 @@ export class BrowserGraphHost {
       !Number.isFinite(value) ||
       nodeId < 1 ||
       nodeId > 0xffffffff ||
-      kind < 0 ||
-      kind > 5 ||
-      channel < 0 ||
-      channel > 15 ||
-      note < 0 ||
-      note > 127 ||
-      velocity < 0 ||
-      velocity > 127 ||
+      !validEventPayload(kind, channel, note, velocity, value) ||
       offset < 0 ||
       offset > 4096
     ) {

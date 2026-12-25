@@ -81,6 +81,18 @@ pub enum EventKind {
         expression_id: u32,
         value: f64,
     },
+    /// Expression owned by a single typed note occurrence. A nonnegative
+    /// ID is mandatory. Channel/key 255 omit that constraint, never the ID.
+    /// Hosts must assign a distinct ID per overlapping note on an input and
+    /// must not reuse an ID until all events for that occurrence have ended.
+    /// Never widen an unmatched ID into key- or channel-wide expression.
+    NoteExpressionId {
+        channel: u8,
+        note: u8,
+        note_id: i32,
+        expression_id: u32,
+        value: f64,
+    },
     /// A host-fed control value for nodes that take no MIDI: OSC and network
     /// messages, Link snapshots, scripts. `index` selects the lane of the
     /// target node (0 for a single value).
@@ -108,6 +120,18 @@ impl EventKind {
                 velocity.is_finite() && (0.0..=1.0).contains(&velocity)
             }
             Self::NoteExpression { value, .. } => value.is_finite(),
+            Self::NoteExpressionId {
+                channel,
+                note,
+                note_id,
+                value,
+                ..
+            } => {
+                (channel <= 15 || channel == 255)
+                    && (note <= 127 || note == 255)
+                    && note_id >= 0
+                    && value.is_finite()
+            }
             Self::Control { value, .. } => value.is_finite(),
             _ => true,
         }

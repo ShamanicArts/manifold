@@ -1458,32 +1458,28 @@ impl ExecutionPlan {
             }
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let count = effect.set_semitones(value, &mut out);
-            self.record_midi_effect(index, None, &out[..count], 0);
-            self.route_midi_outputs(index, &out[..count], 0);
+            self.route_note_remap(index, &out[..count]);
             true
         } else if let Kernel::MidiNoteFilter(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let Some(count) = effect.set_parameter(parameter, value, &mut out) else {
                 return false;
             };
-            self.record_midi_effect(index, None, &out[..count], 0);
-            self.route_midi_outputs(index, &out[..count], 0);
+            self.route_note_remap(index, &out[..count]);
             true
         } else if let Kernel::MidiScaleQuantizer(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let Some(count) = effect.set_parameter(parameter, value, &mut out) else {
                 return false;
             };
-            self.record_midi_effect(index, None, &out[..count], 0);
-            self.route_midi_outputs(index, &out[..count], 0);
+            self.route_note_remap(index, &out[..count]);
             true
         } else if let Kernel::MidiVelocityMapper(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let Some(count) = effect.set_parameter(parameter, value, &mut out) else {
                 return false;
             };
-            self.record_midi_effect(index, None, &out[..count], 0);
-            self.route_midi_outputs(index, &out[..count], 0);
+            self.route_note_remap(index, &out[..count]);
             true
         } else if let Kernel::MidiSwitch(effect) = &mut self.nodes[index].kernel {
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
@@ -1518,6 +1514,33 @@ impl ExecutionPlan {
             true
         } else {
             self.nodes[index].kernel.set_parameter(parameter, value)
+        }
+    }
+
+    /// The off/on sequence is the existing remap contract. New attacks
+    /// reset downstream voice state, so reinstate each scoped gesture on
+    /// the mapped output before the next audio sample.
+    pub(super) fn route_note_remap(&mut self, index: usize, events: &[EventKind]) {
+        self.record_midi_effect(index, None, events, 0);
+        self.route_midi_outputs(index, events, 0);
+        for &event in events {
+            if !matches!(event, EventKind::NoteOnId { .. }) {
+                continue;
+            }
+            let router = match &self.nodes[index].kernel {
+                Kernel::MidiTranspose(node) => &node.router,
+                Kernel::MidiScaleQuantizer(node) => &node.router,
+                Kernel::MidiNoteFilter(node) => &node.router,
+                Kernel::MidiVelocityMapper(node) => &node.router,
+                _ => return,
+            };
+            let mut saved =
+                [EventKind::AllNotesOff; crate::midi_note_router::EXPRESSION_DIMENSIONS];
+            let count = router.restore_expression(event, &mut saved);
+            if count != 0 {
+                self.record_midi_effect(index, None, &saved[..count], 0);
+                self.route_midi_outputs(index, &saved[..count], 0);
+            }
         }
     }
 
