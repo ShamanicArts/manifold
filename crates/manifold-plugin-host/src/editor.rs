@@ -1331,7 +1331,7 @@ impl EditorSession {
     ) -> Option<Self> {
         match backend {
             EditorBackend::Native => Self::native(parent, size, read),
-            EditorBackend::WebView => Self::spawn(bundle?, parent, creator, read),
+            EditorBackend::WebView => Self::spawn(bundle?, parent, size, creator, read),
         }
     }
 
@@ -1388,16 +1388,23 @@ impl EditorSession {
     pub fn spawn(
         bundle: &EditorBundle,
         parent: usize,
+        size: (u32, u32),
         creator: bool,
         read: impl FnOnce(EditorOutput, std::sync::Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Self> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
+        let width = size.0.clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = size.1.clamp(MIN_HEIGHT, MAX_HEIGHT);
         let mut child = Command::new(&bundle.program)
             .process_group(0)
             .arg(parent.to_string())
             .arg(&bundle.assets)
             .arg(if creator { "creator" } else { "graph" })
+            .arg("--width")
+            .arg(width.to_string())
+            .arg("--height")
+            .arg(height.to_string())
             .env("GDK_BACKEND", "x11")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

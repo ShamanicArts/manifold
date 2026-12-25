@@ -647,6 +647,9 @@ impl IPlugViewTrait for View {
             return if w == self.width.load(Ordering::Acquire)
                 && h == self.height.load(Ordering::Acquire)
             {
+                if self.state.link.is_open() {
+                    self.state.link.resize(w, h);
+                }
                 kResultOk
             } else {
                 kResultFalse

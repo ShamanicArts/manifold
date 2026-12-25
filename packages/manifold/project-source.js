@@ -76,6 +76,25 @@ export function evaluateSource(source, modules, legacyBindings, fail) {
       }
     } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
       replacements.push({ start: node.start, end: node.declaration.start, text: '' });
+    } else if (
+      node.type === 'ExportNamedDeclaration' &&
+      !node.source &&
+      !node.declaration &&
+      Array.isArray(node.specifiers)
+    ) {
+      const defaultSpec = node.specifiers.find(
+        (specifier) => (specifier.exported?.name ?? specifier.exported?.value) === 'default',
+      );
+      if (defaultSpec) {
+        hasDefault = true;
+        replacements.push({
+          start: node.start,
+          end: node.end,
+          text: `const ${entry} = ${defaultSpec.local.name};`,
+        });
+      } else {
+        replacements.push({ start: node.start, end: node.end, text: '' });
+      }
     } else if (node.type.startsWith('Export')) {
       fail(
         'unsupported-export',

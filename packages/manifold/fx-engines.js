@@ -923,3 +923,280 @@ export function createTransientShaperEngine(options = {}) {
   }
   return fx;
 }
+
+export const DYNAMIC_EQ_PRESETS = Object.freeze({
+  resonanceTamer: Object.freeze({
+    label: 'Resonance Tamer',
+    mix: 1,
+    bands: Object.freeze([
+      Object.freeze({
+        name: 'Low',
+        freqHz: 220,
+        q: 3.0,
+        mode: 'DownwardComp',
+        thresholdDb: -22,
+        ratio: 4,
+        kneeDb: 4,
+        rangeDb: 12,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 6,
+        releaseMs: 90,
+        detectorMode: 'RMS',
+      }),
+      Object.freeze({
+        name: 'Mid',
+        freqHz: 2400,
+        q: 4.0,
+        mode: 'DownwardComp',
+        thresholdDb: -24,
+        ratio: 5,
+        kneeDb: 4,
+        rangeDb: 14,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 4,
+        releaseMs: 70,
+        detectorMode: 'RMS',
+      }),
+      Object.freeze({
+        name: 'High',
+        freqHz: 6800,
+        q: 3.5,
+        mode: 'DownwardComp',
+        thresholdDb: -24,
+        ratio: 5,
+        kneeDb: 4,
+        rangeDb: 12,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 2,
+        releaseMs: 55,
+        detectorMode: 'Peak',
+      }),
+    ]),
+  }),
+  deEsser: Object.freeze({
+    label: 'Dynamic De-Esser',
+    mix: 1,
+    bands: Object.freeze([
+      Object.freeze({
+        name: 'Sibilance',
+        freqHz: 6500,
+        q: 3.2,
+        mode: 'DownwardComp',
+        thresholdDb: -24,
+        ratio: 6,
+        kneeDb: 3,
+        rangeDb: 14,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 1.5,
+        releaseMs: 45,
+        detectorMode: 'Peak',
+      }),
+    ]),
+  }),
+  vocalClarity: Object.freeze({
+    label: 'Vocal Clarity',
+    mix: 1,
+    bands: Object.freeze([
+      Object.freeze({
+        name: 'Mud',
+        freqHz: 280,
+        q: 2.2,
+        mode: 'DownwardComp',
+        thresholdDb: -22,
+        ratio: 3.5,
+        kneeDb: 6,
+        rangeDb: 9,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 10,
+        releaseMs: 120,
+        detectorMode: 'RMS',
+      }),
+      Object.freeze({
+        name: 'Presence',
+        freqHz: 3500,
+        q: 1.8,
+        mode: 'UpwardComp',
+        thresholdDb: -26,
+        ratio: 2.5,
+        kneeDb: 6,
+        rangeDb: 6,
+        staticGainDb: 0,
+        floorDb: -60,
+        attackMs: 12,
+        releaseMs: 140,
+        detectorMode: 'RMS',
+      }),
+    ]),
+  }),
+  bassTightener: Object.freeze({
+    label: 'Bass Tightener',
+    mix: 1,
+    bands: Object.freeze([
+      Object.freeze({
+        name: 'Sub',
+        freqHz: 75,
+        q: 1.8,
+        mode: 'DownwardComp',
+        thresholdDb: -20,
+        ratio: 4,
+        kneeDb: 4,
+        rangeDb: 10,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 15,
+        releaseMs: 140,
+        detectorMode: 'RMS',
+      }),
+      Object.freeze({
+        name: 'LowMid',
+        freqHz: 180,
+        q: 2.4,
+        mode: 'DownwardComp',
+        thresholdDb: -22,
+        ratio: 3.5,
+        kneeDb: 4,
+        rangeDb: 8,
+        staticGainDb: 0,
+        floorDb: -90,
+        attackMs: 8,
+        releaseMs: 100,
+        detectorMode: 'RMS',
+      }),
+    ]),
+  }),
+});
+
+/**
+ * Create a declarative Multi-Band Dynamic EQ Engine composed purely from atomic primitives:
+ * per-band sidechain `biquad(Bandpass)` -> `envelopeControl` -> `gainComputer(gainDb)`
+ * wired directly into a series `biquad(Peak)` filter's `gainDb` parameter, plus `linearBlend`.
+ *
+ * Isolates dynamic attenuation or upward lift to each band's bell without perturbing
+ * unaffected frequency bands or introducing monolithic EQ Wasm bloat.
+ */
+export function createDynamicEqEngine(options = {}) {
+  const presetKey = options.preset ?? 'resonanceTamer';
+  const preset = DYNAMIC_EQ_PRESETS[presetKey];
+  if (!preset) {
+    throw new RangeError(
+      `Unknown dynamic EQ preset "${presetKey}". Available presets: ${Object.keys(DYNAMIC_EQ_PRESETS).join(', ')}`,
+    );
+  }
+  const bands =
+    Array.isArray(options.bands) && options.bands.length > 0 ? options.bands : preset.bands;
+  if (bands.length > 8) {
+    throw new RangeError(`createDynamicEqEngine supports 1..8 bands, received ${bands.length}`);
+  }
+
+  const fx = createEffect({
+    id: options.id ?? `manifold-dynamic-eq-${presetKey}`,
+    name: options.name ?? `Manifold ${preset.label}`,
+  });
+
+  const wetDry = fx.add('wet_dry', linearBlend, { mix: options.mix ?? preset.mix });
+  let chainNode = fx.inputs.audio;
+
+  bands.forEach((rawBand, idx) => {
+    const n = idx + 1;
+    const band = {
+      name: rawBand.name ?? `Band ${n}`,
+      freqHz: rawBand.freqHz ?? 1000,
+      q: rawBand.q ?? 3.0,
+      detectorQ: rawBand.detectorQ ?? rawBand.q ?? 3.0,
+      filterMode: rawBand.filterMode ?? 'Peak',
+      mode: rawBand.mode ?? 'DownwardComp',
+      thresholdDb: rawBand.thresholdDb ?? -22,
+      ratio: rawBand.ratio ?? 4,
+      kneeDb: rawBand.kneeDb ?? 4,
+      rangeDb: rawBand.rangeDb ?? 12,
+      staticGainDb: rawBand.staticGainDb ?? 0,
+      floorDb: rawBand.floorDb ?? -90,
+      attackMs: rawBand.attackMs ?? 5,
+      releaseMs: rawBand.releaseMs ?? 80,
+      detectorMode: rawBand.detectorMode ?? 'RMS',
+    };
+
+    const scFilter = fx.add(`b${n}_sc`, biquad, {
+      mode: 'Bandpass',
+      freqHz: band.freqHz,
+      q: band.detectorQ,
+      gainDb: 0,
+      mix: 1,
+    });
+    const detector = fx.add(`b${n}_det`, envelopeControl, {
+      attackMs: band.attackMs,
+      releaseMs: band.releaseMs,
+      sensitivity: 1,
+      highpassHz: 20,
+      mode: band.detectorMode,
+    });
+    const computer = fx.add(`b${n}_gc`, gainComputer, {
+      mode: band.mode,
+      thresholdDb: band.thresholdDb,
+      ratio: band.ratio,
+      kneeDb: band.kneeDb,
+      hysteresisDb: 0,
+      rangeDb: band.rangeDb,
+      makeupDb: band.staticGainDb,
+      floorDb: band.floorDb,
+    });
+    const eqBand = fx.add(`b${n}_eq`, biquad, {
+      mode: band.filterMode,
+      freqHz: band.freqHz,
+      q: band.q,
+      gainDb: band.staticGainDb,
+      mix: 1,
+    });
+
+    fx.chain(fx.inputs.audio, scFilter, detector);
+    fx.connect(detector.outputs.out, computer.inputs.level);
+    fx.connect(computer.outputs.gainDb, eqBand.parameters.gainDb);
+
+    fx.connect(chainNode, eqBand.inputs.audio);
+    chainNode = eqBand.outputs.out;
+
+    fx.expose(band.name, {
+      [`band${n}FreqHz`]: [
+        eqBand.parameters.freqHz,
+        { label: `${band.name} Freq`, unit: 'Hz', scale: 'log' },
+      ],
+      [`band${n}Q`]: [eqBand.parameters.q, { label: `${band.name} Q`, scale: 'log' }],
+      [`band${n}ThresholdDb`]: [
+        computer.parameters.thresholdDb,
+        { label: `${band.name} Thresh`, unit: 'dB' },
+      ],
+      [`band${n}Ratio`]: [computer.parameters.ratio, { label: `${band.name} Ratio`, scale: 'log' }],
+      [`band${n}RangeDb`]: [
+        computer.parameters.rangeDb,
+        { label: `${band.name} Range`, unit: 'dB' },
+      ],
+      [`band${n}StaticGainDb`]: [
+        computer.parameters.makeupDb,
+        { label: `${band.name} Gain`, unit: 'dB' },
+      ],
+      [`band${n}AttackMs`]: [
+        detector.parameters.attackMs,
+        { label: `${band.name} Atk`, unit: 'ms', scale: 'log' },
+      ],
+      [`band${n}ReleaseMs`]: [
+        detector.parameters.releaseMs,
+        { label: `${band.name} Rel`, unit: 'ms', scale: 'log' },
+      ],
+    });
+  });
+
+  fx.connect(fx.inputs.audio, wetDry.inputs.a);
+  fx.connect(chainNode, wetDry.inputs.b);
+  fx.connect(wetDry.outputs.out, fx.outputs.audio);
+
+  fx.expose('Output', {
+    mix: [wetDry.parameters.mix, { label: 'Mix' }],
+  });
+
+  return fx;
+}

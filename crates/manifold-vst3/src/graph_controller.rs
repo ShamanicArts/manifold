@@ -11,7 +11,9 @@ use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
 use crate::graph_contract::{
-    BYPASS_PARAM_ID, DEFAULT_PROJECT, PROGRAM_CHANGE_PARAM_ID, normalized_values, slot_descriptors,
+    BYPASS_PARAM_ID, DEFAULT_PROJECT, MIDI_CONTROLLERS, MIDI_CTRL_AFTERTOUCH, MIDI_CTRL_PITCH_BEND,
+    MIDI_PARAMS_PER_BUS, PROGRAM_CHANGE_PARAM_ID, decode_midi_param_coords, encode_midi_param,
+    normalized_values, slot_descriptors,
 };
 use crate::util::{copy_wstring, read_project_stream, utf16_string};
 
@@ -38,6 +40,7 @@ pub(crate) struct GraphShared {
     bypassed: AtomicBool,
     selected_program: AtomicU32,
     midi_input_buses: AtomicI32,
+    midi_param_values: Mutex<BTreeMap<u32, f64>>,
 }
 
 fn count_midi_input_buses(bytes: &[u8]) -> i32 {
@@ -108,6 +111,9 @@ impl GraphShared {
         }
         if id == PROGRAM_CHANGE_PARAM_ID {
             return self.presets.lock().is_ok_and(|p| !p.is_empty());
+        }
+        if let Some((bus, _, _)) = decode_midi_param_coords(id) {
+            return (0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus);
         }
         GraphController::slot(id).is_some_and(|slot| {
             self.parameters
@@ -583,6 +589,22 @@ impl GraphShared {
             let idx = (self.selected_program.load(Ordering::Acquire) as usize).min(count - 1);
             return idx as f64 / (count - 1) as f64;
         }
+        if let Some((bus, _, ctrl)) = decode_midi_param_coords(id) {
+            if !(0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus) {
+                return 0.0;
+            }
+            let default = if ctrl == MIDI_CTRL_PITCH_BEND {
+                0.5
+            } else {
+                0.0
+            };
+            return self
+                .midi_param_values
+                .lock()
+                .ok()
+                .and_then(|values| values.get(&id).copied())
+                .unwrap_or(default);
+        }
         GraphController::slot(id)
             .and_then(|slot| self.parameters.lock().ok()?.normalized.get(&slot).copied())
             .unwrap_or(0.0)
@@ -624,6 +646,16 @@ impl GraphShared {
             }
             self.version.fetch_add(1, Ordering::Release);
             return true;
+        }
+        if let Some((bus, _, _)) = decode_midi_param_coords(id) {
+            if !(0..self.midi_input_buses.load(Ordering::Acquire)).contains(&bus) {
+                return false;
+            }
+            if let Ok(mut values) = self.midi_param_values.lock() {
+                values.insert(id, value);
+                return true;
+            }
+            return false;
         }
         let Some(slot) = GraphController::slot(id) else {
             return false;
@@ -1078,6 +1110,7 @@ impl GraphController {
                 bypassed: AtomicBool::new(false),
                 selected_program: AtomicU32::new(0),
                 midi_input_buses: AtomicI32::new(count_midi_input_buses(DEFAULT_PROJECT)),
+                midi_param_values: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -1416,22 +1449,23 @@ impl IConnectionPointTrait for GraphController {
 
 impl IEditControllerTrait for GraphController {
     unsafe fn setComponentState(&self, stream: *mut IBStream) -> tresult {
-        let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
+        let Some(raw_bytes) = (unsafe { read_project_stream(stream) }) else {
             return kResultFalse;
         };
-        let bytes = if serde_json::from_slice::<serde_json::Value>(&bytes)
+        let (restored_bypass, clean_bytes) = crate::graph_contract::strip_vst3_bypass(raw_bytes);
+        let bytes = if serde_json::from_slice::<serde_json::Value>(&clean_bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package")
         {
             let Ok(package) = ProjectPackage::parse_with_registry(
-                &bytes,
+                &clean_bytes,
                 &manifold_plugin_host::default_node_registry(),
             ) else {
                 return kResultFalse;
             };
             package.state().to_vec()
         } else {
-            bytes
+            clean_bytes
         };
         let Ok(project) = parse_project(&bytes) else {
             return kResultFalse;
@@ -1452,10 +1486,6 @@ impl IEditControllerTrait for GraphController {
                     _ => true,
                 },
             );
-        let restored_bypass = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|doc| doc["vst3Bypass"].as_bool())
-            .unwrap_or(false);
         self.shared
             .bypassed
             .store(restored_bypass, Ordering::Release);
@@ -1498,7 +1528,8 @@ impl IEditControllerTrait for GraphController {
             .presets
             .lock()
             .is_ok_and(|presets| !presets.is_empty());
-        base + i32::from(has_presets)
+        let midi_buses = self.shared.midi_input_buses.load(Ordering::Acquire).max(0);
+        base + i32::from(has_presets) + midi_buses * (MIDI_PARAMS_PER_BUS as i32)
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
@@ -1508,7 +1539,8 @@ impl IEditControllerTrait for GraphController {
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
-        if index as usize == parameters.defaults.len() {
+        let slot_count = parameters.defaults.len();
+        if index as usize == slot_count {
             let info = unsafe { &mut *info };
             info.id = BYPASS_PARAM_ID;
             copy_wstring("Bypass", &mut info.title);
@@ -1521,13 +1553,15 @@ impl IEditControllerTrait for GraphController {
                 | ParameterInfo_::ParameterFlags_::kIsBypass;
             return kResultOk;
         }
-        if index as usize == parameters.defaults.len() + 1 {
+        let has_presets = self
+            .shared
+            .presets
+            .lock()
+            .is_ok_and(|presets| !presets.is_empty());
+        if has_presets && index as usize == slot_count + 1 {
             let Ok(presets) = self.shared.presets.lock() else {
                 return kResultFalse;
             };
-            if presets.is_empty() {
-                return kInvalidArgument;
-            }
             let info = unsafe { &mut *info };
             info.id = PROGRAM_CHANGE_PARAM_ID;
             copy_wstring("Preset", &mut info.title);
@@ -1539,6 +1573,49 @@ impl IEditControllerTrait for GraphController {
             info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate
                 | ParameterInfo_::ParameterFlags_::kIsProgramChange
                 | ParameterInfo_::ParameterFlags_::kIsList;
+            return kResultOk;
+        }
+        let midi_start = slot_count + 1 + usize::from(has_presets);
+        if index as usize >= midi_start {
+            let rel = index as usize - midi_start;
+            let midi_buses = self.shared.midi_input_buses.load(Ordering::Acquire).max(0) as usize;
+            let bus = rel / MIDI_PARAMS_PER_BUS;
+            if bus >= midi_buses {
+                return kInvalidArgument;
+            }
+            let rem = rel % MIDI_PARAMS_PER_BUS;
+            let channel = (rem / MIDI_CONTROLLERS) as i16;
+            let ctrl = (rem % MIDI_CONTROLLERS) as i16;
+            let Some(param_id) = encode_midi_param(bus as i32, channel, ctrl) else {
+                return kInvalidArgument;
+            };
+            let (title, short_title) = match ctrl {
+                MIDI_CTRL_AFTERTOUCH => (
+                    format!("MIDI Ch {} Aftertouch", channel + 1),
+                    String::from("AT"),
+                ),
+                MIDI_CTRL_PITCH_BEND => (
+                    format!("MIDI Ch {} Pitch Bend", channel + 1),
+                    String::from("PB"),
+                ),
+                cc => (
+                    format!("MIDI Ch {} CC {cc}", channel + 1),
+                    format!("CC {cc}"),
+                ),
+            };
+            let info = unsafe { &mut *info };
+            info.id = param_id;
+            copy_wstring(&title, &mut info.title);
+            copy_wstring(&short_title, &mut info.shortTitle);
+            copy_wstring("", &mut info.units);
+            info.stepCount = 0;
+            info.defaultNormalizedValue = if ctrl == MIDI_CTRL_PITCH_BEND {
+                0.5
+            } else {
+                0.0
+            };
+            info.unitId = kRootUnitId;
+            info.flags = ParameterInfo_::ParameterFlags_::kIsHidden;
             return kResultOk;
         }
         let Some((&slot, _)) = parameters.defaults.iter().nth(index as usize) else {
@@ -1610,6 +1687,10 @@ impl IEditControllerTrait for GraphController {
             copy_wstring(&presets[idx].0, unsafe { &mut *result });
             return kResultOk;
         }
+        if decode_midi_param_coords(id).is_some() {
+            copy_wstring(&format!("{:.1}%", value * 100.0), unsafe { &mut *result });
+            return kResultOk;
+        }
         let Ok(parameters) = self.shared.parameters.lock() else {
             return kResultFalse;
         };
@@ -1662,6 +1743,22 @@ impl IEditControllerTrait for GraphController {
                 idx as f64 / (presets.len() - 1) as f64
             };
             unsafe { *result = norm };
+            return kResultOk;
+        }
+        if decode_midi_param_coords(id).is_some() {
+            let Some(text) = (unsafe { utf16_string(string, 128) }) else {
+                return kInvalidArgument;
+            };
+            let trimmed = text.trim();
+            let parsed = if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
+            } else {
+                trimmed.parse::<f64>().ok()
+            };
+            let Some(val) = parsed.filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) else {
+                return kInvalidArgument;
+            };
+            unsafe { *result = val };
             return kResultOk;
         }
         let Ok(parameters) = self.shared.parameters.lock() else {
