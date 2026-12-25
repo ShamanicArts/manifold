@@ -47,6 +47,7 @@ pub struct PluckedString {
     write_pos: usize,
     pick_buf: [f32; PICK_BUF_SIZE],
     pick_write: usize,
+    pick_drain_remaining: usize,
 
     lp_state: f64,
     ap_x1: f64,
@@ -78,6 +79,7 @@ impl PluckedString {
             write_pos: 0,
             pick_buf: [0.0; PICK_BUF_SIZE],
             pick_write: 0,
+            pick_drain_remaining: 0,
             lp_state: 0.0,
             ap_x1: 0.0,
             ap_y1: 0.0,
@@ -156,6 +158,7 @@ impl PluckedString {
         self.pick_buf.fill(0.0);
         self.write_pos = 0;
         self.pick_write = 0;
+        self.pick_drain_remaining = 0;
         self.lp_state = 0.0;
         self.ap_x1 = 0.0;
         self.ap_y1 = 0.0;
@@ -178,6 +181,7 @@ impl PluckedString {
         self.pick_buf = previous.pick_buf;
         self.write_pos = previous.write_pos;
         self.pick_write = previous.pick_write;
+        self.pick_drain_remaining = previous.pick_drain_remaining;
         self.lp_state = previous.lp_state;
         self.ap_x1 = previous.ap_x1;
         self.ap_y1 = previous.ap_y1;
@@ -261,6 +265,7 @@ impl PluckedString {
                 .any(|&v| v.abs() > 1e-7)
         });
         if self.burst_remaining == 0
+            && self.pick_drain_remaining == 0
             && self.bow_pressure <= 0.001
             && !gate_active
             && !exciter_active
@@ -313,7 +318,7 @@ impl PluckedString {
             (lp_b / lp_a).clamp(0.0, 6.0)
         };
         let ap_c = (self.stiffness * 0.72).clamp(0.0, 0.72);
-        let ap_delay = if ap_c > 1e-4 && w0 > 1e-5 {
+        let ap_delay = if w0 > 1e-5 {
             let phase_num = (-w0.sin()).atan2(ap_c + w0.cos());
             let phase_den = (-ap_c * w0.sin()).atan2(1.0 + ap_c * w0.cos());
             let mut dp = phase_den - phase_num;
@@ -340,7 +345,9 @@ impl PluckedString {
                 self.prev_gate_in = g;
             }
 
-            // Internal pluck burst shaped by Hann envelope + pick-position comb notch
+            // Internal pluck burst shaped by Hann envelope + pick-position comb notch.
+            // Continuously shift zeros through the comb history after the burst ends so
+            // stale loud pluck history never colours a later quiet pluck after silence.
             let mut excite = 0.0f64;
             if self.burst_remaining > 0 {
                 let pos = (self.burst_total - self.burst_remaining) as f64
@@ -354,6 +361,11 @@ impl PluckedString {
                 self.pick_write = (self.pick_write + 1) & PICK_BUF_MASK;
                 excite += raw_noise - 0.85 * delayed_pick;
                 self.burst_remaining -= 1;
+                self.pick_drain_remaining = PICK_BUF_SIZE;
+            } else if self.pick_drain_remaining > 0 {
+                self.pick_buf[self.pick_write] = 0.0;
+                self.pick_write = (self.pick_write + 1) & PICK_BUF_MASK;
+                self.pick_drain_remaining -= 1;
             }
             if let Some([el, er]) = exciter {
                 let l_in = el.get(i).copied().unwrap_or(0.0) as f64;
@@ -381,15 +393,13 @@ impl PluckedString {
             }
             let damped = self.lp_state;
 
-            // First-order allpass stiffness dispersion
-            let dispersed = if ap_c > 1e-4 {
-                let y = ap_c * damped + self.ap_x1 - ap_c * self.ap_y1;
-                self.ap_x1 = damped;
-                self.ap_y1 = if y.abs() < 1e-24 { 0.0 } else { y };
-                self.ap_y1
-            } else {
-                damped
-            };
+            // First-order allpass stiffness dispersion (retained unconditionally at ap_c == 0
+            // where it becomes an exact 1-sample unit delay matching `ap_delay`, preventing
+            // any pitch step or state discontinuity when stiffness crosses zero).
+            let y = ap_c * damped + self.ap_x1 - ap_c * self.ap_y1;
+            self.ap_x1 = damped;
+            self.ap_y1 = if y.abs() < 1e-24 { 0.0 } else { y };
+            let dispersed = self.ap_y1;
 
             // Soft-bounded loop write (slow DC tracker `dc_y1` keeps bow AC-centered without loop loss)
             let fb = (dispersed * loop_gain + excite).tanh();
@@ -423,6 +433,9 @@ impl PluckedString {
                 self.quiet_samples = self.quiet_samples.saturating_add(1);
                 if self.quiet_samples == DELAY_SIZE {
                     self.delay.fill(0.0);
+                    self.pick_buf.fill(0.0);
+                    self.pick_write = 0;
+                    self.pick_drain_remaining = 0;
                     self.lp_state = 0.0;
                     self.ap_x1 = 0.0;
                     self.ap_y1 = 0.0;
@@ -870,5 +883,102 @@ mod tests {
             sr5.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             pr5.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn zero_stiffness_preserves_exact_fundamental_tuning_across_threshold() {
+        for &(sr, target_hz) in &[
+            (48_000.0_f32, 440.0_f64),
+            (48_000.0, 1000.0),
+            (96_000.0, 1000.0),
+        ] {
+            for &stiffness in &[0.0_f32, 0.0001, 0.0002, 0.12] {
+                let mut s = PluckedString::new(sr, DEFAULTS);
+                assert!(s.set_parameter(0, target_hz as f32));
+                assert!(s.set_parameter(1, 10.0));
+                assert!(s.set_parameter(2, 1.0));
+                assert!(s.set_parameter(4, stiffness));
+                assert!(s.set_parameter(6, 0.0));
+
+                let n = sr as usize;
+                let mut exc = vec![0.0_f32; n];
+                exc[0] = 0.001;
+                let mut l = vec![0.0_f32; n];
+                let mut r = vec![0.0_f32; n];
+                s.process_planar(Some([&exc, &exc]), None, [&mut l, &mut r]);
+
+                // Coarse-to-fine DFT peak search within [target - 5, target + 30] Hz.
+                let mut best_f = target_hz;
+                let mut best_mag = 0.0_f64;
+                for step in -10..=60 {
+                    let f = target_hz + step as f64 * 0.5;
+                    let m = dft_mag(&l, f, f64::from(sr));
+                    if m > best_mag {
+                        best_mag = m;
+                        best_f = f;
+                    }
+                }
+                let center = best_f;
+                for step in -20..=20 {
+                    let f = center + step as f64 * 0.025;
+                    let m = dft_mag(&l, f, f64::from(sr));
+                    if m > best_mag {
+                        best_mag = m;
+                        best_f = f;
+                    }
+                }
+                let cents_err = (1200.0 * (best_f / target_hz).log2()).abs();
+                assert!(
+                    cents_err < 2.0,
+                    "O11 regression: sr={sr} target={target_hz}Hz stiffness={stiffness} tuned to {best_f:.3}Hz ({cents_err:.2} cents off)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_pluck_after_silence_is_uncoloured_by_prior_loud_pluck() {
+        let sr = 48_000.0_f32;
+        let silence_len = (sr as usize) * 2;
+        let probe_len = 384usize;
+
+        for &pick_pos in &[0.05_f32, 0.50, 0.95] {
+            let mut params = DEFAULTS;
+            params[0] = 110.0;
+            params[1] = 0.1;
+            params[3] = pick_pos;
+
+            let mut after_quiet = PluckedString::new(sr, params);
+            let mut after_loud = PluckedString::new(sr, params);
+            after_quiet.pluck(0.05);
+            after_loud.pluck(1.0);
+
+            let (mut ql, mut qr) = (vec![0.0_f32; silence_len], vec![0.0_f32; silence_len]);
+            let (mut ll, mut lr) = (vec![0.0_f32; silence_len], vec![0.0_f32; silence_len]);
+            after_quiet.process_planar(None, None, [&mut ql, &mut qr]);
+            after_loud.process_planar(None, None, [&mut ll, &mut lr]);
+            assert!(
+                ql[silence_len - 1000..].iter().all(|v| v.abs() < 1e-7)
+                    && ll[silence_len - 1000..].iter().all(|v| v.abs() < 1e-7),
+                "string must reach silence before second pluck"
+            );
+
+            after_quiet.pluck(0.05);
+            after_loud.pluck(0.05);
+            let (mut q2l, mut q2r) = (vec![0.0_f32; probe_len], vec![0.0_f32; probe_len]);
+            let (mut l2l, mut l2r) = (vec![0.0_f32; probe_len], vec![0.0_f32; probe_len]);
+            after_quiet.process_planar(None, None, [&mut q2l, &mut q2r]);
+            after_loud.process_planar(None, None, [&mut l2l, &mut l2r]);
+
+            let max_diff = q2l
+                .iter()
+                .zip(&l2l)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff < 1e-6,
+                "O12 regression: pick_pos={pick_pos} quiet pluck after loud differed by {max_diff}"
+            );
+        }
     }
 }

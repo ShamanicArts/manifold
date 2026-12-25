@@ -204,7 +204,6 @@ struct AnalogFilterNode {
     inner: crate::analog_filter::AnalogFilter,
     inner_r: crate::analog_filter::AnalogFilter,
     oversample: OversampleStage,
-    tail: u32,
     stereo_mask: u32,
     stereo_split_active: bool,
 }
@@ -226,24 +225,47 @@ impl CustomNode for AnalogFilterNode {
                 .min(output[1].len())
                 .min(input[0].len())
                 .min(input[1].len());
-            output[0][..n].copy_from_slice(&input[0][..n]);
-            output[1][..n].copy_from_slice(&input[1][..n]);
+            if matches!(self.oversample, OversampleStage::Off) {
+                output[0][..n].copy_from_slice(&input[0][..n]);
+                output[1][..n].copy_from_slice(&input[1][..n]);
+            } else {
+                let [in_l, in_r] = input;
+                let [out_l, out_r] = output;
+                for i in 0..n {
+                    let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
+                    let (fl, fr) = match fm {
+                        Some([a, b]) => (
+                            a.get(i).copied().unwrap_or(0.0),
+                            b.get(i).copied().unwrap_or(0.0),
+                        ),
+                        None => (0.0, 0.0),
+                    };
+                    self.inner.push_fm(fl, fr);
+                    if self.stereo_split_active {
+                        let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
+                        self.inner_r.push_fm(fl, fr);
+                    }
+                    out_l[i] = dl;
+                    out_r[i] = dr;
+                }
+                self.oversample.reset();
+            }
             self.inner.snap_bypassed();
             self.inner_r.snap_bypassed();
             self.stereo_split_active = self.stereo_mask != 0;
             return;
         }
         let stereo_split = self.stereo_split_active;
+        let n = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
         match &mut self.oversample {
             OversampleStage::Off => {
                 if !stereo_split {
                     self.inner.process_planar(input, fm, output);
                 } else {
-                    let n = output[0]
-                        .len()
-                        .min(output[1].len())
-                        .min(input[0].len())
-                        .min(input[1].len());
                     let [in_l, in_r] = input;
                     let [out_l, out_r] = output;
                     for i in 0..n {
@@ -262,67 +284,121 @@ impl CustomNode for AnalogFilterNode {
                 }
             }
             OversampleStage::X2(os) => {
-                let mut step = 0usize;
-                os.process_block(input, output, |l, r| {
-                    let idx = step >> 1;
-                    step += 1;
+                let [in_l, in_r] = input;
+                let [out_l, out_r] = output;
+                for i in 0..n {
                     let (fl, fr) = match fm {
                         Some([a, b]) => (
-                            a.get(idx).copied().unwrap_or(0.0),
-                            b.get(idx).copied().unwrap_or(0.0),
+                            a.get(i).copied().unwrap_or(0.0),
+                            b.get(i).copied().unwrap_or(0.0),
                         ),
                         None => (0.0, 0.0),
                     };
-                    if !stereo_split {
-                        self.inner.process_frame(l, r, fl, fr)
-                    } else {
-                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
-                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
-                        (ol, or)
+                    self.inner.push_fm(fl, fr);
+                    if stereo_split {
+                        self.inner_r.push_fm(fl, fr);
                     }
-                });
+                    let mut sub = 0usize;
+                    let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        let (fl_s, fr_s) = self.inner.read_fm_aligned(2, sub);
+                        sub += 1;
+                        if !stereo_split {
+                            self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else {
+                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
+                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            (ol, or)
+                        }
+                    });
+                    let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
+                    let mix_l = self.inner.current_mix();
+                    let mix_r = if stereo_split {
+                        let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
+                        self.inner_r.current_mix()
+                    } else {
+                        mix_l
+                    };
+                    out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
+                    out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                }
             }
             OversampleStage::X4(os) => {
-                let mut step = 0usize;
-                os.process_block(input, output, |l, r| {
-                    let idx = step >> 2;
-                    step += 1;
+                let [in_l, in_r] = input;
+                let [out_l, out_r] = output;
+                for i in 0..n {
                     let (fl, fr) = match fm {
                         Some([a, b]) => (
-                            a.get(idx).copied().unwrap_or(0.0),
-                            b.get(idx).copied().unwrap_or(0.0),
+                            a.get(i).copied().unwrap_or(0.0),
+                            b.get(i).copied().unwrap_or(0.0),
                         ),
                         None => (0.0, 0.0),
                     };
-                    if !stereo_split {
-                        self.inner.process_frame(l, r, fl, fr)
-                    } else {
-                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
-                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
-                        (ol, or)
+                    self.inner.push_fm(fl, fr);
+                    if stereo_split {
+                        self.inner_r.push_fm(fl, fr);
                     }
-                });
+                    let mut sub = 0usize;
+                    let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        let (fl_s, fr_s) = self.inner.read_fm_aligned(4, sub);
+                        sub += 1;
+                        if !stereo_split {
+                            self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else {
+                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
+                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            (ol, or)
+                        }
+                    });
+                    let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
+                    let mix_l = self.inner.current_mix();
+                    let mix_r = if stereo_split {
+                        let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
+                        self.inner_r.current_mix()
+                    } else {
+                        mix_l
+                    };
+                    out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
+                    out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                }
             }
             OversampleStage::X8(os) => {
-                let mut step = 0usize;
-                os.process_block(input, output, |l, r| {
-                    let idx = step >> 3;
-                    step += 1;
+                let [in_l, in_r] = input;
+                let [out_l, out_r] = output;
+                for i in 0..n {
                     let (fl, fr) = match fm {
                         Some([a, b]) => (
-                            a.get(idx).copied().unwrap_or(0.0),
-                            b.get(idx).copied().unwrap_or(0.0),
+                            a.get(i).copied().unwrap_or(0.0),
+                            b.get(i).copied().unwrap_or(0.0),
                         ),
                         None => (0.0, 0.0),
                     };
-                    if !stereo_split {
-                        self.inner.process_frame(l, r, fl, fr)
-                    } else {
-                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
-                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
-                        (ol, or)
+                    self.inner.push_fm(fl, fr);
+                    if stereo_split {
+                        self.inner_r.push_fm(fl, fr);
                     }
-                });
+                    let mut sub = 0usize;
+                    let (wl, wr) = os.process_frame(in_l[i], in_r[i], |l, r| {
+                        let (fl_s, fr_s) = self.inner.read_fm_aligned(8, sub);
+                        sub += 1;
+                        if !stereo_split {
+                            self.inner.process_frame_wet(l, r, fl_s, fr_s)
+                        } else {
+                            let (ol, _) = self.inner.process_frame_wet(l, 0.0, fl_s, 0.0);
+                            let (_, or) = self.inner_r.process_frame_wet(0.0, r, 0.0, fr_s);
+                            (ol, or)
+                        }
+                    });
+                    let (dl, dr) = self.inner.push_read_dry_delay(in_l[i], in_r[i]);
+                    let mix_l = self.inner.current_mix();
+                    let mix_r = if stereo_split {
+                        let _ = self.inner_r.push_read_dry_delay(in_l[i], in_r[i]);
+                        self.inner_r.current_mix()
+                    } else {
+                        mix_l
+                    };
+                    out_l[i] = dl * (1.0 - mix_l) + wl * mix_l;
+                    out_r[i] = dr * (1.0 - mix_r) + wr * mix_r;
+                }
             }
         }
     }
@@ -363,7 +439,11 @@ impl CustomNode for AnalogFilterNode {
         self.oversample.latency_samples()
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.tail)
+        // Resonant analog topologies (Ladder24, Diode303, SallenKey) sustain self-oscillation
+        // indefinitely at high resonance and both topology and resonance can be live-automated.
+        // Report unbounded tail so hosts and offline bounces never truncate self-oscillation
+        // (AnalogFilter sleeps internally when resonance < 0.90 and states are silent).
+        None
     }
     fn reset(&mut self) {
         self.inner.reset();
@@ -407,14 +487,17 @@ impl CustomNodeFactory for AnalogFilterFactory {
         let _ = max_frames;
         let oversample = OversampleStage::from_config(config);
         let eff_sr = sr * oversample.rate_multiplier();
+        let dry_latency = oversample.latency_samples();
+        let mut inner =
+            crate::analog_filter::AnalogFilter::new(eff_sr, crate::analog_filter::DEFAULTS);
+        let mut inner_r =
+            crate::analog_filter::AnalogFilter::new(eff_sr, crate::analog_filter::DEFAULTS);
+        inner.set_dry_latency(dry_latency);
+        inner_r.set_dry_latency(dry_latency);
         Ok(Box::new(AnalogFilterNode {
-            inner: crate::analog_filter::AnalogFilter::new(eff_sr, crate::analog_filter::DEFAULTS),
-            inner_r: crate::analog_filter::AnalogFilter::new(
-                eff_sr,
-                crate::analog_filter::DEFAULTS,
-            ),
+            inner,
+            inner_r,
             oversample,
-            tail: tail_for_seconds(sr, 0.5),
             stereo_mask: 0,
             stereo_split_active: false,
         }))
@@ -997,5 +1080,199 @@ mod analog_filter_stereo_tests {
             r_energy > 1e-4,
             "ModalBank right channel must ring with custom MODAL_TABLE: r_energy={r_energy}"
         );
+    }
+
+    #[test]
+    fn oversampled_dry_and_wet_paths_align_sample_accurately_at_2x_4x_8x_and_crossfade() {
+        let factory = analog_filter_factory();
+        let sr = 48_000.0;
+        let n = 128usize;
+        let mut imp = vec![0.0_f32; n];
+        imp[0] = 1.0;
+        let zero = vec![0.0_f32; n];
+
+        for &(os, expected_lat) in &[(1.0_f64, 0usize), (2.0, 29), (4.0, 36), (8.0, 38)] {
+            let cfg = CustomNodeConfig::new().with("oversample", os);
+            for &mix in &[0.0_f32, 0.0001, 0.5, 1.0] {
+                let mut node = factory.prepare(&cfg, sr, n).unwrap();
+                assert_eq!(node.latency_samples(), expected_lat);
+                assert!(node.set_parameter(1, 18_000.0)); // wide-open LP so wet impulse stays sharp
+                assert!(node.set_parameter(2, 0.0));
+                assert!(node.set_parameter(7, mix));
+                node.reset();
+
+                let mut out_l = vec![0.0_f32; n];
+                let mut out_r = vec![0.0_f32; n];
+                run_block(
+                    node.as_mut(),
+                    &imp,
+                    &imp,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+                let (peak_idx, peak_val) =
+                    out_l
+                        .iter()
+                        .enumerate()
+                        .fold((0usize, 0.0_f32), |(bi, bv), (i, &v)| {
+                            if v.abs() > bv { (i, v.abs()) } else { (bi, bv) }
+                        });
+                let expected_peak = if mix >= 0.99 {
+                    // 4-pole 24 dB LP at 18 kHz has ~1 sample intrinsic filter group delay at 1x;
+                    // at 2x/4x/8x its impulse peaks at expected_lat (or +1).
+                    expected_lat..=expected_lat + 1
+                } else {
+                    expected_lat..=expected_lat
+                };
+                assert!(
+                    expected_peak.contains(&peak_idx) && peak_val > 0.25,
+                    "F01 regression: os={os}x mix={mix} expected peak in {expected_peak:?}, got peak_idx={peak_idx} (val={peak_val})"
+                );
+            }
+
+            // Crossfade from mix=0 to mix=0.5 mid-stream must stay latency-aligned with zero jump.
+            let mut cf = factory.prepare(&cfg, sr, n).unwrap();
+            assert!(cf.set_parameter(1, 18_000.0));
+            assert!(cf.set_parameter(2, 0.0));
+            assert!(cf.set_parameter(7, 0.0));
+            cf.reset();
+            let dc = vec![0.4_f32; n];
+            let mut out_l = vec![0.0_f32; n];
+            let mut out_r = vec![0.0_f32; n];
+            run_block(cf.as_mut(), &dc, &dc, &zero, &zero, &mut out_l, &mut out_r);
+            let prev = out_l[n - 1];
+            assert!(cf.set_parameter(7, 0.5));
+            run_block(cf.as_mut(), &dc, &dc, &zero, &zero, &mut out_l, &mut out_r);
+            let step0 = (out_l[0] - prev).abs();
+            assert!(
+                step0 < 0.05,
+                "F01 crossfade regression: os={os}x jumped on mix 0->0.5: prev={prev}, out0={}",
+                out_l[0]
+            );
+        }
+    }
+
+    #[test]
+    fn oversampled_audio_rate_fm_aligns_with_signal_at_zero_offset() {
+        let factory = analog_filter_factory();
+        let sr = 48_000.0;
+        let n = 128usize;
+        let imp_frame = 16usize;
+        let mut audio = vec![0.0_f32; n];
+        audio[imp_frame] = 0.1;
+        let zero = vec![0.0_f32; n];
+
+        for &os in &[1.0_f64, 2.0, 4.0, 8.0] {
+            let cfg = CustomNodeConfig::new().with("oversample", os);
+            let run_with_fm = |fm_slice: &[f32]| -> Vec<f32> {
+                let mut node = factory.prepare(&cfg, sr, n).unwrap();
+                assert!(node.set_parameter(0, 0.0)); // Ladder24
+                assert!(node.set_parameter(1, 1000.0));
+                assert!(node.set_parameter(2, 0.0));
+                assert!(node.set_parameter(4, 0.0));
+                assert!(node.set_parameter(6, 1.0)); // fmDepth = 1
+                assert!(node.set_parameter(7, 1.0));
+                node.reset();
+                let mut ol = vec![0.0_f32; n];
+                let mut or = vec![0.0_f32; n];
+                run_block(
+                    node.as_mut(),
+                    &audio,
+                    &audio,
+                    fm_slice,
+                    fm_slice,
+                    &mut ol,
+                    &mut or,
+                );
+                ol
+            };
+
+            let ref_out = run_with_fm(&zero);
+            let mut sync_effect = 0.0_f32;
+            let mut best_offset = 0usize;
+            let mut best_effect = 0.0_f32;
+            for offset in 0..=40usize {
+                let mut fm = vec![0.0_f32; n];
+                if imp_frame + offset < n {
+                    fm[imp_frame + offset] = 1.0;
+                }
+                let out = run_with_fm(&fm);
+                let diff = out
+                    .iter()
+                    .zip(&ref_out)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f32, f32::max);
+                if offset == 0 {
+                    sync_effect = diff;
+                }
+                if diff > best_effect {
+                    best_effect = diff;
+                    best_offset = offset;
+                }
+            }
+            assert!(
+                sync_effect > 0.01 && best_offset <= 2,
+                "F02 regression: os={os}x FM misaligned: sync_effect={sync_effect}, best_offset={best_offset} (best_effect={best_effect})"
+            );
+        }
+    }
+
+    #[test]
+    fn self_oscillating_analog_filter_reports_unbounded_tail_and_sustains_past_half_second() {
+        let factory = analog_filter_factory();
+        let sr = 48_000.0;
+        let block = 128usize;
+        let total = 48_000usize; // 1.0 second
+
+        for &topo in &[0.0_f32, 1.0, 2.0] {
+            let mut node = factory
+                .prepare(&CustomNodeConfig::new(), sr, block)
+                .unwrap();
+            assert_eq!(
+                node.tail_samples(),
+                None,
+                "F04 regression: AnalogFilter must report unbounded tail (None) for self-oscillation safety"
+            );
+            assert!(node.set_parameter(0, topo));
+            assert!(node.set_parameter(1, 1000.0));
+            assert!(node.set_parameter(2, 1.05));
+            assert!(node.set_parameter(7, 1.0));
+            node.reset();
+
+            let zero = vec![0.0_f32; block];
+            let mut imp = vec![0.0_f32; block];
+            imp[0] = 0.1;
+            let mut out_l = vec![0.0_f32; block];
+            let mut out_r = vec![0.0_f32; block];
+            let mut late_sq_sum = 0.0_f64;
+            let mut late_count = 0usize;
+            for blk_idx in 0..(total / block) {
+                let inp = if blk_idx == 0 { &imp } else { &zero };
+                run_block(
+                    node.as_mut(),
+                    inp,
+                    inp,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+                assert!(out_l.iter().all(|v| v.is_finite()));
+                let frame_start = blk_idx * block;
+                if frame_start >= 36_000 {
+                    for &s in &out_l {
+                        late_sq_sum += f64::from(s) * f64::from(s);
+                        late_count += 1;
+                    }
+                }
+            }
+            let late_rms = (late_sq_sum / late_count as f64).sqrt();
+            assert!(
+                late_rms > 0.02,
+                "F04 regression: topo={topo} at res=1.05 expected sustained oscillation at 0.75..1.0s, got rms={late_rms}"
+            );
+        }
     }
 }

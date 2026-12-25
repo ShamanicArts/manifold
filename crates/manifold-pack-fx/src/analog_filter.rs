@@ -20,6 +20,10 @@ use std::f32::consts::{PI, TAU};
 
 pub const PARAM_COUNT: usize = 8;
 pub const NUM_TOPOLOGIES: usize = 8;
+const DRY_DELAY_CAP: usize = 64;
+const DRY_DELAY_MASK: usize = DRY_DELAY_CAP - 1;
+const FM_DELAY_CAP: usize = 32;
+const FM_DELAY_MASK: usize = FM_DELAY_CAP - 1;
 
 /// Standard vocal vowel formants (F1, F2, F3 in Hz) for A, E, I, O, U.
 const FORMANT_FREQS: [[f32; 3]; 5] = [
@@ -127,6 +131,15 @@ pub struct AnalogFilter {
     comb_live: usize,
     comb_quiet: usize,
     dc: [DcBlocker; 2],
+    // Preallocated zero-alloc delay rings for oversampled dry-path alignment (F01)
+    // and upsampled FM side-input phase alignment (F02).
+    dry_delay_l: [f32; DRY_DELAY_CAP],
+    dry_delay_r: [f32; DRY_DELAY_CAP],
+    dry_delay_pos: usize,
+    dry_latency: usize,
+    fm_delay_l: [f32; FM_DELAY_CAP],
+    fm_delay_r: [f32; FM_DELAY_CAP],
+    fm_delay_pos: usize,
 }
 
 impl AnalogFilter {
@@ -165,7 +178,72 @@ impl AnalogFilter {
             comb_live: 0,
             comb_quiet: 0,
             dc: [DcBlocker::new(sr, 15.0); 2],
+            dry_delay_l: [0.0; DRY_DELAY_CAP],
+            dry_delay_r: [0.0; DRY_DELAY_CAP],
+            dry_delay_pos: 0,
+            dry_latency: 0,
+            fm_delay_l: [0.0; FM_DELAY_CAP],
+            fm_delay_r: [0.0; FM_DELAY_CAP],
+            fm_delay_pos: 0,
         }
+    }
+
+    /// Configure the host-rate dry delay (in samples) matching an enclosing oversampler's
+    /// round-trip latency (0 for 1x, 29 for 2x, 36 for 4x, 38 for 8x). Zero allocation.
+    pub fn set_dry_latency(&mut self, samples: usize) {
+        self.dry_latency = samples.min(DRY_DELAY_CAP - 1);
+    }
+
+    /// Push one base-rate stereo dry frame and read the latency-aligned dry frame.
+    #[inline]
+    pub fn push_read_dry_delay(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
+        if self.dry_latency == 0 {
+            return (in_l, in_r);
+        }
+        let w = self.dry_delay_pos;
+        self.dry_delay_l[w] = in_l;
+        self.dry_delay_r[w] = in_r;
+        let r = (w + DRY_DELAY_CAP - self.dry_latency) & DRY_DELAY_MASK;
+        let out = (self.dry_delay_l[r], self.dry_delay_r[r]);
+        self.dry_delay_pos = (w + 1) & DRY_DELAY_MASK;
+        out
+    }
+
+    /// Push one base-rate stereo FM side-input frame into the alignment ring.
+    #[inline]
+    pub fn push_fm(&mut self, fm_l: f32, fm_r: f32) {
+        let w = self.fm_delay_pos;
+        self.fm_delay_l[w] = fm_l;
+        self.fm_delay_r[w] = fm_r;
+        self.fm_delay_pos = (w + 1) & FM_DELAY_MASK;
+    }
+
+    /// Read the FM side-input aligned to oversampled substep `sub_idx` (`0..os_factor`)
+    /// entering the nonlinear filter stage (matches `Oversampler2x/4x/8x` upsample group delay).
+    #[inline]
+    pub fn read_fm_aligned(&self, os_factor: usize, sub_idx: usize) -> (f32, f32) {
+        let delay_base = match os_factor {
+            // Oversampler2x: up centre = 29 at 2x -> substep k sees time n - (29 - k) / 2.
+            2 => (29usize.saturating_sub(sub_idx)) as f32 * 0.5,
+            // Oversampler4x: 2*29 + 2(align) + 13 = 73 at 4x -> time n - (73 - k) / 4.
+            4 => (73usize.saturating_sub(sub_idx)) as f32 * 0.25,
+            // Oversampler8x: 4*29 + 2*13 + 2(align4) + 9 = 153 at 8x -> time n - (153 - k) / 8.
+            8 => (153usize.saturating_sub(sub_idx)) as f32 * 0.125,
+            _ => 0.0,
+        };
+        let d0 = (delay_base.floor() as usize).min(FM_DELAY_CAP - 2);
+        let frac = delay_base - d0 as f32;
+        let newest = (self.fm_delay_pos + FM_DELAY_CAP - 1) & FM_DELAY_MASK;
+        let i0 = (newest + FM_DELAY_CAP - d0) & FM_DELAY_MASK;
+        let i1 = (newest + FM_DELAY_CAP - (d0 + 1)) & FM_DELAY_MASK;
+        let fl = self.fm_delay_l[i0] + (self.fm_delay_l[i1] - self.fm_delay_l[i0]) * frac;
+        let fr = self.fm_delay_r[i0] + (self.fm_delay_r[i1] - self.fm_delay_r[i0]) * frac;
+        (fl, fr)
+    }
+
+    #[inline]
+    pub fn current_mix(&self) -> f32 {
+        self.mix
     }
 
     fn clear_states(&mut self) {
@@ -201,6 +279,12 @@ impl AnalogFilter {
 
     pub fn reset(&mut self) {
         self.clear_states();
+        self.dry_delay_l.fill(0.0);
+        self.dry_delay_r.fill(0.0);
+        self.dry_delay_pos = 0;
+        self.fm_delay_l.fill(0.0);
+        self.fm_delay_r.fill(0.0);
+        self.fm_delay_pos = 0;
         self.cutoff_hz = self.target[1];
         self.resonance = self.target[2];
         self.target_drive_gain = 10.0f32.powf(self.target[3] / 20.0);
@@ -287,6 +371,14 @@ impl AnalogFilter {
         self.mix = previous.mix;
         self.cached_fc = previous.cached_fc;
         self.cached_g = previous.cached_g;
+        if self.dry_latency == previous.dry_latency {
+            self.dry_delay_l = previous.dry_delay_l;
+            self.dry_delay_r = previous.dry_delay_r;
+            self.dry_delay_pos = previous.dry_delay_pos;
+            self.fm_delay_l = previous.fm_delay_l;
+            self.fm_delay_r = previous.fm_delay_r;
+            self.fm_delay_pos = previous.fm_delay_pos;
+        }
         true
     }
 
@@ -656,7 +748,7 @@ impl AnalogFilter {
     }
 
     #[inline]
-    pub fn process_frame(&mut self, in_l: f32, in_r: f32, fm_l: f32, fm_r: f32) -> (f32, f32) {
+    pub fn process_frame_wet(&mut self, in_l: f32, in_r: f32, fm_l: f32, fm_r: f32) -> (f32, f32) {
         self.cutoff_hz += (self.target[1] - self.cutoff_hz) * self.smooth;
         self.resonance += (self.target[2] - self.resonance) * self.smooth;
         self.drive_gain += (self.target_drive_gain - self.drive_gain) * self.smooth;
@@ -675,8 +767,6 @@ impl AnalogFilter {
         let fm_depth = self.fm_depth;
         let fm_amt = fm_depth * 4.0; // +-4 octaves exponential FM
         let has_fm = fm_amt.abs() > 1e-5;
-        let mix = self.mix;
-        let dry_mix = 1.0 - mix;
 
         let shared_g = if topology <= 3 && !has_fm {
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
@@ -696,7 +786,7 @@ impl AnalogFilter {
         for ch in 0..2 {
             let x = inputs[ch];
             let fm_val = fms[ch];
-            let wet = if topology <= 3 {
+            outs[ch] = if topology <= 3 {
                 let g = if has_fm {
                     let fc = (self.cutoff_hz * fast_exp2(fm_val.clamp(-2.0, 2.0) * fm_amt))
                         .clamp(18.0, max_fc);
@@ -741,13 +831,20 @@ impl AnalogFilter {
                     sr,
                 )
             };
-            outs[ch] = x * dry_mix + wet * mix;
         }
         if topology == 4 || topology == 5 {
             self.comb_write = self.comb_write.wrapping_add(1);
             self.comb_live = self.comb_live.saturating_add(1);
         }
         (outs[0], outs[1])
+    }
+
+    #[inline]
+    pub fn process_frame(&mut self, in_l: f32, in_r: f32, fm_l: f32, fm_r: f32) -> (f32, f32) {
+        let (wl, wr) = self.process_frame_wet(in_l, in_r, fm_l, fm_r);
+        let mix = self.mix;
+        let dry_mix = 1.0 - mix;
+        (in_l * dry_mix + wl * mix, in_r * dry_mix + wr * mix)
     }
 
     pub fn process_planar(

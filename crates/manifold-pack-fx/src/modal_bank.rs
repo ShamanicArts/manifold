@@ -12,7 +12,7 @@
 //!   per-mode stereo spread.
 //! - Zero heap allocations in `process`.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use crate::tail::DcBlocker;
 
@@ -170,13 +170,14 @@ pub struct ModalBank {
     mix: f32,
     smooth: f32,
     custom_table: ModeTable,
-    // Coupled-form complex resonator states (zero-alloc fixed arrays)
-    re: [f32; NUM_MODES],
-    im: [f32; NUM_MODES],
+    // Coupled-form complex resonator states in f64 (zero-alloc fixed arrays; avoids f32 pole-radius
+    // quantization and unit-circle drift on long decays at high sample rates).
+    re: [f64; NUM_MODES],
+    im: [f64; NUM_MODES],
     // Precomputed per-block/per-update mode coefficients
-    cos_w: [f32; NUM_MODES],
-    sin_w: [f32; NUM_MODES],
-    radius: [f32; NUM_MODES],
+    cos_w: [f64; NUM_MODES],
+    sin_w: [f64; NUM_MODES],
+    radius: [f64; NUM_MODES],
     gain_l: [f32; NUM_MODES],
     gain_r: [f32; NUM_MODES],
     active_modes: usize,
@@ -349,26 +350,27 @@ impl ModalBank {
             } else {
                 1.0
             };
-            let w = TAU * fm / self.sample_rate;
+            let w = std::f64::consts::TAU * f64::from(fm) / sr;
             let (sin_w, cos_w) = w.sin_cos();
             self.cos_w[m] = cos_w;
             self.sin_w[m] = sin_w;
 
-            // Brightness tilts both high-mode decay time and excitation amplitude
+            // Brightness tilts both high-mode decay time and excitation amplitude.
+            // Evaluate pole radius directly in f64 physical time units (no rate-dependent f32 cap).
             let order_norm = (m as f32) / (NUM_MODES as f32 - 1.0);
             let bright_decay = (0.15 + 0.85 * bright).powf(order_norm * 1.8);
             let t60 = (f64::from(self.damping_sec)
                 * f64::from(table.decays[m])
                 * f64::from(bright_decay))
-            .max(0.008);
-            let rad = 10.0f64.powf(-3.0 / (t60 * sr)).min(0.99995) as f32;
+            .clamp(0.008, 60.0);
+            let rad = 10.0f64.powf(-3.0 / (t60 * sr)).min(1.0 - 1e-12);
             self.radius[m] = rad;
 
             // Physical strike/pluck nodal cancellation: sin(pi * (m + 1) * position)
             let nodal = (PI * (m as f32 + 1.0) * pos).sin().abs();
             let bright_amp = (0.08 + 0.92 * bright).powf(order_norm * 2.4);
             // Energy normalization scaled gently by bandwidth so long decays don't clip
-            let exc_scale = ((1.0 - rad).sqrt() * 2.4).clamp(0.02, 0.85);
+            let exc_scale = (((1.0 - rad).sqrt() * 2.4) as f32).clamp(0.02, 0.85);
             let amp = table.amps[m] * nodal * bright_amp * exc_scale * nyq_fade * 0.45;
 
             // Alternate odd/even modes across stereo field for natural physical body width
@@ -453,7 +455,7 @@ impl ModalBank {
             for i in start..end {
                 let xl = in_l[i];
                 let xr = in_r[i];
-                let exc = self.exc_dc.process(0.5 * (xl + xr));
+                let exc = f64::from(self.exc_dc.process(0.5 * (xl + xr)));
 
                 let mut sum_l = 0.0f32;
                 let mut sum_r = 0.0f32;
@@ -470,8 +472,9 @@ impl ModalBank {
                     let n_im = r * (s * re + c * im);
                     self.re[m] = n_re;
                     self.im[m] = n_im;
-                    sum_l += n_im * self.gain_l[m];
-                    sum_r += n_im * self.gain_r[m];
+                    let im_f32 = n_im as f32;
+                    sum_l += im_f32 * self.gain_l[m];
+                    sum_r += im_f32 * self.gain_r[m];
                 }
                 // Gentle safety limiter protects extreme sustained resonance
                 let wl = manifold_node::dsp_math::fast_tanh(sum_l * 1.4);
@@ -480,8 +483,12 @@ impl ModalBank {
                 out_r[i] = xr * dry_g + wr * wet_g;
             }
             for m in 0..active {
-                self.re[m] = manifold_node::dsp_math::flush_denormal(self.re[m]);
-                self.im[m] = manifold_node::dsp_math::flush_denormal(self.im[m]);
+                if self.re[m].abs() < 1e-30 {
+                    self.re[m] = 0.0;
+                }
+                if self.im[m].abs() < 1e-30 {
+                    self.im[m] = 0.0;
+                }
             }
         }
     }
@@ -547,5 +554,51 @@ mod tests {
             m1 > off * 10.0 && m2 > off * 10.0,
             "custom MODAL_TABLE must ring at 200 Hz and 550 Hz: m1={m1}, m2={m2}, off={off}"
         );
+    }
+
+    #[test]
+    fn long_modal_decay_matches_requested_t60_across_44k1_48k_and_96k() {
+        for &sr in &[44_100.0_f32, 48_000.0, 96_000.0] {
+            for &requested_t60 in &[1.0_f32, 15.0] {
+                let mut init = DEFAULTS;
+                init[0] = CUSTOM_GEOMETRY_INDEX as f32;
+                init[1] = 500.0; // 500 Hz single mode
+                init[3] = 1.0; // full brightness
+                init[4] = requested_t60;
+                init[5] = 0.5; // centred excitation (sin(pi/2) = 1.0)
+                init[6] = 0.0; // no stereo spread
+                init[7] = 1.0; // 100% wet
+                let mut mb = ModalBank::new(sr, init);
+                assert!(mb.set_custom_modes(&[1.0, 1.0, 1.0]));
+
+                let total = (sr * 0.8) as usize;
+                let mut imp = vec![0.0_f32; total];
+                // Small impulse stays strictly inside linear region of output soft-limiter
+                imp[0] = 0.05;
+                let (mut ol, mut or) = (vec![0.0_f32; total], vec![0.0_f32; total]);
+                mb.process_planar([&imp, &imp], [&mut ol, &mut or]);
+
+                let win_len = (sr * 0.1) as usize;
+                let w1_start = (sr * 0.1) as usize;
+                let w2_start = (sr * 0.6) as usize;
+                let e1: f64 = ol[w1_start..w1_start + win_len]
+                    .iter()
+                    .map(|&v| f64::from(v) * f64::from(v))
+                    .sum();
+                let e2: f64 = ol[w2_start..w2_start + win_len]
+                    .iter()
+                    .map(|&v| f64::from(v) * f64::from(v))
+                    .sum();
+                assert!(e1 > 0.0 && e2 > 0.0 && e1 > e2);
+                let db_drop = 10.0 * (e1 / e2).log10();
+                let dt_sec = 0.5_f64;
+                let est_t60 = 60.0 * dt_sec / db_drop;
+                let rel_err = (est_t60 - f64::from(requested_t60)).abs() / f64::from(requested_t60);
+                assert!(
+                    rel_err < 0.02,
+                    "O09 regression: sr={sr} requested T60={requested_t60}s got est={est_t60:.4}s (rel_err={rel_err:.4})"
+                );
+            }
+        }
     }
 }

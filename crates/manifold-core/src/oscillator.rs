@@ -353,8 +353,8 @@ impl Oscillator {
         self.cached_spread = self.current_spread;
     }
 
-    pub fn process_sample(&mut self, sync: Option<f32>) -> f32 {
-        self.has_processed = true;
+    #[inline]
+    fn consume_sync_edge(&mut self, sync: Option<f32>) {
         if self.sync_enabled
             && let Some(sample) = sync
         {
@@ -364,6 +364,11 @@ impl Oscillator {
             }
             self.previous_sync_sample = sample;
         }
+    }
+
+    pub fn process_sample(&mut self, sync: Option<f32>) -> f32 {
+        self.has_processed = true;
+        self.consume_sync_edge(sync);
         self.frequency += (self.target_frequency - self.frequency) * self.frequency_smoothing;
         self.amplitude += (self.target_amplitude - self.amplitude) * self.amplitude_smoothing;
         self.current_render_mix +=
@@ -410,8 +415,11 @@ impl Oscillator {
         self.current_spread += (target_spread - self.current_spread) * self.spread_smoothing;
         let layout = self.layout_unison;
         self.ensure_unison_cache(layout);
+        // Consume any rising sync edge once BEFORE capturing `phase_before` so lane 0
+        // and every unison lane advance deterministically from 0.0 with zero prehistory.
+        self.consume_sync_edge(sync);
         let phase_before = self.phase;
-        let main = self.process_sample(sync) * std::f32::consts::SQRT_2;
+        let main = self.process_sample(None) * std::f32::consts::SQRT_2;
         let base_increment = TAU * self.frequency as f64 / self.sample_rate;
         let mut left = 0.0;
         let mut right = 0.0;
@@ -1154,6 +1162,70 @@ mod tests {
             assert!(
                 ratio < naive_ratio - 18.0,
                 "{label} PolyBLEP must cut 2240 Hz fold-back alias by >18 dB: naive={naive_ratio:.1} dB, blep={ratio:.1} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn unison_hard_sync_converges_deterministically_independent_of_prehistory() {
+        let sr = 48_000.0_f32;
+        for &voices in &[1u32, 2, 4, 8] {
+            let make_osc = || {
+                let mut osc = Oscillator::new(sr, 1000.0, 0.8, 0); // Sine 1 kHz
+                assert!(osc.set_parameter(3, 1.0)); // sync_enabled = true
+                assert!(osc.set_parameter(10, voices as f32));
+                assert!(osc.set_parameter(11, 0.0)); // detune = 0
+                assert!(osc.set_parameter(12, 0.0)); // spread = 0
+                osc
+            };
+            let mut a = make_osc();
+            let mut b = make_osc();
+
+            // Warm both instances so unison gains settle, ending a quarter-cycle (12 samples) apart.
+            for _ in 0..9600 {
+                let _ = a.process_stereo_sample(Some(-1.0));
+            }
+            for _ in 0..9612 {
+                let _ = b.process_stereo_sample(Some(-1.0));
+            }
+
+            // Deliver rising sync edge + held positive gate, then verify 64 samples converge.
+            let mut max_diff = 0.0_f32;
+            for _ in 0..64 {
+                let [al, ar] = a.process_stereo_sample(Some(1.0));
+                let [bl, br] = b.process_stereo_sample(Some(1.0));
+                max_diff = max_diff.max((al - bl).abs()).max((ar - br).abs());
+            }
+            assert!(
+                max_diff < 1e-5,
+                "O01 regression: voices={voices} diverged after hard sync edge: max_diff={max_diff}"
+            );
+
+            // Also verify repeated sync pulse via process_stereo_block including edge at last sample.
+            let mut sync_blk = vec![-1.0_f32; 32];
+            sync_blk[31] = 1.0;
+            let (mut al1, mut ar1) = (vec![0.0; 32], vec![0.0; 32]);
+            let (mut bl1, mut br1) = (vec![0.0; 32], vec![0.0; 32]);
+            // Advance `b` by 7 samples first to re-introduce a phase offset.
+            for _ in 0..7 {
+                let _ = b.process_stereo_sample(Some(-1.0));
+            }
+            a.process_stereo_block(Some(&sync_blk), &mut al1, &mut ar1);
+            b.process_stereo_block(Some(&sync_blk), &mut bl1, &mut br1);
+            let follow_sync = vec![-1.0_f32; 64];
+            let (mut al2, mut ar2) = (vec![0.0; 64], vec![0.0; 64]);
+            let (mut bl2, mut br2) = (vec![0.0; 64], vec![0.0; 64]);
+            a.process_stereo_block(Some(&follow_sync), &mut al2, &mut ar2);
+            b.process_stereo_block(Some(&follow_sync), &mut bl2, &mut br2);
+            let blk_diff = al2
+                .iter()
+                .zip(&bl2)
+                .chain(ar2.iter().zip(&br2))
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                blk_diff < 1e-5,
+                "O01 block-end edge regression: voices={voices} diverged: blk_diff={blk_diff}"
             );
         }
     }

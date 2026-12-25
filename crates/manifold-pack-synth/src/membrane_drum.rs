@@ -32,8 +32,8 @@ const MODE_IS_RADIAL: [bool; NUM_MODES] = [
 
 #[derive(Clone, Copy, Default)]
 struct ModeRes {
-    y1: f32,
-    y2: f32,
+    y1: f64,
+    y2: f64,
 }
 
 pub struct MembraneDrum {
@@ -59,6 +59,7 @@ pub struct MembraneDrum {
     snare_a2: f32,
     snare_gain: f32,
     rng: u32,
+    snare_rng: u32,
     quiet_samples: usize,
 }
 
@@ -93,6 +94,7 @@ impl MembraneDrum {
             snare_a2,
             snare_gain,
             rng: 0xDEAD_BEEF,
+            snare_rng: 0xCAFE_BABE,
             quiet_samples: (sr * 0.2) as usize,
         }
     }
@@ -184,6 +186,8 @@ impl MembraneDrum {
         self.snare_bp_z1 = 0.0;
         self.snare_bp_z2 = 0.0;
         self.rng = 0xDEAD_BEEF;
+        self.snare_rng = 0xCAFE_BABE;
+        self.last_trig = 0.0;
         self.quiet_samples = (self.sample_rate * 0.2) as usize;
     }
 
@@ -197,17 +201,28 @@ impl MembraneDrum {
         (x as f32 / u32::MAX as f32) * 2.0 - 1.0
     }
 
+    #[inline]
+    fn next_snare_noise(&mut self) -> f32 {
+        let mut x = self.snare_rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.snare_rng = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+
     pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
-        let frames = output[0].len();
+        let frames = output[0].len().min(output[1].len());
         let [ol, or] = output;
         let sr = self.sample_rate;
-        let sleep_threshold = (sr * 0.1) as usize;
+        let sr64 = f64::from(sr);
+        let sleep_threshold = (sr64 * 0.1).round() as usize;
         if self.exciter_env <= 1e-7
             && self.snare_env <= 1e-7
             && self.quiet_samples >= sleep_threshold
         {
-            ol.fill(0.0);
-            or.fill(0.0);
+            ol[..frames].fill(0.0);
+            or[..frames].fill(0.0);
             return;
         }
 
@@ -215,57 +230,84 @@ impl MembraneDrum {
         let pitch_decay = (-1.0 / ((self.pitch_decay_ms * 0.001) * sr).max(1.0)).exp();
         let snare_decay = (-1.0 / ((0.06 + self.decay_s * 0.35) * sr)).exp();
 
-        // Precompute mode strike gains, decay radii, and steady-state resonator
-        // poles once per block (zero per-sample powf/exp!).
-        let mut mode_gain = [0.0f32; NUM_MODES];
-        let mut mode_ratio = [1.0f32; NUM_MODES];
-        let mut mode_r = [0.0f32; NUM_MODES];
-        let mut mode_a2 = [0.0f32; NUM_MODES];
-        let mut mode_a1_base = [0.0f32; NUM_MODES];
-        let max_fk = sr * 0.44;
-        let two_pi_over_sr = 2.0 * PI / sr;
+        // Precompute mode strike gains, f64 physical-time decay radii, and steady-state
+        // resonator poles once per block (zero per-sample powf/exp, sample-rate invariant T60).
+        let mut mode_gain = [0.0f64; NUM_MODES];
+        let mut mode_ratio = [1.0f64; NUM_MODES];
+        let mut mode_r = [0.0f64; NUM_MODES];
+        let mut mode_a2 = [0.0f64; NUM_MODES];
+        let mut mode_a1_base = [0.0f64; NUM_MODES];
+        let max_fk = sr64 * 0.44;
+        let two_pi_over_sr = std::f64::consts::TAU / sr64;
+        let gain_floor = 6.907_755_278_982_137_f64 / (0.5 * sr64);
         for k in 0..NUM_MODES {
-            let harm = (k + 1) as f32;
-            let mem = MEMBRANE_RATIOS[k];
-            mode_ratio[k] = if self.inharmonic <= 1.0 {
-                harm + (mem - harm) * self.inharmonic
+            let harm = (k + 1) as f64;
+            let mem = f64::from(MEMBRANE_RATIOS[k]);
+            let inharm = f64::from(self.inharmonic);
+            mode_ratio[k] = if inharm <= 1.0 {
+                harm + (mem - harm) * inharm
             } else {
-                mem + (mem.powf(1.35) - mem) * (self.inharmonic - 1.0)
+                mem + (mem.powf(1.35) - mem) * (inharm - 1.0)
             };
             let pos_w = if MODE_IS_RADIAL[k] {
-                1.0 - 0.65 * self.strike_pos
+                1.0 - 0.65 * f64::from(self.strike_pos)
             } else {
-                0.15 + 0.95 * self.strike_pos
+                0.15 + 0.95 * f64::from(self.strike_pos)
             };
-            let bright_w = (1.0 / mode_ratio[k]).powf(1.6 - 1.15 * self.hardness);
-            let mode_t60 = self.decay_s / mode_ratio[k].powf(1.15);
-            let r = (-6.907_755 / (mode_t60 * sr).max(8.0)).exp().min(0.9997);
+            let bright_w = (1.0 / mode_ratio[k]).powf(1.6 - 1.15 * f64::from(self.hardness));
+            let mode_t60 = (f64::from(self.decay_s) / mode_ratio[k].powf(1.15)).max(0.005);
+            let r = (-6.907_755_278_982_137_f64 / (mode_t60 * sr64).max(8.0))
+                .exp()
+                .min(1.0 - 1e-12);
             mode_r[k] = r;
             mode_a2[k] = r * r;
-            mode_gain[k] = pos_w * bright_w * (1.0 - r) * 6.0;
-            let fk = (self.pitch_hz * mode_ratio[k]).min(max_fk);
+            mode_gain[k] = pos_w * bright_w * (1.0 - r).max(gain_floor) * 6.0;
+            let fk = (f64::from(self.pitch_hz) * mode_ratio[k]).min(max_fk);
             mode_a1_base[k] = -2.0 * r * (two_pi_over_sr * fk).cos();
         }
 
         let level_drive = self.level * 1.4;
         let pitch_drop_oct = self.pitch_drop / 12.0;
-        let mut block_peak = 0.0f32;
 
         for i in 0..frames {
-            let n = self.next_noise();
-            let exc = self.exciter_env * (0.35 + 0.65 * n * self.hardness);
-            self.exciter_env *= exc_decay;
+            if self.exciter_env <= 1e-7
+                && self.snare_env <= 1e-7
+                && self.quiet_samples >= sleep_threshold
+            {
+                ol[i] = 0.0;
+                or[i] = 0.0;
+                continue;
+            }
+
+            let exc = if self.exciter_env > 1e-7 {
+                let n = self.next_noise();
+                let v = f64::from(self.exciter_env * (0.35 + 0.65 * n * self.hardness));
+                self.exciter_env *= exc_decay;
+                if self.exciter_env <= 1e-7 {
+                    self.exciter_env = 0.0;
+                }
+                v
+            } else {
+                self.exciter_env = 0.0;
+                0.0
+            };
 
             let pitch_moving = self.pitch_env > 1e-5 && pitch_drop_oct.abs() > 1e-5;
             let f0 = if pitch_moving {
-                self.pitch_hz * manifold_node::dsp_math::fast_exp2(pitch_drop_oct * self.pitch_env)
+                f64::from(
+                    self.pitch_hz
+                        * manifold_node::dsp_math::fast_exp2(pitch_drop_oct * self.pitch_env),
+                )
             } else {
-                self.pitch_hz
+                f64::from(self.pitch_hz)
             };
             self.pitch_env *= pitch_decay;
+            if self.pitch_env <= 1e-7 {
+                self.pitch_env = 0.0;
+            }
 
-            let mut sum_l = 0.0f32;
-            let mut sum_r = 0.0f32;
+            let mut sum_l = 0.0f64;
+            let mut sum_r = 0.0f64;
             for k in 0..NUM_MODES {
                 let a1 = if pitch_moving {
                     let fk = (f0 * mode_ratio[k]).min(max_fk);
@@ -274,7 +316,10 @@ impl MembraneDrum {
                     mode_a1_base[k]
                 };
                 let m = &mut self.modes[k];
-                let y = exc * mode_gain[k] - a1 * m.y1 - mode_a2[k] * m.y2;
+                let mut y = exc * mode_gain[k] - a1 * m.y1 - mode_a2[k] * m.y2;
+                if y.abs() < 1e-30 {
+                    y = 0.0;
+                }
                 m.y2 = m.y1;
                 m.y1 = y;
                 // Alternating stereo spatial spread on higher overtones
@@ -289,46 +334,47 @@ impl MembraneDrum {
                 sum_r += y * (1.0 - pan);
             }
 
-            // Snare wire rattle (bandpassed noise excited by membrane energy)
+            // Snare wire rattle (bandpassed noise excited by membrane energy, isolated PRNG stream)
             if self.snare_buzz > 1e-4 && (self.snare_env > 1e-7 || self.snare_bp_z1.abs() > 1e-7) {
-                let raw_snare = self.next_noise() * self.snare_env * self.snare_buzz;
-                let y = raw_snare * self.snare_gain + self.snare_a1 * self.snare_bp_z1
+                let raw_snare = if self.snare_env > 1e-7 {
+                    self.next_snare_noise() * self.snare_env * self.snare_buzz
+                } else {
+                    0.0
+                };
+                let mut y = raw_snare * self.snare_gain + self.snare_a1 * self.snare_bp_z1
                     - self.snare_a2 * self.snare_bp_z2;
+                y = manifold_node::dsp_math::flush_denormal(y);
                 self.snare_bp_z2 = self.snare_bp_z1;
                 self.snare_bp_z1 = y;
-                sum_l += y * 0.85;
-                sum_r += y * 0.85;
+                sum_l += f64::from(y * 0.85);
+                sum_r += f64::from(y * 0.85);
             }
             self.snare_env *= snare_decay;
-
-            let l = manifold_node::dsp_math::fast_tanh(sum_l * level_drive);
-            let r = manifold_node::dsp_math::fast_tanh(sum_r * level_drive);
-            ol[i] = l;
-            or[i] = r;
-            block_peak = block_peak.max(l.abs()).max(r.abs());
-        }
-
-        self.exciter_env = manifold_node::dsp_math::flush_denormal(self.exciter_env);
-        self.pitch_env = manifold_node::dsp_math::flush_denormal(self.pitch_env);
-        self.snare_env = manifold_node::dsp_math::flush_denormal(self.snare_env);
-        self.snare_bp_z1 = manifold_node::dsp_math::flush_denormal(self.snare_bp_z1);
-        self.snare_bp_z2 = manifold_node::dsp_math::flush_denormal(self.snare_bp_z2);
-        for m in &mut self.modes {
-            m.y1 = manifold_node::dsp_math::flush_denormal(m.y1);
-            m.y2 = manifold_node::dsp_math::flush_denormal(m.y2);
-        }
-        if self.exciter_env <= 1e-7 && self.snare_env <= 1e-7 && block_peak <= 1e-7 {
-            self.quiet_samples = self.quiet_samples.saturating_add(frames);
-            if self.quiet_samples >= sleep_threshold {
-                self.modes = [ModeRes::default(); NUM_MODES];
-                self.snare_bp_z1 = 0.0;
-                self.snare_bp_z2 = 0.0;
-                self.exciter_env = 0.0;
-                self.pitch_env = 0.0;
+            if self.snare_env <= 1e-7 {
                 self.snare_env = 0.0;
             }
-        } else {
-            self.quiet_samples = 0;
+
+            let l = manifold_node::dsp_math::fast_tanh((sum_l as f32) * level_drive);
+            let r = manifold_node::dsp_math::fast_tanh((sum_r as f32) * level_drive);
+            ol[i] = l;
+            or[i] = r;
+
+            // Per-sample sleep accounting keeps quiet entry and PRNG state bit-identical
+            // across arbitrary callback block partitions.
+            let sample_peak = l.abs().max(r.abs());
+            if self.exciter_env <= 1e-7 && self.snare_env <= 1e-7 && sample_peak <= 1e-7 {
+                self.quiet_samples = self.quiet_samples.saturating_add(1);
+                if self.quiet_samples == sleep_threshold {
+                    self.modes = [ModeRes::default(); NUM_MODES];
+                    self.snare_bp_z1 = 0.0;
+                    self.snare_bp_z2 = 0.0;
+                    self.exciter_env = 0.0;
+                    self.pitch_env = 0.0;
+                    self.snare_env = 0.0;
+                }
+            } else {
+                self.quiet_samples = 0;
+            }
         }
     }
 }
@@ -388,5 +434,99 @@ mod tests {
         assert!(peak > 0.2, "NoteOnId must excite MembraneDrum, peak={peak}");
         assert_eq!(al, bl, "MembraneDrum left channel diverged after reset");
         assert_eq!(ar, br, "MembraneDrum right channel diverged after reset");
+    }
+
+    #[test]
+    fn membrane_decay_matches_physical_t60_at_48k_and_96k_and_is_block_partition_invariant() {
+        let proj_mag = |samples: &[f32], sr: f64, freq: f64| -> f64 {
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (k, &s) in samples.iter().enumerate() {
+                let a = std::f64::consts::TAU * freq * k as f64 / sr;
+                re += f64::from(s) * a.cos();
+                im -= f64::from(s) * a.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+
+        // 1) Physical T60 accuracy across 48 kHz and 96 kHz (previously capped at ~0.48s / 0.24s)
+        for &sr in &[48_000.0_f32, 96_000.0] {
+            for &req_decay in &[0.15_f32, 0.45, 1.0, 4.0] {
+                let mut d = MembraneDrum::new(sr);
+                d.set_parameter(PARAM_PITCH_HZ, 250.0);
+                d.set_parameter(PARAM_DECAY_S, req_decay);
+                d.set_parameter(PARAM_PITCH_DROP, 0.0);
+                d.set_parameter(PARAM_HARDNESS, 1.0);
+                d.set_parameter(PARAM_SNARE_BUZZ, 0.0);
+                d.set_parameter(PARAM_LEVEL, 0.2); // linear region below soft-clip knee
+                d.strike(0.5);
+
+                let total = (sr * 0.25) as usize;
+                let (mut ol, mut or) = (vec![0.0_f32; total], vec![0.0_f32; total]);
+                d.process_planar([&mut ol, &mut or]);
+
+                let w_len = (sr * 0.04) as usize;
+                let s1 = (sr * 0.05) as usize;
+                let s2 = (sr * 0.15) as usize;
+                let m1 = proj_mag(&ol[s1..s1 + w_len], f64::from(sr), 250.0);
+                let m2 = proj_mag(&ol[s2..s2 + w_len], f64::from(sr), 250.0);
+                assert!(m1 > 0.0 && m2 > 0.0 && m1 > m2);
+                let db_drop = 20.0 * (m1 / m2).log10();
+                let est_t60 = 60.0 * 0.1 / db_drop;
+                let rel_err = (est_t60 - f64::from(req_decay)).abs() / f64::from(req_decay);
+                assert!(
+                    rel_err < 0.05,
+                    "O13 T60 regression: sr={sr} req={req_decay}s est={est_t60:.4}s (rel_err={rel_err:.4})"
+                );
+            }
+        }
+
+        // 2) Block-size invariance: 16-frame vs 127-frame chunks across two hits 5 seconds apart
+        let sr = 48_000.0_f32;
+        let gap = (sr as usize) * 5;
+        let hit_len = 4096usize;
+        let run_chunked = |chunk: usize| -> (Vec<f32>, Vec<f32>) {
+            let mut d = MembraneDrum::new(sr);
+            d.set_parameter(PARAM_DECAY_S, 0.25);
+            d.set_parameter(PARAM_SNARE_BUZZ, 0.5);
+            d.strike(1.0);
+            let mut hit1 = vec![0.0_f32; hit_len];
+            let mut scratch = vec![0.0_f32; hit_len];
+            let mut pos = 0;
+            while pos < hit_len {
+                let n = chunk.min(hit_len - pos);
+                d.process_planar([&mut hit1[pos..pos + n], &mut scratch[pos..pos + n]]);
+                pos += n;
+            }
+            let rem = gap - hit_len;
+            let mut tmp_l = vec![0.0_f32; chunk];
+            let mut tmp_r = vec![0.0_f32; chunk];
+            let mut done = 0;
+            while done < rem {
+                let n = chunk.min(rem - done);
+                d.process_planar([&mut tmp_l[..n], &mut tmp_r[..n]]);
+                done += n;
+            }
+            d.strike(1.0);
+            let mut hit2 = vec![0.0_f32; hit_len];
+            pos = 0;
+            while pos < hit_len {
+                let n = chunk.min(hit_len - pos);
+                d.process_planar([&mut hit2[pos..pos + n], &mut scratch[pos..pos + n]]);
+                pos += n;
+            }
+            (hit1, hit2)
+        };
+
+        let (h1_16, h2_16) = run_chunked(16);
+        let (h1_127, h2_127) = run_chunked(127);
+        assert_eq!(
+            h1_16, h1_127,
+            "O13 first hit diverged between 16 and 127 frame chunks"
+        );
+        assert_eq!(
+            h2_16, h2_127,
+            "O13 second hit after 5s diverged between 16 and 127 frame chunks"
+        );
     }
 }
