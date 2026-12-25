@@ -12,6 +12,8 @@
 //!   `ArrayQueue` into the audio thread; `allocate` / `deallocate` prepare and
 //!   retire `GraphRuntime` off the audio thread.
 
+mod ramps;
+
 #[allow(dead_code)]
 mod product {
     include!(concat!(env!("OUT_DIR"), "/plugin-export.rs"));
@@ -114,8 +116,23 @@ struct PresetEntry {
 
 #[derive(Default)]
 struct Auv3IoShape {
+    ramps: ramps::Queue,
     input_channels: Vec<usize>,
     output_channels: Vec<usize>,
+}
+
+impl Auv3IoShape {
+    fn prepare(processor: &manifold_native::NativeProcessor, parameters: usize) -> Self {
+        let mut shape = Self {
+            ramps: ramps::Queue::prepare(parameters),
+            ..Self::default()
+        };
+        if let Some(layout) = processor.io_layout() {
+            shape.input_channels = layout.inputs.iter().map(|b| b.channels).collect();
+            shape.output_channels = layout.outputs.iter().map(|b| b.channels).collect();
+        }
+        shape
+    }
 }
 
 struct Auv3IoView<'a> {
@@ -504,12 +521,7 @@ impl ManifoldAuv3 {
         ) else {
             return false;
         };
-        if let Some(layout) = runtime.prepared.processor.io_layout() {
-            runtime.extra = Auv3IoShape {
-                input_channels: layout.inputs.iter().map(|b| b.channels).collect(),
-                output_channels: layout.outputs.iter().map(|b| b.channels).collect(),
-            };
-        }
+        runtime.extra = Auv3IoShape::prepare(&runtime.prepared.processor, runtime.param_base.len());
         let _ = attach_capture_worker(&mut runtime, &bytes);
         let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
         runtime.generation = generation;
@@ -591,6 +603,38 @@ impl ManifoldAuv3 {
         out_midi_events: *mut ManifoldAuv3MidiEvent,
         out_midi_capacity: usize,
     ) -> Option<usize> {
+        unsafe {
+            self.render_with_durations(
+                in_left,
+                in_right,
+                out_left,
+                out_right,
+                frames,
+                transport,
+                midi_events,
+                param_events,
+                &[],
+                out_midi_events,
+                out_midi_capacity,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn render_with_durations(
+        &self,
+        in_left: *const f32,
+        in_right: *const f32,
+        out_left: *mut f32,
+        out_right: *mut f32,
+        frames: usize,
+        transport: Option<&ManifoldAuv3Transport>,
+        midi_events: &[ManifoldAuv3MidiEvent],
+        param_events: &[ManifoldAuv3ParamEvent],
+        durations: &[u32],
+        out_midi_events: *mut ManifoldAuv3MidiEvent,
+        out_midi_capacity: usize,
+    ) -> Option<usize> {
         self.core.publish_pending(false, |_| {}, || {});
         let ptr = self.core.current.load(Ordering::Acquire);
         if ptr.is_null() || out_left.is_null() {
@@ -599,6 +643,7 @@ impl ManifoldAuv3 {
         let runtime = unsafe { &mut *ptr };
         if self.pending_reset.swap(false, Ordering::AcqRel) {
             runtime.prepared.processor.reset_processing();
+            runtime.extra.ramps.clear();
             runtime.events.clear();
             runtime.automation.clear();
         }
@@ -655,6 +700,7 @@ impl ManifoldAuv3 {
         // 1. Drain lock-free UI/host parameter queue at sample offset 0.
         while let Some(item) = self.param_queue.pop() {
             if let Some(index) = runtime.slot_indices.get(&item.slot).copied().flatten() {
+                runtime.extra.ramps.cancel(index);
                 runtime.param_base[index] = item.normalized;
                 let desc = runtime.prepared.processor.host_parameters()[index];
                 if let Some(physical) = desc.from_normalized(item.normalized) {
@@ -669,28 +715,40 @@ impl ManifoldAuv3 {
         }
 
         // 2. Sample-accurate AUv3 parameter events.
-        for ev in param_events {
-            if runtime.automation.len() >= runtime.automation.capacity() {
-                break;
-            }
-            let slot = ev.address as usize;
-            let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
-                continue;
-            };
-            let desc = runtime.prepared.processor.host_parameters()[index];
-            let Some(norm) = to_normalized(Some(desc), ev.value) else {
-                continue;
-            };
-            runtime.param_base[index] = norm;
-            runtime.automation.push(TimedAutomation {
-                offset: (ev.sample_offset as usize).min(frames.saturating_sub(1)),
-                id: u64::from(HOST_SLOT_BASE) + slot as u64,
-                normalized: norm,
-            });
-            runtime.automation_has_value = true;
+        if param_events.len() > runtime.automation.capacity() {
+            return None;
         }
-        stable_offset_sort(&mut runtime.automation, |a| a.offset);
-
+        let ramped = runtime.extra.ramps.active() || durations.iter().any(|&d| d > 0);
+        if ramped {
+            runtime.extra.ramps.schedule(
+                frames,
+                param_events,
+                durations,
+                &runtime.slot_indices,
+                runtime.prepared.processor.host_parameters(),
+                &mut runtime.param_base,
+            )?;
+            runtime.automation_has_value |= !runtime.extra.ramps.spans.is_empty();
+        } else {
+            for ev in param_events {
+                let slot = ev.address as usize;
+                let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() else {
+                    continue;
+                };
+                let desc = runtime.prepared.processor.host_parameters()[index];
+                let Some(norm) = to_normalized(Some(desc), ev.value) else {
+                    continue;
+                };
+                runtime.param_base[index] = norm;
+                runtime.automation.push(TimedAutomation {
+                    offset: (ev.sample_offset as usize).min(frames.saturating_sub(1)),
+                    id: u64::from(HOST_SLOT_BASE) + slot as u64,
+                    normalized: norm,
+                });
+                runtime.automation_has_value = true;
+            }
+            stable_offset_sort(&mut runtime.automation, |a| a.offset);
+        }
         // 3. Sample-accurate MIDI events + lock-free GUI keyboard & scripted events.
         if !runtime.midi_nodes.is_empty() {
             for &ev in midi_events {
@@ -724,14 +782,25 @@ impl ManifoldAuv3 {
                 out_ch: [out_left, out_right],
             };
             unsafe {
-                io_buffers.render_buffers(
-                    &mut runtime.prepared.processor,
-                    &view,
-                    &view,
-                    frames,
-                    &runtime.events,
-                    &runtime.automation,
-                )
+                if ramped {
+                    io_buffers.render_ramped_buffers(
+                        &mut runtime.prepared.processor,
+                        &view,
+                        &view,
+                        frames,
+                        &runtime.events,
+                        &runtime.extra.ramps.spans,
+                    )
+                } else {
+                    io_buffers.render_buffers(
+                        &mut runtime.prepared.processor,
+                        &view,
+                        &view,
+                        frames,
+                        &runtime.events,
+                        &runtime.automation,
+                    )
+                }
             }
         } else {
             let raw = RawHostBlock {
@@ -742,7 +811,17 @@ impl ManifoldAuv3 {
                 events: &runtime.events,
                 automation: &runtime.automation,
             };
-            unsafe { runtime.buffers.render(&mut runtime.prepared.processor, raw) }
+            unsafe {
+                if ramped {
+                    runtime.buffers.render_ramped(
+                        &mut runtime.prepared.processor,
+                        raw,
+                        &runtime.extra.ramps.spans,
+                    )
+                } else {
+                    runtime.buffers.render(&mut runtime.prepared.processor, raw)
+                }
+            }
         };
         if let Some(command) = scripted_event {
             self.core.live_events.complete(command, rendered.is_ok());
@@ -870,12 +949,8 @@ impl ManifoldAuv3 {
                 |_| true,
             )
         {
-            if let Some(layout) = runtime.prepared.processor.io_layout() {
-                runtime.extra = Auv3IoShape {
-                    input_channels: layout.inputs.iter().map(|b| b.channels).collect(),
-                    output_channels: layout.outputs.iter().map(|b| b.channels).collect(),
-                };
-            }
+            runtime.extra =
+                Auv3IoShape::prepare(&runtime.prepared.processor, runtime.param_base.len());
             let _ = attach_capture_worker(&mut runtime, &restored);
             let generation = self.core.next_generation.fetch_add(1, Ordering::AcqRel);
             runtime.generation = generation;
@@ -1026,6 +1101,46 @@ pub extern "C" fn manifold_auv3_render(
     out_midi_capacity: usize,
     out_midi_written: *mut usize,
 ) -> bool {
+    manifold_auv3_render_v2(
+        inst,
+        in_left,
+        in_right,
+        out_left,
+        out_right,
+        frames,
+        transport,
+        midi_events,
+        midi_event_count,
+        param_events,
+        param_event_count,
+        null(),
+        out_midi_events,
+        out_midi_capacity,
+        out_midi_written,
+    )
+}
+
+/// The optional parallel duration array keeps the original event layout and
+/// entry point ABI intact. Each element is zero for a point, positive for a ramp.
+#[allow(clippy::not_unsafe_ptr_arg_deref, clippy::too_many_arguments)] // C ABI audio callback
+#[unsafe(no_mangle)]
+pub extern "C" fn manifold_auv3_render_v2(
+    inst: *mut ManifoldAuv3,
+    in_left: *const f32,
+    in_right: *const f32,
+    out_left: *mut f32,
+    out_right: *mut f32,
+    frames: u32,
+    transport: *const ManifoldAuv3Transport,
+    midi_events: *const ManifoldAuv3MidiEvent,
+    midi_event_count: usize,
+    param_events: *const ManifoldAuv3ParamEvent,
+    param_event_count: usize,
+    ramp_frames: *const u32,
+    out_midi_events: *mut ManifoldAuv3MidiEvent,
+    out_midi_capacity: usize,
+    out_midi_written: *mut usize,
+) -> bool {
     if inst.is_null() {
         return false;
     }
@@ -1045,8 +1160,13 @@ pub extern "C" fn manifold_auv3_render(
     } else {
         unsafe { std::slice::from_raw_parts(param_events, param_event_count) }
     };
+    let durations = if ramp_frames.is_null() || param_slice.is_empty() {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ramp_frames, param_slice.len()) }
+    };
     let Some(written) = (unsafe {
-        inst.render(
+        inst.render_with_durations(
             in_left,
             in_right,
             out_left,
@@ -1055,6 +1175,7 @@ pub extern "C" fn manifold_auv3_render(
             transport_ref,
             midi_slice,
             param_slice,
+            durations,
             out_midi_events,
             out_midi_capacity,
         )

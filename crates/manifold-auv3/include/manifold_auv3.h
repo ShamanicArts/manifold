@@ -79,6 +79,27 @@ bool manifold_auv3_render(
     size_t *out_midi_written
 );
 
+/* Same buffer contract as v1. ramp_frames is NULL or a parallel array of
+   param_event_count durations. Zero means a point. A positive N reaches
+   the target N samples after the event even across callback boundaries. */
+bool manifold_auv3_render_v2(
+    ManifoldAuv3 *inst,
+    const float *in_left,
+    const float *in_right,
+    float *out_left,
+    float *out_right,
+    uint32_t frames,
+    const ManifoldAuv3Transport *transport,
+    const ManifoldAuv3MidiEvent *midi_events,
+    size_t midi_event_count,
+    const ManifoldAuv3ParamEvent *param_events,
+    size_t param_event_count,
+    const uint32_t *ramp_frames,
+    ManifoldAuv3MidiEvent *out_midi_events,
+    size_t out_midi_capacity,
+    size_t *out_midi_written
+);
+
 /* Parameters */
 uint32_t manifold_auv3_param_count(const ManifoldAuv3 *inst);
 bool manifold_auv3_param_info(const ManifoldAuv3 *inst, uint32_t index, ManifoldAuv3ParamInfo *out_info);

@@ -292,7 +292,13 @@ impl NativeProcessor {
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
         self.process_io_ramped_automation_impl(
-            inputs, outputs, frames, events, ramps, resolution, false,
+            &InputBuffers::Buses(inputs),
+            &mut OutputBuffers::Buses(outputs),
+            frames,
+            events,
+            ramps,
+            resolution,
+            false,
         )
     }
 
@@ -307,32 +313,36 @@ impl NativeProcessor {
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
         self.process_io_ramped_automation_impl(
-            inputs, outputs, frames, events, ramps, resolution, true,
+            &InputBuffers::Buses(inputs),
+            &mut OutputBuffers::Buses(outputs),
+            frames,
+            events,
+            ramps,
+            resolution,
+            true,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn process_io_ramped_automation_impl(
+    pub(crate) fn process_io_ramped_automation_impl(
         &mut self,
-        inputs: &[InputBus<'_, '_>],
-        outputs: &mut [OutputBus<'_, '_>],
+        inputs: &InputBuffers<'_, '_, '_>,
+        outputs: &mut OutputBuffers<'_, '_, '_>,
         frames: usize,
         events: &[TimedEvent],
         ramps: &[TimedAutomationRamp],
         resolution: AutomationRampResolution,
         fixed_slots: bool,
     ) -> Result<(), NativeError> {
-        if ramps.is_empty() {
-            return self.process_io(inputs, outputs, frames, events);
-        }
         self.plan
-            .validate_io_buffers(
-                &InputBuffers::Buses(inputs),
-                &OutputBuffers::Buses(outputs),
-                frames,
-                events,
-            )
+            .validate_io_buffers(inputs, outputs, frames, events)
             .map_err(NativeError::Io)?;
+        if ramps.is_empty() {
+            return self
+                .plan
+                .process_io_buffers_range(inputs, outputs, frames, 0..frames, events)
+                .map_err(NativeError::Io);
+        }
         self.validate_ramped_automation(frames, events, ramps, fixed_slots)?;
         if frames == 0 {
             self.apply_zero_frame_ramps(ramps, fixed_slots);
@@ -368,13 +378,7 @@ impl NativeProcessor {
                 event_index += 1;
             }
             self.plan
-                .process_io_buffers_range(
-                    &InputBuffers::Buses(inputs),
-                    &mut OutputBuffers::Buses(outputs),
-                    frames,
-                    pos..next,
-                    &self.event_scratch,
-                )
+                .process_io_buffers_range(inputs, outputs, frames, pos..next, &self.event_scratch)
                 .map_err(NativeError::Io)?;
             pos = next;
         }

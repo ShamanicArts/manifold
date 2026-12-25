@@ -7,9 +7,18 @@ use std::ptr;
 
 use manifold_core::events::TimedEvent;
 
-use crate::parameters::TimedAutomation;
+use crate::parameters::{
+    AutomationError, AutomationRampResolution, TimedAutomation, TimedAutomationRamp,
+};
+use manifold_core::io::{InputBuffers, OutputBuffers};
+
 use crate::{AudioBlock, NativeError, NativeProcessor};
 use crate::{AudioBus, IoError, IoLayout};
+
+enum Automation<'a> {
+    Points(&'a [TimedAutomation]),
+    Ramps(&'a [TimedAutomationRamp]),
+}
 
 #[derive(Clone, Copy)]
 pub struct RawInputBus<'a> {
@@ -203,6 +212,53 @@ impl IoHostBuffers {
         events: &[TimedEvent],
         automation: &[TimedAutomation],
     ) -> Result<(), NativeError> {
+        unsafe {
+            self.render_automation(
+                processor,
+                inputs,
+                outputs,
+                frames,
+                events,
+                Automation::Points(automation),
+            )
+        }
+    }
+
+    /// Render one block of sample-accurate host-slot ramps using the same
+    /// prepared planar copies as point automation.
+    ///
+    /// # Safety
+    /// Same pointer validity and aliasing requirements as [`Self::render_buffers`].
+    pub unsafe fn render_ramped_buffers(
+        &mut self,
+        processor: &mut NativeProcessor,
+        inputs: &dyn RawInputs,
+        outputs: &dyn RawOutputs,
+        frames: usize,
+        events: &[TimedEvent],
+        ramps: &[TimedAutomationRamp],
+    ) -> Result<(), NativeError> {
+        unsafe {
+            self.render_automation(
+                processor,
+                inputs,
+                outputs,
+                frames,
+                events,
+                Automation::Ramps(ramps),
+            )
+        }
+    }
+
+    unsafe fn render_automation(
+        &mut self,
+        processor: &mut NativeProcessor,
+        inputs: &dyn RawInputs,
+        outputs: &dyn RawOutputs,
+        frames: usize,
+        events: &[TimedEvent],
+        automation: Automation<'_>,
+    ) -> Result<(), NativeError> {
         self.validate_buffers(inputs, outputs, frames)?;
         let layout = processor
             .io_layout()
@@ -228,14 +284,31 @@ impl IoHostBuffers {
                 index += 1;
             }
         }
-        processor.process_io_planar_host_automated(
-            &self.input_pcm,
-            &mut self.output_pcm,
-            self.max_frames,
-            frames,
-            events,
-            automation,
-        )?;
+        match automation {
+            Automation::Points(points) => processor.process_io_planar_host_automated(
+                &self.input_pcm,
+                &mut self.output_pcm,
+                self.max_frames,
+                frames,
+                events,
+                points,
+            ),
+            Automation::Ramps(ramps) => processor.process_io_ramped_automation_impl(
+                &InputBuffers::Planar {
+                    samples: &self.input_pcm,
+                    stride: self.max_frames,
+                },
+                &mut OutputBuffers::Planar {
+                    samples: &mut self.output_pcm,
+                    stride: self.max_frames,
+                },
+                frames,
+                events,
+                ramps,
+                AutomationRampResolution::SampleAccurate,
+                true,
+            ),
+        }?;
         let mut index = 0;
         for (bus, declared) in self.outputs.iter().enumerate() {
             for channel in 0..declared.channels {
@@ -315,6 +388,33 @@ impl HostBuffers {
         processor: &mut NativeProcessor,
         block: RawHostBlock<'_>,
     ) -> Result<(), NativeError> {
+        let points = block.automation;
+        unsafe { self.render_automation(processor, block, Automation::Points(points)) }
+    }
+
+    /// Render host-slot ramps at sample resolution. Include any simultaneous
+    /// point edits as zero-duration ramps and leave the block's point list empty.
+    ///
+    /// # Safety
+    /// Same pointer validity and aliasing requirements as [`Self::render`].
+    pub unsafe fn render_ramped(
+        &mut self,
+        processor: &mut NativeProcessor,
+        block: RawHostBlock<'_>,
+        ramps: &[TimedAutomationRamp],
+    ) -> Result<(), NativeError> {
+        if !block.automation.is_empty() {
+            return Err(NativeError::Automation(AutomationError::OverlappingRamp));
+        }
+        unsafe { self.render_automation(processor, block, Automation::Ramps(ramps)) }
+    }
+
+    unsafe fn render_automation(
+        &mut self,
+        processor: &mut NativeProcessor,
+        block: RawHostBlock<'_>,
+        automation: Automation<'_>,
+    ) -> Result<(), NativeError> {
         let frames = block.frames;
         if frames > self.max_frames {
             return Err(NativeError::BlockTooLarge);
@@ -336,15 +436,20 @@ impl HostBuffers {
         let [main_left, main_right] = &self.main;
         let [side_left, side_right] = &self.sidechain;
         let [out_left, out_right] = &mut self.output;
-        processor.process_host_automated(
-            AudioBlock {
-                main: Some([&main_left[..frames], &main_right[..frames]]),
-                sidechain: Some([&side_left[..frames], &side_right[..frames]]),
-                output: [&mut out_left[..frames], &mut out_right[..frames]],
-                events: block.events,
-            },
-            block.automation,
-        )?;
+        let audio = AudioBlock {
+            main: Some([&main_left[..frames], &main_right[..frames]]),
+            sidechain: Some([&side_left[..frames], &side_right[..frames]]),
+            output: [&mut out_left[..frames], &mut out_right[..frames]],
+            events: block.events,
+        };
+        match automation {
+            Automation::Points(points) => processor.process_host_automated(audio, points),
+            Automation::Ramps(ramps) => processor.process_host_ramped_automation(
+                audio,
+                ramps,
+                AutomationRampResolution::SampleAccurate,
+            ),
+        }?;
         for channel in 0..2 {
             if !block.output[channel].is_null() {
                 // SAFETY: The caller guarantees the destination is writable.
