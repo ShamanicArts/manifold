@@ -59,6 +59,8 @@
   },
   "publish": {
     "include": [
+      "kit-session.js",
+      "kit-session.d.ts",
       "device-browser.js",
       "device-browser.d.ts",
       "tracker.js",
