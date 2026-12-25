@@ -588,3 +588,67 @@ fn varispeed_positioned_high_speed_plays_cleanly_and_crossfades_on_seek() {
         "crossfade after seek at 20x must complete cleanly"
     );
 }
+
+#[test]
+fn wsola_preserves_the_last_partial_window_and_stays_silent_after_eof() {
+    use manifold_stream::WSOLA_HOP_FRAMES as HOP;
+
+    for len in [HOP - 3, HOP + 137, 2 * HOP, 24_000] {
+        // Two distinct nonperiodic signals expose accidental reuse of any
+        // earlier grain, even when the file is shorter than one window.
+        let mut seed = 73u32;
+        let source: [Vec<f32>; 2] = std::array::from_fn(|_| {
+            (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    seed as f32 / 4294967296.0 - 0.5
+                })
+                .collect()
+        });
+        let output = render_constant_speed(&source, len + 3 * HOP, 1.0, &[1, 17, 32, 63, 128, 511]);
+        for (input, rendered) in source.iter().zip(&output) {
+            // Allow the existing first half-window fade-in.
+            for i in HOP..len {
+                assert!(
+                    (rendered[i] - input[i]).abs() < 1e-6,
+                    "unity playback diverged at sample {i} of {len}"
+                );
+            }
+            assert!(
+                rendered[len..].iter().all(|&x| x == 0.0),
+                "replayed a grain at EOF in a {len}-frame file"
+            );
+        }
+    }
+}
+
+#[test]
+fn wsola_positioned_drains_the_overlap_when_the_read_cursor_passes_the_cache() {
+    use manifold_stream::WSOLA_HOP_FRAMES as HOP;
+
+    let mut engine = WarpEngine::new(1, 48_000.0, HOP).unwrap();
+    let source = [0.25; 2 * HOP];
+    let mut out = [0.0; HOP];
+    let base = 12_345.0;
+    for block in 0..4 {
+        engine
+            .process_block_positioned(
+                &[&source],
+                base,
+                &mut [&mut out],
+                HOP,
+                base + (block * 2 * HOP) as f64,
+                2.0,
+                WarpMode::Wsola,
+            )
+            .unwrap();
+        match block {
+            0 => assert!(out[HOP - 1] > 0.24),
+            1 => {
+                assert!(out[0] > 0.24);
+                assert!(out[HOP - 1] < 0.001);
+            }
+            _ => assert!(out.iter().all(|&sample| sample == 0.0)),
+        }
+    }
+}

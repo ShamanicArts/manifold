@@ -660,17 +660,21 @@ impl WarpEngine {
             .map(|channel| channel.len())
             .min()
             .unwrap_or(0);
-        let max_start = source_frames
-            .saturating_sub(window_size)
-            .min(isize::MAX as usize) as isize;
+        // Keep searching full windows in the interior. Near EOF allow the
+        // requested start itself, even when only part of the grain remains.
+        // source_sample zero-pads the rest. Clamping back to the last full
+        // window would replay earlier audio, including on a unity map.
         let desired_slice = desired_abs - source_base;
         let base_start = if desired_slice.is_finite() {
-            desired_slice.round().clamp(0.0, max_start as f64) as isize
+            desired_slice.round().clamp(0.0, source_frames as f64) as isize
         } else {
             0
         };
+        let max_start = (source_frames.saturating_sub(window_size) as isize).max(base_start);
 
-        let chosen = if !self.has_prev_source {
+        // Once the cursor reaches the end, add only silence. The preceding
+        // half-window can still drain, but a search could revive an old grain.
+        let chosen = if !self.has_prev_source || base_start as usize == source_frames {
             base_start
         } else {
             let template_start_f = self.prev_source_start + hop as f64 - source_base;
