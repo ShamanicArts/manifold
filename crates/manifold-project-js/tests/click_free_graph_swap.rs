@@ -479,3 +479,236 @@ fn rapid_instrument_swaps_with_held_notes_leave_zero_hanging_notes() {
         "[#60-INST] PASS held-note swaps={swap_count} | active_rms={active_rms:.4} | max_swap_step={max_swap_step:.6} | post_noteoff_tail_rms={tail_end_rms:.7} | zero_hanging_notes=true | residual=0B"
     );
 }
+
+#[test]
+fn swaps_immediately_before_and_after_note_off_across_irregular_blocks() {
+    let registry = full_registry();
+    let koto_pkg = ProjectPackage::parse_with_registry(KOTO_BYTES, &registry).expect("koto");
+    let velvet_pkg = ProjectPackage::parse_with_registry(VELVET_BYTES, &registry).expect("velvet");
+    let irregular: [usize; 6] = [19, 64, 113, 29, 128, 7];
+    let max_block = irregular.iter().copied().max().unwrap();
+
+    let (mut ctrl, mut audio) = koto_pkg
+        .prepare_native(SAMPLE_RATE, max_block)
+        .expect("prepare koto");
+    let midi = midi_input_node_id(ctrl.current_project());
+
+    let charge = audio.resource_charge(4, 4 * 32 * 1024, 256 * 1024);
+    let single_total = charge.checked_total_bytes().unwrap();
+    let mut ledger = ResourceLedger::new(
+        ResourceLimits::with_total_bytes(single_total * 2)
+            .max_voices(8)
+            .max_retained_generations_bytes(single_total * 2),
+        ResourceLimits::with_total_bytes(single_total * 3)
+            .max_voices(12)
+            .max_retained_generations_bytes(single_total * 2),
+    );
+    ledger.admit(1, charge).expect("admit koto");
+
+    let mut out_planar = vec![0.0f32; max_block * 2];
+    let mut step_idx = 0usize;
+
+    let mut run_irreg = |aud: &mut NativeScriptAudio, events: &[TimedEvent]| -> (usize, Vec<f32>) {
+        let frames = irregular[step_idx % irregular.len()];
+        step_idx += 1;
+        out_planar[..frames * 2].fill(0.0);
+        aud.process_io_planar(&[], &mut out_planar[..frames * 2], frames, frames, events)
+            .expect("process_io_planar irregular");
+        let mut inter = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let l = out_planar[i];
+            let r = out_planar[frames + i];
+            assert!(l.is_finite() && r.is_finite(), "non-finite sample");
+            inter.push(l);
+            inter.push(r);
+        }
+        (frames, inter)
+    };
+
+    let make_chord = |notes: &[u8], is_on: bool, offset: usize| -> Vec<TimedEvent> {
+        notes
+            .iter()
+            .map(|&note| TimedEvent {
+                offset,
+                node: midi,
+                kind: if is_on {
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note,
+                        velocity: 110,
+                    }
+                } else {
+                    EventKind::NoteOff { channel: 0, note }
+                },
+            })
+            .collect()
+    };
+
+    let mut backpressure_hits = 0usize;
+    let mut max_swap_discontinuity = 0.0f32;
+
+    // --- Scenario A: Swap IMMEDIATELY BEFORE NoteOff on irregular block sizes ---
+    let chord_a = [60u8, 64, 67, 72];
+    let (_, mut prev_blk) = run_irreg(&mut audio, &make_chord(&chord_a, true, 0));
+    let mut active_a = Vec::new();
+    for _ in 0..14 {
+        let (_, blk) = run_irreg(&mut audio, &[]);
+        active_a.extend_from_slice(&blk);
+        prev_blk = blk;
+    }
+    let active_a_rms = rms(&active_a);
+    assert!(
+        active_a_rms > 1e-2,
+        "Scenario A chord must ring loudly before swap (rms={active_a_rms})"
+    );
+
+    // Publish live swap on irregular block, then send NoteOff on the IMMEDIATELY next block!
+    let next_a = patch_initial_param(ctrl.current_project(), "/brightness", 0.78);
+    ledger.stage_replacement(1, charge).expect("stage A");
+    ctrl.begin_load_script(&koto_pkg.bundle, &next_a)
+        .expect("begin swap before NoteOff");
+    let (_, swap_a_blk) = run_irreg(&mut audio, &[]);
+    let step_before_noteoff = max_boundary_step(&prev_blk, &swap_a_blk);
+    max_swap_discontinuity = max_swap_discontinuity.max(step_before_noteoff);
+    ledger.commit_swap(1).expect("commit swap A");
+    assert_eq!(
+        ledger.stage_replacement(1, charge),
+        Err(ResourceBudgetError::RetirementBackpressure(1))
+    );
+    backpressure_hits += 1;
+    let peak_bytes = ledger.high_water().peak_total_bytes;
+    assert!(ctrl.poll().expect("poll A").is_some());
+    ledger.reclaim_retired(1).expect("reclaim A");
+
+    // Immediate NoteOff on the very next irregular block.
+    let (_, noteoff_a_blk) = run_irreg(&mut audio, &make_chord(&chord_a, false, 0));
+    let step_noteoff_a = max_boundary_step(&swap_a_blk, &noteoff_a_blk);
+    max_swap_discontinuity = max_swap_discontinuity.max(step_noteoff_a);
+
+    // Drain 3.0 s of irregular blocks and verify ZERO hanging voices.
+    let mut frames_drained_a = 0usize;
+    let mut tail_a_end = Vec::new();
+    let target_tail_frames = (SAMPLE_RATE as usize) * 3;
+    while frames_drained_a < target_tail_frames {
+        let (f, blk) = run_irreg(&mut audio, &[]);
+        frames_drained_a += f;
+        if frames_drained_a + 2_048 >= target_tail_frames {
+            tail_a_end.extend_from_slice(&blk);
+        }
+    }
+    let tail_a_rms = rms(&tail_a_end);
+    assert!(
+        tail_a_rms < 1e-4,
+        "Scenario A (swap immediately before NoteOff) left hanging voice energy: rms={tail_a_rms}"
+    );
+
+    // --- Scenario B: Swap IMMEDIATELY AFTER NoteOff on irregular block sizes ---
+    let chord_b = [62u8, 65, 69, 74];
+    let (_, mut prev_b) = run_irreg(&mut audio, &make_chord(&chord_b, true, 0));
+    let mut active_b = Vec::new();
+    for _ in 0..14 {
+        let (_, blk) = run_irreg(&mut audio, &[]);
+        active_b.extend_from_slice(&blk);
+        prev_b = blk;
+    }
+    let active_b_rms = rms(&active_b);
+    assert!(
+        active_b_rms > 1e-2,
+        "Scenario B chord must ring loudly before NoteOff (rms={active_b_rms})"
+    );
+
+    // Deliver NoteOff inside an irregular block (min block size is 7, so offset 3 is mid-block).
+    let (_, noteoff_b_blk) = run_irreg(&mut audio, &make_chord(&chord_b, false, 3));
+    let _ = prev_b;
+
+    // Immediately swap on the VERY NEXT irregular block after NoteOff!
+    let next_b1 = patch_initial_param(ctrl.current_project(), "/brightness", 0.32);
+    ledger.stage_replacement(1, charge).expect("stage B1");
+    ctrl.begin_load_script(&koto_pkg.bundle, &next_b1)
+        .expect("begin swap immediately after NoteOff");
+    let (_, swap_b1_blk) = run_irreg(&mut audio, &[]);
+    let step_after_noteoff = max_boundary_step(&noteoff_b_blk, &swap_b1_blk);
+    max_swap_discontinuity = max_swap_discontinuity.max(step_after_noteoff);
+    ledger.commit_swap(1).expect("commit B1");
+    assert_eq!(
+        ledger.stage_replacement(1, charge),
+        Err(ResourceBudgetError::RetirementBackpressure(1))
+    );
+    backpressure_hits += 1;
+    assert_eq!(ledger.high_water().peak_total_bytes, peak_bytes);
+    assert!(ctrl.poll().expect("poll B1").is_some());
+    ledger.reclaim_retired(1).expect("reclaim B1");
+
+    // Second swap during active release tail + negative bus-mismatch refusal control.
+    let (_, mid_blk) = run_irreg(&mut audio, &[]);
+    assert!(matches!(
+        ctrl.begin_load_script(&velvet_pkg.bundle, velvet_pkg.state()),
+        Err(NativeHostError::Project(ref msg)) if msg.contains("bus")
+    ));
+    let next_b2 = patch_initial_param(ctrl.current_project(), "/brightness", 0.60);
+    ledger.stage_replacement(1, charge).expect("stage B2");
+    ctrl.begin_load_script(&koto_pkg.bundle, &next_b2)
+        .expect("begin second post-NoteOff swap");
+    let (_, swap_b2_blk) = run_irreg(&mut audio, &[]);
+    max_swap_discontinuity = max_swap_discontinuity.max(max_boundary_step(&mid_blk, &swap_b2_blk));
+    ledger.commit_swap(1).expect("commit B2");
+    assert_eq!(ledger.high_water().peak_total_bytes, peak_bytes);
+    assert!(ctrl.poll().expect("poll B2").is_some());
+    ledger.reclaim_retired(1).expect("reclaim B2");
+
+    // Drain 3.0 s of irregular blocks and verify ZERO hanging voices.
+    let mut frames_drained_b = 0usize;
+    let mut tail_b_end = Vec::new();
+    while frames_drained_b < target_tail_frames {
+        let (f, blk) = run_irreg(&mut audio, &[]);
+        frames_drained_b += f;
+        if frames_drained_b + 2_048 >= target_tail_frames {
+            tail_b_end.extend_from_slice(&blk);
+        }
+    }
+    let tail_b_rms = rms(&tail_b_end);
+    assert!(
+        tail_b_rms < 1e-4,
+        "Scenario B (swap immediately after NoteOff) left hanging voice energy: rms={tail_b_rms}"
+    );
+    assert!(
+        max_swap_discontinuity < 0.15,
+        "irregular-block NoteOff swap discontinuity exceeded 0.15: {max_swap_discontinuity:.6}"
+    );
+
+    // Post-swap responsiveness check (fresh NoteOn plays cleanly, then releases cleanly).
+    let mut rec_audio = Vec::new();
+    let (_, blk0) = run_irreg(&mut audio, &make_chord(&[71], true, 0));
+    rec_audio.extend_from_slice(&blk0);
+    for _ in 0..10 {
+        let (_, blk) = run_irreg(&mut audio, &[]);
+        rec_audio.extend_from_slice(&blk);
+    }
+    assert!(
+        rms(&rec_audio) > 1e-2,
+        "post-swap instrument must remain responsive to fresh notes"
+    );
+
+    // Clean teardown & exact zero-byte drain.
+    let _ = audio.stop_and_snapshot().expect("stop koto");
+    drop(audio);
+    drop(ctrl);
+    assert_eq!(
+        ledger.release(1).expect("release koto"),
+        ResourceCharge::default()
+    );
+    assert_eq!(ledger.active_instance_count(), 0);
+    assert_eq!(
+        ledger
+            .current_reserved_post_swap_aggregate()
+            .unwrap()
+            .checked_total_bytes()
+            .unwrap(),
+        0
+    );
+
+    println!(
+        "[#60-verify-noteoff-swap] PASS koto_sha={} | step_before_noteoff={step_before_noteoff:.6} step_after_noteoff={step_after_noteoff:.6} max_disc={max_swap_discontinuity:.6} | tail_a_rms={tail_a_rms:.7} tail_b_rms={tail_b_rms:.7} | backpressure={backpressure_hits} flat_peak={peak_bytes}B residual=0B",
+        manifold_project_js::deterministic_replay::sha256_hex(KOTO_BYTES),
+    );
+}
