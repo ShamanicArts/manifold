@@ -125,8 +125,12 @@ impl AnalogFilter {
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        let prev_topology = self.target[0];
         if !set_value(&mut self.target, id, value) {
             return false;
+        }
+        if id == 0 && (self.target[0] - prev_topology).abs() > 0.5 {
+            self.channels = [ChannelState::default(); 2];
         }
         if id == 3 {
             self.target_drive_gain = 10.0f32.powf(self.target[3] / 20.0);
@@ -188,7 +192,9 @@ impl AnalogFilter {
         if (self.sample_rate - previous.sample_rate).abs() > 1.0 {
             return false;
         }
-        self.channels = previous.channels;
+        if (self.target[0] - previous.target[0]).abs() <= 0.5 {
+            self.channels = previous.channels;
+        }
         true
     }
 
@@ -670,5 +676,42 @@ mod tests {
                 "topology {topo} must output audible signal: {rms}"
             );
         }
+    }
+
+    #[test]
+    fn topology_switch_clears_stale_filter_state() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0; // Ladder24
+        init[1] = 800.0;
+        init[2] = 0.2;
+        init[7] = 1.0;
+        let mut f = AnalogFilter::new(sr, init);
+
+        // Charge all 4 Ladder24 poles with DC = 0.5
+        let dc = vec![0.5f32; 4096];
+        let (mut ol, mut or) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        f.process_planar([&dc, &dc], None, [&mut ol, &mut or]);
+        assert!(ol[4095] > 0.3);
+
+        // Switch to 2-pole SemMorph and process 1s of silence
+        assert!(f.set_parameter(0, 3.0));
+        let silence_1s = vec![0.0f32; 48_000];
+        let (mut sl, mut sr_buf) = (vec![0.0f32; 48_000], vec![0.0f32; 48_000]);
+        f.process_planar([&silence_1s, &silence_1s], None, [&mut sl, &mut sr_buf]);
+
+        // Switch back to Ladder24 in silence: must NOT bleed stale s[2]/s[3] state
+        assert!(f.set_parameter(0, 0.0));
+        let silence = vec![0.0f32; 512];
+        let (mut bl, mut br) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        f.process_planar([&silence, &silence], None, [&mut bl, &mut br]);
+        let peak = bl
+            .iter()
+            .chain(br.iter())
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            peak < 1e-6,
+            "Switching Ladder -> SEM -> Ladder bled stale state: peak={peak}"
+        );
     }
 }

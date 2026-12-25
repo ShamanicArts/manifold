@@ -19,7 +19,7 @@ pub const PARAM_VIBRATO_RATE: u32 = 6; // 0.5..10 Hz
 pub const PARAM_VIBRATO_DEPTH: u32 = 7; // 0..1 (semitones)
 pub const PARAM_LEVEL: u32 = 8;
 
-const MAX_DELAY: usize = 4096;
+const MIN_DELAY_FREQ_HZ: f32 = 20.0;
 
 struct FracDelay {
     buf: Vec<f32>,
@@ -129,10 +129,14 @@ pub struct BowedString {
 
     nut: FracDelay,
     bridge: FracDelay,
+    max_total_delay: f32,
     bridge_lp: f32,
     dc_x1: f32,
     dc_y1: f32,
     dc_r: f32,
+    out_dc_x: [f32; 2],
+    out_dc_y: [f32; 2],
+    out_dc_r: f32,
     body_a: BodyResonator, // ~280 Hz air cavity
     body_b: BodyResonator, // ~510 Hz main wood
     body_c: BodyResonator, // ~1450 Hz bridge hill
@@ -150,6 +154,10 @@ impl BowedString {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
         let sr2 = sr * 2.0;
+        let delay_cap = ((sr2 / MIN_DELAY_FREQ_HZ).ceil() as usize + 64).max(4096);
+        let delay_len = delay_cap.max(64).next_power_of_two();
+        let max_total_delay = (delay_len - 17) as f32;
+        let out_dc_r = (-2.0 * PI * 12.0 / sr).exp().clamp(0.95, 0.9999);
         Self {
             sample_rate: sr,
             freq_hz: 220.0,
@@ -161,12 +169,16 @@ impl BowedString {
             vibrato_rate: 5.4,
             vibrato_depth: 0.18,
             level: 0.5,
-            nut: FracDelay::new(MAX_DELAY),
-            bridge: FracDelay::new(MAX_DELAY),
+            nut: FracDelay::new(delay_cap),
+            bridge: FracDelay::new(delay_cap),
+            max_total_delay,
             bridge_lp: 0.0,
             dc_x1: 0.0,
             dc_y1: 0.0,
             dc_r: 1.0 - (2.0 * PI * 15.0 / sr2).min(0.05),
+            out_dc_x: [0.0; 2],
+            out_dc_y: [0.0; 2],
+            out_dc_r,
             body_a: BodyResonator::new(sr2, 280.0, 5.5),
             body_b: BodyResonator::new(sr2, 510.0, 4.5),
             body_c: BodyResonator::new(sr2, 1_450.0, 3.8),
@@ -237,6 +249,26 @@ impl BowedString {
                     self.active_note = None;
                 }
             }
+            EventKind::NoteOnId { note, velocity, .. } => {
+                if !velocity.is_finite() || velocity <= 0.0 {
+                    if self.active_note == Some(note) {
+                        self.midi_gate = false;
+                        self.active_note = None;
+                    }
+                } else {
+                    self.freq_hz =
+                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(32.0, 4_200.0);
+                    self.midi_vel = velocity.clamp(0.1, 1.0);
+                    self.midi_gate = true;
+                    self.active_note = Some(note);
+                }
+            }
+            EventKind::NoteOffId { note, .. } => {
+                if self.active_note == Some(note) {
+                    self.midi_gate = false;
+                    self.active_note = None;
+                }
+            }
             EventKind::AllNotesOff => {
                 self.midi_gate = false;
                 self.active_note = None;
@@ -262,6 +294,8 @@ impl BowedString {
         self.bridge_lp = 0.0;
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        self.out_dc_x = [0.0; 2];
+        self.out_dc_y = [0.0; 2];
         self.body_a.reset();
         self.body_b.reset();
         self.body_c.reset();
@@ -331,7 +365,8 @@ impl BowedString {
             let (sin_w, cos_w) = w0.sin_cos();
             let lp_delay = ((lp_b * sin_w).atan2(1.0 - lp_b * cos_w) / w0).clamp(0.0, 8.0);
             let helmholtz_pull = (1.0 - 0.010 * (67.0 / f0).min(1.15).powi(8)).clamp(0.975, 1.0);
-            let total_delay = (sr2 / f0 * helmholtz_pull - lp_delay + 0.04).clamp(16.0, 3800.0);
+            let total_delay =
+                (sr2 / f0 * helmholtz_pull - lp_delay + 0.04).clamp(16.0, self.max_total_delay);
             let d_bridge = (total_delay * self.bow_position).max(4.0);
             let d_nut = (total_delay - d_bridge).max(4.0);
             let bow_v = self.bow_velocity * self.gate_env * 0.32;
@@ -377,12 +412,20 @@ impl BowedString {
                 *slot = [out_s, out_r];
             }
             let [out_s, out_r] = self.decimator.process(sub);
-            ol[i] = out_s;
-            or[i] = out_r;
-            block_peak = block_peak.max(out_s.abs()).max(out_r.abs());
+            let yl = out_s - self.out_dc_x[0] + self.out_dc_r * self.out_dc_y[0];
+            self.out_dc_x[0] = out_s;
+            self.out_dc_y[0] = yl;
+            let yr = out_r - self.out_dc_x[1] + self.out_dc_r * self.out_dc_y[1];
+            self.out_dc_x[1] = out_r;
+            self.out_dc_y[1] = yr;
+            ol[i] = yl;
+            or[i] = yr;
+            block_peak = block_peak.max(yl.abs()).max(yr.abs());
         }
         self.bridge_lp = manifold_node::dsp_math::flush_denormal(self.bridge_lp);
         self.dc_y1 = manifold_node::dsp_math::flush_denormal(self.dc_y1);
+        self.out_dc_y[0] = manifold_node::dsp_math::flush_denormal(self.out_dc_y[0]);
+        self.out_dc_y[1] = manifold_node::dsp_math::flush_denormal(self.out_dc_y[1]);
         self.body_a.flush_denormals();
         self.body_b.flush_denormals();
         self.body_c.flush_denormals();
@@ -394,6 +437,8 @@ impl BowedString {
                 self.bridge_lp = 0.0;
                 self.dc_x1 = 0.0;
                 self.dc_y1 = 0.0;
+                self.out_dc_x = [0.0; 2];
+                self.out_dc_y = [0.0; 2];
                 self.body_a.reset();
                 self.body_b.reset();
                 self.body_c.reset();
@@ -478,6 +523,107 @@ mod tests {
         assert_eq!(
             ar, br,
             "reset right channel must match fresh instance bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn post_clip_dc_is_blocked_at_high_freq_and_level() {
+        let sr = 48_000.0;
+        let mut s = BowedString::new(sr);
+        s.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 69,
+            velocity: 127,
+        });
+        assert!(s.set_parameter(PARAM_FREQ_HZ, 3047.68));
+        assert!(s.set_parameter(PARAM_BOW_FORCE, 1.051));
+        assert!(s.set_parameter(PARAM_BOW_VELOCITY, 0.85));
+        assert!(s.set_parameter(PARAM_LEVEL, 1.243));
+        let n = 24_000;
+        let (mut ol, mut or) = (vec![0.0f32; n], vec![0.0f32; n]);
+        s.process_planar([&mut ol, &mut or]);
+        let tail_l = &ol[12_000..];
+        let tail_r = &or[12_000..];
+        let mean_l = tail_l.iter().copied().sum::<f32>() / tail_l.len() as f32;
+        let mean_r = tail_r.iter().copied().sum::<f32>() / tail_r.len() as f32;
+        assert!(
+            mean_l.abs() < 0.02 && mean_r.abs() < 0.02,
+            "BowedString post-clip DC too high: mean_l={mean_l}, mean_r={mean_r}"
+        );
+    }
+
+    #[test]
+    fn low_midi_notes_track_accurate_pitch_at_96khz() {
+        let sr = 96_000.0f32;
+        for (note, expected_hz) in [(24u8, 32.703f32), (27u8, 38.891f32)] {
+            let mut s = BowedString::new(sr);
+            assert!(s.set_parameter(PARAM_VIBRATO_DEPTH, 0.0));
+            assert!(s.set_parameter(PARAM_BOW_VELOCITY, 0.75));
+            s.send_event(EventKind::NoteOn {
+                channel: 0,
+                note,
+                velocity: 120,
+            });
+            let n = 96_000;
+            let (mut ol, mut or) = (vec![0.0f32; n], vec![0.0f32; n]);
+            s.process_planar([&mut ol, &mut or]);
+            let tail = &ol[48_000..];
+            let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
+            assert!(rms > 0.02, "note {note} at 96kHz too quiet: rms={rms}");
+
+            // Autocorrelation lag search across 25..75 Hz (lags 1280..3840 at 96 kHz).
+            let min_lag = (sr / 75.0) as usize;
+            let max_lag = (sr / 25.0) as usize;
+            let win = 24_000;
+            let mut best_lag = min_lag;
+            let mut best_corr = f64::NEG_INFINITY;
+            for lag in min_lag..=max_lag {
+                let mut sum = 0.0f64;
+                for i in (0..win).step_by(4) {
+                    sum += f64::from(tail[i]) * f64::from(tail[i + lag]);
+                }
+                if sum > best_corr {
+                    best_corr = sum;
+                    best_lag = lag;
+                }
+            }
+            let measured_hz = sr / best_lag as f32;
+            let err_ratio = (measured_hz - expected_hz).abs() / expected_hz;
+            assert!(
+                err_ratio < 0.05,
+                "96kHz note {note} expected ~{expected_hz:.2} Hz, got {measured_hz:.2} Hz"
+            );
+        }
+    }
+
+    #[test]
+    fn note_on_id_and_note_off_id_excite_and_release_string() {
+        let mut s = BowedString::new(48_000.0);
+        s.send_event(EventKind::NoteOnId {
+            channel: 0,
+            note: 69,
+            note_id: 42,
+            velocity: 0.9,
+        });
+        let (mut ol, mut or) = (vec![0.0f32; 8192], vec![0.0f32; 8192]);
+        s.process_planar([&mut ol, &mut or]);
+        let active_rms = (ol[4096..].iter().map(|v| v * v).sum::<f32>() / 4096.0).sqrt();
+        assert!(
+            active_rms > 0.03,
+            "NoteOnId must excite BowedString, got rms={active_rms}"
+        );
+
+        s.send_event(EventKind::NoteOffId {
+            channel: 0,
+            note: 69,
+            note_id: 42,
+        });
+        let (mut rel_l, mut rel_r) = (vec![0.0f32; 48_000], vec![0.0f32; 48_000]);
+        s.process_planar([&mut rel_l, &mut rel_r]);
+        let tail_rms = (rel_l[40_000..].iter().map(|v| v * v).sum::<f32>() / 8000.0).sqrt();
+        assert!(
+            tail_rms < active_rms * 0.05,
+            "NoteOffId must release BowedString, tail_rms={tail_rms} vs active={active_rms}"
         );
     }
 }

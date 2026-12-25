@@ -139,12 +139,16 @@ pub struct FmOperator {
     prev_pm: [f32; 2],
     decimator: Decimator4x,
     was_oversampled: bool,
+    dc_r: f32,
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
 }
 
 impl FmOperator {
     pub fn new(sample_rate: f32, initial: [f32; PARAM_COUNT]) -> Self {
         let sr = sample_rate.max(1.0);
         let smooth = (1.0 - (-1.0 / (0.004 * sr)).exp()).clamp(1e-5, 1.0);
+        let dc_r = (-TAU * 12.0 / sr).exp().clamp(0.95, 0.9999);
         let mut target = DEFAULTS;
         for (i, &v) in initial.iter().enumerate() {
             let _ = set_value(&mut target, i as u32, v);
@@ -167,6 +171,9 @@ impl FmOperator {
             prev_pm: [0.0; 2],
             decimator: Decimator4x::new(),
             was_oversampled: false,
+            dc_r,
+            dc_x: [0.0; 2],
+            dc_y: [0.0; 2],
         }
     }
 
@@ -186,6 +193,8 @@ impl FmOperator {
         self.prev_pm = [0.0; 2];
         self.decimator.reset();
         self.was_oversampled = false;
+        self.dc_x = [0.0; 2];
+        self.dc_y = [0.0; 2];
         self.freq_hz = self.target[1];
         self.ratio = self.target[2];
         self.detune_hz = self.target[3];
@@ -203,6 +212,8 @@ impl FmOperator {
         self.fb_prev1 = previous.fb_prev1;
         self.fb_prev2 = previous.fb_prev2;
         self.prev_sync = previous.prev_sync;
+        self.dc_x = previous.dc_x;
+        self.dc_y = previous.dc_y;
         true
     }
 
@@ -237,6 +248,8 @@ impl FmOperator {
             self.phase = manifold_node::dsp_math::wrap_unit_f64(
                 self.phase + f64::from(op_freq) * frames as f64 * inv_sr,
             );
+            self.dc_x = [0.0; 2];
+            self.dc_y = [0.0; 2];
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             return;
@@ -289,8 +302,14 @@ impl FmOperator {
                 self.fb_prev2 = self.fb_prev1;
                 self.fb_prev1 = [raw, raw];
                 let out = raw * self.level;
-                out_l[i] = out;
-                out_r[i] = out;
+                let yl = out - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                self.dc_x[0] = out;
+                self.dc_y[0] = yl;
+                let yr = out - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                self.dc_x[1] = out;
+                self.dc_y[1] = yr;
+                out_l[i] = yl;
+                out_r[i] = yr;
                 self.phase = manifold_node::dsp_math::wrap_unit_f64(
                     self.phase + f64::from(op_freq) * inv_sr,
                 );
@@ -349,9 +368,17 @@ impl FmOperator {
                 );
             }
             let [dl, dr] = self.decimator.process(sub);
-            out_l[i] = dl;
-            out_r[i] = dr;
+            let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
+            self.dc_x[0] = dl;
+            self.dc_y[0] = yl;
+            let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
+            self.dc_x[1] = dr;
+            self.dc_y[1] = yr;
+            out_l[i] = yl;
+            out_r[i] = yr;
         }
+        self.dc_y[0] = manifold_node::dsp_math::flush_denormal(self.dc_y[0]);
+        self.dc_y[1] = manifold_node::dsp_math::flush_denormal(self.dc_y[1]);
     }
 }
 
@@ -453,5 +480,42 @@ mod tests {
             synced_f0 > 10.0,
             "Hard sync must inject master 110 Hz fundamental energy: {synced_f0}"
         );
+    }
+
+    #[test]
+    fn high_feedback_rectified_waveforms_block_dc_and_reset_is_deterministic() {
+        let sr = 48_000.0;
+        let n = 24_000;
+        let pm: Vec<f32> = (0..n)
+            .map(|i| (TAU * 137.0 * i as f32 / sr).sin())
+            .collect();
+        for wf in [2.0f32, 4.0f32] {
+            let mut init = DEFAULTS;
+            init[0] = wf;
+            init[1] = 220.0;
+            init[6] = 1.0;
+            init[7] = 5.237;
+            init[8] = 0.954;
+            let mut op = FmOperator::new(sr, init);
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            op.process_planar(Some([&pm, &pm]), None, [&mut l, &mut r]);
+            let tail = &l[12_000..];
+            let mean = tail.iter().copied().sum::<f32>() / tail.len() as f32;
+            let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+            assert!(
+                rms > 0.1 && mean.abs() < 0.02,
+                "FM wf={wf} DC too high: mean={mean}, rms={rms}"
+            );
+
+            // Reset must clear DC blocker state for bit-exact replay against a fresh instance.
+            op.reset();
+            let mut fresh = FmOperator::new(sr, init);
+            let (mut al, mut ar) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            let (mut bl, mut br) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            op.process_planar(Some([&pm[..2048], &pm[..2048]]), None, [&mut al, &mut ar]);
+            fresh.process_planar(Some([&pm[..2048], &pm[..2048]]), None, [&mut bl, &mut br]);
+            assert_eq!(al, bl);
+            assert_eq!(ar, br);
+        }
     }
 }

@@ -126,6 +126,7 @@ struct EarPath {
     cur_gain: f32,
     shadow: Biquad,
     pinna: Biquad,
+    pinna_fb: Biquad,
 }
 
 impl EarPath {
@@ -141,6 +142,7 @@ impl EarPath {
             cur_gain: 1.0,
             shadow: Biquad::bypass(),
             pinna: Biquad::bypass(),
+            pinna_fb: Biquad::bypass(),
         }
     }
 
@@ -151,6 +153,7 @@ impl EarPath {
         self.cur_gain = self.target_gain;
         self.shadow.reset();
         self.pinna.reset();
+        self.pinna_fb.reset();
     }
 
     #[inline]
@@ -184,7 +187,8 @@ impl EarPath {
         };
         self.write = (wp + 1) & self.mask;
         let s = self.shadow.process(delayed);
-        self.pinna.process(s) * self.cur_gain
+        let fb = self.pinna_fb.process(s);
+        self.pinna.process(fb) * self.cur_gain
     }
 }
 
@@ -319,19 +323,23 @@ impl FoaBinaural {
             sp.left.shadow.set_high_shelf(sr, 1_450.0, shadow_db_l);
             sp.right.shadow.set_high_shelf(sr, 1_450.0, shadow_db_r);
 
-            // Pinna front/back & elevation coloration (updated in place to keep filter state)
+            // Elevation pinna coloration (updated in place to keep filter state)
             if dz > 0.4 {
                 sp.left.pinna.set_peaking(sr, 8_500.0, 1.6, 4.5 * pinna);
                 sp.right.pinna.set_peaking(sr, 8_500.0, 1.6, 4.5 * pinna);
             } else if dz < -0.4 {
                 sp.left.pinna.set_peaking(sr, 6_500.0, 2.0, -5.5 * pinna);
                 sp.right.pinna.set_peaking(sr, 6_500.0, 2.0, -5.5 * pinna);
-            } else if dx < 0.0 {
-                sp.left.pinna.set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
-                sp.right.pinna.set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
+            }
+            // Independent front/back pinna coloration (active on all 8 cube speakers)
+            if dx < 0.0 {
+                sp.left.pinna_fb.set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
+                sp.right
+                    .pinna_fb
+                    .set_peaking(sr, 3_800.0, 1.2, -4.5 * pinna);
             } else {
-                sp.left.pinna.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
-                sp.right.pinna.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
+                sp.left.pinna_fb.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
+                sp.right.pinna_fb.set_peaking(sr, 3_200.0, 1.1, 2.0 * pinna);
             }
         }
     }
@@ -552,6 +560,47 @@ mod tests {
         assert!(
             max_step < 0.08,
             "expected smooth HRTF automation without state-reset clicks, got max_step={max_step}"
+        );
+    }
+
+    #[test]
+    fn front_back_and_up_down_both_produce_audible_pinna_separation() {
+        let sr = 48_000.0;
+        let n = 512usize;
+        let render_dir = |dx: f32, dz: f32| -> Vec<f32> {
+            let mut bin = FoaBinaural::new(sr);
+            let mut iw = vec![0.0f32; n];
+            let iy = vec![0.0f32; n];
+            let mut iz = vec![0.0f32; n];
+            let mut ix = vec![0.0f32; n];
+            iw[0] = 1.0;
+            iz[0] = dz;
+            ix[0] = dx;
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            bin.process_planar([&iw, &iy, &iz, &ix], [&mut l, &mut r]);
+            l
+        };
+
+        let residual_db = |a: &[f32], b: &[f32]| -> f32 {
+            let diff_e: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y) * (x - y)).sum();
+            let ref_e: f32 = a.iter().map(|x| x * x).sum::<f32>().max(1e-12);
+            10.0 * (diff_e / ref_e).max(1e-12).log10()
+        };
+
+        let front = render_dir(1.0, 0.0);
+        let rear = render_dir(-1.0, 0.0);
+        let up = render_dir(0.0, 1.0);
+        let down = render_dir(0.0, -1.0);
+
+        let fb_db = residual_db(&front, &rear);
+        let ud_db = residual_db(&up, &down);
+        assert!(
+            fb_db > -20.0,
+            "expected audible front/back pinna separation (> -20 dB), got {fb_db:.2} dB"
+        );
+        assert!(
+            ud_db > -20.0,
+            "expected audible up/down pinna separation (> -20 dB), got {ud_db:.2} dB"
         );
     }
 }

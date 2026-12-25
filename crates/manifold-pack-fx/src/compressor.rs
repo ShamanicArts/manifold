@@ -39,18 +39,19 @@ use manifold_node::dsp_math::{fast_db_to_lin, fast_lin_to_db};
 pub struct Compressor {
     sample_rate: f32,
     params: [f32; PARAM_COUNT],
-    attack_coefficient: f32,
-    release_coefficient: f32,
+    attack_alpha: f64,
+    release_alpha: f64,
     threshold_lin: f32,
     makeup_lin: f32,
     slope: f32,
-    envelope: f32,
+    envelope: f64,
 }
 
 impl Compressor {
-    fn timing_coefficient(sample_rate: f32, milliseconds: f32) -> f32 {
-        let seconds = milliseconds * 0.001;
-        (-1.0 / (sample_rate * seconds)).exp().clamp(0.0001, 0.9999)
+    fn timing_alpha(sample_rate: f32, milliseconds: f32) -> f64 {
+        let seconds = f64::from(milliseconds) * 0.001;
+        let samples = (f64::from(sample_rate) * seconds).max(1e-6);
+        (1.0 - (-1.0_f64 / samples).exp()).clamp(1.0e-7, 0.9999)
     }
 
     pub fn new(sample_rate: f32, values: [f32; PARAM_COUNT]) -> Self {
@@ -61,8 +62,8 @@ impl Compressor {
         let sr = sample_rate.max(1.0);
         Self {
             sample_rate: sr,
-            attack_coefficient: Self::timing_coefficient(sr, params[2]),
-            release_coefficient: Self::timing_coefficient(sr, params[3]),
+            attack_alpha: Self::timing_alpha(sr, params[2]),
+            release_alpha: Self::timing_alpha(sr, params[3]),
             threshold_lin: 10.0_f32.powf(params[0] * 0.05),
             makeup_lin: 10.0_f32.powf(params[5] * 0.05),
             slope: 1.0 - 1.0 / params[1],
@@ -73,8 +74,8 @@ impl Compressor {
 
     pub fn reprepare(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate.max(1.0);
-        self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2]);
-        self.release_coefficient = Self::timing_coefficient(self.sample_rate, self.params[3]);
+        self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]);
+        self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]);
     }
 
     pub fn reset(&mut self) {
@@ -93,13 +94,8 @@ impl Compressor {
         match id {
             0 => self.threshold_lin = 10.0_f32.powf(self.params[0] * 0.05),
             1 => self.slope = 1.0 - 1.0 / self.params[1],
-            2 => {
-                self.attack_coefficient = Self::timing_coefficient(self.sample_rate, self.params[2])
-            }
-            3 => {
-                self.release_coefficient =
-                    Self::timing_coefficient(self.sample_rate, self.params[3])
-            }
+            2 => self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]),
+            3 => self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]),
             5 => self.makeup_lin = 10.0_f32.powf(self.params[5] * 0.05),
             _ => {}
         }
@@ -154,10 +150,8 @@ impl Compressor {
         let makeup_lin = self.makeup_lin;
         let mix = self.params[10];
         let dry_mix = 1.0 - mix;
-        let atk = self.attack_coefficient;
-        let inv_atk = 1.0 - atk;
-        let rel = self.release_coefficient;
-        let inv_rel = 1.0 - rel;
+        let atk = self.attack_alpha;
+        let rel = self.release_alpha;
         let mut env = self.envelope;
 
         if in_peak < 1e-7 {
@@ -166,14 +160,14 @@ impl Compressor {
             for frame in 0..frames {
                 let level = key_left[frame].abs().max(key_right[frame].abs());
                 let target_reduction = if level > threshold_lin {
-                    (fast_lin_to_db(level) - threshold) * slope
+                    f64::from((fast_lin_to_db(level) - threshold) * slope)
                 } else {
                     0.0
                 };
                 if target_reduction > env {
-                    env = atk * env + inv_atk * target_reduction;
+                    env += atk * (target_reduction - env);
                 } else {
-                    env = rel * env + inv_rel * target_reduction;
+                    env += rel * (target_reduction - env);
                 }
             }
             self.envelope = if env < 1e-6 { 0.0 } else { env };
@@ -185,19 +179,19 @@ impl Compressor {
             // controls mean what they say and the image does not lean.
             let level = key_left[frame].abs().max(key_right[frame].abs());
             let target_reduction = if level > threshold_lin {
-                (fast_lin_to_db(level) - threshold) * slope
+                f64::from((fast_lin_to_db(level) - threshold) * slope)
             } else {
                 0.0
             };
             if target_reduction > env {
-                env = atk * env + inv_atk * target_reduction;
+                env += atk * (target_reduction - env);
             } else {
-                env = rel * env + inv_rel * target_reduction;
+                env += rel * (target_reduction - env);
             }
             let gain = if env < 1e-5 {
                 makeup_lin
             } else {
-                fast_db_to_lin(-env + makeup)
+                fast_db_to_lin(-(env as f32) + makeup)
             };
             let gain = dry_mix + gain * mix;
             out_left[frame] = left[frame] * gain;
@@ -208,7 +202,7 @@ impl Compressor {
 
     /// Legacy telemetry is negative dB for reduction.
     pub fn gain_reduction_db(&self) -> f32 {
-        -self.envelope
+        -(self.envelope as f32)
     }
 }
 
@@ -283,6 +277,50 @@ mod tests {
         assert!((reached - 0.632).abs() < 0.02, "reached {reached}");
         for frame in 0..960 {
             assert!((out_left[frame] * 0.1 - out_right[frame]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn long_release_time_matches_label_at_48khz_and_192khz() {
+        for (sr, release_ms) in [
+            (48_000.0f32, 1000.0f32),
+            (192_000.0, 1000.0),
+            (192_000.0, 5000.0),
+        ] {
+            let mut params = defaults();
+            params[0] = -20.0;
+            params[1] = 100.0;
+            params[2] = 0.5;
+            params[3] = release_ms;
+            let mut comp = Compressor::new(sr, params);
+
+            // Saturate detector envelope with 20 ms full-scale burst.
+            let attack_n = (sr * 0.02) as usize;
+            let burst = vec![1.0f32; attack_n];
+            let (mut ol, mut or) = (vec![0.0f32; attack_n], vec![0.0f32; attack_n]);
+            comp.process_planar([&burst, &burst], [&mut ol, &mut or]);
+            let peak_gr = -comp.gain_reduction_db();
+            assert!(peak_gr > 15.0, "expected strong GR, got {peak_gr}");
+
+            // Process exactly one release time constant of silence.
+            let rel_n = (sr * release_ms * 0.001).round() as usize;
+            let silence = vec![0.0f32; 4096];
+            let (mut sl, mut sr_buf) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            let mut remaining = rel_n;
+            while remaining > 0 {
+                let chunk = remaining.min(4096);
+                comp.process_planar(
+                    [&silence[..chunk], &silence[..chunk]],
+                    [&mut sl[..chunk], &mut sr_buf[..chunk]],
+                );
+                remaining -= chunk;
+            }
+            let remaining_ratio = -comp.gain_reduction_db() / peak_gr;
+            let expected = (-1.0_f32).exp(); // ~0.3679
+            assert!(
+                (remaining_ratio - expected).abs() < 0.02,
+                "sr={sr} release={release_ms} ms: remaining ratio={remaining_ratio:.4} (expected ~{expected:.4})"
+            );
         }
     }
 }

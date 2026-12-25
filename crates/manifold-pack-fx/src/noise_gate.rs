@@ -10,20 +10,20 @@ pub struct NoiseGate {
     range_db: f32,
     mix: f32,
     sidechain: bool,
-    attack_coeff: f32,
-    release_coeff: f32,
+    attack_alpha: f64,
+    release_alpha: f64,
     hold_samples: usize,
     hold_counter: usize,
     open: bool,
-    gain: f32,
+    gain: f64,
     meter_db: f32,
 }
 
 impl NoiseGate {
-    fn coeff(sr: f32, ms: f32) -> f32 {
-        (-1.0 / (sr * (ms * 0.001).max(1e-5)))
-            .exp()
-            .clamp(0.0001, 0.9999)
+    fn alpha(sr: f32, ms: f32) -> f64 {
+        let seconds = (f64::from(ms) * 0.001).max(1e-5);
+        let samples = (f64::from(sr) * seconds).max(1e-6);
+        (1.0 - (-1.0_f64 / samples).exp()).clamp(1.0e-7, 0.9999)
     }
 
     pub fn new(sample_rate: f32) -> Self {
@@ -37,12 +37,12 @@ impl NoiseGate {
             range_db: -60.0,
             mix: 1.0,
             sidechain: false,
-            attack_coeff: Self::coeff(sr, 1.0),
-            release_coeff: Self::coeff(sr, 120.0),
+            attack_alpha: Self::alpha(sr, 1.0),
+            release_alpha: Self::alpha(sr, 120.0),
             hold_samples: (sr * 0.03).round() as usize,
             hold_counter: 0,
             open: false,
-            gain: 10.0_f32.powf(-60.0 * 0.05),
+            gain: f64::from(10.0_f32.powf(-60.0 * 0.05)),
             meter_db: -60.0,
         };
         node.refresh_timings();
@@ -50,8 +50,8 @@ impl NoiseGate {
     }
 
     fn refresh_timings(&mut self) {
-        self.attack_coeff = Self::coeff(self.sample_rate, self.attack_ms);
-        self.release_coeff = Self::coeff(self.sample_rate, self.release_ms);
+        self.attack_alpha = Self::alpha(self.sample_rate, self.attack_ms);
+        self.release_alpha = Self::alpha(self.sample_rate, self.release_ms);
         self.hold_samples = (self.sample_rate * self.hold_ms * 0.001).round() as usize;
     }
 
@@ -97,7 +97,7 @@ impl NoiseGate {
     pub fn reset(&mut self) {
         self.hold_counter = 0;
         self.open = false;
-        self.gain = 10.0_f32.powf(self.range_db * 0.05);
+        self.gain = f64::from(10.0_f32.powf(self.range_db * 0.05));
         self.meter_db = self.range_db;
     }
 
@@ -119,7 +119,7 @@ impl NoiseGate {
             input
         };
         let threshold_lin = 10.0_f32.powf(self.threshold_db * 0.05);
-        let floor_gain = 10.0_f32.powf(self.range_db * 0.05);
+        let floor_gain = f64::from(10.0_f32.powf(self.range_db * 0.05));
         let mix = self.mix;
         let dry = 1.0 - mix;
 
@@ -131,25 +131,25 @@ impl NoiseGate {
             self.open = level >= limit;
             let target = if self.open {
                 self.hold_counter = self.hold_samples;
-                1.0
+                1.0_f64
             } else if self.hold_counter > 0 {
                 self.hold_counter -= 1;
-                1.0
+                1.0_f64
             } else {
                 floor_gain
             };
-            let coeff = if target > self.gain {
-                self.attack_coeff
+            let alpha = if target > self.gain {
+                self.attack_alpha
             } else {
-                self.release_coeff
+                self.release_alpha
             };
-            self.gain = coeff * self.gain + (1.0 - coeff) * target;
-            let g = dry + self.gain * mix;
+            self.gain += alpha * (target - self.gain);
+            let g = dry + (self.gain as f32) * mix;
             out_l[frame] = in_l[frame] * g;
             out_r[frame] = in_r[frame] * g;
         }
         self.meter_db = if self.gain > 1e-6 {
-            20.0 * self.gain.log10()
+            20.0 * (self.gain as f32).log10()
         } else {
             -120.0
         };
@@ -188,5 +188,48 @@ mod tests {
             [&mut ol, &mut or],
         );
         assert!(ol[511].abs() > 0.0008, "sidechain key should open gate");
+    }
+
+    #[test]
+    fn long_release_time_matches_label_at_192khz() {
+        let sr = 192_000.0f32;
+        for release_ms in [120.0f32, 1000.0f32] {
+            let mut gate = NoiseGate::new(sr);
+            assert!(gate.set_parameter(0, -20.0));
+            assert!(gate.set_parameter(1, 0.1));
+            assert!(gate.set_parameter(2, 0.0)); // no hold
+            assert!(gate.set_parameter(3, release_ms));
+            assert!(gate.set_parameter(4, -60.0));
+
+            // Open gate fully with 10 ms loud signal.
+            let open_n = (sr * 0.01) as usize;
+            let loud = vec![1.0f32; open_n];
+            let (mut ol, mut or) = (vec![0.0f32; open_n], vec![0.0f32; open_n]);
+            gate.process_planar([&loud, &loud], None, [&mut ol, &mut or]);
+            let floor = 10.0_f64.powf(-60.0 * 0.05);
+            let start_above = gate.gain - floor;
+            assert!(start_above > 0.9, "gate did not open: gain={}", gate.gain);
+
+            // Process exactly one release time constant of silence.
+            let rel_n = (sr * release_ms * 0.001).round() as usize;
+            let quiet = vec![0.0f32; 4096];
+            let (mut ql, mut qr) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            let mut remaining = rel_n;
+            while remaining > 0 {
+                let chunk = remaining.min(4096);
+                gate.process_planar(
+                    [&quiet[..chunk], &quiet[..chunk]],
+                    None,
+                    [&mut ql[..chunk], &mut qr[..chunk]],
+                );
+                remaining -= chunk;
+            }
+            let ratio = (gate.gain - floor) / start_above;
+            let expected = (-1.0_f64).exp();
+            assert!(
+                (ratio - expected).abs() < 0.02,
+                "NoiseGate @ 192kHz release={release_ms} ms: remaining ratio={ratio:.4} (expected ~{expected:.4})"
+            );
+        }
     }
 }

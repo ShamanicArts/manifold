@@ -82,7 +82,7 @@ pub struct FormantFilter {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
     current: [f32; PARAM_COUNT],
-    smooth: f32,
+    smooth_16: f32,
     bands: [Band; 3],
     states: [[[f32; 2]; 3]; 2],
     shapers: [Shaper; 2],
@@ -91,8 +91,15 @@ pub struct FormantFilter {
     /// Mean-square level before and after the bands, and the resulting gain.
     level_in: f32,
     level_out: f32,
-    level_rate: f32,
+    level_rate_16: f32,
     gain: f32,
+    /// Persistent control-interval phase & accumulators for block-size partition invariance.
+    ctrl_count: usize,
+    in_pow_acc: [f32; 2],
+    out_pow_acc: [f32; 2],
+    gain_step: f32,
+    mix_ramp: f32,
+    mix_step: f32,
     gate: SleepGate,
 }
 
@@ -107,19 +114,29 @@ impl FormantFilter {
         for (id, value) in params.into_iter().enumerate() {
             set_value(&mut target, id as u32, value);
         }
+        let smooth = glide_coefficient(rate, 0.01);
+        let level_rate = glide_coefficient(rate, LEVEL_SECONDS);
+        let smooth_16 = 1.0 - (1.0 - smooth).powi(CONTROL_INTERVAL as i32);
+        let level_rate_16 = 1.0 - (1.0 - level_rate).powi(CONTROL_INTERVAL as i32);
         let mut node = Self {
             sample_rate: rate,
             target,
             current: target,
-            smooth: glide_coefficient(rate, 0.01),
+            smooth_16,
             bands: [Band::default(); 3],
             states: [[[0.0; 2]; 3]; 2],
             shapers: [Shaper::new(); 2],
             makeup: 1.0,
             level_in: 0.0,
             level_out: 0.0,
-            level_rate: glide_coefficient(rate, LEVEL_SECONDS),
+            level_rate_16,
             gain: 1.0,
+            ctrl_count: 0,
+            in_pow_acc: [0.0; 2],
+            out_pow_acc: [0.0; 2],
+            gain_step: 0.0,
+            mix_ramp: target[4],
+            mix_step: 0.0,
             gate: SleepGate::new(),
         };
         node.rest();
@@ -147,6 +164,12 @@ impl FormantFilter {
         self.level_in = 0.0;
         self.level_out = 0.0;
         self.gain = self.makeup;
+        self.ctrl_count = 0;
+        self.in_pow_acc = [0.0; 2];
+        self.out_pow_acc = [0.0; 2];
+        self.gain_step = 0.0;
+        self.mix_ramp = self.current[4];
+        self.mix_step = 0.0;
         self.gate.reset();
     }
 
@@ -204,31 +227,43 @@ impl FormantFilter {
         }
         let mut start = 0;
         while start < frames {
-            let end = (start + CONTROL_INTERVAL).min(frames);
-            let count = (end - start) as f32;
-            let mix_from = self.current[4];
-            if self.current != self.target {
-                let amount = 1.0 - (1.0 - self.smooth).powi((end - start) as i32);
-                for (current, target) in self.current.iter_mut().zip(self.target) {
-                    let distance = target - *current;
-                    if distance.abs() < 1e-4 {
-                        *current = target;
-                    } else {
-                        *current += distance * amount;
+            if self.ctrl_count == 0 {
+                let mix_from = self.current[4];
+                if self.current != self.target {
+                    let amount = self.smooth_16;
+                    for (current, target) in self.current.iter_mut().zip(self.target) {
+                        let distance = target - *current;
+                        if distance.abs() < 1e-4 {
+                            *current = target;
+                        } else {
+                            *current += distance * amount;
+                        }
                     }
+                    self.retune();
                 }
-                self.retune();
+                let inv_interval = 1.0 / CONTROL_INTERVAL as f32;
+                self.mix_ramp = mix_from;
+                self.mix_step = (self.current[4] - mix_from) * inv_interval;
+                self.gain_step = (self.wanted_gain() - self.gain) * inv_interval;
+                self.in_pow_acc = [0.0; 2];
+                self.out_pow_acc = [0.0; 2];
             }
-            let mix_step = (self.current[4] - mix_from) / count;
-            let gain_step = (self.wanted_gain() - self.gain) / count;
+            let remain = CONTROL_INTERVAL - self.ctrl_count;
+            let chunk = remain.min(frames - start);
+            let end = start + chunk;
             let drive = self.current[3];
-            let mut powers = [0.0f32; 2];
+            let gain_step = self.gain_step;
+            let mix_step = self.mix_step;
+            let mut end_gain = self.gain;
+            let mut end_mix = self.mix_ramp;
             for (channel, (input, output)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)]
                 .into_iter()
                 .enumerate()
             {
                 let mut gain = self.gain;
-                let mut mix = mix_from;
+                let mut mix = self.mix_ramp;
+                let mut in_pow = self.in_pow_acc[channel];
+                let mut out_pow = self.out_pow_acc[channel];
                 let states = &mut self.states[channel];
                 for (out, &dry) in output[start..end].iter_mut().zip(&input[start..end]) {
                     let driven = self.shapers[channel].process(Curve::Tanh, dry, drive, 0.0);
@@ -238,18 +273,31 @@ impl FormantFilter {
                     {
                         voiced += band.process(driven, state) * weight;
                     }
-                    powers[0] += dry * dry;
-                    powers[1] += voiced * voiced;
+                    in_pow += dry * dry;
+                    out_pow += voiced * voiced;
                     gain += gain_step;
                     mix += mix_step;
                     let wet = soft_ceiling(voiced * gain, 0.6, 1.1);
                     *out = dry + (wet - dry) * mix;
                 }
+                self.in_pow_acc[channel] = in_pow;
+                self.out_pow_acc[channel] = out_pow;
+                end_gain = gain;
+                end_mix = mix;
             }
-            self.gain += gain_step * count;
-            let rate = 1.0 - (1.0 - self.level_rate).powi((end - start) as i32);
-            self.level_in += (powers[0] / (2.0 * count) - self.level_in) * rate;
-            self.level_out += (powers[1] / (2.0 * count) - self.level_out) * rate;
+            self.gain = end_gain;
+            self.mix_ramp = end_mix;
+            self.ctrl_count += chunk;
+            if self.ctrl_count >= CONTROL_INTERVAL {
+                let inv_n = 1.0 / (2.0 * CONTROL_INTERVAL as f32);
+                let in_mean = (self.in_pow_acc[0] + self.in_pow_acc[1]) * inv_n;
+                let out_mean = (self.out_pow_acc[0] + self.out_pow_acc[1]) * inv_n;
+                self.level_in += (in_mean - self.level_in) * self.level_rate_16;
+                self.level_out += (out_mean - self.level_out) * self.level_rate_16;
+                self.in_pow_acc = [0.0; 2];
+                self.out_pow_acc = [0.0; 2];
+                self.ctrl_count = 0;
+            }
             start = end;
         }
         let hidden = self
@@ -314,5 +362,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn block_size_partition_invariance() {
+        let sr = 48_000.0;
+        let total = 1024usize;
+        let in_l: Vec<f32> = (0..total)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let in_r: Vec<f32> = (0..total)
+            .map(|i| 0.30 * (std::f32::consts::TAU * 331.0 * i as f32 / sr).cos())
+            .collect();
+
+        let render = |chunks: &[usize]| -> (Vec<f32>, Vec<f32>) {
+            let mut node = FormantFilter::new(sr, [0.5, 2.0, 8.0, 1.8, 0.85]);
+            node.set_parameter(0, 3.2);
+            node.set_parameter(4, 1.0);
+            let (mut ol, mut or) = (vec![0.0f32; total], vec![0.0f32; total]);
+            let mut offset = 0usize;
+            for &len in chunks {
+                node.process_planar(
+                    [&in_l[offset..offset + len], &in_r[offset..offset + len]],
+                    [&mut ol[offset..offset + len], &mut or[offset..offset + len]],
+                );
+                offset += len;
+            }
+            assert_eq!(offset, total);
+            (ol, or)
+        };
+
+        let (ref_l, ref_r) = render(&[512, 512]);
+        let (part_l, part_r) = render(&[17, 63, 129, 303, 512]);
+        let max_diff = ref_l
+            .iter()
+            .zip(part_l.iter())
+            .chain(ref_r.iter().zip(part_r.iter()))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-6,
+            "FormantFilter broke block-size partition invariance: max_abs_diff={max_diff}"
+        );
     }
 }

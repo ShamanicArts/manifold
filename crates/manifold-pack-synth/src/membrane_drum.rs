@@ -146,13 +146,27 @@ impl MembraneDrum {
         })
     }
 
+    // Blood's EventKind lowerer rejects guarded match arms (`pat if cond =>`),
+    // so keep the velocity checks inside the match arms.
+    #[allow(clippy::collapsible_match)]
     pub fn send_event(&mut self, event: EventKind) {
-        if let EventKind::NoteOn { note, velocity, .. } = event
-            && velocity > 0
-        {
-            // Pitch-track drum across keyboard (C2 = 36 -> 65.4 Hz, C3 = 48 -> 130.8 Hz)
-            self.pitch_hz = (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
-            self.strike(velocity as f32 / 127.0);
+        match event {
+            EventKind::NoteOn { note, velocity, .. } => {
+                if velocity > 0 {
+                    // Pitch-track drum across keyboard (C2 = 36 -> 65.4 Hz, C3 = 48 -> 130.8 Hz)
+                    self.pitch_hz =
+                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    self.strike(velocity as f32 / 127.0);
+                }
+            }
+            EventKind::NoteOnId { note, velocity, .. } => {
+                if velocity.is_finite() && velocity > 0.0 {
+                    self.pitch_hz =
+                        (440.0 * 2.0_f32.powf((note as f32 - 69.0) / 12.0)).clamp(30.0, 800.0);
+                    self.strike(velocity);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -163,6 +177,7 @@ impl MembraneDrum {
         self.snare_env = 0.0;
         self.snare_bp_z1 = 0.0;
         self.snare_bp_z2 = 0.0;
+        self.rng = 0xDEAD_BEEF;
         self.quiet_samples = (self.sample_rate * 0.2) as usize;
     }
 
@@ -334,5 +349,38 @@ mod tests {
             tail_pk < attack_pk * 0.15,
             "expected decay, tail={tail_pk} vs attack={attack_pk}"
         );
+    }
+
+    #[test]
+    fn reset_reseeds_rng_for_bit_exact_replay_and_note_on_id_excites_drum() {
+        let mut a = MembraneDrum::new(48_000.0);
+        let mut b = MembraneDrum::new(48_000.0);
+        a.set_parameter(PARAM_SNARE_BUZZ, 0.7);
+        b.set_parameter(PARAM_SNARE_BUZZ, 0.7);
+        a.strike(1.0);
+        let (mut wl, mut wr) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        a.process_planar([&mut wl, &mut wr]);
+
+        a.reset();
+        a.send_event(EventKind::NoteOnId {
+            channel: 0,
+            note: 48,
+            note_id: 9,
+            velocity: 0.85,
+        });
+        b.send_event(EventKind::NoteOnId {
+            channel: 0,
+            note: 48,
+            note_id: 9,
+            velocity: 0.85,
+        });
+        let (mut al, mut ar) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        let (mut bl, mut br) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        a.process_planar([&mut al, &mut ar]);
+        b.process_planar([&mut bl, &mut br]);
+        let peak = al.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(peak > 0.2, "NoteOnId must excite MembraneDrum, peak={peak}");
+        assert_eq!(al, bl, "MembraneDrum left channel diverged after reset");
+        assert_eq!(ar, br, "MembraneDrum right channel diverged after reset");
     }
 }

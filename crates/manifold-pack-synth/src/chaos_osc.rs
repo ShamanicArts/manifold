@@ -115,7 +115,7 @@ impl ChaosOsc {
             0 => {
                 self.x = 0.1;
                 self.y = 0.0;
-                self.z = 1.0;
+                self.z = 0.0;
             }
             1 => {
                 self.x = 1.0;
@@ -318,6 +318,31 @@ mod tests {
             assert!(rms > 0.01, "mode {mode} silent, rms={rms}");
             let dc = (ol[2048..].iter().sum::<f32>() / 2048.0).abs();
             assert!(dc < 0.06, "mode {mode} audio-rate DC offset too high: {dc}");
+        }
+    }
+
+    #[test]
+    fn reset_matches_fresh_instance_bit_for_bit_across_all_modes() {
+        for mode in 0..4u32 {
+            let mut a = ChaosOsc::new(48_000.0);
+            let mut b = ChaosOsc::new(48_000.0);
+            a.set_parameter(PARAM_MODE, mode as f32);
+            b.set_parameter(PARAM_MODE, mode as f32);
+
+            let (mut warm_l, mut warm_r, mut warm_cv) =
+                (vec![0.0f32; 2048], vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            a.process_planar([&mut warm_l, &mut warm_r], Some(&mut warm_cv));
+            a.reset();
+
+            let (mut al, mut ar, mut acv) =
+                (vec![0.0f32; 2048], vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            let (mut bl, mut br, mut bcv) =
+                (vec![0.0f32; 2048], vec![0.0f32; 2048], vec![0.0f32; 2048]);
+            a.process_planar([&mut al, &mut ar], Some(&mut acv));
+            b.process_planar([&mut bl, &mut br], Some(&mut bcv));
+            assert_eq!(al, bl, "mode {mode} left channel diverged after reset");
+            assert_eq!(ar, br, "mode {mode} right channel diverged after reset");
+            assert_eq!(acv, bcv, "mode {mode} cv channel diverged after reset");
         }
     }
 }

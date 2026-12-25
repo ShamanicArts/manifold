@@ -148,6 +148,7 @@ impl DelayLine {
         let (s, c) = init_phase.sin_cos();
         self.lfo_sin = s;
         self.lfo_cos = c;
+        self.rng = (seed.wrapping_mul(0x9E37_79B9)) | 1;
         self.wander1 = 0.0;
         self.wander2 = 0.0;
     }
@@ -626,5 +627,41 @@ mod tests {
             corr.abs() < 0.45,
             "expected wide decorrelated FOA binaural tail, got corr={corr:.3}"
         );
+    }
+
+    #[test]
+    fn reset_reseeds_delay_line_rng_for_bit_exact_replay() {
+        let sr = 48_000.0;
+        let n = 4096;
+        let mut a = FoaReverb::new(sr);
+        let mut b = FoaReverb::new(sr);
+        a.set_parameter(PARAM_MIX, 1.0);
+        b.set_parameter(PARAM_MIX, 1.0);
+        a.set_parameter(PARAM_DIFFUSION, 0.8);
+        b.set_parameter(PARAM_DIFFUSION, 0.8);
+
+        let mut iw = vec![0.0f32; n];
+        let iy = vec![0.0f32; n];
+        let iz = vec![0.0f32; n];
+        let ix = vec![0.0f32; n];
+        iw[0] = 1.0;
+
+        let (mut ww, mut wy, mut wz, mut wx) =
+            (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        a.process_planar([&iw, &iy, &iz, &ix], [&mut ww, &mut wy, &mut wz, &mut wx]);
+
+        a.reset();
+        b.reset();
+
+        let (mut aw, mut ay, mut az, mut ax) =
+            (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let (mut bw, mut by, mut bz, mut bx) =
+            (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        a.process_planar([&iw, &iy, &iz, &ix], [&mut aw, &mut ay, &mut az, &mut ax]);
+        b.process_planar([&iw, &iy, &iz, &ix], [&mut bw, &mut by, &mut bz, &mut bx]);
+        assert_eq!(aw, bw, "FOA W diverged after reset");
+        assert_eq!(ay, by, "FOA Y diverged after reset");
+        assert_eq!(az, bz, "FOA Z diverged after reset");
+        assert_eq!(ax, bx, "FOA X diverged after reset");
     }
 }

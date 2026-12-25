@@ -32,6 +32,9 @@ pub struct PitchShifter {
     clock: Clock,
     splicer: Splicer,
     band_limit: BandLimiter,
+    fb_dc_r: f32,
+    fb_dc_x: [f32; 2],
+    fb_dc_y: [f32; 2],
     gate: SleepGate,
     dormant_bypass: bool,
 }
@@ -49,6 +52,9 @@ impl PitchShifter {
         }
         let longest_window = LIMITS[1].1 * 0.001 * rate;
         let reach = Splicer::headroom(rate, longest_window, 4.0, longest_window);
+        let fb_dc_r = (-std::f32::consts::TAU * 15.0 / rate)
+            .exp()
+            .clamp(0.95, 0.9999);
         Self {
             sample_rate: rate,
             target,
@@ -58,6 +64,9 @@ impl PitchShifter {
             clock: Clock::default(),
             splicer: Splicer::new(rate, reach),
             band_limit: BandLimiter::new(rate),
+            fb_dc_r,
+            fb_dc_x: [0.0; 2],
+            fb_dc_y: [0.0; 2],
             gate: SleepGate::new(),
             dormant_bypass: false,
         }
@@ -70,6 +79,8 @@ impl PitchShifter {
         }
         self.splicer.reset();
         self.band_limit.reset();
+        self.fb_dc_x = [0.0; 2];
+        self.fb_dc_y = [0.0; 2];
         self.gate.reset();
     }
 
@@ -137,19 +148,27 @@ impl PitchShifter {
                 .splicer
                 .read(&self.rings, self.clock, ratio, window, window);
             let dry = [in_l[frame], in_r[frame]];
+            let mut wet_clean = [0.0f32; 2];
             let mut mono = 0.0;
             for channel in 0..2 {
-                let fed = soft_ceiling(dry[channel] + wet[channel] * feedback, 1.5, 3.0);
+                let fb_in = wet[channel];
+                let clean = fb_in - self.fb_dc_x[channel] + self.fb_dc_r * self.fb_dc_y[channel];
+                self.fb_dc_x[channel] = fb_in;
+                self.fb_dc_y[channel] = clean;
+                wet_clean[channel] = clean;
+                let fed = soft_ceiling(dry[channel] + clean * feedback, 1.5, 3.0);
                 let limited = self.band_limit.process(channel, fed);
                 self.rings[channel].put(self.clock, limited);
                 mono += limited;
             }
             self.splicer.feed(mono);
             self.clock.advance(1);
-            out_l[frame] = dry[0] + (wet[0] - dry[0]) * mix;
-            out_r[frame] = dry[1] + (wet[1] - dry[1]) * mix;
-            activity = activity.max(wet[0].abs().max(wet[1].abs()));
+            out_l[frame] = dry[0] + (wet_clean[0] - dry[0]) * mix;
+            out_r[frame] = dry[1] + (wet_clean[1] - dry[1]) * mix;
+            activity = activity.max(wet_clean[0].abs().max(wet_clean[1].abs()));
         }
+        self.fb_dc_y[0] = manifold_node::dsp_math::flush_denormal(self.fb_dc_y[0]);
+        self.fb_dc_y[1] = manifold_node::dsp_math::flush_denormal(self.fb_dc_y[1]);
         let memory = self.rings[0].max_delay() as usize;
         if self.gate.settle(activity, frames, memory) {
             self.clear_history();
@@ -311,5 +330,37 @@ mod tests {
                 "drums {semitones} st peak={peak:.4}"
             );
         }
+    }
+
+    #[test]
+    fn downward_feedback_loop_blocks_dc_accumulation() {
+        let sr = 48_000.0;
+        let mut node = PitchShifter::new(sr, [-22.054, 115.7, 0.783, 1.0]);
+        let n = 48_000;
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / sr;
+                let s = (std::f32::consts::TAU * 65.0 * t).sin();
+                0.5 * s + 0.25 * (std::f32::consts::TAU * 130.0 * t).cos()
+            })
+            .collect();
+        let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+        node.process_planar([&input, &input], [&mut l, &mut r]);
+        let tail = &l[24_000..];
+        let mean = tail.iter().copied().sum::<f32>() / tail.len() as f32;
+        assert!(
+            mean.abs() < 0.025,
+            "PitchShifter downward feedback leaked DC: mean={mean}"
+        );
+
+        // Reset must clear feedback DC state for bit-exact replay vs fresh instance.
+        node.reset();
+        let mut fresh = PitchShifter::new(sr, [-22.054, 115.7, 0.783, 1.0]);
+        let (mut al, mut ar) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        let (mut bl, mut br) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        node.process_planar([&input[..2048], &input[..2048]], [&mut al, &mut ar]);
+        fresh.process_planar([&input[..2048], &input[..2048]], [&mut bl, &mut br]);
+        assert_eq!(al, bl);
+        assert_eq!(ar, br);
     }
 }

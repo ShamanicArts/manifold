@@ -67,12 +67,15 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     true
 }
 
-/// In-place radix-2 Cooley-Tukey FFT/IFFT for `TABLE_SIZE` (256) complex samples.
-fn fft_256(re: &mut [f32; TABLE_SIZE], im: &mut [f32; TABLE_SIZE], inverse: bool) {
+/// In-place radix-2 Cooley-Tukey FFT/IFFT for any power-of-two complex buffer.
+fn fft_radix2(re: &mut [f32], im: &mut [f32], inverse: bool) {
+    let n = re.len();
+    debug_assert_eq!(n, im.len());
+    debug_assert!(n >= 2 && n.is_power_of_two());
     // Bit-reversal permutation
     let mut j = 0usize;
-    for i in 1..TABLE_SIZE {
-        let mut bit = TABLE_SIZE >> 1;
+    for i in 1..n {
+        let mut bit = n >> 1;
         while (j & bit) != 0 {
             j ^= bit;
             bit >>= 1;
@@ -85,13 +88,13 @@ fn fft_256(re: &mut [f32; TABLE_SIZE], im: &mut [f32; TABLE_SIZE], inverse: bool
     }
     let sign = if inverse { 1.0f32 } else { -1.0f32 };
     let mut len = 2usize;
-    while len <= TABLE_SIZE {
+    while len <= n {
         let half = len >> 1;
         let ang = sign * TAU / len as f32;
         let wlen_re = ang.cos();
         let wlen_im = ang.sin();
         let mut start = 0usize;
-        while start < TABLE_SIZE {
+        while start < n {
             let (mut w_re, mut w_im) = (1.0f32, 0.0f32);
             for k in 0..half {
                 let u_re = re[start + k];
@@ -112,11 +115,23 @@ fn fft_256(re: &mut [f32; TABLE_SIZE], im: &mut [f32; TABLE_SIZE], inverse: bool
         len <<= 1;
     }
     if inverse {
-        let scale = 1.0 / TABLE_SIZE as f32;
-        for i in 0..TABLE_SIZE {
+        let scale = 1.0 / n as f32;
+        for i in 0..n {
             re[i] *= scale;
             im[i] *= scale;
         }
+    }
+}
+
+/// Exact group delay (in base-rate samples) of the active oversampling decimator.
+#[inline]
+fn os_delay_base(os_factor: u8) -> f64 {
+    match os_factor {
+        1 => 0.0,
+        // Decimator2x: STAGE1_SIDE = 15 -> centre = 29 samples at 2x = 14.5 base samples.
+        2 => 14.5,
+        // Decimator4x: down2 centre = 13 at 4x + down1 centre = 29 at 2x (58 at 4x) = 71 / 4.
+        _ => 17.75,
     }
 }
 
@@ -155,7 +170,7 @@ impl MipFrame {
                 re[TABLE_SIZE - k] = hr;
                 im[TABLE_SIZE - k] = -hi;
             }
-            fft_256(&mut re, &mut im, true);
+            fft_radix2(&mut re, &mut im, true);
             if mip == 0 {
                 norm_peak = re.iter().fold(0.0f32, |acc, &v| acc.max(v.abs())).max(1e-5);
             }
@@ -167,29 +182,76 @@ impl MipFrame {
         Self { mips }
     }
 
-    /// Build 8 bandlimited octave mipmaps from an arbitrary single-cycle PCM slice.
+    /// Build bandlimited octave mipmaps from an arbitrary single-cycle PCM slice.
+    /// Runs spectral analysis at the source frame resolution BEFORE downsizing so
+    /// harmonics above target Nyquist (`TABLE_SIZE / 2`) are rejected cleanly
+    /// instead of folding back into lower bins.
     fn from_pcm(samples: &[f32]) -> Self {
-        let mut re = [0.0f32; TABLE_SIZE];
-        let mut im = [0.0f32; TABLE_SIZE];
         let src_len = samples.len();
-        for (i, dst) in re.iter_mut().enumerate() {
-            let pos = (i as f32) * (src_len as f32) / (TABLE_SIZE as f32);
-            let idx = (pos.floor() as usize) % src_len;
-            let next = (idx + 1) % src_len;
-            let frac = pos - pos.floor();
-            let a = samples[idx];
-            let b = samples[next];
-            *dst = if a.is_finite() && b.is_finite() {
-                a + (b - a) * frac
-            } else {
-                0.0
+        if src_len < 2 {
+            return Self {
+                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
             };
         }
-        fft_256(&mut re, &mut im, false);
+        let src_peak = samples
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        if src_peak <= 0.0 {
+            return Self {
+                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+            };
+        }
+
+        let max_harm = (TABLE_SIZE / 2 - 1).min(src_len.saturating_sub(1) / 2);
         let mut harm_re = [0.0f32; TABLE_SIZE / 2];
         let mut harm_im = [0.0f32; TABLE_SIZE / 2];
-        harm_re[1..(TABLE_SIZE / 2)].copy_from_slice(&re[1..(TABLE_SIZE / 2)]);
-        harm_im[1..(TABLE_SIZE / 2)].copy_from_slice(&im[1..(TABLE_SIZE / 2)]);
+
+        if src_len.is_power_of_two() {
+            let mut re = vec![0.0f32; src_len];
+            let mut im = vec![0.0f32; src_len];
+            for (dst, &s) in re.iter_mut().zip(samples.iter()) {
+                *dst = if s.is_finite() { s } else { 0.0 };
+            }
+            fft_radix2(&mut re, &mut im, false);
+            let scale = TABLE_SIZE as f32 / src_len as f32;
+            for k in 1..=max_harm {
+                harm_re[k] = re[k] * scale;
+                harm_im[k] = im[k] * scale;
+            }
+        } else {
+            let scale = TABLE_SIZE as f64 / src_len as f64;
+            let inv_len = std::f64::consts::TAU / src_len as f64;
+            for k in 1..=max_harm {
+                let w = inv_len * k as f64;
+                let (step_sin, step_cos) = w.sin_cos();
+                let (mut c, mut s) = (1.0f64, 0.0f64);
+                let (mut sum_re, mut sum_im) = (0.0f64, 0.0f64);
+                for &raw in samples {
+                    let x = if raw.is_finite() { f64::from(raw) } else { 0.0 };
+                    sum_re += x * c;
+                    sum_im -= x * s;
+                    let nc = c * step_cos - s * step_sin;
+                    let ns = s * step_cos + c * step_sin;
+                    c = nc;
+                    s = ns;
+                }
+                harm_re[k] = (sum_re * scale) as f32;
+                harm_im[k] = (sum_im * scale) as f32;
+            }
+        }
+
+        let mut max_bin = 0.0f32;
+        for k in 1..=max_harm {
+            max_bin = max_bin.max(harm_re[k].hypot(harm_im[k]));
+        }
+        // If all energy lived at DC or >= target Nyquist, stay silent instead of
+        // amplifying floating-point FFT roundoff dust up to unity.
+        if max_bin < src_peak * (TABLE_SIZE as f32) * 1e-4 {
+            return Self {
+                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+            };
+        }
         Self::from_harmonics(&harm_re, &harm_im)
     }
 
@@ -509,6 +571,12 @@ fn apply_warp(mode: usize, p: f32, warp: f32, dt: f32) -> (f32, f32) {
     }
 }
 
+struct CustomSource {
+    frame_count: usize,
+    frame_size: usize,
+    data: Vec<f32>,
+}
+
 pub struct WavetableOsc {
     sample_rate: f32,
     target: [f32; PARAM_COUNT],
@@ -522,6 +590,7 @@ pub struct WavetableOsc {
     smooth: f32,
     phases: [f64; MAX_UNISON],
     custom_table: Option<Wavetable>,
+    custom_source: Option<CustomSource>,
     decimator2: Decimator2x,
     decimator4: Decimator4x,
     prev_pm: f32,
@@ -556,6 +625,7 @@ impl WavetableOsc {
             smooth,
             phases: [0.0; MAX_UNISON],
             custom_table: None,
+            custom_source: None,
             decimator2: Decimator2x::new(),
             decimator4: Decimator4x::new(),
             prev_pm: 0.0,
@@ -597,7 +667,8 @@ impl WavetableOsc {
             let fc = (data.len() / fs).clamp(1, MAX_CUSTOM_FRAMES);
             (fc, fs)
         };
-        if data.len() < frame_count * frame_size {
+        let total = frame_count * frame_size;
+        if data.len() < total {
             return false;
         }
         let mut frames = Vec::with_capacity(frame_count);
@@ -606,12 +677,20 @@ impl WavetableOsc {
             frames.push(MipFrame::from_pcm(&data[start..start + frame_size]));
         }
         self.custom_table = Some(Wavetable { frames });
+        self.custom_source = Some(CustomSource {
+            frame_count,
+            frame_size,
+            data: data[..total].to_vec(),
+        });
         true
     }
 
-    /// Export mip-0 single-cycle waveforms for the selected table (`slot == 0`)
-    /// or explicit table index (`slot = 1..=9` -> table `0..=8`).
-    /// `meta = [frame_count, TABLE_SIZE, table_index]`, zero heap allocation.
+    /// Export single-cycle waveforms for the selected table (`slot == 0`) or
+    /// explicit table index (`slot = 1..=9` -> table `0..=8`).
+    /// For the custom table (`8`), returns the exact imported source frames
+    /// losslessly (`meta = [frame_count, frame_size, table_index]`); for built-in
+    /// tables, returns mip 0 (`meta = [frame_count, TABLE_SIZE, table_index]`).
+    /// Zero heap allocation.
     pub fn export_wavetable(
         &self,
         slot: u32,
@@ -626,6 +705,29 @@ impl WavetableOsc {
         } else {
             return None;
         };
+        if table_idx == CUSTOM_TABLE_INDEX
+            && let Some(src) = &self.custom_source
+        {
+            let total = src.data.len();
+            if meta_out.is_empty() && data_out.is_empty() {
+                return Some((3, total));
+            }
+            let meta = [
+                src.frame_count as f32,
+                src.frame_size as f32,
+                table_idx as f32,
+            ];
+            let meta_written = meta.len().min(meta_out.len());
+            meta_out[..meta_written].copy_from_slice(&meta[..meta_written]);
+
+            let start = offset as usize;
+            if start >= total || data_out.is_empty() {
+                return Some((meta_written, 0));
+            }
+            let count = (total - start).min(data_out.len());
+            data_out[..count].copy_from_slice(&src.data[start..start + count]);
+            return Some((meta_written, count));
+        }
         let bank = builtin_bank();
         let wt: &Wavetable = if table_idx == CUSTOM_TABLE_INDEX {
             self.custom_table.as_ref().unwrap_or(&bank.tables[0])
@@ -692,20 +794,200 @@ impl WavetableOsc {
         true
     }
 
-    pub fn process_planar(&mut self, pm: Option<[&[f32]; 2]>, output: [&mut [f32]; 2]) {
-        let frames = output[0].len().min(output[1].len());
-        let [out_l, out_r] = output;
-
-        let table_idx = (self.target[0].round() as usize).min(NUM_TABLES - 1);
-        let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
-        let unison = (self.target[5].round() as usize).clamp(1, MAX_UNISON);
-
+    #[allow(clippy::too_many_arguments)]
+    fn transition_oversample(
+        &mut self,
+        table_idx: usize,
+        old_os: u8,
+        new_os: u8,
+        unison: usize,
+        warp_mode: usize,
+        pm_active: bool,
+        voice_ratio: &[f32; MAX_UNISON],
+        voice_pan_l: &[f32; MAX_UNISON],
+        voice_pan_r: &[f32; MAX_UNISON],
+        voice_norm: f32,
+    ) {
         let bank = builtin_bank();
         let wt: &Wavetable = if table_idx == CUSTOM_TABLE_INDEX {
             self.custom_table.as_ref().unwrap_or(&bank.tables[0])
         } else {
             &bank.tables[table_idx.min(BUILTIN_TABLES - 1)]
         };
+        let inv_sr = 1.0 / f64::from(self.sample_rate);
+        let max_vf = self.sample_rate * 0.45;
+        let base_f = self.freq_hz;
+        let old_delay = os_delay_base(old_os);
+
+        // Recover exact output-aligned phase at the transition boundary.
+        let mut out_phases = self.phases;
+        for v in 0..unison {
+            let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+            let inc_1x = f64::from(vf) * inv_sr;
+            out_phases[v] =
+                manifold_node::dsp_math::wrap_unit_f64(self.phases[v] - old_delay * inc_1x);
+        }
+
+        self.last_os_factor = new_os;
+        if new_os == 1 {
+            self.phases = out_phases;
+            return;
+        }
+
+        let eval_sr = self.sample_rate * f32::from(new_os);
+        let inv_eval_sr = inv_sr / f64::from(new_os);
+        let table_over_sr = TABLE_SIZE as f32 / eval_sr;
+        let warp_stretch = match warp_mode {
+            1 => 1.0 / (1.0 - 0.88 * self.warp.abs()).max(0.12),
+            2 => 1.45 * (1.0 + self.warp.abs() * 6.0),
+            3 => 1.0 + self.warp.abs() * 5.0,
+            4 => {
+                let pivot = (0.5 + 0.42 * self.warp).clamp(0.08, 0.92);
+                1.0 / pivot.min(1.0 - pivot)
+            }
+            5 => PI * ((1.0 + self.warp.abs() * 2.5).floor() + 1.0),
+            _ => 1.0,
+        };
+        let mut voice_inc = [0.0f64; MAX_UNISON];
+        let mut voice_dt = [0.0f32; MAX_UNISON];
+        let mut voice_m0 = [0usize; MAX_UNISON];
+        let mut voice_m1 = [0usize; MAX_UNISON];
+        let mut voice_mfrac = [0.0f32; MAX_UNISON];
+        for v in 0..unison {
+            let vf = (base_f * voice_ratio[v]).clamp(10.0, max_vf);
+            let inc = f64::from(vf) * inv_eval_sr;
+            voice_inc[v] = inc;
+            voice_dt[v] = inc as f32;
+            let cycles_per_table = (vf * warp_stretch) * table_over_sr;
+            let mip_f = (cycles_per_table * 2.0)
+                .max(1.0)
+                .log2()
+                .clamp(0.0, (NUM_MIPS - 1) as f32);
+            let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
+            let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
+            let m1 = if mfrac < 0.02 {
+                m0
+            } else {
+                (m0 + 1).min(NUM_MIPS - 1)
+            };
+            voice_m0[v] = m0;
+            voice_m1[v] = m1;
+            voice_mfrac[v] = mfrac;
+        }
+        let frame_count = wt.frames.len();
+        let (f0, f1, ffrac) = if frame_count <= 1 {
+            (0, 0, 0.0)
+        } else {
+            let pos = self.table_pos.clamp(0.0, 1.0) * (frame_count - 1) as f32;
+            let a = (pos.floor() as usize).min(frame_count - 1);
+            let frac = pos - a as f32;
+            let b = if frac < 0.005 {
+                a
+            } else {
+                (a + 1).min(frame_count - 1)
+            };
+            (a, b, frac)
+        };
+        let gain = voice_norm * self.level;
+        let pm_hold = self.prev_pm;
+
+        if new_os == 2 {
+            // Decimator2x: 30 priming calls (60 2x-substeps) starting 31 substeps back
+            // fill the full 59-tap half-band FIR and land phase at output_phase + 29*inc_2x
+            // so the very next real call outputs exact `output_phase`.
+            self.decimator2.reset();
+            for v in 0..unison {
+                self.phases[v] =
+                    manifold_node::dsp_math::wrap_unit_f64(out_phases[v] - 31.0 * voice_inc[v]);
+            }
+            for _ in 0..30 {
+                let mut sub = [[0.0f32; 2]; 2];
+                for slot in &mut sub {
+                    let mut acc_l = 0.0f32;
+                    let mut acc_r = 0.0f32;
+                    for v in 0..unison {
+                        let raw_p = if pm_active {
+                            manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_hold)
+                        } else {
+                            self.phases[v] as f32
+                        };
+                        let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
+                        let sample = if frame_count == 0 {
+                            (TAU * wp).sin() * win
+                        } else {
+                            wt.sample_precomputed(
+                                wp,
+                                (f0, f1, ffrac),
+                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                            ) * win
+                        };
+                        acc_l += sample * voice_pan_l[v];
+                        acc_r += sample * voice_pan_r[v];
+                        let mut ph = self.phases[v] + voice_inc[v];
+                        if ph >= 1.0 {
+                            ph -= 1.0;
+                        }
+                        self.phases[v] = ph;
+                    }
+                    *slot = [acc_l * gain, acc_r * gain];
+                }
+                let _ = self.decimator2.process(sub);
+            }
+        } else {
+            // Decimator4x: 37 priming calls (148 4x-substeps) starting 77 substeps back
+            // fill both cascaded stages and land phase at output_phase + 71*inc_4x
+            // so the very next real call outputs exact `output_phase`.
+            self.decimator4.reset();
+            for v in 0..unison {
+                self.phases[v] =
+                    manifold_node::dsp_math::wrap_unit_f64(out_phases[v] - 77.0 * voice_inc[v]);
+            }
+            for _ in 0..37 {
+                let mut sub = [[0.0f32; 2]; 4];
+                for slot in &mut sub {
+                    let mut acc_l = 0.0f32;
+                    let mut acc_r = 0.0f32;
+                    for v in 0..unison {
+                        let raw_p = if pm_active {
+                            manifold_node::dsp_math::wrap_unit_f32(self.phases[v] as f32 + pm_hold)
+                        } else {
+                            self.phases[v] as f32
+                        };
+                        let (wp, win) = apply_warp(warp_mode, raw_p, self.warp, voice_dt[v]);
+                        let sample = if frame_count == 0 {
+                            (TAU * wp).sin() * win
+                        } else {
+                            wt.sample_precomputed(
+                                wp,
+                                (f0, f1, ffrac),
+                                (voice_m0[v], voice_m1[v], voice_mfrac[v]),
+                            ) * win
+                        };
+                        acc_l += sample * voice_pan_l[v];
+                        acc_r += sample * voice_pan_r[v];
+                        let mut ph = self.phases[v] + voice_inc[v];
+                        if ph >= 1.0 {
+                            ph -= 1.0;
+                        }
+                        self.phases[v] = ph;
+                    }
+                    *slot = [acc_l * gain, acc_r * gain];
+                }
+                let _ = self.decimator4.process(sub);
+            }
+        }
+    }
+
+    pub fn process_planar(&mut self, pm: Option<[&[f32]; 2]>, output: [&mut [f32]; 2]) {
+        let frames = output[0].len().min(output[1].len());
+        if frames == 0 {
+            return;
+        }
+        let [out_l, out_r] = output;
+
+        let table_idx = (self.target[0].round() as usize).min(NUM_TABLES - 1);
+        let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
+        let unison = (self.target[5].round() as usize).clamp(1, MAX_UNISON);
 
         let inv_sr = 1.0 / f64::from(self.sample_rate);
         let inv_tau = 1.0 / TAU;
@@ -780,12 +1062,26 @@ impl WavetableOsc {
             1
         };
         if os_factor != self.last_os_factor {
-            self.decimator2.reset();
-            self.decimator4.reset();
-            self.dc_x = [0.0; 2];
-            self.dc_y = [0.0; 2];
-            self.last_os_factor = os_factor;
+            let old_os = self.last_os_factor;
+            self.transition_oversample(
+                table_idx,
+                old_os,
+                os_factor,
+                unison,
+                warp_mode,
+                pm_active,
+                &voice_ratio,
+                &voice_pan_l,
+                &voice_pan_r,
+                voice_norm,
+            );
         }
+        let bank = builtin_bank();
+        let wt: &Wavetable = if table_idx == CUSTOM_TABLE_INDEX {
+            self.custom_table.as_ref().unwrap_or(&bank.tables[0])
+        } else {
+            &bank.tables[table_idx.min(BUILTIN_TABLES - 1)]
+        };
         let eval_sr = self.sample_rate * f32::from(os_factor);
         let inv_eval_sr = inv_sr / f64::from(os_factor);
         let table_over_sr = TABLE_SIZE as f32 / eval_sr;
@@ -910,8 +1206,14 @@ impl WavetableOsc {
                         }
                     }
                     self.prev_pm = pm_mono;
-                    out_l[i] = acc_l * gain;
-                    out_r[i] = acc_r * gain;
+                    let dl = acc_l * gain;
+                    let dr = acc_r * gain;
+                    let yl = dl - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                    let yr = dr - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                    self.dc_x = [dl, dr];
+                    self.dc_y = [yl, yr];
+                    out_l[i] = yl;
+                    out_r[i] = yr;
                 }
                 2 => {
                     let pm_start = self.prev_pm;
@@ -997,6 +1299,8 @@ impl WavetableOsc {
                 }
             }
         }
+        self.dc_y[0] = manifold_node::dsp_math::flush_denormal(self.dc_y[0]);
+        self.dc_y[1] = manifold_node::dsp_math::flush_denormal(self.dc_y[1]);
     }
 }
 
@@ -1131,7 +1435,7 @@ mod tests {
         assert_eq!(meta[1] as usize, TABLE_SIZE);
         assert!(chunk.iter().any(|&v| v.abs() > 0.5));
         let (cml, cdl) = osc.export_wavetable(0, 0, &mut [], &mut []).unwrap();
-        assert_eq!((cml, cdl), (3, 2 * TABLE_SIZE));
+        assert_eq!((cml, cdl), (3, 2 * 256));
 
         // Silent level fast path outputs exact zeros and advances phase
         let mut muted_init = DEFAULTS;
@@ -1145,5 +1449,115 @@ mod tests {
         muted.process_planar(None, [&mut ml_buf, &mut mr_buf]);
         assert!(ml_buf.iter().all(|&s| s == 0.0) && mr_buf.iter().all(|&s| s == 0.0));
         assert!((muted.phases[0] - p0).abs() > 1e-3);
+    }
+
+    #[test]
+    fn import_2048_bin_wavetable_rejects_above_nyquist_and_exports_losslessly() {
+        let sr = 48_000.0;
+        let frame_size = 2048usize;
+        let mut src = Vec::with_capacity(2 * frame_size);
+        // Frame 0: harmonic 1 + supersonic harmonic 1000 (would alias to bin 24 if downsampled pre-FFT).
+        for i in 0..frame_size {
+            let p = i as f32 / frame_size as f32;
+            src.push(0.5 * (TAU * p).sin() + 0.5 * (TAU * 1000.0 * p).sin());
+        }
+        // Frame 1: pure harmonic 1000 (entirely above TABLE_SIZE/2 Nyquist).
+        for i in 0..frame_size {
+            let p = i as f32 / frame_size as f32;
+            src.push((TAU * 1000.0 * p).sin());
+        }
+
+        let mut init = DEFAULTS;
+        init[0] = CUSTOM_TABLE_INDEX as f32;
+        init[1] = 220.0;
+        init[2] = 0.0;
+        init[10] = 1.0;
+        let mut osc = WavetableOsc::new(sr, init);
+        assert!(osc.set_custom_wavetable(&[2.0, frame_size as f32], &src));
+
+        // Frame 0 must preserve fundamental (220 Hz) and reject folded bin 24 (5280 Hz).
+        let (mut l, mut r) = (vec![0.0f32; 8192], vec![0.0f32; 8192]);
+        osc.process_planar(None, [&mut l, &mut r]);
+        let h1 = dft_mag(&l[2048..], 220.0, sr);
+        let folded_24 = dft_mag(&l[2048..], 220.0 * 24.0, sr);
+        let folded_db = 20.0 * (folded_24.max(1e-9) / h1.max(1e-9)).log10();
+        assert!(
+            h1 > 500.0 && folded_db < -60.0,
+            "2048-bin import folded harmonic 1000 into bin 24: h1={h1}, folded_24={folded_24} ({folded_db:.1} dB)"
+        );
+
+        // Frame 1 (pure harmonic 1000) must stay silent rather than folding or boosting FFT noise.
+        osc.set_parameter(2, 1.0);
+        osc.reset();
+        let (mut l1, mut r1) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        osc.process_planar(None, [&mut l1, &mut r1]);
+        let peak1 = l1.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            peak1 < 1e-4,
+            "Pure above-Nyquist harmonic 1000 must stay silent, got peak={peak1}"
+        );
+
+        // Lossless export must return exact [2, 2048, 8] metadata and bit-identical source samples.
+        let (ml, dl) = osc.export_wavetable(0, 0, &mut [], &mut []).unwrap();
+        assert_eq!((ml, dl), (3, 2 * frame_size));
+        let mut meta = [0.0f32; 3];
+        let mut exported = vec![0.0f32; 2 * frame_size];
+        let (mw, dw) = osc
+            .export_wavetable(0, 0, &mut meta, &mut exported)
+            .unwrap();
+        assert_eq!((mw, dw), (3, 2 * frame_size));
+        assert_eq!(meta, [2.0, frame_size as f32, CUSTOM_TABLE_INDEX as f32]);
+        assert_eq!(exported, src);
+    }
+
+    #[test]
+    fn adaptive_oversampling_transition_is_glitch_free() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0; // BasicShapes sine
+        init[1] = 220.0;
+        init[2] = 0.0;
+        init[9] = 0.0; // pmIndex = 0 -> 1x
+        init[10] = 0.8;
+        let mut osc = WavetableOsc::new(sr, init);
+
+        let silent_pm = vec![0.0f32; 1024];
+        let mut out_l = Vec::with_capacity(1024);
+        let mut out_r = Vec::with_capacity(1024);
+
+        let mut run = |osc: &mut WavetableOsc, n: usize| {
+            let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+            osc.process_planar(Some([&silent_pm[..n], &silent_pm[..n]]), [&mut l, &mut r]);
+            out_l.extend_from_slice(&l);
+            out_r.extend_from_slice(&r);
+        };
+
+        // 1x -> 2x at frame 204 (exact repro), then 2x -> 4x at 460, then 4x -> 1x at 716.
+        run(&mut osc, 204);
+        osc.set_parameter(9, 0.01);
+        run(&mut osc, 256);
+        osc.set_parameter(9, 0.5);
+        run(&mut osc, 256);
+        osc.set_parameter(9, 0.0);
+        // Let smoother settle back below 1e-4 to trigger 4x -> 1x as well.
+        run(&mut osc, 256);
+        run(&mut osc, 512);
+
+        // Max step of 0.8 * sin(2*pi*220*t) at 48 kHz is ~0.023 per sample; check no jump > 0.06.
+        let mut max_step = 0.0f32;
+        let mut worst_idx = 0usize;
+        for (idx, w) in out_l.windows(2).enumerate() {
+            let d = (w[1] - w[0]).abs();
+            if d > max_step {
+                max_step = d;
+                worst_idx = idx + 1;
+            }
+        }
+        assert!(
+            max_step < 0.06,
+            "Oversampling transition caused click at frame {worst_idx}: step={max_step} ({} -> {})",
+            out_l[worst_idx - 1],
+            out_l[worst_idx]
+        );
     }
 }
