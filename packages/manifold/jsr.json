@@ -110,6 +110,7 @@
       "analysis.d.ts",
       "analysis-worker.js",
       "prepared-runtime.js",
+      "prepared-runtime.d.ts",
       "resource-history.js",
       "prepared-compiler.js",
       "prepared-processor.js",
