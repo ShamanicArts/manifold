@@ -140,8 +140,12 @@ export function generateTestInput(
   frames?: number,
   sampleRate?: number,
 ): [Float32Array, Float32Array];
+
+// Importing only the offline analysis helpers does not require Node globals.
+// Node consumers still see their full Buffer interface for encodeWav.
+type WavBytes = typeof globalThis extends { Buffer: { prototype: infer B } } ? B : Uint8Array;
 /** Encode Wav. */
-export function encodeWav(channels: readonly Float32Array[], sampleRate?: number): Buffer;
+export function encodeWav(channels: readonly Float32Array[], sampleRate?: number): WavBytes;
 /** Decode Wav. */
 export function decodeWav(buffer: Uint8Array): {
   readonly sampleRate: number;
@@ -171,3 +175,44 @@ export function renderDevice(
   deviceOrProject: Device | GraphWorkspaceProject,
   options?: HeadlessRenderOptions,
 ): Promise<HeadlessRenderResult>;
+
+/** One monophonic occurrence. End is exclusive. Times are source frames. */
+export interface NoteOccurrence {
+  readonly id: number;
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly confirmedFrame: number;
+  readonly channel: 'mid' | 'side' | number;
+  readonly midi: number;
+  readonly hz: number;
+  readonly clarity: number;
+}
+export interface NoteEventOptions extends AnalyzePitchesOptions {
+  /** Numeric index, arithmetic mix, stereo difference or strongest per window. */
+  readonly channel?: 'strongest' | 'mid' | 'side' | number;
+  readonly gateMs?: number;
+  readonly releaseMs?: number;
+  readonly minimumMs?: number;
+  /** Extra attack boundaries, sorted by source frame. */
+  readonly onsetFrames?: readonly number[];
+}
+export interface NoteEventAnalysis {
+  readonly method: 'gated-autocorrelation-v1';
+  readonly sampleRate: number;
+  readonly frames: number;
+  readonly channel: NonNullable<NoteEventOptions['channel']>;
+  readonly windowFrames: number;
+  readonly hopFrames: number;
+  readonly windows: readonly (Pick<PitchWindow, 'midi' | 'hz' | 'clarity' | 'rmsDb'> & {
+    readonly channel: 'mid' | 'side' | number;
+    readonly startFrame: number;
+    readonly endFrame: number;
+  })[];
+  readonly events: readonly NoteOccurrence[];
+}
+/** Offline, monophonic, channel-aware note segmentation. */
+export function analyzeNoteEvents(
+  channels: readonly Float32Array[],
+  sampleRate?: number,
+  options?: NoteEventOptions,
+): NoteEventAnalysis;

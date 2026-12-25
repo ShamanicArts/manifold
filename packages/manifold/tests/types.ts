@@ -352,3 +352,13 @@ function checkAtomicModulationTypes(el: HTMLElement) {
   knob.setModulation({ left: 0.5, right: 0.5, mode: 'absolute' });
 }
 void checkAtomicModulationTypes;
+
+import { analyzeNoteEvents } from '../headless.js';
+const occurrences = analyzeNoteEvents([new Float32Array(1024)], 48000, {
+  channel: 'strongest',
+  onsetFrames: [512],
+});
+const noteFrame: number | undefined = occurrences.events.at(0)?.startFrame;
+void noteFrame;
+// @ts-expect-error The channel choice is explicit.
+analyzeNoteEvents([], 48000, { channel: 'guess' });
