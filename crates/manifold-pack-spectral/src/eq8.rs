@@ -246,6 +246,8 @@ impl Eq8 {
                 continue;
             }
             let stages = self.stage_count[band];
+            // Indexed loop kept for manifold-blood AST subset (no iterator combinators).
+            #[allow(clippy::needless_range_loop)]
             for stage in 0..stages {
                 let c = self.coeffs[band][stage];
                 let nr = c.b0 as f64 + c.b1 as f64 * cos1 + c.b2 as f64 * cos2;
@@ -560,6 +562,8 @@ impl Eq8 {
 
         let mut active = [0usize; BAND_COUNT];
         let mut active_count = 0usize;
+        // Indexed loop required by manifold-blood AST subset (no iterator/enumerate lowering).
+        #[allow(clippy::needless_range_loop)]
         for band in 0..BAND_COUNT {
             if self.current[band].enabled {
                 active[active_count] = band;
