@@ -1,8 +1,8 @@
 # After the instrument and Wasm fixes
 
-**Read this before filing anything.** The sixth checkpoint, [F · a1fb05911a9045396d9eed15ac13f086281a6d28](https://github.com/ShamanicArts/manifold/commit/a1fb05911a9045396d9eed15ac13f086281a6d28), rebuilt the runtime and packs after changes to synthesis, sampling, timing, the control range and stereo state. A–E are described in [the earlier ledger](verification.md). F is a commit tested on main, not the package version shipped at A. The research branch keeps the old engine as a reference. It does not transplant product fixes.
+**Historical checkpoint.** Read [G and H](checkpoint-g.md) for later fixes. The sixth checkpoint, [F · a1fb05911a9045396d9eed15ac13f086281a6d28](https://github.com/ShamanicArts/manifold/commit/a1fb05911a9045396d9eed15ac13f086281a6d28), rebuilt the runtime and packs after changes to synthesis, sampling, timing, the control range and stereo state. A–E are described in [the earlier ledger](verification.md). F is a commit tested on main, not the package version shipped at A. The research branch keeps the old engine as a reference. It does not transplant product fixes.
 
-In the [132-row register](decisions.md), 10 original observations were rechecked successfully by E, then another 16 at F. That total is a count of successful **specific regression cases**. It is not an issue count or assurance that adjacent controls work. The mainline commits belong to the implementation contributors. The research work collected evidence, compared results and proposed tests.
+In the [decision register](decisions.md), 10 original observations were rechecked successfully by E, then another 16 at F. That total is a count of successful **specific regression cases**. It is not an issue count or assurance that adjacent controls work. The mainline commits belong to the implementation contributors. The research work collected evidence, compared results and proposed tests.
 
 | What changed in F | Where to see the replay | What still matters |
 |---|---|---|

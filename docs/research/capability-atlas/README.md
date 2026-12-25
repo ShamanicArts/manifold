@@ -2,7 +2,20 @@
 
 **Which sounds can we build today, where does a real patch fall apart, and what new primitives are worth their cost?**
 
-Start with [five playable hardware experiments](hardware.md), the [132 decisions](decisions.md), or [the latest replay](latest.md). This is a research branch based on v0.2.50, with separate checks through [a1fb059](https://github.com/ShamanicArts/manifold/commit/a1fb05911a9045396d9eed15ac13f086281a6d28). Later snapshots give different results. **26 specific cases now pass** across six checkpoints, including 16 in the latest rebuild. The research branch adds documentation and diagnostics. Engine changes mentioned in the ledger landed separately.
+Start with the [four comparison tables below](#what-recurs-across-instruments), [five hardware experiments](hardware.md), [154 engineering decisions](decisions.md) or [latest rechecks](checkpoint-g.md). This branch starts at v0.2.50 and follows eight snapshots through [fa690a9](https://github.com/ShamanicArts/manifold/commit/fa690a95f720b4ce5bdb41b4105da676d93f9667). **31 specific cases now have successful rechecks.** The implementation team changed the engine on main. This branch adds the research and test harnesses. Use the named revision to reproduce a measurement.
+
+## What recurs across instruments
+
+Each panel asks the same questions of every member. These 162 comparisons count 25 instrument or environment entries across four groups. Several vendors appear in more than one. Read the counts within a row, with the panel's exclusions. They do not estimate market share. An unresolved manual entry is not a negative.
+
+| Documented behaviour | What the selected peer set supports | What to try in Manifold |
+|---|---|---|
+| [Seven synths × six behaviours](synth-panel.md) | 7/7 suppress an envelope retrigger in at least one overlapping-key mode and offer adjustable unison. 6/7 have oscillator or operator FM or PM | Hold two notes, release the newest and repitch the remaining voice without retriggering the wrong envelope. [Voice and oscillator tests](synthesis.md) |
+| [Six samplers × seven behaviours](sampler-panel.md) | 6/6 switch material by velocity, 4/6 explicitly cycle alternate takes, 3/6 start a new sample on release | Prepare a region selector and remember the chosen take across microphones, choke and release. [Sampling](sampling.md) |
+| [Six sequencers × seven behaviours](sequencer-panel.md) | 6/6 offer event chance, within-grid timing and independent loop lengths. 5/6 support multiple attacks in one cell under the broad definition | Compare one decision shared by several hits with one decision per hit. Define the previous event before implementing conditional playback. [Composition](composition.md) |
+| [Six modular environments × six behaviours](logic-panel.md) | 6/6 advance persistent state from events, with differing pulse requirements. 5/6 document transparent hold | Build a two-threshold gate from six existing nodes. Add a bounded event counter where block feedback changes the pattern. [Logic experiments](logic.md) |
+
+**Next three experiments for instrument builders.** [Tonewheel organs](organ.md) expose why shared sources and key contacts matter even when a sine bank exists. [Channel vocoders](vocoder.md) separate carrier colour, formant shift, consonant routing and release history. [Clock synchronisation](sync.md) compares an ideal transport to dropped, late and drifting updates all the way to a compiled graph.
 
 ## The short answer
 
@@ -29,13 +42,13 @@ A substantial part of the missing instrument behaviour sits between nodes. A tri
 | A native plug-in, browser rack or recorder | [Hosts](hosts.md) · [Interactions](interaction.md) · [Verification](verification.md) | Repeat live edit → preview → save → revert → remove and compare both rendered audio and stored routes |
 | A new node or authoring tool | [Declared ports](inventory.md) · [Runtime](runtime.md) · [Decision register](decisions.md) | Compare declared parameter bounds with a prepared instance, then prove the consumer sees the value |
 
-## Evidence for the latest main build
+## Evidence by revision
 
-[Snapshot F results](latest.md) include the public renderer, the shipped oscillator pack, and 534 rate and factory combinations. Find the follow-up for [synthesis and circuits](recheck-physics.md), [sampling and analysis](recheck-sampling.md), or [time, recording and hosts](recheck-time.md). [Raw measurements](measurements.json) and [the replay driver](replay.py) are available for comparisons. For the precise coverage of the 605 Rust library tests and 228 web tests, see [test scope](latest.md#what-ran-and-what-is-preserved).
+[G and H](checkpoint-g.md) replay the newest changes to fractional loops, stereo history, note identity and glide. [Snapshot F results](latest.md) include the public renderer, the shipped oscillator pack, and 534 rate and factory combinations. Find the follow-up for [synthesis and circuits](recheck-physics.md), [sampling and analysis](recheck-sampling.md), or [time, recording and hosts](recheck-time.md). [Raw measurements](measurements.json) and [the replay driver](replay.py) are available for comparisons. For the 608 Rust library and 230 web tests on each of G and H, plus 30 separate G CLAP adapter tests, see [the latest test scope](checkpoint-g.md#reproduction-and-scope). For the earlier counts, see [F test scope](latest.md#what-ran-and-what-is-preserved).
 
 ## What to build, in order
 
-This is an engineering recommendation, not a release schedule. Prefer the smallest change that survives a cross-instrument test.
+This order is a proposal for engineering review. Prefer the smallest change that survives a cross-instrument test.
 
 | Order | Deliverable | Why it pays back | Exit test |
 |---|---|---|---|
@@ -71,6 +84,6 @@ python3 "$d/check.py"
 
 ## How to interpret a finding
 
-The register distinguishes things to keep, patches made of existing parts, failures to repair, extensions worth designing, experiments and later rechecks. The 132 rows are **decisions**, not 132 missing nodes. Negative findings apply to a particular inspected path. They do not rule out a custom node, downstream wrapper, fork or newer revision. Catalog metadata, isolated Rust, real factory, graph, packaged Wasm, browser AudioContext and native host tests each answer a different question.
+The register distinguishes things to keep, patches made of existing parts, failures to repair, extensions worth designing, experiments and later rechecks. **154 decisions** break down into 7 capabilities to keep, 18 patch recipes, 35 repair candidates, 43 extensions, 20 studies and 31 successful rechecks. Nine repair candidates carry tier 0. The dates of the observations vary, so check the scope column before filing anything. Negative findings apply to a particular inspected path. They do not rule out a custom node, downstream wrapper, fork or newer revision. Catalog metadata, isolated Rust, real factory, graph, packaged Wasm, browser AudioContext and native host tests each answer a different question.
 
 Peer manuals establish documented behaviour. Public peer code establishes a mechanism at the cited revision where pinned. Papers support techniques and experiments. None proves a private implementation, permits copying source or samples, or establishes audible superiority. All original diagnostic stimuli are synthetic. No commercial hardware measurements, vendor product shootout, training run, formal loudness certification or claims of perceptual equivalence are included.

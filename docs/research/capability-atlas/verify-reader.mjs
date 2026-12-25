@@ -38,7 +38,7 @@ try {
     if (width < 880) await page.locator('#menu').click();
     await page.locator('nav a[href="#decisions"]').click();
     await page.locator('#controls select').first().selectOption('Rechecked');
-    assert.equal(await page.locator('#decisions tbody tr:visible').count(), 26);
+    assert.equal(await page.locator('#decisions tbody tr:visible').count(), 31);
     await page.locator('#search').fill('W03');
     await page.locator('#find a').first().click();
     await page.waitForFunction(
