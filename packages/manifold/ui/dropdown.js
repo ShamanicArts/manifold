@@ -112,7 +112,11 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
     const theme = resolveTheme(element);
     const radius = explicitRadius ?? theme.radii.control;
     const accent = accentOverride ?? theme.accent;
+    const onWell = !backgroundOverride && !hovered;
     const bg = backgroundOverride ?? (hovered ? theme.surfaces.controlHover : theme.surfaces.well);
+    const inkText = onWell ? (theme.ink.wellText ?? theme.ink.text) : theme.ink.text;
+    const inkMuted = onWell ? (theme.ink.wellMuted ?? theme.ink.muted) : theme.ink.muted;
+    const inkAccent = onWell ? (theme.ink.wellAccent ?? accent) : accent;
     const borderColor = opened
       ? accent
       : (borderOverride ?? (hovered ? theme.surfaces.borderStrong : theme.surfaces.border));
@@ -128,7 +132,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
         Math.floor(width * 0.44),
         Math.ceil(ctx.measureText(label).width) + 10,
       );
-      drawText(ctx, label, textX, 0, labelW, height, theme.ink.muted, 'left', fontSize);
+      drawText(ctx, label, textX, 0, labelW, height, inkMuted, 'left', fontSize);
       textX += labelW;
     }
     const chosenText = options[selected]?.label ?? '---';
@@ -139,7 +143,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       0,
       Math.max(0, Math.floor(width - textX - 20)),
       height,
-      theme.ink.text,
+      inkText,
       'left',
       fontSize,
     );
@@ -150,7 +154,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       0,
       15,
       height,
-      opened ? accent : theme.ink.muted,
+      opened ? inkAccent : inkMuted,
       'center',
       8.5,
     );

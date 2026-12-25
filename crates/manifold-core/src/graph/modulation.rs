@@ -552,10 +552,22 @@ impl ModulationTable {
                     continue;
                 }
                 for &(node_idx, _) in &src.lanes[..src.lane_count] {
-                    if node_idx < demand_active.len()
-                        && nodes[node_idx].active
-                        && nodes[node_idx].voice_owner.is_none()
-                    {
+                    if node_idx >= demand_active.len() || !nodes[node_idx].active {
+                        continue;
+                    }
+                    let wake = match nodes[node_idx].voice_owner {
+                        None => true,
+                        Some((alloc_idx, voice_idx)) => {
+                            if let Kernel::VoiceAllocator(alloc) = &nodes[alloc_idx].kernel {
+                                alloc
+                                    .lane(voice_idx)
+                                    .is_some_and(|lane| lane.active || lane.gate)
+                            } else {
+                                false
+                            }
+                        }
+                    };
+                    if wake {
                         demand_active[node_idx] = true;
                     }
                 }

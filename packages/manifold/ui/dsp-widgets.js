@@ -201,7 +201,7 @@ export function mountAdsr(element, spec = {}) {
       ctx.textAlign = 'left';
       ctx.fillText(title, 6, 5);
     }
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.textAlign = 'right';
     ctx.fillText(readout, w - 6, 5, Math.max(20, w - 12));
     ctx.textAlign = 'left';
@@ -510,7 +510,7 @@ export function mountEq(element, spec = {}) {
     ctx.textBaseline = 'top';
 
     ctx.font = `600 9.5px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(title, 6, 4);
     if (selected >= 0 && bands[selected]) {
       const b = bands[selected];
@@ -752,7 +752,7 @@ export function mountLfo(element, spec = {}) {
     ctx.beginPath();
     ctx.arc(px, py, 6, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = theme.ink.text;
+    ctx.fillStyle = theme.ink.wellText ?? theme.ink.text;
     ctx.beginPath();
     ctx.arc(px, py, 3, 0, Math.PI * 2);
     ctx.fill();
@@ -762,7 +762,7 @@ export function mountLfo(element, spec = {}) {
     ctx.fillStyle = colour;
     ctx.textBaseline = 'top';
     ctx.fillText(`${title} · ${shapeName}`, 6, 4);
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.textAlign = 'right';
     ctx.fillText(`${rate.toFixed(1)} Hz`, w - 6, 4);
     ctx.textAlign = 'left';
@@ -854,7 +854,7 @@ export function mountWaveform(element, spec = {}) {
 
     // Playhead cursor
     const px = pad + playhead * gw;
-    ctx.strokeStyle = theme.ink.text;
+    ctx.strokeStyle = theme.ink.wellText ?? theme.ink.text;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(px, 16);
@@ -993,7 +993,7 @@ export function mountCurve(element, spec = {}) {
     ctx.fillStyle = colour;
     ctx.textBaseline = 'top';
     ctx.fillText(title, 6, 4);
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.textAlign = 'right';
     ctx.fillText(`${Math.round(drive * 100)}%`, w - 6, 4);
     ctx.textAlign = 'left';
@@ -1138,7 +1138,9 @@ export function mountPadGrid(element, spec = {}) {
         ctx.stroke();
         if (item?.label) {
           ctx.font = `700 ${Math.max(7.5, Math.min(9.5, size * 0.21))}px ${theme.typography.ui}`;
-          ctx.fillStyle = activeCol ? theme.ink.accentInk : theme.ink.muted;
+          ctx.fillStyle = activeCol
+            ? theme.ink.accentInk
+            : (theme.ink.wellMuted ?? theme.ink.muted);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(item.label, cx, cy + 0.5);
@@ -1176,7 +1178,7 @@ export function mountPadGrid(element, spec = {}) {
 
         if (st?.label) {
           ctx.font = `600 ${Math.max(8, size * 0.22)}px ${theme.typography.mono}`;
-          ctx.fillStyle = isHeld ? theme.ink.accentInk : theme.ink.text;
+          ctx.fillStyle = isHeld ? theme.ink.accentInk : (theme.ink.wellText ?? theme.ink.text);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(st.label, x + size / 2, y + size / 2 + 0.5);
@@ -1205,7 +1207,9 @@ export function mountPadGrid(element, spec = {}) {
         ctx.stroke();
         if (item?.label) {
           ctx.font = `700 ${Math.max(7.5, Math.min(9.5, size * 0.22))}px ${theme.typography.ui}`;
-          ctx.fillStyle = activeCol ? theme.ink.accentInk : theme.ink.muted;
+          ctx.fillStyle = activeCol
+            ? theme.ink.accentInk
+            : (theme.ink.wellMuted ?? theme.ink.muted);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(item.label, cx, cy + 0.5);
@@ -1354,7 +1358,7 @@ export function mountStepGrid(element, spec = {}) {
       const y = pad + row * (cellH + gap);
       const col = resolvePalettePair(theme, rowPalettes[row % rowPalettes.length]).colour;
       ctx.font = `600 9px ${theme.typography.mono}`;
-      ctx.fillStyle = theme.ink.muted;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.fillText(rowLabels[row], labelW - 4, y + cellH / 2);

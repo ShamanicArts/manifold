@@ -304,8 +304,8 @@ export interface LiveModRouteInfo {
 
 /** Decorated flat modulation telemetry snapshot with by-key / by-control lookups. */
 export interface DeviceModTelemetrySnapshot extends ModTelemetrySnapshot {
-  sourceValue(key: string): number;
-  targetEffective(controlNameOrPath: string): readonly [number, number] | null;
+  sourceValue(key: string, voiceIdx?: number): number;
+  targetEffective(controlNameOrPath: string, voiceIdx?: number): readonly [number, number] | null;
 }
 
 /** Stable for one allocation, even across level changes and zero crossings. */

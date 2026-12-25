@@ -394,7 +394,10 @@ export function mountMseg(element, spec = {}) {
         if (i === 0) ctx.moveTo(wx, wy);
         else ctx.lineTo(wx, wy);
       }
-      ctx.strokeStyle = withAlpha(theme.ink.muted, theme.mode === 'light' ? 0.32 : 0.28);
+      ctx.strokeStyle = withAlpha(
+        theme.ink.wellMuted ?? theme.ink.muted,
+        theme.mode === 'light' ? 0.32 : 0.28,
+      );
       ctx.lineWidth = 1.15;
       ctx.stroke();
 
@@ -412,7 +415,10 @@ export function mountMseg(element, spec = {}) {
         ctx.lineTo(wx, midY + mag * amp);
       }
       ctx.closePath();
-      ctx.fillStyle = withAlpha(theme.ink.text, theme.mode === 'light' ? 0.08 : 0.09);
+      ctx.fillStyle = withAlpha(
+        theme.ink.wellText ?? theme.ink.text,
+        theme.mode === 'light' ? 0.08 : 0.09,
+      );
       ctx.fill();
     }
 
@@ -499,7 +505,7 @@ export function mountMseg(element, spec = {}) {
     // Optional beat-locked live playhead cursor
     if (playhead >= 0 && playhead <= 1) {
       const px = padL + playhead * gw;
-      ctx.strokeStyle = withAlpha(theme.ink.text, 0.85);
+      ctx.strokeStyle = withAlpha(theme.ink.wellText ?? theme.ink.text, 0.85);
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(px, padT);
@@ -522,7 +528,7 @@ export function mountMseg(element, spec = {}) {
       ctx.beginPath();
       ctx.arc(px, py, 4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = theme.ink.text;
+      ctx.strokeStyle = theme.ink.wellText ?? theme.ink.text;
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -546,7 +552,7 @@ export function mountMseg(element, spec = {}) {
     ctx.textBaseline = 'top';
     ctx.fillText(`${title} · ${points.length} PTS`, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(`Grid 1/${gridDivs}${snap ? ' · SNAP' : ''} · Dbl-click add/del`, w - 6, 4);
     ctx.textAlign = 'left';
 
@@ -1005,7 +1011,7 @@ export function mountWavetableView(element, spec = {}) {
       ctx.strokeStyle = isActive
         ? primary
         : withAlpha(
-            mixHex(primary, theme.ink.dim, clamp(dist * 1.4, 0, 0.85)),
+            mixHex(primary, theme.ink.wellMuted ?? theme.ink.dim, clamp(dist * 1.4, 0, 0.85)),
             isActive ? 1 : 0.48 - z * 0.18,
           );
       ctx.lineWidth = isActive ? 2.2 : 1;
@@ -1039,7 +1045,7 @@ export function mountWavetableView(element, spec = {}) {
     ctx.fillStyle = primary;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(`FRAME ${activeIndex + 1}/${n} · MORPH ${Math.round(morph * 100)}%`, w - 6, 4);
     ctx.textAlign = 'left';
 
@@ -1179,7 +1185,7 @@ export function mountGranularView(element, spec = {}) {
     ctx.fillRect(sx0, top, Math.max(2, sx1 - sx0), bottom - top);
 
     // Slice markers
-    ctx.strokeStyle = withAlpha(theme.ink.dim, 0.55);
+    ctx.strokeStyle = withAlpha(theme.ink.wellMuted ?? theme.ink.dim, 0.55);
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 2]);
     for (const sl of slices) {
@@ -1239,7 +1245,7 @@ export function mountGranularView(element, spec = {}) {
       ctx.fillText(flag, bx, top + 5.5);
     }
     const posX = pad + position * gw;
-    ctx.strokeStyle = theme.ink.text;
+    ctx.strokeStyle = theme.ink.wellText ?? theme.ink.text;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(posX, top);
@@ -1253,7 +1259,7 @@ export function mountGranularView(element, spec = {}) {
     ctx.fillStyle = col;
     ctx.fillText(title, 6, 4);
     ctx.textAlign = 'right';
-    ctx.fillStyle = theme.ink.muted;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
     ctx.fillText(
       `POS ${Math.round(position * 100)}% · SPRAY ${Math.round(spray * 100)}% · ${grains.length} GRAINS`,
       w - 6,

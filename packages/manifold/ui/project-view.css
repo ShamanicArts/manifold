@@ -75,7 +75,7 @@
   min-width: 0;
   padding: 0 8px;
   background: var(--mf-surface-well);
-  color: var(--mf-text);
+  color: var(--mf-well-text, var(--mf-text));
   border: 1px solid var(--mf-border);
   border-radius: var(--mf-radius-control);
   cursor: pointer;
@@ -83,6 +83,7 @@
 
 .manifold-controls select:hover {
   background: var(--mf-control);
+  color: var(--mf-text);
   border-color: var(--mf-border-strong);
 }
 
@@ -284,7 +285,7 @@
   border-radius: var(--mf-radius-control, 2px);
   border: 1px solid var(--pad-accent, var(--mf-accent));
   background: var(--pad-bg, var(--mf-surface-well));
-  color: var(--mf-text);
+  color: var(--mf-well-text, var(--mf-text));
   font-family: var(--mf-font);
   text-align: left;
   cursor: pointer;

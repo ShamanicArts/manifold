@@ -192,12 +192,12 @@ export function mountPianoRoll(element, spec = {}) {
 
     ctx.font = `700 9px ${theme.typography.mono}`;
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.fillText('MIDI', 6, HEADER_H / 2 + 0.5);
 
     for (let bar = 0; bar < bars; bar++) {
       const bx = lay.gridX + bar * beatsPerBar * lay.pxPerBeat;
-      ctx.fillStyle = theme.ink.muted;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
       ctx.fillText(`BAR ${bar + 1}`, bx + 4, HEADER_H / 2 + 0.5);
     }
 
@@ -279,7 +279,7 @@ export function mountPianoRoll(element, spec = {}) {
     ctx.lineTo(w, lay.velY - 0.5);
     ctx.stroke();
 
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.font = `700 8.5px ${theme.typography.mono}`;
     ctx.fillText('VEL', 8, lay.velY + 12);
 
@@ -946,7 +946,7 @@ export function mountPatchbay(element, spec = {}) {
     ctx.stroke();
 
     ctx.font = `700 8.5px ${theme.typography.mono}`;
-    ctx.fillStyle = theme.ink.dim;
+    ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
     ctx.fillText('OUTPUTS (DRAG TO PATCH)', 10, 14);
     ctx.fillText('INPUTS (CLICK SOCKET TO UNPLUG)', 10, Math.round(h * 0.51) + 14);
 
@@ -961,7 +961,7 @@ export function mountPatchbay(element, spec = {}) {
     ctx.textAlign = 'right';
     for (let i = legend.length - 1; i >= 0; i--) {
       const [txt, sig] = legend[i];
-      ctx.fillStyle = theme.ink.dim;
+      ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
       ctx.fillText(txt, lx, 14);
       const tw = ctx.measureText(txt).width;
       ctx.fillStyle = signalColour(theme, sig);
@@ -1007,7 +1007,9 @@ export function mountPatchbay(element, spec = {}) {
         ctx.stroke();
       }
       ctx.fillStyle =
-        j.direction === 'out' ? (isLight ? theme.ink.text : '#eef4ff') : theme.ink.muted;
+        j.direction === 'out'
+          ? (theme.ink.wellText ?? theme.ink.text)
+          : (theme.ink.wellMuted ?? theme.ink.muted);
       ctx.font = `700 8.5px ${theme.typography.mono}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1369,7 +1371,7 @@ export function mountPresetBar(element, spec = {}) {
     trigger.style.borderRadius = 'var(--mf-radius-control, 2px)';
     trigger.style.border = '1px solid var(--mf-border-strong)';
     trigger.style.background = 'var(--mf-surface-well)';
-    trigger.style.color = 'var(--mf-text)';
+    trigger.style.color = 'var(--mf-well-text, var(--mf-text))';
     trigger.style.display = 'flex';
     trigger.style.alignItems = 'center';
     trigger.style.justifyContent = 'space-between';
@@ -1392,7 +1394,7 @@ export function mountPresetBar(element, spec = {}) {
     catTag.style.fontWeight = '700';
     catTag.style.textTransform = 'uppercase';
     catTag.style.letterSpacing = '0.06em';
-    catTag.style.color = 'var(--mf-accent)';
+    catTag.style.color = 'var(--mf-well-accent, var(--mf-accent))';
     catTag.style.fontFamily = 'var(--mf-mono)';
 
     const nameSpan = document.createElement('span');
@@ -1404,7 +1406,7 @@ export function mountPresetBar(element, spec = {}) {
 
     const caret = document.createElement('span');
     caret.textContent = drawerOpen ? '▴' : '▾';
-    caret.style.color = 'var(--mf-text-dim)';
+    caret.style.color = 'var(--mf-well-text-muted, var(--mf-text-dim))';
     caret.style.fontSize = '10px';
     trigger.append(leftMeta, caret);
     trigger.addEventListener('click', () => {
@@ -1507,7 +1509,7 @@ export function mountPresetBar(element, spec = {}) {
       input.style.background = `var(--mf-surface-well, ${theme.surfaces.well})`;
       input.style.border = `1px solid var(--mf-border, ${theme.surfaces.border})`;
       input.style.borderRadius = 'var(--mf-radius-control, 2px)';
-      input.style.color = `var(--mf-text, ${theme.ink.text})`;
+      input.style.color = `var(--mf-well-text, ${theme.ink.wellText ?? theme.ink.text})`;
       input.style.fontSize = '11px';
       input.style.outline = 'none';
       input.addEventListener('input', () => {

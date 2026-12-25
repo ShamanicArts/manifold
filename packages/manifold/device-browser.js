@@ -1052,26 +1052,83 @@ export class BrowserDeviceHost {
     const byName = this.#byName;
     const byPath = this.#byPath;
     const polyByPath = this.#polyTargetsByPath;
+    const values = this.#values;
     return {
       ...raw,
-      sourceValue(key) {
+      sourceValue(key, voiceIdx) {
         const src = byKey.get(key);
-        if (!src || src.slot >= raw.sourceValues.length) return 0;
-        return raw.sourceValues[src.slot];
+        if (!src) return 0;
+        const sv = raw.sourceValues;
+        if (Number.isInteger(voiceIdx) && src.voiceSlots?.length) {
+          const vs = src.voiceSlots[voiceIdx];
+          return vs !== undefined && vs < sv.length ? sv[vs] : 0;
+        }
+        const primary = src.slot < sv.length ? sv[src.slot] : 0;
+        if (src.voiceSlots?.length && src.reduction === 'first' && Math.abs(primary) <= 1e-6) {
+          let best = primary;
+          let bestAbs = Math.abs(primary);
+          for (let i = 0; i < src.voiceSlots.length; i++) {
+            const vs = src.voiceSlots[i];
+            if (vs < sv.length) {
+              const v = sv[vs];
+              const a = Math.abs(v);
+              if (a > bestAbs) {
+                best = v;
+                bestAbs = a;
+              }
+            }
+          }
+          return best;
+        }
+        return primary;
       },
-      targetEffective(controlNameOrPath) {
+      targetEffective(controlNameOrPath, voiceIdx) {
         const entry =
           typeof controlNameOrPath === 'string' && controlNameOrPath.startsWith('/')
             ? byPath.get(controlNameOrPath)
             : byName.get(controlNameOrPath);
         if (!entry) return null;
         const poly = polyByPath.get(entry.meta.path);
-        const first = poly
-          ? poly[0]
-          : { nodeId: entry.endpoint.nodeId, paramId: entry.endpoint.id };
         const td = raw.targetData;
+        if (poly && poly.length > 0) {
+          if (Number.isInteger(voiceIdx)) {
+            const picked = poly[voiceIdx];
+            if (!picked) return null;
+            for (let i = 0; i < td.length; i += 4) {
+              if (td[i] === picked.nodeId && td[i + 1] === picked.paramId) {
+                return [td[i + 2], td[i + 3]];
+              }
+            }
+            return null;
+          }
+          const base = values.get(entry.name);
+          let fallback = null;
+          let best = null;
+          let bestDelta = -1;
+          for (let v = 0; v < poly.length; v++) {
+            const tgt = poly[v];
+            for (let i = 0; i < td.length; i += 4) {
+              if (td[i] === tgt.nodeId && td[i + 1] === tgt.paramId) {
+                const effL = td[i + 2];
+                const effR = td[i + 3];
+                if (fallback === null) fallback = [effL, effR];
+                const delta = Number.isFinite(base)
+                  ? Math.abs(effL - base) + Math.abs(effR - base)
+                  : Math.abs(effL) + Math.abs(effR);
+                if (delta > bestDelta) {
+                  bestDelta = delta;
+                  best = [effL, effR];
+                }
+                break;
+              }
+            }
+          }
+          return bestDelta > 1e-6 ? best : fallback;
+        }
+        const nodeId = entry.endpoint.nodeId;
+        const paramId = entry.endpoint.id;
         for (let i = 0; i < td.length; i += 4) {
-          if (td[i] === first.nodeId && td[i + 1] === first.paramId) {
+          if (td[i] === nodeId && td[i + 1] === paramId) {
             return [td[i + 2], td[i + 3]];
           }
         }

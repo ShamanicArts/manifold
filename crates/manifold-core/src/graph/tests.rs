@@ -2336,3 +2336,99 @@ fn idle_sleep_sleeps_idle_poly_voices_behind_modulated_gain_and_wakes_on_note_on
         "voice 0 filter must go back to sleep once ADSR release completes"
     );
 }
+
+#[test]
+fn idle_sleep_telemetry_wakes_unrouted_modulator_only_on_active_voice() {
+    // PC-041b: When telemetry_active is true under idle_sleep, an unrouted per-voice
+    // modulator (e.g. voice-owned ADSR2) must stay asleep while its voice is idle
+    // and wake cleanly while its owning voice is active.
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::VoiceAllocator { voices: 2 }),
+            node(10, NodeKind::AdsrEnvelope), // voice 0 unrouted mod env
+            node(11, NodeKind::AdsrEnvelope), // voice 1 unrouted mod env
+            node(20, NodeKind::Output),
+        ],
+        connections: vec![
+            edge(1, 2, 0),
+            Connection {
+                from: 2,
+                output_port: 0, // voice 0 gate
+                to: 10,
+                input_port: gate_port,
+            },
+            Connection {
+                from: 2,
+                output_port: 4, // voice 1 gate
+                to: 11,
+                input_port: gate_port,
+            },
+        ],
+    };
+    let mod_cfg = ModulationConfig {
+        sources: vec![ModSourceSpec {
+            slot: 0,
+            reduction: ModReduction::First,
+            bipolar: false,
+            lanes: vec![(10, 1), (11, 1)],
+        }],
+        routes: Vec::new(),
+        telemetry_active: true,
+    };
+    let mut plan = graph
+        .compile_with_modulation(
+            48_000.0,
+            128,
+            true,
+            None,
+            &manifold_node::NodeRegistry::new(),
+            &mod_cfg,
+        )
+        .unwrap();
+    assert!(plan.set_parameter(10, 0, 0.005));
+    assert!(plan.set_parameter(11, 0, 0.005));
+    plan.set_idle_sleep(true);
+
+    let zeros = [0.0_f32; 128];
+    let [mut l, mut r] = [[0.0_f32; 128], [0.0_f32; 128]];
+    let idx10 = plan.nodes.iter().position(|n| n.id == 10).unwrap();
+    let idx11 = plan.nodes.iter().position(|n| n.id == 11).unwrap();
+
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &[])
+        .unwrap();
+    assert!(
+        plan.node_sleeping[idx10],
+        "unrouted voice 0 mod env must sleep at 0 notes"
+    );
+    assert!(
+        plan.node_sleeping[idx11],
+        "unrouted voice 1 mod env must sleep at 0 notes"
+    );
+
+    let note_on = [TimedEvent {
+        offset: 0,
+        node: 1,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        },
+    }];
+    plan.process_with_events([&zeros, &zeros], [&mut l, &mut r], &note_on)
+        .unwrap();
+    assert!(
+        !plan.node_sleeping[idx10],
+        "active voice 0 unrouted mod env must wake for telemetry"
+    );
+    assert!(
+        plan.node_sleeping[idx11],
+        "idle voice 1 unrouted mod env must stay asleep"
+    );
+}
