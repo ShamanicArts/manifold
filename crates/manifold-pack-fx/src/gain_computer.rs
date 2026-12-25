@@ -1,8 +1,9 @@
 //! Calibrated dynamics gain computer (`manifold/gain-computer`).
 //!
-//! Pure CV-in (`level`, linear amplitude) to CV-out (`gain`, linear gain multiplier)
-//! transfer curve supporting Downward Compression, Upward Compression, Downward
-//! Expansion, Hysteretic Noise Gate, and Brickwall Limiting with soft knee,
+//! Pure CV-in (`level`, linear amplitude) to dual CV-out (`gain` linear
+//! multiplier, `gainDb` calibrated dB gain change) transfer curve supporting
+//! Downward Compression, Upward Compression, Downward Expansion, Hysteretic
+//! Noise Gate, and Brickwall Limiting with soft knee, noise-floor threshold,
 //! maximum gain-change range clamp, and makeup gain.
 //!
 //! Decouples the dynamics curve from any specific envelope detector or crossover
@@ -17,9 +18,10 @@ pub const PARAM_KNEE_DB: u32 = 3;
 pub const PARAM_HYSTERESIS_DB: u32 = 4;
 pub const PARAM_RANGE_DB: u32 = 5;
 pub const PARAM_MAKEUP_DB: u32 = 6;
+pub const PARAM_FLOOR_DB: u32 = 7;
 
-pub const PARAM_COUNT: usize = 7;
-pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, -18.0, 4.0, 6.0, 0.0, 40.0, 0.0];
+pub const PARAM_COUNT: usize = 8;
+pub const DEFAULTS: [f32; PARAM_COUNT] = [0.0, -18.0, 4.0, 6.0, 0.0, 40.0, 0.0, -115.0];
 
 const FLOOR_LIN: f64 = 1e-6; // -120 dBFS floor
 
@@ -101,6 +103,10 @@ impl GainComputer {
                 self.params[6] = value.clamp(-24.0, 24.0);
                 true
             }
+            PARAM_FLOOR_DB => {
+                self.params[7] = value.clamp(-120.0, 0.0);
+                true
+            }
             _ => false,
         }
     }
@@ -156,8 +162,11 @@ impl GainComputer {
                 gr.clamp(-range, 0.0)
             }
             GainComputerMode::UpwardComp => {
-                // Boost signals below threshold toward threshold at `ratio`, without lifting pure silence.
-                if level_db <= -115.0 {
+                // Boost signals below threshold toward threshold at `ratio`, without lifting
+                // the noise floor below `floor_db`. A 6 dB smoothstep taper above `floor_db`
+                // prevents hard stepping when entering or leaving the floor region.
+                let floor_db = f64::from(self.params[7]);
+                if level_db <= floor_db {
                     return 0.0;
                 }
                 let slope = 1.0 - 1.0 / ratio; // positive
@@ -170,7 +179,15 @@ impl GainComputer {
                 } else {
                     0.0
                 };
-                boost.clamp(0.0, range)
+                let boost = boost.clamp(0.0, range);
+                let above_floor = level_db - floor_db;
+                if above_floor < 6.0 {
+                    let t = (above_floor / 6.0).clamp(0.0, 1.0);
+                    let fade = t * t * (3.0 - 2.0 * t);
+                    boost * fade
+                } else {
+                    boost
+                }
             }
             GainComputerMode::Expander => {
                 let slope = ratio - 1.0;
@@ -200,23 +217,55 @@ impl GainComputer {
     }
 
     pub fn process_control(&mut self, level: &[f32], gain_out: &mut [f32]) {
-        let frames = level.len().min(gain_out.len());
+        self.process_control_with_db(level, gain_out, None);
+    }
+
+    pub fn process_control_with_db(
+        &mut self,
+        level: &[f32],
+        gain_out: &mut [f32],
+        gain_db_out: Option<&mut [f32]>,
+    ) {
+        let mut frames = level.len().min(gain_out.len());
+        if let Some(ref db_out) = gain_db_out {
+            frames = frames.min(db_out.len());
+        }
         if frames == 0 {
             return;
         }
         let makeup_db = f64::from(self.params[6]);
         let mut last_gr = 0.0_f64;
-        for (&lv, out) in level[..frames].iter().zip(&mut gain_out[..frames]) {
-            let lin = if lv.is_finite() {
-                f64::from(lv).abs().max(FLOOR_LIN)
-            } else {
-                FLOOR_LIN
-            };
-            let level_db = 20.0 * lin.log10();
-            let gr_db = self.compute_gain_db(level_db);
-            last_gr = gr_db;
-            let total_db = (gr_db + makeup_db).clamp(-120.0, 36.0);
-            *out = 10.0_f64.powf(total_db * 0.05) as f32;
+        if let Some(db_out) = gain_db_out {
+            for ((&lv, out), db) in level[..frames]
+                .iter()
+                .zip(&mut gain_out[..frames])
+                .zip(&mut db_out[..frames])
+            {
+                let lin = if lv.is_finite() {
+                    f64::from(lv).abs().max(FLOOR_LIN)
+                } else {
+                    FLOOR_LIN
+                };
+                let level_db = 20.0 * lin.log10();
+                let gr_db = self.compute_gain_db(level_db);
+                last_gr = gr_db;
+                let total_db = (gr_db + makeup_db).clamp(-120.0, 36.0);
+                *out = 10.0_f64.powf(total_db * 0.05) as f32;
+                *db = total_db as f32;
+            }
+        } else {
+            for (&lv, out) in level[..frames].iter().zip(&mut gain_out[..frames]) {
+                let lin = if lv.is_finite() {
+                    f64::from(lv).abs().max(FLOOR_LIN)
+                } else {
+                    FLOOR_LIN
+                };
+                let level_db = 20.0 * lin.log10();
+                let gr_db = self.compute_gain_db(level_db);
+                last_gr = gr_db;
+                let total_db = (gr_db + makeup_db).clamp(-120.0, 36.0);
+                *out = 10.0_f64.powf(total_db * 0.05) as f32;
+            }
         }
         self.last_gr_db = last_gr as f32;
     }
@@ -280,5 +329,108 @@ mod tests {
         assert!(lin_to_db(out[1]).abs() < 0.1);
         assert!(lin_to_db(out[2]).abs() < 0.1);
         assert!((lin_to_db(out[3]) - (-40.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn gain_db_matches_linear_gain_across_all_modes_and_makeup() {
+        let modes = [
+            GainComputerMode::DownwardComp,
+            GainComputerMode::UpwardComp,
+            GainComputerMode::Expander,
+            GainComputerMode::Gate,
+            GainComputerMode::Limiter,
+        ];
+        let levels = [
+            db_to_lin(-50.0),
+            db_to_lin(-30.0),
+            db_to_lin(-18.0),
+            db_to_lin(-10.0),
+            db_to_lin(-3.0),
+            db_to_lin(-22.0),
+        ];
+        for &makeup in &[0.0_f32, 6.0, -4.5] {
+            for &mode in &modes {
+                let mut gc = GainComputer::new();
+                gc.set_parameter(PARAM_MODE, mode as u8 as f32);
+                gc.set_parameter(PARAM_THRESHOLD_DB, -18.0);
+                gc.set_parameter(PARAM_RATIO, 4.0);
+                gc.set_parameter(PARAM_KNEE_DB, 6.0);
+                gc.set_parameter(PARAM_HYSTERESIS_DB, 4.0);
+                gc.set_parameter(PARAM_RANGE_DB, 36.0);
+                gc.set_parameter(PARAM_MAKEUP_DB, makeup);
+
+                let mut gain = [0.0_f32; 6];
+                let mut gain_db = [0.0_f32; 6];
+                gc.process_control_with_db(&levels, &mut gain, Some(&mut gain_db));
+
+                for (&g, &db) in gain.iter().zip(&gain_db) {
+                    let from_lin = 20.0 * f64::from(g).log10();
+                    let err = (from_lin - f64::from(db)).abs();
+                    assert!(
+                        err < 1e-4,
+                        "mode={mode:?} makeup={makeup} gain={g} gain_db={db} err={err}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upward_comp_floor_db_blocks_noise_floor_and_ramps_smoothly() {
+        let mut gc = GainComputer::new();
+        gc.set_parameter(PARAM_MODE, GainComputerMode::UpwardComp as u8 as f32);
+        gc.set_parameter(PARAM_THRESHOLD_DB, -18.0);
+        gc.set_parameter(PARAM_RATIO, 4.0);
+        gc.set_parameter(PARAM_KNEE_DB, 0.0);
+        gc.set_parameter(PARAM_RANGE_DB, 40.0);
+        gc.set_parameter(PARAM_MAKEUP_DB, 0.0);
+        gc.set_parameter(PARAM_FLOOR_DB, -60.0);
+
+        // -70 dBFS noise floor receives 0.0 dB boost; -40 dBFS (22 dB below -18) receives +16.5 dB.
+        let probe = [db_to_lin(-70.0), db_to_lin(-60.0), db_to_lin(-40.0)];
+        let mut gain = [0.0_f32; 3];
+        let mut gain_db = [0.0_f32; 3];
+        gc.process_control_with_db(&probe, &mut gain, Some(&mut gain_db));
+        assert_eq!(gain_db[0], 0.0);
+        assert!(gain_db[1].abs() < 1e-6, "got {}", gain_db[1]);
+        assert!((gain_db[2] - 16.5).abs() < 1e-3, "got {}", gain_db[2]);
+
+        // Sweep across [-60.5, -53.5] dBFS in 0.25 dB increments and verify smooth taper with zero discontinuity.
+        let steps = 29;
+        let sweep_in: Vec<f32> = (0..steps)
+            .map(|i| db_to_lin(-60.5 + i as f32 * 0.25))
+            .collect();
+        let mut sweep_gain = vec![0.0_f32; steps];
+        let mut sweep_db = vec![0.0_f32; steps];
+        gc.process_control_with_db(&sweep_in, &mut sweep_gain, Some(&mut sweep_db));
+
+        assert_eq!(sweep_db[0], 0.0); // -60.5 dBFS
+        assert!(sweep_db[2].abs() < 1e-6, "got {}", sweep_db[2]); // -60.0 dBFS
+        // At -54.0 dBFS (index 26), full upward boost: (54 - 18) * 0.75 = 27.0 dB
+        assert!(
+            (sweep_db[26] - 27.0).abs() < 1e-2,
+            "expected 27.0 dB at -54 dBFS, got {}",
+            sweep_db[26]
+        );
+        // No abrupt jump anywhere across the ramp or its boundaries.
+        for pair in sweep_db.windows(2) {
+            let delta = (pair[1] - pair[0]).abs();
+            assert!(
+                delta < 2.5,
+                "discontinuity in floor ramp: {} -> {} (delta={delta})",
+                pair[0],
+                pair[1]
+            );
+        }
+        // Mid-ramp (-57.0 dBFS, idx 14): t = 0.5, fade = 0.5 => 0.5 * (57 - 18) * 0.75 = 14.625 dB.
+        assert!(
+            (sweep_db[14] - 14.625).abs() < 1e-2,
+            "expected 14.625 dB at -57 dBFS, got {}",
+            sweep_db[14]
+        );
+        // Every interior ramp sample is strictly positive and bounded by range.
+        for &db in &sweep_db[3..=26] {
+            assert!(db > 0.0 && db <= 40.0, "unexpected ramp boost value: {db}");
+        }
     }
 }

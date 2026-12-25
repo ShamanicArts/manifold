@@ -476,6 +476,7 @@ export const PARAMETER_NAMES = {
     9: 'unison',
     10: 'detune',
     11: 'spread',
+    12: 'pingPong',
   },
   'sample-slicer': {
     0: 'speed',
@@ -886,6 +887,8 @@ export const PARAMETER_NAMES = {
     11: 'unisonBlend',
     12: 'unisonStack',
     13: 'phaseOffset',
+    14: 'spectralMode',
+    15: 'spectralAmount',
   },
   'fm-operator': {
     0: 'waveform',
@@ -1283,6 +1286,7 @@ export const PARAMETER_NAMES = {
     4: 'hysteresisDb',
     5: 'rangeDb',
     6: 'makeupDb',
+    7: 'floorDb',
   },
   'hilbert-transform': {
     0: 'phaseDeg',

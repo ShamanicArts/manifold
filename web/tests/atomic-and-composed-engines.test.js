@@ -5,6 +5,7 @@ import {
   biquad,
   createChannelStripEngine,
   createChorusEngine,
+  createDynamicEqEngine,
   createDynamicsEngine,
   createEffect,
   createFilterBankEngine,
@@ -226,4 +227,47 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
     input: [carSignal, carSignal, modSignal, modSignal],
   });
   assert.ok(rms(vocRes.outputs[0], 1024) > 0.05, 'declarative composed vocoder must produce audio');
+
+  // 6. Wave 4 D08 declarative dynamic EQ attenuates loud resonance band without suppressing off-band tone.
+  const dynEq = createDynamicEqEngine({
+    bands: [
+      {
+        name: 'Resonance',
+        freqHz: 2400,
+        q: 4.0,
+        mode: 'DownwardComp',
+        thresholdDb: -24,
+        ratio: 8,
+        kneeDb: 2,
+        rangeDb: 18,
+        attackMs: 2,
+        releaseMs: 40,
+        detectorMode: 'RMS',
+      },
+    ],
+  });
+  const loudRes = makeSine(8192, sr, 2400, 0.7);
+  const offBand = makeSine(8192, sr, 300, 0.35);
+  const loudResOut = await renderDevice(dynEq, {
+    sampleRate: sr,
+    seconds: 8192 / sr,
+    input: [loudRes, loudRes],
+  });
+  const offBandOut = await renderDevice(dynEq, {
+    sampleRate: sr,
+    seconds: 8192 / sr,
+    input: [offBand, offBand],
+  });
+  const inLoudRms = rms(loudRes, 4096);
+  const outLoudRms = rms(loudResOut.outputs[0], 4096);
+  const inOffRms = rms(offBand, 4096);
+  const outOffRms = rms(offBandOut.outputs[0], 4096);
+  assert.ok(
+    outLoudRms < inLoudRms * 0.55,
+    `dynamic EQ must attenuate loud 2400 Hz resonance (in=${inLoudRms.toFixed(4)}, out=${outLoudRms.toFixed(4)})`,
+  );
+  assert.ok(
+    Math.abs(outOffRms - inOffRms) / inOffRms < 0.08,
+    `dynamic EQ must preserve off-band 300 Hz tone (in=${inOffRms.toFixed(4)}, out=${outOffRms.toFixed(4)})`,
+  );
 });
