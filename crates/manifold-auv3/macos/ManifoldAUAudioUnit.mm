@@ -479,6 +479,7 @@ struct RealtimeRenderState {
         ManifoldAuv3MidiEvent midiBuf[kMaxBlockMidiEvents];
         size_t midiCount = 0;
         ManifoldAuv3ParamEvent paramBuf[kMaxBlockParamEvents];
+        uint32_t rampFrames[kMaxBlockParamEvents];
         size_t paramCount = 0;
 
         const int64_t nowSample = timestamp ? (int64_t)timestamp->mSampleTime : 0;
@@ -489,7 +490,14 @@ struct RealtimeRenderState {
             switch (ev->head.eventType) {
                 case AURenderEventParameter:
                 case AURenderEventParameterRamp:
-                    if (paramCount < kMaxBlockParamEvents) {
+                    if (paramCount == kMaxBlockParamEvents) {
+                        std::memset(outL, 0, frames * sizeof(float));
+                        if (outR) std::memset(outR, 0, frames * sizeof(float));
+                        return kAudioUnitErr_InvalidParameter;
+                    }
+                    {
+                        rampFrames[paramCount] = ev->head.eventType == AURenderEventParameterRamp
+                            ? ev->parameter.rampDurationSampleFrames : 0;
                         paramBuf[paramCount++] = ManifoldAuv3ParamEvent{
                             offset,
                             ev->parameter.parameterAddress,
@@ -539,7 +547,7 @@ struct RealtimeRenderState {
         ManifoldAuv3MidiEvent outMidiBuf[kMaxBlockOutMidiEvents];
         size_t outMidiWritten = 0;
 
-        bool ok = manifold_auv3_render(
+        bool ok = manifold_auv3_render_v2(
             rt->engine,
             inL,
             inR,
@@ -551,6 +559,7 @@ struct RealtimeRenderState {
             midiCount,
             paramBuf,
             paramCount,
+            rampFrames,
             midiOutBlock ? outMidiBuf : nullptr,
             midiOutBlock ? kMaxBlockOutMidiEvents : 0,
             &outMidiWritten);
