@@ -1,0 +1,58 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.resource-limit-runaway-controller",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = {\n  restoreProject(host, doc) {\n    return {\n      toProject() { return doc; },\n      presentation() { return {}; },\n      adoptPublishedParameters() { return doc; },\n      noop() { return doc; },\n      hang() { for (;;) {} },\n      oom() {\n        const a = [];\n        while (true) { a.push(new Array(100000).fill(1)); }\n      }\n    };\n  }\n};\n",
+    "sha256": "65b39cef4c893437473cdf265ef471473351a399c3bea68bcda1e31725c62cbd"
+  },
+  "state": {
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 2,
+      "outputs": 2,
+      "inputSource": "none",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "gain",
+          "a": 0.7
+        }
+      ],
+      "connections": [
+        {
+          "from": 1,
+          "outputPort": 0,
+          "to": 4,
+          "inputPort": 0
+        },
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 3,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 4,
+          "id": 0,
+          "value": 0.5
+        }
+      ]
+    }
+  }
+}
