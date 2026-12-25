@@ -232,6 +232,16 @@ tuning.frequencies[69] = 440;
 // @ts-expect-error Compile edits before passing a tuning to the voice graph.
 tunedPoly(tuned, 'bad', 1, tuning.source, () => {});
 
+import { preparePartialTracks, temporalResynth } from '@shamanicarts/manifold';
+const trackedDevice = createInstrument({ id: 'partials', name: 'Partials' });
+const timeline = trackedDevice.add('timeline', temporalResynth);
+const tracked = preparePartialTracks([[{ id: 'low', frequency: 220, amplitude: 0.4 }]], {
+  fundamental: 220,
+});
+for (const target of tracked.targets) timeline.partials(target);
+// @ts-expect-error Every peak requires an explicit, stable ID.
+preparePartialTracks([[{ frequency: 220, amplitude: 1 }]], { fundamental: 220 });
+
 async function playInBrowser(context: AudioContext, input: AudioNode) {
   const keys = createInstrument({ id: 'keys', name: 'Keys' });
   const player = await startInstrument(keys);

@@ -265,6 +265,8 @@
     "host-services.js",
     "network-definition.js",
     "parameter-names.js",
+    "partial-tracks.js",
+    "partial-tracks.d.ts",
     "parameter-names.generated.js",
     "parameter-names.generated.d.ts",
     "host-services.d.ts",

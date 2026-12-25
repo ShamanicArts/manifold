@@ -40,6 +40,8 @@ export type {
 // Boundary nodes and Studio visual helpers stay on their own entry points
 // (@shamanicarts/manifold/graph, @shamanicarts/manifold/visual-primitives).
 export * from './device-primitives.js';
+export { preparePartialTracks } from './partial-tracks.js';
+export type { PartialTrackId, PartialTrackPoint, PreparedPartialTracks } from './partial-tracks.js';
 
 export {
   defineCustomNode,

@@ -94,6 +94,7 @@ export {
 } from './device.js';
 // Low-level boundary nodes stay on their own entry point (@shamanicarts/manifold/graph).
 export * from './device-primitives.js';
+export { preparePartialTracks } from './partial-tracks.js';
 
 export {
   defineCustomNode,
