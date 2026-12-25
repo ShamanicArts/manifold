@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { readProjectPackage, saveProjectPackage } from '../../packages/manifold/package.js';
-import { GraphWorkspace } from '../../packages/manifold/graph-workspace.js';
+import { GraphWorkspace, parameterValue } from '../../packages/manifold/graph-workspace.js';
 import { instantiateManifoldEngine } from '../../packages/manifold/wasm-bridge.js';
 import { PACK_MANIFEST } from '../../packages/manifold/pack-manifest.js';
 import { PORT_CATALOG } from '../../packages/manifold/catalog.generated.js';
@@ -71,18 +71,44 @@ test('reordered package preserves canonical slot identity, controls, and round-t
   const projectB = wsB.toProject();
   assert.deepEqual(parameterValuesByKey(projectA), parameterValuesByKey(projectB));
 
-  // Save -> re-parse round-trip via saveProjectPackage + readProjectPackage.
-  const resavedA = saveProjectPackage(pkgA, projectA);
+  // Apply non-default values by stable endpoint path to both workspaces before save.
+  const editedValues = {
+    '/tone/cutoff': 640,
+    '/tone/resonance': 0.25,
+    '/output/level': 0.45,
+  };
+  for (const [path, value] of Object.entries(editedValues)) {
+    const epA = wsA.findParameter(path);
+    const epB = wsB.findParameter(path);
+    assert.ok(epA && epB, `expected endpoint ${path}`);
+    wsA.setParameter(wsA.find(epA.nodeId), epA.id, value);
+    wsB.setParameter(wsB.find(epB.nodeId), epB.id, value);
+  }
+  const editedProjectA = wsA.toProject();
+  const editedProjectB = wsB.toProject();
+  assert.deepEqual(parameterValuesByKey(editedProjectA), parameterValuesByKey(editedProjectB));
+
+  // Save -> re-parse round-trip via saveProjectPackage + readProjectPackage preserves
+  // canonical slot bindings AND exact non-default parameter readback by stable key.
+  const resavedA = saveProjectPackage(pkgA, editedProjectA);
   const reopenedA = await readProjectPackage(JSON.stringify(resavedA));
   const reopenedWsA = GraphWorkspace.fromProject(reopenedA.state);
   assert.deepEqual(reopenedWsA.listHostBindings(), wsA.listHostBindings());
   assert.deepEqual(reopenedWsA.listHostAssignments(), wsA.listHostAssignments());
+  assert.deepEqual(parameterValuesByKey(reopenedA.state), parameterValuesByKey(editedProjectA));
+  for (const [path, value] of Object.entries(editedValues)) {
+    assert.equal(parameterValue(reopenedA.state, path), value);
+  }
 
-  const resavedB = saveProjectPackage(pkgB, projectB);
+  const resavedB = saveProjectPackage(pkgB, editedProjectB);
   const reopenedB = await readProjectPackage(JSON.stringify(resavedB));
   const reopenedWsB = GraphWorkspace.fromProject(reopenedB.state);
   assert.deepEqual(reopenedWsB.listHostBindings(), wsA.listHostBindings());
   assert.deepEqual(reopenedWsB.listHostAssignments(), wsA.listHostAssignments());
+  assert.deepEqual(parameterValuesByKey(reopenedB.state), parameterValuesByKey(editedProjectB));
+  for (const [path, value] of Object.entries(editedValues)) {
+    assert.equal(parameterValue(reopenedB.state, path), value);
+  }
 
   assertFixtureUnchanged('param-identity-v1-a.manifold.json', a.sha);
   assertFixtureUnchanged('param-identity-v1-b-reordered.manifold.json', b.sha);
