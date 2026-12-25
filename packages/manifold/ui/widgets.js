@@ -1209,8 +1209,14 @@ export function mountKnob(element, spec = {}) {
   element.setAttribute('aria-label', label || 'Knob');
   element.style.touchAction = 'none';
   const syncModeAttr = () => {
-    if (mode === 'encoder') element.dataset.mfKnobMode = 'encoder';
-    else delete element.dataset.mfKnobMode;
+    if (mode === 'encoder') {
+      if (element.dataset) element.dataset.mfKnobMode = 'encoder';
+      else element.setAttribute?.('data-mf-knob-mode', 'encoder');
+    } else if (element.dataset) {
+      delete element.dataset.mfKnobMode;
+    } else {
+      element.removeAttribute?.('data-mf-knob-mode');
+    }
   };
   syncDisabledAria();
   syncModeAttr();
