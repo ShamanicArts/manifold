@@ -69,15 +69,22 @@ pub struct HostParameterDisplay {
     pub parameter: Option<HostParameter>,
     pub default_value: f32,
     pub choices: Vec<(f64, String)>,
+    pub poly: bool,
 }
 
 pub fn host_parameter_displays(
     project: &crate::project::NativeProject,
     slots: &HostSlots,
 ) -> std::collections::BTreeMap<usize, HostParameterDisplay> {
+    let voice_owners = project.static_voice_owners();
     slots
         .iter()
-        .map(|(&slot, &parameter)| (slot, project.host_parameter_display(slot, parameter)))
+        .map(|(&slot, &parameter)| {
+            (
+                slot,
+                project.host_parameter_display_with_owners(slot, parameter, &voice_owners),
+            )
+        })
         .collect()
 }
 

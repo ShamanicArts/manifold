@@ -32,11 +32,16 @@ use clap_sys::ext::note_ports::{
 };
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_MODULATABLE,
-    CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
-    CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
+    CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL,
+    CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT, CLAP_PARAM_RESCAN_VALUES, clap_host_params,
+    clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::preset_load::{
     CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_plugin_preset_load,
+};
+use clap_sys::ext::render::{
+    CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render,
+    clap_plugin_render_mode,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
@@ -70,12 +75,37 @@ use manifold_project_js::worker::ProjectScriptWorker;
 fn default_graph() -> &'static [u8] {
     crate::product::default_graph()
 }
-type Runtime = GraphRuntime<()>;
+#[derive(Clone, Copy)]
+struct PendingPolyMod {
+    param_index: usize,
+    note_id: i32,
+    delta_physical: f32,
+}
+
+const MAX_TRACKED_VOICES: usize = 64;
+
+pub(crate) struct ClapRuntimeExtra {
+    pending_note_ons: Vec<(u8, u8, i32)>,
+    pending_poly_mods: Vec<PendingPolyMod>,
+    voice_last_note_id: [i32; MAX_TRACKED_VOICES],
+}
+
+impl ClapRuntimeExtra {
+    fn new() -> Self {
+        Self {
+            pending_note_ons: Vec::with_capacity(MAX_NOTES),
+            pending_poly_mods: Vec::with_capacity(MAX_AUTOMATION),
+            voice_last_note_id: [-1; MAX_TRACKED_VOICES],
+        }
+    }
+}
+
+type Runtime = GraphRuntime<ClapRuntimeExtra>;
 
 pub(crate) struct Instance {
     pub plugin: clap_plugin,
     pub(super) host: *const clap_host,
-    core: GraphHost<()>,
+    core: GraphHost<ClapRuntimeExtra>,
     awaiting_parameter_restart: AtomicBool,
     parameter_rescan: AtomicU32,
     ports: Mutex<io_ports::PortLayout>,
@@ -89,7 +119,7 @@ pub(crate) struct Instance {
 }
 
 impl Deref for Instance {
-    type Target = GraphHost<()>;
+    type Target = GraphHost<ClapRuntimeExtra>;
     fn deref(&self) -> &Self::Target {
         &self.core
     }
@@ -175,7 +205,7 @@ impl Instance {
         values: Arc<ValueBank>,
     ) -> Option<Box<Runtime>> {
         self.core
-            .prepare_runtime(bytes, rate, max, values, (), |_| true)
+            .prepare_runtime(bytes, rate, max, values, ClapRuntimeExtra::new(), |_| true)
     }
 
     fn snapshot(&self, runtime: &Runtime) {
@@ -258,7 +288,9 @@ impl Instance {
         let Some(current) = self.core.current_state_bytes() else {
             return false;
         };
-        let Some(updated) = GraphHost::<()>::patch_node_resource_bytes(&current, upload) else {
+        let Some(updated) =
+            GraphHost::<ClapRuntimeExtra>::patch_node_resource_bytes(&current, upload)
+        else {
             return false;
         };
         let ok = self.restore_locked(updated, true, false, PackageUpdate::Preserve);
@@ -308,6 +340,8 @@ impl Instance {
         if let Some(node_meters) = self.core.node_meters_json() {
             document["nodeMeters"] = node_meters;
         }
+        document["network"] = self.core.network_status_json();
+        document["quality"] = self.core.quality_status_json();
         Some(document)
     }
 
@@ -520,8 +554,10 @@ impl Instance {
                             .copied()
                             .flatten()
                             .map(|p| (p.min, p.max, p.discrete))
-                        || displays.get(slot).map(|d| d.default_value)
-                            != current_displays.get(slot).map(|d| d.default_value)
+                        || displays.get(slot).map(|d| (d.default_value, d.poly))
+                            != current_displays
+                                .get(slot)
+                                .map(|d| (d.default_value, d.poly))
                 });
         drop(current_displays);
         drop(current);
@@ -626,6 +662,9 @@ impl Instance {
         drop(state);
         drop(publication);
         drop(ports);
+        if self.core.network_status().active {
+            self.core.sync_network_parameters();
+        }
         self.notify_port_changes(port_flags);
         if restart {
             unsafe {
@@ -892,6 +931,9 @@ unsafe extern "C" fn reset(plugin: *const clap_plugin) {
     }
     runtime.events.clear();
     runtime.automation.clear();
+    runtime.extra.pending_note_ons.clear();
+    runtime.extra.pending_poly_mods.clear();
+    runtime.extra.voice_last_note_id.fill(-1);
 }
 unsafe extern "C" fn main_thread(plugin: *const clap_plugin) {
     if let Some(instance) = unsafe { get(plugin) } {
@@ -1029,12 +1071,40 @@ unsafe extern "C" fn extension(_plugin: *const clap_plugin, id: *const c_char) -
         &TAIL as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY as *const _ as *const c_void
+    } else if id == CLAP_EXT_RENDER {
+        &RENDER as *const _ as *const c_void
     } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
         &PRESET_LOAD as *const _ as *const c_void
     } else {
         null()
     }
 }
+
+unsafe extern "C" fn render_has_hard_realtime_requirement(_plugin: *const clap_plugin) -> bool {
+    false
+}
+
+unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
+    let Some(instance) = (unsafe { get(plugin) }) else {
+        return false;
+    };
+    match mode {
+        CLAP_RENDER_REALTIME => {
+            instance.core.set_offline_rendering(false);
+            true
+        }
+        CLAP_RENDER_OFFLINE => {
+            instance.core.set_offline_rendering(true);
+            true
+        }
+        _ => false,
+    }
+}
+
+static RENDER: clap_plugin_render = clap_plugin_render {
+    has_hard_realtime_requirement: Some(render_has_hard_realtime_requirement),
+    set: Some(render_set),
+};
 
 unsafe extern "C" fn preset_from_location(
     plugin: *const clap_plugin,
@@ -1206,10 +1276,21 @@ unsafe extern "C" fn param_info(
     }) else {
         return false;
     };
+    let Ok(displays) = instance.displays.lock() else {
+        return false;
+    };
+    let Some(display) = displays.get(&slot) else {
+        return false;
+    };
     let info = unsafe { &mut *info };
     info.id = HOST_SLOT_BASE + slot as u32;
     info.flags = CLAP_PARAM_IS_AUTOMATABLE
         | CLAP_PARAM_IS_MODULATABLE
+        | if display.poly {
+            CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID
+        } else {
+            0
+        }
         | if crate::product::exported() && descriptor.is_some_and(|descriptor| descriptor.discrete)
         {
             CLAP_PARAM_IS_STEPPED
@@ -1219,12 +1300,6 @@ unsafe extern "C" fn param_info(
     info.cookie = null_mut();
     info.name.fill(0);
     info.module.fill(0);
-    let Ok(displays) = instance.displays.lock() else {
-        return false;
-    };
-    let Some(display) = displays.get(&slot) else {
-        return false;
-    };
     for (dst, src) in info.name.iter_mut().take(255).zip(display.name.bytes()) {
         *dst = src as c_char;
     }
@@ -1378,10 +1453,65 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
     flush: Some(flush),
 };
 
+/// Clear stale per-note modulation offsets for any voice lane whose previously
+/// tracked `note_id` has finished releasing, been stolen, or been shed. Zero allocs.
+fn reconcile_voice_note_ids(runtime: &mut Runtime) {
+    let lane_count = runtime
+        .prepared
+        .processor
+        .poly_voice_lane_count()
+        .min(MAX_TRACKED_VOICES);
+    for lane in 0..lane_count {
+        let prev = runtime.extra.voice_last_note_id[lane];
+        if prev >= 0 && runtime.prepared.processor.voice_for_note_id(prev) != Some(lane) {
+            runtime
+                .prepared
+                .processor
+                .clear_poly_param_mod_for_voice(lane);
+            runtime.extra.voice_last_note_id[lane] = -1;
+        }
+    }
+}
+
+/// Apply `record_note_on_id` for new CLAP notes in this block (clearing stale
+/// per-note offsets on newly assigned/stolen lanes) and flush any same-block
+/// per-note `CLAP_EVENT_PARAM_MOD` events that arrived alongside `NOTE_ON`.
+fn finalize_poly_note_mods(runtime: &mut Runtime) {
+    for i in 0..runtime.extra.pending_note_ons.len() {
+        let (ch, key, note_id) = runtime.extra.pending_note_ons[i];
+        if let Some(voice_lane) = runtime
+            .prepared
+            .processor
+            .record_note_on_id(ch, key, note_id)
+            && voice_lane < MAX_TRACKED_VOICES
+            && runtime.extra.voice_last_note_id[voice_lane] != note_id
+        {
+            runtime
+                .prepared
+                .processor
+                .clear_poly_param_mod_for_voice(voice_lane);
+            runtime.extra.voice_last_note_id[voice_lane] = note_id;
+        }
+    }
+    runtime.extra.pending_note_ons.clear();
+    for i in 0..runtime.extra.pending_poly_mods.len() {
+        let pending = runtime.extra.pending_poly_mods[i];
+        let _ = runtime.prepared.processor.apply_poly_param_mod(
+            pending.param_index,
+            pending.note_id,
+            pending.delta_physical,
+        );
+    }
+    runtime.extra.pending_poly_mods.clear();
+    reconcile_voice_note_ids(runtime);
+}
+
 unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut Runtime) -> bool {
     runtime.automation.clear();
     runtime.automation_has_value = false;
     runtime.events.clear();
+    runtime.extra.pending_note_ons.clear();
+    runtime.extra.pending_poly_mods.clear();
     if list.is_null() {
         return true;
     }
@@ -1465,13 +1595,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 if !event.amount.is_finite() {
                     return false;
                 }
-                if event.note_id != -1
-                    || event.port_index != -1
-                    || event.channel != -1
-                    || event.key != -1
-                {
-                    continue;
-                }
                 let Some(slot) = event
                     .param_id
                     .checked_sub(HOST_SLOT_BASE)
@@ -1483,6 +1606,36 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                     continue;
                 };
                 let parameter = runtime.prepared.processor.host_parameters()[index];
+                if event.note_id >= 0 {
+                    if runtime.prepared.processor.host_parameter_is_poly(index) {
+                        let delta_physical = if crate::product::exported() {
+                            event.amount as f32
+                        } else {
+                            (event.amount * f64::from(parameter.max - parameter.min)) as f32
+                        };
+                        if !runtime.prepared.processor.apply_poly_param_mod(
+                            index,
+                            event.note_id,
+                            delta_physical,
+                        ) && runtime.extra.pending_poly_mods.len()
+                            < runtime.extra.pending_poly_mods.capacity()
+                        {
+                            runtime.extra.pending_poly_mods.push(PendingPolyMod {
+                                param_index: index,
+                                note_id: event.note_id,
+                                delta_physical,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if event.note_id != -1
+                    || event.port_index != -1
+                    || event.channel != -1
+                    || event.key != -1
+                {
+                    continue;
+                }
                 let delta_norm = if crate::product::exported() {
                     let span = f64::from(parameter.max - parameter.min);
                     if span > 0.0 { event.amount / span } else { 0.0 }
@@ -1567,6 +1720,43 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                     node: target_node,
                     kind,
                 });
+                if on && event.note_id >= 0 {
+                    if let Some(existing_lane) =
+                        runtime.prepared.processor.voice_for_note_id(event.note_id)
+                    {
+                        runtime
+                            .prepared
+                            .processor
+                            .clear_poly_param_mod_for_voice(existing_lane);
+                    }
+                    if runtime.extra.pending_note_ons.len()
+                        < runtime.extra.pending_note_ons.capacity()
+                    {
+                        runtime.extra.pending_note_ons.push((
+                            event.channel as u8,
+                            event.key as u8,
+                            event.note_id,
+                        ));
+                    }
+                } else if header.type_ == CLAP_EVENT_NOTE_CHOKE {
+                    if event.note_id >= 0 {
+                        if let Some(lane) =
+                            runtime.prepared.processor.voice_for_note_id(event.note_id)
+                        {
+                            runtime
+                                .prepared
+                                .processor
+                                .clear_poly_param_mod_for_voice(lane);
+                            if lane < MAX_TRACKED_VOICES {
+                                runtime.extra.voice_last_note_id[lane] = -1;
+                            }
+                        }
+                        runtime.prepared.processor.clear_note_id(event.note_id);
+                    } else if event.channel == -1 && event.key == -1 {
+                        runtime.prepared.processor.clear_node_param_offsets();
+                        runtime.extra.voice_last_note_id.fill(-1);
+                    }
+                }
             }
             CLAP_EVENT_MIDI if !runtime.midi_nodes.is_empty() => {
                 if header.size < std::mem::size_of::<clap_event_midi>() as u32 {
@@ -2123,15 +2313,58 @@ unsafe extern "C" fn process(
         return CLAP_PROCESS_ERROR;
     }
     let runtime = unsafe { &mut *pointer };
+    let quality_mode = instance.core.quality_mode();
+    if runtime.prepared.processor.quality_mode() != quality_mode {
+        runtime.prepared.processor.set_quality_mode(quality_mode);
+    }
+    let offline = instance.core.is_offline_rendering();
+    if runtime.prepared.processor.is_offline_rendering() != offline {
+        runtime.prepared.processor.set_offline_rendering(offline);
+    }
+    instance
+        .core
+        .set_effective_quality_tier(runtime.prepared.processor.effective_quality_tier());
+    reconcile_voice_note_ids(runtime);
     let _ = instance.core.apply_pending_mod_preset(runtime);
     let _ = instance.core.drain_live_node_commands(runtime);
     let (route_changed, scripted_parameter_changed) = instance
         .core
         .apply_live_control(runtime, |rt| instance.snapshot(rt));
+    while let Some((slot, normalized)) = instance.core.pop_network_host_edit() {
+        if !block.out_events.is_null()
+            && let Some(push) = unsafe { (*block.out_events).try_push }
+        {
+            let parameter = runtime
+                .slot_indices
+                .get(&slot)
+                .copied()
+                .flatten()
+                .map(|index| runtime.prepared.processor.host_parameters()[index])
+                .or_else(|| runtime.slot_descriptors.get(&slot).copied().flatten());
+            let event = clap_event_param_value {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_param_value>() as u32,
+                    time: 0,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    type_: CLAP_EVENT_PARAM_VALUE,
+                    flags: 0,
+                },
+                param_id: HOST_SLOT_BASE + slot as u32,
+                cookie: null_mut(),
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value: host_value(parameter, normalized),
+            };
+            unsafe { push(block.out_events, &event.header) };
+        }
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     if route_changed || scripted_parameter_changed {
         instance.gui.request_refresh(instance.host);
     }
+    let mut transport_state = manifold_core::TransportState::inactive();
     if !block.transport.is_null() {
         let transport = unsafe { &*block.transport };
         let has_tempo = transport.flags & CLAP_TRANSPORT_HAS_TEMPO != 0
@@ -2151,33 +2384,40 @@ unsafe extern "C" fn process(
         } else {
             instance.bar_clock.clear();
         }
-        runtime
-            .prepared
-            .processor
-            .set_transport(manifold_core::TransportState {
-                playing: transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0,
-                tempo_bpm: if has_tempo { transport.tempo } else { 120.0 },
-                ppq_position: if has_beats {
-                    transport.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR as f64
-                } else {
-                    0.0
-                },
-                bar_start_ppq: if has_beats {
-                    transport.bar_start as f64 / CLAP_BEATTIME_FACTOR as f64
-                } else {
-                    0.0
-                },
-                time_sig_num: if has_tsig { transport.tsig_num } else { 4 },
-                time_sig_den: if has_tsig { transport.tsig_denom } else { 4 },
-                valid: has_tempo || has_beats,
-            });
+        transport_state = manifold_core::TransportState {
+            playing: transport.flags & CLAP_TRANSPORT_IS_PLAYING != 0,
+            tempo_bpm: if has_tempo { transport.tempo } else { 120.0 },
+            ppq_position: if has_beats {
+                transport.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR as f64
+            } else {
+                0.0
+            },
+            bar_start_ppq: if has_beats {
+                transport.bar_start as f64 / CLAP_BEATTIME_FACTOR as f64
+            } else {
+                0.0
+            },
+            time_sig_num: if has_tsig { transport.tsig_num } else { 4 },
+            time_sig_den: if has_tsig { transport.tsig_denom } else { 4 },
+            valid: has_tempo || has_beats,
+        };
     } else {
         instance.bar_clock.clear();
-        runtime
-            .prepared
-            .processor
-            .set_transport(manifold_core::TransportState::inactive());
     }
+    if !(transport_state.valid && transport_state.playing)
+        && let Some(link_ts) = instance.core.link_transport_state()
+    {
+        transport_state = link_ts;
+        if link_ts.valid && link_ts.tempo_bpm.is_finite() && link_ts.tempo_bpm > 0.0 {
+            instance.bar_clock.publish(
+                runtime.sample_rate,
+                link_ts.tempo_bpm,
+                i32::from(link_ts.time_sig_num.max(1)),
+                i32::from(link_ts.time_sig_den.max(1)),
+            );
+        }
+    }
+    runtime.prepared.processor.set_transport(transport_state);
     if !unsafe { collect(block.in_events, block.frames_count as usize, runtime) } {
         return CLAP_PROCESS_ERROR;
     }
@@ -2233,6 +2473,7 @@ unsafe extern "C" fn process(
     if rendered.is_err() {
         return CLAP_PROCESS_ERROR;
     }
+    finalize_poly_note_mods(runtime);
     if !block.out_events.is_null() && !runtime.midi_out_nodes.is_empty() {
         unsafe { emit_midi_output_events(block.out_events, runtime) };
     }

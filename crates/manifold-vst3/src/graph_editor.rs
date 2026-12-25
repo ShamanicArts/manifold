@@ -287,6 +287,27 @@ impl State {
                         Err(reason) => Some((format!("Node command failed: {reason}."), None)),
                     }
                 }
+                EditorRequest::NetworkConfigure(cfg) => match self.shared.network_configure(&cfg) {
+                    Ok(status) => {
+                        let _ = self.link.network_status(&status);
+                        None
+                    }
+                    Err(reason) => Some((format!("Network configuration failed: {reason}."), None)),
+                },
+                EditorRequest::NetworkStatus => match self.shared.network_status() {
+                    Ok(status) => {
+                        let _ = self.link.network_status(&status);
+                        None
+                    }
+                    Err(reason) => Some((format!("Network status unavailable: {reason}."), None)),
+                },
+                EditorRequest::QualitySetMode(mode) => match self.shared.quality_set_mode(mode) {
+                    Ok(quality) => {
+                        let _ = self.link.quality_status(&quality);
+                        None
+                    }
+                    Err(reason) => Some((format!("Quality mode unchanged: {reason}."), None)),
+                },
                 EditorRequest::Ready
                 | EditorRequest::Gesture { .. }
                 | EditorRequest::MidiNote { .. }

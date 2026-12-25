@@ -16,8 +16,8 @@ use manifold_native::project::NativeProject;
 #[cfg(feature = "scripting")]
 use manifold_plugin_host::InstalledScript;
 use manifold_plugin_host::{
-    GraphHost, GraphRuntime, PackageUpdate, ProductMeta, StateSnapshot, attach_capture_worker,
-    stable_offset_sort,
+    GraphHost, GraphRuntime, NetworkConfig, PackageUpdate, ProductMeta, QualityMode, StateSnapshot,
+    attach_capture_worker, stable_offset_sort,
 };
 use manifold_project_js::package::ProjectPackage;
 #[cfg(feature = "scripting")]
@@ -603,6 +603,14 @@ impl GraphProcessor {
             self.published_generation
                 .store(generation, Ordering::Release);
         }
+        drop(publication);
+        drop(current_bank);
+        drop(bound);
+        drop(state);
+        drop(ports);
+        if self.core.network_status().active {
+            self.core.sync_network_parameters();
+        }
         kResultOk
     }
 }
@@ -1005,7 +1013,89 @@ impl IConnectionPointTrait for GraphProcessor {
                     )
                 };
             }
+            if let Ok(net_bytes) = serde_json::to_vec(&self.core.network_status_json()) {
+                let _ = unsafe {
+                    attributes.setBinary(
+                        c"network".as_ptr(),
+                        net_bytes.as_ptr().cast(),
+                        net_bytes.len() as u32,
+                    )
+                };
+            }
+            if let Ok(qual_bytes) = serde_json::to_vec(&self.core.quality_status_json()) {
+                let _ = unsafe {
+                    attributes.setBinary(
+                        c"quality".as_ptr(),
+                        qual_bytes.as_ptr().cast(),
+                        qual_bytes.len() as u32,
+                    )
+                };
+            }
             return kResultOk;
+        }
+        if kind == b"manifold.graph.network.configure.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"config".as_ptr(), &mut data, &mut size) }
+                != kResultOk
+                || data.is_null()
+                || size == 0
+                || size > 4096
+            {
+                return kResultFalse;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return kResultFalse;
+            };
+            let Some(config) = NetworkConfig::from_json(&value) else {
+                return kResultFalse;
+            };
+            let status = self.core.set_network_config(config);
+            let Ok(reply) = serde_json::to_vec(&status.to_json()) else {
+                return kResultFalse;
+            };
+            return unsafe {
+                attributes.setBinary(
+                    c"network".as_ptr(),
+                    reply.as_ptr().cast(),
+                    reply.len() as u32,
+                )
+            };
+        }
+        if kind == b"manifold.graph.network.status.v1" {
+            let Ok(reply) = serde_json::to_vec(&self.core.network_status_json()) else {
+                return kResultFalse;
+            };
+            return unsafe {
+                attributes.setBinary(
+                    c"network".as_ptr(),
+                    reply.as_ptr().cast(),
+                    reply.len() as u32,
+                )
+            };
+        }
+        if kind == b"manifold.graph.quality.set.v1" {
+            let mut data: *const std::ffi::c_void = std::ptr::null();
+            let mut size = 0;
+            if unsafe { attributes.getBinary(c"mode".as_ptr(), &mut data, &mut size) } != kResultOk
+                || data.is_null()
+                || size != 1
+            {
+                return kResultFalse;
+            }
+            let mode = QualityMode::from_u8(unsafe { *data.cast::<u8>() });
+            self.core.set_quality_mode(mode);
+            let Ok(reply) = serde_json::to_vec(&self.core.quality_status_json()) else {
+                return kResultFalse;
+            };
+            return unsafe {
+                attributes.setBinary(
+                    c"quality".as_ptr(),
+                    reply.as_ptr().cast(),
+                    reply.len() as u32,
+                )
+            };
         }
         if kind == b"manifold.graph.mod.set.v1" {
             let mut data: *const std::ffi::c_void = std::ptr::null();
@@ -1561,6 +1651,8 @@ impl IAudioProcessorTrait for GraphProcessor {
             return kResultFalse;
         };
         *configuration = Some((setup.sampleRate as f32, setup.maxSamplesPerBlock as usize));
+        self.core
+            .set_offline_rendering(setup.processMode == ProcessModes_::kOffline as i32);
         kResultOk
     }
     unsafe fn setProcessing(&self, state: TBool) -> tresult {
@@ -1613,8 +1705,20 @@ impl IAudioProcessorTrait for GraphProcessor {
             return kResultFalse;
         }
         let runtime = unsafe { &mut *pointer };
+        let quality_mode = self.core.quality_mode();
+        if runtime.prepared.processor.quality_mode() != quality_mode {
+            runtime.prepared.processor.set_quality_mode(quality_mode);
+        }
+        let offline = self.core.is_offline_rendering();
+        if runtime.prepared.processor.is_offline_rendering() != offline {
+            runtime.prepared.processor.set_offline_rendering(offline);
+        }
+        self.core
+            .set_effective_quality_tier(runtime.prepared.processor.effective_quality_tier());
         let _ = self.core.apply_pending_mod_preset(runtime);
         let _ = self.core.drain_live_node_commands(runtime);
+        let network_changed = self.core.drain_network_parameters(runtime);
+        while self.core.pop_network_host_edit().is_some() {}
         if let Some((generation, accepted)) =
             self.live_routes.apply(&mut runtime.prepared.processor)
             && accepted
@@ -1631,6 +1735,7 @@ impl IAudioProcessorTrait for GraphProcessor {
             self.published_generation
                 .store(generation, Ordering::Release);
         }
+        let mut transport_state = manifold_core::TransportState::inactive();
         if !data.processContext.is_null() {
             let context = unsafe { &*data.processContext };
             let has_tempo = context.state & TEMPO_VALID != 0
@@ -1651,41 +1756,48 @@ impl IAudioProcessorTrait for GraphProcessor {
             } else {
                 self.bar_clock.clear();
             }
-            runtime
-                .prepared
-                .processor
-                .set_transport(manifold_core::TransportState {
-                    playing: context.state & PLAYING_FLAG != 0,
-                    tempo_bpm: if has_tempo { context.tempo } else { 120.0 },
-                    ppq_position: if has_ppq {
-                        context.projectTimeMusic
-                    } else {
-                        0.0
-                    },
-                    bar_start_ppq: if has_bar {
-                        context.barPositionMusic
-                    } else {
-                        0.0
-                    },
-                    time_sig_num: if has_tsig {
-                        context.timeSigNumerator as u16
-                    } else {
-                        4
-                    },
-                    time_sig_den: if has_tsig {
-                        context.timeSigDenominator as u16
-                    } else {
-                        4
-                    },
-                    valid: has_tempo || has_ppq,
-                });
+            transport_state = manifold_core::TransportState {
+                playing: context.state & PLAYING_FLAG != 0,
+                tempo_bpm: if has_tempo { context.tempo } else { 120.0 },
+                ppq_position: if has_ppq {
+                    context.projectTimeMusic
+                } else {
+                    0.0
+                },
+                bar_start_ppq: if has_bar {
+                    context.barPositionMusic
+                } else {
+                    0.0
+                },
+                time_sig_num: if has_tsig {
+                    context.timeSigNumerator as u16
+                } else {
+                    4
+                },
+                time_sig_den: if has_tsig {
+                    context.timeSigDenominator as u16
+                } else {
+                    4
+                },
+                valid: has_tempo || has_ppq,
+            };
         } else {
             self.bar_clock.clear();
-            runtime
-                .prepared
-                .processor
-                .set_transport(manifold_core::TransportState::inactive());
         }
+        if !(transport_state.valid && transport_state.playing)
+            && let Some(link_ts) = self.core.link_transport_state()
+        {
+            transport_state = link_ts;
+            if link_ts.valid && link_ts.tempo_bpm.is_finite() && link_ts.tempo_bpm > 0.0 {
+                self.bar_clock.publish(
+                    runtime.sample_rate,
+                    link_ts.tempo_bpm,
+                    i32::from(link_ts.time_sig_num.max(1)),
+                    i32::from(link_ts.time_sig_den.max(1)),
+                );
+            }
+        }
+        runtime.prepared.processor.set_transport(transport_state);
 
         if let Some(worker) = runtime.capture_worker.as_mut() {
             worker.service(&mut runtime.prepared.processor);
@@ -1708,8 +1820,10 @@ impl IAudioProcessorTrait for GraphProcessor {
         if let Some(index) = program {
             let _ = self.core.apply_mod_preset_on_audio(runtime, index as usize);
         }
-        let changed =
-            !runtime.automation.is_empty() || runtime.automation_has_value || program.is_some();
+        let changed = !runtime.automation.is_empty()
+            || runtime.automation_has_value
+            || program.is_some()
+            || network_changed;
         let bypassed_now = self.bypassed.load(Ordering::Acquire);
         let dry =
             bypassed_now && runtime.extra.bypass_mix >= 1.0 && runtime.extra.bypass_latency == 0;

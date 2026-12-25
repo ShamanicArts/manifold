@@ -4,14 +4,14 @@
 pub use capabilities::node_capabilities;
 pub use manifold_core::custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
-    CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry,
+    CustomPortSpec, CustomProcessCtx, NodeCapabilities, NodeRegistry, QualityMode, QualityTier,
 };
 pub use manifold_core::descriptor_catalog::{
     self, CatalogError, DESCRIPTOR_CATALOG_SCHEMA_VERSION, DescriptorCatalog, NodeDescriptor,
     ParameterChoice, ParameterDescriptor, ParameterScale, PortDescriptor, PortDirection,
 };
 use manifold_core::events::{EventError, TimedEvent};
-pub use manifold_core::graph::AudioWorkerPool;
+pub use manifold_core::graph::{AudioWorkerPool, QualityReport};
 use manifold_core::graph::{ExecutionPlan, GraphDescription, GraphError, NodeId, NodeKind};
 pub use manifold_core::io::{
     AudioBus, InputBinding, InputBuffers, InputBus, InputChannel, IoError, IoLayout, OutputBuffers,
@@ -53,6 +53,7 @@ pub mod pack_port;
 pub mod packs;
 pub mod parameter_transactions;
 pub mod parameters;
+mod poly_params;
 mod ramped_automation;
 pub mod resource_budget;
 pub mod retirement_ring;
@@ -109,6 +110,7 @@ pub struct NativeProcessor {
     silence: Vec<f32>,
     host_parameters: Vec<HostParameter>,
     current_parameter_values: Vec<f32>,
+    poly_params: poly_params::PolyParamTable,
     slot_bindings: std::collections::BTreeMap<u32, u64>,
     event_scratch: Vec<TimedEvent>,
 }
@@ -415,6 +417,7 @@ impl NativeProcessor {
             silence: vec![0.0; max_frames],
             host_parameters: Vec::new(),
             current_parameter_values: Vec::new(),
+            poly_params: poly_params::PolyParamTable::default(),
             slot_bindings: std::collections::BTreeMap::new(),
             event_scratch: Vec::with_capacity(MAX_SPLIT_MIDI_EVENTS),
         }
@@ -422,6 +425,150 @@ impl NativeProcessor {
 
     pub fn host_parameters(&self) -> &[HostParameter] {
         &self.host_parameters
+    }
+
+    /// Whether host parameter `index` targets `poly()` per-voice lane node(s).
+    /// O(1), zero heap allocations, audio-thread safe.
+    #[inline]
+    pub fn host_parameter_is_poly(&self, index: usize) -> bool {
+        self.poly_params.is_poly(index)
+    }
+
+    /// Pre-resolved `(target_node_id, target_param_id)` slice for host parameter
+    /// `index` on `voice_lane`. O(1), zero heap allocations, audio-thread safe.
+    #[inline]
+    pub fn poly_parameter_targets(&self, index: usize, voice_lane: usize) -> &[(NodeId, u32)] {
+        self.poly_params.targets_for(index, voice_lane)
+    }
+
+    /// Number of voice lanes indexed by the preallocated poly parameter table.
+    #[inline]
+    pub fn poly_voice_lane_count(&self) -> usize {
+        self.poly_params.voice_lane_count()
+    }
+
+    /// Apply a non-destructive additive per-note modulation offset (`delta_physical`
+    /// in physical parameter units) to host parameter `index` on the voice lane
+    /// currently owned by `note_id`. Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn apply_poly_param_mod(
+        &mut self,
+        index: usize,
+        note_id: i32,
+        delta_physical: f32,
+    ) -> bool {
+        if !delta_physical.is_finite() {
+            return false;
+        }
+        let Some(voice_lane) = self.plan.voice_for_note_id(note_id) else {
+            return false;
+        };
+        let targets = self.poly_params.targets_for(index, voice_lane);
+        if targets.is_empty() {
+            return false;
+        }
+        let mut applied = false;
+        for &(node_id, param_id) in targets {
+            applied |= self
+                .plan
+                .set_node_param_offset(node_id, param_id, delta_physical);
+        }
+        applied
+    }
+
+    /// Clear all active per-note parameter offsets on the voice lane currently
+    /// owned by `note_id`. Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn clear_poly_param_mod_for_note(&mut self, note_id: i32) -> bool {
+        let Some(voice_lane) = self.plan.voice_for_note_id(note_id) else {
+            return false;
+        };
+        self.clear_poly_param_mod_for_voice(voice_lane);
+        true
+    }
+
+    /// Clear all active per-note parameter offsets on `voice_lane`. Zero
+    /// allocations, audio-thread safe.
+    #[inline]
+    pub fn clear_poly_param_mod_for_voice(&mut self, voice_lane: usize) {
+        let targets = self.poly_params.voice_lane_targets(voice_lane);
+        for &(node_id, param_id) in targets {
+            let _ = self.plan.clear_node_param_offset(node_id, param_id);
+        }
+    }
+
+    /// Set the user-selected quality mode (`Auto` / `Studio` / `Live` / `Eco`).
+    /// Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn set_quality_mode(&mut self, mode: QualityMode) {
+        self.plan.set_quality_mode(mode.as_u8());
+    }
+
+    #[inline]
+    pub fn quality_mode(&self) -> QualityMode {
+        self.plan.quality_mode()
+    }
+
+    /// Mark whether the host is rendering offline (DAW bounce/freeze).
+    /// Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn set_offline_rendering(&mut self, offline: bool) {
+        self.plan.set_offline_rendering(offline);
+    }
+
+    #[inline]
+    pub fn is_offline_rendering(&self) -> bool {
+        self.plan.is_offline_rendering()
+    }
+
+    #[inline]
+    pub fn effective_quality_tier(&self) -> QualityTier {
+        self.plan.effective_quality_tier()
+    }
+
+    #[inline]
+    pub fn quality_report(&self) -> QualityReport {
+        self.plan.quality_report()
+    }
+
+    #[inline]
+    pub fn voice_for_note_id(&self, note_id: i32) -> Option<usize> {
+        self.plan.voice_for_note_id(note_id)
+    }
+
+    #[inline]
+    pub fn record_note_on_id(&mut self, channel: u8, note: u8, note_id: i32) -> Option<usize> {
+        self.plan.record_note_on_id(channel, note, note_id)
+    }
+
+    #[inline]
+    pub fn clear_note_id(&mut self, note_id: i32) {
+        self.plan.clear_note_id(note_id);
+    }
+
+    #[inline]
+    pub fn node_voice_lane(&self, node_id: NodeId) -> Option<(NodeId, usize)> {
+        self.plan.node_voice_lane(node_id)
+    }
+
+    #[inline]
+    pub fn set_node_param_offset(&mut self, node_id: NodeId, param_id: u32, offset: f32) -> bool {
+        self.plan.set_node_param_offset(node_id, param_id, offset)
+    }
+
+    #[inline]
+    pub fn clear_node_param_offset(&mut self, node_id: NodeId, param_id: u32) -> bool {
+        self.plan.clear_node_param_offset(node_id, param_id)
+    }
+
+    #[inline]
+    pub fn clear_node_param_offsets(&mut self) {
+        self.plan.clear_node_param_offsets();
+    }
+
+    #[inline]
+    pub fn node_param_offset(&self, node_id: NodeId, param_id: u32) -> f32 {
+        self.plan.node_param_offset(node_id, param_id)
     }
 
     /// Current physical values in the same order as `host_parameters`.
@@ -570,6 +717,7 @@ impl NativeProcessor {
 
     /// Audio-thread reset of prepared signal state; host controls and assets stay loaded.
     pub fn reset_processing(&mut self) {
+        self.plan.clear_node_param_offsets();
         self.plan.reset_processing();
         self.event_scratch.clear();
     }

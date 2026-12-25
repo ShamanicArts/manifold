@@ -213,10 +213,21 @@ impl NativeProject {
             .and_then(|entry| entry.as_deref())
     }
 
-    pub(crate) fn host_parameter_display(
+    pub(crate) fn static_voice_owners(&self) -> std::collections::HashMap<u64, (u64, usize)> {
+        crate::poly_params::compute_static_voice_owners(&self.graph, &self.registry)
+    }
+
+    /// Whether `parameter` targets `poly()` per-voice lane node(s) in this project.
+    pub fn host_parameter_is_poly(&self, parameter: HostParameter) -> bool {
+        let voice_owners = self.static_voice_owners();
+        crate::poly_params::is_poly_host_parameter(&self.graph, &voice_owners, parameter)
+    }
+
+    pub(crate) fn host_parameter_display_with_owners(
         &self,
         slot: usize,
         parameter: Option<HostParameter>,
+        voice_owners: &std::collections::HashMap<u64, (u64, usize)>,
     ) -> crate::parameters::HostParameterDisplay {
         let endpoint = parameter.and_then(|p| {
             self.endpoints
@@ -277,6 +288,9 @@ impl NativeProject {
             .map(|e| e.default as f32)
             .or_else(|| parameter.map(|p| p.initial))
             .unwrap_or(0.);
+        let poly = parameter.is_some_and(|p| {
+            crate::poly_params::is_poly_host_parameter(&self.graph, voice_owners, p)
+        });
         crate::parameters::HostParameterDisplay {
             name,
             module: module.to_owned(),
@@ -284,6 +298,7 @@ impl NativeProject {
             parameter,
             default_value,
             choices,
+            poly,
         }
     }
 

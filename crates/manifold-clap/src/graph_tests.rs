@@ -1030,9 +1030,15 @@ fn dense_automation_and_wildcard_release_stay_inside_prepared_buffers() {
     let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&slots(
         &NativeProject::parse(default_graph()).unwrap(),
     ))));
-    let mut runtime =
-        *manifold_plugin_host::prepare_runtime(default_graph(), 48_000., 128, bank, (), |_| true)
-            .unwrap();
+    let mut runtime = *manifold_plugin_host::prepare_runtime(
+        default_graph(),
+        48_000.,
+        128,
+        bank,
+        ClapRuntimeExtra::new(),
+        |_| true,
+    )
+    .unwrap();
     let id = HOST_SLOT_BASE + 1;
     let points: Vec<_> = (0..1536)
         .map(|index| clap_event_param_value {
@@ -3684,6 +3690,433 @@ fn clap_presentation_snapshot_includes_node_meters_for_metered_nodes() {
         .expect("CLAP presentation must include nodeMeters for node 4");
     assert_eq!(slots.len(), 8);
     assert!(slots.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)));
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+fn poly_two_voice_project_bytes() -> Vec<u8> {
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.set_input_source(manifold_native::author::InputSource::External);
+    ws.add(10, "midi-input").unwrap();
+    ws.add_with_config(11, "voice-allocator", &[("voices", 2.0)])
+        .unwrap();
+    ws.connect(10, "out", 11, "midi").unwrap();
+
+    // Voice 0 (hard left): constant level driven by voice 0 velocity -> adsr -> gain -> panner
+    ws.add(20, "constant").unwrap();
+    ws.set_parameter(20, 0, 0.25).unwrap();
+    ws.connect(11, "velocity-1", 20, "parameter:0").unwrap();
+    ws.add(21, "adsr").unwrap();
+    ws.set_parameter(21, 0, 0.001).unwrap();
+    ws.set_parameter(21, 2, 1.0).unwrap();
+    ws.add(22, "gain").unwrap();
+    ws.set_parameter(22, 0, 1.0).unwrap();
+    ws.add(23, "panner").unwrap();
+    ws.set_parameter(23, 0, -1.0).unwrap();
+
+    ws.connect(20, "out", 21, "audio").unwrap();
+    ws.connect(11, "gate-1", 21, "parameter:4").unwrap();
+    ws.connect(21, "out", 22, "audio").unwrap();
+    ws.connect(22, "out", 23, "audio").unwrap();
+
+    // Voice 1 (hard right): constant level driven by voice 1 velocity -> adsr -> gain -> panner
+    ws.add(30, "constant").unwrap();
+    ws.set_parameter(30, 0, 0.25).unwrap();
+    ws.connect(11, "velocity-2", 30, "parameter:0").unwrap();
+    ws.add(31, "adsr").unwrap();
+    ws.set_parameter(31, 0, 0.001).unwrap();
+    ws.set_parameter(31, 2, 1.0).unwrap();
+    ws.add(32, "gain").unwrap();
+    ws.set_parameter(32, 0, 1.0).unwrap();
+    ws.add(33, "panner").unwrap();
+    ws.set_parameter(33, 0, 1.0).unwrap();
+
+    ws.connect(30, "out", 31, "audio").unwrap();
+    ws.connect(11, "gate-2", 31, "parameter:4").unwrap();
+    ws.connect(31, "out", 32, "audio").unwrap();
+    ws.connect(32, "out", 33, "audio").unwrap();
+
+    // Ganged poly() control-value fanning out to both voice gains (nodes 22 & 32).
+    ws.add(40, "control-value").unwrap();
+    ws.set_parameter(40, 0, 1.0).unwrap();
+    ws.connect(40, "out", 22, "parameter:0").unwrap();
+    ws.connect(40, "out", 32, "parameter:0").unwrap();
+
+    // Mixer + global master gain -> output.
+    ws.add_with_config(50, "mixer", &[("inputs", 2.0)]).unwrap();
+    ws.connect(23, "out", 50, "in-1").unwrap();
+    ws.connect(33, "out", 50, "in-2").unwrap();
+    ws.add(51, "gain").unwrap();
+    ws.set_parameter(51, 0, 1.0).unwrap();
+    ws.connect(50, "out", 51, "audio").unwrap();
+    ws.connect(51, "out", 3, "in").unwrap();
+
+    ws.register_parameter("/voiceGain", 40, 0, 0.0, 2.0, 1.0)
+        .unwrap();
+    ws.register_parameter("/masterGain", 51, 0, 0.0, 2.0, 1.0)
+        .unwrap();
+    ws.bind_host_slot(0, 40, 0).unwrap();
+    ws.bind_host_slot(1, 51, 0).unwrap();
+    ws.to_project_json().unwrap()
+}
+
+#[test]
+fn clap_poly_per_note_param_mod_flags_and_independent_dual_voices() {
+    struct RawEventList {
+        ptrs: Vec<*const clap_event_header>,
+    }
+    unsafe extern "C" fn list_size(list: *const clap_input_events) -> u32 {
+        unsafe { (&*((*list).ctx as *const RawEventList)).ptrs.len() as u32 }
+    }
+    unsafe extern "C" fn list_get(
+        list: *const clap_input_events,
+        index: u32,
+    ) -> *const clap_event_header {
+        unsafe { (&*((*list).ctx as *const RawEventList)).ptrs[index as usize] }
+    }
+
+    let instance = Instance::new(null(), crate::graph_descriptor());
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(poly_two_voice_project_bytes()));
+
+    // Query CLAP_EXT_PARAMS BEFORE activate(): poly slot 0 MUST advertise
+    // CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID, while global slot 1 MUST NOT.
+    let params_ext =
+        unsafe { &*(extension(plugin, CLAP_EXT_PARAMS.as_ptr()) as *const clap_plugin_params) };
+    let mut info0: clap_param_info = unsafe { std::mem::zeroed() };
+    let mut info1: clap_param_info = unsafe { std::mem::zeroed() };
+    assert!(unsafe { params_ext.get_info.unwrap()(plugin, 0, &mut info0) });
+    assert!(unsafe { params_ext.get_info.unwrap()(plugin, 1, &mut info1) });
+    assert_eq!(info0.id, HOST_SLOT_BASE);
+    assert_eq!(info1.id, HOST_SLOT_BASE + 1);
+    assert_ne!(
+        info0.flags & CLAP_PARAM_IS_MODULATABLE,
+        0,
+        "poly param must be modulatable"
+    );
+    assert_ne!(
+        info0.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID,
+        0,
+        "poly param must advertise CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID"
+    );
+    assert_ne!(
+        info1.flags & CLAP_PARAM_IS_MODULATABLE,
+        0,
+        "global param must be modulatable"
+    );
+    assert_eq!(
+        info1.flags & CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID,
+        0,
+        "global param must NOT advertise CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID"
+    );
+
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let render = |in_events: *const clap_input_events| -> (f32, f32) {
+        let mut in_l = [0.0f32; 128];
+        let mut in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 128,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events,
+            out_events: null(),
+        };
+        assert_eq!(unsafe { process(plugin, &block) }, CLAP_PROCESS_CONTINUE);
+        (out_l[127], out_r[127])
+    };
+
+    // Trigger Note A (note_id = 101) and Note B (note_id = 102) simultaneously.
+    let note_a = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_ON,
+            flags: 0,
+        },
+        note_id: 101,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        velocity: 0.25,
+    };
+    let note_b = clap_event_note {
+        header: note_a.header,
+        note_id: 102,
+        port_index: 0,
+        channel: 0,
+        key: 64,
+        velocity: 0.25,
+    };
+    let note_list_data = RawEventList {
+        ptrs: vec![&note_a.header, &note_b.header],
+    };
+    let note_list = clap_input_events {
+        ctx: &note_list_data as *const RawEventList as *mut c_void,
+        size: Some(list_size),
+        get: Some(list_get),
+    };
+    let _ = render(&note_list);
+    let mut base = (0.0f32, 0.0f32);
+    for _ in 0..24 {
+        base = render(null());
+    }
+    assert!(
+        base.0 > 0.1,
+        "expected audible Voice 0 baseline, got {:?}",
+        base
+    );
+    assert!(
+        (base.0 - base.1).abs() < 1e-3,
+        "expected matched L/R voice baselines before per-note mod, got {:?}",
+        base
+    );
+
+    // Apply independent per-note CLAP_EVENT_PARAM_MOD offsets on slot 0 (/voiceGain, range [0, 2]):
+    // Note A (+0.25 normalized => +0.5 physical -> 1.5x), Note B (-0.15 normalized => -0.3 physical -> 0.7x).
+    let mod_a = clap_event_param_mod {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_mod>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_MOD,
+            flags: 0,
+        },
+        param_id: HOST_SLOT_BASE,
+        cookie: null_mut(),
+        note_id: 101,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        amount: 0.25,
+    };
+    let mod_b = clap_event_param_mod {
+        header: mod_a.header,
+        param_id: HOST_SLOT_BASE,
+        cookie: null_mut(),
+        note_id: 102,
+        port_index: 0,
+        channel: 0,
+        key: 64,
+        amount: -0.15,
+    };
+    let mod_list_data = RawEventList {
+        ptrs: vec![&mod_a.header, &mod_b.header],
+    };
+    let mod_list = clap_input_events {
+        ctx: &mod_list_data as *const RawEventList as *mut c_void,
+        size: Some(list_size),
+        get: Some(list_get),
+    };
+    callback_heap::measure(|| {
+        let _ = render(&mod_list);
+    });
+    let mut modulated = (0.0f32, 0.0f32);
+    for _ in 0..48 {
+        modulated = callback_heap::measure(|| render(null()));
+    }
+
+    // Verify independent per-voice offsets, untouched global param_mod & base value, and distinct L/R audio.
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    assert!((runtime.prepared.processor.node_param_offset(22, 0) - 0.5).abs() < 1e-5);
+    assert!((runtime.prepared.processor.node_param_offset(32, 0) - (-0.3)).abs() < 1e-5);
+    let slot0_idx = runtime.slot_indices[&0].unwrap();
+    assert_eq!(runtime.param_mod[slot0_idx], 0.0);
+    let mut host_base = 0.0f64;
+    assert!(unsafe { params_ext.get_value.unwrap()(plugin, HOST_SLOT_BASE, &mut host_base) });
+    assert!(
+        (host_base - 0.5).abs() < 1e-6,
+        "base value must stay untouched"
+    );
+    assert!(
+        (modulated.0 - base.0 * 1.5).abs() < 0.01,
+        "Voice 0 (L) expected ~{}, got {}",
+        base.0 * 1.5,
+        modulated.0
+    );
+    assert!(
+        (modulated.1 - base.1 * 0.7).abs() < 0.01,
+        "Voice 1 (R) expected ~{}, got {}",
+        base.1 * 0.7,
+        modulated.1
+    );
+
+    // Choking Note A clears only Voice 0's offset, leaving Note B's offset intact.
+    let choke_a = clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_CHOKE,
+            flags: 0,
+        },
+        note_id: 101,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        velocity: 0.0,
+    };
+    let choke_list_data = RawEventList {
+        ptrs: vec![&choke_a.header],
+    };
+    let choke_list = clap_input_events {
+        ctx: &choke_list_data as *const RawEventList as *mut c_void,
+        size: Some(list_size),
+        get: Some(list_get),
+    };
+    callback_heap::measure(|| {
+        let _ = render(&choke_list);
+    });
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    assert_eq!(runtime.prepared.processor.node_param_offset(22, 0), 0.0);
+    assert!((runtime.prepared.processor.node_param_offset(32, 0) - (-0.3)).abs() < 1e-5);
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality() {
+    use manifold_plugin_host::editor::EditorRequest;
+    use manifold_plugin_host::{NetworkConfig, QualityMode, QualityTier};
+
+    let instance = Instance::new(null(), crate::graph_descriptor());
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(poly_two_voice_project_bytes()));
+
+    // Default presentation snapshot exposes network (active: false) and quality (mode: "auto").
+    let initial_pres = instance.presentation().expect("initial CLAP presentation");
+    assert_eq!(initial_pres["network"]["active"], false);
+    assert_eq!(initial_pres["quality"]["mode"], "auto");
+    assert_eq!(initial_pres["quality"]["offline"], false);
+
+    // CLAP_EXT_RENDER reports non-hard-realtime and toggles offline mode cleanly.
+    let render_ptr = unsafe { extension(plugin, CLAP_EXT_RENDER.as_ptr()) };
+    assert!(!render_ptr.is_null(), "CLAP_EXT_RENDER must be exposed");
+    let render_ext = unsafe { &*(render_ptr as *const clap_plugin_render) };
+    assert!(!unsafe { render_ext.has_hard_realtime_requirement.unwrap()(plugin) });
+
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let render_one = || {
+        let mut in_l = [0.0f32; 128];
+        let mut in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+        let in_buf = clap_audio_buffer {
+            data32: in_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut out_buf = clap_audio_buffer {
+            data32: out_ptrs.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let block = clap_process {
+            steady_time: 0,
+            frames_count: 128,
+            transport: null(),
+            audio_inputs: &in_buf,
+            audio_outputs: &mut out_buf,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: null(),
+            out_events: null(),
+        };
+        assert_eq!(unsafe { process(plugin, &block) }, CLAP_PROCESS_CONTINUE);
+    };
+
+    // Simulate overload degradation (tier 2 => Eco in realtime Auto).
+    {
+        let runtime = unsafe { &mut *instance.current.load(Ordering::Acquire) };
+        runtime.prepared.processor.plan_mut().set_overload_tier(2);
+    }
+    callback_heap::measure(render_one);
+    assert_eq!(instance.effective_quality_tier(), QualityTier::Eco);
+
+    // Switching CLAP_EXT_RENDER to CLAP_RENDER_OFFLINE forces Studio in Auto mode.
+    assert!(unsafe { render_ext.set.unwrap()(plugin, CLAP_RENDER_OFFLINE) });
+    callback_heap::measure(render_one);
+    assert_eq!(instance.effective_quality_tier(), QualityTier::Studio);
+    let runtime = unsafe { &*instance.current.load(Ordering::Acquire) };
+    let report = runtime.prepared.processor.quality_report();
+    assert!(report.offline);
+    assert_eq!(report.effective_tier, QualityTier::Studio);
+    let offline_pres = instance.presentation().expect("offline CLAP presentation");
+    assert_eq!(offline_pres["quality"]["mode"], "auto");
+    assert_eq!(offline_pres["quality"]["effectiveTier"], "studio");
+    assert_eq!(offline_pres["quality"]["offline"], true);
+
+    // Editor IPC QualitySetMode updates host & processor cleanly.
+    assert!(unsafe { render_ext.set.unwrap()(plugin, CLAP_RENDER_REALTIME) });
+    crate::graph_gui::handle(&instance, EditorRequest::QualitySetMode(QualityMode::Live));
+    unsafe { main_thread(plugin) };
+    callback_heap::measure(render_one);
+    assert_eq!(instance.quality_mode(), QualityMode::Live);
+    assert_eq!(instance.effective_quality_tier(), QualityTier::Live);
+    let live_pres = instance.presentation().expect("live CLAP presentation");
+    assert_eq!(live_pres["quality"]["mode"], "live");
+    assert_eq!(live_pres["quality"]["effectiveTier"], "live");
+
+    // Editor IPC NetworkConfigure enables and cleanly disables the opt-in bridge.
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::NetworkConfigure(NetworkConfig {
+            osc_enabled: true,
+            osc_port: 0,
+            ..Default::default()
+        }),
+    );
+    unsafe { main_thread(plugin) };
+    let net_on_pres = instance.presentation().expect("network-on presentation");
+    assert_eq!(net_on_pres["network"]["active"], true);
+    assert!(net_on_pres["network"]["oscPort"].as_u64().unwrap_or(0) > 0);
+
+    crate::graph_gui::handle(&instance, EditorRequest::NetworkStatus);
+    crate::graph_gui::handle(
+        &instance,
+        EditorRequest::NetworkConfigure(NetworkConfig::default()),
+    );
+    unsafe { main_thread(plugin) };
+    let net_off_pres = instance.presentation().expect("network-off presentation");
+    assert_eq!(net_off_pres["network"]["active"], false);
 
     unsafe {
         stop(plugin);

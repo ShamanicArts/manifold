@@ -219,6 +219,20 @@ impl GuiState {
                 EditorRequest::ResourceUpload(Err(reason)) => {
                     self.link.status(&format!("Resource unchanged: {reason}."));
                 }
+                EditorRequest::NetworkConfigure(cfg) => {
+                    let status = instance.set_network_config(cfg);
+                    let _ = self.link.network_status(&status);
+                    self.refresh.store(true, Ordering::Release);
+                }
+                EditorRequest::NetworkStatus => {
+                    let status = instance.network_status();
+                    let _ = self.link.network_status(&status);
+                }
+                EditorRequest::QualitySetMode(mode) => {
+                    instance.set_quality_mode(mode);
+                    let _ = self.link.quality_status(&instance.quality_status_json());
+                    self.refresh.store(true, Ordering::Release);
+                }
                 _ => {}
             }
         }
@@ -469,7 +483,10 @@ pub(crate) fn handle(instance: &Instance, request: EditorRequest) {
         | EditorRequest::ModRouteRemove { .. }
         | EditorRequest::ModRoutesClear
         | EditorRequest::PresetApply { .. }
-        | EditorRequest::ResourceUpload(_)) => gui.submit(instance.host, action),
+        | EditorRequest::ResourceUpload(_)
+        | EditorRequest::NetworkConfigure(_)
+        | EditorRequest::NetworkStatus
+        | EditorRequest::QualitySetMode(_)) => gui.submit(instance.host, action),
     }
 }
 

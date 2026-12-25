@@ -316,6 +316,11 @@ impl NativeProject {
         processor.current_parameter_values =
             self.host_parameters.iter().map(|p| p.initial).collect();
         processor.host_parameters = self.host_parameters;
+        processor.poly_params = crate::poly_params::PolyParamTable::build(
+            &self.graph,
+            &processor.plan,
+            &processor.host_parameters,
+        );
         for &(node, _) in &loop_specs {
             processor.refresh_loop_parameter_values(node.into());
         }

@@ -3410,3 +3410,172 @@ fn program_selector_survives_component_recall_without_reapplying_the_preset() {
         check(save(&reopened), 0.);
     }
 }
+
+#[test]
+fn vst3_offline_setup_forces_studio_and_network_quality_ipc_snapshots() {
+    use manifold_plugin_host::{NetworkConfig, QualityMode, QualityTier};
+
+    struct MutableMessage {
+        id: Mutex<CString>,
+        attributes: ComPtr<IAttributeList>,
+    }
+    impl Class for MutableMessage {
+        type Interfaces = (IMessage,);
+    }
+    impl IMessageTrait for MutableMessage {
+        unsafe fn getMessageID(&self) -> FIDString {
+            self.id.lock().unwrap().as_ptr()
+        }
+        unsafe fn setMessageID(&self, id: FIDString) {
+            if !id.is_null() {
+                let s = unsafe { CStr::from_ptr(id) }.to_owned();
+                *self.id.lock().unwrap() = s;
+            }
+        }
+        unsafe fn getAttributes(&self) -> *mut IAttributeList {
+            self.attributes.as_ptr()
+        }
+    }
+
+    struct TestHostApp;
+    impl Class for TestHostApp {
+        type Interfaces = (IHostApplication,);
+    }
+    impl IHostApplicationTrait for TestHostApp {
+        unsafe fn getName(&self, _name: *mut String128) -> tresult {
+            kResultOk
+        }
+        unsafe fn createInstance(
+            &self,
+            _cid: *mut TUID,
+            _iid: *mut TUID,
+            obj: *mut *mut std::ffi::c_void,
+        ) -> tresult {
+            if obj.is_null() {
+                return kInvalidArgument;
+            }
+            let attributes = ComWrapper::new(CaptureAttributes(Mutex::new(BTreeMap::new())))
+                .to_com_ptr::<IAttributeList>()
+                .unwrap();
+            let msg = ComWrapper::new(MutableMessage {
+                id: Mutex::new(CString::new("").unwrap()),
+                attributes,
+            })
+            .to_com_ptr::<IMessage>()
+            .unwrap();
+            unsafe { *obj = msg.into_raw() as *mut std::ffi::c_void };
+            kResultOk
+        }
+    }
+
+    let processor = ComWrapper::new(GraphProcessor::new());
+    let controller = ComWrapper::new(GraphController::new());
+    let host_app = ComWrapper::new(TestHostApp)
+        .to_com_ptr::<IHostApplication>()
+        .unwrap();
+    let proc_cp = processor.to_com_ptr::<IConnectionPoint>().unwrap();
+    let ctrl_cp = controller.to_com_ptr::<IConnectionPoint>().unwrap();
+    assert_eq!(
+        unsafe { controller.initialize(host_app.as_ptr().cast()) },
+        kResultOk
+    );
+    assert_eq!(unsafe { controller.connect(proc_cp.as_ptr()) }, kResultOk);
+    assert_eq!(unsafe { processor.connect(ctrl_cp.as_ptr()) }, kResultOk);
+
+    // Default snapshot must include network (active: false) and quality (mode: "auto").
+    let default_snap = controller.shared.snapshot().expect("VST3 default snapshot");
+    assert_eq!(default_snap["network"]["active"], false);
+    assert_eq!(default_snap["quality"]["mode"], "auto");
+    assert_eq!(default_snap["quality"]["offline"], false);
+
+    // Realtime setupProcessing with overload tier 2 resolves Auto -> Eco.
+    let mut rt_setup = ProcessSetup {
+        processMode: ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(
+        unsafe { processor.setupProcessing(&mut rt_setup) },
+        kResultOk
+    );
+    assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
+    {
+        let rt = unsafe { &mut *processor.current.load(Ordering::Acquire) };
+        rt.prepared.processor.plan_mut().set_overload_tier(2);
+    }
+    callback_heap::measure(|| render_package_block(&processor));
+    assert_eq!(processor.effective_quality_tier(), QualityTier::Eco);
+    assert_eq!(unsafe { processor.setActive(0) }, kResultOk);
+
+    // Offline setupProcessing (kOffline == 2) forces QualityTier::Studio in Auto mode!
+    let mut offline_setup = ProcessSetup {
+        processMode: ProcessModes_::kOffline as i32,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(
+        unsafe { processor.setupProcessing(&mut offline_setup) },
+        kResultOk
+    );
+    assert!(processor.is_offline_rendering());
+    assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
+    {
+        let rt = unsafe { &mut *processor.current.load(Ordering::Acquire) };
+        rt.prepared.processor.plan_mut().set_overload_tier(2);
+    }
+    callback_heap::measure(|| render_package_block(&processor));
+    assert_eq!(processor.effective_quality_tier(), QualityTier::Studio);
+    let rt = unsafe { &*processor.current.load(Ordering::Acquire) };
+    let report = rt.prepared.processor.quality_report();
+    assert!(report.offline);
+    assert_eq!(report.effective_tier, QualityTier::Studio);
+
+    let offline_snap = controller.shared.snapshot().expect("VST3 offline snapshot");
+    assert_eq!(offline_snap["quality"]["mode"], "auto");
+    assert_eq!(offline_snap["quality"]["effectiveTier"], "studio");
+    assert_eq!(offline_snap["quality"]["offline"], true);
+
+    // QualitySetMode over controller -> processor IConnectionPoint IPC.
+    let qual = controller
+        .shared
+        .quality_set_mode(QualityMode::Eco)
+        .expect("quality_set_mode Eco");
+    assert_eq!(qual["mode"], "eco");
+    callback_heap::measure(|| render_package_block(&processor));
+    assert_eq!(processor.quality_mode(), QualityMode::Eco);
+    assert_eq!(processor.effective_quality_tier(), QualityTier::Eco);
+
+    // NetworkConfigure & NetworkStatus over controller -> processor IConnectionPoint IPC.
+    let enabled = controller
+        .shared
+        .network_configure(&NetworkConfig {
+            osc_enabled: true,
+            osc_port: 0,
+            ..Default::default()
+        })
+        .expect("network_configure enable");
+    assert!(enabled.active);
+    assert!(enabled.osc_port > 0);
+    let polled = controller.shared.network_status().expect("network_status");
+    assert!(polled.active);
+    assert_eq!(polled.osc_port, enabled.osc_port);
+    let net_snap = controller.shared.snapshot().expect("VST3 network snapshot");
+    assert_eq!(net_snap["network"]["active"], true);
+
+    let disabled = controller
+        .shared
+        .network_configure(&NetworkConfig::default())
+        .expect("network_configure disable");
+    assert!(!disabled.active);
+    let off_snap = controller
+        .shared
+        .snapshot()
+        .expect("VST3 network-off snapshot");
+    assert_eq!(off_snap["network"]["active"], false);
+
+    assert_eq!(unsafe { processor.setActive(0) }, kResultOk);
+    assert_eq!(unsafe { controller.terminate() }, kResultOk);
+    assert_eq!(unsafe { processor.terminate() }, kResultOk);
+}

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use manifold_native::parameters::{HOST_SLOT_BASE, HostParameterDisplay, host_parameter_displays};
 use manifold_native::project::NativeProject;
+use manifold_plugin_host::{NetworkConfig, NetworkStatus, QualityMode};
 use manifold_project_js::package::ProjectPackage;
 use vst3::{Class, ComPtr, ComRef, Steinberg::Vst::*, Steinberg::*, uid};
 
@@ -64,6 +65,27 @@ struct ControllerParameters {
     normalized: BTreeMap<usize, f64>,
     defaults: BTreeMap<usize, f64>,
     displays: BTreeMap<usize, HostParameterDisplay>,
+}
+
+#[derive(Default)]
+pub(crate) struct ProcessorTelemetry {
+    pub analysis: Option<serde_json::Value>,
+    pub mod_telemetry: Option<serde_json::Value>,
+    pub node_meters: Option<serde_json::Value>,
+    pub network: Option<serde_json::Value>,
+    pub quality: Option<serde_json::Value>,
+}
+
+fn network_status_from_json(value: &serde_json::Value) -> Option<NetworkStatus> {
+    Some(NetworkStatus {
+        active: value["active"].as_bool()?,
+        osc_port: u16::try_from(value["oscPort"].as_u64()?).ok()?,
+        osc_query_url: value["oscQueryUrl"].as_str().map(str::to_owned),
+        link_peers: value["linkPeers"].as_u64()? as usize,
+        link_tempo: value["linkTempo"].as_f64(),
+        param_count: value["paramCount"].as_u64()? as usize,
+        error: value["error"].as_str().map(str::to_owned),
+    })
 }
 
 impl GraphShared {
@@ -702,21 +724,15 @@ impl GraphShared {
         }
     }
 
-    pub fn fetch_analysis_and_mod_telemetry(
-        &self,
-    ) -> (
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-    ) {
+    pub fn fetch_processor_telemetry(&self) -> ProcessorTelemetry {
         let Ok((message, peer)) = self.capture_message(c"manifold.graph.analysis.v1") else {
-            return (None, None, None);
+            return ProcessorTelemetry::default();
         };
         let Some(attributes) = (unsafe { ComRef::from_raw(message.getAttributes()) }) else {
-            return (None, None, None);
+            return ProcessorTelemetry::default();
         };
         if unsafe { peer.notify(message.as_ptr()) } != kResultOk {
-            return (None, None, None);
+            return ProcessorTelemetry::default();
         }
         let read_json = |key: &std::ffi::CStr| -> Option<serde_json::Value> {
             let mut data: *const c_void = std::ptr::null();
@@ -730,11 +746,54 @@ impl GraphShared {
             let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
             serde_json::from_slice(bytes).ok()
         };
-        (
-            read_json(c"analysis"),
-            read_json(c"modTelemetry"),
-            read_json(c"nodeMeters"),
-        )
+        ProcessorTelemetry {
+            analysis: read_json(c"analysis"),
+            mod_telemetry: read_json(c"modTelemetry"),
+            node_meters: read_json(c"nodeMeters"),
+            network: read_json(c"network"),
+            quality: read_json(c"quality"),
+        }
+    }
+
+    pub fn network_configure(&self, config: &NetworkConfig) -> Result<NetworkStatus, &'static str> {
+        let bytes = serde_json::to_vec(&config.to_json()).map_err(|_| "invalid network config")?;
+        let reply = self.script_message(
+            c"manifold.graph.network.configure.v1",
+            c"config",
+            &bytes,
+            c"network",
+        )?;
+        let value = serde_json::from_slice::<serde_json::Value>(&reply)
+            .map_err(|_| "invalid network status reply")?;
+        let status = network_status_from_json(&value).ok_or("malformed network status reply")?;
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(status)
+    }
+
+    pub fn network_status(&self) -> Result<NetworkStatus, &'static str> {
+        let reply = self.script_message(
+            c"manifold.graph.network.status.v1",
+            c"unused",
+            &[],
+            c"network",
+        )?;
+        let value = serde_json::from_slice::<serde_json::Value>(&reply)
+            .map_err(|_| "invalid network status reply")?;
+        network_status_from_json(&value).ok_or("malformed network status reply")
+    }
+
+    pub fn quality_set_mode(&self, mode: QualityMode) -> Result<serde_json::Value, &'static str> {
+        let payload = [mode.as_u8()];
+        let reply = self.script_message(
+            c"manifold.graph.quality.set.v1",
+            c"mode",
+            &payload,
+            c"quality",
+        )?;
+        let value = serde_json::from_slice::<serde_json::Value>(&reply)
+            .map_err(|_| "invalid quality status reply")?;
+        self.version.fetch_add(1, Ordering::Release);
+        Ok(value)
     }
 
     pub fn mod_route_set(
@@ -962,16 +1021,26 @@ impl GraphShared {
         for item in presentation["controls"].as_array_mut()? {
             item["normalized"] = serde_json::Value::from(self.value(item["id"].as_u64()? as u32));
         }
-        let (analysis, mod_telemetry, node_meters) = self.fetch_analysis_and_mod_telemetry();
-        if let Some(analysis) = analysis {
+        let telemetry = self.fetch_processor_telemetry();
+        if let Some(analysis) = telemetry.analysis {
             presentation["analysis"] = analysis;
         }
-        if let Some(mod_telemetry) = mod_telemetry {
+        if let Some(mod_telemetry) = telemetry.mod_telemetry {
             presentation["modTelemetry"] = mod_telemetry;
         }
-        if let Some(node_meters) = node_meters {
+        if let Some(node_meters) = telemetry.node_meters {
             presentation["nodeMeters"] = node_meters;
         }
+        presentation["network"] = telemetry
+            .network
+            .unwrap_or_else(|| NetworkStatus::default().to_json());
+        presentation["quality"] = telemetry.quality.unwrap_or_else(|| {
+            serde_json::json!({
+                "mode": "auto",
+                "effectiveTier": "studio",
+                "offline": false,
+            })
+        });
         Some(presentation)
     }
 }
