@@ -51,6 +51,24 @@ const MOD_BASE_WORD = TAP_BASE_WORD + TAP_SLOT_COUNT * TAP_SLOT_WORDS;
 const TELEMETRY_ACTIVE_WINDOW_BLOCKS = 180;
 const TELEMETRY_PUBLISH_STRIDE = 4;
 
+// PC-061: Rolling-window CPU telemetry, hysteresis overload controller, and output sanitizer.
+const CPU_WINDOW_SIZE = 32;
+const OVERLOAD_TIER1_LOAD = 0.85;
+const OVERLOAD_TIER2_LOAD = 0.98;
+const OVERLOAD_RECOVERY_LOAD = 0.6;
+const OVERLOAD_TIER1_BLOCKS = 8;
+const OVERLOAD_TIER2_BLOCKS = 6;
+const OVERLOAD_RECOVERY_MS = 750;
+const OUTPUT_SANITIZE_LIMIT = 16.0;
+
+/** Zero non-finite samples (NaN / ±Infinity) and clamp extreme finite runaways to ±16.0. */
+function sanitizeOutputSample(sample) {
+  if (sample >= -OUTPUT_SANITIZE_LIMIT && sample <= OUTPUT_SANITIZE_LIMIT) return sample;
+  if (sample > OUTPUT_SANITIZE_LIMIT && sample !== Infinity) return OUTPUT_SANITIZE_LIMIT;
+  if (sample < -OUTPUT_SANITIZE_LIMIT && sample !== -Infinity) return -OUTPUT_SANITIZE_LIMIT;
+  return 0.0;
+}
+
 let multiMemModuleUnshared = undefined;
 let multiMemModuleShared = undefined;
 function makeMultiMemCopier(coreMem, modMem) {
@@ -538,6 +556,15 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < this.deglitchLen; i++) {
       this.deglitchRamp[i] = 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (this.deglitchLen + 1)));
     }
+    this.cpuWindowMs = new Float64Array(CPU_WINDOW_SIZE);
+    this.cpuWindowIndex = 0;
+    this.cpuWindowCount = 0;
+    this.overloadLevel = 0;
+    this.overloadEvents = 0;
+    this.overloadTier1Streak = 0;
+    this.overloadTier2Streak = 0;
+    this.overloadRecoveryStreak = 0;
+    this.overloadManualTier = -1;
     this.nodeModules = new PreparedNodeModules();
     this.nodeModules.bind(this.memory);
     this.wasm = null;
@@ -612,6 +639,21 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           }
           if (data.requestId !== undefined) {
             this.port.postMessage({ type: 'idle-sleep-updated', requestId: data.requestId });
+          }
+        } else if (data.type === 'reset-cpu-telemetry') {
+          this.resetCpuTelemetry();
+          if (data.requestId !== undefined) {
+            this.port.postMessage({ type: 'cpu-telemetry-reset', requestId: data.requestId });
+          }
+        } else if (data.type === 'set-overload-tier') {
+          this.setOverloadTier(data.tier);
+          if (data.requestId !== undefined) {
+            this.port.postMessage({
+              type: 'overload-tier-updated',
+              requestId: data.requestId,
+              tier: this.overloadLevel,
+              manual: this.overloadManualTier >= 0,
+            });
           }
         } else if (data.type === 'release-nodes') {
           for (const handle of data.handles) this.nodeModules.release(handle);
@@ -1349,6 +1391,164 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     }
     Atomics.store(active.parameterControl, 0, sequence);
   }
+  applyOverloadTier(handle, tier) {
+    if (
+      handle &&
+      this.wasm &&
+      typeof this.wasm.manifold_prepared_set_overload_tier === 'function'
+    ) {
+      this.wasm.manifold_prepared_set_overload_tier(handle, tier);
+    }
+  }
+  resetOverloadState(resetEvents) {
+    this.cpuWindowMs.fill(0);
+    this.cpuWindowIndex = 0;
+    this.cpuWindowCount = 0;
+    this.overloadTier1Streak = 0;
+    this.overloadTier2Streak = 0;
+    this.overloadRecoveryStreak = 0;
+    if (resetEvents) {
+      this.overloadManualTier = -1;
+      this.overloadEvents = 0;
+      this.overloadLevel = 0;
+    } else if (this.overloadManualTier >= 0) {
+      this.overloadLevel = this.overloadManualTier;
+    } else {
+      this.overloadLevel = 0;
+    }
+    if (this.control && this.control.length >= 32) {
+      Atomics.store(this.control, 28, 0);
+      Atomics.store(this.control, 29, 0);
+      Atomics.store(this.control, 30, this.overloadLevel);
+      if (resetEvents) Atomics.store(this.control, 31, 0);
+    }
+  }
+  resetCpuTelemetry() {
+    this.resetOverloadState(true);
+    if (this.control && this.control.length >= 28) {
+      Atomics.store(this.control, 24, 0);
+      Atomics.store(this.control, 25, 0);
+      Atomics.store(this.control, 26, 0);
+    }
+    if (this.active) this.applyOverloadTier(this.active.handle, 0);
+    if (this.pending) this.applyOverloadTier(this.pending.handle, 0);
+  }
+  setOverloadTier(tier) {
+    if (tier === null || tier === undefined || tier === -1 || tier === 'auto') {
+      this.overloadManualTier = -1;
+      this.overloadTier1Streak = 0;
+      this.overloadTier2Streak = 0;
+      this.overloadRecoveryStreak = 0;
+      return;
+    }
+    const clamped = tier <= 0 ? 0 : tier >= 2 ? 2 : 1;
+    const prev = this.overloadLevel;
+    this.overloadManualTier = clamped;
+    this.overloadTier1Streak = 0;
+    this.overloadTier2Streak = 0;
+    this.overloadRecoveryStreak = 0;
+    if (clamped > prev) this.overloadEvents = (this.overloadEvents + 1) | 0;
+    this.overloadLevel = clamped;
+    if (this.control && this.control.length >= 32) {
+      Atomics.store(this.control, 30, clamped);
+      Atomics.store(this.control, 31, this.overloadEvents);
+    }
+    if (this.active) this.applyOverloadTier(this.active.handle, clamped);
+    if (this.pending) this.applyOverloadTier(this.pending.handle, clamped);
+  }
+  updateCpuTelemetry(handle, elapsedMs, sr, frames) {
+    const budgetUs = (frames / sr) * 1_000_000;
+    const quantumUs = Math.min(0x7fffffff, Math.max(1, Math.round(budgetUs)));
+    const elapsedUs = Math.min(0x7fffffff, Math.max(0, Math.round(elapsedMs * 1000)));
+    if (this.control && this.control.length >= 28) {
+      Atomics.store(this.control, 24, elapsedUs);
+      if (elapsedUs > Atomics.load(this.control, 25)) {
+        Atomics.store(this.control, 25, elapsedUs);
+      }
+      if (elapsedUs > quantumUs) {
+        Atomics.add(this.control, 26, 1);
+      }
+      Atomics.store(this.control, 27, quantumUs);
+    }
+
+    const win = this.cpuWindowMs;
+    win[this.cpuWindowIndex] = elapsedMs;
+    this.cpuWindowIndex = (this.cpuWindowIndex + 1) % CPU_WINDOW_SIZE;
+    if (this.cpuWindowCount < CPU_WINDOW_SIZE) this.cpuWindowCount++;
+    const count = this.cpuWindowCount;
+    let sumMs = 0;
+    for (let i = 0; i < count; i++) sumMs += win[i];
+    const avgBlockUsFloat = (sumMs / count) * 1000;
+    const avgBlockUs = Math.min(0x7fffffff, Math.max(0, Math.round(avgBlockUsFloat)));
+    const avgCpuLoad = budgetUs > 0 ? avgBlockUsFloat / budgetUs : 0;
+
+    const prevLevel = this.overloadLevel;
+    let nextLevel = prevLevel;
+    if (this.overloadManualTier >= 0) {
+      nextLevel = this.overloadManualTier;
+    } else {
+      const recoveryBlocks = Math.max(
+        1,
+        Math.round((OVERLOAD_RECOVERY_MS / 1000) * (sr / Math.max(1, frames))),
+      );
+      if (avgCpuLoad > OVERLOAD_TIER2_LOAD) {
+        this.overloadTier2Streak++;
+        this.overloadTier1Streak++;
+        this.overloadRecoveryStreak = 0;
+      } else if (avgCpuLoad > OVERLOAD_TIER1_LOAD) {
+        this.overloadTier2Streak = 0;
+        this.overloadTier1Streak++;
+        this.overloadRecoveryStreak = 0;
+      } else if (avgCpuLoad < OVERLOAD_RECOVERY_LOAD) {
+        this.overloadTier2Streak = 0;
+        this.overloadTier1Streak = 0;
+        if (prevLevel > 0) this.overloadRecoveryStreak++;
+        else this.overloadRecoveryStreak = 0;
+      } else {
+        this.overloadTier2Streak = 0;
+        this.overloadTier1Streak = 0;
+        this.overloadRecoveryStreak = 0;
+      }
+
+      if (prevLevel === 0) {
+        if (this.overloadTier1Streak >= OVERLOAD_TIER1_BLOCKS) {
+          nextLevel = 1;
+          this.overloadTier1Streak = 0;
+          this.overloadTier2Streak = 0;
+          this.overloadRecoveryStreak = 0;
+        }
+      } else if (prevLevel === 1) {
+        if (this.overloadTier2Streak >= OVERLOAD_TIER2_BLOCKS) {
+          nextLevel = 2;
+          this.overloadTier1Streak = 0;
+          this.overloadTier2Streak = 0;
+          this.overloadRecoveryStreak = 0;
+        } else if (this.overloadRecoveryStreak >= recoveryBlocks) {
+          nextLevel = 0;
+          this.overloadRecoveryStreak = 0;
+        }
+      } else if (prevLevel >= 2) {
+        if (this.overloadRecoveryStreak >= recoveryBlocks) {
+          nextLevel = 1;
+          this.overloadRecoveryStreak = 0;
+        }
+      }
+    }
+
+    if (nextLevel !== prevLevel) {
+      if (nextLevel > prevLevel) this.overloadEvents = (this.overloadEvents + 1) | 0;
+      this.overloadLevel = nextLevel;
+      this.applyOverloadTier(handle, nextLevel);
+    }
+
+    if (this.control && this.control.length >= 32) {
+      const loadMilli = Math.min(0x7fffffff, Math.max(0, Math.round(avgCpuLoad * 10000)));
+      Atomics.store(this.control, 28, avgBlockUs);
+      Atomics.store(this.control, 29, loadMilli);
+      Atomics.store(this.control, 30, this.overloadLevel);
+      Atomics.store(this.control, 31, this.overloadEvents);
+    }
+  }
   publishPending() {
     if (!this.pending) return;
     const previous = this.active;
@@ -1360,6 +1560,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     this.pending = null;
     this.deglitchArmed = Boolean(previous);
     this.deglitchPos = 0;
+    this.resetOverloadState(false);
+    this.applyOverloadTier(next.handle, this.overloadLevel);
     this.publishParameters(next);
     Atomics.store(this.control, 2, previous?.handle ?? 0);
     Atomics.store(this.control, 4, transferred);
@@ -1579,19 +1781,9 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       const t0 = nowMs();
       const succeeded =
         !invalidIo && this.wasm.manifold_prepared_process(active.handle, frames) === 1;
-      if (this.control && this.control.length >= 28) {
-        const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
-        const elapsedUs = Math.max(0, Math.round((nowMs() - t0) * 1000));
-        const quantumUs = Math.max(1, Math.round((frames / sr) * 1_000_000));
-        Atomics.store(this.control, 24, elapsedUs);
-        if (elapsedUs > Atomics.load(this.control, 25)) {
-          Atomics.store(this.control, 25, elapsedUs);
-        }
-        if (elapsedUs > quantumUs) {
-          Atomics.add(this.control, 26, 1);
-        }
-        Atomics.store(this.control, 27, quantumUs);
-      }
+      const elapsedMs = Math.max(0, nowMs() - t0);
+      const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
+      this.updateCpuTelemetry(active.handle, elapsedMs, sr, frames);
       if (succeeded && this.transport.valid) {
         const t = this.transport;
         if (t.playing) {
@@ -1625,7 +1817,8 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           for (let bus = 0; bus < outputs.length; bus++) {
             for (let channel = 0; channel < outputs[bus].length; channel++) {
               if (flatCh < this.swapMaxChannels) {
-                const delta = this.lastOut[flatCh] - active.output[offset];
+                const first = sanitizeOutputSample(active.output[offset]);
+                const delta = this.lastOut[flatCh] - first;
                 if (Math.abs(delta) > 1e-4) {
                   this.deglitchDelta[flatCh] = delta;
                   anyDelta = true;
@@ -1651,15 +1844,17 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
               const delta = this.deglitchDelta[flatCh];
               const rampFrames = frames < rampRemaining ? frames : rampRemaining;
               for (let frame = 0; frame < rampFrames; frame++) {
-                dst[frame] =
-                  active.output[offset + frame] + delta * this.deglitchRamp[rampStart + frame];
+                dst[frame] = sanitizeOutputSample(
+                  active.output[offset + frame] + delta * this.deglitchRamp[rampStart + frame],
+                );
               }
               for (let frame = rampFrames; frame < frames; frame++) {
-                dst[frame] = active.output[offset + frame];
+                dst[frame] = sanitizeOutputSample(active.output[offset + frame]);
               }
             } else {
-              for (let frame = 0; frame < frames; frame++)
-                dst[frame] = active.output[offset + frame];
+              for (let frame = 0; frame < frames; frame++) {
+                dst[frame] = sanitizeOutputSample(active.output[offset + frame]);
+              }
             }
             if (flatCh < this.swapMaxChannels && frames > 0) {
               this.lastOut[flatCh] = dst[frames - 1];

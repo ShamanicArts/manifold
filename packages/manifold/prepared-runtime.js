@@ -297,6 +297,8 @@ export class PreparedGraphRuntime {
     this.current = null;
     this.pendingPublication = null;
     this.commandTail = Promise.resolve();
+    // Control SAB (32 Int32 words): 0..17 graph/event counters, 18..23 transport seqlock,
+    // 24..27 instantaneous CPU/overrun telemetry, 28..31 rolling avg CPU & overload state.
     this.control = new Int32Array(new SharedArrayBuffer(32 * 4));
     this.transportScratchF64 = new Float64Array(1);
     this.transportScratchI32 = new Int32Array(this.transportScratchF64.buffer);
@@ -363,6 +365,10 @@ export class PreparedGraphRuntime {
         overrunCount: 0,
         quantumUs: fallbackQuantumUs,
         cpuLoad: 0,
+        avgBlockUs: 0,
+        avgCpuLoad: 0,
+        overloadLevel: 0,
+        overloadEvents: 0,
       };
     }
     const lastBlockUs = Atomics.load(this.control, 24);
@@ -372,7 +378,40 @@ export class PreparedGraphRuntime {
     const overrunCount = Atomics.load(this.control, 26);
     const quantumUs = Atomics.load(this.control, 27) || fallbackQuantumUs;
     const cpuLoad = quantumUs > 0 ? lastBlockUs / quantumUs : 0;
-    return { lastBlockUs, peakBlockUs, overrunCount, quantumUs, cpuLoad };
+    const hasRolling = this.control.length >= 32;
+    const avgBlockUs = hasRolling ? Atomics.load(this.control, 28) : 0;
+    const avgCpuLoad = hasRolling ? Atomics.load(this.control, 29) / 10000 : 0;
+    const rawLevel = hasRolling ? Atomics.load(this.control, 30) : 0;
+    const overloadLevel = rawLevel === 1 ? 1 : rawLevel >= 2 ? 2 : 0;
+    const overloadEvents = hasRolling ? Atomics.load(this.control, 31) : 0;
+    return {
+      lastBlockUs,
+      peakBlockUs,
+      overrunCount,
+      quantumUs,
+      cpuLoad,
+      avgBlockUs,
+      avgCpuLoad,
+      overloadLevel,
+      overloadEvents,
+    };
+  }
+  /** Reset rolling CPU telemetry, peak/overrun counters, and hysteresis overload state. */
+  resetCpuTelemetry() {
+    if (this.control && this.control.length >= 28) {
+      Atomics.store(this.control, 24, 0);
+      Atomics.store(this.control, 25, 0);
+      Atomics.store(this.control, 26, 0);
+      if (this.control.length >= 32) {
+        Atomics.store(this.control, 28, 0);
+        Atomics.store(this.control, 29, 0);
+        Atomics.store(this.control, 30, 0);
+        Atomics.store(this.control, 31, 0);
+      }
+    }
+    if (this.node && !this.closed && !this.processorFailed) {
+      this.node.port.postMessage({ type: 'reset-cpu-telemetry' });
+    }
   }
   receive(data) {
     const key = data.requestId ?? data.type;

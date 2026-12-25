@@ -178,6 +178,10 @@ export class BrowserGraphHost {
     return null;
   }
 
+  resetCpuTelemetry() {
+    if (this.#preparedRuntime) this.#preparedRuntime.resetCpuTelemetry();
+  }
+
   #attachPageHideCleanup() {
     if (this.#pageHideHandler || typeof globalThis.addEventListener !== 'function') return;
     this.#pageHideHandler = () => {

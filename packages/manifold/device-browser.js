@@ -150,10 +150,15 @@ export class BrowserDeviceHost {
   get diagnostics() {
     return this.#host.diagnostics;
   }
-  /** Lock-free SAB snapshot of AudioWorklet block time (`lastBlockUs`, `peakBlockUs`, `overrunCount`, `quantumUs`, `cpuLoad`). */
+  /** Lock-free SAB snapshot of AudioWorklet block time (`lastBlockUs`, `peakBlockUs`, `overrunCount`, `quantumUs`, `cpuLoad`, `avgBlockUs`, `avgCpuLoad`, `overloadLevel`, `overloadEvents`). */
   readCpuTelemetry(options) {
     this.#requireReady();
     return this.#host.readCpuTelemetry(options);
+  }
+  /** Reset rolling CPU telemetry, peak/overrun counters, and overload hysteresis state. */
+  resetCpuTelemetry() {
+    this.#requireReady();
+    this.#host.resetCpuTelemetry();
   }
   /** Accepted control values by name, as one frozen snapshot that changes identity only on change. */
   get values() {

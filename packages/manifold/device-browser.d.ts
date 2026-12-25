@@ -207,10 +207,12 @@ export class BrowserDeviceHost {
   getTransport(): TransportSnapshot;
   /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */
   setIdleSleep(enabled: boolean): Promise<void>;
-  /** Lock-free SAB snapshot of AudioWorklet block time (`lastBlockUs`, `peakBlockUs`, `overrunCount`, `quantumUs`, `cpuLoad`). */
+  /** Lock-free SAB snapshot of AudioWorklet block time (`lastBlockUs`, `peakBlockUs`, `overrunCount`, `quantumUs`, `cpuLoad`, `avgBlockUs`, `avgCpuLoad`, `overloadLevel`, `overloadEvents`). */
   readCpuTelemetry(options?: {
     readonly resetPeak?: boolean;
   }): import('./graph-host.js').CpuTelemetry | null;
+  /** Reset rolling CPU telemetry, peak/overrun counters, and overload hysteresis state. */
+  resetCpuTelemetry(): void;
   /** Alias for `close()`. */
   dispose(): Promise<void>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */
