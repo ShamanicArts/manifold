@@ -4,6 +4,7 @@
 //! dynamic module ABI (`manifold-spatial.wasm`) and exposes the raw DSP
 //! structs for static linking into native CLAP/VST3/AUv3/host builds.
 
+pub mod emitters;
 pub mod foa_binaural;
 pub mod foa_decoder;
 pub mod foa_encoder;
