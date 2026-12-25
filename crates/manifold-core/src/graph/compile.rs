@@ -784,6 +784,8 @@ impl GraphDescription {
             node_cv_zero_state: vec![u32::MAX; node_count],
             demand_dirty: AtomicBool::new(true),
             overload_tier: 0,
+            quality_mode: QualityMode::Auto,
+            offline_rendering: false,
             node_output_silent: vec![false; node_count],
             node_silent_samples: vec![0; node_count],
             node_span_origin: vec![0; node_count],
@@ -791,6 +793,7 @@ impl GraphDescription {
             parallel_dag,
             parallel_scratch,
             modulation: mod_table,
+            param_offsets: NodeParamOffsetTable::new(),
             #[cfg(test)]
             demand_recompute_count: 0,
             #[cfg(test)]

@@ -12,6 +12,7 @@
 
 use manifold_node::{NodeId, graph_cmd};
 
+use super::param_offsets::NodeParamOffsetTable;
 use super::{CONTROL_SUB_BLOCK, CompiledNode, Kernel};
 use crate::voice_allocator::VoiceAllocator;
 
@@ -533,6 +534,18 @@ impl ModulationTable {
         self.sub_block_remaining.max(1)
     }
 
+    /// Mark a single modulation target dirty so its effective value is recomputed on the next span.
+    #[inline]
+    pub(super) fn invalidate_target(&mut self, dst_idx: usize, dst_param: u32) {
+        for t in &mut self.targets[..self.target_count] {
+            if t.dst_idx == dst_idx && t.dst_param == dst_param {
+                t.last_valid = false;
+                self.needs_apply = true;
+                break;
+            }
+        }
+    }
+
     /// Record an authored base parameter edit from `ExecutionPlan::set_parameter`.
     /// Returns `true` when the edited parameter is an active modulation target.
     #[inline]
@@ -916,9 +929,10 @@ impl ModulationTable {
         nodes: &mut [CompiledNode],
         idle_sleep: bool,
         demand_active: &[bool],
+        param_offsets: &NodeParamOffsetTable,
     ) {
         if self.needs_apply {
-            self.apply_sub_block(nodes, idle_sleep, demand_active);
+            self.apply_sub_block(nodes, idle_sleep, demand_active, param_offsets);
             self.needs_apply = false;
         } else if self.has_deferred_targets {
             self.flush_deferred_targets(nodes, idle_sleep, demand_active);
@@ -992,6 +1006,7 @@ impl ModulationTable {
         nodes: &mut [CompiledNode],
         idle_sleep: bool,
         demand_active: &[bool],
+        param_offsets: &NodeParamOffsetTable,
     ) {
         // 1. Reduce every registered modulation source slot from `cv_latch_prev`.
         for s in 0..self.source_slot_count {
@@ -1087,7 +1102,7 @@ impl ModulationTable {
                 node.parameter_ports[slot].1
             } else {
                 t.base_fallback
-            };
+            } + param_offsets.offset_for(t.dst_idx, t.dst_param);
             let (eff_l, eff_r) = t.apply_onto(base);
             t.eff_l = eff_l;
             t.eff_r = eff_r;

@@ -173,6 +173,137 @@ impl VoiceAllocator {
         self.lanes.get(index)
     }
 
+    /// Assign (or clear when `note_id < 0`) the CLAP `note_id` associated with `voice`.
+    /// Zero allocations, real-time safe.
+    #[inline]
+    pub fn set_voice_note_id(&mut self, voice: usize, note_id: i32) {
+        if let Some(lane) = self.lanes.get_mut(voice) {
+            lane.note_id = (note_id >= 0).then_some(note_id);
+        }
+    }
+
+    /// Return the CLAP `note_id` currently assigned to `voice`, or `-1` when unassigned or out of range.
+    #[inline]
+    pub fn voice_note_id(&self, voice: usize) -> i32 {
+        self.lanes
+            .get(voice)
+            .and_then(|lane| lane.note_id)
+            .unwrap_or(-1)
+    }
+
+    /// Resolve the voice lane index currently tracking `note_id` (active or releasing).
+    /// Returns `None` for negative/wildcard IDs (`note_id < 0`) or unknown IDs.
+    /// O(N) over voice lanes, zero allocations.
+    #[inline]
+    pub fn voice_for_note_id(&self, note_id: i32) -> Option<usize> {
+        if note_id < 0 {
+            return None;
+        }
+        self.lanes
+            .iter()
+            .position(|lane| lane.note_id == Some(note_id))
+    }
+
+    /// Clear `note_id` from whichever voice lane holds it (for example on `CLAP_EVENT_NOTE_END`).
+    /// Zero allocations, real-time safe. Returns `true` if a matching lane was cleared.
+    #[inline]
+    pub fn clear_note_id(&mut self, note_id: i32) -> bool {
+        if note_id < 0 {
+            return false;
+        }
+        let mut cleared = false;
+        for lane in &mut self.lanes {
+            if lane.note_id == Some(note_id) {
+                lane.note_id = None;
+                cleared = true;
+            }
+        }
+        cleared
+    }
+
+    /// Allocate or steal a voice lane for `(channel, note, velocity)` and record `note_id` on it.
+    /// Returns the allocated voice lane index, or `None` for non-finite velocity.
+    /// Zero allocations, real-time safe.
+    pub fn note_on_with_id(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity: f32,
+        note_id: i32,
+    ) -> Option<usize> {
+        if !velocity.is_finite() || self.lanes.is_empty() {
+            return None;
+        }
+        let ch = channel & 15;
+        let ch_idx = usize::from(ch);
+        let vel = velocity.clamp(0.0, 1.0);
+        let index = self
+            .lanes
+            .iter()
+            .position(|lane| {
+                note_id >= 0 && lane.active && lane.channel == ch && lane.note_id == Some(note_id)
+            })
+            .unwrap_or_else(|| self.choose());
+        self.stamp = self.stamp.wrapping_add(1);
+        let level = self.lanes[index].level;
+        let init_pressure = if self.mpe_mode != 0 {
+            self.channel_pressure[ch_idx]
+        } else {
+            0.0
+        };
+        self.lanes[index] = VoiceLane {
+            active: true,
+            gate: true,
+            sustained: false,
+            channel: ch,
+            note,
+            note_id: (note_id >= 0).then_some(note_id),
+            velocity: vel,
+            note_tuning_semitones: 0.0,
+            note_pressure: init_pressure,
+            note_slide: self.channel_slide[ch_idx],
+            level,
+            stamp: self.stamp,
+        };
+        Some(index)
+    }
+
+    /// Associate `note_id` with the matching active voice lane for `(channel, note)`
+    /// (preferring an already-tagged lane, then the newest untagged lane on `(channel, note)`,
+    /// then the newest active lane on `(channel, note)`). Zero allocations.
+    pub(crate) fn record_note_on_id(
+        &mut self,
+        channel: u8,
+        note: u8,
+        note_id: i32,
+    ) -> Option<usize> {
+        if note_id < 0 {
+            return None;
+        }
+        if let Some(existing) = self.voice_for_note_id(note_id) {
+            return Some(existing);
+        }
+        let ch = channel & 15;
+        let target = self
+            .lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, lane)| {
+                lane.active && lane.channel == ch && lane.note == note && lane.note_id.is_none()
+            })
+            .max_by_key(|(_, lane)| lane.stamp)
+            .or_else(|| {
+                self.lanes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, lane)| lane.active && lane.channel == ch && lane.note == note)
+                    .max_by_key(|(_, lane)| lane.stamp)
+            })
+            .map(|(index, _)| index)?;
+        self.lanes[target].note_id = Some(note_id);
+        Some(target)
+    }
+
     /// Map a `VoiceAllocator` output port index to its owning voice lane index.
     /// Ports `0..4*N` are `(gate, note, pitch, velocity)` per voice;
     /// ports `4*N..6*N` are `(pressure, slide)` per voice.
@@ -251,6 +382,7 @@ impl VoiceAllocator {
             .map(|level| level.clamp(0.0, 1.0));
         if lane.releasing() && lane.level.is_some_and(|level| level <= 1e-4) {
             lane.active = false;
+            lane.note_id = None;
             return true;
         }
         false
@@ -331,39 +463,7 @@ impl VoiceAllocator {
             } if velocity.is_finite() && (0.0..=1.0).contains(&velocity) => {
                 // Per CLAP `events.h`, typed `NoteOnId` with `velocity == 0.0`
                 // is a valid attack (distinct from raw MIDI 1.0 `0x90 vel=0`).
-                let ch = channel & 15;
-                let ch_idx = usize::from(ch);
-                let index = self
-                    .lanes
-                    .iter()
-                    .position(|lane| {
-                        note_id >= 0
-                            && lane.active
-                            && lane.channel == ch
-                            && lane.note_id == Some(note_id)
-                    })
-                    .unwrap_or_else(|| self.choose());
-                self.stamp = self.stamp.wrapping_add(1);
-                let level = self.lanes[index].level;
-                let init_pressure = if self.mpe_mode != 0 {
-                    self.channel_pressure[ch_idx]
-                } else {
-                    0.0
-                };
-                self.lanes[index] = VoiceLane {
-                    active: true,
-                    gate: true,
-                    sustained: false,
-                    channel: ch,
-                    note,
-                    note_id: (note_id >= 0).then_some(note_id),
-                    velocity,
-                    note_tuning_semitones: 0.0,
-                    note_pressure: init_pressure,
-                    note_slide: self.channel_slide[ch_idx],
-                    level,
-                    stamp: self.stamp,
-                };
+                let _ = self.note_on_with_id(channel, note, velocity, note_id);
                 return;
             }
             EventKind::NoteOnId { .. } => {
@@ -447,6 +547,7 @@ impl VoiceAllocator {
                             lane.sustained = false;
                             if lane.level.is_none() {
                                 lane.active = false;
+                                lane.note_id = None;
                             }
                         }
                     }
@@ -477,6 +578,7 @@ impl VoiceAllocator {
                             lane.sustained = false;
                             if lane.level.is_none() {
                                 lane.active = false;
+                                lane.note_id = None;
                             }
                         }
                     }
@@ -507,6 +609,7 @@ impl VoiceAllocator {
                             lane.sustained = false;
                             if lane.level.is_none() {
                                 lane.active = false;
+                                lane.note_id = None;
                             }
                         }
                     }
@@ -541,6 +644,7 @@ impl VoiceAllocator {
                         lane.note_tuning_semitones = 0.0;
                         if lane.level.is_none() {
                             lane.active = false;
+                            lane.note_id = None;
                         }
                     }
                 }
@@ -566,6 +670,7 @@ impl VoiceAllocator {
                             lane.sustained = false;
                             if lane.level.is_none() {
                                 lane.active = false;
+                                lane.note_id = None;
                             }
                         }
                     }
@@ -1021,5 +1126,70 @@ mod tests {
             alloc.event(on(80 + n, 100));
         }
         assert_eq!(alloc.active_voice_count(), 8);
+    }
+
+    #[test]
+    fn clap_note_id_tracking_handles_poly_lookup_release_tail_steal_and_reset() {
+        let mut alloc = VoiceAllocator::new(3);
+        for v in 0..3 {
+            alloc.report_level(v, Some(0.0));
+            assert_eq!(alloc.voice_note_id(v), -1);
+        }
+        assert_eq!(alloc.voice_for_note_id(-1), None);
+        assert_eq!(alloc.voice_for_note_id(42), None);
+
+        let v0 = alloc.note_on_with_id(0, 60, 0.8, 1001).unwrap();
+        let v1 = alloc.note_on_with_id(0, 64, 0.7, 1002).unwrap();
+        let v2 = alloc.note_on_with_id(0, 67, 0.6, 1003).unwrap();
+        assert_eq!((v0, v1, v2), (0, 1, 2));
+        alloc.report_level(0, Some(0.8));
+        alloc.report_level(1, Some(0.8));
+        alloc.report_level(2, Some(0.8));
+
+        assert_eq!(alloc.voice_note_id(0), 1001);
+        assert_eq!(alloc.voice_note_id(1), 1002);
+        assert_eq!(alloc.voice_note_id(2), 1003);
+        assert_eq!(alloc.voice_for_note_id(1001), Some(0));
+        assert_eq!(alloc.voice_for_note_id(1002), Some(1));
+        assert_eq!(alloc.voice_for_note_id(1003), Some(2));
+
+        // Release note 1002 while envelope is still decaying: note_id stays resolvable
+        // for CLAP per-note release-tail modulation until the voice finishes or is stolen.
+        alloc.event(EventKind::NoteOffId {
+            channel: 0,
+            note: 64,
+            note_id: 1002,
+        });
+        assert_eq!(alloc.voice_for_note_id(1002), Some(1));
+
+        // Once release tail decays to silence, note_id clears automatically.
+        assert!(alloc.report_level(1, Some(0.0)));
+        assert_eq!(alloc.voice_note_id(1), -1);
+        assert_eq!(alloc.voice_for_note_id(1002), None);
+
+        // Re-occupy lane 1, then trigger a 4th note to steal the oldest held lane (lane 0).
+        let v_reused = alloc.note_on_with_id(0, 65, 0.75, 1004).unwrap();
+        assert_eq!(v_reused, 1);
+        alloc.report_level(1, Some(0.8));
+        let v_stolen = alloc.note_on_with_id(0, 72, 0.9, 1005).unwrap();
+        assert_eq!(v_stolen, 0);
+        assert_eq!(alloc.voice_for_note_id(1001), None);
+        assert_eq!(alloc.voice_for_note_id(1005), Some(0));
+        assert_eq!(alloc.voice_note_id(0), 1005);
+
+        // Explicit setter and clear work without allocating.
+        alloc.set_voice_note_id(2, 2002);
+        assert_eq!(alloc.voice_for_note_id(2002), Some(2));
+        assert!(alloc.clear_note_id(2002));
+        assert_eq!(alloc.voice_note_id(2), -1);
+        assert_eq!(alloc.voice_for_note_id(2002), None);
+
+        // Reset clears every voice note_id to -1.
+        alloc.reset();
+        for v in 0..3 {
+            assert_eq!(alloc.voice_note_id(v), -1);
+        }
+        assert_eq!(alloc.voice_for_note_id(1004), None);
+        assert_eq!(alloc.voice_for_note_id(1005), None);
     }
 }

@@ -201,6 +201,16 @@ pub unsafe extern "C" fn manifold_prepared_set_overload_tier(
     })
 }
 
+/// Set the user-selected quality mode (`0` = Auto, `1` = Studio, `2` = Live,
+/// `3` = Eco) on a prepared engine. Zero allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn manifold_prepared_set_quality_mode(handle: *mut c_void, mode: u32) -> u32 {
+    unsafe { handle.cast::<PreparedEngine>().as_mut() }.map_or(0, |prepared| {
+        prepared.engine.plan.set_quality_mode(mode.min(3) as u8);
+        1
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn manifold_prepared_parameter(
     handle: *mut c_void,
@@ -230,10 +240,10 @@ pub unsafe extern "C" fn manifold_prepared_transfer(
     // empty candidate before transferring its take would incorrectly stop it.
     for (new_node, old_node, parameters, inherited) in &mut next.loops {
         for id in 0..7 {
-            if *inherited & (1 << id) != 0 {
-                if let Some(value) = previous.engine.plan.parameter_target(*old_node, id) {
-                    parameters[id as usize] = value;
-                }
+            if *inherited & (1 << id) != 0
+                && let Some(value) = previous.engine.plan.parameter_target(*old_node, id)
+            {
+                parameters[id as usize] = value;
             }
         }
         let _ = new_node;

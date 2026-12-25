@@ -3251,3 +3251,555 @@ fn pc061_overload_tier_caps_poly_voices_cleanly_and_recovers_at_tier_zero() {
         .unwrap();
     assert_eq!(active_voices(&plan), 6);
 }
+
+#[test]
+fn pc064_quality_mode_offline_studio_restore_and_custom_node_tier() {
+    use crate::custom_node::{CustomNodeFactory, CustomParamSpec, CustomPortSpec};
+    use std::sync::atomic::AtomicU8;
+
+    struct TierProbeNode {
+        gain: f32,
+        observed_tier: Arc<AtomicU8>,
+    }
+
+    impl CustomNode for TierProbeNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            self.observed_tier
+                .store(ctx.quality_tier(), Ordering::Relaxed);
+            let frames = ctx.frames();
+            let [in_l, in_r] = ctx.input_audio(0).unwrap();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            for i in 0..frames {
+                out_l[i] = in_l[i] * self.gain;
+                out_r[i] = in_r[i] * self.gain;
+            }
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() && (0.0..=4.0).contains(&value) {
+                self.gain = value;
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.gain)
+        }
+    }
+
+    struct TierProbeFactory {
+        spec: CustomNodeSpec,
+        observed_tier: Arc<AtomicU8>,
+    }
+
+    impl CustomNodeFactory for TierProbeFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sr: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(TierProbeNode {
+                gain: 1.0,
+                observed_tier: self.observed_tier.clone(),
+            }))
+        }
+    }
+
+    let observed_tier = Arc::new(AtomicU8::new(255));
+    let spec = CustomNodeSpec {
+        type_id: "test/tier-probe".into(),
+        display_name: "Tier Probe".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "gain", "Gain", 0.0, 4.0, 1.0, "x",
+        )],
+    };
+    let mut registry = NodeRegistry::new();
+    registry
+        .register(TierProbeFactory {
+            spec: spec.clone(),
+            observed_tier: observed_tier.clone(),
+        })
+        .unwrap();
+
+    let voices = 6usize;
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let mut nodes = vec![
+        node(1, NodeKind::MidiInput),
+        node(2, NodeKind::VoiceAllocator { voices }),
+        node(
+            50,
+            NodeKind::Mixer {
+                inputs: voices,
+                gains: vec![0.25; voices],
+                pans: vec![0.0; voices],
+                master: 1.0,
+            },
+        ),
+        node(
+            55,
+            NodeKind::Custom {
+                spec: Arc::new(spec),
+                config: CustomNodeConfig::new(),
+            },
+        ),
+        node(60, NodeKind::Output),
+    ];
+    let mut connections = vec![edge(1, 2, 0), edge(50, 55, 0), edge(55, 60, 0)];
+    for v in 0..voices {
+        let osc = 10 + v as u64 * 3;
+        let env = osc + 1;
+        let fb = osc + 2;
+        nodes.push(node(
+            osc,
+            NodeKind::Oscillator {
+                frequency: 220.0 + v as f32 * 55.0,
+                amplitude: 0.3,
+                waveform: 0,
+            },
+        ));
+        nodes.push(node(env, NodeKind::AdsrEnvelope));
+        nodes.push(node(fb, NodeKind::CvFeedback));
+        connections.push(edge(osc, env, 0));
+        connections.push(Connection {
+            from: 2,
+            output_port: v * 4,
+            to: env,
+            input_port: gate_port,
+        });
+        connections.push(Connection {
+            from: env,
+            output_port: 1,
+            to: fb,
+            input_port: 0,
+        });
+        connections.push(edge(fb, 2, 1 + v));
+        connections.push(edge(env, 50, v));
+    }
+    let mut plan = GraphDescription { nodes, connections }
+        .compile_with_registry(48_000.0, 64, false, None, &registry)
+        .unwrap();
+
+    let zeros = [0.0f32; 64];
+    let [mut l, mut r] = [[0.0f32; 64], [0.0f32; 64]];
+    let voice_cap = |p: &ExecutionPlan| -> usize {
+        let idx = p.find_node(2).unwrap();
+        match &p.nodes[idx].kernel {
+            Kernel::VoiceAllocator(alloc) => alloc.effective_voice_cap(),
+            _ => unreachable!(),
+        }
+    };
+
+    // Default: Auto + online + overload_tier 0 => Studio (0), full voices.
+    assert_eq!(plan.quality_mode(), QualityMode::Auto);
+    assert!(!plan.is_offline_rendering());
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Studio);
+    assert_eq!(
+        plan.quality_report(),
+        QualityReport {
+            mode: QualityMode::Auto,
+            effective_tier: QualityTier::Studio,
+            offline: false,
+            overload_tier: 0,
+            voice_cap_active: false,
+            degradation_flags: 0,
+        }
+    );
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 0);
+
+    // Overload tier 2 under Auto degrades to Eco (2) and caps voices.
+    plan.set_overload_tier(2);
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Eco);
+    assert_eq!(voice_cap(&plan), 3);
+    assert_eq!(
+        plan.quality_report(),
+        QualityReport {
+            mode: QualityMode::Auto,
+            effective_tier: QualityTier::Eco,
+            offline: false,
+            overload_tier: 2,
+            voice_cap_active: true,
+            degradation_flags: QUALITY_FLAG_VOICE_CAP | QUALITY_FLAG_NODE_SCALING,
+        }
+    );
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 2);
+
+    // Offline bounce under Auto forces Studio (0) and restores full voice ceiling even at overload_tier == 2.
+    plan.set_offline_rendering(true);
+    assert!(plan.is_offline_rendering());
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Studio);
+    assert_eq!(voice_cap(&plan), 6);
+    assert_eq!(
+        plan.quality_report(),
+        QualityReport {
+            mode: QualityMode::Auto,
+            effective_tier: QualityTier::Studio,
+            offline: true,
+            overload_tier: 2,
+            voice_cap_active: false,
+            degradation_flags: 0,
+        }
+    );
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 0);
+
+    // Leaving offline rendering restores adaptive Eco (2) tier cleanly.
+    plan.set_offline_rendering(false);
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Eco);
+    assert_eq!(voice_cap(&plan), 3);
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 2);
+
+    // Explicit QualityMode::Studio overrides overload_tier == 2 while online.
+    plan.set_quality_mode(QualityMode::Studio.as_u8());
+    assert_eq!(plan.quality_mode(), QualityMode::Studio);
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Studio);
+    assert_eq!(voice_cap(&plan), 6);
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 0);
+
+    // Explicit QualityMode::Live pins tier 1 even when overload_tier == 0 and offline == true.
+    plan.set_overload_tier(0);
+    plan.set_offline_rendering(true);
+    plan.set_quality_mode(QualityMode::Live.as_u8());
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Live);
+    assert_eq!(voice_cap(&plan), 4);
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 1);
+
+    // Explicit QualityMode::Eco pins tier 2 even when overload_tier == 0 and offline == true.
+    plan.set_quality_mode(QualityMode::Eco.as_u8());
+    assert_eq!(plan.effective_quality_tier(), QualityTier::Eco);
+    assert_eq!(voice_cap(&plan), 3);
+    plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    assert_eq!(observed_tier.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn pc063c_per_voice_note_id_resolution_and_non_destructive_param_offsets() {
+    use crate::custom_node::{CustomNodeFactory, CustomParamSpec, CustomPortSpec};
+
+    struct CustomScaleNode {
+        gain: f32,
+    }
+    impl CustomNode for CustomScaleNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let frames = ctx.frames();
+            let [in_l, in_r] = ctx.input_audio(0).unwrap();
+            let [out_l, out_r] = ctx.output_audio(0).unwrap();
+            for i in 0..frames {
+                out_l[i] = in_l[i] * self.gain;
+                out_r[i] = in_r[i] * self.gain;
+            }
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() && (0.0..=4.0).contains(&value) {
+                self.gain = value;
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.gain)
+        }
+    }
+    struct CustomScaleFactory(CustomNodeSpec);
+    impl CustomNodeFactory for CustomScaleFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _cfg: &CustomNodeConfig,
+            _sr: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(CustomScaleNode { gain: 1.0 }))
+        }
+    }
+
+    let custom_spec = CustomNodeSpec {
+        type_id: "test/voice-scale".into(),
+        display_name: "Voice Scale".into(),
+        version: "0.1.0".into(),
+        inputs: vec![CustomPortSpec::audio("audio")],
+        outputs: vec![CustomPortSpec::audio("out")],
+        parameters: vec![CustomParamSpec::float(
+            0, "gain", "Gain", 0.0, 4.0, 1.0, "x",
+        )],
+    };
+    let mut registry = NodeRegistry::new();
+    registry
+        .register(CustomScaleFactory(custom_spec.clone()))
+        .unwrap();
+
+    // Two isolated voice lanes:
+    // Voice 0 -> Gain(10) -> CustomScale(11) -> Mixer(50, in 0) -> Output(60)
+    // Voice 1 -> Gain(20) -> CustomScale(21) -> Mixer(50, in 1) -> Output(60)
+    // Voice gates drive AdsrEnvelopes (12, 22) feeding CvFeedback levels back to VoiceAllocator(2).
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let const_val_port = NodeKind::Constant { value: 0.25 }.signal_input_count();
+    let custom_arc = Arc::new(custom_spec);
+    let nodes = vec![
+        node(1, NodeKind::MidiInput),
+        node(2, NodeKind::VoiceAllocator { voices: 2 }),
+        // Voice 0 chain (velocity -> Constant(14) -> Adsr(12) -> Gain(10) -> CustomScale(11))
+        node(14, NodeKind::Constant { value: 0.25 }),
+        node(12, NodeKind::AdsrEnvelope),
+        node(10, NodeKind::Gain { gain: 1.0 }),
+        node(
+            11,
+            NodeKind::Custom {
+                spec: custom_arc.clone(),
+                config: CustomNodeConfig::new(),
+            },
+        ),
+        node(13, NodeKind::CvFeedback),
+        // Voice 1 chain (velocity -> Constant(24) -> Adsr(22) -> Gain(20) -> CustomScale(21))
+        node(24, NodeKind::Constant { value: 0.25 }),
+        node(22, NodeKind::AdsrEnvelope),
+        node(20, NodeKind::Gain { gain: 1.0 }),
+        node(
+            21,
+            NodeKind::Custom {
+                spec: custom_arc,
+                config: CustomNodeConfig::new(),
+            },
+        ),
+        node(23, NodeKind::CvFeedback),
+        node(
+            50,
+            NodeKind::Mixer {
+                inputs: 2,
+                gains: vec![1.0, 1.0],
+                pans: vec![-1.0, 1.0], // Voice 0 hard left, Voice 1 hard right!
+                master: 1.0,
+            },
+        ),
+        node(60, NodeKind::Output),
+    ];
+    let connections = vec![
+        edge(1, 2, 0),
+        // Voice 0
+        Connection {
+            from: 2,
+            output_port: 3, // voice 0 velocity (0.25)
+            to: 14,
+            input_port: const_val_port,
+        },
+        edge(14, 12, 0),
+        Connection {
+            from: 2,
+            output_port: 0,
+            to: 12,
+            input_port: gate_port,
+        },
+        edge(12, 10, 0),
+        edge(10, 11, 0),
+        edge(11, 50, 0),
+        Connection {
+            from: 12,
+            output_port: 1,
+            to: 13,
+            input_port: 0,
+        },
+        edge(13, 2, 1),
+        // Voice 1
+        Connection {
+            from: 2,
+            output_port: 7, // voice 1 velocity (0.25)
+            to: 24,
+            input_port: const_val_port,
+        },
+        edge(24, 22, 0),
+        Connection {
+            from: 2,
+            output_port: 4,
+            to: 22,
+            input_port: gate_port,
+        },
+        edge(22, 20, 0),
+        edge(20, 21, 0),
+        edge(21, 50, 1),
+        Connection {
+            from: 22,
+            output_port: 1,
+            to: 23,
+            input_port: 0,
+        },
+        edge(23, 2, 2),
+        edge(50, 60, 0),
+    ];
+
+    let mut plan = GraphDescription { nodes, connections }
+        .compile_with_registry(48_000.0, 128, false, None, &registry)
+        .unwrap();
+
+    // Instant attack, full sustain on both envelopes (0=attack, 1=decay, 2=sustain, 3=release).
+    for env in [12u64, 22u64] {
+        assert!(plan.set_parameter(env, 0, 0.0001));
+        assert!(plan.set_parameter(env, 2, 1.0));
+    }
+
+    // Verify voice ownership tagging on per-voice nodes.
+    assert_eq!(plan.node_voice_lane(10), Some((2, 0)));
+    assert_eq!(plan.node_voice_lane(11), Some((2, 0)));
+    assert_eq!(plan.node_voice_lane(20), Some((2, 1)));
+    assert_eq!(plan.node_voice_lane(21), Some((2, 1)));
+
+    let zeros = [0.0f32; 128];
+    let [mut l, mut r] = [[0.0f32; 128], [0.0f32; 128]];
+
+    // Trigger both voices with distinct CLAP note_ids.
+    plan.process_with_events(
+        [&zeros, &zeros],
+        [&mut l, &mut r],
+        &[
+            TimedEvent {
+                offset: 0,
+                node: 1,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 60,
+                    note_id: 501,
+                    velocity: 0.25,
+                },
+            },
+            TimedEvent {
+                offset: 0,
+                node: 1,
+                kind: EventKind::NoteOnId {
+                    channel: 0,
+                    note: 64,
+                    note_id: 502,
+                    velocity: 0.25,
+                },
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(plan.voice_for_note_id(501), Some(0));
+    assert_eq!(plan.voice_for_note_id(502), Some(1));
+    assert_eq!(plan.voice_for_note_id(-1), None);
+
+    // Let envelopes and smoothers settle to steady state (0.25 on both L and R).
+    for _ in 0..8 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    let base_l = l[127];
+    let base_r = r[127];
+    assert!((base_l - 0.25).abs() < 1e-3, "base_l={base_l}");
+    assert!((base_r - 0.25).abs() < 1e-3, "base_r={base_r}");
+
+    // Apply per-voice additive offsets ONLY to Voice 0's built-in Gain (10) and CustomNode (11).
+    assert!(plan.set_node_param_offset(10, 0, 1.0)); // effective 1.0 + 1.0 = 2.0
+    assert!(plan.set_node_param_offset(11, 0, 1.0)); // effective 1.0 + 1.0 = 2.0 -> total 4x on L!
+    assert_eq!(plan.node_param_offset(10, 0), 1.0);
+    assert_eq!(plan.node_param_offset(11, 0), 1.0);
+    assert_eq!(plan.node_param_offset(20, 0), 0.0);
+
+    // Authored base values remain completely non-destructive!
+    assert_eq!(plan.parameter_target(10, 0), Some(1.0));
+    assert_eq!(plan.parameter_target(11, 0), Some(1.0));
+    assert_eq!(plan.parameter_target(20, 0), Some(1.0));
+
+    for _ in 0..40 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 1.0).abs() < 1e-3,
+        "Voice 0 (L) must reflect 2x * 2x = 4x (1.0), got {}",
+        l[127]
+    );
+    assert!(
+        (r[127] - 0.25).abs() < 1e-3,
+        "Sibling Voice 1 (R) must stay completely untouched (0.25), got {}",
+        r[127]
+    );
+
+    // Automating base value while offset is active preserves the offset and rejects invalid custom bases.
+    assert!(!plan.set_parameter(11, 0, 99.0));
+    assert_eq!(plan.parameter_target(11, 0), Some(1.0));
+    assert!(plan.set_parameter(10, 0, 0.5)); // effective 0.5 + 1.0 = 1.5
+    assert_eq!(plan.parameter_target(10, 0), Some(0.5));
+    for _ in 0..40 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 0.75).abs() < 1e-3,
+        "Voice 0 (L) must reflect (0.5 + 1.0) * 2.0 * 0.25 = 0.75, got {}",
+        l[127]
+    );
+    assert!((r[127] - 0.25).abs() < 1e-3);
+
+    // Clearing a single offset restores that node's base cleanly without affecting other offsets.
+    assert!(plan.clear_node_param_offset(11, 0));
+    assert_eq!(plan.node_param_offset(11, 0), 0.0);
+    assert_eq!(plan.node_param_offset(10, 0), 1.0);
+    for _ in 0..40 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 0.375).abs() < 1e-3,
+        "Voice 0 (L) after clearing node 11 offset must be 1.5 * 1.0 * 0.25 = 0.375, got {}",
+        l[127]
+    );
+
+    // Clearing all offsets restores exact authored base (0.5 * 1.0 * 0.25 = 0.125).
+    plan.clear_node_param_offsets();
+    assert_eq!(plan.node_param_offset(10, 0), 0.0);
+    for _ in 0..40 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 0.125).abs() < 1e-3,
+        "Voice 0 (L) after clearing all offsets must restore base 0.125, got {}",
+        l[127]
+    );
+
+    // Per-node offset also composes additively onto a CV-wired parameter (Constant 14 param 0).
+    assert!(plan.set_node_param_offset(14, 0, 0.25)); // CV 0.25 + 0.25 = 0.5 -> 0.5 * 0.5 = 0.25
+    for _ in 0..4 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 0.25).abs() < 1e-3,
+        "CV-wired node 14 with +0.25 offset must produce 0.25, got {}",
+        l[127]
+    );
+    assert!((r[127] - 0.25).abs() < 1e-3);
+    assert!(plan.clear_node_param_offset(14, 0));
+    for _ in 0..4 {
+        plan.process([&zeros, &zeros], [&mut l, &mut r]);
+    }
+    assert!(
+        (l[127] - 0.125).abs() < 1e-3,
+        "clearing CV-wired offset must restore 0.125, got {}",
+        l[127]
+    );
+
+    // Test record_note_on_id + clear_note_id.
+    plan.clear_note_id(501);
+    assert_eq!(plan.voice_for_note_id(501), None);
+    assert_eq!(plan.record_note_on_id(0, 60, 777), Some(0));
+    assert_eq!(plan.voice_for_note_id(777), Some(0));
+}

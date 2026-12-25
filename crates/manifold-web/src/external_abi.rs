@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn ext_reset(handle: u32);
     fn ext_meter(handle: u32, band: u32) -> f32;
     fn ext_latency(handle: u32) -> u32;
+    fn ext_set_quality_tier(handle: u32, tier: u32);
     fn ext_set_transport(
         handle: u32,
         playing: u32,
@@ -93,10 +94,14 @@ unsafe extern "C" {
 #[cfg(not(target_arch = "wasm32"))]
 mod native_bridge {
     use manifold_core::node_abi::ModuleHost;
+    #[cfg(test)]
+    use std::cell::Cell;
     use std::cell::RefCell;
 
     thread_local! {
         pub(super) static NATIVE_HOST: RefCell<ModuleHost> = RefCell::new(ModuleHost::new());
+        #[cfg(test)]
+        pub(super) static QUALITY_TIER_CALLS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) unsafe fn ext_create(
@@ -281,6 +286,14 @@ mod native_bridge {
         NATIVE_HOST.with_borrow(|h| h.latency(handle))
     }
 
+    pub(super) unsafe fn ext_set_quality_tier(_handle: u32, tier: u32) {
+        #[cfg(test)]
+        QUALITY_TIER_CALLS.set(QUALITY_TIER_CALLS.get() + 1);
+        NATIVE_HOST.with_borrow_mut(|h| {
+            h.set_quality_tier(tier);
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn ext_set_transport(
         _handle: u32,
@@ -402,11 +415,13 @@ mod native_bridge {
 use native_bridge::{
     ext_apply_command, ext_create, ext_destroy, ext_drain_midi, ext_export_resource, ext_latency,
     ext_meter, ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
-    ext_set_parameter, ext_set_parameter_stereo, ext_set_transport, ext_transfer_state,
+    ext_set_parameter, ext_set_parameter_stereo, ext_set_quality_tier, ext_set_transport,
+    ext_transfer_state,
 };
 
 struct DynamicWasmNode {
     handle: u32,
+    last_quality_tier: u8,
 }
 
 // Single-threaded Wasm audio engine / native test harness owns DynamicWasmNode inside ExecutionPlan.
@@ -488,8 +503,13 @@ impl CustomNode for DynamicWasmNode {
             }
         }
 
+        let tier = ctx.quality_tier();
         let tr = ctx.transport();
         unsafe {
+            if tier != self.last_quality_tier {
+                ext_set_quality_tier(self.handle, u32::from(tier));
+                self.last_quality_tier = tier;
+            }
             if tr.valid {
                 ext_set_transport(
                     self.handle,
@@ -685,7 +705,10 @@ impl CustomNodeFactory for DynamicWasmFactory {
         if handle == 0 {
             return Err(GraphError::InvalidPreparation);
         }
-        Ok(Box::new(DynamicWasmNode { handle }))
+        Ok(Box::new(DynamicWasmNode {
+            handle,
+            last_quality_tier: u8::MAX,
+        }))
     }
 }
 
@@ -897,5 +920,135 @@ mod tests {
         assert_eq!(manifold_process(frames as u32), 1);
         let output = unsafe { std::slice::from_raw_parts(manifold_output_ptr(), 128 * 2) };
         assert!(output[..frames].iter().all(|&s| (s - 0.8).abs() < 1e-6));
+    }
+
+    #[test]
+    fn dynamic_external_node_forwards_quality_tier_only_on_change() {
+        struct TierEchoNode {
+            last_tier: f32,
+        }
+        impl CustomNode for TierEchoNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                self.last_tier = f32::from(ctx.quality_tier());
+                let frames = ctx.frames();
+                let [out_l, out_r] = ctx.output_audio(0).unwrap();
+                out_l[..frames].fill(self.last_tier);
+                out_r[..frames].fill(self.last_tier);
+            }
+            fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+                false
+            }
+            fn parameter_target(&self, _id: u32) -> Option<f32> {
+                None
+            }
+            fn meter(&self, band: usize) -> Option<f32> {
+                (band == 0).then_some(self.last_tier)
+            }
+        }
+        struct TierEchoFactory(CustomNodeSpec);
+        impl CustomNodeFactory for TierEchoFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.0
+            }
+            fn prepare(
+                &self,
+                _config: &CustomNodeConfig,
+                _sr: f32,
+                _frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(TierEchoNode { last_tier: -1.0 }))
+            }
+        }
+
+        let factory = TierEchoFactory(CustomNodeSpec {
+            type_id: "acme/ext-tier-echo".into(),
+            display_name: "Ext Tier Echo".into(),
+            version: "0.1.0".into(),
+            inputs: vec![],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: vec![],
+        });
+        let manifest = native_bridge::NATIVE_HOST.with_borrow_mut(|host| {
+            let _ = host.register(factory);
+            host.manifest_json()
+        });
+        unsafe {
+            assert_eq!(
+                manifold_register_external_node(manifest.as_ptr(), manifest.len()),
+                1
+            );
+        }
+
+        assert_eq!(manifold_graph_begin(2, 1), 1);
+        let type_id = b"acme/ext-tier-echo";
+        let cfg = b"{}";
+        unsafe {
+            assert_eq!(
+                manifold_graph_custom_node(
+                    1,
+                    type_id.as_ptr(),
+                    type_id.len(),
+                    cfg.as_ptr(),
+                    cfg.len(),
+                ),
+                1
+            );
+        }
+        assert_eq!(manifold_graph_node(2, 7, 0.0, 0.0), 1); // output
+        assert_eq!(manifold_graph_edge_ports(1, 0, 2, 0), 1);
+        assert_eq!(manifold_prepare(48_000.0, 64), 1);
+
+        native_bridge::QUALITY_TIER_CALLS.set(0);
+        // First process sends initial tier (0 = Studio); steady-state second block does NOT re-call.
+        assert_eq!(manifold_process(16), 1);
+        assert_eq!(manifold_get_node_meter(1, 0), 0.0);
+        assert_eq!(native_bridge::QUALITY_TIER_CALLS.get(), 1);
+        assert_eq!(manifold_process(16), 1);
+        assert_eq!(native_bridge::QUALITY_TIER_CALLS.get(), 1);
+
+        // Switch plan quality mode to Live (2 -> QualityTier::Live = 1), then Eco (3 -> 2).
+        crate::ENGINE.with(|slot| {
+            slot.borrow_mut().as_mut().unwrap().plan.set_quality_mode(2);
+        });
+        assert_eq!(manifold_process(16), 1);
+        assert_eq!(manifold_get_node_meter(1, 0), 1.0);
+        assert_eq!(native_bridge::QUALITY_TIER_CALLS.get(), 2);
+        assert_eq!(manifold_process(16), 1);
+        assert_eq!(native_bridge::QUALITY_TIER_CALLS.get(), 2);
+
+        crate::ENGINE.with(|slot| {
+            slot.borrow_mut().as_mut().unwrap().plan.set_quality_mode(3);
+        });
+        assert_eq!(manifold_process(16), 1);
+        assert_eq!(manifold_get_node_meter(1, 0), 2.0);
+        assert_eq!(native_bridge::QUALITY_TIER_CALLS.get(), 3);
+
+        #[cfg(feature = "prepared-worklet")]
+        {
+            use crate::prepared_worklet::{
+                manifold_prepared_node_meter, manifold_prepared_process, manifold_prepared_release,
+                manifold_prepared_set_overload_tier, manifold_prepared_set_quality_mode,
+                manifold_prepared_take,
+            };
+            let handle = manifold_prepared_take();
+            assert!(!handle.is_null());
+            unsafe {
+                // Null handle fails closed.
+                assert_eq!(
+                    manifold_prepared_set_quality_mode(std::ptr::null_mut(), 1),
+                    0
+                );
+                // Mode 1 (Studio) overrides overload_tier 2 -> tier 0.
+                assert_eq!(manifold_prepared_set_overload_tier(handle, 2), 1);
+                assert_eq!(manifold_prepared_set_quality_mode(handle, 1), 1);
+                assert_eq!(manifold_prepared_process(handle, 16), 1);
+                assert_eq!(manifold_prepared_node_meter(handle, 1, 0), 0.0);
+                // Mode 0 (Auto) returns to overload_tier 2 -> tier 2.
+                assert_eq!(manifold_prepared_set_quality_mode(handle, 0), 1);
+                assert_eq!(manifold_prepared_process(handle, 16), 1);
+                assert_eq!(manifold_prepared_node_meter(handle, 1, 0), 2.0);
+                manifold_prepared_release(handle);
+            }
+        }
     }
 }

@@ -30,6 +30,7 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     demand_active: *const bool,
     max_frames: usize,
     sample_rate: f32,
+    quality_tier: u8,
     transport: TransportState,
     transport_span: TransportSpan,
     idle_sleep: bool,
@@ -50,6 +51,8 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     cv_latch_len: usize,
     mod_targets: *mut CompiledModTarget,
     mod_target_count: usize,
+    param_offsets: *const NodeParamOffsetEntry,
+    param_offset_count: usize,
     #[cfg(test)]
     scratch_zero_count: *const AtomicUsize,
 }
@@ -418,8 +421,20 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 } else {
                     &node_ref(nodes, source).additional_outputs[output_port - 1]
                 };
-                let value = buffer[src_offset];
+                let mut value = buffer[src_offset];
                 let id = current.parameter_ports[port_index].0;
+                let mut has_offset = false;
+                if span.param_offset_count > 0 && !span.param_offsets.is_null() {
+                    let entries =
+                        std::slice::from_raw_parts(span.param_offsets, span.param_offset_count);
+                    for entry in entries {
+                        if entry.node_idx == index && entry.param_id == id {
+                            value += entry.offset;
+                            has_offset = true;
+                            break;
+                        }
+                    }
+                }
                 let t_idx = current.modulated_target_idx[slot];
                 let (eff_l, eff_r, is_stereo) = if t_idx != u16::MAX
                     && (t_idx as usize) < span.mod_target_count
@@ -438,6 +453,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         let mono = if t.has_stereo { 0.5 * (l + r) } else { l };
                         (mono, mono, false)
                     }
+                } else if has_offset {
+                    let v = clamp_for_kernel(&current.kernel, id, value);
+                    (v, v, false)
                 } else {
                     (value, value, false)
                 };
@@ -1457,7 +1475,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         &mut current.additional_outputs,
                     )
                     .with_transport(span.transport)
-                    .with_transport_span(span.transport_span);
+                    .with_transport_span(span.transport_span)
+                    .with_quality_tier(span.quality_tier);
                     for &port_index in &current.modulated {
                         let param_id = current.parameter_ports[port_index].0;
                         let mod_buf = source(current.signal_inputs + port_index, 0);
@@ -1571,7 +1590,16 @@ impl ExecutionPlan {
             return false;
         };
         self.demand_dirty.store(true, Ordering::Relaxed);
-        if value.is_finite() {
+        let active_offset = if value.is_finite() {
+            if let Kernel::Custom { node, spec, .. } = &self.nodes[index].kernel
+                && self.param_offsets.has_offset(index, parameter)
+                && (spec
+                    .parameter_by_id(parameter)
+                    .is_some_and(|param| value < param.min || value > param.max)
+                    || !node.validate_parameter(parameter, value))
+            {
+                return false;
+            }
             if let Some(slot) = self.nodes[index].parameter_port_slot(parameter) {
                 self.nodes[index].parameter_ports[slot].1 = value;
             }
@@ -1585,7 +1613,10 @@ impl ExecutionPlan {
             }
             self.modulation
                 .on_target_base_changed(index, parameter, value);
-        }
+            self.param_offsets.on_base_changed(index, parameter, value)
+        } else {
+            None
+        };
         if let Kernel::MidiTranspose(effect) = &mut self.nodes[index].kernel {
             if parameter != 0 || !value.is_finite() {
                 return false;
@@ -1646,6 +1677,9 @@ impl ExecutionPlan {
             self.record_midi_effect(index, None, &out[..count], 0);
             self.route_midi_outputs(index, &out[..count], 0);
             true
+        } else if let Some(offset) = active_offset {
+            let effective = clamp_for_kernel(&self.nodes[index].kernel, parameter, value + offset);
+            self.nodes[index].kernel.set_parameter(parameter, effective)
         } else {
             self.nodes[index].kernel.set_parameter(parameter, value)
         }
@@ -1942,9 +1976,14 @@ impl ExecutionPlan {
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
         self.demand_dirty.store(true, Ordering::Relaxed);
         if node == 0 {
-            return self
+            let ok = self
                 .modulation
                 .apply_graph_command(opcode, args, &mut self.nodes);
+            if ok {
+                self.param_offsets
+                    .reapply_direct(&mut self.nodes, &self.modulation);
+            }
+            return ok;
         }
         let Some(index) = self.find_node(node) else {
             return false;
@@ -2282,6 +2321,7 @@ impl ExecutionPlan {
     fn is_param_modulated(&self, index: usize, param_id: u32) -> bool {
         let node_ref = &self.nodes[index];
         self.modulation.is_param_modulated(index, param_id)
+            || self.param_offsets.has_offset(index, param_id)
             || node_ref
                 .modulated
                 .iter()
@@ -2786,6 +2826,7 @@ impl ExecutionPlan {
             demand_active: self.demand_active.as_ptr(),
             max_frames: self.max_frames,
             sample_rate: self.sample_rate,
+            quality_tier: self.effective_quality_tier().as_u8(),
             transport,
             transport_span,
             idle_sleep: self.idle_sleep,
@@ -2809,6 +2850,8 @@ impl ExecutionPlan {
             cv_latch_len: self.modulation.cv_latch_next.len(),
             mod_targets: self.modulation.targets_mut_ptr(),
             mod_target_count: self.modulation.target_count(),
+            param_offsets: self.param_offsets.as_ptr(),
+            param_offset_count: self.param_offsets.len(),
             #[cfg(test)]
             scratch_zero_count: &self.scratch_zero_count as *const AtomicUsize,
         }
@@ -3162,8 +3205,12 @@ impl ExecutionPlan {
         if self.idle_sleep && self.demand_dirty.swap(false, Ordering::Relaxed) {
             self.compute_demand_active();
         }
-        self.modulation
-            .apply_if_needed(&mut self.nodes, self.idle_sleep, &self.demand_active);
+        self.modulation.apply_if_needed(
+            &mut self.nodes,
+            self.idle_sleep,
+            &self.demand_active,
+            &self.param_offsets,
+        );
         let node_count = self.nodes.len();
         if let Some(pool) = pool {
             let transport_span = self.compute_span_for_frames(frames);

@@ -3,10 +3,11 @@
 pub mod descriptor_catalog;
 pub mod node_catalog;
 pub mod parameter_catalog;
+pub use graph::{QUALITY_FLAG_NODE_SCALING, QUALITY_FLAG_VOICE_CAP, QualityReport};
 pub use manifold_node::{
-    BarBeatPosition, FOA_CHANNELS, MeterPoint, PARTIALS_BLOCK_FLOATS, TempoCurve, TempoMap,
-    TempoMapError, TempoPoint, TransportSpan, TransportState, custom_node, events,
-    export_node_module, node_abi, resource,
+    BarBeatPosition, FOA_CHANNELS, MeterPoint, PARTIALS_BLOCK_FLOATS, QualityMode, QualityTier,
+    TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan, TransportState, custom_node,
+    events, export_node_module, node_abi, resource,
 };
 
 #[cfg(test)]

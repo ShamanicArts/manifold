@@ -950,6 +950,8 @@ impl ExecutionPlan {
         self.midi_trace_sequence = 0;
         self.frame_clock = 0;
         self.current_transport_span = TransportSpan::inactive();
+        self.param_offsets
+            .clear_all(&mut self.nodes, &mut self.modulation);
         self.modulation.reset_processing(&mut self.nodes);
     }
 
@@ -1257,6 +1259,7 @@ impl ExecutionPlan {
             }
             self.modulation
                 .remap_nodes(&scratch.old_to_new, &mut self.nodes);
+            self.param_offsets.remap_nodes(&scratch.old_to_new);
             if self.resource_history_evaluated {
                 for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
                     self.live_continuity_scratch[new_idx] = self.resource_match_scratch[old_idx];
@@ -1463,6 +1466,9 @@ impl ExecutionPlan {
     pub fn parameter_target(&self, node: NodeId, parameter: u32) -> Option<f32> {
         let index = self.find_node(node)?;
         let entry = &self.nodes[index];
+        if let Some(base) = self.param_offsets.base_for(index, parameter, entry) {
+            return Some(base);
+        }
         if let Some(slot) = entry.parameter_port_slot(parameter)
             && (entry.sources[entry.signal_inputs + slot].is_some()
                 || self.modulation.is_param_modulated(index, parameter))

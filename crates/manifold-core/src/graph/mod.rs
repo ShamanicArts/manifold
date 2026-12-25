@@ -60,7 +60,26 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use manifold_node::{GraphError, NodeId, SignalKind, TempoMap, TransportSpan, TransportState};
+pub use manifold_node::{
+    GraphError, NodeId, QualityMode, QualityTier, SignalKind, TempoMap, TransportSpan,
+    TransportState,
+};
+
+/// Degradation flag bit: at least one `VoiceAllocator` has an active voice cap below its configured count.
+pub const QUALITY_FLAG_VOICE_CAP: u32 = 1 << 0;
+/// Degradation flag bit: `CustomProcessCtx` is running below `QualityTier::Studio` (`Live` or `Eco`).
+pub const QUALITY_FLAG_NODE_SCALING: u32 = 1 << 1;
+
+/// Lightweight, allocation-free snapshot of active quality scaling state (`PC-064`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QualityReport {
+    pub mode: QualityMode,
+    pub effective_tier: QualityTier,
+    pub offline: bool,
+    pub overload_tier: u8,
+    pub voice_cap_active: bool,
+    pub degradation_flags: u32,
+}
 pub const MIDI_TRACE_CAPACITY: usize = 32;
 pub const MIDI_OUTPUT_CAPACITY: usize = 1024;
 /// Maximum audio span when any active node has control-modulated parameters,
@@ -939,6 +958,7 @@ mod kernel;
 mod modulation;
 mod output_pdc;
 mod parallel;
+mod param_offsets;
 pub(crate) use output_pdc::OutputPdc;
 
 use modulation::{CompiledModTarget, ModulationTable};
@@ -949,6 +969,8 @@ pub use modulation::{
 };
 use parallel::ParallelDag;
 pub use parallel::{AudioThreadPriority, AudioWorkerConfig, AudioWorkerPool, DagRunScratch};
+pub use param_offsets::MAX_NODE_PARAM_OFFSETS;
+use param_offsets::{NodeParamOffsetEntry, NodeParamOffsetTable, clamp_for_kernel};
 
 use kernel::Kernel;
 
@@ -1340,6 +1362,10 @@ pub struct ExecutionPlan {
     demand_dirty: AtomicBool,
     /// RT-safe overload degradation tier (`0` = normal, `1` = soft degrade, `2` = shedding).
     overload_tier: u8,
+    /// User-selected performance mode (`Auto`, `Studio`, `Live`, `Eco`).
+    quality_mode: QualityMode,
+    /// True during offline DAW bounce/freeze so `QualityMode::Auto` restores `QualityTier::Studio`.
+    offline_rendering: bool,
     /// Preallocated per-node output silence flag (for finite-tail input-silence sleep).
     node_output_silent: Vec<bool>,
     /// Consecutive silent input samples seen by each node.
@@ -1354,6 +1380,8 @@ pub struct ExecutionPlan {
     parallel_scratch: DagRunScratch,
     /// Preallocated additive modulation table + ping-pong CV latch.
     modulation: ModulationTable,
+    /// Preallocated per-node additive parameter offsets (CLAP per-note modulation, zero RT allocs).
+    param_offsets: NodeParamOffsetTable,
     #[cfg(test)]
     pub(crate) demand_recompute_count: usize,
     #[cfg(test)]
@@ -1389,6 +1417,8 @@ impl ExecutionPlan {
     pub fn set_mod_route(&mut self, spec: &ModRouteSpec) -> bool {
         let ok = self.modulation.set_route(spec, &mut self.nodes);
         if ok {
+            self.param_offsets
+                .reapply_direct(&mut self.nodes, &self.modulation);
             self.demand_dirty.store(true, Ordering::Relaxed);
         }
         ok
@@ -1398,6 +1428,8 @@ impl ExecutionPlan {
     pub fn remove_mod_route(&mut self, slot: usize) -> bool {
         let ok = self.modulation.remove_route(slot, &mut self.nodes);
         if ok {
+            self.param_offsets
+                .reapply_direct(&mut self.nodes, &self.modulation);
             self.demand_dirty.store(true, Ordering::Relaxed);
         }
         ok
@@ -1406,6 +1438,8 @@ impl ExecutionPlan {
     /// Clear all modulation routes and restore all modulated targets to their base values.
     pub fn clear_mod_routes(&mut self) {
         self.modulation.clear_routes(&mut self.nodes);
+        self.param_offsets
+            .reapply_direct(&mut self.nodes, &self.modulation);
         self.demand_dirty.store(true, Ordering::Relaxed);
     }
 
@@ -1717,20 +1751,34 @@ impl ExecutionPlan {
         self.idle_sleep
     }
 
-    /// Set the RT-safe overload degradation tier (`0` = full polyphony, `1` = soft
-    /// degrade, `2` = overload shedding). Clamped to `0..=2`, zero allocations or
-    /// locks. Never permanently mutates configured voice counts; returning to `0`
-    /// restores full polyphony cleanly.
-    pub fn set_overload_tier(&mut self, tier: u8) {
-        let clamped = tier.min(2);
-        let changed = self.overload_tier != clamped;
-        self.overload_tier = clamped;
+    /// Compute the active per-block [`QualityTier`] from [`Self::quality_mode`],
+    /// [`Self::is_offline_rendering`], and [`Self::overload_tier`]. Zero allocations.
+    #[inline]
+    pub fn effective_quality_tier(&self) -> QualityTier {
+        match self.quality_mode {
+            QualityMode::Auto => {
+                if self.offline_rendering {
+                    QualityTier::Studio
+                } else {
+                    QualityTier::from_u8(self.overload_tier)
+                }
+            }
+            QualityMode::Studio => QualityTier::Studio,
+            QualityMode::Live => QualityTier::Live,
+            QualityMode::Eco => QualityTier::Eco,
+        }
+    }
+
+    /// Sync all `VoiceAllocator` voice caps to the current effective quality tier without allocation.
+    fn sync_effective_quality_tier(&mut self, prev_tier: QualityTier) {
+        let effective = self.effective_quality_tier();
+        let tier_u8 = effective.as_u8();
         let mut shed_any = false;
         for alloc_idx in 0..self.nodes.len() {
             let mut shed_mask = [0u64; 4];
             let shed = match &mut self.nodes[alloc_idx].kernel {
                 Kernel::VoiceAllocator(alloc) => {
-                    alloc.set_overload_tier_with_mask(clamped, &mut shed_mask)
+                    alloc.set_overload_tier_with_mask(tier_u8, &mut shed_mask)
                 }
                 _ => false,
             };
@@ -1750,13 +1798,191 @@ impl ExecutionPlan {
                 }
             }
         }
-        if changed || shed_any {
+        if prev_tier != effective || shed_any {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Set the user-selected quality mode (`0` = Auto, `1` = Studio, `2` = Live, `3` = Eco),
+    /// recomputing the effective tier and syncing `VoiceAllocator` caps cleanly. Zero allocations.
+    pub fn set_quality_mode(&mut self, mode: u8) {
+        let prev_tier = self.effective_quality_tier();
+        self.quality_mode = QualityMode::from_u8(mode);
+        self.sync_effective_quality_tier(prev_tier);
+    }
+
+    #[inline]
+    pub fn quality_mode(&self) -> QualityMode {
+        self.quality_mode
+    }
+
+    /// Mark whether the host is rendering offline (DAW bounce/freeze). When `quality_mode` is
+    /// [`QualityMode::Auto`], offline rendering forces [`QualityTier::Studio`] and restores full
+    /// voice ceilings immediately. Zero allocations.
+    pub fn set_offline_rendering(&mut self, offline: bool) {
+        let prev_tier = self.effective_quality_tier();
+        self.offline_rendering = offline;
+        self.sync_effective_quality_tier(prev_tier);
+    }
+
+    #[inline]
+    pub fn is_offline_rendering(&self) -> bool {
+        self.offline_rendering
+    }
+
+    /// Snapshot current quality mode, effective tier, offline status, voice cap activity, and
+    /// degradation flags without allocation.
+    pub fn quality_report(&self) -> QualityReport {
+        let effective_tier = self.effective_quality_tier();
+        let voice_cap_active = self.nodes.iter().any(|node| {
+            matches!(
+                &node.kernel,
+                Kernel::VoiceAllocator(alloc) if alloc.effective_voice_cap() < alloc.voices()
+            )
+        });
+        let mut degradation_flags = 0u32;
+        if voice_cap_active {
+            degradation_flags |= QUALITY_FLAG_VOICE_CAP;
+        }
+        if effective_tier != QualityTier::Studio {
+            degradation_flags |= QUALITY_FLAG_NODE_SCALING;
+        }
+        QualityReport {
+            mode: self.quality_mode,
+            effective_tier,
+            offline: self.offline_rendering,
+            overload_tier: self.overload_tier,
+            voice_cap_active,
+            degradation_flags,
+        }
+    }
+
+    /// Set the RT-safe overload degradation tier (`0` = full polyphony, `1` = soft
+    /// degrade, `2` = overload shedding). Clamped to `0..=2`, zero allocations or
+    /// locks. Respects [`Self::quality_mode`] and [`Self::is_offline_rendering`].
+    pub fn set_overload_tier(&mut self, tier: u8) {
+        let prev_tier = self.effective_quality_tier();
+        let clamped = tier.min(2);
+        let changed = self.overload_tier != clamped;
+        self.overload_tier = clamped;
+        self.sync_effective_quality_tier(prev_tier);
+        if changed {
             self.demand_dirty.store(true, Ordering::Relaxed);
         }
     }
 
     pub fn overload_tier(&self) -> u8 {
         self.overload_tier
+    }
+
+    /// Resolve the voice lane index currently tracking CLAP `note_id` across active
+    /// `VoiceAllocator` nodes. Zero allocations, real-time safe.
+    pub fn voice_for_note_id(&self, note_id: i32) -> Option<usize> {
+        if note_id < 0 {
+            return None;
+        }
+        for node in &self.nodes {
+            if let Kernel::VoiceAllocator(alloc) = &node.kernel
+                && let Some(voice) = alloc.voice_for_note_id(note_id)
+            {
+                return Some(voice);
+            }
+        }
+        None
+    }
+
+    /// Associate CLAP `note_id` with the matching active voice lane for `(channel, note)` across
+    /// `VoiceAllocator` nodes. Returns the first matched voice lane index. Zero allocations.
+    pub fn record_note_on_id(&mut self, channel: u8, note: u8, note_id: i32) -> Option<usize> {
+        if note_id < 0 {
+            return None;
+        }
+        let mut matched = None;
+        for node in &mut self.nodes {
+            if let Kernel::VoiceAllocator(alloc) = &mut node.kernel
+                && let Some(voice) = alloc.record_note_on_id(channel, note, note_id)
+                && matched.is_none()
+            {
+                matched = Some(voice);
+            }
+        }
+        matched
+    }
+
+    /// Clear `note_id` from any `VoiceAllocator` voice lane holding it. Zero allocations.
+    pub fn clear_note_id(&mut self, note_id: i32) {
+        if note_id < 0 {
+            return;
+        }
+        for node in &mut self.nodes {
+            if let Kernel::VoiceAllocator(alloc) = &mut node.kernel {
+                alloc.clear_note_id(note_id);
+            }
+        }
+    }
+
+    /// Return `(allocator_node_id, voice_lane_index)` when `node_id` is exclusively owned by a
+    /// single polyphonic voice lane. Zero allocations.
+    pub fn node_voice_lane(&self, node_id: NodeId) -> Option<(NodeId, usize)> {
+        let idx = self.find_node(node_id)?;
+        let (alloc_idx, voice_idx) = self.nodes[idx].voice_owner?;
+        Some((self.nodes[alloc_idx].id, voice_idx))
+    }
+
+    /// Apply a non-destructive additive parameter modulation offset to `(node_id, param_id)`.
+    /// Authored base values reported by [`Self::parameter_target`] remain unchanged. Setting
+    /// `offset == 0.0` clears any existing offset and restores the base value. Zero allocations.
+    pub fn set_node_param_offset(&mut self, node_id: NodeId, param_id: u32, offset: f32) -> bool {
+        let Some(node_idx) = self.find_node(node_id) else {
+            return false;
+        };
+        let ok = self.param_offsets.set_offset(
+            node_idx,
+            param_id,
+            offset,
+            &mut self.nodes,
+            &mut self.modulation,
+        );
+        if ok {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    /// Clear a single per-node additive parameter offset and restore its base value. Zero allocations.
+    pub fn clear_node_param_offset(&mut self, node_id: NodeId, param_id: u32) -> bool {
+        let Some(node_idx) = self.find_node(node_id) else {
+            return false;
+        };
+        let cleared = self.param_offsets.clear_offset(
+            node_idx,
+            param_id,
+            &mut self.nodes,
+            &mut self.modulation,
+        );
+        if cleared {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
+        cleared
+    }
+
+    /// Clear all active per-node additive parameter offsets and restore base values. Zero allocations.
+    pub fn clear_node_param_offsets(&mut self) {
+        if self.param_offsets.len() == 0 {
+            return;
+        }
+        self.param_offsets
+            .clear_all(&mut self.nodes, &mut self.modulation);
+        self.demand_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Read the active per-node additive parameter offset for `(node_id, param_id)` (`0.0` if none).
+    #[inline]
+    pub fn node_param_offset(&self, node_id: NodeId, param_id: u32) -> f32 {
+        let Some(node_idx) = self.find_node(node_id) else {
+            return 0.0;
+        };
+        self.param_offsets.offset_for(node_idx, param_id)
     }
 
     /// Count of compiled nodes currently sleeping at 0% CPU.
