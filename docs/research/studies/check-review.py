@@ -8,7 +8,7 @@ import subprocess
 
 STUDIES = Path(__file__).resolve().parent
 ATLAS = STUDIES.parent / "capability-atlas"
-SNAPSHOT = "7fd790f72825ce967195e1a7b7da8c11d2b17af3"
+SNAPSHOT = "0177bc2d6efe83adc082de2ca7da849cee3f9721"
 
 
 def require(condition, label):
@@ -46,13 +46,29 @@ def check_tables():
     classes = {v.strip("`") for r in ids for v in r[2:]}
     require(len(classes) == 68 and all(re.fullmatch("[a-f0-9]{32}", c) for c in classes),
             "VST3 class IDs")
+    recall = json.loads((STUDIES / "recheck/programs.json").read_text())
+    updated = recall["devices"]
+    require(len(updated) == len(names) and {r["name"] for r in updated} == names,
+            "program replay inventory")
+    for item in updated:
+        original = next(r for r in runs if r[0] == item["name"])
+        require((item["controls"], item["programs"]) == tuple(map(int, original[1:3])),
+                item["name"] + " unchanged program count")
+        require(item["revised_cases"] == item["legacy_saves"] == 9 * item["programs"]
+                and item["legacy_control_error"] < 0.002
+                and re.fullmatch("[a-f0-9]{64}", item["sha256"]), item["name"] + " replay")
+    require([sum(r[key] for r in updated)
+             for key in ("original_wrong", "revised_cases", "original_bypass_rejected")]
+            == [54, 792, 75], "selector and migration totals")
+    require(recall["totals"]["reloads"] == 1584
+            and recall["totals"]["max_control_error"] < 0.002, "double load")
     heads = {}
     for row in rows(report, r"^\| \[#\d+\]"):
         number = int(re.search(r"/pull/(\d+)\)", row[0])[1])
         require(number not in heads and row[0].startswith(f"[#{number}]"), f"PR {number}")
         heads[number] = re.search(r"/commit/([0-9a-f]{40})\)", row[2])[1]
-    require(set(heads) == set(range(53, 119)), "review snapshot range")
-    print("154 decisions, 34 plug-ins, 68 class IDs and 66 implementation rows agree.")
+    require(set(heads) == set(range(53, 120)), "review snapshot range")
+    print("154 decisions, 34 plug-ins, 68 class IDs and 67 implementation rows agree.")
     return heads
 
 
@@ -89,7 +105,7 @@ def check_checkout(root, heads):
             "authoring distribution")
     require(all(r["lowered"] and r["rendered"] for r in surface), "fixture construction")
     subprocess.run(["node", STUDIES / "recheck/terminal-peak.mjs"], cwd=root, check=True)
-    print("66 review heads are ancestors. R13, R14 and D04 match the combined run.")
+    print("67 review heads are ancestors. R13, R14 and D04 match the combined run.")
 
 
 if __name__ == "__main__":

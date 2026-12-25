@@ -15,7 +15,7 @@ For each original bundle and each revision, render the same input from a fresh i
 
 The decline in peak error ranges from 500× to 3,261× across the three nonzero cases. This compares two schedules within a given binary. A corrected wet render can also sound different from the old one with a fixed buffer size. No listening threshold is assumed.
 
-The [original sets and revisions](../review.md) are the source of the originals. The two revised exports used [d93b0c4d](https://github.com/ShamanicArts/manifold/commit/d93b0c4d92b55b679d19fd8a7771192b9799375f). The [final integration](https://github.com/ShamanicArts/manifold/commit/7fd790f72825ce967195e1a7b7da8c11d2b17af3) refreshes only browser pack binaries after a clean rebuild. The Linux plug-ins use the same Rust source. Earlier exports before the Blood follow-up and these two binaries produced byte-identical raw and fixed files for all four cases.
+The [original sets and revisions](../review.md) are the source of the originals. The two revised exports used [d93b0c4d](https://github.com/ShamanicArts/manifold/commit/d93b0c4d92b55b679d19fd8a7771192b9799375f). The [clean pack rebuild](https://github.com/ShamanicArts/manifold/commit/7fd790f72825ce967195e1a7b7da8c11d2b17af3) refreshes only browser pack binaries after a clean rebuild. The Linux plug-ins use the same Rust source. Earlier exports before the Blood follow-up and these two binaries produced byte-identical raw and fixed files for all four cases. With the [full collection rebuilt for program recall](programs.md) at 0177bc2d, the two callback schedules again matched the earlier revised renders byte for byte across all eight files.
 
 ## What changed
 

@@ -16,6 +16,8 @@ For extended replays the named source test is the starting point. The reported s
 
 [#53](https://github.com/ShamanicArts/manifold/pull/53) connects the component proposals to stock device authoring and dynamic packs. The combined #53 check at f99b50c9 passed 253 web tests. The later [combined code tree](https://github.com/ShamanicArts/manifold/tree/review/atlas-integration) includes follow-up work across all sets. The repeated baseline checks used the named revisions or the combined sources through #110. See the review index for the exact scope of later runs. Tests involving later proposals identify them explicitly. The sequence adapter replays three takes through paired, signed impulses after a project round trip. Ownership transfer and sequence snapshots are separate from saving live PCM. The [legacy save regressions](https://github.com/ShamanicArts/manifold/pull/87) test the omission handling now on main. [Declared output buses in offline exports](https://github.com/ShamanicArts/manifold/pull/115) were checked against nine reference WAVs. The VST3 smoke host tested native loading, sound, controls and state at 44.1, 48 and 96 kHz, with detailed control sweeps at 48 kHz. Editor interaction and Apple host verification remain separate.
 
+The follow-up [VST3 program test](studies/recheck/programs.md) found 54 incorrect selector readbacks in 88 factory choices despite accurate sound settings. [#119](https://github.com/ShamanicArts/manifold/pull/119) addresses new saves. The original classification of the 154 rows remains unchanged.
+
 ## Runtime and hosts
 
 | ID | Original | State | Evidence or next action | Acceptance |

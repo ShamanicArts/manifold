@@ -15,6 +15,7 @@ Start with the [154 decisions](../implementation.md) to check a particular capab
 | Spectral effects obscure the real time relationship | Compare [#106](https://github.com/ShamanicArts/manifold/pull/106) and [#107](https://github.com/ShamanicArts/manifold/pull/107) on Prism, Fossil and Reedglass. A matched dry path can coexist with pre-ringing inside a masked frame. |
 | A meter misses the last hit or a conversion exceeds the intended ceiling | [#116](https://github.com/ShamanicArts/manifold/pull/116) holds the measured sample peak before interpolation catches up. The [D04 and D05 fixtures](recheck/delivery.md) separate meter reporting from final gain and rate conversion. |
 | The same performance changes when the host changes buffer sizes | [Belfry and Lilt](recheck/callbacks.md) compare five seconds of actual VST3 output before and after [#117](https://github.com/ShamanicArts/manifold/pull/117) and [#118](https://github.com/ShamanicArts/manifold/pull/118). Rebuild the FX pack with both changes. |
+| The sound restores but the selector shows the first entry | [#119](https://github.com/ShamanicArts/manifold/pull/119) saves the factory selection with the edited controls. See the [34-plug-in replay and migration tests](recheck/programs.md). |
 | The test itself is masking a failure | [#95](https://github.com/ShamanicArts/manifold/pull/95) separates process traffic from callback activity. [#109](https://github.com/ShamanicArts/manifold/pull/109) proves each caller and worker can actually trip the counter. |
 
 ## How the branches fit
@@ -27,7 +28,11 @@ Start with the [154 decisions](../implementation.md) to check a particular capab
 - Regenerate the affected Wasm packs, catalog and confined bundle after combining changes. For example, [#113](https://github.com/ShamanicArts/manifold/pull/113) and [#114](https://github.com/ShamanicArts/manifold/pull/114) each change the synth pack. Selecting one binary side of that merge loses the other behaviour. Each new catalog type also needs both browser cores rebuilt.
 - Authoring a patch, measuring an offline fixture and changing the real-time runtime are distinct outcomes. Negative results stay in the packet, including the [measured first-order decoder](measured/RESULTS.md) and [residual and numerical comparisons](numerics.md).
 
-## Native exports
+## Which native builds to use
+
+Use the updated 34-plug-in collection for session testing. It repeats the archived graphs at [0177bc2d](https://github.com/ShamanicArts/manifold/commit/0177bc2d6efe83adc082de2ca7da849cee3f9721) with the full pack set, both timing fixes and the selector correction. [Factory recall](recheck/programs.md) covers old saves, subsequent edits, bypass and the limits of downgrade compatibility. The original nine sets preserve the earlier binaries, their device sources and the listening references. These are alternate versions of the same 34 identities. Keep one version per host scan path.
+
+## Original native exports
 
 [Measured levels and restore differences](host-results.md) · [Class IDs](host-ids.md)
 
@@ -82,11 +87,13 @@ Host renders used offline scheduling through the real-time entry point. They do 
 
 ## Final combined verification
 
+At [0177bc2d](https://github.com/ShamanicArts/manifold/commit/0177bc2d6efe83adc082de2ca7da849cee3f9721), the new VST3 state work is combined with all earlier changes. The clean Linux run at this revision passed 1,181 Rust tests across 18 crates, 8 documentation tests (3 ignored), 362 web tests, catalog and project checks, formatting and strict Clippy. A separate feature configuration ran 120 native library, 13 plug-in host and 37 VST3 adapter tests. The two runs overlap. All passed. The adapter check used all packs and export symbols without default features. The native export builds use the native editor. The headless host exercises the processor and controller independently of editor rendering.
+
 At [7fd790f7](https://github.com/ShamanicArts/manifold/commit/7fd790f72825ce967195e1a7b7da8c11d2b17af3), all 66 implementation heads through [#118](https://github.com/ShamanicArts/manifold/pull/118) were present. On Linux, 1,181 Rust tests and 8 documentation tests passed across 18 crates, with 3 documentation examples ignored. The 362 web tests, formatting and strict Clippy passed. The original [#53](https://github.com/ShamanicArts/manifold/pull/53) checkout at f99b50c9 independently passed 253 web tests and formatting. These are local results. Use the PR checks for the current cross-platform status.
 
 Exporting Keel with declared audio buses exposed a routing failure. OfflineRenderer rejected an otherwise valid stereo graph. [#115](https://github.com/ShamanicArts/manifold/pull/115) prepares the required silent inputs and output routing before processing. Mono export can use one mono bus or downmix a stereo bus. Stereo export uses one stereo bus. Ambiguous output layouts are rejected before opening the destination. Across the complete instrument, the wheel-driven bow and the isolated bow, the fixed 12-second release and the −90 and −120 dBFS stops each produced byte-identical WAV files with declared outputs and legacy bindings.
 
-From the research checkout, run `python3 docs/research/studies/check-review.py` to compare the original IDs, decisions and acceptance cells with the register, check counts and cross-reference the three native tables. Add `--code /path/to/combined-checkout` to verify all 66 indexed Git heads are ancestors of 7fd790f7 and replay the pack, authoring and terminal peak probes with Node. This needs the combined checkout at that revision and its full Git history. The table checks are separate from loading the native plug-ins.
+From the research checkout, run `python3 docs/research/studies/check-review.py` to compare the original IDs, decisions and acceptance cells with the register, check counts and cross-reference the three native tables. Add `--code /path/to/combined-checkout` to verify all 67 indexed Git heads are ancestors of 0177bc2d and replay the pack, authoring and terminal peak probes with Node. This needs the combined checkout at that revision and its full Git history. The table checks are separate from loading the native plug-ins.
 
 To repeat the combined checks from this integration snapshot, use the repository toolchain and install the normal web and package dependencies. The actual CLAP binary must be built before running the host test. The commands below assume Linux and a dedicated target directory.
 
@@ -179,3 +186,4 @@ The table records review snapshots. Open the PR to see live status, approvals an
 | [#116](https://github.com/ShamanicArts/manifold/pull/116) | D04 · Count terminal sample peaks before the loudness meter FIR catches up | [`29ff00f5`](https://github.com/ShamanicArts/manifold/commit/29ff00f5c3908901bb3112a153b51c54c077495b) |
 | [#117](https://github.com/ShamanicArts/manifold/pull/117) | Advance delay modulation in samples and wake the room on the first active frame | [`a343610c`](https://github.com/ShamanicArts/manifold/commit/a343610c9d2e7c1b7ccfd5fde238f87e2c34fb0b) |
 | [#118](https://github.com/ShamanicArts/manifold/pull/118) | Preserve modal bank smoothing across partial host blocks | [`cd2d05c3`](https://github.com/ShamanicArts/manifold/commit/cd2d05c36fbba2cf399803185ef27eedc701b71d) |
+| [#119](https://github.com/ShamanicArts/manifold/pull/119) | Persist factory program recall with the edited controls from the same runtime | [`043c94de`](https://github.com/ShamanicArts/manifold/commit/043c94de5b6a0d19ed55ba35e33aaf50e59d5e1d) |
