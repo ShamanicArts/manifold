@@ -62,6 +62,7 @@ pub struct ModuleHost {
     midi_out_words: [u32; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
     midi_out_offsets: [u32; MAX_MIDI_OUT_EVENTS],
     transport: TransportState,
+    quality_tier: u8,
 }
 
 impl Default for ModuleHost {
@@ -84,6 +85,7 @@ impl ModuleHost {
             midi_out_words: [0; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
             midi_out_offsets: [0; MAX_MIDI_OUT_EVENTS],
             transport: TransportState::inactive(),
+            quality_tier: 0,
         }
     }
 
@@ -100,6 +102,7 @@ impl ModuleHost {
             midi_out_words: [0; MAX_MIDI_OUT_EVENTS * MIDI_OUT_WORDS_PER_EVENT],
             midi_out_offsets: [0; MAX_MIDI_OUT_EVENTS],
             transport: TransportState::inactive(),
+            quality_tier: 0,
         }
     }
 
@@ -490,6 +493,7 @@ impl ModuleHost {
 
     pub fn process(&mut self, handle: u32, frames: usize) -> u32 {
         let transport = self.transport;
+        let quality_tier = self.quality_tier;
         let Some(slot) = self.slot_mut(handle) else {
             return 0;
         };
@@ -559,7 +563,8 @@ impl ModuleHost {
             &mut slot.out0_right[..frames],
             &mut slot.extra_outputs,
         )
-        .with_transport(transport);
+        .with_transport(transport)
+        .with_quality_tier(quality_tier);
         slot.node.process(&mut ctx);
         1
     }
@@ -574,6 +579,11 @@ impl ModuleHost {
         self.slot(handle)
             .and_then(|slot| slot.node.tail_samples())
             .unwrap_or(u32::MAX)
+    }
+
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u32) {
+        self.quality_tier = tier.min(2) as u8;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1038,6 +1048,11 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_midi_out_ptr() -> *const u32 {
                 with_host(&HOST, init, |host| host.midi_out_ptr())
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_set_quality_tier(tier: u32) {
+                with_host(&HOST, init, |host| host.set_quality_tier(tier))
             }
 
             #[unsafe(no_mangle)]

@@ -336,7 +336,8 @@ impl std::error::Error for GraphError {}
 pub use custom_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomParamSpec,
     CustomPortSpec, CustomProcessCtx, EventNegotiation, MAX_CUSTOM_CONFIG_ENTRIES,
-    MAX_CUSTOM_PARAMETERS, MAX_CUSTOM_PORTS, NodeCapabilities, NodeRegistry,
+    MAX_CUSTOM_PARAMETERS, MAX_CUSTOM_PORTS, NodeCapabilities, NodeRegistry, QualityMode,
+    QualityTier,
 };
 pub use events::{EventError, EventKind, TimedEvent};
 pub use oversample::{Decimator2x, Decimator4x, Oversampler2x, Oversampler4x, Oversampler8x};

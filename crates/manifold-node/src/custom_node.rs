@@ -678,6 +678,89 @@ impl CustomNodeConfig {
     }
 }
 
+/// User-selected performance mode governing adaptive quality scaling (`PC-064`).
+///
+/// - `Auto` (`0`): default adaptive mode — follows runtime CPU overload hysteresis in real time
+///   and automatically restores full `Studio` quality during offline DAW bounce/freeze.
+/// - `Studio` (`1`): always run at full quality (`QualityTier::Studio`).
+/// - `Live` (`2`): pin to balanced real-time quality (`QualityTier::Live`).
+/// - `Eco` (`3`): pin to minimum CPU quality (`QualityTier::Eco`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum QualityMode {
+    #[default]
+    Auto = 0,
+    Studio = 1,
+    Live = 2,
+    Eco = 3,
+}
+
+impl QualityMode {
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Studio,
+            2 => Self::Live,
+            3 => Self::Eco,
+            _ => Self::Auto,
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Studio => "studio",
+            Self::Live => "live",
+            Self::Eco => "eco",
+        }
+    }
+}
+
+/// Active per-block quality tier passed to DSP nodes via [`CustomProcessCtx::quality_tier`].
+///
+/// Nodes reacting to `QualityTier` must only adjust zero-PDC-jump levers (such as unison voice
+/// ceilings with gain compensation, spectral update hop cadence, or reverb diffusion passes) so
+/// reported graph latency never jumps mid-playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum QualityTier {
+    #[default]
+    Studio = 0,
+    Live = 1,
+    Eco = 2,
+}
+
+impl QualityTier {
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Live,
+            2.. => Self::Eco,
+            _ => Self::Studio,
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Studio => "studio",
+            Self::Live => "live",
+            Self::Eco => "eco",
+        }
+    }
+}
+
 /// Stack-allocated planar audio/control buffer view passed into [`CustomNode::process`].
 /// Zero heap allocations occur when constructing or accessing this context.
 pub struct CustomProcessCtx<'a> {
@@ -698,6 +781,7 @@ pub struct CustomProcessCtx<'a> {
     param_audio_ids: [u32; MAX_CUSTOM_PORTS],
     param_audio_bufs: [&'a [f32]; MAX_CUSTOM_PORTS],
     param_audio_count: usize,
+    quality_tier: u8,
 }
 
 impl<'a> CustomProcessCtx<'a> {
@@ -734,7 +818,27 @@ impl<'a> CustomProcessCtx<'a> {
             param_audio_ids: [0; MAX_CUSTOM_PORTS],
             param_audio_bufs: [&[]; MAX_CUSTOM_PORTS],
             param_audio_count: 0,
+            quality_tier: QualityTier::Studio.as_u8(),
         }
+    }
+
+    /// Attach the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    #[inline]
+    pub fn with_quality_tier(mut self, tier: u8) -> Self {
+        self.quality_tier = QualityTier::from_u8(tier).as_u8();
+        self
+    }
+
+    /// Active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    #[inline]
+    pub fn quality_tier(&self) -> u8 {
+        self.quality_tier
+    }
+
+    /// Typed view of the active per-block quality tier.
+    #[inline]
+    pub fn quality_tier_enum(&self) -> QualityTier {
+        QualityTier::from_u8(self.quality_tier)
     }
 
     pub fn with_transport(mut self, transport: TransportState) -> Self {
