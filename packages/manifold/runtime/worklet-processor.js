@@ -276,6 +276,12 @@ function createExternalNodeBridge() {
           ? s.mod.manifold_node_latency(s.modHandle) >>> 0
           : 0;
       },
+      ext_set_quality_tier(handle, tier) {
+        const s = slots[handle];
+        if (s && typeof s.mod.manifold_node_set_quality_tier === 'function') {
+          s.mod.manifold_node_set_quality_tier(tier >>> 0);
+        }
+      },
       ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
         const s = slots[handle];
         if (s && typeof s.mod.manifold_node_set_transport === 'function') {

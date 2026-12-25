@@ -2797,6 +2797,7 @@ dependencies = [
  "manifold-native",
  "manifold-native-gui",
  "manifold-project-js",
+ "manifold-services",
  "serde_json",
  "sha2",
  "windows-sys 0.61.2",

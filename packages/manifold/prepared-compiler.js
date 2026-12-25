@@ -135,6 +135,12 @@ const extImports = {
       ? entry.mod.manifold_node_latency(entry.local) >>> 0
       : 0;
   },
+  ext_set_quality_tier(handle, tier) {
+    const entry = extRecords.get(handle);
+    if (entry && typeof entry.mod.manifold_node_set_quality_tier === 'function') {
+      entry.mod.manifold_node_set_quality_tier(tier >>> 0);
+    }
+  },
   ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
     const entry = extRecords.get(handle);
     if (entry && typeof entry.mod.manifold_node_set_transport === 'function') {

@@ -335,6 +335,13 @@ export function createExternalNodeBridge() {
           : 0;
       },
 
+      ext_set_quality_tier(handle, tier) {
+        const slot = slots[handle];
+        if (slot && typeof slot.mod.manifold_node_set_quality_tier === 'function') {
+          slot.mod.manifold_node_set_quality_tier(tier >>> 0);
+        }
+      },
+
       ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
         const slot = slots[handle];
         if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {

@@ -405,6 +405,12 @@ class PreparedNodeModules {
           ? slot.mod.manifold_node_latency(slot.local) >>> 0
           : 0;
       },
+      ext_set_quality_tier: (handle, tier) => {
+        const slot = this.slots.get(handle);
+        if (slot && typeof slot.mod.manifold_node_set_quality_tier === 'function') {
+          slot.mod.manifold_node_set_quality_tier(tier >>> 0);
+        }
+      },
       ext_set_transport: (handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) => {
         const slot = this.slots.get(handle);
         if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {
