@@ -343,21 +343,29 @@ impl Vocoder {
         // True-silence fast path: only skip the 20-band filterbank when EVERY filter
         // state, envelope, and both inputs (carrier and modulator) are silent, while
         // keeping parameter smoothing exact and continuous.
-        let state_silent = self.env.iter().all(|e| *e < 1e-8)
-            && self.sib_hp.is_silent()
-            && self.mod_bp.iter().all(Bandpass4::is_silent)
-            && self.car_bp_l.iter().all(Bandpass4::is_silent)
-            && self.car_bp_r.iter().all(Bandpass4::is_silent);
+        let mut state_silent = self.sib_hp.is_silent();
+        if state_silent {
+            for k in 0..NUM_BANDS {
+                if self.env[k] >= 1e-8
+                    || !self.mod_bp[k].is_silent()
+                    || !self.car_bp_l[k].is_silent()
+                    || !self.car_bp_r[k].is_silent()
+                {
+                    state_silent = false;
+                    break;
+                }
+            }
+        }
         if state_silent {
             let mut car_peak = 0.0f32;
-            for (&l, &r) in cl[..frames].iter().zip(&cr[..frames]) {
-                car_peak = car_peak.max(l.abs().max(r.abs()));
+            for i in 0..frames {
+                car_peak = car_peak.max(cl[i].abs().max(cr[i].abs()));
             }
             let mod_peak = match modulator {
                 Some([ml, mr]) => {
                     let mut peak = 0.0f32;
-                    for (&l, &r) in ml[..frames].iter().zip(&mr[..frames]) {
-                        peak = peak.max(l.abs().max(r.abs()));
+                    for i in 0..frames {
+                        peak = peak.max(ml[i].abs().max(mr[i].abs()));
                     }
                     peak
                 }
