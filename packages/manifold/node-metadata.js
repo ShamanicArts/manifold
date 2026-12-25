@@ -192,6 +192,11 @@ export const NODE_METADATA = {
     description:
       'Morphs between two partial sets by position, depth and curve; an unplugged side passes the other through.',
   },
+  'scanned-bank': {
+    category: 'Partials',
+    description:
+      'Sine bank with a local table of partials, sampled every 16 frames independently of host callback size.',
+  },
   'temporal-resynth': {
     category: 'Partials',
     description:

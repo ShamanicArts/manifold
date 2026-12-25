@@ -131,6 +131,8 @@ export interface NamedParameters {
   'link-clock': 'quantum';
   /** mode [int 0..2, def 0], depth [0..1, def 0.5], waveToSample [0..1, def 0.5], sampleToWave [0..1, def 0], retrigger [int 0..1, def 1], blendPosition [-1..1, def 1] */
   'pitch-motion': 'mode' | 'depth' | 'waveToSample' | 'sampleToWave' | 'retrigger' | 'blendPosition';
+  /** frequency [1..20000, def 440], amplitude [0..1, def 0.8], enabled [int 0..1, def 1], stereoSpread [0..1, def 0], unison [int 1..8, def 1], detuneCents [0..100, def 0], drive [0..20, def 0], driveShape [int 0..3, def 0], driveBias [-1..1, def 0], driveMix [0..1, def 1], sync [int 0..1, def 0], smooth [0..1, def 0.5], contrast [0..2, def 1], speed [0..64, def 1] */
+  'scanned-bank': 'frequency' | 'amplitude' | 'enabled' | 'stereoSpread' | 'unison' | 'detuneCents' | 'drive' | 'driveShape' | 'driveBias' | 'driveMix' | 'sync' | 'smooth' | 'contrast' | 'speed';
   /** frequency [1..20000, def 440], amplitude [0..1, def 0.8], enabled [int 0..1, def 1], stereoSpread [0..1, def 0], unison [int 1..8, def 1], detuneCents [0..100, def 0], drive [0..20, def 0], driveShape [int 0..3, def 0], driveBias [-1..1, def 0], driveMix [0..1, def 1], sync [int 0..1, def 0] */
   'sine-bank': 'frequency' | 'amplitude' | 'enabled' | 'stereoSpread' | 'unison' | 'detuneCents' | 'drive' | 'driveShape' | 'driveBias' | 'driveMix' | 'sync';
   /** width [0..2, def 1], monoLowCutoff [20..500, def 120], monoLow [int 0..1, def 1] */

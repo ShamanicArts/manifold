@@ -291,6 +291,8 @@ export const sampleInstrument: AuthorPrimitive<'sample-instrument'>;
 export const sampleRegion: AuthorPrimitive<'sample-region'>;
 /** Manifold DSP primitive `sample-slicer`. Inputs: midi(midi), speed(control). Outputs: out(audio), position(control), active-slice(control). Parameters: speed, pitchSemitones, reverse, choke, oneShot, sliceCount, baseNote, attackMs, …. */
 export const sampleSlicer: AuthorPrimitive<'sample-slicer'>;
+/** Manifold DSP primitive `scanned-bank`. Inputs: position(control), sync(audio). Outputs: out(audio). Parameters: frequency, amplitude, enabled, stereoSpread, unison, detuneCents, drive, driveShape, …. */
+export const scannedBank: AuthorPrimitive<'scanned-bank'>;
 /** Manifold DSP primitive `schmitt-trigger`. Inputs: cv(control). Outputs: gate(control), rise(control), fall(control). Parameters: highThreshold, lowThreshold, refractoryMs, invert. */
 export const schmittTrigger: AuthorPrimitive<'schmitt-trigger'>;
 /** Manifold DSP primitive `shimmer`. Inputs: audio(audio). Outputs: out(audio). Parameters: size, pitchSemitones, feedback, mix, modulation, cutoffHz. */

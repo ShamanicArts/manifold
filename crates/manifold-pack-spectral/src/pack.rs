@@ -1092,6 +1092,118 @@ pub fn temporal_resynth_factory() -> TemporalResynthFactory {
     })
 }
 
+// Keep the partial table and renderer together. A partials wire transports
+// one observation per graph call and cannot represent an interior scan tick.
+const SCAN_PERIOD: usize = 16;
+struct ScannedBank {
+    table: TemporalResynth,
+    bank: SineBank,
+    remaining: usize,
+}
+impl ScannedBank {
+    fn render(
+        &mut self,
+        position: Option<&[f32]>,
+        sync: Option<&[f32]>,
+        [left, right]: [&mut [f32]; 2],
+    ) {
+        let mut offset = 0;
+        while offset < left.len() {
+            if self.remaining == 0 {
+                let pos = position.and_then(|p| p.get(offset)).copied().unwrap_or(0.);
+                self.bank.load_partials(self.table.process(pos));
+                self.remaining = SCAN_PERIOD;
+            }
+            let len = self.remaining.min(left.len() - offset);
+            let end = offset + len;
+            self.bank.process_planar(
+                sync.map(|s| &s[offset..end]),
+                [&mut left[offset..end], &mut right[offset..end]],
+            );
+            self.remaining -= len;
+            offset = end;
+        }
+    }
+}
+impl CustomNode for ScannedBank {
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let position = ctx.input_control(0);
+        let sync = ctx.input_audio(1).map(|[left, _]| left);
+        if let Some(out) = ctx.output_audio(0) {
+            self.render(position, sync, out);
+        }
+    }
+    fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if id < 11 {
+            self.bank.set_parameter(id, value)
+        } else {
+            self.table.set_parameter(id - 11, value)
+        }
+    }
+    fn parameter_target(&self, id: u32) -> Option<f32> {
+        if id < 11 {
+            self.bank.target_parameter(id)
+        } else {
+            self.table.target_parameter(id - 11)
+        }
+    }
+    fn reset(&mut self) {
+        self.bank.reset();
+        self.remaining = 0;
+    }
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+    fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
+        kind == resource::PARTIAL_SET
+            && parse_partial_resource(meta, data)
+                .is_some_and(|p| self.table.load_frame(slot as usize, p))
+    }
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        if opcode != 1 || !args.is_empty() {
+            return false;
+        }
+        self.table.clear();
+        self.remaining = 0;
+        true
+    }
+}
+pub struct ScannedBankFactory(CustomNodeSpec);
+impl CustomNodeFactory for ScannedBankFactory {
+    fn spec(&self) -> &CustomNodeSpec {
+        &self.0
+    }
+    fn capabilities(&self) -> NodeCapabilities {
+        TEMPORAL_RESYNTH_CAPABILITIES
+    }
+    fn prepare(
+        &self,
+        _config: &CustomNodeConfig,
+        sr: f32,
+        _max_frames: usize,
+    ) -> Result<Box<dyn CustomNode>, GraphError> {
+        Ok(Box::new(ScannedBank {
+            table: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS),
+            bank: SineBank::new(sr, sine_bank::DEFAULTS),
+            remaining: 0,
+        }))
+    }
+}
+pub fn scanned_bank_factory() -> ScannedBankFactory {
+    let mut spec = sine_bank_factory().0;
+    spec.type_id = "manifold/scanned-bank".into();
+    spec.display_name = "Scanned Bank".into();
+    spec.inputs = vec![
+        CustomPortSpec::control("position"),
+        CustomPortSpec::audio("sync"),
+    ];
+    for mut p in temporal_resynth_factory().0.parameters {
+        p.id += 11;
+        spec.parameters.push(p);
+    }
+    ScannedBankFactory(spec)
+}
+
 struct VocoderNode(crate::vocoder::Vocoder);
 impl CustomNode for VocoderNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -1494,6 +1606,7 @@ pub fn register_all(registry: &mut NodeRegistry) -> Result<(), GraphError> {
     registry.register_or_match(phase_vocoder_factory())?;
     registry.register_or_match(pitch_detector_factory())?;
     registry.register_or_match(pitch_sync_mangler_factory())?;
+    registry.register_or_match(scanned_bank_factory())?;
     registry.register_or_match(sine_bank_factory())?;
     registry.register_or_match(spectral_freeze_factory())?;
     registry.register_or_match(spectral_smear_factory())?;
@@ -1615,6 +1728,7 @@ manifold_node::export_node_module!(
     crate::warm::warm_with(pitch_sync_mangler_factory, |n| {
         n.set_parameter(0, 5.0);
     }),
+    crate::warm::warm(scanned_bank_factory),
     crate::warm::warm(sine_bank_factory),
     crate::warm::warm(spectral_freeze_factory),
     crate::warm::warm_with(spectral_smear_factory, |n| {
@@ -1679,6 +1793,70 @@ mod tests {
         assert!(host.meter(handle, 0).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS - 1).is_finite());
         assert!(host.meter(handle, EQ8_RESPONSE_BINS).is_nan());
+    }
+
+    #[test]
+    fn scan_time_belongs_to_the_renderer_and_crosses_callback_boundaries() {
+        let render = |parts: &[usize], moving: bool| {
+            let mut n = ScannedBank {
+                bank: SineBank::new(48000., sine_bank::DEFAULTS),
+                table: TemporalResynth::new(partial_nodes::TEMPORAL_DEFAULTS),
+                remaining: 0,
+            };
+            for (index, freq) in [330., 880.].into_iter().enumerate() {
+                assert!(n.receive_resource(
+                    index as u32,
+                    resource::PARTIAL_SET,
+                    &[440.],
+                    &[freq, 1., 0., 0.]
+                ));
+            }
+            let mut left = vec![0.; 16385];
+            let mut right = left.clone();
+            let pos: Vec<_> = (0..left.len())
+                .map(|i| {
+                    if moving {
+                        (i % 2048) as f32 / 2048.
+                    } else {
+                        0.
+                    }
+                })
+                .collect();
+            let mut i = 0;
+            for &size in parts.iter().cycle() {
+                let end = (i + size).min(pos.len());
+                n.render(
+                    Some(&pos[i..end]),
+                    None,
+                    [&mut left[i..end], &mut right[i..end]],
+                );
+                i = end;
+                if i == pos.len() {
+                    break;
+                }
+            }
+            assert!(left.iter().all(|x| x.is_finite()));
+            assert!(left.iter().any(|x| x.abs() > 0.1));
+            assert_eq!(left, right);
+            n.reset();
+            assert_eq!(n.remaining, 0);
+            assert_eq!(n.table.frames(), 2);
+            assert!(n.apply_command(1, &[]));
+            assert_eq!(n.table.frames(), 0);
+            left
+        };
+        let fixed = render(&[128], true);
+        let ragged = render(&[1, 63, 17, 127, 511, 3], true);
+        let stationary = render(&[128], false);
+        let diff = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0f32, f32::max)
+        };
+        assert!(diff(&fixed, &stationary) > 0.2);
+        let peak = diff(&fixed, &ragged);
+        assert!(peak < 1e-5, "partition error {peak}");
     }
 
     #[test]

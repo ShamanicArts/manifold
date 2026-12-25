@@ -496,6 +496,25 @@ const NODE_PRESENTATION = {
       { id: 5, label: 'Blend position' },
     ],
   },
+  'scanned-bank': {
+    label: 'Scanned bank',
+    parameters: [
+      { id: 0, label: 'Frequency' },
+      { id: 1, label: 'Amplitude' },
+      { id: 2, label: 'Enabled', choices: ['Off', 'On'] },
+      { id: 3, label: 'Stereo spread' },
+      { id: 4, label: 'Unison', discrete: true },
+      { id: 5, label: 'Detune (cents)' },
+      { id: 6, label: 'Drive' },
+      { id: 7, label: 'Drive shape', choices: ['Soft', 'Hard', 'Clip', 'Fold'] },
+      { id: 8, label: 'Drive bias' },
+      { id: 9, label: 'Drive mix' },
+      { id: 10, label: 'Sync', choices: ['Off', 'On'] },
+      { id: 11, label: 'Smooth' },
+      { id: 12, label: 'Contrast' },
+      { id: 13, label: 'Speed' },
+    ],
+  },
   'sine-bank': {
     label: 'Sine bank',
     parameters: [
