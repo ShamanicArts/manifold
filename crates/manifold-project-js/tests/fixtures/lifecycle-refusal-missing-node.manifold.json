@@ -1,0 +1,51 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.lifecycle-refusal-missing-node",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "(function(){\n  globalThis.ManifoldProject = {\n    create(saved) {\n      let state = saved ? JSON.parse(saved) : {};\n      return {\n        toProject() { return JSON.stringify(state); },\n        presentation() { return JSON.stringify({ view: [] }); },\n        beginCall() { return JSON.stringify({ ok: false, message: \"refusal fixture\" }); },\n        acknowledge() { return JSON.stringify({ ok: true, project: state }); }\n      };\n    }\n  };\n})();\n",
+    "sha256": "6a5302e726ee50ed59f172a97d809808e0aa9318c5a6a9de5b7bc6e07fd46933"
+  },
+  "state": {
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 2,
+      "outputs": 2,
+      "inputSource": "none",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 2,
+          "type": "acme/missing-resonator"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        }
+      ],
+      "connections": [
+        {
+          "from": 1,
+          "outputPort": 0,
+          "to": 2,
+          "inputPort": 0
+        },
+        {
+          "from": 2,
+          "outputPort": 0,
+          "to": 3,
+          "inputPort": 0
+        }
+      ],
+      "initialParameters": []
+    }
+  }
+}
