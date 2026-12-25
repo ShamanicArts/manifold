@@ -10,7 +10,7 @@ keywords = ["audio", "dsp", "faust", "wasm", "manifold"]
 categories = ["multimedia::audio"]
 
 [dependencies]
-manifold-node = { version = "0.2.49", path = "../manifold-node" }
+manifold-node = { version = "0.2.50", path = "../manifold-node" }
 
 [dev-dependencies]
-manifold-core = { version = "0.2.49", path = "../manifold-core", default-features = false }
+manifold-core = { version = "0.2.50", path = "../manifold-core", default-features = false }
