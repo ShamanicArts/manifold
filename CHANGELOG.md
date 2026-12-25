@@ -3,6 +3,23 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.61] - 2026-12-25
+
+> JS/JSR: `0.2.61` · Rust crates: `0.2.61` (lockstep Rust crates + JSR)
+
+### Added
+
+- **release:** add automatic changelog and GitHub Release notes generation ([`2ed5c989`](https://github.com/ShamanicArts/manifold/commit/2ed5c989ff190009291e7a8e4afe202bf6c44f18))
+- **ui, lint:** add 360-deg rotary encoder mode on knobs and ban loop-donut misuse at root ([`1d2ae4b4`](https://github.com/ShamanicArts/manifold/commit/1d2ae4b467808ba3510d3300a20e59ba6ba93895))
+
+### Fixed
+
+- **manifold-ui:** log-scale wide xypad/spatial-panner ranges and unify meter unit formatting ([`9f4af4a0`](https://github.com/ShamanicArts/manifold/commit/9f4af4a0c3f40044ce4895241e614a299b1e7c44))
+- **manifold-ui:** honor keyboard height + control_geometry, fader well contrast/min-height, top-aligned weighted rows, and non-colliding ADSR header ([`a5747416`](https://github.com/ShamanicArts/manifold/commit/a57474168a89538efd5d363d80a51452aeb3719e))
+- **ui, lint, web:** replace loop-donut misuse on knobs with real rotary knobs and add donut-as-knob lint ([`528a2fdf`](https://github.com/ShamanicArts/manifold/commit/528a2fdfced3d56b03ee39aff3a63fb6043e9aa5))
+
+**Full Changelog:** [`v0.2.60...v0.2.61`](https://github.com/ShamanicArts/manifold/compare/v0.2.60...v0.2.61)
+
 ## [v0.2.60] - 2026-12-25
 
 > JS/JSR: `0.2.60` · Rust crates: `0.2.59` (JS/CLI release)
