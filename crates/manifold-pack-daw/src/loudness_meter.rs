@@ -435,6 +435,10 @@ impl LoudnessMeter {
         self.peak_l = pk_l;
         self.peak_r = pk_r;
         let pk_max = pk_l.max(pk_r);
+        // The FIR needs future samples. A stream can end before its centre
+        // reaches the last transient. Include known sample peaks immediately,
+        // without injecting padding at callback boundaries.
+        self.max_true_peak = self.max_true_peak.max(pk_max);
         let rms = (sq_sum / (frames.max(1) as f32)).sqrt();
         self.crest_db = if rms > 1e-6 && pk_max > 1e-6 {
             (20.0 * (pk_max / rms).log10()).clamp(0.0, 48.0)
@@ -458,6 +462,34 @@ impl LoudnessMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_hold_includes_terminal_samples_before_filter_delay() {
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            for length in [1, 4, 5, 6, 7, 127, 128, 129] {
+                for side in 0..2 {
+                    let mut meter = LoudnessMeter::new(rate);
+                    let mut input = [[0.0; 129]; 2];
+                    input[side][length - 1] = -0.75;
+                    let mut l = [0.0; 129];
+                    let mut r = [0.0; 129];
+                    meter.process_planar(
+                        [&input[0][..length], &input[1][..length]],
+                        [&mut l[..length], &mut r[..length]],
+                    );
+                    assert_eq!([l, r], input);
+                    assert_eq!(meter.meter(5 + side), Some(0.75));
+                    let db = 20.0 * 0.75_f32.log10();
+                    assert!((meter.meter(3).unwrap() - db).abs() < 1e-5);
+                    // The original peak remains held when the FIR catches up.
+                    meter.process_planar([&[0.0; 16]; 2], [&mut l[..16], &mut r[..16]]);
+                    assert!((meter.meter(3).unwrap() - db).abs() < 1e-5);
+                    meter.reset();
+                    assert_eq!(meter.meter(3), Some(-120.0));
+                }
+            }
+        }
+    }
 
     #[test]
     fn calibrated_1khz_0dbfs_stereo_sine_reads_near_minus_0_7_lufs_and_0_dbtp() {
