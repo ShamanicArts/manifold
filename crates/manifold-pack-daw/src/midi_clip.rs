@@ -504,20 +504,10 @@ impl MidiClip {
         if frames == 0 {
             return;
         }
-        let span = if span.valid {
-            span
-        } else {
-            // Keep an absolute clock. Modulo by the local pattern length only
-            // when reading the phase and matching a note within a cycle.
-            TransportState {
-                valid: true,
-                playing: true,
-                tempo_bpm: f64::from(self.tempo_bpm),
-                ppq_position: self.span_end_ppq,
-                ..TransportState::inactive()
-            }
-            .to_span(frames, f64::from(self.sample_rate))
-        };
+        if !span.valid {
+            self.process_block(frames, TransportState::inactive(), phase_out);
+            return;
+        }
         let len = (self.length_beats as f64).max(0.5);
         if !self.play || !Self::span_is_playing(span) {
             if self.was_playing || !self.play {
@@ -581,22 +571,7 @@ impl MidiClip {
                 has_prev = true;
                 self.trigger_onsets_at(i, ppq, ppq, true, len);
             } else {
-                let dppq = (ppq - prev_ppq).max(0.0);
-                if dppq > 0.0 {
-                    for slot_index in 0..MAX_ACTIVE {
-                        if self.active[slot_index].active {
-                            self.active[slot_index].remaining_beats -= dppq;
-                            // Use the same beat tolerance as the onset comparison.
-                            if self.active[slot_index].remaining_beats <= 1e-12 {
-                                let note = self.active[slot_index].note;
-                                if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
-                                    self.active[slot_index].active = false;
-                                }
-                            }
-                        }
-                    }
-                }
-                self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
+                self.advance_at(i, prev_ppq, ppq, len);
                 prev_ppq = ppq;
             }
             if let Some(p) = phase_out.as_deref_mut()
@@ -615,17 +590,85 @@ impl MidiClip {
         self.span_has_last = true;
     }
 
+    fn advance_at(&mut self, i: usize, prev_ppq: f64, ppq: f64, len: f64) {
+        let dppq = (ppq - prev_ppq).max(0.0);
+        if dppq > 0.0 {
+            for slot_index in 0..MAX_ACTIVE {
+                if self.active[slot_index].active {
+                    self.active[slot_index].remaining_beats -= dppq;
+                    // Use the same beat tolerance as the onset comparison.
+                    if self.active[slot_index].remaining_beats <= 1e-12 {
+                        let note = self.active[slot_index].note;
+                        if self.push_event_at(i, EventKind::NoteOff { channel: 0, note }) {
+                            self.active[slot_index].active = false;
+                        }
+                    }
+                }
+            }
+        }
+        self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
+    }
+
+    // Also used by the Blood target, whose transport carries one tempo
+    // and position per callback. The span entry point handles tempo curves.
     pub fn process_block(
         &mut self,
         frames: usize,
         transport: TransportState,
         phase_out: Option<&mut [f32]>,
     ) {
-        self.process_block_with_span(
-            frames,
-            transport.to_span(frames, f64::from(self.sample_rate)),
-            phase_out,
-        );
+        if frames == 0 {
+            return;
+        }
+        let len = (self.length_beats as f64).max(0.5);
+        let start = if transport.valid && transport.ppq_position.is_finite() {
+            transport.ppq_position
+        } else {
+            self.span_end_ppq
+        };
+        if !self.play || (transport.valid && !transport.playing) {
+            self.release_all_active_at(0);
+            self.was_playing = false;
+            self.span_has_last = false;
+            if let Some(p) = phase_out {
+                let held = (start.rem_euclid(len) / len) as f32;
+                let n = frames.min(p.len());
+                p[..n].fill(held);
+            }
+            return;
+        }
+        let bpm = if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0
+        {
+            transport.tempo_bpm
+        } else {
+            self.tempo_bpm as f64
+        };
+        let step = (bpm / 60.0) / (self.sample_rate as f64);
+        let mut has_prev = self.span_has_last && self.was_playing;
+        if has_prev && (start + 1e-9 < self.span_last_ppq || start - self.span_end_ppq > 1e-5) {
+            self.release_all_active_at(0);
+            has_prev = false;
+        }
+        let mut prev = self.span_last_ppq;
+        for i in 0..frames {
+            let ppq = start + step * (i as f64);
+            if has_prev {
+                self.advance_at(i, prev, ppq, len);
+            } else {
+                self.trigger_onsets_at(i, ppq, ppq, true, len);
+                has_prev = true;
+            }
+            prev = ppq;
+        }
+        if let Some(p) = phase_out {
+            for (i, sample) in p.iter_mut().enumerate().take(frames) {
+                *sample = ((start + step * (i as f64)).rem_euclid(len) / len) as f32;
+            }
+        }
+        self.span_last_ppq = prev;
+        self.span_end_ppq = start + step * (frames as f64);
+        self.span_has_last = true;
+        self.was_playing = true;
     }
 }
 
