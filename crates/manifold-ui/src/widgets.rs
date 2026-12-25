@@ -296,6 +296,18 @@ pub fn parse_hex(value: &str, fallback: Color32) -> Color32 {
         .unwrap_or(fallback)
 }
 
+/// Choose logarithmic scaling for wide positive ranges (`min > 0` and `max / min >= 25`)
+/// unless an explicit scale string overrides it.
+pub fn effective_scale(min: f64, max: f64, explicit_scale: &str) -> &str {
+    if !explicit_scale.is_empty() {
+        explicit_scale
+    } else if min > 0.0 && max / min >= 25.0 {
+        "log"
+    } else {
+        "linear"
+    }
+}
+
 /// Map physical parameter value to normalized `0..=1`, honoring `scale == "log"`.
 pub fn value_to_norm(value: f64, min: f64, max: f64, scale: &str) -> f64 {
     if scale.eq_ignore_ascii_case("log") && min > 0.0 && max > min {
@@ -356,6 +368,13 @@ pub fn format_value(value: f64, parameter: &Parameter, unit: &str) -> String {
             format!("{:.0} ct", value)
         } else {
             format!("{:.1} ct", value)
+        };
+    }
+    if u == "m" {
+        return if value.abs() >= 100.0 {
+            format!("{:.0} m", value)
+        } else {
+            format!("{:.1} m", value)
         };
     }
     if u == "%" || u == "dB" {

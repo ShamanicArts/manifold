@@ -860,6 +860,7 @@ pub fn draw_spatial_panner_themed(
     );
 
     // Interaction
+    let dist_scale = super::widgets::effective_scale(dist_range.0, dist_range.1, "");
     let mut edits = Vec::new();
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
@@ -878,7 +879,8 @@ pub fn draw_spatial_panner_themed(
         } else {
             (-nx.atan2(ny)).to_degrees()
         };
-        let new_dist = dist_range.0 + norm_r * (dist_range.1 - dist_range.0);
+        let new_dist =
+            super::widgets::norm_to_value(norm_r, dist_range.0, dist_range.1, dist_scale);
         if !component.azimuth_path.is_empty() {
             edits.push((component.azimuth_path.clone(), new_az));
         }
@@ -902,12 +904,11 @@ pub fn draw_spatial_panner_themed(
         } else {
             10.0
         };
-        let step_d = (dist_range.1 - dist_range.0)
-            * if ui.input(|i| i.modifiers.shift) {
-                0.02
-            } else {
-                0.08
-            };
+        let step_norm_d = if ui.input(|i| i.modifiers.shift) {
+            0.02
+        } else {
+            0.08
+        };
         let daz = ui.input(|i| {
             f64::from(i.key_pressed(egui::Key::ArrowLeft) as u8)
                 - f64::from(i.key_pressed(egui::Key::ArrowRight) as u8)
@@ -926,9 +927,12 @@ pub fn draw_spatial_panner_themed(
             edits.push((component.azimuth_path.clone(), next_az));
         }
         if dd != 0.0 && !component.distance_path.is_empty() {
+            let cur_norm =
+                super::widgets::value_to_norm(dist, dist_range.0, dist_range.1, dist_scale);
+            let next_norm = (cur_norm + dd * step_norm_d).clamp(0.0, 1.0);
             edits.push((
                 component.distance_path.clone(),
-                (dist + dd * step_d).clamp(dist_range.0, dist_range.1),
+                super::widgets::norm_to_value(next_norm, dist_range.0, dist_range.1, dist_scale),
             ));
         }
         if ui.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) {
@@ -936,7 +940,8 @@ pub fn draw_spatial_panner_themed(
                 edits.push((component.azimuth_path.clone(), 0.0));
             }
             if !component.distance_path.is_empty() {
-                let mid = dist_range.0 + (dist_range.1 - dist_range.0) * 0.25;
+                let mid =
+                    super::widgets::norm_to_value(0.25, dist_range.0, dist_range.1, dist_scale);
                 edits.push((component.distance_path.clone(), mid));
             }
         }
@@ -971,8 +976,7 @@ pub fn draw_spatial_panner_themed(
     painter.circle_filled(Pos2::new(cx, cy), 4.0, theme.text_muted);
 
     // Source puck (allows sitting cleanly at exact centroid norm_r = 0.0)
-    let norm_r =
-        ((dist - dist_range.0) / (dist_range.1 - dist_range.0).max(0.001)).clamp(0.0, 1.0) as f32;
+    let norm_r = super::widgets::value_to_norm(dist, dist_range.0, dist_range.1, dist_scale) as f32;
     let az_rad = (az_deg as f32).to_radians();
     let sx = cx - az_rad.sin() * norm_r * rad;
     let sy = cy - az_rad.cos() * norm_r * rad;
@@ -1001,10 +1005,15 @@ pub fn draw_spatial_panner_themed(
         FontId::monospace(9.5),
         pair.colour,
     );
+    let dist_text = if dist.abs() >= 100.0 {
+        format!("{:.0} m", dist)
+    } else {
+        format!("{:.1} m", dist)
+    };
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 10.0),
         egui::Align2::RIGHT_CENTER,
-        format!("AZ {:+.0}° · {:.1}m", az_deg, dist),
+        format!("AZ {:+.0}° · {}", az_deg, dist_text),
         FontId::monospace(9.0),
         theme.text_muted,
     );

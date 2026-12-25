@@ -74,6 +74,9 @@ export function formatControlValue(value, { min = 0, max = 1, discrete = false, 
       ? `${Math.round(value)} ct`
       : `${value.toFixed(1)} ct`;
   }
+  if (u === 'm') {
+    return Math.abs(value) >= 100 ? `${Math.round(value)} m` : `${value.toFixed(1)} m`;
+  }
   if (u === '%' || u === 'dB') {
     const num = discrete ? String(Math.round(value)) : value.toFixed(1);
     return u === '%' ? `${num}%` : `${num} dB`;

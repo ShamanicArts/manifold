@@ -1935,20 +1935,34 @@ impl ProjectView {
                 let y_param = self.parameter(&component.y_path);
                 let mut x_norm = x_param
                     .as_ref()
-                    .map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0))
+                    .map(|p| {
+                        let scale = widgets::effective_scale(p.min, p.max, "");
+                        widgets::value_to_norm(p.value, p.min, p.max, scale)
+                    })
                     .unwrap_or(0.5);
                 let mut y_norm = y_param
                     .as_ref()
-                    .map(|p| ((p.value - p.min) / (p.max - p.min).max(1e-6)).clamp(0.0, 1.0))
+                    .map(|p| {
+                        let scale = widgets::effective_scale(p.min, p.max, "");
+                        widgets::value_to_norm(p.value, p.min, p.max, scale)
+                    })
                     .unwrap_or(0.5);
                 let (rect, changed) =
                     widgets::draw_xypad_themed(ui, component, &mut x_norm, &mut y_norm, &self.theme);
                 if changed {
                     if let Some(xp) = x_param {
-                        self.change(&component.x_path, xp.min + x_norm * (xp.max - xp.min));
+                        let scale = widgets::effective_scale(xp.min, xp.max, "");
+                        self.change(
+                            &component.x_path,
+                            widgets::norm_to_value(x_norm, xp.min, xp.max, scale),
+                        );
                     }
                     if let Some(yp) = y_param {
-                        self.change(&component.y_path, yp.min + y_norm * (yp.max - yp.min));
+                        let scale = widgets::effective_scale(yp.min, yp.max, "");
+                        self.change(
+                            &component.y_path,
+                            widgets::norm_to_value(y_norm, yp.min, yp.max, scale),
+                        );
                     }
                 }
                 self.control_geometry.push(serde_json::json!({
