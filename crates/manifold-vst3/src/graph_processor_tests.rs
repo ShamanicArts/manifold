@@ -2381,10 +2381,18 @@ fn vst3_bypass_parameter_passes_dry_audio_and_stateless_graph_has_zero_tail() {
     let controller = GraphController::new();
     let count = unsafe { controller.getParameterCount() };
     let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
-    assert_eq!(
-        unsafe { controller.getParameterInfo(count - 1, &mut info) },
-        kResultOk
-    );
+    let mut found_bypass = false;
+    for idx in 0..count {
+        assert_eq!(
+            unsafe { controller.getParameterInfo(idx, &mut info) },
+            kResultOk
+        );
+        if info.id == crate::graph_contract::BYPASS_PARAM_ID {
+            found_bypass = true;
+            break;
+        }
+    }
+    assert!(found_bypass, "bypass parameter must be registered");
     assert_eq!(info.id, crate::graph_contract::BYPASS_PARAM_ID);
     assert_ne!(info.flags & ParameterInfo_::ParameterFlags_::kIsBypass, 0);
 
@@ -2956,4 +2964,128 @@ fn vst3_ipc_parity_handles_mod_routes_presets_resources_commands_and_telemetry()
     let _ = render_block();
 
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
+    let controller = GraphController::new();
+    let count = unsafe { controller.getParameterCount() };
+    let mut registered = std::collections::HashMap::new();
+    for idx in 0..count {
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { controller.getParameterInfo(idx, &mut info) },
+            kResultOk
+        );
+        assert!(
+            registered.insert(info.id, info).is_none(),
+            "duplicate ParamID {}",
+            info.id
+        );
+    }
+
+    // Every IMidiMapping ParamID across all 16 channels x 130 controllers must be registered as kIsHidden.
+    for ch in 0..16i16 {
+        for ctrl in 0..=crate::graph_contract::MIDI_CTRL_PITCH_BEND {
+            let mut param_id: ParamID = 0;
+            assert_eq!(
+                unsafe { controller.getMidiControllerAssignment(0, ch, ctrl, &mut param_id) },
+                kResultOk
+            );
+            let info = registered
+                .get(&param_id)
+                .unwrap_or_else(|| panic!("unregistered IMidiMapping ParamID {param_id}"));
+            assert_ne!(
+                info.flags & ParameterInfo_::ParameterFlags_::kIsHidden,
+                0,
+                "MIDI ParamID {param_id} must be kIsHidden"
+            );
+            assert_eq!(
+                info.flags & ParameterInfo_::ParameterFlags_::kCanAutomate,
+                0,
+                "MIDI ParamID {param_id} must not pollute DAW automation lanes"
+            );
+        }
+    }
+
+    // Spot-check normalized value and string round-trip for CC1 and Pitch Bend.
+    let cc1 = crate::graph_contract::encode_midi_param(0, 0, 1).unwrap();
+    let pb =
+        crate::graph_contract::encode_midi_param(0, 0, crate::graph_contract::MIDI_CTRL_PITCH_BEND)
+            .unwrap();
+    assert_eq!(unsafe { controller.getParamNormalized(cc1) }, 0.0);
+    assert_eq!(unsafe { controller.getParamNormalized(pb) }, 0.5);
+    assert_eq!(
+        unsafe { controller.setParamNormalized(cc1, 0.75) },
+        kResultOk
+    );
+    assert!((unsafe { controller.getParamNormalized(cc1) } - 0.75).abs() < 1e-9);
+    let mut text: String128 = [0; 128];
+    assert_eq!(
+        unsafe { controller.getParamStringByValue(cc1, 0.75, &mut text) },
+        kResultOk
+    );
+    let mut parsed = 0.0;
+    assert_eq!(
+        unsafe { controller.getParamValueByString(cc1, text.as_mut_ptr(), &mut parsed) },
+        kResultOk
+    );
+    assert!((parsed - 0.75).abs() < 1e-3);
+
+    // Packaged ("manifold.package") state with state.vst3Bypass=true must sync BYPASS_PARAM_ID in controller.
+    use sha2::{Digest, Sha256};
+    let bundle = "var ManifoldProject = { createProject(){}, restoreProject(){} };";
+    let sha = format!("{:x}", Sha256::digest(bundle.as_bytes()));
+    let mut bypassed_state: serde_json::Value =
+        serde_json::from_slice(crate::graph_contract::DEFAULT_PROJECT).unwrap();
+    bypassed_state["vst3Bypass"] = serde_json::Value::Bool(true);
+    let package_bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "manifold.package",
+        "schemaVersion": 1,
+        "packageId": "test.bypass-sync",
+        "packageVersion": "1.0.0",
+        "control": {
+            "language": "javascript",
+            "format": "iife",
+            "bundle": bundle,
+            "sha256": sha,
+        },
+        "state": bypassed_state,
+    }))
+    .unwrap();
+    let (stream, _) = test_stream(package_bytes);
+    assert_eq!(
+        unsafe { controller.setComponentState(stream.as_ptr()) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe { controller.getParamNormalized(crate::graph_contract::BYPASS_PARAM_ID) },
+        1.0
+    );
+
+    let unbypassed_state: serde_json::Value =
+        serde_json::from_slice(crate::graph_contract::DEFAULT_PROJECT).unwrap();
+    let unbypassed_bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "manifold.package",
+        "schemaVersion": 1,
+        "packageId": "test.bypass-sync",
+        "packageVersion": "1.0.0",
+        "control": {
+            "language": "javascript",
+            "format": "iife",
+            "bundle": bundle,
+            "sha256": sha,
+        },
+        "state": unbypassed_state,
+    }))
+    .unwrap();
+    let (stream_off, _) = test_stream(unbypassed_bytes);
+    assert_eq!(
+        unsafe { controller.setComponentState(stream_off.as_ptr()) },
+        kResultOk
+    );
+    assert_eq!(
+        unsafe { controller.getParamNormalized(crate::graph_contract::BYPASS_PARAM_ID) },
+        0.0
+    );
 }

@@ -5,12 +5,14 @@ import {
   biquad,
   createChannelStripEngine,
   createChorusEngine,
+  createDynamicEqEngine,
   createDynamicsEngine,
   createEffect,
   createFilterBankEngine,
   createFlangerEngine,
   createFrequencyShifterEngine,
   createHarmonicShifterEngine,
+  createInstrument,
   createMultibandDynamicsEngine,
   createPhaserEngine,
   createTimeScrubEngine,
@@ -22,6 +24,7 @@ import {
   hilbertTransform,
   lfo,
   microLooper,
+  oscillator,
   quadratureOsc,
   schmittTrigger,
   spectralFreeze,
@@ -226,4 +229,93 @@ test('declarative composed FX engines render cleanly through Wasm with real DSP 
     input: [carSignal, carSignal, modSignal, modSignal],
   });
   assert.ok(rms(vocRes.outputs[0], 1024) > 0.05, 'declarative composed vocoder must produce audio');
+
+  // 6. Wave 4 D08 declarative dynamic EQ attenuates loud resonance band without suppressing off-band tone.
+  const dynEq = createDynamicEqEngine({
+    bands: [
+      {
+        name: 'Resonance',
+        freqHz: 2400,
+        q: 4.0,
+        mode: 'DownwardComp',
+        thresholdDb: -24,
+        ratio: 8,
+        kneeDb: 2,
+        rangeDb: 18,
+        attackMs: 2,
+        releaseMs: 40,
+        detectorMode: 'RMS',
+      },
+    ],
+  });
+  const loudRes = makeSine(8192, sr, 2400, 0.7);
+  const offBand = makeSine(8192, sr, 300, 0.35);
+  const loudResOut = await renderDevice(dynEq, {
+    sampleRate: sr,
+    seconds: 8192 / sr,
+    input: [loudRes, loudRes],
+  });
+  const offBandOut = await renderDevice(dynEq, {
+    sampleRate: sr,
+    seconds: 8192 / sr,
+    input: [offBand, offBand],
+  });
+  const inLoudRms = rms(loudRes, 4096);
+  const outLoudRms = rms(loudResOut.outputs[0], 4096);
+  const inOffRms = rms(offBand, 4096);
+  const outOffRms = rms(offBandOut.outputs[0], 4096);
+  assert.ok(
+    outLoudRms < inLoudRms * 0.55,
+    `dynamic EQ must attenuate loud 2400 Hz resonance (in=${inLoudRms.toFixed(4)}, out=${outLoudRms.toFixed(4)})`,
+  );
+  assert.ok(
+    Math.abs(outOffRms - inOffRms) / inOffRms < 0.08,
+    `dynamic EQ must preserve off-band 300 Hz tone (in=${inOffRms.toFixed(4)}, out=${outOffRms.toFixed(4)})`,
+  );
+});
+
+test('PC-038: poly({ outputs }) creates independent stereo output busses per named lane', async () => {
+  const sr = 48_000;
+  const inst = createInstrument({ id: 'test-poly-multibus', name: 'Poly MultiBus' });
+  const voices = inst.poly(
+    'voices',
+    2,
+    (v) => {
+      const oscA = v.add('osc_a', oscillator, { waveform: 'Sine', frequency: 220, level: 0.6 });
+      const oscB = v.add('osc_b', oscillator, { waveform: 'Sine', frequency: 880, level: 0.0 });
+      v.connect(v.inputs.pitch, oscA.parameters.frequency);
+      v.connect(oscA, v.outputs.lane1);
+      v.connect(oscB, v.outputs.lane2);
+    },
+    { outputs: ['lane1', 'lane2'] },
+  );
+  assert.ok(voices.outputs.lane1, 'voices.outputs.lane1 must exist');
+  assert.ok(voices.outputs.lane2, 'voices.outputs.lane2 must exist');
+
+  // Route only lane1 to output -> loud signal; routing only lane2 -> silent!
+  const lane1Gain = inst.add('lane1_gain', gain, { level: 1 });
+  const lane2Gain = inst.add('lane2_gain', gain, { level: 0 });
+  const sum = inst.mix('bus', [lane1Gain, lane2Gain]);
+  inst.connect(inst.inputs.midi, voices.inputs.midi);
+  inst.connect(voices.outputs.lane1, lane1Gain);
+  inst.connect(voices.outputs.lane2, lane2Gain);
+  inst.connect(sum, inst.outputs.audio);
+  inst.control('lane1Level', lane1Gain.parameters.level);
+  inst.control('lane2Level', lane2Gain.parameters.level);
+
+  const notes = [{ time: 0, note: 60, velocity: 100, duration: 0.1 }];
+  const resLane1 = await renderDevice(inst, {
+    sampleRate: sr,
+    seconds: 0.1,
+    notes,
+    controls: { lane1Level: 1, lane2Level: 0 },
+  });
+  const resLane2 = await renderDevice(inst, {
+    sampleRate: sr,
+    seconds: 0.1,
+    notes,
+    controls: { lane1Level: 0, lane2Level: 1 },
+  });
+  assert.ok(rms(resLane1.outputs[0], 3072) > 0.1, 'lane1 must carry audible signal');
+  assert.ok(rms(resLane2.outputs[0], 3072) < 1e-3, 'lane2 must stay isolated and silent');
 });
