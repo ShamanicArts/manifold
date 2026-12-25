@@ -114,7 +114,12 @@ impl MidirMidiBackend {
     ) -> Result<(), MidiIoError> {
         let mut midi_in = MidiInput::new(&self.client_name)
             .map_err(|e| MidiIoError::PortNotFound(e.to_string()))?;
-        midi_in.ignore(Ignore::SysexAndTime);
+        let sync = producer.wants_transport();
+        midi_in.ignore(if sync {
+            Ignore::SysexAndActiveSense
+        } else {
+            Ignore::SysexAndTime
+        });
         let port = midi_in
             .find_port_by_id(port_id)
             .or_else(|| {
@@ -135,15 +140,21 @@ impl MidirMidiBackend {
             .port_name(&port)
             .unwrap_or_else(|_| resolved_id.clone());
         let epoch = self.epoch;
+        let mut clock = PortClock::default();
         let connection = midi_in
             .connect(
                 &port,
                 &format!("{}:{name}", self.client_name),
-                move |_midir_us, message, prod| {
+                move |midir_us, message, prod| {
                     if message.is_empty() || message.len() > 3 {
                         return;
                     }
-                    let ts_ns = epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    let arrival_ns = epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    let ts_ns = if sync {
+                        clock.map(midir_us, arrival_ns)
+                    } else {
+                        arrival_ns
+                    };
                     let _ = prod.try_push(RawMidiPacket::from_bytes(ts_ns, message));
                 },
                 producer,
@@ -218,5 +229,40 @@ impl MidiIoBackend for MidirMidiBackend {
         let count = self.pending_hotplug.len();
         out.append(&mut self.pending_hotplug);
         count
+    }
+}
+
+// Midir timestamps have a backend-defined epoch. Preserve their spacing from
+// the first receipt instead of folding subsequent callback jitter into every
+// interval. Reset the mapping on backward time or implausible one-second skew.
+#[derive(Default)]
+struct PortClock {
+    last: Option<(u64, u64)>,
+}
+
+impl PortClock {
+    fn map(&mut self, device_us: u64, arrival_ns: u64) -> u64 {
+        let mapped = self
+            .last
+            .and_then(|(prev, host)| {
+                host.checked_add(device_us.checked_sub(prev)?.checked_mul(1000)?)
+            })
+            .filter(|ns| ns.abs_diff(arrival_ns) < 1_000_000_000)
+            .unwrap_or(arrival_ns);
+        self.last = Some((device_us, mapped));
+        mapped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PortClock;
+    #[test]
+    fn maps_capture_intervals_independently_of_callback_jitter_and_recovers_after_reset() {
+        let mut clock = PortClock::default();
+        assert_eq!(clock.map(9_000_000, 100_000_000), 100_000_000);
+        assert_eq!(clock.map(9_020_833, 124_000_000), 120_833_000);
+        assert_eq!(clock.map(0, 150_000_000), 150_000_000);
+        assert_eq!(clock.map(u64::MAX, 200_000_000), 200_000_000);
     }
 }
