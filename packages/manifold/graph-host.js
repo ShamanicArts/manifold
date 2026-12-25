@@ -4,7 +4,7 @@ import { GraphWorkspace } from './graph-workspace.js';
 import { configuredWorkspaceType } from './workspace-types.js';
 import { PreparedGraphRuntime, loadCachedWasmBytes } from './prepared-runtime.js';
 import { decodeSampleAsset, encodePcmBase64 } from './sample-assets.js';
-import { resolveRequiredPackUrls } from './pack-manifest.js';
+import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
 import { createSharedControlRing } from './sab-ring.js';
 
 /** The signal graph as the worklet builds it: each built-in node carries its
@@ -12,11 +12,17 @@ import { createSharedControlRing } from './sab-ring.js';
 export function workletGraph(signal) {
   return {
     ...signal,
-    nodes: signal.nodes.map((node) =>
-      !node.customSpec && Object.hasOwn(PORT_CATALOG, node.type)
-        ? { ...node, code: PORT_CATALOG[node.type].code }
-        : node,
-    ),
+    nodes: signal.nodes.map((node) => {
+      if (node.customSpec || !Object.hasOwn(PORT_CATALOG, node.type)) return node;
+      const prepared = { ...node, code: PORT_CATALOG[node.type].code };
+      // Resolve the same named fields as the prepared compiler and headless
+      // host before crossing into the standalone worklet. Its positional
+      // fallback only covers older graphs.
+      if (resolvePackTypeId(node.type)) {
+        prepared.config = packNodeConfig(node, signal.initialParameters);
+      }
+      return prepared;
+    }),
   };
 }
 
