@@ -278,11 +278,13 @@ export {
   CHANNEL_STRIP_PRESETS,
   FREQUENCY_SHIFTER_PRESETS,
   TRANSIENT_SHAPER_PRESETS,
+  DYNAMIC_EQ_PRESETS,
   createDynamicsEngine,
   createMultibandDynamicsEngine,
   createChannelStripEngine,
   createFrequencyShifterEngine,
   createTransientShaperEngine,
+  createDynamicEqEngine,
 } from './fx-engines.js';
 export type {
   DynamicsPresetName,
@@ -290,11 +292,14 @@ export type {
   ChannelStripPresetName,
   FrequencyShifterPresetName,
   TransientShaperPresetName,
+  DynamicEqPresetName,
+  DynamicEqBandConfig,
   DynamicsEngineOptions,
   MultibandDynamicsEngineOptions,
   ChannelStripEngineOptions,
   FrequencyShifterEngineOptions,
   TransientShaperEngineOptions,
+  DynamicEqEngineOptions,
 } from './fx-engines.js';
 
 export {
