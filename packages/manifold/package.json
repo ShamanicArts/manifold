@@ -65,6 +65,10 @@
       "types": "./package.d.ts",
       "default": "./package.js"
     },
+    "./tuning": {
+      "types": "./tuning.d.ts",
+      "default": "./tuning.js"
+    },
     "./analysis": {
       "types": "./analysis.d.ts",
       "default": "./analysis.js"
@@ -269,6 +273,8 @@
     "sab-telemetry.js",
     "package.js",
     "package.d.ts",
+    "tuning.js",
+    "tuning.d.ts",
     "analysis.js",
     "analysis.d.ts",
     "analysis-worker.js",

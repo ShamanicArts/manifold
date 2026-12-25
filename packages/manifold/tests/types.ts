@@ -204,6 +204,22 @@ clip.outputs.other;
 
 import { startInstrument, startEffect, loadSample } from '@shamanicarts/manifold/browser';
 import { createInstrument } from '@shamanicarts/manifold';
+import { prepareKeyboardTuning, tunedPoly } from '@shamanicarts/manifold/tuning';
+const tuning = prepareKeyboardTuning({ intervals: [300, '3/2', '3/1'], keyboard: [0, 1, null, 2] });
+const reference: number | null = tuning.frequencies[69];
+const tuned = createInstrument({ id: 'tuned', name: 'Tuned' });
+const bank = tunedPoly(tuned, 'keys', 4, tuning, (voice, pitch) => {
+  const osc = voice.add(manifold.oscillator);
+  voice.connect(pitch, osc.inputs['parameter:1']);
+  // @ts-expect-error Frequency is a control signal.
+  voice.connect(pitch, voice.outputs.audio);
+});
+tuned.connect(bank.outputs.audio, tuned.outputs.audio);
+// @ts-expect-error The compiled table is immutable.
+tuning.frequencies[69] = 440;
+// @ts-expect-error Compile edits before passing a tuning to the voice graph.
+tunedPoly(tuned, 'bad', 1, tuning.source, () => {});
+
 async function playInBrowser(context: AudioContext, input: AudioNode) {
   const keys = createInstrument({ id: 'keys', name: 'Keys' });
   const player = await startInstrument(keys);
