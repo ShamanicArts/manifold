@@ -186,7 +186,7 @@ export default fx;
 - **Custom Web / 3D / Canvas Face:** declare it **inside `device.js`** via `device.webView({ role, height, dependencies, layout, source })` (all `@shamanicarts/manifold/ui/*` subpaths and `three` are bundled offline by `manifold export --editor auto`).
 - **Never** leave the primary plug-in UI in a separate disconnected `index.html` — a standalone `index.html` only runs on the web and is NOT included when exporting a CLAP/VST3/AUv3 plug-in. Keep `index.html` as a thin 5-line shell calling `mountDeviceView(root, device, player)` (or use `manifold preview device.js`).
 
-## 5. Available Primitives (160 Rust/WASM Nodes: 66 Core + 94 Across 11 On-Demand Packs)
+## 5. Available Primitives
 
 Run `manifold describe <name>` for exact ports, ranges, defaults, choices, and `meter(band)` contracts. **Common wiring rules (zero guessing):**
 - **Exposing a UI control:** pass `node.parameters.<paramName>` to `device.control(...)` / `device.expose(...)` / `voice.expose(...)`.
@@ -206,6 +206,10 @@ Manifold ships both **atomic building blocks** (bandlimited wavetable & TX81Z FM
 - **DAW Mixing & Timeline:** `channelStrip`, `busMixer`, `clipPlayer`, `midiClip`, `automationLane`, `loudnessMeter` (EBU R128), `crossfadeRouter`
 - **MIDI, Harmony & Generative (`manifold-compose`):** `euclideanSeq`, `stepSequencer`, `turingMachine`, `chordEngine`, `markovMelody`, `microtonalMapper`, `midiMerge`, `midiChannelSplit`, `midiNoteSplit`, `midiSwitch`, `midiArpeggiator` (free Hz or host-synced beat divisions + `swing`), `midiScaleQuantizer`, `midiTranspose`, `midiVelocityMapper`, `midiNoteFilter`, `midiCc`, `midiBend`, `voiceAllocator` (polyphonic + MPE Lower/Upper zone with per-voice `gate`, `note`, `pitch`, `velocity`, `pressure`, `slide`), `musicalQuantizer` (declare multiple `midi.events` inputs and outputs on `createDevice`)
 - **Routing & Analysis:** `mixer`, `sum2`, `crossfader`, `linearBlend`, `panner`, `audioSwitch`, `audioTap` (zero-latency 1024-frame stereo ring-buffer probe + RMS/peak/correlation meters via `device.tap()` & `player.readTap()`), `fftSpectrum`, `spectrumAnalyzer`, `pitchDetector`, `signalAnalysis`, `tempoInference`
+
+### Performance events and sample selection
+
+For retriggers over a held gate, use `stepSequencerV2.outputs.trigger` and clock `eventCounter` from it. Give overlapping strikes distinct IDs and send `noteExpressionId` to move one finger. Route velocity, articulation and key-up layers with `regionSelector`. See [performance-primitives.md](references/performance-primitives.md) for examples, limits and the difference between velocity and gain.
 
 ## 6. Further Docs
 

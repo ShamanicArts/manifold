@@ -79,9 +79,9 @@ export type MidiTrace = Readonly<{
     sequence: number;
     nodeId: number;
     offset: number;
-    kind: 0 | 1 | 2 | 3 | 4 | 5 | 9 | 10 | 12;
-    value?: number;
-    /** Raw ABI lanes. Prefer BrowserDeviceHost.sendMidi for scoped notes. */
+    /** Traces summarize typed attacks and releases as 0/1. For 8/12, velocity
+     * carries the expression selector. Traces omit occurrence IDs and expression values. */
+    kind: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 12;
     channel: number;
     note: number;
     velocity: number;
