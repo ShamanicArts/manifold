@@ -1,0 +1,376 @@
+{
+  "format": "manifold.package",
+  "schemaVersion": 1,
+  "packageId": "arts.shamanic.manifold.lfo-mod-fx",
+  "packageVersion": "1.0.0",
+  "control": {
+    "language": "javascript",
+    "format": "iife",
+    "bundle": "var ManifoldProject = (() => {\n  function makeController(host, initial) {\n    let doc = structuredClone(initial);\n    return {\n      toProject() { return doc; },\n      presentation() { return { graph: doc, parameters: doc.endpoints || [] }; },\n      async set(path, value) {\n        const ep = (doc.endpoints || []).find(e => e.path === path);\n        if (!ep) throw new Error('unknown path: ' + path);\n        const accepted = await host.setParameter({ nodeId: ep.nodeId, id: ep.id, value });\n        if (!accepted) throw new Error('rejected: ' + path);\n        const entry = doc.signal.initialParameters.find(p => p.nodeId === ep.nodeId && p.id === ep.id);\n        if (entry) entry.value = value;\n        else doc.signal.initialParameters.push({ nodeId: ep.nodeId, id: ep.id, value });\n        return doc;\n      },\n      adoptPublishedParameters(edits) {\n        for (const edit of edits) {\n          const entry = doc.signal.initialParameters.find(p => p.nodeId === edit.nodeId && p.id === edit.id);\n          if (entry) entry.value = edit.value;\n          else doc.signal.initialParameters.push(edit);\n        }\n        return doc;\n      },\n    };\n  }\n  return {\n    createProject() { throw new Error('saved state required'); },\n    restoreProject(host, saved) { return makeController(host, saved); },\n  };\n})();\n",
+    "sha256": "1f961d5342fae9708e6d700d31d9950c7090ba32f415152540e34e4d00125f80"
+  },
+  "presentation": {
+    "view": [
+      {
+        "id": "rate",
+        "type": "parameter",
+        "path": "/rate",
+        "label": "LFO Rate",
+        "unit": "Hz",
+        "group": "Modulation",
+        "scale": "log"
+      },
+      {
+        "id": "bipolarMix",
+        "type": "parameter",
+        "path": "/bipolarMix",
+        "label": "Bipolar Amount",
+        "group": "Modulation"
+      },
+      {
+        "id": "unipolarMix",
+        "type": "parameter",
+        "path": "/unipolarMix",
+        "label": "Unipolar Amount",
+        "group": "Modulation"
+      },
+      {
+        "id": "baseGain",
+        "type": "parameter",
+        "path": "/baseGain",
+        "label": "Base Gain",
+        "group": "Modulation"
+      },
+      {
+        "id": "modDepth",
+        "type": "parameter",
+        "path": "/modDepth",
+        "label": "Mod Depth",
+        "group": "Modulation"
+      }
+    ]
+  },
+  "state": {
+    "stateVersion": 1,
+    "format": "manifold.project",
+    "schemaVersion": 1,
+    "projectId": "manifold.graph-workspace",
+    "signal": {
+      "inputs": 2,
+      "outputs": 2,
+      "io": {
+        "version": 1,
+        "inputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "outputs": [
+          {
+            "id": "audio",
+            "name": "audio",
+            "channels": 2,
+            "optional": false
+          }
+        ],
+        "inputBindings": [
+          {
+            "nodeId": 1,
+            "channels": [
+              null,
+              null
+            ]
+          },
+          {
+            "nodeId": 4,
+            "channels": [
+              {
+                "bus": 0,
+                "channel": 0
+              },
+              {
+                "bus": 0,
+                "channel": 1
+              }
+            ]
+          }
+        ],
+        "outputBindings": [
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 0
+          },
+          {
+            "nodeId": 5,
+            "outputPort": 0,
+            "channel": 1
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "type": "input.raw"
+        },
+        {
+          "id": 3,
+          "type": "output"
+        },
+        {
+          "id": 4,
+          "type": "input.raw"
+        },
+        {
+          "id": 5,
+          "type": "modulated-gain",
+          "a": 0.5,
+          "b": 0.4
+        },
+        {
+          "id": 6,
+          "type": "lfo",
+          "a": 2
+        },
+        {
+          "id": 7,
+          "type": "cv-mix",
+          "a": 1,
+          "b": 0.5
+        }
+      ],
+      "connections": [
+        {
+          "from": 4,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 0
+        },
+        {
+          "from": 7,
+          "outputPort": 0,
+          "to": 5,
+          "inputPort": 1
+        },
+        {
+          "from": 6,
+          "outputPort": 0,
+          "to": 7,
+          "inputPort": 0
+        },
+        {
+          "from": 6,
+          "outputPort": 2,
+          "to": 7,
+          "inputPort": 1
+        }
+      ],
+      "initialParameters": [
+        {
+          "nodeId": 5,
+          "id": 0,
+          "value": 0.5
+        },
+        {
+          "nodeId": 5,
+          "id": 1,
+          "value": 0.35
+        },
+        {
+          "nodeId": 6,
+          "id": 0,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 1,
+          "value": 4
+        },
+        {
+          "nodeId": 6,
+          "id": 2,
+          "value": 0
+        },
+        {
+          "nodeId": 6,
+          "id": 3,
+          "value": 4
+        },
+        {
+          "nodeId": 6,
+          "id": 4,
+          "value": 120
+        },
+        {
+          "nodeId": 6,
+          "id": 5,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 0,
+          "value": 1
+        },
+        {
+          "nodeId": 7,
+          "id": 1,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 2,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 3,
+          "value": 0
+        },
+        {
+          "nodeId": 7,
+          "id": 4,
+          "value": 0
+        }
+      ]
+    },
+    "endpoints": [
+      {
+        "path": "/baseGain",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 0,
+        "min": 0,
+        "max": 1.5,
+        "default": 0.5
+      },
+      {
+        "path": "/bipolarMix",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 0,
+        "min": 0,
+        "max": 1,
+        "default": 1
+      },
+      {
+        "path": "/modDepth",
+        "kind": "parameter",
+        "nodeId": 5,
+        "id": 1,
+        "min": -1,
+        "max": 1,
+        "default": 0.35
+      },
+      {
+        "path": "/rate",
+        "kind": "parameter",
+        "nodeId": 6,
+        "id": 1,
+        "min": 0.05,
+        "max": 20,
+        "default": 4
+      },
+      {
+        "path": "/unipolarMix",
+        "kind": "parameter",
+        "nodeId": 7,
+        "id": 1,
+        "min": 0,
+        "max": 1,
+        "default": 0
+      }
+    ],
+    "hostBindings": [
+      {
+        "slot": 0,
+        "nodeId": 5,
+        "id": 0
+      },
+      {
+        "slot": 1,
+        "nodeId": 7,
+        "id": 0
+      },
+      {
+        "slot": 2,
+        "nodeId": 5,
+        "id": 1
+      },
+      {
+        "slot": 3,
+        "nodeId": 6,
+        "id": 1
+      },
+      {
+        "slot": 4,
+        "nodeId": 7,
+        "id": 1
+      }
+    ],
+    "hostAssignments": [
+      {
+        "slot": 0,
+        "path": "/baseGain"
+      },
+      {
+        "slot": 1,
+        "path": "/bipolarMix"
+      },
+      {
+        "slot": 2,
+        "path": "/modDepth"
+      },
+      {
+        "slot": 3,
+        "path": "/rate"
+      },
+      {
+        "slot": 4,
+        "path": "/unipolarMix"
+      }
+    ],
+    "instances": [
+      {
+        "path": "/device/lfo-mod-fx/inputs/audio",
+        "nodeId": 4
+      },
+      {
+        "path": "/device/lfo-mod-fx/processors/amp",
+        "nodeId": 5
+      },
+      {
+        "path": "/device/lfo-mod-fx/processors/lfo",
+        "nodeId": 6
+      },
+      {
+        "path": "/device/lfo-mod-fx/processors/polarityMix",
+        "nodeId": 7
+      }
+    ],
+    "presets": [
+      {
+        "name": "Bipolar 4Hz",
+        "values": {
+          "/rate": 4,
+          "/bipolarMix": 1,
+          "/unipolarMix": 0,
+          "/baseGain": 0.5,
+          "/modDepth": 0.35
+        }
+      },
+      {
+        "name": "Unipolar 8Hz",
+        "values": {
+          "/rate": 8,
+          "/bipolarMix": 0,
+          "/unipolarMix": 1,
+          "/baseGain": 0.5,
+          "/modDepth": 0.35
+        }
+      }
+    ]
+  }
+}
