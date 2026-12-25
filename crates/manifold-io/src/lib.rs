@@ -15,6 +15,7 @@ pub mod latency_ping;
 pub mod midi;
 #[cfg(feature = "midir-backend")]
 pub mod midir_backend;
+pub mod presentation;
 
 pub use audio::{
     AudioCallback, AudioDeviceDirection, AudioDeviceInfo, AudioIoBackend, AudioIoError,
