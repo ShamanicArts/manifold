@@ -57,6 +57,8 @@ export function pluginRuntime(device, send) {
   let latestAnalysis = null;
   let latestModulation = device.modulation ?? { sources: [], routes: [] };
   let latestModTelemetry = null;
+  let latestNodeMeters = {};
+  let latestInstances = Array.isArray(device.instances) ? device.instances : [];
   let latestPresets = device.presets ?? [];
 
   function receive(document) {
@@ -80,12 +82,15 @@ export function pluginRuntime(device, send) {
     if (document.analysis !== undefined) latestAnalysis = document.analysis;
     if (document.modulation !== undefined) latestModulation = document.modulation;
     if (document.modTelemetry !== undefined) latestModTelemetry = document.modTelemetry;
+    if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
+    if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
     state = {
       view,
       presets: latestPresets,
       modulation: latestModulation,
       modTelemetry: latestModTelemetry,
+      nodeMeters: latestNodeMeters,
       analysis: latestAnalysis,
       graph: {
         endpoints,
@@ -290,11 +295,45 @@ export function pluginRuntime(device, send) {
     }
   }
 
+  function readMeter(nodeIdOrPath, slot = 0) {
+    if (nodeIdOrPath == null) return null;
+    if (!Number.isInteger(slot) || slot < 0) return null;
+    let nodeKey = null;
+    if (typeof nodeIdOrPath === 'number') {
+      if (!Number.isInteger(nodeIdOrPath) || nodeIdOrPath <= 0) return null;
+      nodeKey = String(nodeIdOrPath);
+    } else if (typeof nodeIdOrPath === 'string') {
+      const trimmed = nodeIdOrPath.trim();
+      if (!trimmed) return null;
+      if (/^\d+$/.test(trimmed)) {
+        nodeKey = trimmed;
+      } else {
+        const normalized = trimmed.startsWith('/') ? trimmed : '/' + trimmed;
+        const match = latestInstances.find(
+          (inst) =>
+            inst &&
+            typeof inst.path === 'string' &&
+            (inst.path === trimmed ||
+              inst.path === normalized ||
+              inst.path.endsWith('/' + trimmed)),
+        );
+        if (match && match.nodeId != null) {
+          nodeKey = String(match.nodeId);
+        }
+      }
+    }
+    if (!nodeKey) return null;
+    const v = latestNodeMeters?.[nodeKey]?.[slot];
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+
   return {
     receive,
     request,
     snapshot: () => state,
     analysis: () => latestAnalysis,
+    nodeMeters: () => latestNodeMeters,
+    readMeter,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
