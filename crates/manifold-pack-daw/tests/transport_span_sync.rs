@@ -651,3 +651,28 @@ fn midi_clip_exact_beat_0_25_at_48khz_120bpm_fires_once_across_block_sizes() {
         assert!(offs[0] > 6_000);
     }
 }
+
+#[test]
+fn local_clip_clock_places_attacks_and_releases_across_block_boundaries() {
+    for block in [1, 17, 96, 113, 128, 256, 511] {
+        let mut clip = configure_midi_clip(&[(1.0, 0.125, 64, 100)]);
+        clip.set_parameter(PARAM_GATE_SCALE, 1.0);
+        let mut events = Vec::new();
+        let mut at = 0usize;
+        let mut scratch = [(0usize, EventKind::AllNotesOff); 16];
+        while at < 28_000 {
+            clip.process_block_with_span(block, TransportSpan::inactive(), None);
+            let n = clip.drain_midi_output_with_offsets(&mut scratch);
+            for &(offset, event) in &scratch[..n] {
+                assert!(offset < block);
+                events.push((at + offset, matches!(event, EventKind::NoteOn { .. })));
+            }
+            at += block;
+        }
+        assert_eq!(
+            events,
+            vec![(24_000, true), (27_000, false)],
+            "block {block}"
+        );
+    }
+}

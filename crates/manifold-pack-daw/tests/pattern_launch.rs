@@ -164,3 +164,50 @@ fn fresh_mid_grid_request_waits_for_the_next_boundary() {
     clip.set_parameter(PARAM_PATTERN_SLOT, 1.);
     assert_eq!(run(&mut clip, 1500, 4001, 128, true), [(4000, on(67, 120))]);
 }
+
+#[test]
+fn a_missing_span_and_the_local_clock_share_launch_ownership_and_phase() {
+    use manifold_node::TransportState;
+    for direct in [false, true] {
+        for capacity in [0, 3, 96] {
+            let mut clip = bank();
+            let start = BEAT - 24;
+            assert_eq!(run(&mut clip, 0, start, 113, true), [(0, on(60, 100))]);
+            clip.set_parameter(PARAM_PATTERN_SLOT, 1.);
+            let mut phase = [-1.0; 96];
+            let out = Some(&mut phase[..capacity]);
+            if direct {
+                clip.process_block(96, TransportState::inactive(), out);
+            } else {
+                // Invalid host fields must be ignored. Continue from the
+                // last exact end, including quantum crossings inside a block.
+                let missing = TransportSpan {
+                    start_ppq: f64::NAN,
+                    end_ppq: f64::INFINITY,
+                    loop_wrap_sample: 1,
+                    ..TransportSpan::inactive()
+                };
+                clip.process_block_with_span(96, missing, out);
+            }
+            assert_eq!(
+                drain(&mut clip, start),
+                [(BEAT, off(60)), (BEAT, on(67, 120))]
+            );
+            assert_eq!(clip.pattern_status(), Some((1, false)));
+            if capacity == 96 {
+                assert!((phase[23] - (3999. / 5000.)).abs() < 1e-6);
+                assert!(phase[24].abs() < 1e-6);
+                assert!((phase[25] - (1. / 7000.)).abs() < 1e-6);
+            }
+            assert_eq!(
+                run(&mut clip, start + 96, 5001, 113, true),
+                [(5000, off(67))]
+            );
+            assert!(clip.apply_command(CMD_SET_NOTES, &[1.5, 0.25, 48., 110., 1.]));
+            assert_eq!(
+                run(&mut clip, 5001, 7001, 113, false),
+                [(6000, on(48, 110)), (7000, off(48))]
+            );
+        }
+    }
+}
