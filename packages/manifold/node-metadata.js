@@ -527,7 +527,7 @@ export const NODE_METADATA = {
   'analog-filter': {
     category: 'Filters & EQ',
     description:
-      'Multi-topology zero-delay-feedback nonlinear analog filter (Ladder24, Diode303, SallenKey, SemMorph) with bass compensation, audio-rate FM, and optional 2x/4x oversampling.',
+      'Multi-topology zero-delay-feedback nonlinear analog and creative filter (Ladder24, Diode303, SallenKey, SemMorph, CombPlus, CombMinus, Formant, RingMod) with bass compensation, audio-rate FM, and optional 2x/4x oversampling.',
   },
   wavefolder: {
     category: 'Shape & FX',
@@ -542,7 +542,7 @@ export const NODE_METADATA = {
   'wavetable-osc': {
     category: 'Sources',
     description:
-      'Bandlimited octave-mipmapped 2D wavetable oscillator with 8 built-in banks + custom wavetable upload, 7 phase warp modes, 8-voice stereo unison, and audio-rate PM.',
+      'Bandlimited octave-mipmapped 2D wavetable oscillator with 8 built-in banks + custom wavetable upload, 10 phase/AM warp modes, 8-voice stereo unison with blend and stack modes, and audio-rate PM/AM.',
   },
   'fm-operator': {
     category: 'Sources',

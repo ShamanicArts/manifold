@@ -301,7 +301,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 0,
-        "max": 3.0,
+        "max": 7.0,
         "min": 0.0
       },
       {
@@ -662,6 +662,9 @@ export const PORT_CATALOG = {
   },
   "bit-crusher": {
     "args": {},
+    "capabilities": {
+      "supportsStereoParams": true
+    },
     "code": 44,
     "configuration": {},
     "inputs": [
@@ -5926,6 +5929,9 @@ export const PORT_CATALOG = {
   },
   "formant-filter": {
     "args": {},
+    "capabilities": {
+      "supportsStereoParams": true
+    },
     "code": 46,
     "configuration": {},
     "inputs": [
@@ -9974,6 +9980,7 @@ export const PORT_CATALOG = {
   "modal-bank": {
     "args": {},
     "capabilities": {
+      "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 128,
@@ -13332,7 +13339,8 @@ export const PORT_CATALOG = {
   "shimmer": {
     "args": {},
     "capabilities": {
-      "supportsAtomicParameterCommit": true
+      "supportsAtomicParameterCommit": true,
+      "supportsStereoParams": true
     },
     "code": 50,
     "configuration": {},
@@ -15685,6 +15693,7 @@ export const PORT_CATALOG = {
       "a": 2.0
     },
     "capabilities": {
+      "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 37,
@@ -15954,6 +15963,16 @@ export const PORT_CATALOG = {
         "name": "parameter:10",
         "parameter": 10,
         "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -15988,7 +16007,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 3,
-        "max": 6.0,
+        "max": 9.0,
         "min": 0.0
       },
       {
@@ -16038,6 +16057,20 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 10,
         "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.75,
+        "discrete": false,
+        "id": 11,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 12,
+        "max": 4.0,
         "min": 0.0
       }
     ]

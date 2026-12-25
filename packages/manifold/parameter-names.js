@@ -883,6 +883,8 @@ export const PARAMETER_NAMES = {
     8: 'phaseRand',
     9: 'pmIndex',
     10: 'level',
+    11: 'unisonBlend',
+    12: 'unisonStack',
   },
   'fm-operator': {
     0: 'waveform',

@@ -560,7 +560,20 @@ export const ADDITIONAL_NODES = {
   'analog-filter': {
     label: 'Analog filter',
     parameters: [
-      { id: 0, label: 'Topology', choices: ['Ladder24', 'Diode303', 'SallenKey', 'SemMorph'] },
+      {
+        id: 0,
+        label: 'Topology',
+        choices: [
+          'Ladder24',
+          'Diode303',
+          'SallenKey',
+          'SemMorph',
+          'CombPlus',
+          'CombMinus',
+          'Formant',
+          'RingMod',
+        ],
+      },
       { id: 1, label: 'Cutoff', unit: 'Hz' },
       { id: 2, label: 'Resonance' },
       { id: 3, label: 'Drive', unit: 'dB' },
@@ -620,7 +633,18 @@ export const ADDITIONAL_NODES = {
       {
         id: 3,
         label: 'Warp mode',
-        choices: ['None', 'Bend', 'Sync', 'PWM', 'Flip', 'Fold', 'Quantize'],
+        choices: [
+          'None',
+          'Bend',
+          'Sync',
+          'PWM',
+          'Flip',
+          'Fold',
+          'Quantize',
+          'Asym',
+          'Mirror',
+          'AM',
+        ],
       },
       { id: 4, label: 'Warp' },
       { id: 5, label: 'Unison', discrete: true },
@@ -629,6 +653,12 @@ export const ADDITIONAL_NODES = {
       { id: 8, label: 'Phase rand' },
       { id: 9, label: 'PM index' },
       { id: 10, label: 'Level' },
+      { id: 11, label: 'Unison blend' },
+      {
+        id: 12,
+        label: 'Unison stack',
+        choices: ['Linear', 'Super', 'Exp', 'Octave', 'Fifth'],
+      },
     ],
   },
   'fm-operator': {
