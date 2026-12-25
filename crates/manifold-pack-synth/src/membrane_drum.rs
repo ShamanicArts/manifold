@@ -21,6 +21,8 @@ pub const PARAM_LEVEL: u32 = 8;
 pub const PARAM_TRIGGER: u32 = 9;
 
 const NUM_MODES: usize = 12;
+const REFERENCE_RATE: f32 = 48_000.0;
+
 // True circular membrane Bessel zero ratios j_{m,n} / j_{0,1}
 const MEMBRANE_RATIOS: [f32; NUM_MODES] = [
     1.000, 1.593, 2.135, 2.295, 2.653, 2.917, 3.155, 3.500, 3.600, 3.652, 4.059, 4.154,
@@ -63,15 +65,25 @@ pub struct MembraneDrum {
     quiet_samples: usize,
 }
 
+// For y[n] = x[n] + a1*y[n-1] - a2*y[n-2], the steady-state output
+// variance for unit white noise follows from the first two autocorrelations.
+// Retain the designed 48 kHz wire level even when the pole radius clamps.
+fn snare_filter(sr: f32) -> (f32, f32, f32) {
+    let w = 2.0 * PI * 2_800.0_f32.min(sr * 0.42) / sr;
+    let r = (-PI * 1_400.0 / sr).exp().clamp(0.4, 0.96);
+    let a1 = 2.0 * r * w.cos();
+    let a2 = r * r;
+    let variance = (1.0 + a2) / ((1.0 - a2) * ((1.0 + a2) * (1.0 + a2) - a1 * a1));
+    (a1, a2, variance)
+}
+
 impl MembraneDrum {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
-        // Sample-rate-calibrated 2-pole resonator around 2.8 kHz for crisp snare wires.
-        let snare_w = 2.0 * PI * 2_800.0_f32.min(sr * 0.42) / sr;
-        let snare_r = (-PI * 1_400.0 / sr).exp().clamp(0.4, 0.96);
-        let snare_a1 = 2.0 * snare_r * snare_w.cos();
-        let snare_a2 = snare_r * snare_r;
-        let snare_gain = (1.0 - snare_r) * 1.15;
+        let (snare_a1, snare_a2, variance) = snare_filter(sr);
+        let (_, _, reference_variance) = snare_filter(REFERENCE_RATE);
+        let reference_gain = (1.0 - (-PI * 1_400.0 / REFERENCE_RATE).exp()) * 1.15;
+        let snare_gain = reference_gain * (reference_variance / variance).sqrt();
         Self {
             sample_rate: sr,
             pitch_hz: 110.0,
@@ -266,6 +278,12 @@ impl MembraneDrum {
             mode_a1_base[k] = -2.0 * r * (two_pi_over_sr * fk).cos();
         }
 
+        // A fixed-duration impact contributes sr samples per second. Their
+        // coherent pressure sums linearly, but independent noise adds in power.
+        // Normalize before the modes and nonlinear drive, preserving the 48 kHz mix.
+        let dt = REFERENCE_RATE / sr;
+        let pressure = 0.35 * dt;
+        let roughness = 0.65 * dt.sqrt();
         let level_drive = self.level * 1.4;
         let pitch_drop_oct = self.pitch_drop / 12.0;
 
@@ -281,7 +299,7 @@ impl MembraneDrum {
 
             let exc = if self.exciter_env > 1e-7 {
                 let n = self.next_noise();
-                let v = f64::from(self.exciter_env * (0.35 + 0.65 * n * self.hardness));
+                let v = f64::from(self.exciter_env * (pressure + roughness * n * self.hardness));
                 self.exciter_env *= exc_decay;
                 if self.exciter_env <= 1e-7 {
                     self.exciter_env = 0.0;
@@ -378,6 +396,9 @@ impl MembraneDrum {
         }
     }
 }
+
+#[cfg(test)]
+mod levels;
 
 #[cfg(test)]
 mod tests {
