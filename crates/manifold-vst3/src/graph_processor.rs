@@ -56,13 +56,9 @@ const TRANSPORT_REQUEST: u32 = (IProcessContextRequirements_::Flags_::kNeedTempo
     as u32;
 
 const MAX_MESSAGES: usize = 1024;
-const NOTE_ID_SLOTS: usize = 64;
 
 pub(crate) struct Vst3RuntimeExtra {
     pub layout: Arc<io_ports::ChannelLayout>,
-    /// Fixed-capacity zero-alloc VST3 `noteId -> (channel, pitch)` lookup table.
-    note_id_map: [(i32, u8, u8); NOTE_ID_SLOTS],
-    note_id_cursor: usize,
     /// Pre-prepared factory preset slot lists `(param_id, normalized)` for RT `PROGRAM_CHANGE_PARAM_ID`.
     presets: Vec<Vec<(u64, f32)>>,
     /// Pre-allocated PDC-matched stereo dry delay ring for clickless `kIsBypass`.
@@ -83,8 +79,6 @@ impl Vst3RuntimeExtra {
         let ramp_samples = (rate.max(1.0) * 0.005).round().max(1.0);
         Self {
             layout,
-            note_id_map: [(-1, 0, 0); NOTE_ID_SLOTS],
-            note_id_cursor: 0,
             presets: Vec::new(),
             bypass_delay_l: Vec::new(),
             bypass_delay_r: Vec::new(),
@@ -129,47 +123,6 @@ impl Vst3RuntimeExtra {
         self.bypass_dry_r = vec![0.0; max_frames];
         self.bypass_write = 0;
         self.bypass_mix = if initial_bypassed { 1.0 } else { 0.0 };
-    }
-
-    fn remember_note(&mut self, note_id: i32, channel: u8, pitch: u8) {
-        if note_id < 0 {
-            return;
-        }
-        for slot in &mut self.note_id_map {
-            if slot.0 == note_id {
-                *slot = (note_id, channel, pitch);
-                return;
-            }
-        }
-        for slot in &mut self.note_id_map {
-            if slot.0 < 0 {
-                *slot = (note_id, channel, pitch);
-                return;
-            }
-        }
-        self.note_id_map[self.note_id_cursor] = (note_id, channel, pitch);
-        self.note_id_cursor = (self.note_id_cursor + 1) % NOTE_ID_SLOTS;
-    }
-
-    fn forget_note(&mut self, note_id: i32) {
-        if note_id < 0 {
-            return;
-        }
-        for slot in &mut self.note_id_map {
-            if slot.0 == note_id {
-                slot.0 = -1;
-            }
-        }
-    }
-
-    fn lookup_note(&self, note_id: i32) -> Option<(u8, u8)> {
-        if note_id < 0 {
-            return None;
-        }
-        self.note_id_map
-            .iter()
-            .find(|slot| slot.0 == note_id)
-            .map(|&(_, ch, pitch)| (ch, pitch))
     }
 }
 
@@ -1992,21 +1945,29 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                 {
                     return false;
                 }
-                if note.velocity == 0.0 {
-                    runtime.extra.forget_note(note.noteId);
-                    EventKind::NoteOff {
-                        channel: note.channel as u8,
-                        note: note.pitch as u8,
-                    }
-                } else {
-                    runtime
-                        .extra
-                        .remember_note(note.noteId, note.channel as u8, note.pitch as u8);
-                    EventKind::NoteOn {
-                        channel: note.channel as u8,
-                        note: note.pitch as u8,
-                        velocity: (note.velocity * 127.0).round() as u8,
-                    }
+                let channel = note.channel as u8;
+                let pitch = note.pitch as u8;
+                match (note.noteId >= 0, note.velocity == 0.0) {
+                    (true, false) => EventKind::NoteOnId {
+                        channel,
+                        note: pitch,
+                        note_id: note.noteId,
+                        velocity: note.velocity,
+                    },
+                    (true, true) => EventKind::NoteOffId {
+                        channel,
+                        note: pitch,
+                        note_id: note.noteId,
+                    },
+                    (false, false) => EventKind::NoteOn {
+                        channel,
+                        note: pitch,
+                        velocity: ((note.velocity * 127.0).round() as u8).max(1),
+                    },
+                    (false, true) => EventKind::NoteOff {
+                        channel,
+                        note: pitch,
+                    },
                 }
             }
             x if x == Event_::EventTypes_::kNoteOffEvent as i32 => {
@@ -2014,10 +1975,17 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                 if !(0..=15).contains(&note.channel) || !(0..=127).contains(&note.pitch) {
                     return false;
                 }
-                runtime.extra.forget_note(note.noteId);
-                EventKind::NoteOff {
-                    channel: note.channel as u8,
-                    note: note.pitch as u8,
+                if note.noteId >= 0 {
+                    EventKind::NoteOffId {
+                        channel: note.channel as u8,
+                        note: note.pitch as u8,
+                        note_id: note.noteId,
+                    }
+                } else {
+                    EventKind::NoteOff {
+                        channel: note.channel as u8,
+                        note: note.pitch as u8,
+                    }
                 }
             }
             x if x == Event_::EventTypes_::kPolyPressureEvent as i32 => {
@@ -2028,10 +1996,20 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                 {
                     return false;
                 }
-                EventKind::PolyPressure {
-                    channel: poly.channel as u8,
-                    note: poly.pitch as u8,
-                    pressure: (poly.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+                if poly.noteId >= 0 {
+                    EventKind::NoteExpressionId {
+                        channel: poly.channel as u8,
+                        note: poly.pitch as u8,
+                        note_id: poly.noteId,
+                        expression_id: manifold_core::events::note_expression::PRESSURE,
+                        value: f64::from(poly.pressure.clamp(0.0, 1.0)),
+                    }
+                } else {
+                    EventKind::PolyPressure {
+                        channel: poly.channel as u8,
+                        note: poly.pitch as u8,
+                        pressure: (poly.pressure.clamp(0.0, 1.0) * 127.0).round() as u8,
+                    }
                 }
             }
             x if x == Event_::EventTypes_::kNoteExpressionValueEvent as i32 => {
@@ -2062,18 +2040,26 @@ unsafe fn collect_events(events: *mut IEventList, frames: usize, runtime: &mut R
                     ),
                     _ => continue,
                 };
-                let (channel, note) = if expr.noteId == -1 {
-                    (255, 255)
-                } else if let Some((ch, pitch)) = runtime.extra.lookup_note(expr.noteId) {
-                    (ch, pitch)
+                // VST3 supplies an occurrence ID, not a key. Resolve it at
+                // the owning router/voice instead of projecting it via a
+                // global fixed-size key lookup shared by all input buses.
+                if expr.noteId >= 0 {
+                    EventKind::NoteExpressionId {
+                        channel: 255,
+                        note: 255,
+                        note_id: expr.noteId,
+                        expression_id,
+                        value: mapped_value,
+                    }
+                } else if expr.noteId == -1 {
+                    EventKind::NoteExpression {
+                        channel: 255,
+                        note: 255,
+                        expression_id,
+                        value: mapped_value,
+                    }
                 } else {
                     continue;
-                };
-                EventKind::NoteExpression {
-                    channel,
-                    note,
-                    expression_id,
-                    value: mapped_value,
                 }
             }
             _ => continue,
@@ -2236,7 +2222,29 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                 };
                 unsafe { out.addEvent(&mut vst_event) };
             }
-            EventKind::NoteExpression {
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                note_id,
+                expression_id: manifold_core::events::note_expression::PRESSURE,
+                value,
+            } if channel < 16 && note < 128 => {
+                vst_event.r#type = Event_::EventTypes_::kPolyPressureEvent as u16;
+                vst_event.__field0.polyPressure = PolyPressureEvent {
+                    channel: i16::from(channel),
+                    pitch: i16::from(note),
+                    pressure: value.clamp(0.0, 1.0) as f32,
+                    noteId: note_id,
+                };
+                unsafe { out.addEvent(&mut vst_event) };
+            }
+            EventKind::NoteExpressionId {
+                note,
+                expression_id,
+                value,
+                ..
+            }
+            | EventKind::NoteExpression {
                 note,
                 expression_id,
                 value,
@@ -2262,7 +2270,11 @@ unsafe fn emit_vst3_midi_output_events(out: *mut IEventList, runtime: &Runtime) 
                 vst_event.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
                 vst_event.__field0.noteExpressionValue = NoteExpressionValueEvent {
                     typeId: type_id,
-                    noteId: if note <= 127 { i32::from(note) } else { -1 },
+                    noteId: match event.kind {
+                        EventKind::NoteExpressionId { note_id, .. } => note_id,
+                        _ if note <= 127 => i32::from(note),
+                        _ => -1,
+                    },
                     value: norm,
                 };
                 unsafe { out.addEvent(&mut vst_event) };

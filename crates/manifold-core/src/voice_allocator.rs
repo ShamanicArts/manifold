@@ -224,7 +224,16 @@ impl VoiceAllocator {
                 // is a valid attack (distinct from raw MIDI 1.0 `0x90 vel=0`).
                 let ch = channel & 15;
                 let ch_idx = usize::from(ch);
-                let index = self.choose();
+                let index = self
+                    .lanes
+                    .iter()
+                    .position(|lane| {
+                        note_id >= 0
+                            && lane.active
+                            && lane.channel == ch
+                            && lane.note_id == Some(note_id)
+                    })
+                    .unwrap_or_else(|| self.choose());
                 self.stamp = self.stamp.wrapping_add(1);
                 let level = self.lanes[index].level;
                 let init_pressure = if self.mpe_mode != 0 {
@@ -263,38 +272,12 @@ impl VoiceAllocator {
                     .master_channel()
                     .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
                 let sustain_pedal = self.sustain_pedal;
-                let mut matched_by_id = false;
-                if note_id >= 0 {
-                    for lane in &mut self.lanes {
-                        let ch_ok = ch_wildcard || lane.channel == ch;
-                        let note_ok = note_wildcard || lane.note == note;
-                        if lane.active
-                            && lane.gate
-                            && ch_ok
-                            && note_ok
-                            && lane.note_id == Some(note_id)
-                        {
-                            matched_by_id = true;
-                            if master_sustained || sustain_pedal[usize::from(lane.channel & 15)] {
-                                lane.sustained = true;
-                            } else {
-                                lane.gate = false;
-                                lane.sustained = false;
-                                if lane.level.is_none() {
-                                    lane.active = false;
-                                    lane.note_id = None;
-                                }
-                            }
-                        }
-                    }
-                    if matched_by_id {
-                        return;
-                    }
-                }
                 for lane in &mut self.lanes {
                     let ch_ok = ch_wildcard || lane.channel == ch;
                     let note_ok = note_wildcard || lane.note == note;
-                    let id_ok = note_id < 0 || lane.note_id.is_none();
+                    // Late releases for a stolen ID must not silence an
+                    // anonymous replacement on the same channel and pitch.
+                    let id_ok = note_id < 0 || lane.note_id == Some(note_id);
                     if lane.active && lane.gate && ch_ok && note_ok && id_ok {
                         if master_sustained || sustain_pedal[usize::from(lane.channel & 15)] {
                             lane.sustained = true;
@@ -517,16 +500,28 @@ impl VoiceAllocator {
                     }
                 }
             }
-            EventKind::NoteExpression {
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                expression_id,
+                value,
+                ..
+            }
+            | EventKind::NoteExpression {
                 channel,
                 note,
                 expression_id,
                 value,
             } => {
-                if !value.is_finite() {
+                if !event.is_valid() {
                     return;
                 }
                 for lane in &mut self.lanes {
+                    if let EventKind::NoteExpressionId { note_id, .. } = event
+                        && (!lane.gate || lane.note_id != Some(note_id))
+                    {
+                        continue;
+                    }
                     if !lane.active {
                         continue;
                     }

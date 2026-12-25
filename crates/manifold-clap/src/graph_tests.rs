@@ -1214,10 +1214,13 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
                     events: &[TimedEvent {
                         offset: 0,
                         node: midi,
-                        kind: EventKind::NoteOn {
+                        // Native CLAP velocity survives as a float even
+                        // when the host did not supply an occurrence ID.
+                        kind: EventKind::NoteOnId {
                             channel: 0,
                             note: 60,
-                            velocity: 102,
+                            note_id: -1,
+                            velocity: note.velocity as f32,
                         },
                     }],
                     automation: &[TimedAutomation {
@@ -1279,10 +1282,13 @@ fn graph_clap_note_and_automation_match_native_and_state_reopens() {
                     events: &[TimedEvent {
                         offset: 0,
                         node: midi,
-                        kind: EventKind::NoteOn {
+                        // Native CLAP velocity survives as a float even
+                        // when the host did not supply an occurrence ID.
+                        kind: EventKind::NoteOnId {
                             channel: 0,
                             note: 60,
-                            velocity: 102,
+                            note_id: -1,
+                            velocity: note.velocity as f32,
                         },
                     }],
                     automation: &[],
@@ -2970,10 +2976,27 @@ fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_disti
         port_index: 0,
         data: [0x90, 64, 0],
     };
+    // ID 102 is still held beside another attack on the same key.
+    let pressure = clap_event_note_expression {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note_expression>() as u32,
+            time: 42,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_NOTE_EXPRESSION,
+            flags: 0,
+        },
+        expression_id: 6,
+        note_id: 102,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        value: 0.625,
+    };
     let ptrs = vec![
         &on_ordinary.header as *const clap_event_header,
         &on_zero.header as *const clap_event_header,
         &on_tiny.header as *const clap_event_header,
+        &pressure.header as *const clap_event_header,
         &off_id101.header as *const clap_event_header,
         &raw_midi_vel0.header as *const clap_event_header,
     ];
@@ -2993,6 +3016,9 @@ fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_disti
         if h.type_ == CLAP_EVENT_NOTE_ON || h.type_ == CLAP_EVENT_NOTE_OFF {
             let note = unsafe { &*(header as *const clap_event_note) };
             out.push((h.type_, h.time, note.note_id, note.key, note.velocity));
+        } else if h.type_ == CLAP_EVENT_NOTE_EXPRESSION {
+            let expr = unsafe { &*(header as *const clap_event_note_expression) };
+            out.push((h.type_, h.time, expr.note_id, expr.key, expr.value));
         }
         true
     }
@@ -3036,7 +3062,11 @@ fn clap_typed_note_on_preserves_zero_tiny_ordinary_velocities_and_note_ids_disti
         CLAP_PROCESS_CONTINUE
     );
 
-    assert_eq!(captured.len(), 5, "captured={captured:?}");
+    assert_eq!(captured.len(), 6, "captured={captured:?}");
+    assert_eq!(
+        captured.remove(3),
+        (CLAP_EVENT_NOTE_EXPRESSION, 42, 102, 60, 0.625)
+    );
     // Ordinary NoteOn with note_id=101
     assert_eq!(captured[0].0, CLAP_EVENT_NOTE_ON);
     assert_eq!(captured[0].2, 101);

@@ -8,6 +8,9 @@ use crate::events::EventKind;
 
 pub const VOICES: usize = 8;
 pub const MAX_OUTPUT_EVENTS: usize = VOICES * 2;
+/// The standard expression dimensions (volume through pressure). Extension
+/// IDs still route in real time and are not retained across a remap.
+pub const EXPRESSION_DIMENSIONS: usize = crate::events::note_expression::PRESSURE as usize + 1;
 
 #[derive(Clone, Copy, Default)]
 struct HeldNote {
@@ -18,6 +21,7 @@ struct HeldNote {
     velocity: u8,
     note_id: Option<i32>,
     velocity_f32: f32,
+    expression: [Option<f64>; EXPRESSION_DIMENSIONS],
     stamp: u64,
 }
 
@@ -83,7 +87,50 @@ impl MidiNoteRouter {
         self.stamp = previous.stamp;
     }
 
+    /// After remapping held notes, restore the last scoped gestures for one
+    /// new output attack. No new expression is invented for a fresh note.
+    /// Restoring separately keeps the off/on buffer bound unchanged.
+    pub fn restore_expression(
+        &self,
+        attack: EventKind,
+        out: &mut [EventKind; EXPRESSION_DIMENSIONS],
+    ) -> usize {
+        let EventKind::NoteOnId {
+            channel,
+            note,
+            note_id,
+            ..
+        } = attack
+        else {
+            return 0;
+        };
+        let Some(owner) = self.held.iter().find(|entry| {
+            entry.active
+                && entry.channel == channel
+                && entry.note_id == Some(note_id)
+                && entry.output == Some(note)
+        }) else {
+            return 0;
+        };
+        let mut count = 0;
+        for (index, &saved) in owner.expression.iter().enumerate() {
+            if let Some(value) = saved {
+                out[count] = EventKind::NoteExpressionId {
+                    channel,
+                    note,
+                    note_id,
+                    expression_id: index as u32,
+                    value,
+                };
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Re-evaluate held inputs after a parameter change. All offs precede ons.
+    /// Follow each new typed attack with [`Self::restore_expression`] when
+    /// the consumer reinitializes its expression state on note-on.
     pub fn remap(
         &mut self,
         map: impl Fn(u8) -> Option<u8>,
@@ -156,17 +203,8 @@ impl MidiNoteRouter {
                 note_id,
                 velocity,
             } => {
-                if velocity <= 0.0 {
-                    return self.handle_mapped(
-                        EventKind::NoteOffId {
-                            channel,
-                            note,
-                            note_id,
-                        },
-                        map,
-                        out,
-                    );
-                }
+                // A typed attack at velocity zero stays an attack. Keep a
+                // nonzero 7-bit surrogate for the legacy map callback only.
                 let vel_u8 = ((velocity * 127.0).round() as u8).max(1);
                 self.handle_note_on(channel, note, vel_u8, Some(note_id), velocity, map, out)
             }
@@ -190,22 +228,58 @@ impl MidiNoteRouter {
             }
             EventKind::NoteOffId {
                 channel,
-                note: _,
+                note,
                 note_id,
             } => {
-                let Some(index) = self.held.iter().position(|entry| {
-                    entry.active && entry.channel == channel && entry.note_id == Some(note_id)
-                }) else {
-                    return 0;
-                };
-                let entry = self.held[index];
-                self.held[index].active = false;
-                if let Some(output) = entry.output {
-                    out[0] = entry.emit_off(output);
-                    1
-                } else {
-                    0
+                // Resolve both address constraints against the original note.
+                // ID -1 is a CLAP wildcard, not a shared ID for all keys.
+                let mut count = 0;
+                for entry in &mut self.held {
+                    if entry.active
+                        && (channel == 255 || entry.channel == channel)
+                        && (note == 255 || entry.input == note)
+                        && (note_id == -1 || entry.note_id == Some(note_id))
+                    {
+                        entry.active = false;
+                        if let Some(output) = entry.output {
+                            out[count] = entry.emit_off(output);
+                            count += 1;
+                        }
+                    }
                 }
+                count
+            }
+            EventKind::NoteExpressionId {
+                channel,
+                note,
+                note_id,
+                expression_id,
+                value,
+            } => {
+                let mut count = 0;
+                for entry in &mut self.held {
+                    if entry.active
+                        && entry.note_id == Some(note_id)
+                        && (channel == 255 || entry.channel == channel)
+                        && (note == 255 || entry.input == note)
+                    {
+                        if let Some(saved) = entry.expression.get_mut(expression_id as usize) {
+                            *saved = Some(value);
+                        }
+                        let Some(output) = entry.output else {
+                            continue;
+                        };
+                        out[count] = EventKind::NoteExpressionId {
+                            channel: entry.channel,
+                            note: output,
+                            note_id,
+                            expression_id,
+                            value,
+                        };
+                        count += 1;
+                    }
+                }
+                count
             }
             EventKind::AllNotesOff => {
                 let mut count = 0;
@@ -245,7 +319,10 @@ impl MidiNoteRouter {
     ) -> usize {
         let existing = match note_id {
             Some(id) => self.held.iter().position(|entry| {
-                entry.active && entry.channel == channel && entry.note_id == Some(id)
+                entry.active
+                    && entry.channel == channel
+                    && entry.note_id == Some(id)
+                    && (id != -1 || entry.input == note)
             }),
             None => self.held.iter().position(|entry| {
                 entry.active
@@ -264,8 +341,7 @@ impl MidiNoteRouter {
                 .unwrap_or(0)
         });
         let mut count = 0;
-        if existing.is_none()
-            && free.is_none()
+        if (existing.is_some() && note_id.is_some() || existing.is_none() && free.is_none())
             && let Some(output) = self.held[index].output
         {
             out[count] = self.held[index].emit_off(output);
@@ -282,6 +358,7 @@ impl MidiNoteRouter {
             velocity,
             note_id,
             velocity_f32,
+            expression: [None; EXPRESSION_DIMENSIONS],
             stamp: self.stamp,
         };
         self.held[index] = entry;

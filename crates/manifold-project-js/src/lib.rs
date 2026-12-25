@@ -373,6 +373,13 @@ pub(crate) fn parse_command(source: &str, registry: &Arc<NodeRegistry>) -> Optio
                     }
                 }
                 11 => EventKind::Panic,
+                12 => EventKind::NoteExpressionId {
+                    channel: integer("channel", 255, 255)? as u8,
+                    note: integer("note", 255, 255)? as u8,
+                    note_id: i32::try_from(value["noteId"].as_u64()?).ok()?,
+                    expression_id: u32::try_from(value["expressionId"].as_u64()?).ok()?,
+                    value: value["value"].as_f64()?,
+                },
                 _ => return None,
             };
             if !kind.is_valid() {
