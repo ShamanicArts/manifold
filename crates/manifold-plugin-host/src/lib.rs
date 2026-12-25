@@ -92,6 +92,8 @@ pub struct GraphRuntime<E> {
     pub preset_mod_commands: Vec<Option<Vec<[f32; 12]>>>,
     /// Pre-allocated audio-thread staging buffer for lock-free `ModTelemetryMailbox` export.
     pub mod_telemetry_scratch: Box<[f32]>,
+    /// Pre-discovered `(node_id, slot)` meter targets allocated once off the audio thread.
+    pub meter_targets: Box<[(u64, u32)]>,
     pub midi_node: Option<u64>,
     pub midi_nodes: Vec<u64>,
     pub midi_out_nodes: Vec<u64>,
@@ -314,6 +316,95 @@ impl ModTelemetryMailbox {
 }
 
 impl Default for ModTelemetryMailbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Maximum total `(node_id, slot)` meter entries published per audio block.
+pub const MAX_NODE_METER_SLOTS: usize = 256;
+
+const MAX_METER_SLOTS_PER_NODE: u32 = 64;
+
+/// Lock-free seqlocked mailbox carrying live per-node meter slots from the
+/// audio thread to the editor UI (zero RT locks/allocs).
+pub struct NodeMetersMailbox {
+    sequence: AtomicU32,
+    count: AtomicU32,
+    node_ids: Box<[AtomicU32]>,
+    slots: Box<[AtomicU32]>,
+    values: Box<[AtomicU32]>,
+}
+
+impl NodeMetersMailbox {
+    pub fn new() -> Self {
+        let alloc = || {
+            (0..MAX_NODE_METER_SLOTS)
+                .map(|_| AtomicU32::new(0))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
+        Self {
+            sequence: AtomicU32::new(0),
+            count: AtomicU32::new(0),
+            node_ids: alloc(),
+            slots: alloc(),
+            values: alloc(),
+        }
+    }
+
+    /// Wait-free audio-thread publication of discovered `(node_id, slot)` meter targets.
+    pub fn publish(&self, targets: &[(u64, u32)], mut read: impl FnMut(u64, u32) -> f32) {
+        let count = targets.len().min(MAX_NODE_METER_SLOTS);
+        let seq = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(seq.wrapping_add(1), Ordering::Release);
+        fence(Ordering::Release);
+        self.count.store(count as u32, Ordering::Relaxed);
+        for (((dst_node, dst_slot), dst_val), &(node_id, slot)) in self.node_ids[..count]
+            .iter()
+            .zip(&self.slots[..count])
+            .zip(&self.values[..count])
+            .zip(&targets[..count])
+        {
+            dst_node.store(node_id as u32, Ordering::Relaxed);
+            dst_slot.store(slot, Ordering::Relaxed);
+            dst_val.store(read(node_id, slot).to_bits(), Ordering::Relaxed);
+        }
+        fence(Ordering::Release);
+        self.sequence.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Non-blocking UI-thread read; returns `None` if never published or torn across retries.
+    pub fn snapshot(&self) -> Option<Vec<(u32, u32, f32)>> {
+        for _ in 0..3 {
+            let seq1 = self.sequence.load(Ordering::Acquire);
+            if seq1 == 0 || !seq1.is_multiple_of(2) {
+                continue;
+            }
+            let count = (self.count.load(Ordering::Relaxed) as usize).min(MAX_NODE_METER_SLOTS);
+            let mut entries = Vec::with_capacity(count);
+            for ((node_id, slot), value) in self.node_ids[..count]
+                .iter()
+                .zip(&self.slots[..count])
+                .zip(&self.values[..count])
+            {
+                entries.push((
+                    node_id.load(Ordering::Relaxed),
+                    slot.load(Ordering::Relaxed),
+                    f32::from_bits(value.load(Ordering::Relaxed)),
+                ));
+            }
+            fence(Ordering::Acquire);
+            let seq2 = self.sequence.load(Ordering::Acquire);
+            if seq1 == seq2 {
+                return Some(entries);
+            }
+        }
+        None
+    }
+}
+
+impl Default for NodeMetersMailbox {
     fn default() -> Self {
         Self::new()
     }
@@ -761,6 +852,7 @@ pub struct GraphHost<E> {
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub mod_telemetry: ModTelemetryMailbox,
+    pub node_meters: NodeMetersMailbox,
     pub output_rms: AtomicU32,
     pub runtime_meta: PublishedRuntimeMeta,
     pub latency_changed: AtomicBool,
@@ -838,6 +930,7 @@ impl<E> GraphHost<E> {
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             mod_telemetry: ModTelemetryMailbox::new(),
+            node_meters: NodeMetersMailbox::new(),
             output_rms: AtomicU32::new(0),
             runtime_meta: PublishedRuntimeMeta::new(),
             latency_changed: AtomicBool::new(false),
@@ -1106,9 +1199,53 @@ impl<E> GraphHost<E> {
                     .publish(sc, tc, active_routes, &runtime.mod_telemetry_scratch);
             }
         }
+        if editor_open {
+            if !runtime.meter_targets.is_empty() {
+                self.node_meters
+                    .publish(&runtime.meter_targets, |node_id, slot| {
+                        runtime
+                            .prepared
+                            .processor
+                            .node_meter(node_id, slot as usize)
+                            .unwrap_or(0.0)
+                    });
+            } else if self.node_meters.count.load(Ordering::Relaxed) != 0 {
+                self.node_meters.publish(&[], |_, _| 0.0);
+            }
+        }
         if let Some(worker) = runtime.capture_worker.as_mut() {
             worker.service(&mut runtime.prepared.processor);
         }
+    }
+
+    /// Snapshot live per-node meter values (`{ "<nodeId>": [slot0, slot1, ...] }`)
+    /// from the lock-free seqlocked mailbox for editor meters & scopes.
+    pub fn node_meters_json(&self) -> Option<serde_json::Value> {
+        let entries = self.node_meters.snapshot()?;
+        if entries.is_empty() {
+            return None;
+        }
+        let mut by_node: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+        for (node_id, slot, value) in entries {
+            let slots = by_node.entry(node_id).or_default();
+            let idx = slot as usize;
+            if idx >= slots.len() {
+                slots.resize(idx + 1, 0.0);
+            }
+            slots[idx] = if value.is_finite() {
+                f64::from(value)
+            } else {
+                0.0
+            };
+        }
+        let mut map = serde_json::Map::with_capacity(by_node.len());
+        for (node_id, values) in by_node {
+            map.insert(
+                node_id.to_string(),
+                serde_json::Value::Array(values.into_iter().map(serde_json::Value::from).collect()),
+            );
+        }
+        Some(serde_json::Value::Object(map))
     }
 
     /// Snapshot live modulation telemetry (`sourceValues`, `targetData`, `activeRoutes`)
@@ -1565,6 +1702,33 @@ pub fn prepare_runtime_with_registry<E>(
         project.prepare_with_state(rate, max_frames)
     }
     .ok()?;
+    let mut all_node_ids: Vec<u64> = document["signal"]["nodes"]
+        .as_array()?
+        .iter()
+        .filter_map(|node| node["id"].as_u64())
+        .collect();
+    all_node_ids.sort_unstable();
+    all_node_ids.dedup();
+    let mut meter_targets: Vec<(u64, u32)> = Vec::new();
+    'nodes: for node_id in all_node_ids {
+        if prepared.processor.node_meter(node_id, 0).is_some() {
+            for slot in 0..MAX_METER_SLOTS_PER_NODE {
+                if meter_targets.len() >= MAX_NODE_METER_SLOTS {
+                    break 'nodes;
+                }
+                if prepared
+                    .processor
+                    .node_meter(node_id, slot as usize)
+                    .is_some()
+                {
+                    meter_targets.push((node_id, slot));
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let meter_targets = meter_targets.into_boxed_slice();
     let slot_indices = values
         .slots()
         .map(|slot| {
@@ -1635,6 +1799,7 @@ pub fn prepare_runtime_with_registry<E>(
         slot_descriptors,
         preset_mod_commands,
         mod_telemetry_scratch: vec![0.0f32; MOD_TELEMETRY_DATA_LEN].into_boxed_slice(),
+        meter_targets,
         midi_node,
         midi_nodes,
         midi_out_nodes,
@@ -2100,5 +2265,106 @@ mod tests {
 
         assert_eq!(meta.latency_samples(), 64);
         assert_eq!(meta.snapshot(), Some(base));
+    }
+
+    #[test]
+    fn node_meters_mailbox_publishes_real_loudness_meter_and_clears_on_unmetered_swap() {
+        let mailbox = NodeMetersMailbox::new();
+        assert_eq!(mailbox.snapshot(), None);
+        mailbox.publish(&[(4, 0), (4, 1), (7, 0)], |node_id, slot| {
+            match (node_id, slot) {
+                (4, 0) => -14.2,
+                (4, 1) => f32::NAN,
+                (7, 0) => -3.5,
+                _ => 0.0,
+            }
+        });
+        let snap = mailbox.snapshot().expect("published meter snapshot");
+        assert_eq!(snap.len(), 3);
+        assert_eq!(snap[0].0, 4);
+        assert_eq!(snap[0].1, 0);
+        assert!((snap[0].2 - (-14.2)).abs() < 1e-4);
+        assert!(snap[1].2.is_nan());
+        assert_eq!(snap[2], (7, 0, -3.5));
+
+        let mut ws = manifold_native::author::GraphWorkspace::new();
+        ws.set_input_source(manifold_native::author::InputSource::External);
+        ws.add(4, "loudness-meter").unwrap();
+        ws.connect(1, "out", 4, "audio").unwrap();
+        ws.connect(4, "audio", 3, "in").unwrap();
+        let bytes = ws.to_project_json().unwrap();
+
+        let (host, _, _, bank) = GraphHost::<()>::new(
+            &bytes,
+            ProductMeta {
+                name: "MeterTest",
+                id: "test.meter",
+                exported: true,
+            },
+            1,
+        );
+        let mut runtime = host
+            .prepare_runtime(&bytes, 48_000.0, 128, Arc::clone(&bank), (), |_| true)
+            .expect("prepare loudness-meter runtime");
+        let slots_for_4: Vec<u32> = runtime
+            .meter_targets
+            .iter()
+            .filter_map(|&(node_id, slot)| (node_id == 4).then_some(slot))
+            .collect();
+        assert_eq!(
+            slots_for_4,
+            vec![0, 1, 2, 3, 4, 5, 6, 7],
+            "loudness-meter must expose slots 0..=7"
+        );
+
+        let mut in_l = [0.0f32; 128];
+        let mut in_r = [0.0f32; 128];
+        for (i, (l, r)) in in_l.iter_mut().zip(&mut in_r).enumerate() {
+            let s = (i as f32 * 0.13).sin() * 0.5;
+            *l = s;
+            *r = s;
+        }
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        for _ in 0..8 {
+            runtime
+                .prepared
+                .processor
+                .process(manifold_native::AudioBlock {
+                    main: Some([&in_l, &in_r]),
+                    sidechain: None,
+                    output: [&mut out_l, &mut out_r],
+                    events: &[],
+                })
+                .unwrap();
+        }
+
+        // Closed editor must not publish meters.
+        host.service_audio_telemetry(&mut runtime, 128);
+        assert_eq!(host.node_meters_json(), None);
+
+        // Open editor publishes all 8 slots lock-free.
+        host.editor_open.store(true, Ordering::Release);
+        host.service_audio_telemetry(&mut runtime, 128);
+        let meters = host.node_meters_json().expect("nodeMeters JSON");
+        let slots = meters["4"].as_array().expect("node 4 meter array");
+        assert_eq!(slots.len(), 8);
+        for val in slots {
+            assert!(val.as_f64().is_some_and(f64::is_finite));
+        }
+
+        // Swapping to an unmetered graph clears stale meters cleanly.
+        let mut plain_ws = manifold_native::author::GraphWorkspace::new();
+        plain_ws.set_input_source(manifold_native::author::InputSource::External);
+        plain_ws.add(4, "gain").unwrap();
+        plain_ws.connect(1, "out", 4, "audio").unwrap();
+        plain_ws.connect(4, "out", 3, "in").unwrap();
+        let plain_bytes = plain_ws.to_project_json().unwrap();
+        let mut plain_runtime = host
+            .prepare_runtime(&plain_bytes, 48_000.0, 128, Arc::clone(&bank), (), |_| true)
+            .expect("prepare unmetered runtime");
+        assert!(plain_runtime.meter_targets.is_empty());
+        host.service_audio_telemetry(&mut plain_runtime, 128);
+        assert_eq!(host.node_meters_json(), None);
     }
 }
