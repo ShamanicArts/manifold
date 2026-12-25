@@ -1004,16 +1004,20 @@ function readScopedCssAccent(element) {
   if (!element || typeof element !== 'object') return '';
   if (typeof globalThis.getComputedStyle === 'function') {
     try {
-      const val = globalThis
-        .getComputedStyle(element)
-        ?.getPropertyValue?.('--mf-scope-accent')
-        ?.trim();
+      const cs = globalThis.getComputedStyle(element);
+      const val =
+        typeof cs?.getPropertyValue === 'function'
+          ? cs.getPropertyValue('--mf-scope-accent')?.trim()
+          : '';
       if (val) return val;
     } catch {}
   }
   let cur = element;
   while (cur) {
-    const val = cur.style?.getPropertyValue?.('--mf-scope-accent')?.trim();
+    const val =
+      typeof cur.style?.getPropertyValue === 'function'
+        ? cur.style.getPropertyValue('--mf-scope-accent')?.trim()
+        : '';
     if (val) return val;
     cur = cur.parentElement ?? null;
   }

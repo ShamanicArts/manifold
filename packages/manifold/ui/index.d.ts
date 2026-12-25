@@ -26,6 +26,9 @@ export {
   applyTheme,
   resolveTheme,
   onThemeChange,
+  writeCssTokens,
+  resolveSurfaceInk,
+  resolveScopeAccent,
   resolvePalettePair,
   isLightColor,
   contrastInk,
@@ -36,12 +39,32 @@ export type {
   PalettePair,
   ThemeSurfaces,
   ThemeInk,
+  SurfaceKind,
+  ResolvedSurfaceInk,
+  ResolvedScopeAccent,
   ThemeRadii,
   ThemeSpacing,
   ThemeRenderers,
   ManifoldTheme,
   ThemeOverrides,
 } from './theme.js';
+export {
+  KNOB_SIZES,
+  registerControlStyle,
+  getControlStyle,
+  listControlStyles,
+} from './control-styles.js';
+export type {
+  SurfaceInk,
+  ScopeAccent,
+  KnobSizeToken,
+  KnobVariant,
+  KnobRing2Spec,
+  NormalizedKnobRing2,
+  ControlTypography,
+  KnobDrawState,
+  ControlStyleDrawFn,
+} from './control-styles.js';
 export {
   MANIFOLD_PALETTE,
   mountDropdown,
@@ -113,9 +136,18 @@ export type {
   StepGridSpec,
   StepGridHandle,
 } from './dsp-widgets.js';
-export { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
+export {
+  selectNonCollidingTicks,
+  mountSpectrum,
+  mountVectorscope,
+  mountDynamicsHistory,
+} from './analysis-widgets.js';
 export type {
   SpectrumMode,
+  SpectrumRole,
+  AxisTickCandidate,
+  AxisTickBounds,
+  SpectrumPeakLabelsOptions,
   SpectrumSpec,
   SpectrumHandle,
   VectorscopeSpec,
@@ -151,7 +183,12 @@ export type {
   GranularViewSpec,
   GranularViewHandle,
 } from './synth-widgets.js';
-export { mountPianoRoll, mountPatchbay, mountPresetBar } from './workflow-widgets.js';
+export {
+  mountPianoRoll,
+  mountPatchbay,
+  mountPresetBar,
+  mountThemeSwitcher,
+} from './workflow-widgets.js';
 export type {
   PianoRollNote,
   PianoRollSpec,
@@ -163,6 +200,9 @@ export type {
   PresetItem,
   PresetBarSpec,
   PresetBarHandle,
+  ThemeSwitcherEntry,
+  ThemeSwitcherSpec,
+  ThemeSwitcherHandle,
 } from './workflow-widgets.js';
 export { mountSampleSlicer, mountKeyzoneMap, mountDrumRack } from './sampler-widgets.js';
 export type {
@@ -316,6 +356,65 @@ export type {
   OverlayMenuCoords,
   PieModOverlayHandle,
 } from './pie-mod-overlay.js';
+export { mountValueCell, mountStepSelector, mountReadoutField } from './value-controls.js';
+export type {
+  ParameterGestureEndInfo,
+  ParameterGestureAdapter,
+  ValueControlModRangeOption,
+  NumericControlBaseSpec,
+  ModulationTargetControlSpec,
+  ValueCellSpec,
+  ValueCellHandle,
+  StepSelectorChoiceObject,
+  StepSelectorChoice,
+  NormalizedStepSelectorChoice,
+  StepSelectorSpec,
+  StepSelectorHandle,
+  ReadoutFieldSecondarySpec,
+  ReadoutFieldSpec,
+  ReadoutFieldHandle,
+} from './value-controls.js';
+export {
+  openPopover,
+  mountFloatingPanel,
+  openPageOverlay,
+  mountCategoryPicker,
+} from './overlays.js';
+export type {
+  PopoverPlacement,
+  PopoverPointAnchor,
+  PopoverDismissOptions,
+  PopoverHandle,
+  OverlayContent,
+  PopoverOptions,
+  FloatingPanelAnchor,
+  FloatingPanelShape,
+  FloatingPanelMaterial,
+  FloatingPanelTab,
+  FloatingPanelOptions,
+  FloatingPanelHandle,
+  PageOverlayDismissOptions,
+  PageOverlayOptions,
+  PageOverlayHandle,
+  CategoryPickerItem,
+  CategoryPickerGroup,
+  CategoryPickerOptions,
+  CategoryPickerHandle,
+} from './overlays.js';
+export { mountSpineSection, mountTabRail, mountScrollRegion } from './layout-primitives.js';
+export type {
+  LayoutPalette,
+  LayoutSlotContent,
+  SpineSectionOptions,
+  SpineSectionHandle,
+  TabRailIndicatorRect,
+  TabRailItem,
+  TabRailOptions,
+  TabRailHandle,
+  ScrollRegionOptions,
+  ScrollRegionFadeState,
+  ScrollRegionHandle,
+} from './layout-primitives.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export interface WidgetCatalogEntry {
   readonly id: string;

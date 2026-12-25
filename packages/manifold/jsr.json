@@ -57,7 +57,11 @@
     "./ui/parameter-gesture": "./ui/parameter-gesture.js",
     "./ui/custom-view": "./ui/custom-view.js",
     "./ui/control-panel": "./ui/control-panel.js",
-    "./ui/gesture-commits": "./ui/gesture-commits.js"
+    "./ui/gesture-commits": "./ui/gesture-commits.js",
+    "./ui/control-styles": "./ui/control-styles.js",
+    "./ui/value-controls": "./ui/value-controls.js",
+    "./ui/overlays": "./ui/overlays.js",
+    "./ui/layout-primitives": "./ui/layout-primitives.js"
   },
   "publish": {
     "include": [

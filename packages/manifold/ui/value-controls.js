@@ -23,8 +23,8 @@ const VALUE_CONTROLS_CSS = `
 /* ── Manifold PC-054 Value Controls (token-driven across all 28 themes) ───── */
 
 .mf-value-cell {
-  --mf-vc-accent: var(--mf-scope-accent, var(--mf-accent));
-  --mf-vc-mod: var(--mf-mod, var(--mf-accent-alt, var(--mf-vc-accent)));
+  --vc-accent: var(--mf-scope-accent, var(--mf-accent));
+  --vc-mod: var(--mf-mod, var(--mf-accent-alt, var(--vc-accent)));
   position: relative;
   display: inline-flex;
   flex-direction: column;
@@ -67,13 +67,13 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-vc-box:focus-visible {
-  border-color: var(--mf-vc-accent);
+  border-color: var(--vc-accent);
   box-shadow: 0 0 0 2px var(--mf-focus);
 }
 
 .mf-vc-box.is-dragging,
 .mf-vc-box.is-editing {
-  border-color: var(--mf-vc-accent);
+  border-color: var(--vc-accent);
 }
 
 .mf-vc-value {
@@ -90,7 +90,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-vc-box.is-dragging .mf-vc-value {
-  color: var(--mf-well-accent, var(--mf-vc-accent));
+  color: var(--mf-well-accent, var(--vc-accent));
 }
 
 .mf-vc-box.is-editing .mf-vc-value {
@@ -166,7 +166,7 @@ const VALUE_CONTROLS_CSS = `
   top: 0;
   bottom: 0;
   border-radius: 999px;
-  background: var(--mf-vc-mod-range-color, var(--mf-vc-mod));
+  background: var(--vc-mod-range-color, var(--vc-mod));
   opacity: 0.36;
 }
 
@@ -177,7 +177,7 @@ const VALUE_CONTROLS_CSS = `
   bottom: 0;
   min-width: 2px;
   border-radius: 999px;
-  background: var(--mf-vc-mod-live-color, var(--mf-vc-mod));
+  background: var(--vc-mod-live-color, var(--vc-mod));
 }
 
 .mf-vc-mod-dots,
@@ -195,7 +195,7 @@ const VALUE_CONTROLS_CSS = `
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: var(--mf-vc-mod);
+  background: var(--vc-mod);
 }
 
 .mf-vc-mod-dot.is-bypassed {
@@ -205,7 +205,7 @@ const VALUE_CONTROLS_CSS = `
 /* ── StepSelector (‹ Choice › + floating themed listbox) ──────────────────── */
 
 .mf-step-selector {
-  --mf-vc-accent: var(--mf-scope-accent, var(--mf-accent));
+  --vc-accent: var(--mf-scope-accent, var(--mf-accent));
   position: relative;
   display: inline-flex;
   flex-direction: column;
@@ -241,7 +241,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-step-selector.is-open .mf-ss-row {
-  border-color: var(--mf-vc-accent);
+  border-color: var(--vc-accent);
 }
 
 .mf-ss-btn {
@@ -329,7 +329,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-step-selector.is-open .mf-ss-caret {
-  color: var(--mf-well-accent, var(--mf-vc-accent));
+  color: var(--mf-well-accent, var(--vc-accent));
 }
 
 .mf-ss-label {
@@ -349,7 +349,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-ss-menu {
-  --mf-vc-accent: var(--mf-scope-accent, var(--mf-accent));
+  --vc-accent: var(--mf-scope-accent, var(--mf-accent));
   position: fixed;
   z-index: 9999;
   display: flex;
@@ -395,7 +395,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-ss-option.is-selected {
-  background: var(--mf-vc-accent);
+  background: var(--vc-accent);
   color: var(--mf-accent-ink);
   font-weight: 600;
 }
@@ -422,8 +422,8 @@ const VALUE_CONTROLS_CSS = `
 /* ── ReadoutField (large typographic tabular readout + optional dual-unit) ── */
 
 .mf-readout-field {
-  --mf-vc-accent: var(--mf-scope-accent, var(--mf-accent));
-  --mf-vc-mod: var(--mf-mod, var(--mf-accent-alt, var(--mf-vc-accent)));
+  --vc-accent: var(--mf-scope-accent, var(--mf-accent));
+  --vc-mod: var(--mf-mod, var(--mf-accent-alt, var(--vc-accent)));
   position: relative;
   display: inline-flex;
   flex-direction: column;
@@ -449,7 +449,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-readout-field.is-dragging {
-  border-color: var(--mf-vc-accent);
+  border-color: var(--vc-accent);
 }
 
 .mf-readout-field.is-disabled {
@@ -514,7 +514,7 @@ const VALUE_CONTROLS_CSS = `
 
 .mf-rf-segment.is-dragging .mf-rf-value,
 .mf-rf-segment.mf-rf-secondary.is-dragging .mf-rf-value {
-  color: var(--mf-well-accent, var(--mf-vc-accent));
+  color: var(--mf-well-accent, var(--vc-accent));
 }
 
 .mf-rf-segment.is-editing .mf-rf-value {
@@ -551,7 +551,7 @@ const VALUE_CONTROLS_CSS = `
   height: calc(var(--mf-type-readout, 18px) + 6px);
   margin: 0;
   padding: 0 4px;
-  border: 1px solid var(--mf-vc-accent);
+  border: 1px solid var(--vc-accent);
   border-radius: var(--mf-radius-well, 3px);
   background: var(--mf-surface-well, var(--mf-control));
   color: var(--mf-well-text, var(--mf-ink, var(--mf-text)));
@@ -634,13 +634,21 @@ function applyScopeAttributes(el, opts) {
     const key = opts.palette.trim();
     el.setAttribute?.('data-mf-palette', key);
     el.style?.setProperty?.(
-      '--mf-vc-accent',
-      `var(--mf-palette-${key}, var(--mf-scope-accent, var(--mf-accent)))`,
+      '--vc-accent',
+      {
+        blue: 'var(--mf-palette-blue)',
+        cyan: 'var(--mf-palette-cyan)',
+        violet: 'var(--mf-palette-violet)',
+        pink: 'var(--mf-palette-pink)',
+        amber: 'var(--mf-palette-amber)',
+        green: 'var(--mf-palette-green)',
+        red: 'var(--mf-palette-red)',
+      }[key] ?? 'var(--mf-scope-accent, var(--mf-accent))',
     );
   }
   const colour = opts.colour ?? opts.color ?? opts.accent;
   if (typeof colour === 'string' && colour.trim()) {
-    el.style?.setProperty?.('--mf-vc-accent', colour.trim());
+    el.style?.setProperty?.('--vc-accent', colour.trim());
   }
 }
 
@@ -963,9 +971,9 @@ function createModulationController({
           rangeEl.style.left = `${leftPct}%`;
           rangeEl.style.width = `${widthPct}%`;
           if (activeRange.colour) {
-            rangeEl.style.setProperty?.('--mf-vc-mod-range-color', activeRange.colour);
+            rangeEl.style.setProperty?.('--vc-mod-range-color', activeRange.colour);
           } else {
-            rangeEl.style.removeProperty?.('--mf-vc-mod-range-color');
+            rangeEl.style.removeProperty?.('--vc-mod-range-color');
           }
         }
       } else {
@@ -988,9 +996,9 @@ function createModulationController({
           liveEl.style.left = `${leftPct}%`;
           liveEl.style.width = `${widthPct}%`;
           if (liveState.colour) {
-            liveEl.style.setProperty?.('--mf-vc-mod-live-color', liveState.colour);
+            liveEl.style.setProperty?.('--vc-mod-live-color', liveState.colour);
           } else {
-            liveEl.style.removeProperty?.('--mf-vc-mod-live-color');
+            liveEl.style.removeProperty?.('--vc-mod-live-color');
           }
         }
       } else {

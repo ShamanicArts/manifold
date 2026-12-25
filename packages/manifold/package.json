@@ -255,6 +255,22 @@
     "./ui/gesture-commits": {
       "types": "./ui/gesture-commits.d.ts",
       "default": "./ui/gesture-commits.js"
+    },
+    "./ui/control-styles": {
+      "types": "./ui/control-styles.d.ts",
+      "default": "./ui/control-styles.js"
+    },
+    "./ui/value-controls": {
+      "types": "./ui/value-controls.d.ts",
+      "default": "./ui/value-controls.js"
+    },
+    "./ui/overlays": {
+      "types": "./ui/overlays.d.ts",
+      "default": "./ui/overlays.js"
+    },
+    "./ui/layout-primitives": {
+      "types": "./ui/layout-primitives.d.ts",
+      "default": "./ui/layout-primitives.js"
     }
   },
   "files": [

@@ -941,7 +941,7 @@ test('PC-056 mountScrollRegion: fade-state flags update on scroll, scrollTo, and
 
     const region = mountScrollRegion(yHost, { axis: 'y', fadeSize: 24 });
     assert.equal(region.viewport.children[0], preChild, 'adopts pre-existing children');
-    assert.equal(region.element.style.getPropertyValue('--mf-scroll-fade-size'), '24px');
+    assert.equal(region.element.style.getPropertyValue('--scroll-fade-size'), '24px');
 
     // Simulate overflowing vertical content
     region.viewport.clientHeight = 100;

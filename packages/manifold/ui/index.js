@@ -15,10 +15,19 @@ export {
   applyTheme,
   resolveTheme,
   onThemeChange,
+  writeCssTokens,
+  resolveSurfaceInk,
+  resolveScopeAccent,
   resolvePalettePair,
   isLightColor,
   contrastInk,
 } from './theme.js';
+export {
+  KNOB_SIZES,
+  registerControlStyle,
+  getControlStyle,
+  listControlStyles,
+} from './control-styles.js';
 export {
   MANIFOLD_PALETTE,
   mountDropdown,
@@ -43,7 +52,12 @@ export {
   mountPadGrid,
   mountStepGrid,
 } from './dsp-widgets.js';
-export { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
+export {
+  selectNonCollidingTicks,
+  mountSpectrum,
+  mountVectorscope,
+  mountDynamicsHistory,
+} from './analysis-widgets.js';
 export { dbToFaderNorm, faderNormToDb, mountFader, mountSpatialPanner } from './mixing-widgets.js';
 export {
   mountModMatrix,
@@ -51,7 +65,12 @@ export {
   mountWavetableView,
   mountGranularView,
 } from './synth-widgets.js';
-export { mountPianoRoll, mountPatchbay, mountPresetBar } from './workflow-widgets.js';
+export {
+  mountPianoRoll,
+  mountPatchbay,
+  mountPresetBar,
+  mountThemeSwitcher,
+} from './workflow-widgets.js';
 export { mountSampleSlicer, mountKeyzoneMap, mountDrumRack } from './sampler-widgets.js';
 export { mountOscilloscope, mountLoudnessMeter, mountTransferPlot } from './scope-widgets.js';
 export {
@@ -89,6 +108,14 @@ export { openContextMenu, attachContextMenu, closeContextMenu } from './context-
 export { mountPieDial } from './pie-dial.js';
 export { createModulationSession } from './mod-session.js';
 export { attachPieModOverlay } from './pie-mod-overlay.js';
+export { mountValueCell, mountStepSelector, mountReadoutField } from './value-controls.js';
+export {
+  openPopover,
+  mountFloatingPanel,
+  openPageOverlay,
+  mountCategoryPicker,
+} from './overlays.js';
+export { mountSpineSection, mountTabRail, mountScrollRegion } from './layout-primitives.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export {
   WIDGET_CATALOG,

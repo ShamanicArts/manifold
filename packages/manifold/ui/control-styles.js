@@ -44,19 +44,26 @@ export function readCssToken(element, tokenName) {
   if (!tokenName || typeof tokenName !== 'string') return '';
   if (element && typeof globalThis.getComputedStyle === 'function') {
     try {
-      const computed = globalThis.getComputedStyle(element)?.getPropertyValue?.(tokenName)?.trim();
+      const cs = globalThis.getComputedStyle(element);
+      const computed =
+        typeof cs?.getPropertyValue === 'function' ? cs.getPropertyValue(tokenName)?.trim() : '';
       if (computed) return computed;
     } catch {}
   }
   let cur = element ?? null;
   while (cur) {
-    const val = cur.style?.getPropertyValue?.(tokenName)?.trim();
+    const val =
+      typeof cur.style?.getPropertyValue === 'function'
+        ? cur.style.getPropertyValue(tokenName)?.trim()
+        : '';
     if (val) return val;
     cur = cur.parentElement ?? null;
   }
-  const rootVal = globalThis.document?.documentElement?.style
-    ?.getPropertyValue?.(tokenName)
-    ?.trim();
+  const rootStyle = globalThis.document?.documentElement?.style;
+  const rootVal =
+    typeof rootStyle?.getPropertyValue === 'function'
+      ? rootStyle.getPropertyValue(tokenName)?.trim()
+      : '';
   return rootVal || '';
 }
 
