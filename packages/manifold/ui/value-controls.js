@@ -22,6 +22,19 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const VALUE_CONTROLS_CSS = `
 /* ── Manifold PC-054 Value Controls (token-driven across all 28 themes) ───── */
 
+[data-mf-surface='well'] {
+  --vc-disabled-ink: var(--mf-well-ink-disabled, var(--mf-well-text-muted));
+  --vc-disabled-bg: var(--mf-surface-well, var(--mf-surface-disabled, var(--mf-surface)));
+}
+
+[data-mf-surface='panel'],
+[data-mf-surface='raised'],
+[data-mf-surface='inset'],
+[data-mf-surface='floating'] {
+  --vc-disabled-ink: var(--mf-ink-disabled, var(--mf-text-muted));
+  --vc-disabled-bg: var(--mf-surface-disabled, var(--mf-surface));
+}
+
 .mf-value-cell {
   --vc-accent: var(--mf-scope-accent, var(--mf-accent));
   --vc-mod: var(--mf-mod, var(--mf-accent-alt, var(--vc-accent)));
@@ -38,8 +51,19 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-value-cell.is-disabled {
-  opacity: 0.48;
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
   pointer-events: none;
+}
+
+.mf-value-cell.is-disabled .mf-vc-box {
+  background: var(--vc-disabled-bg, var(--mf-surface-disabled, var(--mf-surface)));
+  border-color: var(--mf-border);
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
+  cursor: default;
+}
+
+.mf-value-cell.is-disabled .mf-vc-label {
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
 }
 
 .mf-vc-box {
@@ -122,7 +146,7 @@ const VALUE_CONTROLS_CSS = `
   display: block;
   padding: 0 3px;
   font-family: var(--mf-font);
-  font-size: var(--mf-type-label, 9.5px);
+  font-size: var(--mf-type-label, 10px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -211,7 +235,9 @@ const VALUE_CONTROLS_CSS = `
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
-  min-width: 96px;
+  min-width: 0;
+  width: 100%;
+  container-type: inline-size;
   font-family: var(--mf-font);
   user-select: none;
   -webkit-user-select: none;
@@ -219,8 +245,25 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-step-selector.is-disabled {
-  opacity: 0.48;
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
   pointer-events: none;
+}
+
+.mf-step-selector.is-disabled .mf-ss-row {
+  background: var(--vc-disabled-bg, var(--mf-surface-disabled, var(--mf-surface)));
+  border-color: var(--mf-border);
+}
+
+.mf-step-selector.is-disabled .mf-ss-btn,
+.mf-step-selector.is-disabled .mf-ss-trigger {
+  background: var(--vc-disabled-bg, var(--mf-surface-disabled, var(--mf-surface)));
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
+  cursor: default;
+}
+
+.mf-step-selector.is-disabled .mf-ss-caret,
+.mf-step-selector.is-disabled .mf-ss-label {
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
 }
 
 .mf-ss-row {
@@ -236,7 +279,7 @@ const VALUE_CONTROLS_CSS = `
     box-shadow 90ms ease;
 }
 
-.mf-ss-row:hover {
+.mf-step-selector:not(.is-disabled) .mf-ss-row:hover {
   border-color: var(--mf-border-strong);
 }
 
@@ -250,6 +293,7 @@ const VALUE_CONTROLS_CSS = `
   align-items: center;
   justify-content: center;
   flex: 0 0 22px;
+  flex-shrink: 0;
   width: 22px;
   margin: 0;
   padding: 0;
@@ -277,7 +321,8 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-ss-btn:disabled {
-  opacity: 0.35;
+  background: var(--vc-disabled-bg, var(--mf-surface-disabled, var(--mf-surface)));
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
   cursor: default;
 }
 
@@ -287,6 +332,12 @@ const VALUE_CONTROLS_CSS = `
 
 .mf-ss-next {
   border-left: 1px solid var(--mf-border);
+}
+
+@container (max-width: 82px) {
+  .mf-ss-btn {
+    display: none;
+  }
 }
 
 .mf-ss-trigger {
@@ -336,7 +387,7 @@ const VALUE_CONTROLS_CSS = `
   display: block;
   padding: 0 3px;
   font-family: var(--mf-font);
-  font-size: var(--mf-type-label, 9.5px);
+  font-size: var(--mf-type-label, 10px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -405,7 +456,7 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-ss-option.is-disabled {
-  opacity: 0.42;
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
   cursor: not-allowed;
 }
 
@@ -453,15 +504,27 @@ const VALUE_CONTROLS_CSS = `
 }
 
 .mf-readout-field.is-disabled {
-  opacity: 0.48;
+  background: var(--vc-disabled-bg, var(--mf-surface-disabled, var(--mf-surface)));
+  border-color: var(--mf-border);
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
   pointer-events: none;
+}
+
+.mf-readout-field.is-disabled .mf-rf-segment {
+  cursor: default;
+}
+
+.mf-readout-field.is-disabled .mf-rf-group-label,
+.mf-readout-field.is-disabled .mf-rf-value,
+.mf-readout-field.is-disabled .mf-rf-segment.mf-rf-secondary .mf-rf-value,
+.mf-readout-field.is-disabled .mf-rf-label {
+  color: var(--vc-disabled-ink, var(--mf-ink-disabled, var(--mf-text-muted)));
 }
 
 .mf-rf-group-label {
   font-family: var(--mf-font);
-  font-size: var(--mf-type-label, 9.5px);
+  font-size: var(--mf-type-label, 10px);
   font-weight: 600;
-  font-variant: all-small-caps;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   text-align: center;
@@ -523,9 +586,8 @@ const VALUE_CONTROLS_CSS = `
 
 .mf-rf-label {
   font-family: var(--mf-font);
-  font-size: var(--mf-type-label, 9.5px);
+  font-size: var(--mf-type-label, 10px);
   font-weight: 600;
-  font-variant: all-small-caps;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   line-height: 1.1;
@@ -1770,10 +1832,17 @@ export function mountStepSelector(el, opts = {}) {
 
   function syncDisplay() {
     const current = choices[selectedIndex] ?? null;
+    const currentLabel = current ? current.label : '';
     valueSpan.textContent = current ? current.label : '—';
     caretSpan.textContent = isOpen ? '▴' : '▾';
+    trigger.title = currentLabel;
+    if (currentLabel) {
+      trigger.setAttribute?.('title', currentLabel);
+    } else {
+      trigger.removeAttribute?.('title');
+    }
     trigger.setAttribute?.('aria-expanded', String(isOpen));
-    trigger.setAttribute?.('aria-valuetext', current ? current.label : '');
+    trigger.setAttribute?.('aria-valuetext', currentLabel);
     if (el.dataset) {
       el.dataset.value = current ? String(current.value) : '';
       el.dataset.selectedIndex = String(selectedIndex);
@@ -2165,7 +2234,7 @@ export function mountStepSelector(el, opts = {}) {
 // ── 3. mountReadoutField ─────────────────────────────────────────────────────
 
 /**
- * Mount a large typographic numeric readout field with small-caps label,
+ * Mount a large typographic numeric readout field with uppercase label,
  * vertical drag, inline numeric type-in, PC-017 modulation bar underneath,
  * and optional dual-unit pair mode (e.g. primary `SEMI` + secondary `CENT`).
  */
