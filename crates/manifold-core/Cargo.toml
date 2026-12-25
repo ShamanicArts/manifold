@@ -14,7 +14,7 @@ categories = ["multimedia::audio"]
 name = "manifold_core"
 
 [dependencies]
-manifold-node = { version = "0.2.50", path = "../manifold-node" }
+manifold-node = { version = "0.2.51", path = "../manifold-node" }
 serde_json = "1"
 
 # Official packs only for the catalog generator and workspace render examples.
