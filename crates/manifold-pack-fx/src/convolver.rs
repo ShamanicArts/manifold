@@ -1,7 +1,7 @@
 //! Zero-latency stereo impulse-response convolver.
 //!
 //! The first 256 taps run as a direct FIR, the rest as 256-sample FFT partitions
-//! (up to 64 in total, ~340 ms at 48 kHz). A partition only needs input that has
+//! (up to 256 in total, 1.365 s at 48 kHz). A partition only needs input that has
 //! already arrived by the time its output is due, so its work is spread evenly
 //! over the block before. `process` and preset changes never allocate.
 //!
@@ -33,7 +33,7 @@ const PRESETS: usize = 4;
 /// Longest run convolved in one go, so inputs and taps stay in cache.
 const CHUNK: usize = 32;
 /// Samples the wet path takes to duck out and back around an IR change.
-const SWAP_FADE: f32 = 240.0;
+const SWAP_FADE: usize = 240;
 
 /// Radix-2 FFT with its twiddles and bit reversal worked out once.
 struct Fft {
@@ -462,7 +462,7 @@ pub struct Convolver {
     responses: Vec<Response>,
     /// The response being heard; `preset` may be ahead of it during a fade.
     active: usize,
-    fade: f32,
+    fade: usize,
 
     /// Input history, newest block last: two blocks plus room to append into.
     input: [[f32; BLOCK_SIZE * 2]; 2],
@@ -504,7 +504,7 @@ impl Convolver {
             fft,
             responses,
             active: 1,
-            fade: 1.0,
+            fade: SWAP_FADE,
             input: [[0.0; BLOCK_SIZE * 2]; 2],
             history: vec![Spectrum::ZERO; MAX_PARTITIONS],
             newest: 0,
@@ -655,10 +655,8 @@ impl Convolver {
 
     fn wanted(&self) -> usize {
         // Custom with nothing loaded keeps whatever was playing.
-        if self.preset == 0
-            && self.responses[0].tail.is_empty()
-            && self.responses[0].head[0] == [0.0; BLOCK_SIZE]
-        {
+        // Silent and cross-only kernels are valid, even without an FFT tail.
+        if self.preset == 0 && self.responses[0].frames == 0 {
             self.active
         } else {
             self.preset as usize
@@ -680,7 +678,7 @@ impl Convolver {
     pub fn reset(&mut self) {
         self.clear_signal();
         self.active = self.wanted();
-        self.fade = 1.0;
+        self.fade = SWAP_FADE;
         self.current = self.targets();
     }
 
@@ -799,7 +797,7 @@ impl Convolver {
     /// the new room answers what is already playing.
     fn follow_preset(&mut self) {
         let wanted = self.wanted();
-        if wanted != self.active && self.fade <= 0.0 {
+        if wanted != self.active && self.fade == 0 {
             self.active = wanted;
             self.pending = Spectrum::ZERO;
             self.accumulated = 0;
@@ -819,7 +817,7 @@ impl Convolver {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.active = self.wanted();
-            self.fade = 1.0;
+            self.fade = SWAP_FADE;
             self.current = self.targets();
             return;
         }
@@ -828,7 +826,18 @@ impl Convolver {
         let mut activity = 0.0f32;
         let mut start = 0;
         while start < frames {
-            let run = (frames - start).min(CHUNK).min(BLOCK_SIZE - self.position);
+            // A new request can arrive at exactly zero gain after a previous
+            // transition. Resolve it before bounding the next nonempty run.
+            if self.fade == 0 {
+                self.follow_preset();
+            }
+            let ducking = self.wanted() != self.active;
+            let mut run = (frames - start).min(CHUNK).min(BLOCK_SIZE - self.position);
+            if ducking {
+                // Commit at the exact zero-gain sample irrespective of where
+                // the host callback or a direct-head chunk happens to end.
+                run = run.min(self.fade);
+            }
             let at = BLOCK_SIZE + self.position;
             let mut wet = [[0.0f32; CHUNK]; 2];
             for (in_ch, dst_ch) in input.iter().zip(self.input.iter_mut()) {
@@ -846,19 +855,17 @@ impl Convolver {
             }
             activity = activity.max(block_peak([&wet[0][..run], &wet[1][..run]]));
 
-            let ducking = self.wanted() != self.active;
-            let fade_step = if ducking {
-                -1.0 / SWAP_FADE
-            } else {
-                1.0 / SWAP_FADE
-            };
             for i in 0..run {
                 for (current, target) in self.current.iter_mut().zip(targets) {
                     *current += (target - *current) * 0.004;
                 }
-                self.fade = (self.fade + fade_step).clamp(0.0, 1.0);
+                self.fade = if ducking {
+                    self.fade - 1
+                } else {
+                    (self.fade + 1).min(SWAP_FADE)
+                };
                 let [mix, gain, width] = self.current;
-                let gain = gain * self.fade;
+                let gain = gain * (self.fade as f32 / SWAP_FADE as f32);
                 for (wet_ch, lp) in wet.iter().zip(self.low_pass.iter_mut()) {
                     let rest = wet_ch[i] * gain - *lp;
                     *lp += rest * self.high_cut;
@@ -896,6 +903,92 @@ mod tests {
     fn noise(seed: &mut u32) -> f32 {
         *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (*seed >> 8) as f32 / 8_388_608.0 - 1.0
+    }
+
+    #[test]
+    fn custom_recall_uses_loaded_frames_including_silent_or_cross_only_heads() {
+        let mut node = Convolver::new(48_000.);
+        let mut l = [0.; 1024];
+        let mut r = [0.; 1024];
+        let left = [0.5; 1024];
+        let right = [0.25; 1024];
+        node.set_parameter(PARAM_MIX, 1.);
+        node.set_parameter(PARAM_PRESET, 0.);
+        node.reset();
+        assert_eq!(node.active, 1, "no file yet");
+        for (ir, expected) in [
+            (&[0., 1.][..], [0., 0.25]),
+            (&[0., 1., 0., 0.][..], [0., 0.5]),
+            (&[0., 0., 1., 0.][..], [0.25, 0.]),
+            (&[0., 0.][..], [0., 0.]),
+        ] {
+            if ir.len() == 2 {
+                assert!(node.load_stereo_interleaved(ir));
+            } else {
+                assert!(node.load_true_stereo_interleaved(ir));
+            }
+            node.set_parameter(PARAM_PRESET, 4.);
+            node.reset();
+            assert_eq!(node.active, 4);
+            node.set_parameter(PARAM_PRESET, 0.);
+            node.process_planar([&left, &right], [&mut l, &mut r]);
+            assert_eq!(node.active_ir_frames(), 1);
+            assert!((l[1023] - expected[0]).abs() < 1e-5);
+            assert!((r[1023] - expected[1]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn preset_duck_timing_is_independent_of_callback_size() {
+        let render = |block: usize| {
+            let mut node = Convolver::new(48_000.);
+            node.set_parameter(PARAM_MIX, 1.);
+            assert!(node.load_stereo_interleaved(&[1., 1.]));
+            node.set_parameter(PARAM_PRESET, 4.);
+            node.reset();
+            let input = [0.5; 1024];
+            let mut out = [0.; 1024];
+            let mut right = [0.; 1024];
+            node.process_planar([&input[..512]; 2], [&mut out[..512], &mut right[..512]]);
+            node.set_parameter(PARAM_PRESET, 0.);
+            for pos in (512..1024).step_by(block) {
+                let end = (pos + block).min(1024);
+                node.process_planar(
+                    [&input[pos..end]; 2],
+                    [&mut out[pos..end], &mut right[pos..end]],
+                );
+            }
+            out
+        };
+        let fixed = render(128);
+        for block in [1, 17, 127, 257] {
+            let other = render(block);
+            let peak = fixed
+                .iter()
+                .zip(other)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            // Single-frame runs and vectorized FIR chunks can round differently.
+            assert!(peak < 1e-5, "block {block} difference {peak}");
+        }
+    }
+
+    #[test]
+    fn request_on_the_last_duck_sample_starts_the_latest_response() {
+        let mut node = Convolver::new(48_000.);
+        let mut l = [0.; SWAP_FADE];
+        let mut r = l;
+        let input = [0.5; SWAP_FADE];
+        node.set_parameter(PARAM_PRESET, 4.);
+        node.process_planar([&input[..SWAP_FADE - 1]; 2], [&mut l, &mut r]);
+        assert_eq!(node.active, 1);
+        node.process_planar([&input[..1]; 2], [&mut l, &mut r]);
+        assert_eq!(node.active, 4);
+        assert_eq!(node.fade, 0);
+        node.set_parameter(PARAM_PRESET, 3.);
+        node.process_planar([&input[..1]; 2], [&mut l, &mut r]);
+        assert_eq!(node.active, 3);
+        assert_eq!(node.fade, 1);
     }
 
     #[test]
