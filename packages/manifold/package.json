@@ -186,6 +186,18 @@
       "types": "./ui/context-menu.d.ts",
       "default": "./ui/context-menu.js"
     },
+    "./ui/pie-dial": {
+      "types": "./ui/pie-dial.d.ts",
+      "default": "./ui/pie-dial.js"
+    },
+    "./ui/mod-session": {
+      "types": "./ui/mod-session.d.ts",
+      "default": "./ui/mod-session.js"
+    },
+    "./ui/pie-mod-overlay": {
+      "types": "./ui/pie-mod-overlay.d.ts",
+      "default": "./ui/pie-mod-overlay.js"
+    },
     "./ui/styles": {
       "types": "./ui/styles.d.ts",
       "default": "./ui/styles.js"

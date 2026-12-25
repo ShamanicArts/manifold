@@ -525,7 +525,7 @@ export function createExternalNodeBridge() {
 
 /** Resource kinds understood by `CustomNode::receive_resource` / `export_resource` (manifold_node::resource). */
 export const NODE_RESOURCE = Object.freeze({
-  /** Planar stereo PCM `[left..., right...]`; meta `[sourceRate, ...node-specific]`. */
+  /** Interleaved stereo PCM `[L0, R0, L1, R1, ...]`; meta `[sourceRate, ...node-specific]`. */
   STEREO_PCM: 1,
   /** Harmonic partial table; meta `[fundamentalHz, targetIndex]`, data `[ratio, amp, phase, detune, ...]`. */
   PARTIAL_SET: 2,

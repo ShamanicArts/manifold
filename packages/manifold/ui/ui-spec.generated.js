@@ -371,6 +371,14 @@ export const WIDGET_CATALOG = Object.freeze([
     "description": "Browser-canvas modular CV and audio jack-and-cable routing patchbay"
   },
   {
+    "id": "pie-dial",
+    "mount": "mountPieDial",
+    "kind": "browser-canvas",
+    "category": "modulation",
+    "surfaceMethod": null,
+    "description": "Compact frameless circular modulation depth pie dial with unipolar, bipolar, stereo, and aux states"
+  },
+  {
     "id": "chord-pads",
     "mount": "mountChordPads",
     "kind": "composed",

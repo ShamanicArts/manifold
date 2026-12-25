@@ -274,6 +274,9 @@ import {
   mountCompactSlider as uiMountCompactSlider,
   mountFader as uiMountFader,
   mountKnob as uiMountKnob,
+  mountPieDial as uiMountPieDial,
+  createModulationSession as uiCreateModulationSession,
+  attachPieModOverlay as uiAttachPieModOverlay,
   type ModulationInput as UiModulationInput,
   type StereoModulationInput as UiStereoModulationInput,
 } from '../ui/index.js';
@@ -294,6 +297,34 @@ function checkAtomicModulationTypes(el: HTMLElement) {
     value: 0,
     modRange: [0.25, 0.75],
   });
+  const pie = uiMountPieDial(el, {
+    size: 20,
+    value: 0.5,
+    bipolar: true,
+    stereo: true,
+    auxColour: 'var(--mf-amber)',
+  });
+  pie.setStereo(false);
+  pie.setAuxColour(null);
+  pie.destroy();
+  const modSession = uiCreateModulationSession({
+    getSources: () => [{ id: 'lfo1', label: 'LFO 1', short: 'L1', colour: 'var(--mf-cyan)' }],
+    getTargets: () => [
+      { id: 'cutoff', label: 'Cutoff', min: 20, max: 20000, scale: 'log', stereo: true },
+    ],
+    getRoutes: () => [{ sourceId: 'lfo1', targetId: 'cutoff', amount: 0.4, bipolar: true }],
+    getTargetNorm: () => 0.5,
+    getTargetValue: () => 1000,
+  });
+  const overlay = uiAttachPieModOverlay(modSession, { pieSize: 22 });
+  overlay.registerTarget('cutoff', el, knob);
+  overlay.registerTarget('morph', el, slider);
+  overlay.registerTarget('gain', el, fader);
+  overlay.setTargetModulation('cutoff', [0.2, -0.15]);
+  overlay.destroy();
+  const ownedOverlay = uiAttachPieModOverlay({ adapter: modSession.adapter, pieSize: 18 });
+  ownedOverlay.destroy();
+  modSession.destroy();
   const stereoEffective: UiStereoModulationInput = {
     left: 0.72,
     right: 0.34,

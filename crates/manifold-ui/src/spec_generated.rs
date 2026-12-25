@@ -534,6 +534,13 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         description: "Browser-canvas modular CV and audio jack-and-cable routing patchbay",
     },
     WidgetCatalogEntry {
+        id: "pie-dial",
+        mount: "mountPieDial",
+        kind: "browser-canvas",
+        category: "modulation",
+        description: "Compact frameless circular modulation depth pie dial with unipolar, bipolar, stereo, and aux states",
+    },
+    WidgetCatalogEntry {
         id: "chord-pads",
         mount: "mountChordPads",
         kind: "composed",

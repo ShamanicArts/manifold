@@ -123,6 +123,7 @@
     { "id": "keyzone-map", "mount": "mountKeyzoneMap", "kind": "browser-canvas", "category": "sampler", "surfaceMethod": null, "description": "Browser-canvas multisample MIDI key and velocity zone mapping grid" },
     { "id": "piano-roll", "mount": "mountPianoRoll", "kind": "browser-canvas", "category": "sequencer", "surfaceMethod": null, "description": "Browser-canvas MIDI note lane editor with bar grid and velocity stems" },
     { "id": "patchbay", "mount": "mountPatchbay", "kind": "browser-canvas", "category": "modular", "surfaceMethod": null, "description": "Browser-canvas modular CV and audio jack-and-cable routing patchbay" },
+    { "id": "pie-dial", "mount": "mountPieDial", "kind": "browser-canvas", "category": "modulation", "surfaceMethod": null, "description": "Compact frameless circular modulation depth pie dial with unipolar, bipolar, stereo, and aux states" },
     { "id": "chord-pads", "mount": "mountChordPads", "kind": "composed", "category": "playable", "surfaceMethod": "chordPads", "description": "Diatonic chord pads with QWERTY Q-U hotkeys and Roman numeral voicing badges" },
     { "id": "performance-deck", "mount": "mountPerformanceDeck", "kind": "composed", "category": "playable", "surfaceMethod": "performanceDeck", "description": "Tabbed Chord Pads and Playable Keyboard performance deck" },
     { "id": "channel-strip", "mount": "mountChannelStrip", "kind": "composed", "category": "mixing", "surfaceMethod": "channelStrip", "description": "DAW channel strip with gain, pan, mute/solo, and meter" },

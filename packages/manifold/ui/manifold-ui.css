@@ -1432,6 +1432,8 @@ body.mf-app {
 .mf-widget canvas,
 .mf-knob,
 .mf-knob canvas,
+.mf-pie-dial,
+.mf-pie-dial canvas,
 .mf-fader,
 .mf-fader canvas,
 .mf-donut,
@@ -1778,4 +1780,156 @@ body.mf-app {
   bottom: 0;
   background: var(--mf-accent);
   pointer-events: none;
+}
+
+/* ── Circular Pie Modulation Dial & Overlay (token-driven across all 28 themes) ── */
+.mf-pie-dial {
+  position: relative;
+  display: inline-block;
+  border-radius: 50%;
+  cursor: ns-resize;
+  user-select: none;
+  flex-shrink: 0;
+  outline: none;
+}
+
+.mf-pie-dial:focus-visible {
+  box-shadow: 0 0 0 2px var(--mf-focus);
+}
+
+.mf-mod-mini-pie {
+  display: inline-flex;
+}
+
+.mf-mod-mini-more {
+  font-family: var(--mf-mono);
+  font-size: 8px;
+  font-weight: 700;
+  color: var(--mf-text-muted);
+  margin-left: 1px;
+}
+
+.mf-mod-target {
+  position: relative;
+  border-radius: var(--mf-radius-card);
+}
+
+.mf-mod-target.mf-mod-eligible {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mod-halo, var(--mf-mod)) 55%, transparent);
+}
+
+.mf-mod-target.mf-mod-hover-target {
+  box-shadow:
+    0 0 0 2px var(--mod-halo, var(--mf-mod)),
+    0 0 12px color-mix(in srgb, var(--mod-halo, var(--mf-mod)) 45%, transparent);
+}
+
+.mf-mod-presence-dots {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.mf-mod-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  box-shadow: 0 0 4px var(--mf-shadow);
+}
+
+.mf-mod-dot.is-bypassed {
+  opacity: 0.32;
+}
+
+.mf-mod-dot.is-stereo {
+  box-shadow:
+    0 0 0 1px var(--mf-mod-stereo),
+    0 0 5px var(--mf-mod-stereo);
+}
+
+.mf-mod-pie-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9500;
+}
+
+.mf-mod-floating-pie {
+  position: fixed;
+  pointer-events: auto;
+  border-radius: 50%;
+  filter: drop-shadow(0 2px 6px var(--mf-shadow));
+  transition: transform 90ms ease;
+}
+
+.mf-mod-floating-pie:hover {
+  transform: scale(1.14);
+}
+
+.mf-mod-cursor-ring {
+  position: fixed;
+  z-index: 9999;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid var(--ring-color, var(--mf-mod));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ring-color, var(--mf-mod)) 60%, transparent);
+  pointer-events: none;
+}
+
+.mf-mod-cursor-ring.is-locked {
+  border-color: var(--mf-text);
+  box-shadow: 0 0 16px var(--ring-color, var(--mf-mod));
+}
+
+.mf-mod-cursor-pulse {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ring-color, var(--mf-mod));
+  opacity: 0.65;
+  transition: transform 55ms linear;
+}
+
+.mf-mod-cursor-readout {
+  position: absolute;
+  left: 30px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  padding: 2px 6px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--ring-color, var(--mf-mod));
+  background: var(--mf-surface-elevated);
+  color: var(--ring-color, var(--mf-mod));
+  font-family: var(--mf-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 3px 12px var(--mf-shadow);
+}
+
+.mf-mod-scrub-hud {
+  position: fixed;
+  z-index: 9999;
+  display: none;
+  pointer-events: none;
+  padding: 2px 7px;
+  border-radius: var(--mf-radius-control);
+  border: 1px solid var(--mf-mod);
+  background: var(--mf-surface-elevated);
+  color: var(--mf-text);
+  font-family: var(--mf-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px var(--mf-shadow-lg);
 }

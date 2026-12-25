@@ -85,6 +85,12 @@ import {
   resolvePushLayout,
 } from '../../packages/manifold/ui/grid.js';
 import { mountRack } from '../../packages/manifold/ui/rack.js';
+import {
+  attachPieModOverlay,
+  closeContextMenu,
+  createModulationSession,
+  mountPieDial,
+} from '../../packages/manifold/ui/index.js';
 import { createEffect, createRack, gain, wavefolder } from '../../packages/manifold/index.js';
 import { renderDevice } from '../../packages/manifold/headless.js';
 
@@ -2173,4 +2179,1076 @@ test('PC-022: mountDropdown mouse click tolerates drift, scrollbar drags, and ob
     globalThis.cancelAnimationFrame = prevCAF;
     dom.restore();
   }
+});
+
+function installModulationDom({ innerWidth = 1280, innerHeight = 720 } = {}) {
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    devicePixelRatio: globalThis.devicePixelRatio,
+    getComputedStyle: globalThis.getComputedStyle,
+  };
+  const winListeners = { capture: new Map(), bubble: new Map() };
+  const makeClassList = (el) => {
+    const set = new Set();
+    const sync = () => {
+      el._className = [...set].join(' ');
+    };
+    return {
+      add(...names) {
+        for (const n of names) if (n) set.add(n);
+        sync();
+      },
+      remove(...names) {
+        for (const n of names) set.delete(n);
+        sync();
+      },
+      toggle(name, force) {
+        const on = force === undefined ? !set.has(name) : Boolean(force);
+        if (on) set.add(name);
+        else set.delete(name);
+        sync();
+        return on;
+      },
+      contains: (name) => set.has(name),
+      reset(str) {
+        set.clear();
+        for (const n of String(str ?? '')
+          .split(/\s+/)
+          .filter(Boolean))
+          set.add(n);
+        sync();
+      },
+    };
+  };
+
+  function matchesSimpleSelector(el, sel) {
+    const s = sel.trim();
+    if (!s) return false;
+    if (s.startsWith('.')) return el.classList.contains(s.slice(1));
+    if (s === '[data-mod-source]') return Boolean(el.dataset.modSource);
+    if (s === '[data-mod-target]') return Boolean(el.dataset.modTarget);
+    if (s === '[role="slider"]') return el.getAttribute('role') === 'slider';
+    return el.tagName.toLowerCase() === s.toLowerCase();
+  }
+
+  function makeRecordingCtx(ops) {
+    const stateStack = [];
+    let state = {
+      strokeStyle: '',
+      fillStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      lineCap: 'butt',
+      lineDash: [],
+    };
+    let pathOps = [];
+    return {
+      get strokeStyle() {
+        return state.strokeStyle;
+      },
+      set strokeStyle(v) {
+        state.strokeStyle = v;
+      },
+      get fillStyle() {
+        return state.fillStyle;
+      },
+      set fillStyle(v) {
+        state.fillStyle = v;
+      },
+      get lineWidth() {
+        return state.lineWidth;
+      },
+      set lineWidth(v) {
+        state.lineWidth = v;
+      },
+      get globalAlpha() {
+        return state.globalAlpha;
+      },
+      set globalAlpha(v) {
+        state.globalAlpha = v;
+      },
+      get lineCap() {
+        return state.lineCap;
+      },
+      set lineCap(v) {
+        state.lineCap = v;
+      },
+      save() {
+        stateStack.push({ ...state, lineDash: [...state.lineDash] });
+      },
+      restore() {
+        state = stateStack.pop() ?? state;
+      },
+      setTransform() {},
+      scale() {},
+      clearRect() {
+        ops.length = 0;
+      },
+      fillRect(x, y, w, h) {
+        ops.push({
+          op: 'fillRect',
+          x,
+          y,
+          w,
+          h,
+          fillStyle: state.fillStyle,
+          globalAlpha: state.globalAlpha,
+        });
+      },
+      strokeRect() {},
+      fillText() {},
+      beginPath() {
+        pathOps = [];
+      },
+      rect() {},
+      roundRect() {},
+      arc(cx, cy, r, a0, a1, ccw = false) {
+        pathOps.push({ kind: 'arc', cx, cy, r, a0, a1, ccw });
+      },
+      moveTo(x, y) {
+        pathOps.push({ kind: 'moveTo', x, y });
+      },
+      lineTo(x, y) {
+        pathOps.push({ kind: 'lineTo', x, y });
+      },
+      bezierCurveTo() {},
+      translate() {},
+      rotate() {},
+      closePath() {},
+      setLineDash(d) {
+        state.lineDash = [...d];
+      },
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+      fill() {
+        ops.push({
+          op: 'fill',
+          path: [...pathOps],
+          fillStyle: state.fillStyle,
+          globalAlpha: state.globalAlpha,
+        });
+      },
+      stroke() {
+        ops.push({
+          op: 'stroke',
+          path: [...pathOps],
+          strokeStyle: state.strokeStyle,
+          lineWidth: state.lineWidth,
+          globalAlpha: state.globalAlpha,
+          lineDash: [...state.lineDash],
+        });
+      },
+      clip() {},
+      measureText: (t) => ({ width: String(t).length * 7 }),
+    };
+  }
+
+  const doc = {
+    activeElement: null,
+    documentElement: null,
+    body: null,
+    defaultView: null,
+    createElement(tag) {
+      const listeners = { capture: new Map(), bubble: new Map() };
+      const attrs = new Map();
+      const styleMap = {};
+      const canvasOps = [];
+      const canvasCtx = makeRecordingCtx(canvasOps);
+      const el = {
+        tagName: tag.toUpperCase(),
+        ownerDocument: doc,
+        parentElement: null,
+        parentNode: null,
+        children: [],
+        dataset: {},
+        textContent: '',
+        title: '',
+        hidden: false,
+        disabled: false,
+        tabIndex: 0,
+        clientWidth: 80,
+        clientHeight: 80,
+        isConnected: true,
+        _className: '',
+        _canvasOps: canvasOps,
+        style: new Proxy(styleMap, {
+          set(target, prop, value) {
+            target[prop] = value;
+            return true;
+          },
+          get(target, prop) {
+            if (prop === 'setProperty') {
+              return (k, v) => {
+                target[k] = String(v);
+              };
+            }
+            if (prop === 'getPropertyValue') {
+              return (k) => target[k] ?? '';
+            }
+            if (prop === 'removeProperty') {
+              return (k) => {
+                delete target[k];
+              };
+            }
+            return target[prop] ?? '';
+          },
+        }),
+        get className() {
+          return this._className;
+        },
+        set className(v) {
+          this.classList.reset(v);
+        },
+        get childNodes() {
+          return this.children;
+        },
+        setAttribute(k, v) {
+          attrs.set(k, String(v));
+        },
+        getAttribute(k) {
+          return attrs.has(k) ? attrs.get(k) : null;
+        },
+        hasAttribute(k) {
+          return attrs.has(k);
+        },
+        removeAttribute(k) {
+          attrs.delete(k);
+        },
+        addEventListener(type, fn, opts) {
+          const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+          const bag = cap ? listeners.capture : listeners.bubble;
+          if (!bag.has(type)) bag.set(type, []);
+          bag.get(type).push(fn);
+        },
+        removeEventListener(type, fn, opts) {
+          const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+          const bag = cap ? listeners.capture : listeners.bubble;
+          const list = bag.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        dispatch(type, event = {}) {
+          let stopped = false;
+          const ev = {
+            type,
+            preventDefault() {},
+            stopPropagation() {
+              stopped = true;
+            },
+            ...event,
+            target: event.target ?? this,
+          };
+          for (const fn of [...(listeners.capture.get(type) ?? [])]) {
+            if (stopped) break;
+            fn(ev);
+          }
+          if (!stopped) {
+            for (const fn of [...(listeners.bubble.get(type) ?? [])]) {
+              if (stopped) break;
+              fn(ev);
+            }
+          }
+          return ev;
+        },
+        listenerCount(type) {
+          return (
+            (listeners.capture.get(type)?.length ?? 0) + (listeners.bubble.get(type)?.length ?? 0)
+          );
+        },
+        click() {
+          if (!this.disabled) this.dispatch('click');
+        },
+        focus() {
+          doc.activeElement = this;
+        },
+        select() {},
+        appendChild(child) {
+          if (!child) return child;
+          child.parentElement = this;
+          child.parentNode = this;
+          child.isConnected = true;
+          this.children.push(child);
+          return child;
+        },
+        append(...nodes) {
+          for (const n of nodes) this.appendChild(n);
+        },
+        replaceChildren(...nodes) {
+          for (const c of this.children) {
+            c.parentElement = null;
+            c.parentNode = null;
+            c.isConnected = false;
+          }
+          this.children = [];
+          this.append(...nodes);
+        },
+        remove() {
+          const parent = this.parentElement ?? this.parentNode;
+          if (!parent) return;
+          const idx = parent.children.indexOf(this);
+          if (idx >= 0) parent.children.splice(idx, 1);
+          this.parentElement = null;
+          this.parentNode = null;
+          this.isConnected = false;
+        },
+        contains(target) {
+          return target === this || this.children.some((c) => c.contains?.(target));
+        },
+        closest(selector) {
+          const parts = selector.split(',').map((s) => s.trim());
+          let cur = this;
+          while (cur) {
+            if (parts.some((p) => matchesSimpleSelector(cur, p))) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelectorAll(selector) {
+          const out = [];
+          const parts = selector.split(',').map((s) => s.trim());
+          const walk = (node) => {
+            for (const c of node.children) {
+              if (parts.some((p) => matchesSimpleSelector(c, p))) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 80,
+          bottom: 80,
+          width: 80,
+          height: 80,
+        }),
+        getContext: () => canvasCtx,
+      };
+      el.classList = makeClassList(el);
+      return el;
+    },
+  };
+
+  const win = {
+    innerWidth,
+    innerHeight,
+    devicePixelRatio: 1,
+    addEventListener(type, fn, opts) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const bag = cap ? winListeners.capture : winListeners.bubble;
+      if (!bag.has(type)) bag.set(type, []);
+      bag.get(type).push(fn);
+    },
+    removeEventListener(type, fn, opts) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const bag = cap ? winListeners.capture : winListeners.bubble;
+      const list = bag.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, event = {}) {
+      let stopped = false;
+      const ev = {
+        type,
+        preventDefault() {},
+        stopPropagation() {
+          stopped = true;
+        },
+        ...event,
+      };
+      for (const fn of [...(winListeners.capture.get(type) ?? [])]) {
+        if (stopped) break;
+        fn(ev);
+      }
+      if (!stopped) {
+        for (const fn of [...(winListeners.bubble.get(type) ?? [])]) {
+          if (stopped) break;
+          fn(ev);
+        }
+      }
+      return ev;
+    },
+    listenerCount(type) {
+      return (
+        (winListeners.capture.get(type)?.length ?? 0) + (winListeners.bubble.get(type)?.length ?? 0)
+      );
+    },
+  };
+
+  doc.defaultView = win;
+  doc.documentElement = doc.createElement('html');
+  doc.body = doc.createElement('body');
+  doc.documentElement.appendChild(doc.body);
+
+  globalThis.document = doc;
+  globalThis.window = win;
+  globalThis.devicePixelRatio = 1;
+  globalThis.getComputedStyle = (el) => ({
+    getPropertyValue(name) {
+      let cur = el;
+      while (cur) {
+        const v = cur.style?.getPropertyValue?.(name);
+        if (v) return v;
+        cur = cur.parentElement;
+      }
+      return doc.documentElement.style.getPropertyValue(name) || '';
+    },
+  });
+
+  return {
+    doc,
+    win,
+    createElement: (tag) => doc.createElement(tag),
+    restore() {
+      closeContextMenu(doc);
+      Object.assign(globalThis, prev);
+    },
+  };
+}
+
+test('PC-017 Layer 2: mountPieDial paints unipolar/bipolar/stereo/aux/bypassed states, handles gestures, and cleans up on destroy', async () => {
+  const dom = installModulationDom();
+  const prevRO = globalThis.ResizeObserver;
+  let roCount = 0;
+  const roCallbacks = [];
+  globalThis.ResizeObserver = class {
+    constructor(cb) {
+      this._cb = cb;
+      roCount += 1;
+      roCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {
+      roCount -= 1;
+      const idx = roCallbacks.indexOf(this._cb);
+      if (idx >= 0) roCallbacks.splice(idx, 1);
+    }
+  };
+
+  try {
+    const root = dom.createElement('div');
+    dom.doc.body.appendChild(root);
+    applyTheme(root, 'manifold-slate');
+    const slate = THEME_PRESETS['manifold-slate'];
+
+    const host = dom.createElement('div');
+    root.appendChild(host);
+
+    const changes = [];
+    let bypasses = 0;
+    let removes = 0;
+    const dial = mountPieDial(host, {
+      size: 24,
+      value: 0.5,
+      defaultValue: 0,
+      ariaLabel: 'LFO 1 to Cutoff',
+      contextMenu: () => ({
+        title: 'Route Menu',
+        items: [{ kind: 'action', label: 'Disconnect', onSelect: () => {} }],
+      }),
+      onChange: (v, meta) => changes.push({ v, meta }),
+      onToggleBypass: () => {
+        bypasses += 1;
+      },
+    });
+
+    assert.equal(host.classList.contains('mf-pie-dial'), true);
+    assert.equal(host.getAttribute('role'), 'slider');
+    assert.equal(host.getAttribute('aria-label'), 'LFO 1 to Cutoff');
+    assert.equal(roCount, 1, 'mountPieDial must observe resize via observeResize');
+
+    const canvas = host.children[0];
+    const ops = () => canvas._canvasOps;
+
+    // 1. Unipolar positive wedge: clockwise from -PI/2 by +PI
+    let wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
+    assert.ok(wedge, 'unipolar wedge should resolve default --mf-mod token');
+    let arc = wedge.path.find((p) => p.kind === 'arc');
+    assert.equal(arc.ccw, false);
+    assert.ok(Math.abs(arc.a0 - -Math.PI * 0.5) < 1e-4);
+    assert.ok(Math.abs(arc.a1 - Math.PI * 0.5) < 1e-4);
+
+    // 2. Unipolar negative wedge: counter-clockwise
+    dial.setValue(-0.5, false);
+    wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
+    arc = wedge.path.find((p) => p.kind === 'arc');
+    assert.equal(arc.ccw, true);
+
+    // 3. Bipolar symmetric wedge centered at 12 o'clock
+    dial.setBipolar(true);
+    wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
+    arc = wedge.path.find((p) => p.kind === 'arc');
+    assert.equal(arc.ccw, false);
+    assert.ok(Math.abs(arc.a0 - (-Math.PI * 0.5 - Math.PI * 0.5)) < 1e-4);
+    assert.ok(Math.abs(arc.a1 - (-Math.PI * 0.5 + Math.PI * 0.5)) < 1e-4);
+
+    // 4. Stereo split line + aux dashed ring + bypassed diagonal slash
+    dial.setStereo(true);
+    dial.setAuxColour('amber');
+    const auxRing = ops().find(
+      (o) =>
+        o.op === 'stroke' &&
+        o.lineDash.length === 2 &&
+        o.strokeStyle === slate.palette.amber.colour,
+    );
+    assert.ok(auxRing, 'auxColour should render dashed outer halo ring');
+    const stereoSplit = ops().find(
+      (o) =>
+        o.op === 'stroke' &&
+        o.strokeStyle === slate.surfaces.well &&
+        o.path.some((p) => p.kind === 'lineTo'),
+    );
+    assert.ok(stereoSplit, 'stereo mode should draw vertical center split line');
+
+    dial.setBypassed(true);
+    const slash = ops().find((o) => o.op === 'stroke' && o.strokeStyle === slate.status.err);
+    assert.ok(slash, 'bypassed state should draw diagonal slash using --mf-err token');
+    dial.setBypassed(false);
+
+    // 5. Pointer vertical drag (+ Shift fine precision)
+    dial.setValue(0, false);
+    host.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 10, clientY: 100 });
+    host.dispatch('pointermove', { pointerId: 1, clientX: 10, clientY: 40 }); // dy = +60 -> +0.5
+    host.dispatch('pointerup', { pointerId: 1, clientX: 10, clientY: 40 });
+    assert.ok(Math.abs(dial.getValue() - 0.5) < 1e-3);
+    assert.equal(changes.at(-1).meta.dragging, true);
+
+    // Middle-click toggles bypass
+    host.dispatch('pointerdown', { button: 1, pointerId: 2, clientX: 10, clientY: 10 });
+    assert.equal(bypasses, 1);
+
+    // Keyboard navigation & double-click reset
+    host.dispatch('keydown', { key: 'ArrowUp' });
+    assert.ok(Math.abs(dial.getValue() - 0.55) < 1e-3);
+    host.dispatch('keydown', { key: 'ArrowDown', shiftKey: true });
+    assert.ok(Math.abs(dial.getValue() - 0.54) < 1e-3);
+    host.dispatch('dblclick');
+    assert.equal(dial.getValue(), 0, 'double-click without onRemove resets to defaultValue');
+
+    // Right-click opens context menu
+    host.dispatch('contextmenu', { clientX: 40, clientY: 50 });
+    assert.ok(
+      dom.doc.body.children.some((c) => c.classList.contains('mf-ctx-menu')),
+      'right-clicking pie dial should open context menu',
+    );
+    closeContextMenu(dom.doc);
+
+    // Theme switch repaints with new theme tokens
+    applyTheme(root, 'phosphor');
+    assert.ok(
+      ops().some((o) => o.op === 'stroke' && o.strokeStyle === THEME_PRESETS.phosphor.accentAlt),
+      'theme change should repaint pie dial with new theme tokens',
+    );
+    applyTheme(root, 'manifold-slate');
+
+    // destroy() removes ALL listeners and disconnects ResizeObserver
+    dial.destroy();
+    assert.equal(roCount, 0, 'destroy() must disconnect ResizeObserver');
+    for (const ev of [
+      'pointerdown',
+      'pointermove',
+      'pointerup',
+      'pointercancel',
+      'lostpointercapture',
+      'pointerenter',
+      'pointerleave',
+      'dblclick',
+      'wheel',
+      'keydown',
+      'contextmenu',
+    ]) {
+      assert.equal(host.listenerCount(ev), 0, `destroy() must remove ${ev} listener`);
+    }
+
+    // Remount with onRemove verifies dblclick & Delete invoke onRemove cleanly
+    const dial2 = mountPieDial(host, {
+      size: 20,
+      value: 0.4,
+      onRemove: () => {
+        removes += 1;
+      },
+    });
+    host.dispatch('dblclick');
+    host.dispatch('keydown', { key: 'Delete' });
+    assert.equal(removes, 2);
+    dial2.destroy();
+
+    // Audit: zero hardcoded hex colours in pie-dial.js, mod-session.js, pie-mod-overlay.js
+    for (const file of ['pie-dial.js', 'mod-session.js', 'pie-mod-overlay.js']) {
+      const src = await readFile(join(REPO_ROOT, 'packages/manifold/ui', file), 'utf8');
+      assert.equal(
+        /#[0-9a-fA-F]{3,8}\b/.test(src),
+        false,
+        `${file} must not hardcode raw hex colours`,
+      );
+    }
+  } finally {
+    globalThis.ResizeObserver = prevRO;
+    dom.restore();
+  }
+});
+
+test('PC-017 Layer 2: createModulationSession handles drag threshold, hover audition, pie scrub, click-lock, aux patching, tab auto-switch, Escape cancel, and destroy', async () => {
+  const dom = installModulationDom();
+  try {
+    const routes = [{ sourceId: 'lfo1', targetId: 'cutoff', amount: 0.4, bipolar: false }];
+    const previews = [];
+    const reverts = [];
+    const commits = [];
+    const auxLinks = [];
+
+    const session = createModulationSession({
+      window: dom.win,
+      dragThreshold: 6,
+      hoverCloseDelayMs: 25,
+      getRoutes: () => routes,
+      getTargetNorm: (id) => (id === 'highKnob' ? 0.9 : 0.4),
+      isSourceBipolar: (id) => id === 'lfo2',
+      canConnect: (_s, t) => t !== 'blocked',
+      previewRoute: (p) => previews.push({ ...p }),
+      revertPreview: (src, prev) => reverts.push({ src, prev }),
+      commitPreview: (c) => {
+        commits.push({ ...c });
+        routes.push({ ...c, enabled: true });
+      },
+      connectAux: (auxSrc, route) => auxLinks.push({ auxSrc, route }),
+    });
+
+    const srcEl = dom.createElement('div');
+    const src2El = dom.createElement('div');
+    const tgtEl = dom.createElement('div');
+    const auxEl = dom.createElement('div');
+    const tabEl = dom.createElement('div');
+    const outsideEl = dom.createElement('div');
+
+    tgtEl.getBoundingClientRect = () => ({
+      left: 100,
+      top: 100,
+      right: 160,
+      bottom: 160,
+      width: 60,
+      height: 60,
+    });
+    auxEl.getBoundingClientRect = () => ({
+      left: 200,
+      top: 100,
+      right: 224,
+      bottom: 124,
+      width: 24,
+      height: 24,
+    });
+    tabEl.getBoundingClientRect = () => ({
+      left: 300,
+      top: 10,
+      right: 380,
+      bottom: 36,
+      width: 80,
+      height: 26,
+    });
+
+    session.attachSource(srcEl, 'lfo1');
+    session.attachSource(src2El, 'lfo2');
+    session.attachTarget(tgtEl, 'res');
+    session.attachAuxTarget(auxEl, routes[0]);
+    let tabSwitched = 0;
+    session.attachTabSwitch(
+      tabEl,
+      () => {
+        tabSwitched += 1;
+      },
+      20,
+    );
+
+    // 1. Click-lock: short move below threshold does NOT start drag; click locks source
+    srcEl.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 12, clientY: 12 });
+    assert.equal(session.getSnapshot().drag, null, 'movement below threshold must not start drag');
+    dom.win.dispatch('pointerup');
+    srcEl.dispatch('click');
+    assert.equal(session.getSnapshot().selectedSourceId, 'lfo1', 'click locks source');
+
+    // Escape clears click-lock when idle
+    dom.win.dispatch('keydown', { key: 'Escape' });
+    assert.equal(session.getSnapshot().selectedSourceId, null, 'Escape clears click-lock');
+
+    // Click outside also clears click-lock
+    srcEl.dispatch('click');
+    assert.equal(session.getSnapshot().selectedSourceId, 'lfo1');
+    dom.win.dispatch('pointerdown', { target: outsideEl });
+    assert.equal(session.getSnapshot().selectedSourceId, null);
+
+    // 2. Drag-to-patch lifecycle: hover audition -> wheel scrub -> Alt bipolar -> leave reverts -> re-enter commits
+    srcEl.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 120, clientY: 120 }); // inside tgtEl
+    assert.equal(session.getSnapshot().drag?.active, true);
+    assert.equal(session.getSnapshot().drag?.hoverTargetId, 'res');
+    assert.equal(previews.length, 1, 'entering target triggers live hover preview');
+    const initialAmt = previews[0].amount;
+    assert.ok(initialAmt > 0.25, 'smart headroom depth is positive for norm=0.4');
+
+    // Wheel scrubs preview depth mid-drag
+    dom.win.dispatch('wheel', { deltaY: -100 });
+    assert.ok(Math.abs(session.getSnapshot().drag.preview.amount - (initialAmt + 0.05)) < 1e-4);
+
+    // Alt keydown toggles bipolar on new preview
+    dom.win.dispatch('keydown', { key: 'Alt' });
+    assert.equal(session.getSnapshot().drag.preview.bipolar, true);
+
+    // Leaving target reverts preview
+    dom.win.dispatch('pointermove', { clientX: 20, clientY: 20 });
+    assert.equal(reverts.length, 1, 'leaving target reverts preview');
+    assert.equal(session.getSnapshot().drag.hoverTargetId, null);
+
+    // Re-enter and drop commits preview
+    dom.win.dispatch('pointermove', { clientX: 130, clientY: 130 });
+    dom.win.dispatch('pointerup');
+    assert.equal(commits.length, 1);
+    assert.equal(commits[0].sourceId, 'lfo1');
+    assert.equal(commits[0].targetId, 'res');
+    assert.equal(session.getSnapshot().drag, null);
+
+    // Suppressed click right after drag must NOT toggle click-lock
+    srcEl.dispatch('click');
+    assert.equal(session.getSnapshot().selectedSourceId, null);
+
+    // 3. Escape cancels active drag and reverts preview
+    src2El.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 130, clientY: 130 });
+    assert.equal(session.getSnapshot().drag?.hoverTargetId, 'res');
+    const revertsBeforeEsc = reverts.length;
+    dom.win.dispatch('keydown', { key: 'Escape' });
+    assert.equal(session.getSnapshot().drag, null, 'Escape cancels active drag');
+    assert.equal(reverts.length, revertsBeforeEsc + 1, 'Escape reverts active preview');
+
+    // 4. Aux patching: dragging lfo2 onto lfo1->cutoff aux target links aux
+    src2El.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 210, clientY: 110 }); // inside auxEl
+    assert.equal(session.getSnapshot().drag?.hoverAuxRoute?.sourceId, 'lfo1');
+    dom.win.dispatch('pointerup');
+    assert.equal(auxLinks.length, 1);
+    assert.equal(auxLinks[0].auxSrc, 'lfo2');
+    assert.equal(auxLinks[0].route.targetId, 'cutoff');
+
+    // 5. Tab auto-switch during drag
+    srcEl.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 330, clientY: 20 }); // inside tabEl
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(tabSwitched, 1, 'holding drag over tab switcher activates tab');
+
+    // 6. Pie scrubbing prevents hover-close timeout
+    dom.win.dispatch('pointerup');
+    tgtEl.dispatch('pointerenter');
+    assert.equal(session.getSnapshot().hoveredTargetId, 'res');
+    session.setScrubbingRoute({
+      sourceId: 'lfo1',
+      targetId: 'res',
+      amount: 0.6,
+      clientX: 50,
+      clientY: 50,
+    });
+    tgtEl.dispatch('pointerleave');
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(session.getSnapshot().hoveredTargetId, 'res', 'scrubbing holds hover open');
+    session.setScrubbingRoute(null);
+    session.releaseHover(15);
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(session.getSnapshot().hoveredTargetId, null, 'hover closes after grace delay');
+
+    // 7. destroy() cancels an active drag and removes all window & element listeners
+    srcEl.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    dom.win.dispatch('pointermove', { clientX: 130, clientY: 130 });
+    const revertsBeforeDestroy = reverts.length;
+    session.destroy();
+    assert.equal(
+      reverts.length,
+      revertsBeforeDestroy + 1,
+      'destroy() reverts in-flight drag preview',
+    );
+    assert.equal(dom.win.listenerCount('keydown'), 0);
+    assert.equal(dom.win.listenerCount('pointerdown'), 0);
+    assert.equal(dom.win.listenerCount('pointermove'), 0);
+    assert.equal(srcEl.listenerCount('pointerdown'), 0);
+    assert.equal(tgtEl.listenerCount('pointerenter'), 0);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('PC-017 Layer 3: attachPieModOverlay wires pie badges, context menus, and setModulationRange/setModulation across knob/slider/fader and cleans up on destroy', () => {
+  const dom = installModulationDom();
+  try {
+    const root = dom.createElement('div');
+    dom.doc.body.appendChild(root);
+    applyTheme(root, 'manifold-slate');
+
+    const sources = [
+      { id: 'lfo1', label: 'LFO 1', short: 'L1', colour: 'var(--mf-cyan)' },
+      { id: 'env1', label: 'Env 1', short: 'E1', colour: 'var(--mf-amber)' },
+    ];
+    const targets = [
+      { id: 'cutoff', label: 'Cutoff', min: 20, max: 20000, def: 1000, scale: 'log', stereo: true },
+      { id: 'morph', label: 'Morph', min: 0, max: 1, def: 0.5, scale: 'linear', stereo: false },
+      { id: 'gain', label: 'Gain', min: 0, max: 1, def: 0.5, scale: 'linear', stereo: true },
+    ];
+    const routes = [
+      {
+        sourceId: 'lfo1',
+        targetId: 'cutoff',
+        amount: 0.4,
+        bipolar: false,
+        stereo: true,
+        enabled: true,
+      },
+      {
+        sourceId: 'lfo1',
+        targetId: 'morph',
+        amount: 0.3,
+        bipolar: true,
+        stereo: false,
+        enabled: true,
+      },
+      {
+        sourceId: 'lfo1',
+        targetId: 'gain',
+        amount: -0.25,
+        bipolar: false,
+        stereo: false,
+        enabled: true,
+      },
+    ];
+
+    const rangeCalls = { cutoff: [], morph: [], gain: [] };
+    const modCalls = { cutoff: [], morph: [], gain: [] };
+
+    const knobEl = dom.createElement('div');
+    const sliderEl = dom.createElement('div');
+    const faderEl = dom.createElement('div');
+    knobEl.getBoundingClientRect = () => ({
+      left: 20,
+      top: 20,
+      right: 86,
+      bottom: 96,
+      width: 66,
+      height: 76,
+    });
+    sliderEl.getBoundingClientRect = () => ({
+      left: 120,
+      top: 20,
+      right: 280,
+      bottom: 44,
+      width: 160,
+      height: 24,
+    });
+    faderEl.getBoundingClientRect = () => ({
+      left: 320,
+      top: 20,
+      right: 388,
+      bottom: 260,
+      width: 68,
+      height: 240,
+    });
+    root.append(knobEl, sliderEl, faderEl);
+
+    const knob = mountKnob(knobEl, { label: 'Cutoff', min: 20, max: 20000, value: 1000 });
+    const slider = mountCompactSlider(sliderEl, { label: 'Morph', min: 0, max: 1, value: 0.5 });
+    const fader = mountFader(faderEl, { label: 'Gain', min: 0, max: 1, value: 0.5 });
+
+    const wrapControl = (id, ctrl) => ({
+      setModulationRange(lo, hi, col) {
+        rangeCalls[id].push({ lo, hi, col });
+        ctrl.setModulationRange(lo, hi, col);
+      },
+      setModulation(input, col) {
+        modCalls[id].push({ input, col });
+        ctrl.setModulation(input, col);
+      },
+    });
+
+    const adapter = {
+      getSources: () => sources,
+      getTargets: () => targets,
+      getRoutes: () => routes,
+      getTargetNorm: (id) => (id === 'cutoff' ? 0.566 : 0.5),
+      getTargetValue: (id) => (id === 'cutoff' ? 1000 : 0.5),
+      setRouteDepth(src, tgt, amt) {
+        const r = routes.find((x) => x.sourceId === src && x.targetId === tgt);
+        if (r) r.amount = amt;
+        overlay.session.notifyRoutesChanged();
+      },
+      updateRoute(src, tgt, patch) {
+        const r = routes.find((x) => x.sourceId === src && x.targetId === tgt);
+        if (r) Object.assign(r, patch);
+        overlay.session.notifyRoutesChanged();
+      },
+      toggleRouteBypass(src, tgt) {
+        const r = routes.find((x) => x.sourceId === src && x.targetId === tgt);
+        if (r) r.enabled = r.enabled === false;
+        overlay.session.notifyRoutesChanged();
+      },
+      removeRoute(src, tgt) {
+        const idx = routes.findIndex((x) => x.sourceId === src && x.targetId === tgt);
+        if (idx >= 0) routes.splice(idx, 1);
+        overlay.session.notifyRoutesChanged();
+      },
+      commitPreview(route) {
+        routes.push({ ...route, enabled: true });
+        overlay.session.notifyRoutesChanged();
+      },
+    };
+
+    const overlay = attachPieModOverlay({
+      adapter,
+      pieSize: 22,
+      document: dom.doc,
+      window: dom.win,
+      mountTarget: dom.doc.body,
+    });
+
+    overlay.registerTarget('cutoff', knobEl, wrapControl('cutoff', knob));
+    overlay.registerTarget('morph', sliderEl, wrapControl('morph', slider));
+    overlay.registerTarget('gain', faderEl, wrapControl('gain', fader));
+
+    const stripEl = dom.createElement('div');
+    root.appendChild(stripEl);
+    overlay.registerEmbeddedStrip('lfo1', stripEl);
+
+    // Presence dots rendered on all 3 control types (with stereo class on cutoff)
+    for (const el of [knobEl, sliderEl, faderEl]) {
+      const dots = el.querySelectorAll('.mf-mod-dot');
+      assert.equal(dots.length, 1, 'each modulated control should show 1 presence dot');
+    }
+    assert.equal(knobEl.querySelectorAll('.mf-mod-dot')[0].classList.contains('is-stereo'), true);
+    assert.equal(
+      stripEl.querySelectorAll('.mf-mod-mini-pie').length,
+      3,
+      'embedded strip shows 3 mini pies',
+    );
+
+    // Selecting source mounts floating pie badges on all 3 targets AND syncs setModulationRange across knob/slider/fader
+    overlay.session.setSelectedSource('lfo1');
+    const pieLayer = dom.doc.body.children.find((c) => c.classList.contains('mf-mod-pie-layer'));
+    assert.ok(pieLayer, 'floating pie layer must be mounted');
+    assert.equal(pieLayer.children.length, 3, '3 floating pie dials mounted for lfo1 routes');
+
+    const lastKnobRange = rangeCalls.cutoff.at(-1);
+    const lastSliderRange = rangeCalls.morph.at(-1);
+    const lastFaderRange = rangeCalls.gain.at(-1);
+    assert.ok(lastKnobRange.hi > lastKnobRange.lo, 'knob range arc synced (log scale)');
+    assert.ok(
+      Math.abs(lastSliderRange.lo - 0.2) < 1e-4 && Math.abs(lastSliderRange.hi - 0.8) < 1e-4,
+      'slider bipolar range synced',
+    );
+    assert.ok(
+      Math.abs(lastFaderRange.lo - 0.25) < 1e-4 && Math.abs(lastFaderRange.hi - 0.5) < 1e-4,
+      'fader negative range synced',
+    );
+
+    // Live stereo setModulation forwarding
+    overlay.setTargetModulation('cutoff', [0.2, -0.15]);
+    assert.deepEqual(modCalls.cutoff.at(-1).input, [0.2, -0.15]);
+
+    // Context menu on target cell opens & toggles a new source chip
+    knobEl.dispatch('contextmenu', { clientX: 40, clientY: 40 });
+    const ctxMenu = dom.doc.body.children.find((c) => c.classList.contains('mf-ctx-menu'));
+    assert.ok(ctxMenu, 'right-clicking target opens context menu');
+    const envChip = ctxMenu
+      .querySelectorAll('.mf-ctx-chip')
+      .find((b) => b.textContent.includes('E1'));
+    assert.ok(envChip, 'context menu includes available source chip');
+    envChip.click();
+    assert.ok(
+      routes.some((r) => r.sourceId === 'env1' && r.targetId === 'cutoff'),
+      'clicking source chip commits new route',
+    );
+    closeContextMenu(dom.doc);
+
+    // Context menu on floating pie opens, toggles bipolar, and disconnects route cleanly
+    const cutoffPie = pieLayer.children.find((c) => c.dataset.modPieTarget === 'cutoff');
+    cutoffPie.dispatch('contextmenu', { clientX: 80, clientY: 30 });
+    const pieMenu = dom.doc.body.children.find((c) => c.classList.contains('mf-ctx-menu'));
+    assert.ok(pieMenu, 'right-clicking pie dial opens route context menu');
+    const itemText = (node) =>
+      `${node.textContent ?? ''}${node.children.map((ch) => itemText(ch)).join('')}`;
+    const bipolarToggle = pieMenu
+      .querySelectorAll('.mf-ctx-item')
+      .find((b) => itemText(b).includes('Bipolar'));
+    assert.ok(bipolarToggle, 'route menu exposes Bipolar toggle');
+    bipolarToggle.click();
+    assert.equal(
+      routes.find((r) => r.sourceId === 'lfo1' && r.targetId === 'cutoff')?.bipolar,
+      true,
+      'clicking Bipolar toggle updates route',
+    );
+    const disconnectBtn = pieMenu
+      .querySelectorAll('.mf-ctx-item')
+      .find((b) => itemText(b).includes('Disconnect'));
+    assert.ok(disconnectBtn, 'route menu exposes Disconnect action');
+    disconnectBtn.click();
+    assert.equal(
+      routes.some((r) => r.sourceId === 'lfo1' && r.targetId === 'cutoff'),
+      false,
+      'clicking Disconnect removes route',
+    );
+
+    // Mono target route menu disables Stereo L/R toggle
+    const morphMenuHandle = overlay.openRouteContextMenu(
+      routes.find((r) => r.targetId === 'morph'),
+      { x: 100, y: 100 },
+    );
+    const stereoToggle = morphMenuHandle.element
+      .querySelectorAll('.mf-ctx-item')
+      .find((b) => itemText(b).includes('Stereo L/R'));
+    assert.ok(stereoToggle);
+    assert.equal(stereoToggle.disabled, true, 'mono target disables stereo split toggle');
+    morphMenuHandle.close();
+
+    // destroy() cleans up overlay elements, ranges, classes, embedded strips, and listeners
+    overlay.destroy();
+    assert.equal(
+      dom.doc.body.children.some((c) => c.classList.contains('mf-mod-pie-layer')),
+      false,
+      'destroy() removes pie layer',
+    );
+    assert.equal(
+      dom.doc.body.children.some((c) => c.classList.contains('mf-mod-cursor-ring')),
+      false,
+      'destroy() removes cursor ring',
+    );
+    assert.equal(
+      dom.doc.body.children.some((c) => c.classList.contains('mf-mod-scrub-hud')),
+      false,
+      'destroy() removes scrub HUD',
+    );
+    assert.equal(knobEl.classList.contains('mf-mod-target'), false);
+    assert.equal(knobEl.querySelectorAll('.mf-mod-presence-dots').length, 0);
+    assert.equal(rangeCalls.morph.at(-1).lo, null, 'destroy() clears setModulationRange');
+    assert.equal(modCalls.cutoff.at(-1).input, null, 'destroy() clears setModulation');
+    assert.equal(stripEl.children.length, 0, 'destroy() clears embedded strip');
+    assert.equal(dom.win.listenerCount('resize'), 0);
+    assert.equal(dom.win.listenerCount('scroll'), 0);
+
+    knob.destroy();
+    slider.destroy();
+    fader.destroy();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('PC-025: NODE_RESOURCE.STEREO_PCM JSDoc accurately specifies interleaved stereo PCM', async () => {
+  const jsSrc = await readFile(join(REPO_ROOT, 'packages/manifold/wasm-bridge.js'), 'utf8');
+  const dtsSrc = await readFile(join(REPO_ROOT, 'packages/manifold/wasm-bridge.d.ts'), 'utf8');
+  assert.match(
+    jsSrc,
+    /Interleaved stereo PCM `\[L0, R0, L1, R1, \.\.\.\]`[\s\S]{0,80}STEREO_PCM:\s*1/,
+  );
+  assert.match(
+    dtsSrc,
+    /Interleaved stereo PCM `\[L0, R0, L1, R1, \.\.\.\]`[\s\S]{0,80}STEREO_PCM:\s*1/,
+  );
+  assert.equal(/Planar stereo PCM[\s\S]{0,80}STEREO_PCM/.test(jsSrc), false);
 });

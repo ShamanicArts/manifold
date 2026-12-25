@@ -34,6 +34,7 @@ export function instantiateManifoldEngine(
 
 /** Constant `NODE_RESOURCE` defining node resource for Manifold. */
 export const NODE_RESOURCE: Readonly<{
+  /** Interleaved stereo PCM `[L0, R0, L1, R1, ...]`; meta `[sourceRate, ...node-specific]`. */
   STEREO_PCM: 1;
   PARTIAL_SET: 2;
   TEMPORAL_FRAMES: 3;

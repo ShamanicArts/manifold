@@ -291,11 +291,36 @@ export type {
   ContextMenuSpec,
   AttachContextMenuOptions,
 } from './context-menu.js';
+export { mountPieDial } from './pie-dial.js';
+export type { PieDialChangeMeta, PieDialSpec, PieDialHandle } from './pie-dial.js';
+export { createModulationSession } from './mod-session.js';
+export type {
+  ModulationSourceDescriptor,
+  ModulationTargetDescriptor,
+  ModulationRouteDescriptor,
+  ModulationPreviewPayload,
+  ModulationActivePreview,
+  ModulationSessionAdapter,
+  ModulationSessionOptions,
+  AttachModSourceOptions,
+  ModulationDragState,
+  ModulationScrubbingRoute,
+  ModulationSessionSnapshot,
+  ModulationTargetEntry,
+  ModulationSession,
+} from './mod-session.js';
+export { attachPieModOverlay } from './pie-mod-overlay.js';
+export type {
+  ModulatableControlHandle,
+  PieModOverlayOptions,
+  OverlayMenuCoords,
+  PieModOverlayHandle,
+} from './pie-mod-overlay.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export interface WidgetCatalogEntry {
   readonly id: string;
   readonly mount: string;
-  readonly kind: 'leaf' | 'parameter' | 'container' | 'composed' | 'shell';
+  readonly kind: 'leaf' | 'parameter' | 'container' | 'composed' | 'shell' | 'browser-canvas';
   readonly category: string;
   readonly surfaceMethod: string | null;
   readonly description: string;
