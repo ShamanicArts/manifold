@@ -329,9 +329,7 @@ export interface VoiceTelemetrySnapshot {
     nameOrPath: string,
   ): readonly { readonly voice: VoiceFocus; readonly value: readonly [number, number] }[];
   targetEffective(nameOrPath: string, selector?: VoiceSelector): readonly [number, number] | null;
-  targetRange(
-    nameOrPath: string,
-  ): {
+  targetRange(nameOrPath: string): {
     readonly count: number;
     readonly min: readonly [number, number];
     readonly max: readonly [number, number];

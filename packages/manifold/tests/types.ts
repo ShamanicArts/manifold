@@ -5,8 +5,8 @@ import { BrowserGraphHost, createKitSession } from '../browser.js';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
 import { defineNetwork, HostServices } from '@shamanicarts/manifold/host-services';
 import * as manifold from '../graph.js';
-import {createDynamicEqEngine} from '../creative.js';
-createDynamicEqEngine({ externalKey:true, bands:[{detectorHz:220}] }).inputs.key;
+import { createDynamicEqEngine } from '../creative.js';
+createDynamicEqEngine({ externalKey: true, bands: [{ detectorHz: 220 }] }).inputs.key;
 // @ts-expect-error A self-keyed EQ has no separate key input.
 createDynamicEqEngine().inputs.key;
 
