@@ -6,6 +6,12 @@ export interface SocketHandle {
   address: string;
   peer?: string;
 }
+/** Two unsigned OSC/NTP words preserve precision. (0, 1) means immediate. */
+export interface OscTimeTag {
+  seconds: number;
+  fractional: number;
+}
+
 /** Typed protocol payload for service event. */
 export interface ServiceEvent {
   type: string;
@@ -15,6 +21,8 @@ export interface ServiceEvent {
   path?: string;
   args?: unknown[];
   state?: LinkState;
+  /** Events in a group arrive together, in zero-based wire order. */
+  bundle?: OscTimeTag & { id: number; index: number; count: number; late: boolean };
 }
 /** State snapshot representing Link. */
 export interface LinkState {
@@ -45,7 +53,13 @@ export class HostServices {
   writeTcp(id: number, data: Uint8Array): Promise<{ queued: number }>;
   closeSocket(id: number): Promise<{ closed: number }>;
   poll(): Promise<{ events: ServiceEvent[]; dropped: number }>;
-  bindOsc(address: string): Promise<SocketHandle>;
+  bindOsc(address: string, options?: { latePolicy?: 'dispatch' | 'drop' }): Promise<SocketHandle>;
+  sendOscBundle(
+    id: number,
+    address: string,
+    timeTag: OscTimeTag,
+    messages: readonly { path: string; args: readonly (number | string | boolean)[] }[],
+  ): Promise<{ written: number }>;
   sendOsc(
     id: number,
     address: string,

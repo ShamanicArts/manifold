@@ -3,7 +3,7 @@ import type { TonewheelEngineOptions } from '../engines.js';
 import { createGraphWorkspace } from '../graph-workspace.js';
 import { BrowserGraphHost } from '../browser.js';
 import type { EventAdmission, GraphEvent, MidiTrace } from '../browser.js';
-import { defineNetwork } from '../host-services.js';
+import { defineNetwork, HostServices } from '@shamanicarts/manifold/host-services';
 import * as manifold from '../graph.js';
 
 const namespaceGraph = manifold.createGraphWorkspace();
@@ -429,3 +429,11 @@ const landmarks = analyzeLandmarks([new Float32Array(2000)], 48000, {
 const cutPositions: number[] = slicerCuts(landmarks);
 // @ts-expect-error An edit must identify the source and its revision.
 analyzeLandmarks([new Float32Array(80)], 44100, { sourceId: 'stem' });
+
+declare const services: HostServices;
+services.bindOsc('127.0.0.1:0', { latePolicy: 'drop' });
+services.sendOscBundle(1, '127.0.0.1:9000', { seconds: 0, fractional: 1 }, [
+  { path: '/gain', args: [0.1, true] },
+]);
+// @ts-expect-error A single floating-point value loses low bits of the OSC time tag.
+services.sendOscBundle(1, '127.0.0.1:9000', 3.5, []);
