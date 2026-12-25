@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Manifold · Instrument and DSP atlas</title>
+<style>
+:root{--ink:#192928;--paper:#fcfbf6;--card:#f0f0e7;--line:#c7d1c9;--teal:#00635c;--soft:#465e59;--warm:#8d3d22;--selected:#c6eddc;--mono:ui-monospace,'Cascadia Mono',monospace;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--ink:#eaf0e5;--paper:#101b1b;--card:#1b2a2a;--line:#385251;--teal:#7ce3c3;--soft:#aec4bd;--warm:#fcaf85;--selected:#204c41;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.64 system-ui,sans-serif}a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:3px}a:hover{text-decoration-thickness:2px}a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--warm);outline-offset:1px}
+header{background:#102c2a;color:#effdf3;position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:17px;padding:12px max(4vw,16px)}
+header a{font:700 1.2rem/1.1 var(--mono);letter-spacing:.08em;color:inherit;text-decoration:none}
+header small{font:12px var(--mono);color:#94dfbf}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--card);padding:7px 10px;min-width:0}
+button,summary{cursor:pointer}header input{margin-left:auto;width:min(400px,42vw);background:#193e3a;border-color:#49796e}input::placeholder{color:#b0cfc6}
+header button{display:none;background:transparent;border-color:#608780}#find{position:fixed;top:72px;right:4vw;z-index:4;max-height:65vh;width:min(610px,92vw);overflow:auto;background:var(--paper);border:1px solid var(--line);box-shadow:0 22px 54px #0003;border-radius:6px;padding:14px}
+#find a{display:block;padding:12px;font-size:15px;border-bottom:1px solid var(--line);text-decoration:none}#find a:hover{background:var(--card)}#find span{display:block;color:var(--soft);font-size:13px}
+main{max-width:1490px;display:grid;grid-template-columns:255px minmax(0,1fr);margin:auto;gap:4vw;padding:0 4vw 6rem}nav{position:sticky;align-self:start;top:76px;max-height:calc(100vh - 85px);overflow:auto;padding:16px 0}
+nav a{display:block;padding:8px 10px;border-radius:6px;text-decoration:none;font-size:15px;line-height:1.5;color:var(--ink)}nav a span{display:inline-block;width:32px;font:13px var(--mono);color:var(--soft)}
+nav a[aria-current]{background:var(--selected);font-weight:650}nav a:hover{background:var(--card)}
+article{min-width:0;max-width:1060px;padding:44px 0;scroll-margin-top:74px;overflow-wrap:anywhere}article>*{max-width:78ch}h1,h2,h3,h4{scroll-margin-top:95px;text-wrap:balance}
+h1{font:600 clamp(2.25rem,4.6vw,4.7rem)/1.04 Georgia,serif;letter-spacing:-.042em;margin:.42em 0 .6em;max-width:24ch}
+h2{font:600 clamp(1.6rem,2.6vw,2.5rem)/1.14 Georgia,serif;letter-spacing:-.023em;margin:1.6em 0 .6em;padding-top:1em;border-top:1px solid var(--line)}
+h3{font-size:1.24em;line-height:1.3;margin-top:1.8em;color:var(--warm)}.eyebrow,summary,.next{color:var(--teal);font:600 13px/1.5 var(--mono);letter-spacing:.045em;text-transform:uppercase}
+details{padding:12px 14px;background:var(--card);border-radius:5px;margin-bottom:25px}details a{display:block;padding:.26rem 0;font-size:15px}
+p,ol,ul{margin:1em 0}li{margin:.45em 0}pre{overflow:auto;background:var(--card);padding:1.1em;border-left:3px solid var(--teal);font:14px/1.65 var(--mono);max-width:100%}code{font: .9em var(--mono);background:var(--card);border-radius:3px;padding:.06em .15em}pre code{font-size:inherit;padding:0}
+table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;line-height:1.5;font-size:.9rem;margin:1.4rem 0}
+th,td{text-align:left!important;border-bottom:1px solid var(--line);vertical-align:top;padding:12px;min-width:min(13ch,28vw)}th{font:600 .84rem/1.45 system-ui;background:var(--card)}tr:hover{background:var(--card)}
+#decisions td:nth-child(-n+4),#decisions th:nth-child(-n+4){min-width:0;padding:11px 7px}#decisions td:first-child{font:bold .84rem var(--mono);color:var(--warm)}
+#decisions td:nth-child(n+5){min-width:15ch}#decisions td:nth-child(3){color:var(--teal);font-weight:600}
+#controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%;position:sticky;top:67px;z-index:1;padding:9px 0;background:var(--paper);border-bottom:1px solid var(--line);font-size:15px}
+#controls output{color:var(--soft);font:14px var(--mono)}.next{display:inline-block;border-top:1px solid var(--line);margin-top:3em;padding:1.2em 0}
+.hit{background:var(--selected)!important;scroll-margin-top:125px}#sources{margin-top:20px}#sources a{font:13px/1.7 var(--mono)}[hidden]{display:none!important}
+@media(max-width:880px){header{gap:10px;padding:10px 3vw}header small{display:none}header a{font-size:.95rem}header button{display:block;font-size:15px}header input{width:auto;flex:1;font-size:16px}main{display:block;padding:0 5vw 3rem}nav{display:none;position:fixed;top:62px;left:0;z-index:2;width:min(90vw,340px);padding:14px 18px;max-height:calc(100dvh - 64px);background:var(--paper);border-right:1px solid var(--line);box-shadow:10px 10px 22px #0002}nav.open{display:block}article{padding:26px 0}#controls{top:61px}ol,ul{padding-left:1.3rem}body{font-size:16px}#decisions thead{display:none}#decisions tbody,#decisions tr{display:block}#decisions tr{padding:15px 0;border-bottom:1px solid var(--line)}#decisions td{display:block;padding:4px 0;border:0}#decisions td:nth-child(-n+4){display:inline-block;padding:4px 8px 4px 0}#decisions td:nth-child(5){font-weight:650;font-size:17px}#decisions td:nth-child(7)::before{content:'Test · ';color:var(--warm);font-weight:600}}
+@media print{header,nav,.next,details,#controls,#find{display:none!important}main{display:block}article{max-width:none}pre{white-space:pre-wrap}table{display:table;width:100%;font-size:10pt}td,th{min-width:0!important;padding:5px}tr{break-inside:avoid}body{font:11pt/1.4 Georgia,serif}}
+</style></head><body>
+<header><button id="menu" aria-expanded="false" aria-controls="nav">Index</button><a href="#README">MANIFOLD</a><small>INSTRUMENT &amp; DSP ATLAS</small><input id="search" type="search" placeholder="Search chapters" aria-label="Search all chapters" autocomplete="off"></header>
+<div id="find" hidden></div>
+<main><nav id="nav" aria-label="Chapters"><!--NAV--><details id="sources"><summary>Diagnostics</summary></details></nav>
+<section style="min-width:0"><!--DOCS--></section></main>
+<script>
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const articles=all('article'), nav=$('#nav'), menu=$('#menu'), q=$('#search'),results=$('#find');
+function closeNav(){nav.classList.remove('open');menu.setAttribute('aria-expanded','false')}
+menu.onclick=()=>{menu.setAttribute('aria-expanded',String(nav.classList.toggle('open')));results.hidden=true};
+const rows=all('#decisions tbody tr'), filters=document.createElement('div');filters.id='controls';
+const create=(parent,tag,text)=>{let el=document.createElement(tag);if(text!=null)el.textContent=text;parent.append(el);return el};
+const choice=(label,col)=>{const el=create(filters,'select');el.setAttribute('aria-label',label);create(el,'option',label).value='';for(const k of [...new Set(rows.map(r=>r.cells[col].textContent))].sort())create(el,'option',k);el.onchange=apply;return el};
+const kind=choice('All decisions',2), tier=choice('All tiers',1), count=create(filters,'output');
+function apply(){let n=0;for(const r of rows){r.hidden=!!((kind.value&&r.cells[2].textContent!==kind.value)||(tier.value&&r.cells[1].textContent!==tier.value));if(!r.hidden)n++}count.textContent=n+' / '+rows.length}
+apply();$('#decisions table').before(filters);
+let entries=[];
+for(const page of articles){
+ if(page.id.startsWith('source--')){const a=create($('#sources'),'a',page.querySelector('h1').textContent);a.href='#'+page.id;continue}
+ let title=page.querySelector('h1').textContent;
+ for(const el of page.querySelectorAll('h1,h2,h3,p,li,tr')){
+  if(el.tagName==='LI'&&el.querySelector('p'))continue;
+  if(el.matches('h2,h3'))title=el.textContent;
+  const txt=el.cells?[...el.cells].map(c=>c.textContent).join(' · '):el.textContent;
+  if(!el.id)el.id=page.id+'--line-'+entries.length;
+  entries.push({id:el.id,title,text:txt,match:(title+' '+txt+' '+[...el.querySelectorAll('a[href^="https:"]')].map(a=>a.hostname).join(' ')).toLowerCase()});
+ }
+}
+function navigate(){
+ closeNav();results.hidden=true;
+ const el=document.getElementById(decodeURIComponent(location.hash.slice(1)))||$('#README');
+ const current=el.closest('article')||$('#README');
+ for(const page of articles)page.hidden=page!==current;
+ for(const a of nav.querySelectorAll('a')){if(a.hash==='#'+current.id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
+ for(const prev of all('.hit'))prev.classList.remove('hit');
+ document.title=current.querySelector('h1').textContent+' · Manifold';
+ if(el.tagName==='TR'&&el.hidden){kind.value='';tier.value='';apply()}
+ if(el!==current)el.classList.add('hit');
+ requestAnimationFrame(()=>el===current?window.scrollTo(0,0):el.scrollIntoView({block:'center'}));
+}
+function search(){
+ const words=q.value.toLowerCase().trim().split(/\s+/).filter(Boolean);results.replaceChildren();results.hidden=!words.length;if(!words.length)return;
+ const hits=entries.filter(e=>words.every(w=>e.match.includes(w)));
+ create(results,'small',hits.length+' results'+(hits.length>35?' · showing first 35':''));
+ for(const e of hits.slice(0,35)){
+  const a=create(results,'a',e.title);a.href='#'+e.id;
+  const at=Math.max(0,e.text.toLowerCase().indexOf(words[0])-50);create(a,'span',(at?'…':'')+e.text.slice(at,at+170));
+ }
+}
+q.oninput=search;q.onfocus=()=>{closeNav();search()};
+q.onkeydown=e=>{if(e.key==='Enter')results.querySelector('a')?.click()};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeNav();results.hidden=true;q.blur()}});
+document.addEventListener('click',e=>{const a=e.target.closest('a');if(a?.hash&&a.getAttribute('href').startsWith('#')){results.hidden=true;closeNav();if(a.hash===location.hash)navigate()}else if(!results.contains(e.target)&&e.target!==q)results.hidden=true});
+window.addEventListener('hashchange',navigate);navigate();
+</script></body></html>
