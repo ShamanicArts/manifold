@@ -157,6 +157,7 @@ export const spectralSmear = getPrimitive('spectral-smear');
 export const spectrumAnalyzer = getPrimitive('spectrum-analyzer');
 export const stepSequencer = getPrimitive('step-sequencer');
 export const stereoDelay = getPrimitive('stereo-delay');
+export const stereoDetector = getPrimitive('stereo-detector');
 export const stereoWidener = getPrimitive('stereo-widener');
 export const stutter = getPrimitive('stutter');
 export const sum2 = getPrimitive('sum2');

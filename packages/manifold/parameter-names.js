@@ -1268,6 +1268,12 @@ export const PARAMETER_NAMES = {
     3: 'gainDb',
     4: 'mix',
   },
+  'stereo-detector': {
+    0: 'mode',
+    1: 'attackMs',
+    2: 'releaseMs',
+    3: 'holdMs',
+  },
   'gain-computer': {
     0: 'mode',
     1: 'thresholdDb',

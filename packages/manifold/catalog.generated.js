@@ -14994,6 +14994,81 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "stereo-detector": {
+    "args": {},
+    "code": 196,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "left",
+        "signal": "control"
+      },
+      {
+        "name": "right",
+        "signal": "control"
+      },
+      {
+        "name": "linked",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 5.0,
+        "discrete": false,
+        "id": 1,
+        "max": 500.0,
+        "min": 0.0
+      },
+      {
+        "default": 80.0,
+        "discrete": false,
+        "id": 2,
+        "max": 5000.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 1000.0,
+        "min": 0.0
+      }
+    ]
+  },
   "stereo-widener": {
     "args": {},
     "capabilities": {

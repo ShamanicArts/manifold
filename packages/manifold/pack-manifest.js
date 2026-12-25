@@ -21,6 +21,7 @@ const FX_TYPES = Object.freeze([
   'formant-filter',
   'frequency-shift',
   'gain-computer',
+  'stereo-detector',
   'hilbert-transform',
   'limiter',
   'micro-looper',

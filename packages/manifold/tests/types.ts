@@ -20,6 +20,14 @@ defineNetwork({}).onEvent('onNetwork');
 defineNetwork({ link: { tempo: 'fast' } });
 
 declare const host: BrowserGraphHost;
+const stereoLevels = namespaceGraph.add(manifold.stereoDetector.type, { id: 196 });
+stereoLevels.parameter('holdMs').set(25);
+stereoLevels.input('audio');
+stereoLevels.output('linked');
+stereoLevels.output('left');
+stereoLevels.output('right');
+// @ts-expect-error A detector returns envelopes only.
+stereoLevels.output('audio');
 const configuredGraph = createGraphWorkspace();
 const configuredMixer = configuredGraph.add('mixer', { id: 4, config: { inputs: 13 } });
 configuredMixer.input('in-13');

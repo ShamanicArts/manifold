@@ -153,6 +153,7 @@ export {
   spectrumAnalyzer,
   stepSequencer,
   stereoDelay,
+  stereoDetector,
   stereoWidener,
   stutter,
   sum2,

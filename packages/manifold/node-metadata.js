@@ -739,6 +739,11 @@ export const NODE_METADATA = {
     description:
       'Atomic stereo 2nd-order RBJ biquad filter (Lowpass, Highpass, Bandpass, Notch, Peak, LowShelf, HighShelf, Allpass) with stereo parameter modulation.',
   },
+  'stereo-detector': {
+    category: 'Dynamics & Shaping',
+    description:
+      'Independent and linked stereo envelopes with sample-rate hold, peak or power smoothing and linear amplitude outputs.',
+  },
   'gain-computer': {
     category: 'Dynamics & Shaping',
     description:

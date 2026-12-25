@@ -281,3 +281,35 @@ test('BrowserDeviceHost exposes and sets controls nested inside ui.group / ui.ro
     await host.close();
   }
 });
+
+test('prepared stereo detector retains exact per-sample magnitude without growing its pack', async () => {
+  installBrowserShells();
+  const { stereoDetector, modulatedGain, constant } = await import('../../packages/manifold/index.js');
+  const fx = createEffect({ id: 'prepared-detector', name: 'Prepared stereo detector' });
+  const detector = fx.add('listen', stereoDetector, {attackMs: 0, releaseMs: 0});
+  const dc = fx.add('dc', constant, { value: 0.5 });
+  const show = fx.add('show', modulatedGain, { base: 0, depth: 1 });
+  fx.connect(fx.inputs.audio, detector.inputs.audio);
+  fx.connect(detector.outputs.right, show.inputs.cv);
+  fx.chain(dc, show, fx.outputs.audio);
+  const host = new BrowserDeviceHost(fakeContext());
+  try {
+    await host.prepare(fx);
+    const processor = processors.at(-1);
+    const memory = processor.nodeModules.modules[0].exports.memory;
+    const bytes = memory.buffer.byteLength;
+    const { left, right } = render(processor, 36);
+    for (let i = 0; i < left.length; i++) {
+      const t = i / 48000;
+      const expected = Math.floor(i / 128) % 8 < 2 ? 0.25 * Math.abs(Math.sin(2 * Math.PI * 330 * t)) : 0;
+      assert.ok(Math.abs(left[i] - expected) < 1e-6, String(i));
+    }
+    assert.deepEqual(left, right);
+    assert.equal(host.diagnostics.rustProcessingFailures, 0);
+    assert.equal(host.diagnostics.rustCallbackAllocations, 0);
+    assert.equal(host.diagnostics.rustCallbackDeallocations, 0);
+    assert.equal(memory.buffer.byteLength, bytes);
+  } finally {
+    await host.close();
+  }
+});
