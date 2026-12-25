@@ -3020,6 +3020,7 @@ fn vst3_ipc_parity_handles_mod_routes_presets_resources_commands_and_telemetry()
     let _ = render_block();
     let saved: serde_json::Value =
         serde_json::from_slice(&component.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(saved["vst3Program"], 1);
     assert_eq!(saved["nodeResources"].as_array().unwrap().len(), 1);
     assert_eq!(saved["nodeResources"][0]["nodeId"], 6);
 
@@ -3105,6 +3106,10 @@ fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
     let mut bypassed_state: serde_json::Value =
         serde_json::from_slice(crate::graph_contract::DEFAULT_PROJECT).unwrap();
     bypassed_state["vst3Bypass"] = serde_json::Value::Bool(true);
+    bypassed_state["presets"] = serde_json::json!([
+        {"name":"A","values":{}}, {"name":"B","values":{}}
+    ]);
+    bypassed_state["vst3Program"] = 1.into();
     let package_bytes = serde_json::to_vec(&serde_json::json!({
         "format": "manifold.package",
         "schemaVersion": 1,
@@ -3119,6 +3124,20 @@ fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
         "state": bypassed_state,
     }))
     .unwrap();
+    // Pure DSP exports also load and save the package on the processor.
+    // The stub controller bundle above intentionally has no runtime.
+    #[cfg(not(feature = "scripting"))]
+    {
+        let processor = GraphProcessor::new();
+        let (source, _) = test_stream(package_bytes.clone());
+        assert_eq!(unsafe { processor.setState(source.as_ptr()) }, kResultOk);
+        let (output, state) = test_stream(Vec::new());
+        assert_eq!(unsafe { processor.getState(output.as_ptr()) }, kResultOk);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&state.lock().unwrap().bytes).unwrap();
+        assert_eq!(saved["state"]["vst3Program"], 1);
+        assert_eq!(saved["state"]["vst3Bypass"], true);
+    }
     let (stream, _) = test_stream(package_bytes);
     assert_eq!(
         unsafe { controller.setComponentState(stream.as_ptr()) },
@@ -3126,6 +3145,11 @@ fn vst3_midi_mapping_params_registered_and_packaged_bypass_syncs_controller() {
     );
     assert_eq!(
         unsafe { controller.getParamNormalized(crate::graph_contract::BYPASS_PARAM_ID) },
+        1.0
+    );
+
+    assert_eq!(
+        unsafe { controller.getParamNormalized(PROGRAM_CHANGE_PARAM_ID) },
         1.0
     );
 
@@ -3242,4 +3266,111 @@ fn vst3_telemetry_and_analysis_message_include_node_meters() {
     assert_eq!(payload["4"].as_array().unwrap().len(), 8);
 
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+}
+
+#[test]
+fn program_selector_survives_component_recall_without_reapplying_the_preset() {
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "gain").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.register_parameter("/gain", 4, 0, 0., 2., 0.25).unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    let mut project = ws.to_project().unwrap();
+    project["presets"] = serde_json::json!([
+        {"name":"Quiet", "values":{"/gain":0.25}},
+        {"name":"Unity", "values":{"/gain":1.0}},
+        {"name":"Hot", "values":{"/gain":1.75}}
+    ]);
+    let component = GraphProcessor::new();
+    assert_eq!(
+        component.restore_bytes(serde_json::to_vec(&project).unwrap()),
+        kResultOk
+    );
+    let mut setup = ProcessSetup {
+        processMode: 0,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.,
+    };
+    assert_eq!(unsafe { component.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { component.setActive(1) }, kResultOk);
+    // The probe constructs its ParamID by adding HOST_SLOT_BASE.
+    let choose = automation_probe::changes(PROGRAM_CHANGE_PARAM_ID - HOST_SLOT_BASE, 13, 0.5);
+    let edit = automation_probe::changes(0, 5, 0.75);
+    for change in [&choose, &edit] {
+        callback_heap::measure(|| render_package_block_automated(&component, Some(change)));
+    }
+    let save = |processor: &GraphProcessor| {
+        let (stream, data) = test_stream(Vec::new());
+        assert_eq!(unsafe { processor.getState(stream.as_ptr()) }, kResultOk);
+        data.lock().unwrap().bytes.clone()
+    };
+    let saved = save(&component);
+    assert_eq!(unsafe { component.setActive(0) }, kResultOk);
+
+    let controller = GraphController::new();
+    let check = |bytes: Vec<u8>, expected: f64| {
+        let (stream, _) = test_stream(bytes);
+        assert_eq!(
+            unsafe { controller.setComponentState(stream.as_ptr()) },
+            kResultOk
+        );
+        assert_eq!(
+            unsafe { controller.getParamNormalized(PROGRAM_CHANGE_PARAM_ID) },
+            expected
+        );
+        assert!((unsafe { controller.getParamNormalized(HOST_SLOT_BASE) } - 0.75).abs() < 1e-6);
+    };
+    check(saved.clone(), 0.5);
+
+    // Re-save a fresh component without delivering any new automation.
+    let reopened = GraphProcessor::new();
+    let load = |bytes: Vec<u8>| {
+        let (stream, _) = test_stream(bytes);
+        assert_eq!(unsafe { reopened.setState(stream.as_ptr()) }, kResultOk);
+    };
+    load(saved.clone());
+    check(save(&reopened), 0.5);
+
+    let (invalid, _) = test_stream(br#"{"vst3Program":0}"#.to_vec());
+    assert_eq!(unsafe { reopened.setState(invalid.as_ptr()) }, kResultFalse);
+    check(save(&reopened), 0.5);
+
+    // A live restore is staged. The outgoing controls and selector must
+    // remain paired until a block publishes the replacement.
+    assert_eq!(unsafe { reopened.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { reopened.setActive(1) }, kResultOk);
+    let mut next: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    next["vst3Program"] = 2.into();
+    load(serde_json::to_vec(&next).unwrap());
+    check(save(&reopened), 0.5);
+    callback_heap::measure(|| render_package_block(&reopened));
+    check(save(&reopened), 1.);
+    load(saved.clone());
+    check(save(&reopened), 1.);
+    assert_eq!(unsafe { reopened.setActive(0) }, kResultOk);
+    check(save(&reopened), 0.5);
+
+    // Missing or corrupt selector metadata must not retain an earlier selection.
+    for bad in [
+        None,
+        Some(serde_json::json!(3)),
+        Some(serde_json::json!(-1)),
+        Some(serde_json::json!(0.5)),
+        Some(serde_json::json!(4294967297_u64)),
+    ] {
+        let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        if let Some(index) = bad {
+            state["vst3Program"] = index;
+        } else {
+            state.as_object_mut().unwrap().remove("vst3Program");
+        }
+        let bytes = serde_json::to_vec(&state).unwrap();
+        check(saved.clone(), 0.5);
+        check(bytes.clone(), 0.);
+        load(saved.clone());
+        load(bytes);
+        check(save(&reopened), 0.);
+    }
 }
