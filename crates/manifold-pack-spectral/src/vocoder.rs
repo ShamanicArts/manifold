@@ -87,6 +87,14 @@ impl Bandpass4 {
         self.z2b = flush_denormal(self.z2b);
     }
 
+    #[inline]
+    fn is_silent(&self) -> bool {
+        self.z1a.abs() < 1e-8
+            && self.z2a.abs() < 1e-8
+            && self.z1b.abs() < 1e-8
+            && self.z2b.abs() < 1e-8
+    }
+
     fn set(&mut self, c: BandpassCoeffs) {
         self.c = c;
     }
@@ -141,6 +149,11 @@ impl SibilanceHp {
     fn flush_denormals(&mut self) {
         self.z1 = flush_denormal(self.z1);
         self.z2 = flush_denormal(self.z2);
+    }
+
+    #[inline]
+    fn is_silent(&self) -> bool {
+        self.z1.abs() < 1e-8 && self.z2.abs() < 1e-8
     }
 
     #[inline(always)]
@@ -295,6 +308,21 @@ impl Vocoder {
         self.update_bands(self.cur_formant_shift, self.cur_bandwidth);
     }
 
+    /// Conservative, bounded ringdown tail length in samples covering both the
+    /// lowest 4th-order bandpass resonator and the envelope follower release.
+    pub fn tail_samples(&self) -> usize {
+        let sr = self.sample_rate;
+        let min_shift = self.formant_shift.min(self.cur_formant_shift).min(0.0);
+        let f_low = (90.0 * 2.0_f32.powf(min_shift / 12.0)).clamp(50.0, sr * 0.44);
+        let min_bw = self.bandwidth.min(self.cur_bandwidth).clamp(0.3, 2.5);
+        let q = (4.6 / min_bw).clamp(1.2, 18.0);
+        let res_sec = (14.0 * q) / (PI * f_low);
+        let env_sec = 11.5 * (self.release_ms * 0.001);
+        let total_sec = res_sec + env_sec;
+        let max_samples = (4.0 * sr).ceil() as usize;
+        ((total_sec * sr).ceil() as usize).min(max_samples)
+    }
+
     pub fn process_planar(
         &mut self,
         carrier: [&[f32]; 2],
@@ -312,65 +340,56 @@ impl Vocoder {
         let [cl, cr] = carrier;
         let [ol, or] = output;
 
-        if self.mix <= 1e-5 && self.cur_mix <= 1e-5 {
-            self.cur_mix = 0.0;
-            self.cur_level = self.level;
-            self.cur_sibilance = self.sibilance;
-            self.cur_formant_shift = self.formant_shift;
-            self.cur_bandwidth = self.bandwidth;
+        // True-silence fast path: only skip the 20-band filterbank when EVERY filter
+        // state, envelope, and both inputs (carrier and modulator) are silent, while
+        // keeping parameter smoothing exact and continuous.
+        let mut state_silent = self.sib_hp.is_silent();
+        if state_silent {
             for k in 0..NUM_BANDS {
-                self.mod_bp[k].reset();
-                self.car_bp_l[k].reset();
-                self.car_bp_r[k].reset();
-                self.env[k] = 0.0;
+                if self.env[k] >= 1e-8
+                    || !self.mod_bp[k].is_silent()
+                    || !self.car_bp_l[k].is_silent()
+                    || !self.car_bp_r[k].is_silent()
+                {
+                    state_silent = false;
+                    break;
+                }
             }
-            self.sib_hp.reset();
-            ol[..frames].copy_from_slice(&cl[..frames]);
-            or[..frames].copy_from_slice(&cr[..frames]);
-            return;
         }
-
-        // Fast path when modulator is silent and all band envelopes have decayed.
-        let env_silent = self.env.iter().all(|e| *e < 1e-6)
-            && self.sib_hp.z1.abs() < 1e-6
-            && self.sib_hp.z2.abs() < 1e-6;
-        if env_silent {
-            let mut mod_peak = 0.0f32;
-            match modulator {
-                Some([ml, mr]) => {
-                    for i in 0..frames {
-                        mod_peak = mod_peak.max(ml[i].abs().max(mr[i].abs()));
-                    }
-                }
-                None => {
-                    for i in 0..frames {
-                        mod_peak = mod_peak.max(cl[i].abs().max(cr[i].abs()));
-                    }
-                }
+        if state_silent {
+            let mut car_peak = 0.0f32;
+            for i in 0..frames {
+                car_peak = car_peak.max(cl[i].abs().max(cr[i].abs()));
             }
-            if mod_peak <= 1e-7 {
-                self.cur_mix = self.mix;
-                self.cur_level = self.level;
-                self.cur_sibilance = self.sibilance;
-                self.cur_formant_shift = self.formant_shift;
-                self.cur_bandwidth = self.bandwidth;
-                let dry = 1.0 - self.cur_mix;
-                if dry <= 1e-5 {
-                    ol[..frames].fill(0.0);
-                    or[..frames].fill(0.0);
-                } else {
+            let mod_peak = match modulator {
+                Some([ml, mr]) => {
+                    let mut peak = 0.0f32;
                     for i in 0..frames {
-                        ol[i] = cl[i] * dry;
-                        or[i] = cr[i] * dry;
+                        peak = peak.max(ml[i].abs().max(mr[i].abs()));
                     }
+                    peak
                 }
-                for k in 0..NUM_BANDS {
-                    self.mod_bp[k].reset();
-                    self.car_bp_l[k].reset();
-                    self.car_bp_r[k].reset();
-                    self.env[k] = 0.0;
+                None => car_peak,
+            };
+            if mod_peak <= 1e-8 && car_peak <= 1e-8 {
+                let ps = self.param_smooth;
+                let decay = (1.0 - ps).powi(frames as i32);
+                self.cur_formant_shift =
+                    self.formant_shift + (self.cur_formant_shift - self.formant_shift) * decay;
+                self.cur_bandwidth = self.bandwidth + (self.cur_bandwidth - self.bandwidth) * decay;
+                if (self.cur_formant_shift - self.cached_formant_shift).abs() > 1e-3
+                    || (self.cur_bandwidth - self.cached_bandwidth).abs() > 1e-3
+                {
+                    self.update_bands(self.cur_formant_shift, self.cur_bandwidth);
                 }
-                self.sib_hp.reset();
+                self.cur_level = self.level + (self.cur_level - self.level) * decay;
+                self.cur_sibilance = self.sibilance + (self.cur_sibilance - self.sibilance) * decay;
+                for i in 0..frames {
+                    self.cur_mix += (self.mix - self.cur_mix) * ps;
+                    let dry = 1.0 - self.cur_mix;
+                    ol[i] = cl[i] * dry;
+                    or[i] = cr[i] * dry;
+                }
                 return;
             }
         }
@@ -565,5 +584,198 @@ mod tests {
             peak, 0.0,
             "level=0.0 with sibilance=1.0 and mix=1.0 must output exact silence, got peak={peak}"
         );
+    }
+
+    #[test]
+    fn v01_dry_to_wet_matches_continuous_wet_reference_and_is_block_size_invariant() {
+        let sr = 48_000.0_f32;
+        let active_len = 8_192usize;
+        let dry_len = 96_000usize; // 2.0 s at 48 kHz
+        let reopen_len = 8_192usize;
+        let total = active_len + dry_len + reopen_len;
+
+        // Continuous stereo carrier across the entire run; modulator active, then silent during dry, then active again.
+        let car_l: Vec<f32> = (0..total)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.35 * (2.0 * PI * 180.0 * t).sin() + 0.25 * (2.0 * PI * 540.0 * t).sin()
+            })
+            .collect();
+        let car_r: Vec<f32> = (0..total)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.30 * (2.0 * PI * 220.0 * t).sin() + 0.25 * (2.0 * PI * 660.0 * t).sin()
+            })
+            .collect();
+        let mod_sig: Vec<f32> = (0..total)
+            .map(|i| {
+                if i >= active_len && i < active_len + dry_len {
+                    0.0
+                } else {
+                    let t = i as f32 / sr;
+                    0.6 * (2.0 * PI * 420.0 * t).sin() + 0.2 * (2.0 * PI * 5500.0 * t).sin()
+                }
+            })
+            .collect();
+
+        let run_case = |block_size: usize| -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+            let mut dut = Vocoder::new(sr);
+            let mut wet_ref = Vocoder::new(sr);
+            let ps = (1.0 - (-1.0 / (0.012 * sr)).exp()).clamp(1e-5, 1.0);
+            let mut ext_mix = 1.0_f32;
+            let mut target_mix = 1.0_f32;
+
+            let mut dut_l = vec![0.0_f32; total];
+            let mut dut_r = vec![0.0_f32; total];
+            let mut ref_l = vec![0.0_f32; total];
+            let mut ref_r = vec![0.0_f32; total];
+
+            let mut pos = 0usize;
+            while pos < total {
+                let next_boundary = if pos < active_len {
+                    active_len
+                } else if pos < active_len + dry_len {
+                    active_len + dry_len
+                } else {
+                    total
+                };
+                if pos == active_len {
+                    assert!(dut.set_parameter(PARAM_MIX, 0.0));
+                    target_mix = 0.0;
+                } else if pos == active_len + dry_len {
+                    assert!(dut.set_parameter(PARAM_MIX, 1.0));
+                    target_mix = 1.0;
+                }
+                let n = (next_boundary - pos).min(block_size);
+                dut.process_planar(
+                    [&car_l[pos..pos + n], &car_r[pos..pos + n]],
+                    Some([&mod_sig[pos..pos + n], &mod_sig[pos..pos + n]]),
+                    [&mut dut_l[pos..pos + n], &mut dut_r[pos..pos + n]],
+                );
+                wet_ref.process_planar(
+                    [&car_l[pos..pos + n], &car_r[pos..pos + n]],
+                    Some([&mod_sig[pos..pos + n], &mod_sig[pos..pos + n]]),
+                    [&mut ref_l[pos..pos + n], &mut ref_r[pos..pos + n]],
+                );
+                for i in pos..pos + n {
+                    ext_mix += (target_mix - ext_mix) * ps;
+                    let dry = 1.0 - ext_mix;
+                    ref_l[i] = car_l[i] * dry + ref_l[i] * ext_mix;
+                    ref_r[i] = car_r[i] * dry + ref_r[i] * ext_mix;
+                }
+                pos += n;
+            }
+            (dut_l, dut_r, ref_l, ref_r)
+        };
+
+        let (dut127_l, dut127_r, ref127_l, ref127_r) = run_case(127);
+        let (dut128_l, dut128_r, ref128_l, ref128_r) = run_case(128);
+
+        let reopen_start = active_len + dry_len;
+        let max_diff_127 = dut127_l[reopen_start..]
+            .iter()
+            .zip(&ref127_l[reopen_start..])
+            .chain(
+                dut127_r[reopen_start..]
+                    .iter()
+                    .zip(&ref127_r[reopen_start..]),
+            )
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        let max_diff_128 = dut128_l[reopen_start..]
+            .iter()
+            .zip(&ref128_l[reopen_start..])
+            .chain(
+                dut128_r[reopen_start..]
+                    .iter()
+                    .zip(&ref128_r[reopen_start..]),
+            )
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        let max_block_diff = dut127_l[reopen_start..]
+            .iter()
+            .zip(&dut128_l[reopen_start..])
+            .chain(
+                dut127_r[reopen_start..]
+                    .iter()
+                    .zip(&dut128_r[reopen_start..]),
+            )
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+
+        assert!(
+            max_diff_127 < 1e-5,
+            "127-frame dry->wet diverged from continuous wet reference: max_diff={max_diff_127}"
+        );
+        assert!(
+            max_diff_128 < 1e-5,
+            "128-frame dry->wet diverged from continuous wet reference: max_diff={max_diff_128}"
+        );
+        assert!(
+            max_block_diff < 1e-6,
+            "127 vs 128 block partition diverged: max_block_diff={max_block_diff}"
+        );
+    }
+
+    #[test]
+    fn v04_tail_samples_covers_resonator_and_release_ringdown() {
+        // Verify narrow 90 Hz / bw=0.3 at 48 kHz reports >= 16,710 frames.
+        let mut narrow = Vocoder::new(48_000.0);
+        assert!(narrow.set_parameter(PARAM_BANDWIDTH, 0.3));
+        narrow.reset();
+        assert!(
+            narrow.tail_samples() >= 16_710,
+            "expected tail_samples >= 16710 for bw=0.3 @ 48 kHz, got {}",
+            narrow.tail_samples()
+        );
+
+        let configs = [
+            (0.3_f32, 45.0_f32),
+            (1.0_f32, 45.0_f32),
+            (1.0_f32, 400.0_f32),
+        ];
+        for &sr in &[48_000.0_f32, 96_000.0_f32] {
+            for &(bw, rel_ms) in &configs {
+                let mut voc = Vocoder::new(sr);
+                assert!(voc.set_parameter(PARAM_BANDWIDTH, bw));
+                assert!(voc.set_parameter(PARAM_RELEASE_MS, rel_ms));
+                assert!(voc.set_parameter(PARAM_MIX, 1.0));
+                voc.reset();
+
+                let tail = voc.tail_samples();
+                assert!(tail <= (4.0 * sr).ceil() as usize);
+
+                // Excite for 0.5 s with 90 Hz carrier + modulator.
+                let excite = (0.5 * sr) as usize;
+                let sig: Vec<f32> = (0..excite)
+                    .map(|i| 0.8 * (2.0 * PI * 90.0 * i as f32 / sr).sin())
+                    .collect();
+                let mut ol = vec![0.0_f32; excite];
+                let mut or = vec![0.0_f32; excite];
+                voc.process_planar([&sig, &sig], Some([&sig, &sig]), [&mut ol, &mut or]);
+
+                // Feed zeros for tail + 4096 frames and verify every sample past `tail` is < 1e-4.
+                let drain = tail + 4096;
+                let zeros = vec![0.0_f32; drain];
+                let mut dl = vec![0.0_f32; drain];
+                let mut dr = vec![0.0_f32; drain];
+                for start in (0..drain).step_by(128) {
+                    let end = (start + 128).min(drain);
+                    voc.process_planar(
+                        [&zeros[start..end], &zeros[start..end]],
+                        Some([&zeros[start..end], &zeros[start..end]]),
+                        [&mut dl[start..end], &mut dr[start..end]],
+                    );
+                }
+                let max_past_tail = dl[tail..]
+                    .iter()
+                    .chain(&dr[tail..])
+                    .fold(0.0_f32, |m, &v| m.max(v.abs()));
+                assert!(
+                    max_past_tail < 1e-4,
+                    "sr={sr} bw={bw} rel={rel_ms}: sample past tail ({tail}) exceeded 1e-4: max={max_past_tail}"
+                );
+            }
+        }
     }
 }
