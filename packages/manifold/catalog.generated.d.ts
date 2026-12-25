@@ -1282,11 +1282,27 @@ export declare const PORT_CATALOG: {
     readonly outputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
+  readonly "spectral-features": {
+    readonly code: 194;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }];
+    readonly outputs: readonly [{ readonly name: "centroidHz"; readonly signal: "control" }, { readonly name: "spreadHz"; readonly signal: "control" }, { readonly name: "rolloffHz"; readonly signal: "control" }, { readonly name: "flatness"; readonly signal: "control" }, { readonly name: "flux"; readonly signal: "control" }, { readonly name: "valid"; readonly signal: "control" }, { readonly name: "tick"; readonly signal: "control" }, { readonly name: "crest"; readonly signal: "control" }, { readonly name: "novelty"; readonly signal: "control" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
   readonly "spectral-freeze": {
     readonly code: 179;
     readonly args: {  };
     readonly configuration: {  };
     readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "spectral-mask": {
+    readonly code: 195;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "audio"; readonly signal: "audio" }, { readonly name: "key"; readonly signal: "audio" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }];
     readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
   };
@@ -1431,6 +1447,15 @@ export declare const PORT_CATALOG: {
     readonly inputs: readonly [{ readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }, { readonly name: "parameter:9"; readonly signal: "control"; readonly parameter: 9 }, { readonly name: "parameter:10"; readonly signal: "control"; readonly parameter: 10 }];
     readonly outputs: readonly [{ readonly name: "midi"; readonly signal: "midi" }, { readonly name: "pitchCv"; readonly signal: "control" }, { readonly name: "gate"; readonly signal: "control" }];
     readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+  };
+  readonly "vented-reed": {
+    readonly code: 193;
+    readonly args: {  };
+    readonly configuration: {  };
+    readonly inputs: readonly [{ readonly name: "pitchHz"; readonly signal: "control" }, { readonly name: "gate"; readonly signal: "control" }, { readonly name: "blow"; readonly signal: "control" }, { readonly name: "register"; readonly signal: "control" }, { readonly name: "parameter:0"; readonly signal: "control"; readonly parameter: 0 }, { readonly name: "parameter:1"; readonly signal: "control"; readonly parameter: 1 }, { readonly name: "parameter:2"; readonly signal: "control"; readonly parameter: 2 }, { readonly name: "parameter:3"; readonly signal: "control"; readonly parameter: 3 }, { readonly name: "parameter:4"; readonly signal: "control"; readonly parameter: 4 }, { readonly name: "parameter:5"; readonly signal: "control"; readonly parameter: 5 }, { readonly name: "parameter:6"; readonly signal: "control"; readonly parameter: 6 }, { readonly name: "parameter:7"; readonly signal: "control"; readonly parameter: 7 }, { readonly name: "parameter:8"; readonly signal: "control"; readonly parameter: 8 }];
+    readonly outputs: readonly [{ readonly name: "out"; readonly signal: "audio" }];
+    readonly parameters: readonly { readonly id: number; readonly min: number; readonly max: number; readonly default: number; readonly discrete: boolean }[];
+    readonly capabilities: { readonly transfersLiveState: true };
   };
   readonly "vocoder": {
     readonly code: 150;

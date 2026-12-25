@@ -313,8 +313,12 @@ export const slewAudio: AuthorPrimitive<'slew-audio'>;
 export const slewControl: AuthorPrimitive<'slew-control'>;
 /** Manifold DSP primitive `spatial-panner`. Inputs: audio(audio). Outputs: audio(audio). Parameters: azimuth, elevation, distance, rolloff, airAbsorption, occlusion, doppler, binaural. */
 export const spatialPanner: AuthorPrimitive<'spatial-panner'>;
+/** Manifold DSP primitive `spectral-features`. Inputs: audio(audio). Outputs: centroidHz(control), spreadHz(control), rolloffHz(control), flatness(control), flux(control), valid(control), tick(control), crest(control), novelty(control). Parameters: minimumRms, rolloff, fluxThreshold. */
+export const spectralFeatures: AuthorPrimitive<'spectral-features'>;
 /** Manifold DSP primitive `spectral-freeze`. Inputs: audio(audio). Outputs: out(audio). Parameters: freeze, decay, tiltDb, mix. */
 export const spectralFreeze: AuthorPrimitive<'spectral-freeze'>;
+/** Manifold DSP primitive `spectral-mask`. Inputs: audio(audio), key(audio). Outputs: out(audio). Parameters: amount, strength, floorDb. */
+export const spectralMask: AuthorPrimitive<'spectral-mask'>;
 /** Manifold DSP primitive `spectral-smear`. Inputs: audio(audio), detectedHz(control), smearCv(control), morphCv(control). Outputs: out(audio). Parameters: smear, morph, loopMs, decay, mix, freeze. */
 export const spectralSmear: AuthorPrimitive<'spectral-smear'>;
 /** Manifold DSP primitive `spectrum-analyzer`. Inputs: audio(audio). Outputs: out(audio). Parameters: sensitivity, smoothing, floorDb. */
@@ -349,6 +353,8 @@ export const transientShaper: AuthorPrimitive<'transient-shaper'>;
 export const transportState: AuthorPrimitive<'transport-state'>;
 /** Manifold DSP primitive `turing-machine`. Outputs: midi(midi), pitchCv(control), gate(control). Parameters: play, lock, length, root, scale, baseOctave, rangeOct, division, …. */
 export const turingMachine: AuthorPrimitive<'turing-machine'>;
+/** Manifold DSP primitive `vented-reed`. Inputs: pitchHz(control), gate(control), blow(control), register(control). Outputs: out(audio). Parameters: freqHz, pressure, aperture, vent, cutoffHz, noise, attackMs, level, …. */
+export const ventedReed: AuthorPrimitive<'vented-reed'>;
 /** Manifold DSP primitive `vocoder`. Inputs: carrier(audio), modulator(audio). Outputs: out(audio). Parameters: formantShift, attackMs, releaseMs, bandwidth, sibilance, level, mix. */
 export const vocoder: AuthorPrimitive<'vocoder'>;
 /** Manifold DSP primitive `voice-allocator`. Inputs: midi(midi), level-1(control), level-2(control), level-3(control), level-4(control), level-5(control), level-6(control), level-7(control), level-8(control). Outputs: gate-1(control), note-1(control), pitch-1(control), velocity-1(control), gate-2(control), note-2(control), pitch-2(control), velocity-2(control), gate-3(control), note-3(control), pitch-3(control), velocity-3(control), gate-4(control), note-4(control), pitch-4(control), velocity-4(control), gate-5(control), note-5(control), pitch-5(control), velocity-5(control), gate-6(control), note-6(control), pitch-6(control), velocity-6(control), gate-7(control), note-7(control), pitch-7(control), velocity-7(control), gate-8(control), note-8(control), pitch-8(control), velocity-8(control), pressure-1(control), slide-1(control), pressure-2(control), slide-2(control), pressure-3(control), slide-3(control), pressure-4(control), slide-4(control), pressure-5(control), slide-5(control), pressure-6(control), slide-6(control), pressure-7(control), slide-7(control), pressure-8(control), slide-8(control). Parameters: bendRange, mpeMode, mpeBendRange. */

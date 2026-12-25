@@ -15630,6 +15630,93 @@ export const PORT_CATALOG = {
       }
     ]
   },
+  "spectral-features": {
+    "args": {},
+    "code": 194,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "centroidHz",
+        "signal": "control"
+      },
+      {
+        "name": "spreadHz",
+        "signal": "control"
+      },
+      {
+        "name": "rolloffHz",
+        "signal": "control"
+      },
+      {
+        "name": "flatness",
+        "signal": "control"
+      },
+      {
+        "name": "flux",
+        "signal": "control"
+      },
+      {
+        "name": "valid",
+        "signal": "control"
+      },
+      {
+        "name": "tick",
+        "signal": "control"
+      },
+      {
+        "name": "crest",
+        "signal": "control"
+      },
+      {
+        "name": "novelty",
+        "signal": "control"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 0.0001,
+        "discrete": false,
+        "id": 0,
+        "max": 1.0,
+        "min": 1e-6
+      },
+      {
+        "default": 0.85,
+        "discrete": false,
+        "id": 1,
+        "max": 1.0,
+        "min": 0.01
+      },
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 2,
+        "max": 4096.0,
+        "min": 0.001
+      }
+    ]
+  },
   "spectral-freeze": {
     "args": {},
     "code": 179,
@@ -15694,6 +15781,65 @@ export const PORT_CATALOG = {
         "id": 3,
         "max": 1.0,
         "min": 0.0
+      }
+    ]
+  },
+  "spectral-mask": {
+    "args": {},
+    "code": 195,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "audio",
+        "signal": "audio"
+      },
+      {
+        "name": "key",
+        "signal": "audio"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 1.0,
+        "discrete": false,
+        "id": 0,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 31.0,
+        "discrete": false,
+        "id": 1,
+        "max": 96.0,
+        "min": 0.0
+      },
+      {
+        "default": -60.0,
+        "discrete": false,
+        "id": 2,
+        "max": 0.0,
+        "min": -96.0
       }
     ]
   },
@@ -17277,6 +17423,148 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 10,
         "max": 2.0,
+        "min": 0.0
+      }
+    ]
+  },
+  "vented-reed": {
+    "args": {},
+    "capabilities": {
+      "transfersLiveState": true
+    },
+    "code": 193,
+    "configuration": {},
+    "inputs": [
+      {
+        "name": "pitchHz",
+        "signal": "control"
+      },
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "blow",
+        "signal": "control"
+      },
+      {
+        "name": "register",
+        "signal": "control"
+      },
+      {
+        "name": "parameter:0",
+        "parameter": 0,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:1",
+        "parameter": 1,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:2",
+        "parameter": 2,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "signal": "audio"
+      }
+    ],
+    "parameters": [
+      {
+        "default": 185.0,
+        "discrete": false,
+        "id": 0,
+        "max": 1200.0,
+        "min": 40.0
+      },
+      {
+        "default": 0.51,
+        "discrete": false,
+        "id": 1,
+        "max": 1.4,
+        "min": 0.0
+      },
+      {
+        "default": 0.56,
+        "discrete": false,
+        "id": 2,
+        "max": 0.78,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4000.0,
+        "discrete": false,
+        "id": 4,
+        "max": 10000.0,
+        "min": 1500.0
+      },
+      {
+        "default": 0.0005,
+        "discrete": false,
+        "id": 5,
+        "max": 0.02,
+        "min": 0.0
+      },
+      {
+        "default": 6.0,
+        "discrete": false,
+        "id": 6,
+        "max": 45.0,
+        "min": 1.0
+      },
+      {
+        "default": 0.32,
+        "discrete": false,
+        "id": 7,
+        "max": 0.8,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
+        "max": 1.0,
         "min": 0.0
       }
     ]

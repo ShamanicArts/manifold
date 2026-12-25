@@ -281,6 +281,8 @@ export interface NamedParameters {
   'bowed-string': 'freqHz' | 'bowForce' | 'bowVelocity' | 'bowPosition' | 'brightness' | 'bodyResonance' | 'vibratoRate' | 'vibratoDepth' | 'level';
   /** ringSec [0.3..12, def 3.4], damperSec [0.015..1, def 0.14], coupling [0..1, def 0.28], hardness [0..1, def 0.54], strikePosition [0.04..0.45, def 0.18], pedal [0..1, def 0], soft [0..1, def 0], level [0..1, def 0.65] */
   'hammer-bank': 'ringSec' | 'damperSec' | 'coupling' | 'hardness' | 'strikePosition' | 'pedal' | 'soft' | 'level';
+  /** freqHz [40..1200, def 185], pressure [0..1.4, def 0.51], aperture [0..0.78, def 0.56], vent [0..1, def 0], cutoffHz [1500..10000, def 4000], noise [0..0.02, def 0.0005], attackMs [1..45, def 6], level [0..0.8, def 0.32], hold [int 0..1, def 0] */
+  'vented-reed': 'freqHz' | 'pressure' | 'aperture' | 'vent' | 'cutoffHz' | 'noise' | 'attackMs' | 'level' | 'hold';
   /** pitchHz [30..800, def 110], decayS [0.04..4, def 0.45], pitchDrop [0..24, def 8], pitchDecayMs [5..300, def 45], strikePos [0..1, def 0.3], hardness [0..1, def 0.65], inharmonic [0..2, def 1], snareBuzz [0..1, def 0], level [0..1.5, def 0.7], trigger [int 0..1, def 0] */
   'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger';
   /** mode [int 0..3, def 0], rateHz [0.05..4000, def 110], chaos [0..1, def 0.65], stereoSpread [0..1, def 0.85], level [0..1.5, def 0.45] */
@@ -335,6 +337,10 @@ export interface NamedParameters {
   'delay-tap': 'delayMs' | 'mode' | 'smoothMs' | 'freeze' | 'mix';
   /** loopMs [1..500, def 40], speed [-2..4, def 1], freeze [int 0..1, def 0], crossfade [0.02..0.5, def 0.2], mix [0..1, def 1] */
   'micro-looper': 'loopMs' | 'speed' | 'freeze' | 'crossfade' | 'mix';
+  /** minimumRms [0.000001..1, def 0.0001], rolloff [0.01..1, def 0.85], fluxThreshold [0.001..4096, def 1] */
+  'spectral-features': 'minimumRms' | 'rolloff' | 'fluxThreshold';
+  /** amount [0..1, def 1], strength [0..96, def 31], floorDb [-96..0, def -60] */
+  'spectral-mask': 'amount' | 'strength' | 'floorDb';
   /** freeze [int 0..1, def 0], decay [0..0.995, def 0.85], tiltDb [-12..12, def 0], mix [0..1, def 1] */
   'spectral-freeze': 'freeze' | 'decay' | 'tiltDb' | 'mix';
 }
