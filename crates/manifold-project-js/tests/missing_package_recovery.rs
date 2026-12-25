@@ -391,3 +391,205 @@ fn mismatched_relinks_rejected_without_mutating_state_routing_or_lanes() {
     slot.relink(VELVET_BYTES, &packs, &registry, engine_version())
         .expect("valid relink must still succeed after rejected attempts");
 }
+
+fn patch_state_initial_params(state_json: &str, edits: &[(&str, f64)]) -> String {
+    let mut doc: Value = serde_json::from_str(state_json).expect("parse opaque state");
+    for &(path, val) in edits {
+        let ep = doc["endpoints"]
+            .as_array()
+            .expect("endpoints")
+            .iter()
+            .find(|e| e["path"].as_str() == Some(path))
+            .unwrap_or_else(|| panic!("missing endpoint {path}"));
+        let node_id = ep["nodeId"].as_u64().unwrap();
+        let param_id = ep["id"].as_u64().unwrap();
+        let mut updated = false;
+        for p in doc["signal"]["initialParameters"]
+            .as_array_mut()
+            .expect("initialParameters")
+        {
+            if p["nodeId"].as_u64() == Some(node_id) && p["id"].as_u64() == Some(param_id) {
+                p["value"] = serde_json::json!(val);
+                updated = true;
+            }
+        }
+        assert!(updated, "missing initialParameter for {path}");
+    }
+    serde_json::to_string(&doc).expect("serialize patched state")
+}
+
+fn extract_bound_lanes(
+    report: &manifold_project_js::automation_identity::ReconciliationReport,
+) -> Vec<(u32, Vec<(u64, f64)>)> {
+    report
+        .resolutions
+        .iter()
+        .map(|res| match res {
+            LaneResolution::Bound {
+                target_slot,
+                points,
+                ..
+            } => (*target_slot, points.clone()),
+            other => panic!("expected Bound lane on relink, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn dual_identical_label_siblings_reverse_relink_preserves_untouched_sibling() {
+    let registry = full_registry();
+    let packs = installed_packs();
+
+    // 1. Construct two unavailable sibling slots sharing identical packageId, packageVersion,
+    //    packageSha256, busLayout, and lane IDs/paths (identical display labels), but carrying
+    //    distinct slotIds, distinct routing, distinct opaque states, and distinct automation curves.
+    let rec_a = MissingPackageRecord::parse(MISSING_RECORD_BYTES).expect("parse sibling A");
+    let mut doc_b: Value = serde_json::from_slice(MISSING_RECORD_BYTES).expect("json sibling B");
+    doc_b["slotId"] = Value::String("bus-reverb:insert-2".into());
+    let state_b = patch_state_initial_params(
+        &rec_a.opaque_state_json,
+        &[
+            ("/outputLevel", 0.92),
+            ("/driveDb", 2.0),
+            ("/decaySec", 0.85),
+            ("/cutoffHz", 9600.0),
+        ],
+    );
+    doc_b["opaqueStateSha256"] = Value::String(sha256_hex(state_b.as_bytes()));
+    doc_b["opaqueStateJson"] = Value::String(state_b);
+    doc_b["routing"] = serde_json::json!([
+        {
+            "source": "track-vox:send-2",
+            "destination": "bus-reverb:insert-2:in",
+            "gainDb": -6.0
+        },
+        {
+            "source": "bus-reverb:insert-2:out",
+            "destination": "master:in",
+            "gainDb": -1.5
+        }
+    ]);
+    doc_b["automationLanes"][0]["points"] = serde_json::json!([[0, 9600.0], [1024, 3400.0]]);
+    doc_b["automationLanes"][1]["points"] = serde_json::json!([[0, 0.20], [1024, 0.72]]);
+    let rec_b =
+        MissingPackageRecord::parse(&serde_json::to_vec(&doc_b).unwrap()).expect("parse sibling B");
+
+    // Verify identical package labels + lane labels, distinct slot identity & opaque state.
+    assert_eq!(rec_a.package_id, rec_b.package_id);
+    assert_eq!(rec_a.package_version, rec_b.package_version);
+    assert_eq!(rec_a.package_sha256, rec_b.package_sha256);
+    assert_eq!(rec_a.bus_layout, rec_b.bus_layout);
+    assert_eq!(
+        rec_a.automation_lanes[0].lane_id,
+        rec_b.automation_lanes[0].lane_id
+    );
+    assert_ne!(rec_a.slot_id, rec_b.slot_id);
+    assert_ne!(rec_a.opaque_state_sha256, rec_b.opaque_state_sha256);
+
+    // Lossless save/reopen of both unavailable siblings.
+    let rec_a =
+        MissingPackageRecord::parse(&serde_json::to_vec(&rec_a.to_canonical_json()).unwrap())
+            .expect("reopen A");
+    let rec_b =
+        MissingPackageRecord::parse(&serde_json::to_vec(&rec_b.to_canonical_json()).unwrap())
+            .expect("reopen B");
+    let slot_a_before_bytes = serde_json::to_vec(&rec_a.to_canonical_json()).unwrap();
+
+    // Direct ground-truth references for A and B before relinking either slot.
+    let base_velvet =
+        ProjectPackage::parse_with_registry(VELVET_BYTES, &registry).expect("parse velvet");
+    let render_ref = |rec: &MissingPackageRecord| -> Vec<f32> {
+        let saved = base_velvet
+            .save_with_state(rec.opaque_state_json.as_bytes())
+            .expect("save direct ref");
+        let pkg = ProjectPackage::parse_with_registry(&saved, &registry).expect("parse direct ref");
+        let lanes: Vec<(u32, &[(u64, f64)])> = rec
+            .automation_lanes
+            .iter()
+            .map(|l| (l.saved_slot, l.points.as_slice()))
+            .collect();
+        render_automated(&pkg, &lanes, 32)
+    };
+    let ref_pcm_a = render_ref(&rec_a);
+    let ref_pcm_b = render_ref(&rec_b);
+    let ref_sha_a = pcm_sha256(&ref_pcm_a);
+    let ref_sha_b = pcm_sha256(&ref_pcm_b);
+    assert!(rms(&ref_pcm_a) > 1e-2 && rms(&ref_pcm_b) > 1e-2);
+    assert_ne!(
+        ref_sha_a, ref_sha_b,
+        "siblings A and B must render audibly distinct PCM"
+    );
+
+    let mut slot_a = MissingPackageSlot::from_record(rec_a.clone());
+    let mut slot_b = MissingPackageSlot::from_record(rec_b.clone());
+
+    // 2. Relink Sibling B FIRST (reverse order): must restore B's exact state/routing/PCM
+    //    while Sibling A remains Unavailable and bit-for-bit untouched.
+    let recovered_b = slot_b
+        .relink(VELVET_BYTES, &packs, &registry, engine_version())
+        .expect("reverse-order relink of sibling B must succeed");
+    assert_eq!(recovered_b.slot_id, "bus-reverb:insert-2");
+    assert_eq!(recovered_b.routing, rec_b.routing);
+    let lanes_b = extract_bound_lanes(&recovered_b.automation_report);
+    let slices_b: Vec<(u32, &[(u64, f64)])> =
+        lanes_b.iter().map(|(s, p)| (*s, p.as_slice())).collect();
+    let rec_pcm_b = render_automated(&recovered_b.package, &slices_b, 32);
+    assert_eq!(pcm_sha256(&rec_pcm_b), ref_sha_b);
+
+    // Sibling A MUST still be Unavailable with byte-identical canonical state/routing/lanes!
+    let untouched_a = slot_a
+        .record()
+        .expect("sibling A must remain Unavailable after sibling B is relinked");
+    assert_eq!(
+        serde_json::to_vec(&untouched_a.to_canonical_json()).unwrap(),
+        slot_a_before_bytes,
+        "relinking sibling B must leave sibling A bit-for-bit untouched"
+    );
+
+    // 3. Negative controls mid-recovery:
+    //    - Wrong package offered to Sibling A fails closed without mutating A.
+    //    - Re-relinking already-recovered Sibling B returns AlreadyRecovered without touching A.
+    assert!(matches!(
+        slot_a.relink(KOTO_BYTES, &packs, &registry, engine_version()),
+        Err(MissingPackageError::PackageIdMismatch { .. })
+    ));
+    assert!(matches!(
+        slot_b.relink(VELVET_BYTES, &packs, &registry, engine_version()),
+        Err(MissingPackageError::AlreadyRecovered)
+    ));
+    assert_eq!(
+        serde_json::to_vec(&slot_a.record().unwrap().to_canonical_json()).unwrap(),
+        slot_a_before_bytes,
+        "negative relink attempts must leave untouched sibling A bit-for-bit intact"
+    );
+
+    // 4. Now relink Sibling A: must restore A's exact routing/state/PCM bit-for-bit and
+    //    remain distinct from Sibling B.
+    let recovered_a = slot_a
+        .relink(VELVET_BYTES, &packs, &registry, engine_version())
+        .expect("subsequent relink of sibling A must succeed");
+    assert_eq!(recovered_a.slot_id, "bus-reverb:insert-1");
+    assert_eq!(recovered_a.routing, rec_a.routing);
+    let lanes_a = extract_bound_lanes(&recovered_a.automation_report);
+    let slices_a: Vec<(u32, &[(u64, f64)])> =
+        lanes_a.iter().map(|(s, p)| (*s, p.as_slice())).collect();
+    let rec_pcm_a = render_automated(&recovered_a.package, &slices_a, 32);
+    let max_diff_a = ref_pcm_a
+        .iter()
+        .zip(&rec_pcm_a)
+        .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()));
+    let max_diff_b = ref_pcm_b
+        .iter()
+        .zip(&rec_pcm_b)
+        .fold(0.0f32, |acc, (&x, &y)| acc.max((x - y).abs()));
+    assert_eq!(max_diff_a, 0.0);
+    assert_eq!(max_diff_b, 0.0);
+    assert_eq!(pcm_sha256(&rec_pcm_a), ref_sha_a);
+    assert_ne!(pcm_sha256(&rec_pcm_a), pcm_sha256(&rec_pcm_b));
+
+    println!(
+        "[#56-verify-dual-siblings] PASS velvet_sha={} record_sha={} | reverse_order=B_then_A | sha_b={ref_sha_b} sha_a={ref_sha_a} | max_diff_a={max_diff_a:.1} max_diff_b={max_diff_b:.1} | sibling_a_preserved_exact=true",
+        sha256_hex(VELVET_BYTES),
+        sha256_hex(MISSING_RECORD_BYTES)
+    );
+}
