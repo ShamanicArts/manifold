@@ -179,6 +179,8 @@ pub struct SampleRegion {
     unison_gain: f32,
     reverse: bool,
     one_shot: bool,
+    ping_pong: bool,
+    bounce_flipped: [bool; 8],
     play_start: f32,
     loop_start: f32,
     loop_end: f32,
@@ -207,6 +209,8 @@ impl SampleRegion {
             unison_gain: 1.0,
             reverse: false,
             one_shot: false,
+            ping_pong: false,
+            bounce_flipped: [false; 8],
             play_start: 0.0,
             loop_start: 0.0,
             loop_end: 1.0,
@@ -232,6 +236,7 @@ impl SampleRegion {
         self.position = 0.0;
         self.unison_positions.fill(0.0);
         self.unison_active.fill(false);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
         self.playing = false;
     }
@@ -250,6 +255,7 @@ impl SampleRegion {
         self.position = 0.0;
         self.unison_positions.fill(0.0);
         self.unison_active.fill(false);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
         self.playing = false;
     }
@@ -261,6 +267,7 @@ impl SampleRegion {
         self.position = 0.0;
         self.unison_positions.fill(0.0);
         self.unison_active.fill(false);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
     }
 
@@ -271,6 +278,7 @@ impl SampleRegion {
         self.position = 0.0;
         self.unison_positions.fill(0.0);
         self.unison_active.fill(false);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
         RetiredStereo { stereo: old }
     }
@@ -297,6 +305,7 @@ impl SampleRegion {
             9 => self.unison as f32,
             10 => self.detune_cents,
             11 => self.spread,
+            12 => self.ping_pong as u32 as f32,
             _ => return None,
         })
     }
@@ -307,7 +316,7 @@ impl SampleRegion {
         if self.output_rate != old.output_rate {
             return false;
         }
-        let targets: [f32; 12] =
+        let targets: [f32; 13] =
             std::array::from_fn(|id| self.target_parameter(id as u32).unwrap());
         std::mem::swap(self, old);
         for (id, value) in targets.into_iter().enumerate() {
@@ -324,7 +333,7 @@ impl SampleRegion {
             return false;
         }
         match id {
-            0 => self.speed = value.clamp(0.0, 8.0),
+            0 => self.speed = value.clamp(0.0625, 16.0),
             1 => self.reverse = value >= 0.5,
             2 => self.one_shot = value >= 0.5,
             3 => self.play_start = value.clamp(0.0, 1.0),
@@ -339,6 +348,7 @@ impl SampleRegion {
                 for voice in self.unison..count {
                     self.unison_positions[voice - 1] = self.position;
                     self.unison_active[voice] = self.playing;
+                    self.bounce_flipped[voice] = self.bounce_flipped[0];
                     self.unison_voice_gains[voice] = 0.0;
                 }
                 self.unison = count;
@@ -348,6 +358,13 @@ impl SampleRegion {
             }
             10 => self.detune_cents = value.clamp(0.0, 100.0),
             11 => self.spread = value.clamp(0.0, 1.0),
+            12 => {
+                let enabled = value >= 0.5;
+                self.ping_pong = enabled;
+                if !enabled {
+                    self.bounce_flipped.fill(false);
+                }
+            }
             _ => return false,
         }
         if (9..=11).contains(&id) {
@@ -435,6 +452,7 @@ impl SampleRegion {
         self.position = 0.0;
         self.unison_positions.fill(0.0);
         self.unison_active.fill(false);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
         self.playing = false;
     }
@@ -458,6 +476,7 @@ impl SampleRegion {
         self.unison_positions.fill(self.position);
         self.unison_active.fill(false);
         self.unison_active[..self.unison].fill(true);
+        self.bounce_flipped.fill(false);
         self.reset_unison_voice_gains();
         self.playing = true;
     }
@@ -507,12 +526,48 @@ impl SampleRegion {
         self.lerp_frames(first, second, frac)
     }
 
-    fn render_voice(&self, mut position: f64, increment: f64) -> ([f32; 2], f64, bool) {
+    fn render_voice(
+        &self,
+        mut position: f64,
+        increment: f64,
+        bounce_flipped: bool,
+    ) -> ([f32; 2], f64, bool, bool) {
         let frames = self.stereo.len() / 2;
         let region_start = ((frames - 1) as f64 * self.loop_start as f64).floor() as usize;
         let region_end = ((frames - 1) as f64 * self.loop_end as f64).floor() as usize;
         if region_start >= region_end {
-            return ([0.0; 2], position, false);
+            return ([0.0; 2], position, false, bounce_flipped);
+        }
+        if self.ping_pong && !self.one_shot {
+            let start = region_start as f64;
+            let end = region_end as f64;
+            let span = end - start;
+            let two_span = 2.0 * span;
+            position = position.clamp(0.0, end);
+            let output = self.read_in_region(position, region_start, region_end, false);
+            let dir_rev = self.reverse ^ bounce_flipped;
+            position += if dir_rev { -increment } else { increment };
+            let mut next_dir_rev = dir_rev;
+            if !dir_rev && position > end {
+                let d = (position - start).rem_euclid(two_span);
+                if d <= span {
+                    position = start + d;
+                    next_dir_rev = false;
+                } else {
+                    position = start + (two_span - d);
+                    next_dir_rev = true;
+                }
+            } else if dir_rev && position < start {
+                let d = (start - position).rem_euclid(two_span);
+                if d <= span {
+                    position = start + d;
+                    next_dir_rev = false;
+                } else {
+                    position = start + (two_span - d);
+                    next_dir_rev = true;
+                }
+            }
+            return (output, position, true, next_dir_rev ^ self.reverse);
         }
         let upper_bound = if self.one_shot {
             (frames - 1) as f64
@@ -578,7 +633,7 @@ impl SampleRegion {
             position = (region_start + fade) as f64
                 + (position - (region_end + 1) as f64).rem_euclid(period);
         }
-        (output, position, active)
+        (output, position, active, false)
     }
 
     pub fn process_sample(&mut self) -> [f32; 2] {
@@ -587,9 +642,11 @@ impl SampleRegion {
         }
         let base_increment = self.speed as f64 * self.source_rate as f64 / self.output_rate as f64;
         if self.unison == 1 {
-            let (output, position, active) = self.render_voice(self.position, base_increment);
+            let (output, position, active, flipped) =
+                self.render_voice(self.position, base_increment, self.bounce_flipped[0]);
             self.position = position;
             self.playing = active;
+            self.bounce_flipped[0] = flipped;
             // The original SampleRegionPlaybackNode applies equal-power center
             // pan even with one voice, before its contributor normalization.
             return [
@@ -612,14 +669,18 @@ impl SampleRegion {
             } else {
                 self.unison_positions[voice - 1]
             };
-            let (sample, next_position, active) =
-                self.render_voice(old_position, base_increment * self.speed_multipliers[voice]);
+            let (sample, next_position, active, flipped) = self.render_voice(
+                old_position,
+                base_increment * self.speed_multipliers[voice],
+                self.bounce_flipped[voice],
+            );
             if voice == 0 {
                 self.position = next_position;
             } else {
                 self.unison_positions[voice - 1] = next_position;
             }
             self.unison_active[voice] = active;
+            self.bounce_flipped[voice] = flipped;
             let voice_gain = self.unison_voice_gains[voice];
             mixed[0] += sample[0] * self.pan_gains[voice][0] * voice_gain;
             mixed[1] += sample[1] * self.pan_gains[voice][1] * voice_gain;
@@ -846,5 +907,137 @@ mod tests {
                 "full-sample 0.5x step {idx}: got {a}, expected {b}"
             );
         }
+    }
+
+    #[test]
+    fn wide_speed_clamps_and_advances_at_exact_rates() {
+        let frames = 256usize;
+        let pcm: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let v = i as f32;
+                [v, v]
+            })
+            .collect();
+        let center = std::f32::consts::FRAC_1_SQRT_2;
+
+        // Slow extreme: 0.0625x (clamped from below too)
+        let mut slow = SampleRegion::new(48_000.0);
+        assert!(slow.load_stereo(pcm.clone(), 48_000.0));
+        assert!(slow.set_parameter(0, 0.001));
+        assert_eq!(slow.target_parameter(0), Some(0.0625));
+        slow.trigger();
+        for step in 0..32 {
+            let s = slow.process_sample();
+            assert!(s[0].is_finite() && s[1].is_finite());
+            let expected = (step as f32 * 0.0625) * center;
+            assert!(
+                (s[0] - expected).abs() < 1e-4,
+                "0.0625x step {step}: got {}, expected {expected}",
+                s[0]
+            );
+        }
+
+        // Fast extreme: 16.0x (clamped from above too)
+        let mut fast = SampleRegion::new(48_000.0);
+        assert!(fast.load_stereo(pcm, 48_000.0));
+        assert!(fast.set_parameter(0, 64.0));
+        assert_eq!(fast.target_parameter(0), Some(16.0));
+        fast.trigger();
+        for step in 0..16 {
+            let s = fast.process_sample();
+            assert!(s[0].is_finite() && s[1].is_finite());
+            let expected = (step as f32 * 16.0) * center;
+            assert!(
+                (s[0] - expected).abs() < 1e-3,
+                "16.0x step {step}: got {}, expected {expected}",
+                s[0]
+            );
+        }
+    }
+
+    #[test]
+    fn ping_pong_bounces_smoothly_like_triangle_wave_across_block_sizes() {
+        // Linear ramp 0.0 ..= 1.0 over 32 frames (span = 31)
+        let frames = 32usize;
+        let pcm: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let v = i as f32 / (frames - 1) as f32;
+                [v, v]
+            })
+            .collect();
+        let center = std::f32::consts::FRAC_1_SQRT_2;
+
+        // 1. Exact integer-step triangle wave at speed = 1.0: 0, 1, ..., 31, 30, ..., 1, 0, 1, ...
+        let mut player = SampleRegion::new(8_000.0);
+        assert!(player.load_stereo(pcm.clone(), 8_000.0));
+        assert!(player.set_parameter(12, 1.0)); // pingPong = on
+        assert_eq!(player.target_parameter(12), Some(1.0));
+        player.trigger();
+        let seq: Vec<f32> = (0..130)
+            .map(|_| player.process_sample()[0] / center * (frames - 1) as f32)
+            .collect();
+        for (i, &val) in seq.iter().enumerate() {
+            let cycle = i % 62;
+            let expected = if cycle <= 31 {
+                cycle as f32
+            } else {
+                (62 - cycle) as f32
+            };
+            assert!(
+                (val - expected).abs() < 1e-4,
+                "pingPong 1.0x step {i}: got {val}, expected {expected}"
+            );
+        }
+
+        // 2. Smooth triangle-wave continuity across fractional/fast speeds and block sizes 17, 64, 128
+        for speed in [0.7f32, 1.35, 3.25, 16.0] {
+            let mut full_seq = Vec::new();
+            for block_size in [17usize, 64, 128] {
+                let mut p = SampleRegion::new(48_000.0);
+                assert!(p.load_stereo(pcm.clone(), 48_000.0));
+                assert!(p.set_parameter(0, speed));
+                assert!(p.set_parameter(12, 1.0));
+                p.trigger();
+
+                let mut out = Vec::with_capacity(block_size * 4);
+                for _ in 0..4 {
+                    for _ in 0..block_size {
+                        let s = p.process_sample();
+                        assert!(s[0].is_finite() && s[1].is_finite());
+                        out.push(s[0] / center);
+                    }
+                }
+                let max_step = out
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0f32, f32::max);
+                let expected_max_step = speed / (frames - 1) as f32 + 1e-4;
+                assert!(
+                    max_step <= expected_max_step,
+                    "pingPong speed={speed} block={block_size} had discontinuity: max_step={max_step} > {expected_max_step}"
+                );
+                if block_size == 17 {
+                    full_seq = out;
+                } else {
+                    // Block size must never alter sample-accurate playback trajectory
+                    for (idx, (&a, &b)) in full_seq.iter().zip(out.iter()).enumerate() {
+                        assert!(
+                            (a - b).abs() < 1e-6,
+                            "pingPong speed={speed} diverged across block sizes at {idx}: {a} vs {b}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Turning pingPong off or resetting restores forward direction cleanly
+        player.set_parameter(12, 0.0);
+        player.reset();
+        player.trigger();
+        let wrap_seq: Vec<f32> = (0..35)
+            .map(|_| player.process_sample()[0] / center * (frames - 1) as f32)
+            .collect();
+        assert!((wrap_seq[31] - 31.0).abs() < 1e-4);
+        assert!(wrap_seq[32].abs() < 1e-4, "pingPong=0 must wrap back to 0");
     }
 }
