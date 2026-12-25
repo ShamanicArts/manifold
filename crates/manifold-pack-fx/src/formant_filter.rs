@@ -182,6 +182,33 @@ impl FormantFilter {
         set_value(&mut self.target, id, value)
     }
 
+    /// Copy live formant filter, shaper, and level-matching state with zero allocation.
+    pub fn transfer_state_from(&mut self, previous: &Self) {
+        if self.sample_rate != previous.sample_rate {
+            return;
+        }
+        self.target = previous.target;
+        self.current = previous.current;
+        self.bands = previous.bands;
+        self.states = previous.states;
+        self.shapers = previous.shapers;
+        self.makeup = previous.makeup;
+        self.level_in = previous.level_in;
+        self.level_out = previous.level_out;
+        self.gain = previous.gain;
+        self.ctrl_count = previous.ctrl_count;
+        self.in_pow_acc = previous.in_pow_acc;
+        self.out_pow_acc = previous.out_pow_acc;
+        self.gain_step = previous.gain_step;
+        self.mix_ramp = previous.mix_ramp;
+        self.mix_step = previous.mix_step;
+        self.gate = previous.gate;
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        self.target[4] <= 1.0e-4 && self.current[4] <= 1.0e-4
+    }
+
     fn retune(&mut self) {
         let [vowel, shift, q, _, _] = self.current;
         let low = vowel.clamp(0.0, 4.0) as usize;

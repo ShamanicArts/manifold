@@ -123,6 +123,24 @@ impl Splicer {
         self.placed = false;
     }
 
+    /// Copy splicer history and head positions from another instance with zero allocation.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        if self.coarse.len() != other.coarse.len() || self.decimation != other.decimation {
+            return;
+        }
+        self.coarse.copy_from_slice(&other.coarse);
+        self.coarse_write = other.coarse_write;
+        self.partial = other.partial;
+        self.partial_count = other.partial_count;
+        self.lead = other.lead;
+        self.previous = other.previous;
+        self.age = other.age;
+        self.fade = other.fade;
+        self.fade_step = other.fade_step;
+        self.match_quality = other.match_quality;
+        self.placed = other.placed;
+    }
+
     /// Record the mono sum of the sample about to be written to the rings.
     #[inline(always)]
     pub fn feed(&mut self, mono: f32) {
@@ -394,6 +412,14 @@ impl BandLimiter {
     pub fn reset(&mut self) {
         for stage in &mut self.stages {
             stage.1 = [[0.0; 2]; 2];
+        }
+    }
+
+    /// Copy band-limiter filter coefficients and states from another instance with zero allocation.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        if self.sample_rate == other.sample_rate {
+            self.ratio = other.ratio;
+            self.stages = other.stages;
         }
     }
 

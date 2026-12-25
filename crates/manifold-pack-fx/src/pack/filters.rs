@@ -4,31 +4,94 @@ use manifold_node::{
 };
 
 use super::{
-    LIVE_STATE_CAPABILITIES, LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, param, sibling,
+    LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, STEREO_CAPABILITIES, param, sibling,
     tail_for_seconds,
 };
 
-struct FormantFilterNode(crate::formant_filter::FormantFilter);
+struct FormantFilterNode {
+    inner: crate::formant_filter::FormantFilter,
+    inner_r: crate::formant_filter::FormantFilter,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
 impl CustomNode for FormantFilterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        if !self.stereo_split_active {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        if self.inner.is_bypassed() && self.inner_r.is_bypassed() {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.inner.reset();
+            self.inner_r.reset();
+            self.stereo_split_active = self.stereo_mask != 0;
+            return;
+        }
+        let cap = self.scratch_l.len().min(self.scratch_r.len());
+        let mut off = 0;
+        while off < frames {
+            let n = (frames - off).min(cap);
+            let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            self.inner
+                .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+            self.inner_r
+                .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+            off += n;
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
 }
 
@@ -37,16 +100,25 @@ impl CustomNodeFactory for FormantFilterFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
     }
+    fn capabilities(&self) -> NodeCapabilities {
+        STEREO_CAPABILITIES
+    }
     fn prepare(
         &self,
         config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(FormantFilterNode(
-            crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(FormantFilterNode {
+            inner: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+            inner_r: crate::formant_filter::FormantFilter::new(sr, crate::formant_filter::DEFAULTS),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
     }
 }
 
@@ -357,7 +429,7 @@ pub fn analog_filter_factory() -> AnalogFilterFactory {
         inputs: vec![CustomPortSpec::audio("audio"), CustomPortSpec::audio("fm")],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "topology", 0.0_f32, 3.0_f32, 0.0_f32, true),
+            param(0, "topology", 0.0_f32, 7.0_f32, 0.0_f32, true),
             param(1, "cutoffHz", 20.0_f32, 20000.0_f32, 1200.0_f32, false),
             param(2, "resonance", 0.0_f32, 1.05_f32, 0.35_f32, false),
             param(3, "driveDb", 0.0_f32, 24.0_f32, 0.0_f32, false),
@@ -369,7 +441,15 @@ pub fn analog_filter_factory() -> AnalogFilterFactory {
     })
 }
 
-struct ModalBankNode(crate::modal_bank::ModalBank, u32);
+struct ModalBankNode {
+    inner: crate::modal_bank::ModalBank,
+    inner_r: crate::modal_bank::ModalBank,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    tail: u32,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
 impl CustomNode for ModalBankNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let Some(input) = ctx.input_audio(0) else {
@@ -378,25 +458,99 @@ impl CustomNode for ModalBankNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(input, output);
+        if !self.stereo_split_active {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        if self.inner.is_bypassed() && self.inner_r.is_bypassed() {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.inner.reset();
+            self.inner_r.reset();
+            self.stereo_split_active = self.stereo_mask != 0;
+            return;
+        }
+        let cap = self.scratch_l.len().min(self.scratch_r.len());
+        let mut off = 0;
+        while off < frames {
+            let n = (frames - off).min(cap);
+            let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            self.inner
+                .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+            self.inner_r
+                .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+            off += n;
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.tail)
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, _meta: &[f32], data: &[f32]) -> bool {
-        slot == 0 && kind == manifold_node::resource::MODAL_TABLE && self.0.set_custom_modes(data)
+        if slot != 0 || kind != manifold_node::resource::MODAL_TABLE {
+            return false;
+        }
+        let ok = self.inner.set_custom_modes(data);
+        if ok {
+            let _ = self.inner_r.set_custom_modes(data);
+        }
+        ok
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        if !self.inner.transfer_state_from(&prev.inner) {
+            return false;
+        }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
+        self.stereo_split_active = prev.stereo_split_active;
+        true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
@@ -409,7 +563,7 @@ impl CustomNodeFactory for ModalBankFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        LIVE_STATE_STEREO_CAPABILITIES
     }
     fn prepare(
         &self,
@@ -417,11 +571,17 @@ impl CustomNodeFactory for ModalBankFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(ModalBankNode(
-            crate::modal_bank::ModalBank::new(sr, crate::modal_bank::DEFAULTS),
-            tail_for_seconds(sr, 6.0),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(ModalBankNode {
+            inner: crate::modal_bank::ModalBank::new(sr, crate::modal_bank::DEFAULTS),
+            inner_r: crate::modal_bank::ModalBank::new(sr, crate::modal_bank::DEFAULTS),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 6.0),
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
     }
 }
 
@@ -534,5 +694,308 @@ mod analog_filter_stereo_tests {
                 "AnalogFilter oversample={os}x clicked on stereo reconverge: max |L-R|={max_lr_diff}"
             );
         }
+    }
+
+    #[test]
+    fn analog_filter_creative_topologies_stereo_first_split_and_reconverge_stay_continuous() {
+        let factory = analog_filter_factory();
+        assert_eq!(factory.spec().parameters[0].max, 7.0);
+        assert!(factory.capabilities().supports_stereo_params);
+
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 260.0 * i as f32 / sr).sin())
+            .collect();
+        let zero = [0.0_f32; 128];
+
+        for topo in [4.0_f32, 5.0, 6.0, 7.0] {
+            for os in [1.0_f64, 2.0] {
+                let config = CustomNodeConfig::new().with("oversample", os);
+                let mut node = factory.prepare(&config, sr, 256).unwrap();
+                assert!(node.set_parameter(0, topo));
+                assert!(node.set_parameter(1, 500.0));
+                assert!(node.set_parameter(2, 0.75));
+                assert!(node.set_parameter(5, 0.25));
+
+                let mut out_l = [0.0_f32; 128];
+                let mut out_r = [0.0_f32; 128];
+                for _ in 0..16 {
+                    run_block(
+                        node.as_mut(),
+                        &tone,
+                        &tone,
+                        &zero,
+                        &zero,
+                        &mut out_l,
+                        &mut out_r,
+                    );
+                }
+
+                // First stereo split must preserve R history (no dropout at sample 0) and diverge L vs R.
+                assert!(node.set_parameter_stereo(1, 500.0, 900.0));
+                run_block(
+                    node.as_mut(),
+                    &tone,
+                    &tone,
+                    &zero,
+                    &zero,
+                    &mut out_l,
+                    &mut out_r,
+                );
+                assert!(
+                    (out_l[0] - out_r[0]).abs() < 2e-2,
+                    "AnalogFilter topo={topo} os={os}x jumped on first split: L={} R={}",
+                    out_l[0],
+                    out_r[0]
+                );
+                for _ in 0..16 {
+                    run_block(
+                        node.as_mut(),
+                        &tone,
+                        &tone,
+                        &zero,
+                        &zero,
+                        &mut out_l,
+                        &mut out_r,
+                    );
+                }
+                let mut split_diff = 0.0_f32;
+                for i in 0..128 {
+                    split_diff = split_diff.max((out_l[i] - out_r[i]).abs());
+                }
+                assert!(
+                    split_diff > 1e-2,
+                    "AnalogFilter topo={topo} os={os}x failed to diverge L vs R: diff={split_diff}"
+                );
+
+                // Reconverge via a non-phase-drifting parameter (fmDepth with silent FM) -> max |L - R| < 1e-4.
+                let mut node2 = factory.prepare(&config, sr, 256).unwrap();
+                assert!(node2.set_parameter(0, topo));
+                assert!(node2.set_parameter(1, 500.0));
+                assert!(node2.set_parameter(2, 0.75));
+                for _ in 0..16 {
+                    run_block(
+                        node2.as_mut(),
+                        &tone,
+                        &tone,
+                        &zero,
+                        &zero,
+                        &mut out_l,
+                        &mut out_r,
+                    );
+                }
+                assert!(node2.set_parameter_stereo(6, 0.1, 0.2));
+                for _ in 0..16 {
+                    run_block(
+                        node2.as_mut(),
+                        &tone,
+                        &tone,
+                        &zero,
+                        &zero,
+                        &mut out_l,
+                        &mut out_r,
+                    );
+                }
+                assert!(node2.set_parameter_stereo(6, 0.0, 0.0));
+                let mut max_lr_diff = 0.0_f32;
+                for _ in 0..4 {
+                    run_block(
+                        node2.as_mut(),
+                        &tone,
+                        &tone,
+                        &zero,
+                        &zero,
+                        &mut out_l,
+                        &mut out_r,
+                    );
+                    for i in 0..128 {
+                        max_lr_diff = max_lr_diff.max((out_l[i] - out_r[i]).abs());
+                    }
+                }
+                assert!(
+                    max_lr_diff < 1e-4,
+                    "AnalogFilter topo={topo} os={os}x clicked on stereo reconverge: max |L-R|={max_lr_diff}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn formant_filter_and_modal_bank_stereo_params_diverge_preserve_first_split_and_mirror_resource()
+     {
+        let sr = 48_000.0;
+        let saw: Vec<f32> = (0..128)
+            .map(|i| 0.3 * (2.0 * (220.0 * i as f32 / sr).fract() - 1.0))
+            .collect();
+        let zero = [0.0_f32; 128];
+
+        // 1) FormantFilter
+        let ff_factory = formant_filter_factory();
+        assert!(ff_factory.capabilities().supports_stereo_params);
+        let mut ff = ff_factory
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        for _ in 0..16 {
+            run_block(
+                ff.as_mut(),
+                &saw,
+                &saw,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+        }
+        assert!(ff.set_parameter_stereo(0, 0.0, 2.5)); // vowel L=A, R=I/O
+        run_block(
+            ff.as_mut(),
+            &saw,
+            &saw,
+            &zero,
+            &zero,
+            &mut out_l,
+            &mut out_r,
+        );
+        assert!(
+            (out_l[0] - out_r[0]).abs() < 1e-3,
+            "FormantFilter jumped on first stereo split: L={} R={}",
+            out_l[0],
+            out_r[0]
+        );
+        for _ in 0..16 {
+            run_block(
+                ff.as_mut(),
+                &saw,
+                &saw,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+        }
+        let mut ff_diff = 0.0_f32;
+        for i in 0..128 {
+            ff_diff = ff_diff.max((out_l[i] - out_r[i]).abs());
+        }
+        assert!(
+            ff_diff > 1e-2,
+            "FormantFilter stereo split did not diverge: {ff_diff}"
+        );
+        assert!(ff.set_parameter_stereo(0, 0.0, 0.0));
+        let mut prev_r = out_r[127];
+        let mut ff_max_step = 0.0_f32;
+        // Allow the 60 ms level-match AGC to settle completely back together (~420 ms = 7 tau).
+        for blk in 0..160 {
+            run_block(
+                ff.as_mut(),
+                &saw,
+                &saw,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+            if blk < 4 {
+                for &s in &out_r {
+                    ff_max_step = ff_max_step.max((s - prev_r).abs());
+                    prev_r = s;
+                }
+            }
+        }
+        assert!(
+            ff_max_step < 0.35,
+            "FormantFilter clicked on stereo reconverge: max_step={ff_max_step}"
+        );
+        let mut ff_reconv = 0.0_f32;
+        for i in 0..128 {
+            ff_reconv = ff_reconv.max((out_l[i] - out_r[i]).abs());
+        }
+        assert!(
+            ff_reconv < 1e-3,
+            "FormantFilter failed to reconverge cleanly: diff={ff_reconv}"
+        );
+
+        // 2) ModalBank (including custom MODAL_TABLE mirrored to both inner & inner_r)
+        let mb_factory = modal_bank_factory();
+        assert!(mb_factory.capabilities().supports_stereo_params);
+        assert!(mb_factory.capabilities().transfers_live_state);
+        let mut mb = mb_factory
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+        assert!(mb.set_parameter(6, 0.0)); // mono spread so L == R before split
+        for _ in 0..16 {
+            run_block(
+                mb.as_mut(),
+                &saw,
+                &saw,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+        }
+        assert!(mb.set_parameter_stereo(1, 220.0, 440.0)); // freqHz split
+        run_block(
+            mb.as_mut(),
+            &saw,
+            &saw,
+            &zero,
+            &zero,
+            &mut out_l,
+            &mut out_r,
+        );
+        assert!(
+            (out_l[0] - out_r[0]).abs() < 2e-2,
+            "ModalBank dropped R history on first stereo split: L={} R={}",
+            out_l[0],
+            out_r[0]
+        );
+        for _ in 0..16 {
+            run_block(
+                mb.as_mut(),
+                &saw,
+                &saw,
+                &zero,
+                &zero,
+                &mut out_l,
+                &mut out_r,
+            );
+        }
+        let mut mb_diff = 0.0_f32;
+        for i in 0..128 {
+            mb_diff = mb_diff.max((out_l[i] - out_r[i]).abs());
+        }
+        assert!(
+            mb_diff > 1e-2,
+            "ModalBank stereo split did not diverge: {mb_diff}"
+        );
+
+        // Custom MODAL_TABLE resource must mirror to inner_r as well as inner.
+        assert!(mb.set_parameter(0, 6.0)); // Custom geometry
+        assert!(mb.set_parameter_stereo(1, 200.0, 300.0));
+        assert!(mb.receive_resource(
+            0,
+            manifold_node::resource::MODAL_TABLE,
+            &[],
+            &[1.0, 1.0, 1.0, 2.75, 1.0, 1.0],
+        ));
+        let mut imp = [0.0_f32; 128];
+        imp[0] = 0.8;
+        run_block(
+            mb.as_mut(),
+            &imp,
+            &imp,
+            &zero,
+            &zero,
+            &mut out_l,
+            &mut out_r,
+        );
+        let r_energy: f32 = out_r.iter().map(|v| v * v).sum();
+        assert!(
+            r_energy > 1e-4,
+            "ModalBank right channel must ring with custom MODAL_TABLE: r_energy={r_energy}"
+        );
     }
 }

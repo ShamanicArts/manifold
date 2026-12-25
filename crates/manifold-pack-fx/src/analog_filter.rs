@@ -1,31 +1,53 @@
-//! Multi-topology Zero-Delay Feedback (ZDF) nonlinear analog filter (`AnalogFilter`).
+//! Multi-topology Zero-Delay Feedback (ZDF) nonlinear analog & creative voice filter (`AnalogFilter`).
 //!
-//! 4 classic analog filter topologies with implicit zero-delay feedback, per-stage
-//! soft saturation, audio-rate exponential FM input (`fm`), and optional 2x/4x
-//! oversampling via `pack.rs`:
+//! 8 voice filter topologies sharing the same 8 parameters and audio-rate `fm` input,
+//! with optional 2x/4x/8x oversampling via `pack/filters.rs`:
 //! - `0: Ladder24` — Moog 4-pole 24 dB/oct transistor ladder with `bassComp` and
 //!   smooth self-oscillation + 24/12 dB `morph`
 //! - `1: Diode303` — Acid 303/EMS coupled 4-pole diode ladder with asymmetric squelch
 //! - `2: SallenKey` — Korg MS-20 12 dB LP/HP with screaming diode feedback clipping
 //! - `3: SemMorph` — Oberheim SEM 12 dB continuous `LP -> Notch -> HP -> BP` morph
+//! - `4: CombPlus` — pitch-tuned positive feedback comb with damping LP & saturated feedback
+//! - `5: CombMinus` — hollow inverted-polarity comb with damping LP & saturated feedback
+//! - `6: Formant` — 3-band parallel vocal formant filter (`A -> E -> I -> O -> U` via `morph`)
+//! - `7: RingMod` — audio-rate carrier ring-modulator / AM with resonant sideband sculpt
 //!
 //! Zero heap allocations in `process`.
 
-use manifold_node::dsp_math::{fast_exp2, fast_tan};
-use std::f32::consts::PI;
+use crate::tail::DcBlocker;
+use manifold_node::dsp_math::{fast_exp2, fast_sin_unit, fast_tan};
+use std::f32::consts::{PI, TAU};
 
 pub const PARAM_COUNT: usize = 8;
-pub const NUM_TOPOLOGIES: usize = 4;
+pub const NUM_TOPOLOGIES: usize = 8;
+
+/// Standard vocal vowel formants (F1, F2, F3 in Hz) for A, E, I, O, U.
+const FORMANT_FREQS: [[f32; 3]; 5] = [
+    [800.0, 1150.0, 2900.0],
+    [400.0, 1700.0, 2600.0],
+    [350.0, 1900.0, 2800.0],
+    [450.0, 800.0, 2830.0],
+    [325.0, 700.0, 2700.0],
+];
+
+/// Relative band weights (F1, F2, F3) for A, E, I, O, U.
+const FORMANT_GAINS: [[f32; 3]; 5] = [
+    [1.00, 0.80, 0.55],
+    [1.00, 0.85, 0.55],
+    [1.00, 0.75, 0.60],
+    [1.00, 0.80, 0.45],
+    [1.00, 0.70, 0.40],
+];
 
 pub const DEFAULTS: [f32; PARAM_COUNT] = [
-    0.0,    // 0: topology (0=Ladder24, 1=Diode303, 2=SallenKey, 3=SemMorph)
+    0.0, // 0: topology (0..=7: Ladder24, Diode303, SallenKey, SemMorph, Comb+, Comb-, Formant, RingMod)
     1200.0, // 1: cutoffHz (20..20000)
-    0.35,   // 2: resonance (0..1.05, self-oscillates >= ~0.95)
-    0.0,    // 3: driveDb (0..24)
-    0.35,   // 4: bassComp (0..1)
-    0.0,    // 5: morph (0..1)
-    0.0,    // 6: fmDepth (-1..1, +-4 octaves audio-rate FM)
-    1.0,    // 7: mix (0..1)
+    0.35, // 2: resonance (0..1.05, self-oscillates >= ~0.95)
+    0.0, // 3: driveDb (0..24)
+    0.35, // 4: bassComp (0..1)
+    0.0, // 5: morph (0..1)
+    0.0, // 6: fmDepth (-1..1, +-4 octaves audio-rate FM or external RingMod carrier blend)
+    1.0, // 7: mix (0..1)
 ];
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -76,6 +98,11 @@ fn fast_tanh_gain(x: f32) -> f32 {
 #[derive(Clone, Copy, Default)]
 struct ChannelState {
     s: [f32; 4],
+    formant_s: [f32; 6],
+    comb_damp: f32,
+    ring_phase: f32,
+    ring_s: [f32; 2],
+    ring_fm_act: f32,
 }
 
 pub struct AnalogFilter {
@@ -93,6 +120,13 @@ pub struct AnalogFilter {
     cached_fc: f32,
     cached_g: f32,
     channels: [ChannelState; 2],
+    comb_l: Vec<f32>,
+    comb_r: Vec<f32>,
+    comb_mask: usize,
+    comb_write: usize,
+    comb_live: usize,
+    comb_quiet: usize,
+    dc: [DcBlocker; 2],
 }
 
 impl AnalogFilter {
@@ -106,6 +140,9 @@ impl AnalogFilter {
         let target_drive_gain = 10.0f32.powf(target[3] / 20.0);
         let fc = target[1].clamp(18.0, sr * 0.45);
         let g = (PI * fc / sr).tan();
+        let comb_cap = ((sr / 20.0).ceil() as usize + 8)
+            .next_power_of_two()
+            .clamp(64, 131_072);
         Self {
             sample_rate: sr,
             target,
@@ -121,6 +158,26 @@ impl AnalogFilter {
             cached_fc: fc,
             cached_g: g,
             channels: [ChannelState::default(); 2],
+            comb_l: vec![0.0; comb_cap],
+            comb_r: vec![0.0; comb_cap],
+            comb_mask: comb_cap - 1,
+            comb_write: 0,
+            comb_live: 0,
+            comb_quiet: 0,
+            dc: [DcBlocker::new(sr, 15.0); 2],
+        }
+    }
+
+    fn clear_states(&mut self) {
+        self.channels = [ChannelState::default(); 2];
+        self.dc[0].reset();
+        self.dc[1].reset();
+        if self.comb_live > 0 {
+            self.comb_l.fill(0.0);
+            self.comb_r.fill(0.0);
+            self.comb_write = 0;
+            self.comb_live = 0;
+            self.comb_quiet = 0;
         }
     }
 
@@ -130,7 +187,7 @@ impl AnalogFilter {
             return false;
         }
         if id == 0 && (self.target[0] - prev_topology).abs() > 0.5 {
-            self.channels = [ChannelState::default(); 2];
+            self.clear_states();
         }
         if id == 3 {
             self.target_drive_gain = 10.0f32.powf(self.target[3] / 20.0);
@@ -143,7 +200,7 @@ impl AnalogFilter {
     }
 
     pub fn reset(&mut self) {
-        self.channels = [ChannelState::default(); 2];
+        self.clear_states();
         self.cutoff_hz = self.target[1];
         self.resonance = self.target[2];
         self.target_drive_gain = 10.0f32.powf(self.target[3] / 20.0);
@@ -169,7 +226,7 @@ impl AnalogFilter {
         self.morph = self.target[5];
         self.fm_depth = self.target[6];
         self.mix = self.target[7];
-        self.channels = [ChannelState::default(); 2];
+        self.clear_states();
     }
 
     #[inline]
@@ -178,22 +235,48 @@ impl AnalogFilter {
             for s in &mut ch.s {
                 *s = manifold_node::dsp_math::flush_denormal(*s);
             }
+            for s in &mut ch.formant_s {
+                *s = manifold_node::dsp_math::flush_denormal(*s);
+            }
+            ch.comb_damp = manifold_node::dsp_math::flush_denormal(ch.comb_damp);
+            ch.ring_s[0] = manifold_node::dsp_math::flush_denormal(ch.ring_s[0]);
+            ch.ring_s[1] = manifold_node::dsp_math::flush_denormal(ch.ring_s[1]);
+            ch.ring_fm_act = manifold_node::dsp_math::flush_denormal(ch.ring_fm_act);
         }
     }
 
     #[inline]
     fn states_silent(&self) -> bool {
-        self.channels
-            .iter()
-            .all(|ch| ch.s.iter().all(|s| s.abs() < 1e-7))
+        if self.comb_live > 0 && self.comb_quiet <= self.comb_mask {
+            return false;
+        }
+        if self.dc[0].level() >= 1e-7 || self.dc[1].level() >= 1e-7 {
+            return false;
+        }
+        self.channels.iter().all(|ch| {
+            ch.s.iter().all(|s| s.abs() < 1e-7)
+                && ch.formant_s.iter().all(|s| s.abs() < 1e-7)
+                && ch.comb_damp.abs() < 1e-7
+                && ch.ring_s[0].abs() < 1e-7
+                && ch.ring_s[1].abs() < 1e-7
+        })
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
-        if (self.sample_rate - previous.sample_rate).abs() > 1.0 {
+        if (self.sample_rate - previous.sample_rate).abs() > 1.0
+            || self.comb_l.len() != previous.comb_l.len()
+            || self.comb_r.len() != previous.comb_r.len()
+        {
             return false;
         }
         if (self.target[0] - previous.target[0]).abs() <= 0.5 {
             self.channels = previous.channels;
+            self.dc = previous.dc;
+            self.comb_l.copy_from_slice(&previous.comb_l[..]);
+            self.comb_r.copy_from_slice(&previous.comb_r[..]);
+            self.comb_write = previous.comb_write;
+            self.comb_live = previous.comb_live;
+            self.comb_quiet = previous.comb_quiet;
         }
         self.cutoff_hz = previous.cutoff_hz;
         self.resonance = previous.resonance;
@@ -387,6 +470,192 @@ impl AnalogFilter {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn process_comb_channel(
+        &mut self,
+        ch: usize,
+        x: f32,
+        fc: f32,
+        res: f32,
+        drive: f32,
+        morph: f32,
+        is_minus: bool,
+    ) -> f32 {
+        let max_delay = (self.comb_mask - 3) as f32;
+        let delay =
+            (self.sample_rate / fc.clamp(20.0, self.sample_rate * 0.45)).clamp(2.0, max_delay);
+        let whole = delay as usize;
+        let frac = delay - whole as f32;
+        let w = self.comb_write;
+        let mask = self.comb_mask;
+        let i0 = w.wrapping_sub(whole - 1) & mask;
+        let i1 = w.wrapping_sub(whole) & mask;
+        let i2 = w.wrapping_sub(whole + 1) & mask;
+        let i3 = w.wrapping_sub(whole + 2) & mask;
+        let y0 = if ch == 0 {
+            self.comb_l[i0]
+        } else {
+            self.comb_r[i0]
+        };
+        let y1 = if ch == 0 {
+            self.comb_l[i1]
+        } else {
+            self.comb_r[i1]
+        };
+        let y2 = if ch == 0 {
+            self.comb_l[i2]
+        } else {
+            self.comb_r[i2]
+        };
+        let y3 = if ch == 0 {
+            self.comb_l[i3]
+        } else {
+            self.comb_r[i3]
+        };
+        // 4-point cubic Hermite (Catmull-Rom) interpolation across [y0, y1, y2, y3].
+        let c0 = y1;
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        let delayed = ((c3 * frac + c2) * frac + c1) * frac + c0;
+
+        // Feedback-loop damping LP controlled by morph (0 = bright, 1 = dark damped).
+        let alpha = if morph <= 1e-4 {
+            1.0
+        } else {
+            let damp_hz =
+                (18_000.0 * fast_exp2(-5.906_890_6 * morph)).clamp(200.0, self.sample_rate * 0.45);
+            let base_a = (1.0 - (-TAU * damp_hz / self.sample_rate).exp()).clamp(0.005, 1.0);
+            let inv_m = 1.0 - morph;
+            let inv_m2 = inv_m * inv_m;
+            base_a + (1.0 - base_a) * (inv_m2 * inv_m2)
+        };
+        let st_damp = self.channels[ch].comb_damp + (delayed - self.channels[ch].comb_damp) * alpha;
+        self.channels[ch].comb_damp = st_damp;
+
+        // Soft saturation + DC blocker inside the feedback loop and output (unconditionally BIBO stable).
+        let fb_mag = res.clamp(0.0, 0.97);
+        let fb = if is_minus { -fb_mag } else { fb_mag };
+        let pre = x * drive + fb * st_damp;
+        let y = self.dc[ch].process(fast_tanh(pre * 0.6) * (1.0 / 0.6));
+
+        let w_idx = w & mask;
+        if ch == 0 {
+            self.comb_l[w_idx] = y;
+        } else {
+            self.comb_r[w_idx] = y;
+        }
+        y
+    }
+
+    #[inline]
+    fn process_formant(
+        st: &mut ChannelState,
+        x: f32,
+        fc: f32,
+        res: f32,
+        drive: f32,
+        morph: f32,
+        sr: f32,
+    ) -> f32 {
+        let v_pos = (morph * 4.0).clamp(0.0, 4.0);
+        let v0 = (v_pos as usize).min(3);
+        let v1 = v0 + 1;
+        let vfrac = (v_pos - v0 as f32).clamp(0.0, 1.0);
+        let shift = (fc / 1000.0).clamp(0.25, 4.0);
+        let max_f = sr * 0.45;
+        let r = res.clamp(0.0, 1.05);
+        let q = 2.0 + r * (6.0 + 10.0 * r);
+        let damp = 1.0 / q;
+        let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+        let mut sum = 0.0f32;
+        #[allow(clippy::needless_range_loop)] // Blood-lowered fixed 3-band formant loop
+        for b in 0..3 {
+            let f0 = FORMANT_FREQS[v0][b];
+            let f1 = FORMANT_FREQS[v1][b];
+            let f_hz = ((f0 + vfrac * (f1 - f0)) * shift).clamp(40.0, max_f);
+            let g0 = FORMANT_GAINS[v0][b];
+            let g1 = FORMANT_GAINS[v1][b];
+            let band_gain = g0 + vfrac * (g1 - g0);
+            let g = fast_tan(PI * f_hz / sr);
+            let a1 = 1.0 / (1.0 + g * (g + damp));
+            let a2 = g * a1;
+            let a3 = g * a2;
+            let s0 = st.formant_s[b * 2];
+            let s1 = st.formant_s[b * 2 + 1];
+            let v3 = driven - s1;
+            let v1_svf = a1 * s0 + a2 * v3;
+            let v2_svf = s1 + a2 * s0 + a3 * v3;
+            st.formant_s[b * 2] = 2.0 * v1_svf - s0;
+            st.formant_s[b * 2 + 1] = 2.0 * v2_svf - s1;
+            sum += (v1_svf * damp) * band_gain;
+        }
+        fast_tanh(sum * 0.85) * (1.0 / 0.85)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn process_ring_mod(
+        st: &mut ChannelState,
+        dc: &mut DcBlocker,
+        x: f32,
+        fm_val: f32,
+        cutoff_hz: f32,
+        res: f32,
+        drive: f32,
+        morph: f32,
+        fm_depth: f32,
+        sr: f32,
+    ) -> f32 {
+        let max_fc = sr * 0.45;
+        let fm_clamped = fm_val.clamp(-2.0, 2.0);
+        let carrier_fc = if fm_depth < -1e-5 {
+            (cutoff_hz * fast_exp2(fm_clamped * (fm_depth * 4.0))).clamp(20.0, max_fc)
+        } else {
+            cutoff_hz.clamp(20.0, max_fc)
+        };
+        st.ring_phase += carrier_fc / sr;
+        if st.ring_phase >= 1.0 {
+            st.ring_phase -= 1.0;
+        }
+        let osc = fast_sin_unit(st.ring_phase);
+        if fm_val.abs() > 1e-6 {
+            st.ring_fm_act = 1.0;
+        } else {
+            st.ring_fm_act *= 0.999;
+        }
+        let ext_blend = if fm_depth > 1e-5 {
+            fm_depth.clamp(0.0, 1.0) * st.ring_fm_act
+        } else {
+            0.0
+        };
+        let carrier = osc * (1.0 - ext_blend) + fm_clamped * ext_blend;
+        let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+        let rm = driven * carrier;
+        let am = driven * (0.5 + 0.5 * carrier);
+        let mod_sig = rm * (1.0 - morph) + am * morph;
+
+        // Resonant sideband sculpt + gentle LP tilt via Cytomic TPT SVF.
+        let sculpt_fc = (carrier_fc * 1.5).clamp(60.0, max_fc);
+        let g = fast_tan(PI * sculpt_fc / sr);
+        let r_damp = (2.0 - 1.85 * res.clamp(0.0, 1.0)).max(0.15);
+        let a1 = 1.0 / (1.0 + g * (g + r_damp));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let s0 = st.ring_s[0];
+        let s1 = st.ring_s[1];
+        let v3 = mod_sig - s1;
+        let v1 = a1 * s0 + a2 * v3;
+        let v2 = s1 + a2 * s0 + a3 * v3;
+        st.ring_s[0] = 2.0 * v1 - s0;
+        st.ring_s[1] = 2.0 * v2 - s1;
+        let hp = mod_sig - r_damp * v1 - v2;
+        let tilted = v2 + r_damp * v1 + (1.0 - 0.55 * morph) * hp;
+        let sculpted = tilted + (res.clamp(0.0, 1.05) * 1.5) * (v1 * r_damp);
+        dc.process(fast_tanh(sculpted * 0.8) * (1.0 / 0.8))
+    }
+
+    #[inline]
     pub fn process_frame(&mut self, in_l: f32, in_r: f32, fm_l: f32, fm_r: f32) -> (f32, f32) {
         self.cutoff_hz += (self.target[1] - self.cutoff_hz) * self.smooth;
         self.resonance += (self.target[2] - self.resonance) * self.smooth;
@@ -397,19 +666,23 @@ impl AnalogFilter {
         self.mix += (self.target[7] - self.mix) * self.smooth;
 
         let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
-        let max_fc = self.sample_rate * 0.45;
+        let sr = self.sample_rate;
+        let max_fc = sr * 0.45;
         let res = self.resonance;
         let drive = self.drive_gain;
         let bc = self.bass_comp;
         let morph = self.morph;
-        let fm_amt = self.fm_depth * 4.0; // +-4 octaves exponential FM
+        let fm_depth = self.fm_depth;
+        let fm_amt = fm_depth * 4.0; // +-4 octaves exponential FM
         let has_fm = fm_amt.abs() > 1e-5;
+        let mix = self.mix;
+        let dry_mix = 1.0 - mix;
 
-        let shared_g = if !has_fm {
+        let shared_g = if topology <= 3 && !has_fm {
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
                 self.cached_fc = fc;
-                self.cached_g = fast_tan(PI * fc / self.sample_rate);
+                self.cached_g = fast_tan(PI * fc / sr);
             }
             self.cached_g
         } else {
@@ -421,21 +694,58 @@ impl AnalogFilter {
         let mut outs = [0.0f32; 2];
 
         for ch in 0..2 {
-            let g = if has_fm {
-                let fc = (self.cutoff_hz * fast_exp2(fms[ch].clamp(-2.0, 2.0) * fm_amt))
-                    .clamp(18.0, max_fc);
-                fast_tan(PI * fc / self.sample_rate)
+            let x = inputs[ch];
+            let fm_val = fms[ch];
+            let wet = if topology <= 3 {
+                let g = if has_fm {
+                    let fc = (self.cutoff_hz * fast_exp2(fm_val.clamp(-2.0, 2.0) * fm_amt))
+                        .clamp(18.0, max_fc);
+                    fast_tan(PI * fc / sr)
+                } else {
+                    shared_g
+                };
+                let driven = x * drive;
+                match topology {
+                    1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
+                    2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
+                    3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
+                    _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
+                }
+            } else if topology == 4 || topology == 5 {
+                let fc = if has_fm {
+                    (self.cutoff_hz * fast_exp2(fm_val.clamp(-2.0, 2.0) * fm_amt))
+                        .clamp(20.0, max_fc)
+                } else {
+                    self.cutoff_hz.clamp(20.0, max_fc)
+                };
+                self.process_comb_channel(ch, x, fc, res, drive, morph, topology == 5)
+            } else if topology == 6 {
+                let fc = if has_fm {
+                    (self.cutoff_hz * fast_exp2(fm_val.clamp(-2.0, 2.0) * fm_amt))
+                        .clamp(20.0, max_fc)
+                } else {
+                    self.cutoff_hz.clamp(20.0, max_fc)
+                };
+                Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr)
             } else {
-                shared_g
+                Self::process_ring_mod(
+                    &mut self.channels[ch],
+                    &mut self.dc[ch],
+                    x,
+                    fm_val,
+                    self.cutoff_hz,
+                    res,
+                    drive,
+                    morph,
+                    fm_depth,
+                    sr,
+                )
             };
-            let driven = inputs[ch] * drive;
-            let wet = match topology {
-                1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
-                2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
-                3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
-                _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
-            };
-            outs[ch] = inputs[ch] * (1.0 - self.mix) + wet * self.mix;
+            outs[ch] = x * dry_mix + wet * mix;
+        }
+        if topology == 4 || topology == 5 {
+            self.comb_write = self.comb_write.wrapping_add(1);
+            self.comb_live = self.comb_live.saturating_add(1);
         }
         (outs[0], outs[1])
     }
@@ -461,6 +771,8 @@ impl AnalogFilter {
             self.snap_bypassed();
             return;
         }
+
+        let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
 
         // Silent-sleep when input is quiet, filter states have settled, and resonance is below self-oscillation.
         if self.resonance < 0.90 && self.target[2] < 0.90 && self.states_silent() {
@@ -489,7 +801,7 @@ impl AnalogFilter {
 
         let has_fm = fm.is_some() && (self.fm_depth.abs() > 1e-5 || self.target[6].abs() > 1e-5);
 
-        if !smooth_needed && !has_fm {
+        if !smooth_needed && !has_fm && topology <= 3 {
             let max_fc = self.sample_rate * 0.45;
             let fc = self.cutoff_hz.clamp(18.0, max_fc);
             if (fc - self.cached_fc).abs() > 0.05 {
@@ -497,7 +809,6 @@ impl AnalogFilter {
                 self.cached_g = (PI * fc / self.sample_rate).tan();
             }
             let g = self.cached_g;
-            let topology = (self.target[0].round() as usize).min(NUM_TOPOLOGIES - 1);
             let res = self.resonance;
             let drive = self.drive_gain;
             let bc = self.bass_comp;
@@ -554,6 +865,84 @@ impl AnalogFilter {
             return;
         }
 
+        if !smooth_needed && !has_fm && topology == 6 {
+            // Settled Formant block fast path: compute the 3 SVF resonator coefficients once per block.
+            let sr = self.sample_rate;
+            let max_f = sr * 0.45;
+            let v_pos = (self.morph * 4.0).clamp(0.0, 4.0);
+            let v0 = (v_pos as usize).min(3);
+            let v1 = v0 + 1;
+            let vfrac = (v_pos - v0 as f32).clamp(0.0, 1.0);
+            let shift = (self.cutoff_hz.clamp(20.0, max_f) / 1000.0).clamp(0.25, 4.0);
+            let r = self.resonance.clamp(0.0, 1.05);
+            let q = 2.0 + r * (6.0 + 10.0 * r);
+            let damp = 1.0 / q;
+            let drive = self.drive_gain;
+            let mix = self.mix;
+            let dry_mix = 1.0 - mix;
+
+            let mut a1s = [0.0f32; 3];
+            let mut a2s = [0.0f32; 3];
+            let mut a3s = [0.0f32; 3];
+            let mut gains = [0.0f32; 3];
+            #[allow(clippy::needless_range_loop)] // Blood-lowered fixed 3-band coefficient prep
+            for b in 0..3 {
+                let f_hz = ((FORMANT_FREQS[v0][b]
+                    + vfrac * (FORMANT_FREQS[v1][b] - FORMANT_FREQS[v0][b]))
+                    * shift)
+                    .clamp(40.0, max_f);
+                let g = fast_tan(PI * f_hz / sr);
+                let a1 = 1.0 / (1.0 + g * (g + damp));
+                a1s[b] = a1;
+                a2s[b] = g * a1;
+                a3s[b] = g * g * a1;
+                gains[b] = (FORMANT_GAINS[v0][b]
+                    + vfrac * (FORMANT_GAINS[v1][b] - FORMANT_GAINS[v0][b]))
+                    * damp;
+            }
+            let mut ch0 = self.channels[0];
+            let mut ch1 = self.channels[1];
+            for i in 0..frames {
+                let xl = in_l[i];
+                let driven_l = fast_tanh(xl * drive * 0.7) * (1.0 / 0.7);
+                let mut sum_l = 0.0f32;
+                #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band loop
+                for b in 0..3 {
+                    let s0 = ch0.formant_s[b * 2];
+                    let s1 = ch0.formant_s[b * 2 + 1];
+                    let v3 = driven_l - s1;
+                    let v1_s = a1s[b] * s0 + a2s[b] * v3;
+                    let v2_s = s1 + a2s[b] * s0 + a3s[b] * v3;
+                    ch0.formant_s[b * 2] = 2.0 * v1_s - s0;
+                    ch0.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
+                    sum_l += v1_s * gains[b];
+                }
+                let wl = fast_tanh(sum_l * 0.85) * (1.0 / 0.85);
+                out_l[i] = xl * dry_mix + wl * mix;
+
+                let xr = in_r[i];
+                let driven_r = fast_tanh(xr * drive * 0.7) * (1.0 / 0.7);
+                let mut sum_r = 0.0f32;
+                #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band loop
+                for b in 0..3 {
+                    let s0 = ch1.formant_s[b * 2];
+                    let s1 = ch1.formant_s[b * 2 + 1];
+                    let v3 = driven_r - s1;
+                    let v1_s = a1s[b] * s0 + a2s[b] * v3;
+                    let v2_s = s1 + a2s[b] * s0 + a3s[b] * v3;
+                    ch1.formant_s[b * 2] = 2.0 * v1_s - s0;
+                    ch1.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
+                    sum_r += v1_s * gains[b];
+                }
+                let wr = fast_tanh(sum_r * 0.85) * (1.0 / 0.85);
+                out_r[i] = xr * dry_mix + wr * mix;
+            }
+            self.channels[0] = ch0;
+            self.channels[1] = ch1;
+            self.flush_states();
+            return;
+        }
+
         for i in 0..frames {
             let xl = in_l.get(i).copied().unwrap_or(0.0);
             let xr = in_r.get(i).copied().unwrap_or(0.0);
@@ -567,6 +956,24 @@ impl AnalogFilter {
             let (ol, or) = self.process_frame(xl, xr, fl, fr);
             out_l[i] = ol;
             out_r[i] = or;
+        }
+        if topology == 4 || topology == 5 {
+            let mut blk_peak = 0.0f32;
+            for i in 0..frames {
+                let a = in_l[i]
+                    .abs()
+                    .max(in_r[i].abs())
+                    .max(out_l[i].abs())
+                    .max(out_r[i].abs());
+                if a > blk_peak {
+                    blk_peak = a;
+                }
+            }
+            if blk_peak <= 1e-7 {
+                self.comb_quiet = self.comb_quiet.saturating_add(frames);
+            } else {
+                self.comb_quiet = 0;
+            }
         }
         self.flush_states();
     }
@@ -722,5 +1129,280 @@ mod tests {
             peak < 1e-6,
             "Switching Ladder -> SEM -> Ladder bled stale state: peak={peak}"
         );
+    }
+
+    fn dft_mag(samples: &[f32], sr: f32, freq: f32) -> f32 {
+        let m = samples.len();
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (k, &s) in samples.iter().enumerate() {
+            let w = 0.5 * (1.0 - (std::f64::consts::TAU * k as f64 / m as f64).cos());
+            let a = std::f64::consts::TAU * f64::from(freq) * k as f64 / f64::from(sr);
+            re += f64::from(s) * w * a.cos();
+            im -= f64::from(s) * w * a.sin();
+        }
+        (re * re + im * im).sqrt() as f32
+    }
+
+    #[test]
+    fn comb_plus_and_comb_minus_have_opposite_polarity_spectral_peaks_and_damping() {
+        let sr = 48_000.0;
+        let fc = 400.0; // exact 120-sample period at 48 kHz
+        let n = 4096;
+        let mut imp = vec![0.0f32; n];
+        imp[0] = 0.5;
+
+        let mut cp_init = DEFAULTS;
+        cp_init[0] = 4.0; // CombPlus
+        cp_init[1] = fc;
+        cp_init[2] = 0.85;
+        cp_init[5] = 0.0; // bright
+        let mut cm_init = cp_init;
+        cm_init[0] = 5.0; // CombMinus
+
+        let mut cp = AnalogFilter::new(sr, cp_init);
+        let mut cm = AnalogFilter::new(sr, cm_init);
+        let (mut pl, mut pr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut ml, mut mr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        cp.process_planar([&imp, &imp], None, [&mut pl, &mut pr]);
+        cm.process_planar([&imp, &imp], None, [&mut ml, &mut mr]);
+
+        // Echo polarity at period 120: CombPlus is positive, CombMinus is negative.
+        assert!(
+            pl[120] > 0.25 && ml[120] < -0.25,
+            "Comb+/Comb- echo polarity mismatch: plus={}, minus={}",
+            pl[120],
+            ml[120]
+        );
+        // Spectral response: CombPlus peaks at 400 Hz; CombMinus peaks at 200 Hz (hollow).
+        let cp_400 = dft_mag(&pl, sr, 400.0);
+        let cp_200 = dft_mag(&pl, sr, 200.0);
+        let cm_400 = dft_mag(&ml, sr, 400.0);
+        let cm_200 = dft_mag(&ml, sr, 200.0);
+        assert!(
+            cp_400 > cp_200 * 4.0 && cm_200 > cm_400 * 4.0,
+            "Comb+/Comb- spectral contrast failed: plus=(200:{cp_200}, 400:{cp_400}), minus=(200:{cm_200}, 400:{cm_400})"
+        );
+
+        // Damping (morph = 1.0) attenuates high harmonics (4000 Hz) relative to bright (morph = 0.0).
+        let mut dark_init = cp_init;
+        dark_init[5] = 1.0;
+        let mut cp_dark = AnalogFilter::new(sr, dark_init);
+        let (mut dl, mut dr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        cp_dark.process_planar([&imp, &imp], None, [&mut dl, &mut dr]);
+        let bright_hf = dft_mag(&pl[240..], sr, 4000.0);
+        let dark_hf = dft_mag(&dl[240..], sr, 4000.0);
+        assert!(
+            bright_hf > dark_hf * 3.0,
+            "Comb morph damping did not roll off HF: bright={bright_hf}, dark={dark_hf}"
+        );
+
+        // Tail persists across silent blocks (silent-sleep must not cut off comb ring).
+        let silence = vec![0.0f32; 256];
+        let (mut tl, mut tr) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut imp_short = vec![0.0f32; 256];
+        imp_short[0] = 0.6;
+        let mut cp_tail = AnalogFilter::new(sr, cp_init);
+        cp_tail.process_planar([&imp_short, &imp_short], None, [&mut tl, &mut tr]);
+        cp_tail.process_planar([&silence, &silence], None, [&mut tl, &mut tr]);
+        let tail_peak = tl.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            tail_peak > 0.1,
+            "Comb tail was cut off prematurely in silent block: peak={tail_peak}"
+        );
+    }
+
+    #[test]
+    fn formant_topology_morphs_vowels_and_shifts_with_cutoff_and_fm() {
+        let sr = 48_000.0;
+        let n = 8192;
+        // Broadband saw exciter at 100 Hz
+        let saw: Vec<f32> = (0..n)
+            .map(|i| {
+                let p = (100.0 * i as f32 / sr).fract();
+                0.35 * (2.0 * p - 1.0)
+            })
+            .collect();
+
+        // Vowel A (morph=0.0: F1=800, F2=1150) vs Vowel I (morph=0.5: F1=350, F2=1900)
+        let mut init_a = DEFAULTS;
+        init_a[0] = 6.0;
+        init_a[1] = 1000.0; // shift = 1.0
+        init_a[2] = 0.7;
+        init_a[5] = 0.0; // A
+        let mut init_i = init_a;
+        init_i[5] = 0.5; // I
+
+        let mut fa = AnalogFilter::new(sr, init_a);
+        let mut fi = AnalogFilter::new(sr, init_i);
+        let (mut al, mut ar) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut il, mut ir) = (vec![0.0f32; n], vec![0.0f32; n]);
+        fa.process_planar([&saw, &saw], None, [&mut al, &mut ar]);
+        fi.process_planar([&saw, &saw], None, [&mut il, &mut ir]);
+
+        let a_800 = dft_mag(&al[2048..], sr, 800.0);
+        let a_1900 = dft_mag(&al[2048..], sr, 1900.0);
+        let i_800 = dft_mag(&il[2048..], sr, 800.0);
+        let i_1900 = dft_mag(&il[2048..], sr, 1900.0);
+        assert!(
+            a_800 > i_800 * 1.8 && i_1900 > a_1900 * 1.8,
+            "Formant A vs I spectral separation failed: A=(800:{a_800}, 1900:{a_1900}), I=(800:{i_800}, 1900:{i_1900})"
+        );
+
+        // Cutoff shift: 2000 Hz shifts Vowel A's F1 from 800 Hz to 1600 Hz.
+        let mut init_hi = init_a;
+        init_hi[1] = 2000.0;
+        let mut fhi = AnalogFilter::new(sr, init_hi);
+        let (mut hl, mut hr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        fhi.process_planar([&saw, &saw], None, [&mut hl, &mut hr]);
+        let hi_1600 = dft_mag(&hl[2048..], sr, 1600.0);
+        let lo_1600 = dft_mag(&al[2048..], sr, 1600.0);
+        assert!(
+            hi_1600 > lo_1600 * 2.0,
+            "Formant cutoffHz=2000 should shift F1 up to 1600 Hz: hi={hi_1600}, base={lo_1600}"
+        );
+    }
+
+    #[test]
+    fn ring_mod_topology_produces_sidebands_am_morph_and_external_fm_carrier() {
+        let sr = 48_000.0;
+        let n = 8192;
+        let sig: Vec<f32> = (0..n)
+            .map(|i| 0.5 * (TAU * 500.0 * i as f32 / sr).sin())
+            .collect();
+
+        // 1) Bipolar Ring Mod (morph=0.0) with 200 Hz internal carrier -> 300 Hz & 700 Hz sidebands, suppressed 500 Hz
+        let mut rm_init = DEFAULTS;
+        rm_init[0] = 7.0;
+        rm_init[1] = 200.0;
+        rm_init[2] = 0.0;
+        rm_init[5] = 0.0;
+        let mut rm = AnalogFilter::new(sr, rm_init);
+        let (mut rl, mut rr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        rm.process_planar([&sig, &sig], None, [&mut rl, &mut rr]);
+        let rm_300 = dft_mag(&rl[2048..], sr, 300.0);
+        let rm_500 = dft_mag(&rl[2048..], sr, 500.0);
+        let rm_700 = dft_mag(&rl[2048..], sr, 700.0);
+        assert!(
+            rm_300 > rm_500 * 5.0 && rm_700 > rm_500 * 5.0,
+            "RingMod morph=0 must produce 300/700 Hz sidebands with suppressed 500 Hz: 300={rm_300}, 500={rm_500}, 700={rm_700}"
+        );
+
+        // 2) Unipolar AM (morph=1.0) preserves 500 Hz original tone alongside sidebands
+        let mut am_init = rm_init;
+        am_init[5] = 1.0;
+        let mut am = AnalogFilter::new(sr, am_init);
+        let (mut al, mut ar) = (vec![0.0f32; n], vec![0.0f32; n]);
+        am.process_planar([&sig, &sig], None, [&mut al, &mut ar]);
+        let am_500 = dft_mag(&al[2048..], sr, 500.0);
+        let am_300 = dft_mag(&al[2048..], sr, 300.0);
+        assert!(
+            am_500 > rm_500 * 5.0 && am_300 > 1.0,
+            "RingMod morph=1 (AM) must preserve 500 Hz carrier + sidebands: am_500={am_500}, am_300={am_300}"
+        );
+
+        // 3) External FM carrier (150 Hz OSC B, fmDepth=1.0) shifts sidebands to 350 Hz & 650 Hz
+        let ext_fm: Vec<f32> = (0..n)
+            .map(|i| (TAU * 150.0 * i as f32 / sr).sin())
+            .collect();
+        let mut ext_init = rm_init;
+        ext_init[1] = 1200.0; // far from 150 Hz so internal carrier is clearly distinct
+        ext_init[6] = 1.0;
+        let mut ext = AnalogFilter::new(sr, ext_init);
+        let (mut el, mut er) = (vec![0.0f32; n], vec![0.0f32; n]);
+        ext.process_planar([&sig, &sig], Some([&ext_fm, &ext_fm]), [&mut el, &mut er]);
+        let ext_350 = dft_mag(&el[2048..], sr, 350.0);
+        let ext_650 = dft_mag(&el[2048..], sr, 650.0);
+        let ext_700 = dft_mag(&el[2048..], sr, 700.0);
+        assert!(
+            ext_350 > ext_700 * 5.0 && ext_650 > ext_700 * 5.0,
+            "RingMod external FM carrier must produce 350/650 Hz sidebands: 350={ext_350}, 650={ext_650}, 700={ext_700}"
+        );
+    }
+
+    #[test]
+    fn creative_topologies_are_finite_dc_clean_and_switch_clean_across_sample_rates() {
+        for sr in [22_050.0_f32, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            // 0.5 s window so the second half (0.25 s) spans >= 5 full cycles even at 20 Hz.
+            let n = (sr * 0.5) as usize;
+            let ac: Vec<f32> = (0..n)
+                .map(|i| 0.45 * (TAU * 220.0 * i as f32 / sr).sin())
+                .collect();
+            let fm: Vec<f32> = (0..n)
+                .map(|i| 0.5 * (TAU * 130.0 * i as f32 / sr).sin())
+                .collect();
+            let (mut ol, mut or) = (vec![0.0f32; n], vec![0.0f32; n]);
+
+            for topo in 4..NUM_TOPOLOGIES {
+                let mut init = DEFAULTS;
+                init[0] = topo as f32;
+                init[1] = 20.0; // stress minimum 20 Hz ring bound at every sample rate
+                init[2] = 1.05; // max resonance
+                init[3] = 24.0; // max drive
+                init[5] = 0.5;
+                init[6] = 0.75;
+                let mut f = AnalogFilter::new(sr, init);
+                f.process_planar([&ac, &ac], Some([&fm, &fm]), [&mut ol, &mut or]);
+                assert!(
+                    ol.iter()
+                        .chain(or.iter())
+                        .all(|s| s.is_finite() && s.abs() < 4.0),
+                    "topology {topo} at sr={sr} produced non-finite or unbounded output"
+                );
+                let tail = &ol[n / 2..];
+                let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+                assert!(
+                    mean.abs() < 0.02,
+                    "topology {topo} at sr={sr} accumulated DC: mean={mean}"
+                );
+
+                // Topology switch clears all stale state (including comb ring buffers).
+                assert!(f.set_parameter(0, 0.0));
+                assert!(f.set_parameter(0, topo as f32));
+                let silence = vec![0.0f32; 512];
+                let (mut sl, mut sr_buf) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+                f.process_planar([&silence, &silence], None, [&mut sl, &mut sr_buf]);
+                let bleed = sl
+                    .iter()
+                    .chain(sr_buf.iter())
+                    .fold(0.0f32, |m, &v| m.max(v.abs()));
+                assert!(
+                    bleed < 1e-6,
+                    "topology {topo} at sr={sr} bled stale state after switch: peak={bleed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn creative_topologies_transfer_state_cleanly_across_live_handoff() {
+        let sr = 48_000.0;
+        let tone: Vec<f32> = (0..512)
+            .map(|i| 0.4 * (TAU * 330.0 * i as f32 / sr).sin())
+            .collect();
+        for topo in [4.0_f32, 5.0, 6.0, 7.0] {
+            let mut init = DEFAULTS;
+            init[0] = topo;
+            init[1] = 440.0;
+            init[2] = 0.85;
+            init[5] = 0.35;
+            let mut a = AnalogFilter::new(sr, init);
+            let mut b = AnalogFilter::new(sr, init);
+            let (mut al, mut ar) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            let (mut bl, mut br) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            a.process_planar([&tone, &tone], None, [&mut al, &mut ar]);
+            assert!(b.transfer_state_from(&a));
+            a.process_planar([&tone, &tone], None, [&mut al, &mut ar]);
+            b.process_planar([&tone, &tone], None, [&mut bl, &mut br]);
+            let max_diff = al
+                .iter()
+                .zip(&bl)
+                .chain(ar.iter().zip(&br))
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff < 1e-6,
+                "topology {topo} transfer_state_from diverged: max_diff={max_diff}"
+            );
+        }
     }
 }

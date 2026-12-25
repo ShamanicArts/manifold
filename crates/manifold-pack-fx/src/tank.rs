@@ -54,6 +54,18 @@ impl DelayBank {
             .all(|(a, b)| a.capacity() == b.capacity())
     }
 
+    /// Copy delay lines and clock state from another bank of identical shape with zero allocation.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        if !self.same_shape(other) {
+            return;
+        }
+        for (dst, src) in self.lines.iter_mut().zip(&other.lines) {
+            dst.copy_state_from(src);
+        }
+        self.clock = other.clock;
+        self.delays = other.delays;
+    }
+
     /// Read the next `frames` samples of every line, gliding to `delays`.
     #[inline]
     pub fn read(&mut self, delays: [f32; LINES], frames: usize, rows: &mut Rows) {
@@ -224,6 +236,15 @@ impl BlockAllpass {
     pub fn clear(&mut self) {
         self.at = 0;
         self.live = 0;
+    }
+
+    /// Copy allpass delay history from another instance of identical length with zero allocation.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        if self.buf.len() == other.buf.len() {
+            self.buf.copy_from_slice(&other.buf);
+            self.at = other.at;
+            self.live = other.live;
+        }
     }
 
     /// Process in place while the coefficient glides from `g` by `step` a sample.

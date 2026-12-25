@@ -207,30 +207,86 @@ pub fn reverb_factory() -> ReverbFactory {
     })
 }
 
-struct ShimmerNode(crate::shimmer::Shimmer, u32);
+struct ShimmerNode {
+    inner: crate::shimmer::Shimmer,
+    inner_r: crate::shimmer::Shimmer,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    tail: u32,
+    stereo_mask: u32,
+    stereo_split_active: bool,
+}
 impl CustomNode for ShimmerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        if !self.stereo_split_active {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        let frames = output[0]
+            .len()
+            .min(output[1].len())
+            .min(input[0].len())
+            .min(input[1].len());
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let cap = self.scratch_l.len().min(self.scratch_r.len());
+        let mut off = 0;
+        while off < frames {
+            let n = (frames - off).min(cap);
+            let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            self.inner
+                .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
+            self.inner_r
+                .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+            off += n;
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if !self.stereo_split_active {
+            self.inner_r.transfer_state_from(&self.inner);
+            self.stereo_split_active = true;
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
+        self.stereo_split_active = self.stereo_mask != 0;
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.tail)
     }
 }
 
@@ -242,6 +298,7 @@ impl CustomNodeFactory for ShimmerFactory {
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities {
             supports_atomic_parameter_commit: true,
+            supports_stereo_params: true,
             ..NodeCapabilities::NONE
         }
     }
@@ -255,11 +312,17 @@ impl CustomNodeFactory for ShimmerFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(ShimmerNode(
-            crate::shimmer::Shimmer::new(sr, crate::shimmer::DEFAULTS),
-            tail_for_seconds(sr, 8.0),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(ShimmerNode {
+            inner: crate::shimmer::Shimmer::new(sr, crate::shimmer::DEFAULTS),
+            inner_r: crate::shimmer::Shimmer::new(sr, crate::shimmer::DEFAULTS),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 8.0),
+            stereo_mask: 0,
+            stereo_split_active: false,
+        }))
     }
 }
 
@@ -616,4 +679,112 @@ pub fn convolver_factory() -> ConvolverFactory {
             param(4, "mix", 0.0_f32, 1.0_f32, 0.45_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod shimmer_stereo_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind};
+
+    fn run_block(
+        node: &mut dyn CustomNode,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames,
+            48_000.0,
+            frames,
+            1,
+            in_sigs,
+            [in_l; MAX_CUSTOM_PORTS],
+            [in_r; MAX_CUSTOM_PORTS],
+            1,
+            out_sigs,
+            out_l,
+            out_r,
+            &mut extra,
+        );
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn shimmer_stereo_params_preserve_first_split_tail_and_diverge_cleanly() {
+        let factory = shimmer_factory();
+        let caps = factory.capabilities();
+        assert!(caps.supports_stereo_params);
+        assert!(caps.supports_atomic_parameter_commit);
+
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), 48_000.0, 128)
+            .unwrap();
+        assert!(node.set_parameter(3, 1.0)); // full wet
+
+        let tone: Vec<f32> = (0..128)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 330.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let zero = [0.0_f32; 128];
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+
+        // Warm tank & pitch rings with tone, then let tail ring into silence
+        for _ in 0..40 {
+            run_block(node.as_mut(), &tone, &tone, &mut out_l, &mut out_r);
+        }
+        let prev_r_tail = out_r[127];
+        assert!(
+            out_r.iter().fold(0.0_f32, |m, &v| m.max(v.abs())) > 0.05,
+            "Shimmer must have live tail before first stereo split"
+        );
+
+        // First stereo split: pitchSemitones L=+12, R=-12 (must NOT drop R tail to zero!)
+        assert!(node.set_parameter_stereo(1, 12.0, -12.0));
+        run_block(node.as_mut(), &zero, &zero, &mut out_l, &mut out_r);
+        let r_peak_after = out_r.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
+        assert!(
+            r_peak_after > 0.05 && (out_r[0] - prev_r_tail).abs() < 0.25,
+            "Shimmer dropped or clicked R tail on first stereo split: prev={prev_r_tail}, r0={}, peak={r_peak_after}",
+            out_r[0]
+        );
+
+        // Continue feeding tone with divergent cutoff/mix so L and R diverge clearly
+        assert!(node.set_parameter_stereo(3, 1.0, 0.2));
+        for _ in 0..32 {
+            run_block(node.as_mut(), &tone, &tone, &mut out_l, &mut out_r);
+        }
+        let mut diff = 0.0_f32;
+        for i in 0..128 {
+            diff = diff.max((out_l[i] - out_r[i]).abs());
+        }
+        assert!(
+            diff > 0.05,
+            "Shimmer stereo split did not diverge L vs R: diff={diff}"
+        );
+
+        // Reconverge mix & pitch cleanly with no non-finite samples or clicks
+        assert!(node.set_parameter_stereo(1, 12.0, 12.0));
+        assert!(node.set_parameter_stereo(3, 0.5, 0.5));
+        let mut prev_r = out_r[127];
+        let mut max_step = 0.0_f32;
+        for _ in 0..8 {
+            run_block(node.as_mut(), &tone, &tone, &mut out_l, &mut out_r);
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite());
+            }
+            for &s in &out_r {
+                max_step = max_step.max((s - prev_r).abs());
+                prev_r = s;
+            }
+        }
+        assert!(
+            max_step < 0.35,
+            "Shimmer clicked on stereo reconverge: max_step={max_step}"
+        );
+    }
 }

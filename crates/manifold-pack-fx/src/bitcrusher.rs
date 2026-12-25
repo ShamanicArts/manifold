@@ -87,6 +87,20 @@ impl BitCrusher {
         set_value(&mut self.target, id, value)
     }
 
+    /// Copy live sample-and-hold and smoothing state from another instance with zero allocation.
+    pub fn transfer_state_from(&mut self, previous: &Self) {
+        self.target = previous.target;
+        self.current = previous.current;
+        self.held = previous.held;
+        self.counters = previous.counters;
+        self.cached_bits = previous.cached_bits;
+        self.cached_levels = previous.cached_levels;
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        self.target[2] <= 1e-6 && self.current[2] <= 1e-6
+    }
+
     pub fn process_planar(
         &mut self,
         input: [&[f32]; 2],
@@ -126,6 +140,18 @@ impl BitCrusher {
             || (self.target[1] - self.current[1]).abs() > 1e-5
             || (self.target[2] - self.current[2]).abs() > 1e-6
             || (self.target[3] - self.current[3]).abs() > 1e-5;
+        if !smooth_needed {
+            self.current = [
+                self.target[0],
+                self.target[1],
+                self.target[2],
+                self.target[3],
+            ];
+            if self.cached_bits != self.current[0] {
+                self.cached_bits = self.current[0];
+                self.cached_levels = manifold_node::dsp_math::fast_exp2(self.cached_bits - 1.0);
+            }
+        }
 
         let logic_mode = self.target[4] as u32;
         let has_bus_b = bus_b.is_some();
@@ -133,7 +159,14 @@ impl BitCrusher {
         for frame in 0..frames {
             if smooth_needed {
                 for id in 0..4 {
-                    self.current[id] += (self.target[id] - self.current[id]) * self.smoothing;
+                    let cur = self.current[id];
+                    let tgt = self.target[id];
+                    let next = cur + (tgt - cur) * self.smoothing;
+                    if next == cur || (tgt - next).abs() <= 1e-5 {
+                        self.current[id] = tgt;
+                    } else {
+                        self.current[id] = next;
+                    }
                 }
             }
             if (self.current[0] - self.cached_bits).abs() > 1e-5 {

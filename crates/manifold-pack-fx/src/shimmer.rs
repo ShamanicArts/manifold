@@ -211,6 +211,35 @@ impl Shimmer {
         set_value(&mut self.target, id, value)
     }
 
+    /// Copy live tank, diffuser, splicer, and filter state from another instance at the same
+    /// sample rate with zero allocation (used on first stereo parameter split).
+    pub fn transfer_state_from(&mut self, previous: &Self) {
+        if self.sample_rate != previous.sample_rate {
+            return;
+        }
+        self.target = previous.target;
+        self.current = previous.current;
+        self.tank = previous.tank;
+        self.input_dc = previous.input_dc;
+        for (dst_side, src_side) in self.diffusers.iter_mut().zip(&previous.diffusers) {
+            for (dst_ap, src_ap) in dst_side.iter_mut().zip(src_side) {
+                dst_ap.copy_state_from(src_ap);
+            }
+        }
+        self.lines.copy_state_from(&previous.lines);
+        self.damped = previous.damped;
+        self.line_dc = previous.line_dc;
+        self.sway_phase = previous.sway_phase;
+        self.wander = previous.wander;
+        self.pitch_rings[0].copy_state_from(&previous.pitch_rings[0]);
+        self.pitch_rings[1].copy_state_from(&previous.pitch_rings[1]);
+        self.pitch_clock = previous.pitch_clock;
+        self.splicer.copy_state_from(&previous.splicer);
+        self.band_limit.copy_state_from(&previous.band_limit);
+        self.pitch_dc = previous.pitch_dc;
+        self.gate = previous.gate;
+    }
+
     fn approach_targets(&mut self, frames: usize) {
         if self.current == self.target {
             return;

@@ -272,11 +272,23 @@ impl ModalBank {
         if (self.sample_rate - previous.sample_rate).abs() > 1.0 {
             return false;
         }
+        self.freq_hz = previous.freq_hz;
+        self.structure = previous.structure;
+        self.brightness = previous.brightness;
+        self.damping_sec = previous.damping_sec;
+        self.position = previous.position;
+        self.stereo_spread = previous.stereo_spread;
+        self.mix = previous.mix;
+        self.exc_dc = previous.exc_dc;
         self.re = previous.re;
         self.im = previous.im;
         self.custom_table = previous.custom_table;
         self.cached_key[0] = f32::NAN;
         true
+    }
+
+    pub fn is_bypassed(&self) -> bool {
+        self.mix <= 1e-5 && self.target[7] <= 1e-5
     }
 
     fn recompute_modes(&mut self) {
