@@ -35,8 +35,9 @@ pub fn draw_fader_themed(
 ) -> Rect {
     let height = component
         .height
+        .or(component.style.height)
         .unwrap_or(metrics::FADER_HEIGHT)
-        .clamp(96.0, 260.0);
+        .clamp(56.0, 260.0);
     let width = component
         .style
         .width
@@ -47,8 +48,8 @@ pub fn draw_fader_themed(
     let pair = resolve_palette(component, theme, group_pair);
 
     let track_top = rect.top() + 18.0;
-    let track_bot = rect.bottom() - 26.0;
-    let track_h = (track_bot - track_top).max(36.0);
+    let track_bot = rect.bottom() - 22.0;
+    let track_h = (track_bot - track_top).max(16.0);
 
     if (response.dragged() || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
@@ -93,14 +94,15 @@ pub fn draw_fader_themed(
         StrokeKind::Inside,
     );
 
-    // Top value readout
+    // Top value readout (well-aware contrast on light themes with dark wells like mpc-cream)
     let formatted = format_value(*value, parameter, &component.unit);
+    let top_ink = parse_hex(&component.style.text, theme.well_text);
     painter.text(
         Pos2::new(rect.center().x, rect.top() + 9.0),
         egui::Align2::CENTER_CENTER,
         formatted,
         FontId::monospace(9.5),
-        parse_hex(&component.style.text, theme.text),
+        top_ink,
     );
 
     // Track groove + ticks + optional meter bar
@@ -177,13 +179,13 @@ pub fn draw_fader_themed(
         Stroke::new(1.5, pair.colour),
     );
 
-    // Bottom label
+    // Bottom label (well-aware contrast)
     painter.text(
         Pos2::new(rect.center().x, rect.bottom() - 10.0),
         egui::Align2::CENTER_CENTER,
         &component.label,
         FontId::proportional(9.5),
-        theme.text_muted,
+        theme.well_text_muted,
     );
     if response.has_focus() {
         draw_focus_ring(ui.painter(), rect, r, theme);

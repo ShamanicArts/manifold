@@ -946,17 +946,30 @@ impl ProjectView {
         ];
         let first = component.first_note.unwrap_or(48);
         let count = component.note_count.unwrap_or(25).min(49);
-        let release = ui.horizontal(|ui| {
+        let toolbar = ui.horizontal(|ui| {
             let mut keys = !self.computer_keys_off;
             if ui.checkbox(&mut keys, "Computer keys")
                 .on_hover_text("Play the focused keyboard with A W S E D F T G Y H U J; turn off to keep those keys for other uses")
                 .changed() { self.computer_keys_off = !keys; }
             ui.button("Release all notes").clicked()
-        }).inner;
+        });
+        let release = toolbar.inner;
+        let toolbar_h = toolbar.response.rect.height() + ui.spacing().item_spacing.y;
+        let keybed_h = component
+            .height
+            .or(component.style.height)
+            .map(|h| (h - toolbar_h).clamp(44.0, 240.0))
+            .unwrap_or(110.0);
         let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), 110.),
+            Vec2::new(ui.available_width(), keybed_h),
             Sense::click_and_drag(),
         );
+        let total_rect = toolbar.response.rect.union(rect);
+        self.control_geometry.push(serde_json::json!({
+            "kind": "keyboard",
+            "id": component.id,
+            "rect": [total_rect.min.x, total_rect.min.y, total_rect.width(), total_rect.height()]
+        }));
         let response = if response.has_focus() {
             response
         } else {
@@ -1286,7 +1299,7 @@ impl ProjectView {
                         if !component.weights.is_empty() && component.weights.len() == count {
                             let total_w: f32 = component.weights.iter().map(|w| w.max(0.05)).sum();
                             let avail = (ui.available_width() - gap * (count as f32 - 1.0)).max(20.0);
-                            ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                                 for (child, w) in component.children.iter().zip(component.weights.iter()) {
                                     let col_w = avail * (w.max(0.05) / total_w);
                                     ui.allocate_ui_with_layout(

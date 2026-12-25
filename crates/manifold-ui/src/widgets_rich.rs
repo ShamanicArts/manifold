@@ -516,34 +516,91 @@ pub fn draw_adsr_themed<'a>(
         }
     };
     let s_pct = s.map(|(p, v)| ((v - p.min) / (p.max - p.min).max(1e-6) * 100.0).round() as i32);
-    let summary = format!(
+    let summary_full = format!(
         "A {} · D {} · S {}% · R {}",
         fmt_time(a),
         fmt_time(d),
         s_pct.unwrap_or(65),
         fmt_time(r),
     );
-    if rect.width() >= 260.0 || !component.label.is_empty() {
-        let shown_title = if rect.width() < 260.0 {
-            label.chars().take(6).collect::<String>()
+    let summary_compact = format!(
+        "A{} D{} S{}% R{}",
+        fmt_time(a),
+        fmt_time(d),
+        s_pct.unwrap_or(65),
+        fmt_time(r),
+    );
+    let title_font = FontId::proportional(10.0);
+    let summary_font = FontId::monospace(9.5);
+    let inner_header_w = (rect.width() - 16.0).max(20.0);
+    let min_gap = 8.0_f32;
+    let title_upper = label.to_ascii_uppercase();
+    let title_galley_full = painter.layout_no_wrap(title_upper.clone(), title_font.clone(), accent);
+    let summary_full_w = painter
+        .layout_no_wrap(
+            summary_full.clone(),
+            summary_font.clone(),
+            theme.well_text_muted,
+        )
+        .size()
+        .x;
+    let summary_shown = if title_galley_full.size().x + min_gap + summary_full_w <= inner_header_w {
+        summary_full.clone()
+    } else {
+        summary_compact
+    };
+    let summary_w = painter
+        .layout_no_wrap(
+            summary_shown.clone(),
+            summary_font.clone(),
+            theme.well_text_muted,
+        )
+        .size()
+        .x;
+    let avail_title_w = inner_header_w - summary_w - min_gap;
+    if avail_title_w >= 28.0 {
+        let shown_title = if title_galley_full.size().x <= avail_title_w {
+            title_upper
         } else {
-            label.to_owned()
+            let mut acc = String::new();
+            for ch in title_upper.chars() {
+                let mut cand = acc.clone();
+                cand.push(ch);
+                cand.push('…');
+                let w = painter
+                    .layout_no_wrap(cand, title_font.clone(), accent)
+                    .size()
+                    .x;
+                if w > avail_title_w {
+                    break;
+                }
+                acc.push(ch);
+            }
+            if acc.is_empty() {
+                String::new()
+            } else {
+                acc.push('…');
+                acc
+            }
         };
-        painter.text(
-            Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
-            Align2::LEFT_TOP,
-            shown_title.to_ascii_uppercase(),
-            FontId::proportional(10.0),
-            accent,
-        );
+        if !shown_title.is_empty() {
+            painter.text(
+                Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
+                Align2::LEFT_TOP,
+                shown_title,
+                title_font,
+                accent,
+            );
+        }
     }
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 5.0),
         Align2::RIGHT_TOP,
-        &summary,
-        FontId::monospace(9.5),
-        theme.text_muted,
+        &summary_shown,
+        summary_font,
+        theme.well_text_muted,
     );
+    let summary = summary_full;
     let stage_names = ["Attack", "Decay", "Sustain", "Release"];
     let stage_text = if response.has_focus() {
         format!("Selected {}: {summary}", stage_names[kb_stage as usize])
