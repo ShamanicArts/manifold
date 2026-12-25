@@ -92,6 +92,8 @@ Key `CustomProcessCtx<'a>` methods:
 
 Stateful nodes (samplers, loopers, tables) exchange data strictly through the generic resource/command port — never custom Wasm exports. From JS call `uploadNodeResource(engine, nodeId, { slot, kind: NODE_RESOURCE.STEREO_PCM, meta, data })`, `exportNodeResource(engine, nodeId, { slot, kind, offset, metaCap, dataCap })`, and `sendNodeCommand(engine, nodeId, opcode, args)` from `@shamanicarts/manifold/wasm-bridge`, or attach portable assets directly on the Device processor with `node.sample(pcm, { rate })` / `node.partials(set)`. Declare `capabilities()` on your `CustomNodeFactory` (e.g. `accepts_pcm_asset: true`) so native hosts (`NativeProject`) and CLAP/VST3 admit portable assets for your custom node identically to official packs (`manifold-sampler`, `manifold-looper`, `manifold-spectral`, `manifold-tape`, `manifold-main`, `manifold-fx`).
 
+The optional `manifold/tape-deck` pack uses a zero-based track slot, planar stereo PCM at the engine rate and `meta: [sampleRate, bars, gain]`. Send command 3 with `[bpm, 1]` to finish loading and start playback. Meter 4 reports transport velocity including wow. Acceleration, braking and scrubbing preserve the original 48 kHz inertia in elapsed time across 8–192 kHz. At other rates, renders during speed changes can differ from earlier builds.
+
 Key spec & config constructors:
 - `CustomPortSpec::audio("audio")` · `CustomPortSpec::control("cv")` · `CustomPortSpec::midi("midi")` · `CustomPortSpec::partials("partials")`
 - `CustomParamSpec::float(id, name, label, min, max, default, unit)` — argument order: `label` 3rd, `default` before `unit`; set `discrete: true` if discrete.
