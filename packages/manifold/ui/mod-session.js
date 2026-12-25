@@ -61,8 +61,29 @@ function isInsideModUi(target) {
  * Accepts either an adapter object directly or `{ adapter, dragThreshold?, hoverCloseDelayMs?, window? }`.
  */
 export function createModulationSession(options = {}) {
+  if (
+    options &&
+    typeof options === 'object' &&
+    (typeof options.nodeType === 'number' ||
+      (typeof Element !== 'undefined' && options instanceof Element))
+  ) {
+    throw new TypeError(
+      'createModulationSession expects an adapter or { adapter } options object, not a DOM Element',
+    );
+  }
   const adapter =
     options?.adapter && typeof options.adapter === 'object' ? options.adapter : (options ?? {});
+  const badKeys = ['sources', 'routes', 'onCommit', 'onPreview', 'onRemove'].filter(
+    (k) => k in adapter,
+  );
+  if (badKeys.length || typeof adapter.getRoutes !== 'function') {
+    const hint = badKeys.length
+      ? ` Found unrecognized key(s) ${badKeys.map((k) => JSON.stringify(k)).join(', ')} —`
+      : '';
+    throw new TypeError(
+      `createModulationSession requires adapter function getRoutes() (and optional getSources(), setRoute(), removeRoute(), previewRoute(), revertPreview()).${hint}`,
+    );
+  }
   const win = options?.window ?? globalThis.window ?? globalThis;
   const defaultDragThreshold = Number.isFinite(options?.dragThreshold)
     ? Number(options.dragThreshold)
@@ -395,6 +416,14 @@ export function createModulationSession(options = {}) {
   }
 
   function attachSource(el, sourceId, opts = {}) {
+    if (!el || typeof el !== 'object') {
+      throw new TypeError('attachSource(el, sourceId) expects a DOM Element as argument 1');
+    }
+    if (typeof sourceId !== 'string' || !sourceId.trim()) {
+      throw new TypeError(
+        `attachSource(el, sourceId) requires a non-empty string sourceId (got ${typeof sourceId})`,
+      );
+    }
     const threshold = Number.isFinite(opts.dragThreshold)
       ? Number(opts.dragThreshold)
       : defaultDragThreshold;
@@ -466,6 +495,14 @@ export function createModulationSession(options = {}) {
   }
 
   function attachTarget(el, targetId, meta = {}) {
+    if (!el || typeof el !== 'object') {
+      throw new TypeError('attachTarget(el, targetId) expects a DOM Element as argument 1');
+    }
+    if (typeof targetId !== 'string' || !targetId.trim()) {
+      throw new TypeError(
+        `attachTarget(el, targetId) requires a non-empty string targetId (got ${typeof targetId === 'object' ? JSON.stringify(targetId) : typeof targetId})`,
+      );
+    }
     if (el.dataset) el.dataset.modTarget = targetId;
     targets.set(targetId, { el, targetId, meta });
 

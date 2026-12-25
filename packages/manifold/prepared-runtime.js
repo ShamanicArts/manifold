@@ -297,7 +297,7 @@ export class PreparedGraphRuntime {
     this.current = null;
     this.pendingPublication = null;
     this.commandTail = Promise.resolve();
-    this.control = new Int32Array(new SharedArrayBuffer(24 * 4));
+    this.control = new Int32Array(new SharedArrayBuffer(32 * 4));
     this.transportScratchF64 = new Float64Array(1);
     this.transportScratchI32 = new Int32Array(this.transportScratchF64.buffer);
     this.transportState = {
@@ -344,7 +344,35 @@ export class PreparedGraphRuntime {
       eventsPending: Atomics.load(this.control, 15),
       lastEventContextFrame: Atomics.load(this.control, 16),
       renderQuantum: Atomics.load(this.control, 17) || 128,
+      ...this.readCpuTelemetry(),
     };
+  }
+  readCpuTelemetry({ resetPeak = false } = {}) {
+    const fallbackQuantumUs = Math.max(
+      1,
+      Math.round(
+        ((this.control && this.control.length > 17 ? Atomics.load(this.control, 17) || 128 : 128) /
+          (this.context?.sampleRate || 48000)) *
+          1_000_000,
+      ),
+    );
+    if (!this.control || this.control.length < 28) {
+      return {
+        lastBlockUs: 0,
+        peakBlockUs: 0,
+        overrunCount: 0,
+        quantumUs: fallbackQuantumUs,
+        cpuLoad: 0,
+      };
+    }
+    const lastBlockUs = Atomics.load(this.control, 24);
+    const peakBlockUs = resetPeak
+      ? Atomics.exchange(this.control, 25, lastBlockUs)
+      : Atomics.load(this.control, 25);
+    const overrunCount = Atomics.load(this.control, 26);
+    const quantumUs = Atomics.load(this.control, 27) || fallbackQuantumUs;
+    const cpuLoad = quantumUs > 0 ? lastBlockUs / quantumUs : 0;
+    return { lastBlockUs, peakBlockUs, overrunCount, quantumUs, cpuLoad };
   }
   receive(data) {
     const key = data.requestId ?? data.type;

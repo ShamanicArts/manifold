@@ -135,6 +135,10 @@ export function declareControl(device, state, key, parameter, options) {
     fail(
       `Control "${key}" targets discrete parameter ${targetName}; min, max, and default must be integers`,
     );
+  if (choiceValues && !choiceValues.includes(def))
+    fail(
+      `Control "${key}" default ${def} must be one of [${choiceValues.join(', ')}] (${choices.map((c) => JSON.stringify(c)).join(', ')})`,
+    );
   const defaultScale =
     !isDiscrete && min > 0 && max / min >= 10 && ['Hz', 's', 'ms'].includes(merged.unit)
       ? 'log'

@@ -1,5 +1,14 @@
 import type { GraphWorkspaceProject, PreparedRoute, ParameterEdit } from './graph-workspace.js';
 
+/** Real-time AudioWorklet CPU and deadline overrun telemetry snapshot. */
+export type CpuTelemetry = Readonly<{
+  lastBlockUs: number;
+  peakBlockUs: number;
+  overrunCount: number;
+  quantumUs: number;
+  cpuLoad: number;
+}>;
+
 /** Type definition for Manifold prepared graph diagnostics. */
 export type PreparedGraphDiagnostics = Readonly<{
   execution: 'prepared';
@@ -24,6 +33,11 @@ export type PreparedGraphDiagnostics = Readonly<{
   eventsPending: number;
   lastEventContextFrame: number;
   renderQuantum: number;
+  lastBlockUs: number;
+  peakBlockUs: number;
+  overrunCount: number;
+  quantumUs: number;
+  cpuLoad: number;
 }>;
 
 /** Type definition for Manifold transport patch. */
@@ -134,6 +148,7 @@ export class BrowserGraphHost {
   );
   readonly ready: boolean;
   readonly diagnostics: PreparedGraphDiagnostics | null;
+  readCpuTelemetry(options?: { readonly resetPeak?: boolean }): CpuTelemetry | null;
   readonly sharedControlRing: import('./sab-ring.js').SharedControlRingWriter | null;
   prepare(project: GraphWorkspaceProject, options?: { patchable?: boolean }): Promise<this>;
   connect(

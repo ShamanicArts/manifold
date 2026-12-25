@@ -1,3 +1,8 @@
+const nowMs =
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? () => performance.now()
+    : () => Date.now();
+
 // Audio-thread ownership of explicitly prepared Rust engines. No live graph
 // construction or retirement here; node-module instantiation and resource
 // allocation happen only in port.onmessage, never inside process().
@@ -1571,8 +1576,22 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           1,
         );
       }
+      const t0 = nowMs();
       const succeeded =
         !invalidIo && this.wasm.manifold_prepared_process(active.handle, frames) === 1;
+      if (this.control && this.control.length >= 28) {
+        const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
+        const elapsedUs = Math.max(0, Math.round((nowMs() - t0) * 1000));
+        const quantumUs = Math.max(1, Math.round((frames / sr) * 1_000_000));
+        Atomics.store(this.control, 24, elapsedUs);
+        if (elapsedUs > Atomics.load(this.control, 25)) {
+          Atomics.store(this.control, 25, elapsedUs);
+        }
+        if (elapsedUs > quantumUs) {
+          Atomics.add(this.control, 26, 1);
+        }
+        Atomics.store(this.control, 27, quantumUs);
+      }
       if (succeeded && this.transport.valid) {
         const t = this.transport;
         if (t.playing) {

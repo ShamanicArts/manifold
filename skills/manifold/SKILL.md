@@ -114,11 +114,16 @@ manifold render generated.ts --confined --input chord --json
 manifold preview effect.js
 manifold preview . --port 0
 
-# 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles (standalone via crates.io, zero repo clone):
+# 6. Package & export any Device straight into native CLAP + VST3 plug-in bundles:
+#    Zero-Rust prebuilt stamping (<1s, automatic when rustc is absent, or pass --prebuilt / --shell-dir):
 manifold package instrument.js --out ./dist-pkg
-manifold export instrument.js --out ./dist-plugin --check
-manifold export instrument.js --out ./dist-plugin --scripting auto --install
+manifold export instrument.js --out ./dist-plugin --prebuilt --check
+manifold export instrument.js --out ./dist-plugin --prebuilt --install
+#    Or compile trimmed single-purpose binaries from Rust source (crates.io or local checkout):
+manifold export instrument.js --out ./dist-plugin --compile --scripting auto --install
 ```
+
+**Plugins that export plugins (zero-Rust stamping primitives):** `@shamanicarts/manifold/export-prebuilt` (also re-exported from `@shamanicarts/manifold/package`) exports browser- and Node-compatible binary stamping primitives (`stampClapBinary`, `encodeExportTrailer`, `decodeExportTrailer`, `createBundlePayloadFiles`, `prebuiltShellDownloadUrl`) so any Manifold app or plug-in can stamp a generic or existing `.clap`/`.vst3` shell with a new `manifold.plugin-export` manifest + `manifold.package` without `rustc` or `cargo`.
 
 For the same custom face in a plug-in, declare `device.webView({role:'instrument', source, dependencies, height, layout})` on the Device. Export the Device or its package manifest. Use `createDevicePackage(player)` for the face plus accepted browser edits. Raw `toProjectJson()` saves graph state only. The native WebView supports named parameter reads, writes, batches and DAW automation. Keep website-only markup, live `.present()` closures, file access, note injection and analysis outside that promise. Open the exported editor and exercise a control in both directions before claiming parity.
 

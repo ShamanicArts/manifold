@@ -2137,10 +2137,312 @@ impl ExecutionPlan {
     }
 
     /// Universal opt-in zero-CPU demand-liveness backward pass (zero allocation).
+    #[inline]
+    fn is_param_modulated(&self, index: usize, param_id: u32) -> bool {
+        let node_ref = &self.nodes[index];
+        self.modulation.is_param_modulated(index, param_id)
+            || node_ref
+                .modulated
+                .iter()
+                .any(|&slot| node_ref.parameter_ports[slot].0 == param_id)
+    }
+
+    /// Returns true when control output `(index, out_port)` is provably `0.0`
+    /// for the entire upcoming audio span (zero locks, zero allocs, bounded depth).
+    fn control_source_provably_silent(&self, index: usize, out_port: usize, depth: u8) -> bool {
+        if depth == 0 || index >= self.nodes.len() {
+            return false;
+        }
+        let node = &self.nodes[index];
+        if !node.active {
+            return true;
+        }
+        if let Some((alloc_idx, voice_idx)) = node.voice_owner
+            && let Kernel::VoiceAllocator(alloc) = &self.nodes[alloc_idx].kernel
+        {
+            let has_level = self.nodes[alloc_idx]
+                .sources
+                .get(1 + voice_idx)
+                .is_some_and(Option::is_some);
+            if alloc.is_voice_sleeping(voice_idx, has_level, node.voice_sleep_post_release) {
+                return true;
+            }
+        }
+        match &node.kernel {
+            Kernel::Constant { value } => value.abs() <= 1e-7,
+            Kernel::ControlValue { value } => {
+                !self.is_param_modulated(index, 0) && value.abs() <= 1e-7
+            }
+            Kernel::VoiceAllocator(alloc) => {
+                let voices = alloc.voices();
+                let Some(voice_idx) =
+                    crate::voice_allocator::VoiceAllocator::voice_for_output_port(voices, out_port)
+                else {
+                    return false;
+                };
+                let Some(lane) = alloc.lane(voice_idx) else {
+                    return false;
+                };
+                if out_port < voices * 4 && (out_port & 3) == 0 {
+                    !lane.gate
+                } else {
+                    !lane.active && !lane.gate && lane.stamp == 0
+                }
+            }
+            Kernel::AdsrEnvelope(env) => {
+                if !env.is_idle() || self.modulation.is_param_modulated(index, 4) {
+                    return false;
+                }
+                for &slot in &node.modulated {
+                    if node.parameter_ports[slot].0 == 4
+                        && let Some((gate_src, gate_out_port)) =
+                            node.sources[node.signal_inputs + slot]
+                        && !self.control_source_provably_silent(gate_src, gate_out_port, depth - 1)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            Kernel::CvMath(math) => {
+                let op = math.target_parameter(0).unwrap_or(0.0);
+                let constant = math.target_parameter(1).unwrap_or(0.0);
+                if (op - 2.0).abs() > 1e-6 || self.is_param_modulated(index, 0) {
+                    return false;
+                }
+                let a_silent = match node.sources.first().copied().flatten() {
+                    None => true,
+                    Some((s, p)) => self.control_source_provably_silent(s, p, depth - 1),
+                };
+                if a_silent {
+                    return true;
+                }
+                if constant.abs() <= 1e-7 && !self.is_param_modulated(index, 1) {
+                    return match node.sources.get(1).copied().flatten() {
+                        None => true,
+                        Some((s, p)) => self.control_source_provably_silent(s, p, depth - 1),
+                    };
+                }
+                false
+            }
+            Kernel::FixedGain { gain } => {
+                gain.abs() <= 1e-7
+                    || node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_provably_silent(s, p, depth - 1))
+            }
+            Kernel::Gain {
+                target,
+                current,
+                target_r,
+                current_r,
+                muted,
+                ..
+            } => {
+                *muted
+                    || (!self.is_param_modulated(index, 0)
+                        && target.abs() <= 1e-7
+                        && current.abs() <= 1e-7
+                        && target_r.abs() <= 1e-7
+                        && current_r.abs() <= 1e-7)
+                    || node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_provably_silent(s, p, depth - 1))
+            }
+            Kernel::ModulatedGain {
+                current, target, ..
+            } => {
+                let base_zero = !self.is_param_modulated(index, 0)
+                    && current[0].abs() <= 1e-7
+                    && target[0].abs() <= 1e-7;
+                let depth_zero = !self.is_param_modulated(index, 1)
+                    && current[1].abs() <= 1e-7
+                    && target[1].abs() <= 1e-7;
+                let cv_zero = node
+                    .sources
+                    .get(1)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|(s, p)| self.control_source_provably_silent(s, p, depth - 1));
+                let in_zero = node
+                    .sources
+                    .first()
+                    .copied()
+                    .flatten()
+                    .is_none_or(|(s, p)| self.control_source_provably_silent(s, p, depth - 1));
+                (base_zero && (depth_zero || cv_zero)) || in_zero
+            }
+            _ => false,
+        }
+    }
+
+    fn input_port_demanded(&self, index: usize, port: usize) -> bool {
+        let node_ref = &self.nodes[index];
+        let is_audio_sig = port < node_ref.signal_inputs
+            && matches!(
+                node_ref.input_signals.get(port),
+                Some(SignalKind::Audio | SignalKind::Ambisonics)
+            );
+        if !is_audio_sig {
+            return true;
+        }
+        match &node_ref.kernel {
+            Kernel::LinearBlend { mix } => {
+                if self.is_param_modulated(index, 0) {
+                    true
+                } else {
+                    match port {
+                        0 => *mix < 1.0 - 1e-6,
+                        1 => *mix > 1e-6,
+                        _ => true,
+                    }
+                }
+            }
+            Kernel::AudioSwitch(sw) => {
+                let select_cv = node_ref.sources.get(2).is_some_and(Option::is_some);
+                if select_cv || self.is_param_modulated(index, 0) {
+                    true
+                } else {
+                    let m = sw.mix();
+                    let tgt = sw.target_parameter(0).unwrap_or(0.0);
+                    match port {
+                        0 => m < 1.0 - 1e-4 || tgt < 0.5,
+                        1 => m > 1e-4 || tgt >= 0.5,
+                        _ => true,
+                    }
+                }
+            }
+            Kernel::Crossfader(st) => {
+                if self.is_param_modulated(index, 0) || self.is_param_modulated(index, 2) {
+                    true
+                } else {
+                    let mix_zero = st.current[2] <= 1e-6 && st.target[2] <= 1e-6;
+                    let mix_full = st.current[2] >= 1.0 - 1e-6 && st.target[2] >= 1.0 - 1e-6;
+                    let full_a = st.current[0] <= -0.9999 && st.target[0] <= -0.9999;
+                    let full_b = st.current[0] >= 0.9999 && st.target[0] >= 0.9999;
+                    match port {
+                        0 => !(mix_full && full_b),
+                        1 => !(mix_zero || full_a),
+                        _ => true,
+                    }
+                }
+            }
+            Kernel::Gain {
+                target,
+                current,
+                target_r,
+                current_r,
+                muted,
+                ..
+            } => {
+                if *muted {
+                    false
+                } else if self.is_param_modulated(index, 0) {
+                    true
+                } else {
+                    !(target.abs() <= 1e-7
+                        && current.abs() <= 1e-7
+                        && target_r.abs() <= 1e-7
+                        && current_r.abs() <= 1e-7)
+                }
+            }
+            Kernel::FixedGain { gain } => gain.abs() > 1e-7,
+            Kernel::Sum2 { gain_a, gain_b } => match port {
+                0 => gain_a.abs() > 1e-7 || self.is_param_modulated(index, 0),
+                1 => gain_b.abs() > 1e-7 || self.is_param_modulated(index, 1),
+                _ => true,
+            },
+            Kernel::Mixer(st) => {
+                let master_active = self.is_param_modulated(index, 0)
+                    || st.master.abs() > 1e-7
+                    || st.target_master.abs() > 1e-7;
+                if !master_active {
+                    false
+                } else if port < st.gains.len() {
+                    self.is_param_modulated(index, (1 + port) as u32)
+                        || st.gains[port].abs() > 1e-7
+                        || st.target_gains[port].abs() > 1e-7
+                } else {
+                    true
+                }
+            }
+            Kernel::ModulatedGain {
+                current, target, ..
+            } => {
+                if port != 0 {
+                    return true;
+                }
+                if self.is_param_modulated(index, 0)
+                    || current[0].abs() > 1e-7
+                    || target[0].abs() > 1e-7
+                {
+                    return true;
+                }
+                if !self.is_param_modulated(index, 1)
+                    && current[1].abs() <= 1e-7
+                    && target[1].abs() <= 1e-7
+                {
+                    return false;
+                }
+                match node_ref.sources.get(1).copied().flatten() {
+                    None => false,
+                    Some((cv_src, cv_port)) => {
+                        !self.control_source_provably_silent(cv_src, cv_port, 4)
+                    }
+                }
+            }
+            Kernel::AdsrEnvelope(_) => {
+                if port != 0 {
+                    true
+                } else {
+                    !self.control_source_provably_silent(index, 0, 4)
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn propagate_demand_reverse(&mut self) {
+        for index in (0..self.nodes.len()).rev() {
+            if !self.demand_active[index] || !self.nodes[index].active {
+                continue;
+            }
+            if let Kernel::FeedbackReturn(ret) = &self.nodes[index].kernel {
+                let target_bus = ret.bus_id;
+                for (send_idx, send_node) in self.nodes.iter().enumerate() {
+                    if send_node.active
+                        && matches!(&send_node.kernel, Kernel::FeedbackSend(send) if send.bus_id == target_bus)
+                    {
+                        self.demand_active[send_idx] = true;
+                    }
+                }
+            }
+            let num_ports = self.nodes[index].sources.len();
+            for port in 0..num_ports {
+                let Some((src, _)) = self.nodes[index].sources[port] else {
+                    continue;
+                };
+                if !self.nodes[src].active || self.demand_active[src] {
+                    continue;
+                }
+                if self.input_port_demanded(index, port) {
+                    self.demand_active[src] = true;
+                }
+            }
+        }
+    }
+
     /// Walks backward from audio outputs & always-active roots, skipping dry/muted/
     /// unselected upstream audio branches of `LinearBlend`, `AudioSwitch`,
-    /// `Crossfader`, `Gain`, `FixedGain`, `Sum2`, and `Mixer`, while always keeping
-    /// control/CV/MIDI modulation sources alive so live controls wake slots instantly.
+    /// `Crossfader`, `Gain`, `FixedGain`, `Sum2`, `Mixer`, `ModulatedGain`, and
+    /// `AdsrEnvelope`, while always keeping control/CV/MIDI modulation sources alive
+    /// so live controls and note-on events wake slots on sample 0.
     fn compute_demand_active(&mut self) {
         self.demand_active.fill(false);
         if let Some(out) = self.output_index
@@ -2161,153 +2463,14 @@ impl ExecutionPlan {
                 self.demand_active[idx] = true;
             }
         }
-        for index in (0..self.nodes.len()).rev() {
-            if !self.demand_active[index] || !self.nodes[index].active {
-                continue;
-            }
-            if let Kernel::FeedbackReturn(ret) = &self.nodes[index].kernel {
-                let target_bus = ret.bus_id;
-                for (send_idx, send_node) in self.nodes.iter().enumerate() {
-                    if send_node.active
-                        && matches!(&send_node.kernel, Kernel::FeedbackSend(send) if send.bus_id == target_bus)
-                    {
-                        self.demand_active[send_idx] = true;
-                    }
-                }
-            }
-            let node_ref = &self.nodes[index];
-            let mod_table = &self.modulation;
-            let param_modulated = |param_id: u32| -> bool {
-                mod_table.is_param_modulated(index, param_id)
-                    || node_ref
-                        .modulated
-                        .iter()
-                        .any(|&slot| node_ref.parameter_ports[slot].0 == param_id)
-            };
-            let sig_inputs = node_ref.signal_inputs;
-            let num_ports = node_ref.sources.len();
-            for port in 0..num_ports {
-                let Some((src, _)) = self.nodes[index].sources[port] else {
-                    continue;
-                };
-                if !self.nodes[src].active {
-                    continue;
-                }
-                let is_audio_sig = port < sig_inputs
-                    && matches!(
-                        self.nodes[index].input_signals.get(port),
-                        Some(SignalKind::Audio | SignalKind::Ambisonics)
-                    );
-                let needed = if !is_audio_sig {
-                    true
-                } else {
-                    match &self.nodes[index].kernel {
-                        Kernel::LinearBlend { mix } => {
-                            if param_modulated(0) {
-                                true
-                            } else {
-                                match port {
-                                    0 => *mix < 1.0 - 1e-6,
-                                    1 => *mix > 1e-6,
-                                    _ => true,
-                                }
-                            }
-                        }
-                        Kernel::AudioSwitch(sw) => {
-                            let select_cv = self.nodes[index]
-                                .sources
-                                .get(2)
-                                .is_some_and(Option::is_some);
-                            if select_cv || param_modulated(0) {
-                                true
-                            } else {
-                                let m = sw.mix();
-                                let tgt = sw.target_parameter(0).unwrap_or(0.0);
-                                match port {
-                                    0 => m < 1.0 - 1e-4 || tgt < 0.5,
-                                    1 => m > 1e-4 || tgt >= 0.5,
-                                    _ => true,
-                                }
-                            }
-                        }
-                        Kernel::Crossfader(st) => {
-                            if param_modulated(0) || param_modulated(2) {
-                                true
-                            } else {
-                                let mix_zero = st.current[2] <= 1e-6 && st.target[2] <= 1e-6;
-                                let mix_full =
-                                    st.current[2] >= 1.0 - 1e-6 && st.target[2] >= 1.0 - 1e-6;
-                                let full_a = st.current[0] <= -0.9999 && st.target[0] <= -0.9999;
-                                let full_b = st.current[0] >= 0.9999 && st.target[0] >= 0.9999;
-                                match port {
-                                    0 => !(mix_full && full_b),
-                                    1 => !(mix_zero || full_a),
-                                    _ => true,
-                                }
-                            }
-                        }
-                        Kernel::Gain {
-                            target,
-                            current,
-                            target_r,
-                            current_r,
-                            muted,
-                            ..
-                        } => {
-                            if *muted {
-                                false
-                            } else if param_modulated(0) {
-                                true
-                            } else {
-                                !(target.abs() <= 1e-7
-                                    && current.abs() <= 1e-7
-                                    && target_r.abs() <= 1e-7
-                                    && current_r.abs() <= 1e-7)
-                            }
-                        }
-                        Kernel::FixedGain { gain } => gain.abs() > 1e-7,
-                        Kernel::Sum2 { gain_a, gain_b } => match port {
-                            0 => gain_a.abs() > 1e-7 || param_modulated(0),
-                            1 => gain_b.abs() > 1e-7 || param_modulated(1),
-                            _ => true,
-                        },
-                        Kernel::Mixer(st) => {
-                            let master_active = param_modulated(0)
-                                || st.master.abs() > 1e-7
-                                || st.target_master.abs() > 1e-7;
-                            if !master_active {
-                                false
-                            } else if port < st.gains.len() {
-                                param_modulated((1 + port) as u32)
-                                    || st.gains[port].abs() > 1e-7
-                                    || st.target_gains[port].abs() > 1e-7
-                            } else {
-                                true
-                            }
-                        }
-                        _ => true,
-                    }
-                };
-                if needed {
-                    self.demand_active[src] = true;
-                }
-            }
-        }
+        self.propagate_demand_reverse();
         // Wake modulation sources feeding any demand-active target (or UI telemetry),
-        // then propagate one reverse pass so upstream ancestors of those sources stay awake.
+        // then propagate one reverse pass using the exact same audio gating rules so
+        // telemetry or active routes never wake gated-off voice audio chains.
         if self.modulation.has_active_routes() || self.modulation.telemetry_active {
             self.modulation
                 .mark_demand_active(&self.nodes, &mut self.demand_active);
-            for index in (0..self.nodes.len()).rev() {
-                if !self.demand_active[index] || !self.nodes[index].active {
-                    continue;
-                }
-                for &(src, _) in self.nodes[index].sources.iter().flatten() {
-                    if self.nodes[src].active {
-                        self.demand_active[src] = true;
-                    }
-                }
-            }
+            self.propagate_demand_reverse();
         }
     }
 
@@ -2467,6 +2630,9 @@ impl ExecutionPlan {
                         self.push_midi_children(index, port, &[ev]);
                     }
                     self.drain_midi_stack(midi_offset);
+                    if self.idle_sleep {
+                        self.compute_demand_active();
+                    }
                     midi_out.count = 0;
                 } else {
                     // Snapshot per-bus `has_written` before splitting so every sub-span
@@ -2543,6 +2709,9 @@ impl ExecutionPlan {
                             self.push_midi_children(index, port, &[ev]);
                         }
                         self.drain_midi_stack(midi_offset + ev_at);
+                        if self.idle_sleep {
+                            self.compute_demand_active();
+                        }
                     }
                     if cur < sub_frames {
                         let chunk = sub_frames - cur;

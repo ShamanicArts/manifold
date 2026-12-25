@@ -120,6 +120,9 @@ export class BrowserDeviceHost {
   #voiceEpoch = 0;
   #controlSeq = 0;
   #latestControlSeq = new Map();
+  #pendingControlBatch = new Map();
+  #pendingControlFlush = false;
+  #modQueue = Promise.resolve();
 
   constructor(context, options = {}) {
     this.#context = context;
@@ -146,6 +149,11 @@ export class BrowserDeviceHost {
   }
   get diagnostics() {
     return this.#host.diagnostics;
+  }
+  /** Lock-free SAB snapshot of AudioWorklet block time (`lastBlockUs`, `peakBlockUs`, `overrunCount`, `quantumUs`, `cpuLoad`). */
+  readCpuTelemetry(options) {
+    this.#requireReady();
+    return this.#host.readCpuTelemetry(options);
   }
   /** Accepted control values by name, as one frozen snapshot that changes identity only on change. */
   get values() {
@@ -344,36 +352,133 @@ export class BrowserDeviceHost {
     return this;
   }
 
-  async sendMidi(input, event) {
+  sendMidi(input, event) {
     this.#requireReady();
     const nodeId = this.#midi.get(input);
-    return this.#host.sendEvent(encodeMidiEvent(nodeId, event));
+    const encoded = encodeMidiEvent(nodeId, event);
+    return Promise.resolve(this.#host.sendEvent(encoded));
   }
 
-  async setControl(control, value) {
-    this.#requireReady();
-    const edit = this.#edit(control, value);
+  #enqueueMod(fn) {
+    const run = this.#modQueue.then(fn, fn);
+    this.#modQueue = run.catch(() => {});
+    return run;
+  }
+
+  setControl(control, value) {
+    let edit;
+    try {
+      this.#requireReady();
+      edit = this.#edit(control, value);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const { entry } = edit;
     const seq = ++this.#controlSeq;
     this.#latestControlSeq.set(entry.name, seq);
     this.#publish([[entry, edit.value]]);
+    return new Promise((resolve, reject) => {
+      const existing = this.#pendingControlBatch.get(entry.name);
+      if (existing) {
+        existing.value = edit.value;
+        existing.seq = seq;
+        existing.resolvers.push({ resolve, reject });
+      } else {
+        this.#pendingControlBatch.set(entry.name, {
+          entry,
+          value: edit.value,
+          seq,
+          resolvers: [{ resolve, reject }],
+        });
+      }
+      if (!this.#pendingControlFlush) {
+        this.#pendingControlFlush = true;
+        queueMicrotask(() => {
+          void this.#flushControlBatch();
+        });
+      }
+    });
+  }
+
+  async #flushControlBatch() {
+    this.#pendingControlFlush = false;
+    if (!this.#pendingControlBatch.size) return;
+    const batch = [...this.#pendingControlBatch.values()];
+    this.#pendingControlBatch.clear();
+    if (this.#closed || !this.#session) {
+      const err = new Error('Device host closed before control update flushed');
+      for (const item of batch) {
+        for (const r of item.resolvers) r.reject(err);
+      }
+      return;
+    }
+    if (batch.length === 1) {
+      const { entry, value, seq, resolvers } = batch[0];
+      try {
+        const result = await this.#session.setParameterPathFast(
+          entry.meta.path,
+          value,
+          () => this.#latestControlSeq.get(entry.name) !== seq,
+        );
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          if (!result.skipped) this.#publish([[entry, result.value]]);
+        }
+        const currentVal = this.#values.get(entry.name);
+        for (const r of resolvers) r.resolve(currentVal);
+      } catch (error) {
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          this.#publish([[entry, parameterValue(this.#session.toProject(), entry.meta.path)]]);
+        }
+        for (const r of resolvers) r.reject(error);
+      }
+      return;
+    }
+    const activeItems = batch.filter(
+      (item) => this.#latestControlSeq.get(item.entry.name) === item.seq,
+    );
+    if (!activeItems.length) {
+      for (const item of batch) {
+        const currentVal = this.#values.get(item.entry.name);
+        for (const r of item.resolvers) r.resolve(currentVal);
+      }
+      return;
+    }
     try {
-      const result = await this.#session.setParameterPathFast(
-        entry.meta.path,
-        edit.value,
-        () => this.#latestControlSeq.get(entry.name) !== seq,
+      const acceptedValues = await this.#session.setParametersFast(
+        activeItems.map(({ entry, value }) => ({
+          nodeId: entry.endpoint.nodeId,
+          id: entry.endpoint.id,
+          value,
+        })),
       );
-      if (this.#latestControlSeq.get(entry.name) === seq) {
-        this.#latestControlSeq.delete(entry.name);
-        if (!result.skipped) this.#publish([[entry, result.value]]);
+      const pairs = [];
+      for (let i = 0; i < activeItems.length; i++) {
+        const { entry, seq } = activeItems[i];
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          pairs.push([entry, acceptedValues[i]]);
+        }
       }
-      return this.#values.get(entry.name);
+      if (pairs.length) this.#publish(pairs);
+      for (const item of batch) {
+        const currentVal = this.#values.get(item.entry.name);
+        for (const r of item.resolvers) r.resolve(currentVal);
+      }
     } catch (error) {
-      if (this.#latestControlSeq.get(entry.name) === seq) {
-        this.#latestControlSeq.delete(entry.name);
-        this.#publish([[entry, parameterValue(this.#session.toProject(), entry.meta.path)]]);
+      const project = this.#session.toProject();
+      const reverted = [];
+      for (const { entry, seq } of activeItems) {
+        if (this.#latestControlSeq.get(entry.name) === seq) {
+          this.#latestControlSeq.delete(entry.name);
+          reverted.push([entry, parameterValue(project, entry.meta.path)]);
+        }
       }
-      throw error;
+      if (reverted.length) this.#publish(reverted);
+      for (const item of batch) {
+        for (const r of item.resolvers) r.reject(error);
+      }
     }
   }
 
@@ -447,7 +552,7 @@ export class BrowserDeviceHost {
     }
     const snapshot = await this.setControls(preset.values);
     if (Array.isArray(preset.modRoutes)) {
-      await this.#applyRawModRoutes(preset.modRoutes);
+      await this.#enqueueMod(() => this.#applyRawModRoutes(preset.modRoutes));
     }
     return snapshot;
   }
@@ -836,62 +941,63 @@ export class BrowserDeviceHost {
   }
 
   /** Add or update a live additive modulation route (auto-expands across poly() voices). */
-  async setModRoute(route) {
-    return this.#applyModRoute(route, { commit: true });
+  setModRoute(route) {
+    this.#requireReady();
+    return this.#enqueueMod(() => this.#applyModRoute(route, { commit: true }));
   }
 
   /** Stage a temporary hover-audition modulation route (call `revertModPreview()` to undo). */
-  async previewModRoute(route) {
+  previewModRoute(route) {
     this.#requireReady();
-    if (!route || typeof route !== 'object') fail('previewModRoute expects a route object');
-    const srcMeta = this.#resolveModSource(route.src);
-    const dstMeta = this.#resolveModDestination(route.dst);
-    const id =
-      typeof route.id === 'string' && route.id.trim()
-        ? route.id.trim()
-        : `${srcMeta.key}->${dstMeta.name}`;
-    if (this.#modPreview && this.#modPreview.id !== id) {
-      await this.revertModPreview();
-    }
-    if (!this.#modPreview) {
-      const prior = this.#modRoutes.get(id);
-      this.#modPreview = {
-        id,
-        previous: prior
-          ? {
-              ...prior,
-              slots: [...prior.slots],
-              concreteRoutes: (prior.concreteRoutes ?? []).map((r) => ({ ...r })),
-            }
-          : null,
-      };
-    }
-    return this.#applyModRoute({ ...route, id }, { commit: false });
+    return this.#enqueueMod(async () => {
+      if (!route || typeof route !== 'object') fail('previewModRoute expects a route object');
+      const srcMeta = this.#resolveModSource(route.src);
+      const dstMeta = this.#resolveModDestination(route.dst);
+      const id =
+        typeof route.id === 'string' && route.id.trim()
+          ? route.id.trim()
+          : `${srcMeta.key}->${dstMeta.name}`;
+      if (this.#modPreview && this.#modPreview.id !== id) {
+        await this.#revertModPreviewImpl();
+      }
+      if (!this.#modPreview) {
+        const prior = this.#modRoutes.get(id);
+        this.#modPreview = {
+          id,
+          previous: prior
+            ? {
+                ...prior,
+                slots: [...prior.slots],
+                concreteRoutes: (prior.concreteRoutes ?? []).map((r) => ({ ...r })),
+              }
+            : null,
+        };
+      }
+      return this.#applyModRoute({ ...route, id }, { commit: false });
+    });
   }
 
-  /** Revert the active hover-audition modulation preview, if any. */
-  async revertModPreview() {
+  async #revertModPreviewImpl() {
     if (!this.#modPreview) return false;
     const { id, previous } = this.#modPreview;
     this.#modPreview = null;
     if (previous) {
       await this.#applyModRoute(previous, { commit: true });
     } else {
-      await this.removeModRoute(id);
+      await this.#removeModRouteImpl(id);
     }
     return true;
   }
 
-  /** Remove a modulation route by id, restoring unmodulated base parameter values. */
-  async removeModRoute(id) {
+  /** Revert the active hover-audition modulation preview, if any. */
+  revertModPreview() {
+    return this.#enqueueMod(() => this.#revertModPreviewImpl());
+  }
+
+  async #removeModRouteImpl(id) {
     this.#requireReady();
     const existing = this.#modRoutes.get(id);
     if (!existing) return false;
-    await Promise.all(
-      existing.slots.map((slot) =>
-        this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]),
-      ),
-    );
     for (const slot of existing.slots) {
       this.#modSlotOwners[slot] = null;
     }
@@ -899,19 +1005,32 @@ export class BrowserDeviceHost {
     if (this.#modPreview?.id === id) this.#modPreview = null;
     this.#syncSessionModulation();
     this.#publishModRoutes();
+    await Promise.all(
+      existing.slots.map((slot) =>
+        this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]),
+      ),
+    );
     return true;
   }
 
-  /** Clear all active modulation routes, restoring unmodulated base values. */
-  async clearModRoutes() {
+  /** Remove a modulation route by id, restoring unmodulated base parameter values. */
+  removeModRoute(id) {
     this.#requireReady();
-    this.#modPreview = null;
-    await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
-    this.#modRoutes.clear();
-    this.#modSlotOwners.fill(null);
-    this.#syncSessionModulation();
-    this.#publishModRoutes();
-    return true;
+    return this.#enqueueMod(() => this.#removeModRouteImpl(id));
+  }
+
+  /** Clear all active modulation routes, restoring unmodulated base values. */
+  clearModRoutes() {
+    this.#requireReady();
+    return this.#enqueueMod(async () => {
+      this.#modPreview = null;
+      this.#modRoutes.clear();
+      this.#modSlotOwners.fill(null);
+      this.#syncSessionModulation();
+      this.#publishModRoutes();
+      await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+      return true;
+    });
   }
 
   /** Keep registered modulation sources awake for UI meters even with zero active routes. */
@@ -1297,6 +1416,11 @@ export class BrowserDeviceHost {
       throw new TypeError('onControl expects a listener function');
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Alias for `close()`. */
+  dispose() {
+    return this.close();
   }
 
   async close() {

@@ -9,6 +9,8 @@ export interface KeyboardComponentSpec {
   firstNote?: number;
   noteCount?: number;
   globalKeys?: boolean;
+  showToolbar?: boolean;
+  compact?: boolean;
   root?: number | string;
   scale?: 'chromatic' | ScaleKey;
   scaleMode?: KeyboardScaleMode;

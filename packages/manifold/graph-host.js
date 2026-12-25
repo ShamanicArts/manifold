@@ -66,6 +66,7 @@ export class BrowserGraphHost {
   #paramLookup = null;
   #preparedRuntime = null;
   #sharedControlRing = null;
+  #pageHideHandler = null;
   #transportScratchF64 = new Float64Array(1);
   #transportScratchI32 = new Int32Array(this.#transportScratchF64.buffer);
   #transportState = {
@@ -172,7 +173,31 @@ export class BrowserGraphHost {
     return null;
   }
 
+  readCpuTelemetry(options) {
+    if (this.#preparedRuntime) return this.#preparedRuntime.readCpuTelemetry(options);
+    return null;
+  }
+
+  #attachPageHideCleanup() {
+    if (this.#pageHideHandler || typeof globalThis.addEventListener !== 'function') return;
+    this.#pageHideHandler = () => {
+      try {
+        Promise.resolve(this.close()).catch(() => {});
+      } catch {}
+    };
+    globalThis.addEventListener('pagehide', this.#pageHideHandler);
+  }
+
+  #detachPageHideCleanup() {
+    if (!this.#pageHideHandler) return;
+    if (typeof globalThis.removeEventListener === 'function') {
+      globalThis.removeEventListener('pagehide', this.#pageHideHandler);
+    }
+    this.#pageHideHandler = null;
+  }
+
   async prepare(project, { patchable = true } = {}) {
+    this.#attachPageHideCleanup();
     if (this.#preparedRuntime) {
       try {
         await this.#preparedRuntime.prepare(project);
@@ -1064,6 +1089,7 @@ export class BrowserGraphHost {
   }
 
   close() {
+    this.#detachPageHideCleanup();
     if (this.#preparedRuntime) return this.#preparedRuntime.close();
     this.#rejectAll(new Error('Graph host closed'));
     this.cancelFreeCapture();

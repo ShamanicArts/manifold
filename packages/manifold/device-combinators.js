@@ -99,6 +99,12 @@ export function declarePreset(device, state, name, values, options = {}) {
       fail(
         `Preset "${name}" value ${raw} for "${key}" must be within [${control.min}, ${control.max}]`,
       );
+    if (control.discrete && !Number.isInteger(number))
+      fail(`Preset "${name}" value ${raw} for discrete control "${key}" must be an integer`);
+    if (Array.isArray(control.choiceValues) && !control.choiceValues.includes(number))
+      fail(
+        `Preset "${name}" value ${raw} for "${key}" must be one of [${control.choiceValues.join(', ')}]${Array.isArray(control.choices) ? ` (${control.choices.map((c) => JSON.stringify(c)).join(', ')})` : ''}`,
+      );
     resolved[path] = number;
   }
   let modRoutes;

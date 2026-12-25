@@ -103,7 +103,10 @@ export function encodeMidiEvent(nodeId, event) {
     !Number.isInteger(offset) ||
     offset < 0 ||
     offset > 4096
-  )
-    throw new Error('MIDI needs channel 0–15, note and velocity 0–127, and frame offset 0–4096');
+  ) {
+    throw new RangeError(
+      `MIDI needs integer channel 0–15 (got ${channel}), note 0–127 (got ${note}), velocity 0–127 (got ${velocity}), and frame offset 0–4096 (got ${offset})`,
+    );
+  }
   return { nodeId, kind, channel, note, velocity, offset, value };
 }

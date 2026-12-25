@@ -54,6 +54,16 @@ function computeRangeNorms(target, baseVal, amount, bipolar, fallbackNorm = 0.5)
  * Attach the stock circular pie modulation presenter to a `ModulationSession` (or options with `{ session }` / `{ adapter }`).
  */
 export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
+  if (
+    sessionOrOptions &&
+    typeof sessionOrOptions === 'object' &&
+    (typeof sessionOrOptions.nodeType === 'number' ||
+      (typeof Element !== 'undefined' && sessionOrOptions instanceof Element))
+  ) {
+    throw new TypeError(
+      'attachPieModOverlay(session, options) expects a ModulationSession or options object as argument 1, not a DOM Element (pass { mountTarget: el } in options)',
+    );
+  }
   let session;
   let ownsSession = false;
   let opts;
@@ -431,6 +441,14 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
   }
 
   function registerTarget(targetId, cellEl, controlHandle = null, meta = {}) {
+    if (typeof targetId !== 'string' || !targetId.trim()) {
+      throw new TypeError(
+        `registerTarget(targetId, cellEl) requires a non-empty string targetId as argument 1 (got ${typeof targetId === 'object' ? JSON.stringify(targetId) : typeof targetId})`,
+      );
+    }
+    if (!cellEl || typeof cellEl !== 'object') {
+      throw new TypeError('registerTarget(targetId, cellEl) expects a DOM Element as argument 2');
+    }
     if (targetVisuals.has(targetId)) {
       unregisterTarget(targetId);
     }

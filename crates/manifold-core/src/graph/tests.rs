@@ -2068,3 +2068,271 @@ fn idle_sleep_never_leaks_aliased_scratch_from_sleeping_nodes() {
         }
     }
 }
+
+#[test]
+fn idle_sleep_sleeps_idle_poly_voices_behind_modulated_gain_and_wakes_on_note_on() {
+    // 6-voice poly synth where each voice mixes a pitch-owned oscillator with an
+    // unowned noise generator (breaking strict `voice_owner` propagation on the voice
+    // mixer/filter) and terminates at `modulatedGain(base=0, depth=1, cv=adsr.level)`,
+    // plus an active LFO modulation route and live UI telemetry (`telemetry_active`).
+    let gate_port = NodeKind::AdsrEnvelope.signal_input_count()
+        + NodeKind::AdsrEnvelope
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 4)
+            .unwrap();
+    let osc_kind = NodeKind::Oscillator {
+        waveform: 1,
+        frequency: 220.0,
+        amplitude: 0.5,
+    };
+    let osc_freq_port = osc_kind.signal_input_count()
+        + osc_kind
+            .parameter_port_ids()
+            .iter()
+            .position(|&id| id == 1)
+            .unwrap();
+
+    let build = || {
+        let mut nodes = vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::VoiceAllocator { voices: 6 }),
+            node(
+                3,
+                NodeKind::Lfo {
+                    rate: 2.0,
+                    waveform: 0,
+                },
+            ),
+            node(
+                4,
+                NodeKind::Mixer {
+                    inputs: 6,
+                    gains: vec![1.0; 6],
+                    pans: vec![0.0; 6],
+                    master: 1.0,
+                },
+            ),
+            node(5, NodeKind::Output),
+        ];
+        let mut connections = vec![edge(1, 2, 0), edge(4, 5, 0)];
+        let mut osc_ids = Vec::new();
+        let mut filter_ids = Vec::new();
+        let mut noise_ids = Vec::new();
+        let mut adsr_ids = Vec::new();
+        for v in 0..6u64 {
+            let base = 100 + v * 10;
+            let osc = base;
+            let noise = base + 1;
+            let vmix = base + 2;
+            let filt = base + 3;
+            let adsr = base + 4;
+            let mgain = base + 5;
+            osc_ids.push(osc);
+            noise_ids.push(noise);
+            filter_ids.push(filt);
+            adsr_ids.push(adsr);
+            nodes.push(node(
+                osc,
+                NodeKind::Oscillator {
+                    frequency: 220.0,
+                    waveform: 1,
+                    amplitude: 0.5,
+                },
+            ));
+            nodes.push(node(
+                noise,
+                NodeKind::NoiseGenerator {
+                    color: 0.0,
+                    level: 0.05,
+                },
+            ));
+            nodes.push(node(
+                vmix,
+                NodeKind::Mixer {
+                    inputs: 2,
+                    gains: vec![1.0, 1.0],
+                    pans: vec![0.0, 0.0],
+                    master: 1.0,
+                },
+            ));
+            nodes.push(node(filt, NodeKind::Svf));
+            nodes.push(node(adsr, NodeKind::AdsrEnvelope));
+            nodes.push(node(
+                mgain,
+                NodeKind::ModulatedGain {
+                    base: 0.0,
+                    depth: 1.0,
+                },
+            ));
+            // VoiceAllocator outputs: 4*v + 0 = gate, 4*v + 2 = pitch
+            connections.push(Connection {
+                from: 2,
+                output_port: (v as usize) * 4 + 2,
+                to: osc,
+                input_port: osc_freq_port,
+            });
+            connections.push(Connection {
+                from: 2,
+                output_port: (v as usize) * 4,
+                to: adsr,
+                input_port: gate_port,
+            });
+            connections.push(edge(osc, vmix, 0));
+            connections.push(edge(noise, vmix, 1));
+            connections.push(edge(vmix, filt, 0));
+            connections.push(edge(filt, mgain, 0));
+            connections.push(Connection {
+                from: adsr,
+                output_port: 1, // adsr.level
+                to: mgain,
+                input_port: 1, // modulatedGain.cv
+            });
+            connections.push(edge(mgain, 4, v as usize));
+        }
+        let graph = GraphDescription { nodes, connections };
+        let mut plan = graph.compile_patchable(48_000.0, 128).unwrap();
+        for &adsr in &adsr_ids {
+            assert!(plan.set_parameter(adsr, 0, 0.005));
+            assert!(plan.set_parameter(adsr, 1, 0.01));
+            assert!(plan.set_parameter(adsr, 2, 0.8));
+            assert!(plan.set_parameter(adsr, 3, 0.01));
+        }
+        // Register global LFO as mod source + route LFO -> every voice filter cutoff,
+        // and enable UI telemetry (exactly like a live browser synth face).
+        assert!(plan.register_mod_source(&ModSourceSpec {
+            slot: 0,
+            reduction: ModReduction::First,
+            bipolar: true,
+            lanes: vec![(3, 0)],
+        }));
+        plan.set_mod_telemetry_active(true);
+        for (slot, &filt) in filter_ids.iter().enumerate() {
+            assert!(plan.set_mod_route(&ModRouteSpec {
+                slot,
+                active: true,
+                bypass: false,
+                bipolar: true,
+                stereo: false,
+                src_slot: 0,
+                dst_node: filt,
+                dst_param: 0,
+                amount: 200.0,
+                power: 0.0,
+                scale: ModScale::Linear,
+                min: 20.0,
+                max: 20_000.0,
+                aux_src_slot: None,
+                aux_amount: 1.0,
+            }));
+        }
+        (plan, osc_ids, noise_ids, filter_ids)
+    };
+
+    let (mut plan_off, _, _, _) = build();
+    let (mut plan_on, osc_ids, noise_ids, filter_ids) = build();
+    plan_on.set_idle_sleep(true);
+
+    let zeros = [0.0_f32; 128];
+    let is_sleeping = |plan: &ExecutionPlan, node_id: u64| -> bool {
+        let idx = plan.nodes.iter().position(|n| n.id == node_id).unwrap();
+        plan.node_sleeping[idx]
+    };
+
+    // 1. At 0 notes, ALL 6 voices (osc, noise, filter) MUST sleep immediately despite
+    //    active mod routes and telemetry_active = true!
+    let [mut off_l, mut off_r] = [[0.0_f32; 128], [0.0_f32; 128]];
+    let [mut on_l, mut on_r] = [[0.0_f32; 128], [0.0_f32; 128]];
+    for _ in 0..4 {
+        plan_off
+            .process_with_events([&zeros, &zeros], [&mut off_l, &mut off_r], &[])
+            .unwrap();
+        plan_on
+            .process_with_events([&zeros, &zeros], [&mut on_l, &mut on_r], &[])
+            .unwrap();
+    }
+    for v in 0..6 {
+        assert!(
+            is_sleeping(&plan_on, osc_ids[v]),
+            "idle voice {v} oscillator must sleep at 0 notes"
+        );
+        assert!(
+            is_sleeping(&plan_on, noise_ids[v]),
+            "idle voice {v} noise must sleep at 0 notes"
+        );
+        assert!(
+            is_sleeping(&plan_on, filter_ids[v]),
+            "idle voice {v} filter must sleep at 0 notes"
+        );
+    }
+
+    // 2. NoteOn wakes ONLY voice 0 on sample 0; voices 1..5 remain asleep.
+    let note_on = [TimedEvent {
+        offset: 0,
+        node: 1,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        },
+    }];
+    plan_off
+        .process_with_events([&zeros, &zeros], [&mut off_l, &mut off_r], &note_on)
+        .unwrap();
+    plan_on
+        .process_with_events([&zeros, &zeros], [&mut on_l, &mut on_r], &note_on)
+        .unwrap();
+    assert!(
+        !is_sleeping(&plan_on, osc_ids[0]),
+        "active voice 0 osc must wake on sample 0"
+    );
+    assert!(
+        !is_sleeping(&plan_on, filter_ids[0]),
+        "active voice 0 filter must wake on sample 0"
+    );
+    for v in 1..6 {
+        assert!(
+            is_sleeping(&plan_on, osc_ids[v]),
+            "unused voice {v} osc must remain asleep while voice 0 plays"
+        );
+        assert!(
+            is_sleeping(&plan_on, filter_ids[v]),
+            "unused voice {v} filter must remain asleep while voice 0 plays"
+        );
+    }
+    let rms_on: f32 = (on_l.iter().map(|s| s * s).sum::<f32>() / on_l.len() as f32).sqrt();
+    assert!(
+        rms_on > 1e-3,
+        "voice 0 must produce immediate audible attack on note-on block, got rms={rms_on}"
+    );
+
+    // 3. NoteOff keeps voice 0 awake through release, then sleeps voice 0 again once ADSR reaches Off.
+    let note_off = [TimedEvent {
+        offset: 0,
+        node: 1,
+        kind: EventKind::NoteOff {
+            channel: 0,
+            note: 60,
+        },
+    }];
+    plan_on
+        .process_with_events([&zeros, &zeros], [&mut on_l, &mut on_r], &note_off)
+        .unwrap();
+    assert!(
+        !is_sleeping(&plan_on, osc_ids[0]),
+        "voice 0 must stay awake during release tail"
+    );
+    for _ in 0..16 {
+        plan_on
+            .process_with_events([&zeros, &zeros], [&mut on_l, &mut on_r], &[])
+            .unwrap();
+    }
+    assert!(
+        is_sleeping(&plan_on, osc_ids[0]),
+        "voice 0 osc must go back to sleep once ADSR release completes"
+    );
+    assert!(
+        is_sleeping(&plan_on, filter_ids[0]),
+        "voice 0 filter must go back to sleep once ADSR release completes"
+    );
+}

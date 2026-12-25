@@ -238,7 +238,9 @@ function player(context, host, close, extra = {}) {
     setTransport: (patch) => host.setTransport(patch),
     getTransport: () => host.getTransport(),
     setIdleSleep: (enabled) => host.setIdleSleep(enabled),
+    readCpuTelemetry: (options) => host.readCpuTelemetry(options),
     ...extra,
+    dispose: close,
     close,
   });
 }

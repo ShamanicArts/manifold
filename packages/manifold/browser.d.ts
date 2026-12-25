@@ -93,6 +93,8 @@ export interface StartedDevice
     | 'setTransport'
     | 'getTransport'
     | 'setIdleSleep'
+    | 'readCpuTelemetry'
+    | 'dispose'
     | 'close'
   > {
   /** The AudioContext driving this device (either supplied or created by startInstrument). */

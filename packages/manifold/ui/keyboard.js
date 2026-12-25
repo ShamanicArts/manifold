@@ -123,7 +123,10 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
   const send = makeSender(request ?? component.player, onError);
   const owner = 'retained:' + (component.id ?? 'keyboard');
-  element.className = 'manifold-keyboard';
+  const compact = Boolean(component.compact);
+  const showToolbar = component.showToolbar !== false && !compact;
+  element.classList.add('manifold-keyboard');
+  if (compact) element.classList.add('is-compact');
   element.tabIndex = 0;
   element.setAttribute('aria-label', 'Instrument keyboard');
 
@@ -240,7 +243,7 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
       button.onpointerdown = (event) => {
         event.preventDefault();
-        element.focus();
+        element.focus({ preventScroll: true });
         button.setPointerCapture(event.pointerId);
         pointers.set(event.pointerId, note);
         renderActive();
@@ -332,7 +335,7 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
   const parent = element.parentElement;
   let footer = null;
-  if (parent) {
+  if (parent && showToolbar) {
     footer = document.createElement('div');
     footer.className = 'keyboard-toolbar';
 
