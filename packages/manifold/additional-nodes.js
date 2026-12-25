@@ -1016,6 +1016,20 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Level' },
     ],
   },
+  'vented-reed': {
+    label: 'Vented reed',
+    parameters: [
+      { id: 0, label: 'Bore pitch', unit: 'Hz' },
+      { id: 1, label: 'Blowing pressure' },
+      { id: 2, label: 'Aperture' },
+      { id: 3, label: 'Register vent' },
+      { id: 4, label: 'Bell cutoff', unit: 'Hz' },
+      { id: 5, label: 'Breath noise' },
+      { id: 6, label: 'Pressure rise', unit: 'ms' },
+      { id: 7, label: 'Level' },
+      { id: 8, label: 'Hold', choices: ['Gate', 'Drone'] },
+    ],
+  },
   'membrane-drum': {
     label: 'Membrane drum',
     parameters: [

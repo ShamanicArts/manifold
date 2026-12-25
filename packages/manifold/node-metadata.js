@@ -664,6 +664,11 @@ export const NODE_METADATA = {
     description:
       'Shared 88-key modal keyboard with finite hammer contact, sympathetic bridge coupling, variable dampers, sostenuto and soft pedal.',
   },
+  'vented-reed': {
+    category: 'Sources',
+    description:
+      'Pressure-driven single reed and variable register vent with two bidirectional bore sections and frequency-dependent bell reflection.',
+  },
   'membrane-drum': {
     category: 'Sources',
     description:

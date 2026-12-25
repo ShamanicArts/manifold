@@ -16,6 +16,7 @@ pub mod plucked_string;
 pub mod quadrature_osc;
 pub mod schmitt_trigger;
 pub mod through_zero_osc;
+mod vented_reed;
 #[cfg(all(feature = "module", target_arch = "wasm32"))]
 pub(crate) mod warm;
 pub mod wavetable_osc;

@@ -170,6 +170,7 @@ export {
   transientShaper,
   transportState,
   turingMachine,
+  ventedReed,
   vocoder,
   voiceAllocator,
   voiceSynth,
