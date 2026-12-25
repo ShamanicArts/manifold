@@ -547,7 +547,7 @@ pub const WORKSPACE_TYPES: [WorkspaceType; 178] = [
         code: 51,
         a: 0.0,
         b: 0.0,
-        arg_count: 0,
+        arg_count: 2,
     },
     WorkspaceType {
         id: "main-voice-bank",
@@ -1277,6 +1277,7 @@ pub fn pack_constructor_args(id: &str) -> &'static [&'static str] {
     match id {
         "allpass" | "comb" | "delay-tap" | "mod-delay" => &["maxDelayMs"],
         "analog-filter" | "distortion" | "wave-shaper" | "wavefolder" => &["oversample"],
+        "granulator" => &["resetSeed", "immediateFirstGrain"],
         "limiter" => &["lookaheadMs", "truePeak"],
         "loop-capture" => &["capacitySeconds", "mix"],
         "loop-layer" | "retrospective-capture" => &["capacitySeconds"],
@@ -1443,6 +1444,20 @@ pub fn constructor_fields(id: &str) -> &'static [ConstructorField] {
             min: 1.0,
             max: Some(8.0),
         }],
+        "granulator" => &[
+            ConstructorField {
+                name: "resetSeed",
+                argument: 0,
+                min: 0.0,
+                max: Some(16_777_215.0),
+            },
+            ConstructorField {
+                name: "immediateFirstGrain",
+                argument: 1,
+                min: 0.0,
+                max: Some(1.0),
+            },
+        ],
         "limiter" => &[
             ConstructorField {
                 name: "lookaheadMs",
@@ -1567,7 +1582,9 @@ impl WorkspaceType {
     }
 
     pub fn valid_arguments(&self, arguments: [f64; 2]) -> bool {
-        (self.id != "voice-allocator" || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0))
+        (self.id != "granulator" || arguments.iter().all(|v| v.fract() == 0.0))
+            && (self.id != "voice-allocator"
+                || (arguments[0] >= 1.0 && arguments[0].fract() == 0.0))
             && (self.id != "mixer"
                 || (arguments[0] >= 1.0
                     && arguments[0].fract() == 0.0

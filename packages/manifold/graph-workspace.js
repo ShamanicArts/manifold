@@ -335,6 +335,17 @@ export class GraphWorkspace {
         }
         continue;
       }
+      // Early granular projects have no constructor words. Keep the file
+      // shape until an author explicitly configures either option.
+      if (
+        node.type === 'granulator' &&
+        exactKeys(node, ['id', 'type']) &&
+        node.id !== 1 &&
+        node.id !== 3
+      ) {
+        graph.#insert(node.id, node.type, { id: node.id, type: node.type });
+        continue;
+      }
       const spec = Object.hasOwn(PORT_CATALOG, node.type) ? PORT_CATALOG[node.type] : undefined;
       if (
         !spec ||

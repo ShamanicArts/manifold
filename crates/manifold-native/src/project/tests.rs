@@ -785,6 +785,32 @@ fn native_sidechain_ring_stages_to_portable_sample_and_reopens() {
 }
 
 #[test]
+fn legacy_granulator_round_trip_and_explicit_configuration() {
+    let bytes = include_bytes!("../../../../projects/graph-workspace/granular-source.json");
+    NativeProject::parse(bytes)
+        .unwrap()
+        .prepare(48_000.0, 128)
+        .unwrap();
+    let mut graph = crate::author::GraphWorkspace::from_project_json(bytes).unwrap();
+    let old = graph.to_project().unwrap();
+    assert_eq!(
+        old["signal"]["nodes"][2],
+        serde_json::json!({"type":"granulator","id":5})
+    );
+    graph.configure(5, &[("resetSeed", 33.)]).unwrap();
+    let mut doc = graph.to_project().unwrap();
+    let node = &mut doc["signal"]["nodes"][2];
+    assert_eq!(
+        *node,
+        serde_json::json!({"type":"granulator","id":5,"a":33,"b":0})
+    );
+    node.as_object_mut().unwrap().remove("b");
+    assert!(NativeProject::parse(&serde_json::to_vec(&doc).unwrap()).is_err());
+    doc["signal"]["nodes"][2]["b"] = serde_json::json!(0.5);
+    assert!(NativeProject::parse(&serde_json::to_vec(&doc).unwrap()).is_err());
+}
+
+#[test]
 fn browser_region_and_granular_projects_prepare_natively() {
     for project in [
         include_bytes!("../../../../projects/graph-workspace/region-voice.json").as_slice(),
