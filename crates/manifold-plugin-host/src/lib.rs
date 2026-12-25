@@ -1451,6 +1451,7 @@ impl<E> GraphHost<E> {
         live_loops: Option<&LoopStateCache>,
     ) -> Option<Vec<u8>> {
         Self::encode_state_with_mod_preset(state, descriptors, bank, live_loops, None)
+            .map(|(bytes, _)| bytes)
     }
 
     fn encode_state_with_mod_preset(
@@ -1459,8 +1460,8 @@ impl<E> GraphHost<E> {
         bank: &ValueBank,
         live_loops: Option<&LoopStateCache>,
         active_mod_preset: Option<usize>,
-    ) -> Option<Vec<u8>> {
-        let values = bank.read_all();
+    ) -> Option<(Vec<u8>, u32)> {
+        let (values, program) = bank.read_all_and_program();
         let mut document: serde_json::Value = serde_json::from_slice(state).ok()?;
         if let Some(obj) = document.as_object_mut() {
             obj.entry("stateVersion")
@@ -1505,7 +1506,7 @@ impl<E> GraphHost<E> {
                 }));
             }
         }
-        serde_json::to_vec(&document).ok()
+        Some((serde_json::to_vec(&document).ok()?, program))
     }
 }
 
@@ -1568,6 +1569,8 @@ fn remove_mod_route_json(document: &mut serde_json::Value, slot: u64) {
     }
 }
 
+type PublishedGraph = (Vec<u8>, Option<Arc<ProjectPackage>>);
+
 impl<E> GraphHost<E> {
     fn active_mod_preset_index(&self) -> Option<usize> {
         let idx = self.active_mod_preset.load(Ordering::Acquire);
@@ -1586,9 +1589,15 @@ impl<E> GraphHost<E> {
             None,
             self.active_mod_preset_index(),
         )
+        .map(|(bytes, _)| bytes)
     }
 
     pub fn published_snapshot(&self) -> Option<(Vec<u8>, Option<Arc<ProjectPackage>>)> {
+        self.published_snapshot_with_program()
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    fn published_snapshot_with_program(&self) -> Option<(PublishedGraph, u32)> {
         self.recover_rejected_live_edits();
         let mut publication = self.publication.lock().ok()?;
         let generation = self.published_generation.load(Ordering::Acquire);
@@ -1598,14 +1607,14 @@ impl<E> GraphHost<E> {
             let refreshed = cache.refresh(snapshot.bytes.as_slice())?;
             snapshot.bytes = Arc::new(refreshed);
         }
-        let bytes = Self::encode_state_with_mod_preset(
+        let (bytes, program) = Self::encode_state_with_mod_preset(
             snapshot.bytes.as_slice(),
             &snapshot.descriptors,
             &snapshot.values,
             snapshot.loop_cache.as_ref(),
             self.active_mod_preset_index(),
         )?;
-        Some((bytes, snapshot.package.clone()))
+        Some(((bytes, snapshot.package.clone()), program))
     }
 
     pub fn published_state_bytes(&self) -> Option<Vec<u8>> {

@@ -352,15 +352,32 @@ impl<E> GraphHost<E> {
         settle_route_when_inactive: bool,
         replace_graph: &impl Fn(Vec<u8>, &[u8]) -> bool,
     ) -> Option<Vec<u8>> {
+        self.host_state_bytes_with_program(
+            require_active_route,
+            settle_route_when_inactive,
+            replace_graph,
+        )
+        .map(|(bytes, _)| bytes)
+    }
+
+    /// The program number and graph bytes come from the same committed bank,
+    /// even if another runtime is published while the package is serialized.
+    pub fn host_state_bytes_with_program(
+        &self,
+        require_active_route: bool,
+        settle_route_when_inactive: bool,
+        replace_graph: &impl Fn(Vec<u8>, &[u8]) -> bool,
+    ) -> Option<(Vec<u8>, u32)> {
         self.scripted_finish(
             require_active_route,
             settle_route_when_inactive,
             replace_graph,
         );
-        let (graph, committed_package) = self.published_snapshot()?;
-        match committed_package {
-            Some(package) => package.save_with_state(&graph).ok(),
-            None => Some(graph),
-        }
+        let ((graph, committed_package), program) = self.published_snapshot_with_program()?;
+        let bytes = match committed_package {
+            Some(package) => package.save_with_state(&graph).ok()?,
+            None => graph,
+        };
+        Some((bytes, program))
     }
 }

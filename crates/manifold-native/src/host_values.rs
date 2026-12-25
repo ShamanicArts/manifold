@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub struct ValueBank {
     sequence: AtomicU64,
+    factory_program: AtomicU32,
     values: BTreeMap<usize, AtomicU32>,
 }
 
@@ -18,6 +19,7 @@ impl ValueBank {
     pub fn from_slots(values: impl IntoIterator<Item = (usize, f32)>) -> Self {
         Self {
             sequence: AtomicU64::new(0),
+            factory_program: AtomicU32::new(0),
             values: values
                 .into_iter()
                 .map(|(slot, value)| (slot, AtomicU32::new(value.to_bits())))
@@ -38,13 +40,30 @@ impl ValueBank {
 
     /// One writer per bank. Iteration and atomic stores do not allocate.
     pub fn write_slots(&self, values: impl IntoIterator<Item = (usize, f32)>) {
+        self.write_slots_and_program(values, None);
+    }
+
+    /// A factory selection belongs to the same block as the resulting values.
+    /// Ordinary parameter edits retain the current selection.
+    pub fn write_slots_and_program(
+        &self,
+        values: impl IntoIterator<Item = (usize, f32)>,
+        program: Option<u32>,
+    ) {
         self.sequence.fetch_add(1, Ordering::SeqCst);
         for (slot, value) in values {
             if let Some(cell) = self.values.get(&slot) {
                 cell.store(value.to_bits(), Ordering::SeqCst);
             }
         }
+        if let Some(index) = program {
+            self.factory_program.store(index, Ordering::SeqCst);
+        }
         self.sequence.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn factory_program(&self) -> u32 {
+        self.factory_program.load(Ordering::Acquire)
     }
 
     pub fn write_slot(&self, slot: usize, value: f32) {
@@ -53,6 +72,11 @@ impl ValueBank {
 
     /// Allocates a coherent snapshot for control-side save/export; never call in audio.
     pub fn read_all(&self) -> BTreeMap<usize, f32> {
+        self.read_all_and_program().0
+    }
+
+    /// Control-side snapshot from a single completed bank write.
+    pub fn read_all_and_program(&self) -> (BTreeMap<usize, f32>, u32) {
         loop {
             let before = self.sequence.load(Ordering::SeqCst);
             if before & 1 != 0 {
@@ -64,8 +88,9 @@ impl ValueBank {
                 .iter()
                 .map(|(slot, value)| (*slot, f32::from_bits(value.load(Ordering::SeqCst))))
                 .collect();
+            let program = self.factory_program.load(Ordering::SeqCst);
             if before == self.sequence.load(Ordering::SeqCst) {
-                return values;
+                return (values, program);
             }
         }
     }

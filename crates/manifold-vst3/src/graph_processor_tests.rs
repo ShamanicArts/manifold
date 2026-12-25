@@ -90,7 +90,7 @@ fn vst3_owned_loop_publication_matches_native_through_staging_races_stop_and_reo
                     false,
                     PackageUpdate::Preserve,
                     Some(&source),
-                    false
+                    None
                 ),
                 kResultOk
             );
@@ -125,7 +125,7 @@ fn vst3_owned_loop_publication_matches_native_through_staging_races_stop_and_reo
                     false,
                     PackageUpdate::Preserve,
                     Some(&first),
-                    false
+                    None
                 ),
                 kResultOk
             );
@@ -156,7 +156,7 @@ fn vst3_owned_loop_publication_matches_native_through_staging_races_stop_and_reo
             false,
             PackageUpdate::Preserve,
             Some(&second),
-            false
+            None
         ),
         kResultOk
     );
@@ -2064,7 +2064,7 @@ fn vst3_audio_callback_captures_sidechain_and_publishes_portable_sample() {
             true,
             PackageUpdate::Preserve,
             None,
-            false
+            None
         ),
         kResultOk
     );
@@ -3310,7 +3310,7 @@ fn program_selector_survives_component_recall_without_reapplying_the_preset() {
     assert_eq!(unsafe { component.setActive(0) }, kResultOk);
 
     let controller = GraphController::new();
-    let check = |bytes: Vec<u8>, expected: f64| {
+    let check_values = |bytes: Vec<u8>, expected: f64, gain: f64| {
         let (stream, _) = test_stream(bytes);
         assert_eq!(
             unsafe { controller.setComponentState(stream.as_ptr()) },
@@ -3320,8 +3320,9 @@ fn program_selector_survives_component_recall_without_reapplying_the_preset() {
             unsafe { controller.getParamNormalized(PROGRAM_CHANGE_PARAM_ID) },
             expected
         );
-        assert!((unsafe { controller.getParamNormalized(HOST_SLOT_BASE) } - 0.75).abs() < 1e-6);
+        assert!((unsafe { controller.getParamNormalized(HOST_SLOT_BASE) } - gain).abs() < 1e-6);
     };
+    let check = |bytes, expected| check_values(bytes, expected, 0.75);
     check(saved.clone(), 0.5);
 
     // Re-save a fresh component without delivering any new automation.
@@ -3341,16 +3342,51 @@ fn program_selector_survives_component_recall_without_reapplying_the_preset() {
     // remain paired until a block publishes the replacement.
     assert_eq!(unsafe { reopened.setupProcessing(&mut setup) }, kResultOk);
     assert_eq!(unsafe { reopened.setActive(1) }, kResultOk);
+    // A valid selector in a rejected block must never become the saved one.
+    // The same queue in a genuine zero-frame flush must commit the choice.
+    let hot = automation_probe::changes(PROGRAM_CHANGE_PARAM_ID - HOST_SLOT_BASE, 0, 1.);
+    let mut block: ProcessData = unsafe { std::mem::zeroed() };
+    block.symbolicSampleSize = SymbolicSampleSizes_::kSample32 as i32;
+    block.inputParameterChanges = hot.as_ptr();
+    block.numSamples = 1;
+    block.numOutputs = 1; // Declared output bus with no corresponding audio buffers.
+    assert_eq!(
+        callback_heap::measure(|| unsafe { reopened.process(&mut block) }),
+        kResultFalse
+    );
+    check(save(&reopened), 0.5);
+    block.numSamples = 0;
+    block.numOutputs = 0;
+    assert_eq!(
+        callback_heap::measure(|| unsafe { reopened.process(&mut block) }),
+        kResultOk
+    );
+    check_values(save(&reopened), 1., 0.875);
+
+    // Simulate the old callback finishing *after* setState admitted a new
+    // bank. Only the outgoing snapshot can see that late program change.
+    let outgoing = Arc::clone(&reopened.values.lock().unwrap());
     let mut next: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     next["vst3Program"] = 2.into();
     load(serde_json::to_vec(&next).unwrap());
-    check(save(&reopened), 0.5);
+    check_values(save(&reopened), 1., 0.875);
+    callback_heap::measure(|| outgoing.write_slots_and_program([(0, 0.125)], Some(0)));
+    check_values(save(&reopened), 0., 0.125);
     callback_heap::measure(|| render_package_block(&reopened));
     check(save(&reopened), 1.);
     load(saved.clone());
     check(save(&reopened), 1.);
     assert_eq!(unsafe { reopened.setActive(0) }, kResultOk);
     check(save(&reopened), 0.5);
+
+    let mut unrelated: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    unrelated.as_object_mut().unwrap().remove("vst3Program");
+    unrelated["presets"][1]["name"] = "Another bank".into();
+    assert_eq!(
+        reopened.restore_bytes(serde_json::to_vec(&unrelated).unwrap()),
+        kResultOk
+    );
+    check(save(&reopened), 0.);
 
     // Missing or corrupt selector metadata must not retain an earlier selection.
     for bad in [

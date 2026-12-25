@@ -544,6 +544,7 @@ impl GraphShared {
         *current = next;
         *self.project.lock().map_err(|_| "project unavailable")? = bytes.to_vec();
         let parameters_changed = self.replace_parameters(values, &project);
+        self.selected_program.store(0, Ordering::Release);
         self.version.fetch_add(1, Ordering::Release);
         drop(current);
         self.notify_parameters(parameters_changed, io_changed);

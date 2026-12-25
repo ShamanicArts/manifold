@@ -771,7 +771,7 @@ mod tests {
         let before = processor.host_state_bytes().unwrap();
         assert_eq!(processor.restore_bytes(ARBITRARY_IO.to_vec()), kResultFalse);
         assert_eq!(
-            processor.restore_bytes_admission(ARBITRARY_IO.to_vec(), true),
+            processor.restore_bytes_admission(ARBITRARY_IO.to_vec(), Some(0)),
             kResultOk
         );
         assert_eq!(processor.host_state_bytes().unwrap(), before);
