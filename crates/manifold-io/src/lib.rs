@@ -25,9 +25,9 @@ pub use audio::{
 pub use cpal_backend::{CpalAudioBackend, CpalAudioStream};
 pub use latency_ping::{DuplexLatencyPing, PROBE_LEN, PingResult, RecordingOffsetCompensator};
 pub use midi::{
-    ClockOffsetEstimator, MAX_DEVICE_DISCONNECT_EVENTS, MidiBlockAligner, MidiHotPlugEvent,
-    MidiInputConsumer, MidiInputProducer, MidiInputQueue, MidiIoBackend, MidiIoError, MidiPortInfo,
-    MidiPortRegistry, RawMidiPacket,
+    ClockObservation, ClockOffsetEstimator, MAX_DEVICE_DISCONNECT_EVENTS, MidiBlockAligner,
+    MidiHotPlugEvent, MidiInputConsumer, MidiInputProducer, MidiInputQueue, MidiIoBackend,
+    MidiIoError, MidiPortInfo, MidiPortRegistry, RawMidiPacket,
 };
 #[cfg(feature = "midir-backend")]
 pub use midir_backend::MidirMidiBackend;

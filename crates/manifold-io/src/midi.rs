@@ -323,6 +323,47 @@ impl MidiInputConsumer {
 
 const DLL_ALPHA: f64 = 0.25;
 
+// Opt-in phase / frequency loop. Times are nanoseconds. Both phase slew
+// and frequency trim are bounded to 500 ppm between accepted anchors.
+const MAX_TRIM: f64 = 500e-6;
+const MAX_SPAN: i128 = 2_000_000_000;
+const GATE_NS: f64 = 500_000.0;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Drift {
+    last: (u64, u64),
+    slope: f64,
+    pending: Option<(u64, u64)>,
+}
+
+impl Drift {
+    fn predict(&self, timestamp: u64) -> f64 {
+        let dt = timestamp as i128 - self.last.0 as i128;
+        dt.clamp(-MAX_SPAN, MAX_SPAN) as f64 * self.slope
+    }
+
+    // A pair of plausible, increasing anchors confirms a discontinuity.
+    // Epoch subtraction stays wide. A duplicate cannot confirm a reset.
+    fn consistent(old: (u64, u64), new: (u64, u64)) -> bool {
+        let dt = new.0 as i128 - old.0 as i128;
+        let host = new.1 as i128 - old.1 as i128;
+        dt > 0 && host > 0 && (host - dt).abs() as f64 <= GATE_NS + MAX_TRIM * dt as f64
+    }
+}
+
+/// Outcome of a paired clock measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockObservation {
+    /// First anchor after construction or explicit reset.
+    Locked,
+    /// Offset and, if enabled, rate correction updated.
+    Updated,
+    /// Duplicate or unconfirmed discontinuity. Last valid mapping retained.
+    Rejected,
+    /// A pair confirmed a jump, or a long hiatus required a fresh anchor.
+    Reacquired,
+}
+
 /// Smoothed delay-locked loop estimating `host_time_ns - hardware_time_ns`.
 ///
 /// The full-magnitude epoch anchor is kept in `i128`; only the small residual
@@ -333,6 +374,7 @@ pub struct ClockOffsetEstimator {
     base_offset_ns: i128,
     residual_ns: f64,
     anchors: u64,
+    drift: Option<Drift>,
 }
 
 impl ClockOffsetEstimator {
@@ -341,6 +383,7 @@ impl ClockOffsetEstimator {
             base_offset_ns: initial_offset_ns as i128,
             residual_ns: 0.0,
             anchors: 0,
+            drift: None,
         }
     }
 
@@ -348,6 +391,9 @@ impl ClockOffsetEstimator {
         self.base_offset_ns = offset_ns as i128;
         self.residual_ns = 0.0;
         self.anchors = 0;
+        if self.drift.is_some() {
+            self.drift = Some(Drift::default());
+        }
     }
 
     pub fn offset_ns_i128(&self) -> i128 {
@@ -367,19 +413,105 @@ impl ClockOffsetEstimator {
         self.anchors
     }
 
-    /// Feed a hardware-clock timestamp paired with a host-clock timestamp.
-    /// The first anchor locks directly in `i128`; later anchors low-pass only
-    /// the small residual smoothly.
+    /// Opt into an affine timestamp mapping. Re-lock on the next paired
+    /// observation. Intended for independent timestamp epochs with ordered
+    /// observations roughly 10 ms to 1 s apart. This only maps timestamps.
+    /// The default estimator remains offset-only for same-clock backends.
+    pub fn with_drift_tracking(mut self) -> Self {
+        self.drift = Some(Drift::default());
+        self.anchors = 0;
+        self
+    }
+
+    /// Signed rate adjustment *added* to the hardware clock in ppm.
+    /// A fast device needs a negative correction. No slope is available
+    /// before two accepted anchors or when tracking is disabled.
+    pub fn rate_correction_ppm(&self) -> Option<f64> {
+        self.drift
+            .filter(|_| self.anchors >= 2)
+            .map(|d| d.slope * 1e6)
+    }
+
+    /// Offset at a specific packet timestamp, including up to two seconds
+    /// of rate prediction in either direction from the last accepted anchor.
+    pub fn offset_at_ns(&self, timestamp: u64) -> i128 {
+        let change = self.drift.map_or(0., |d| d.predict(timestamp));
+        self.base_offset_ns + (self.residual_ns + change).round() as i128
+    }
+
+    /// Feed one hardware-clock timestamp paired with a host-clock timestamp.
+    /// The first anchor locks directly in i128. The legacy path filters
+    /// only the small residual and accepts every subsequent observation.
     pub fn observe(&mut self, hardware_timestamp_ns: u64, host_timestamp_ns: u64) {
-        let raw_offset_i128 = host_timestamp_ns as i128 - hardware_timestamp_ns as i128;
-        if self.anchors == 0 {
-            self.base_offset_ns = raw_offset_i128;
-            self.residual_ns = 0.0;
-        } else {
-            let residual = (raw_offset_i128 - self.base_offset_ns) as f64;
+        self.observe_checked(hardware_timestamp_ns, host_timestamp_ns);
+    }
+
+    /// Return the tracking outcome. The optional alpha-beta loop uses the
+    /// elapsed hardware time for rate updates and filters timing noise in
+    /// the offset separately. A single large jump cannot move an active
+    /// mapping. A second consistent pair re-locks immediately. After a known
+    /// disconnect call [Self::set_offset_ns] to invalidate the old epoch.
+    pub fn observe_checked(&mut self, hw: u64, host: u64) -> ClockObservation {
+        let raw = host as i128 - hw as i128;
+        let mut outcome = ClockObservation::Updated;
+        let mut lock = self.anchors == 0;
+        if let Some(d) = &mut self.drift {
+            let dt = hw as i128 - d.last.0 as i128;
+            let elapsed = dt as f64;
+            let predicted = d.predict(hw);
+            let error = (raw - self.base_offset_ns) as f64 - self.residual_ns - predicted;
+            if !lock {
+                if (hw, host) == d.last {
+                    return ClockObservation::Rejected;
+                }
+                let plausible = if dt > MAX_SPAN {
+                    Drift::consistent(d.last, (hw, host))
+                } else {
+                    dt > 0 && host > d.last.1 && error.abs() <= GATE_NS + 2. * MAX_TRIM * elapsed
+                };
+                if !plausible {
+                    if !d
+                        .pending
+                        .is_some_and(|old| Drift::consistent(old, (hw, host)))
+                    {
+                        d.pending = Some((hw, host));
+                        return ClockObservation::Rejected;
+                    }
+                    lock = true;
+                } else if dt > MAX_SPAN {
+                    lock = true;
+                }
+            }
+            if lock {
+                d.slope = 0.;
+            } else {
+                let limit = MAX_TRIM * elapsed;
+                let correction = (0.45 * error).clamp(-limit, limit);
+                let total = self.residual_ns + predicted + correction;
+                self.base_offset_ns += total.trunc() as i128;
+                self.residual_ns = total.fract();
+                // Very short intervals have little frequency information.
+                let beta = 0.09 / elapsed.max(10_000_000.);
+                d.slope = (d.slope + beta * error).clamp(-MAX_TRIM, MAX_TRIM);
+            }
+            d.pending = None;
+            d.last = (hw, host);
+        } else if !lock {
+            let residual = (raw - self.base_offset_ns) as f64;
             self.residual_ns += DLL_ALPHA * (residual - self.residual_ns);
         }
+        if lock {
+            outcome = if self.anchors == 0 {
+                ClockObservation::Locked
+            } else {
+                ClockObservation::Reacquired
+            };
+            self.anchors = 0;
+            self.base_offset_ns = raw;
+            self.residual_ns = 0.;
+        }
         self.anchors = self.anchors.saturating_add(1);
+        outcome
     }
 }
 
@@ -419,6 +551,24 @@ impl MidiBlockAligner {
         self
     }
 
+    /// Enable rate prediction for an independent, timestamped MIDI device.
+    /// Supply paired observations via [Self::calibrate_clock]. Leave this
+    /// off for the midir backend, which timestamps on the host clock.
+    pub fn with_clock_drift_tracking(mut self) -> Self {
+        self.clock = self.clock.with_drift_tracking();
+        self
+    }
+
+    /// Feed an anchor and report whether the mapping changed.
+    pub fn calibrate_clock_checked(
+        &mut self,
+        hardware_timestamp_ns: u64,
+        host_timestamp_ns: u64,
+    ) -> ClockObservation {
+        self.clock
+            .observe_checked(hardware_timestamp_ns, host_timestamp_ns)
+    }
+
     pub fn set_clock_offset_ns(&mut self, offset_ns: i64) {
         self.clock.set_offset_ns(offset_ns);
     }
@@ -448,7 +598,8 @@ impl MidiBlockAligner {
     }
 
     fn relative_ns_for_timestamp(&self, hardware_timestamp_ns: u64, block_start_ns: u64) -> i128 {
-        let host_timestamp_ns = hardware_timestamp_ns as i128 + self.clock.offset_ns_i128();
+        let host_timestamp_ns =
+            hardware_timestamp_ns as i128 + self.clock.offset_at_ns(hardware_timestamp_ns);
         host_timestamp_ns - block_start_ns as i128
     }
 
