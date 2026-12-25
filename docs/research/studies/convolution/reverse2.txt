@@ -1,0 +1,12 @@
+rate=96000, callback=128, maximum actual IR frames=65536
+two maximum true stereo nodes, stagger=true, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=119.100 p95=160.573 p99=240.914 max=4236.586 above_128_frame_budget=5 checksum=0.4252200
+even, n=512, microseconds p50=119.411 p95=161.274 p99=240.914 max=4236.586 above_128_frame_budget=4 checksum=0.4252200
+odd, n=512, microseconds p50=118.669 p95=160.573 p99=230.989 max=3549.488 above_128_frame_budget=1 checksum=0.4252200
+two maximum true stereo nodes, stagger=false, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=120.022 p95=132.330 p99=220.143 max=419.625 above_128_frame_budget=0 checksum=0.4248315
+even, n=512, microseconds p50=114.062 p95=126.220 p99=218.731 max=419.625 above_128_frame_budget=0 checksum=0.4248315
+odd, n=512, microseconds p50=122.325 p95=136.967 p99=230.779 max=308.556 above_128_frame_budget=0 checksum=0.4248315
+active swap on FFT boundary, n=128, microseconds p50=98.579 p95=108.454 p99=143.307 max=157.268 above_128_frame_budget=0 checksum=0.1568442
+steady FFT boundary, n=128, microseconds p50=58.769 p95=67.612 p99=91.468 max=130.437 above_128_frame_budget=0 checksum=0.1568442
+old echo frame 4072, oracle=0.12981604, drained=0.12981604, hard replacement=0.00000000, maximum overlap error=0.000000005
