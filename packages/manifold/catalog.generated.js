@@ -7049,10 +7049,10 @@ export const PORT_CATALOG = {
     "parameters": [
       {
         "default": 4.0,
-        "discrete": true,
+        "discrete": false,
         "id": 0,
-        "max": 16.0,
-        "min": 1.0
+        "max": 64.0,
+        "min": 0.25
       }
     ]
   },

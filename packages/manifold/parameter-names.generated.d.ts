@@ -127,7 +127,7 @@ export interface NamedParameters {
   'midi-bend': 'channel' | 'smooth';
   /** value [-1000000..1000000, def 0], smooth [0..500, def 5] */
   'control-input': 'value' | 'smooth';
-  /** quantum [int 1..16, def 4] */
+  /** quantum [0.25..64, def 4] */
   'link-clock': 'quantum';
   /** mode [int 0..2, def 0], depth [0..1, def 0.5], waveToSample [0..1, def 0.5], sampleToWave [0..1, def 0], retrigger [int 0..1, def 1], blendPosition [-1..1, def 1] */
   'pitch-motion': 'mode' | 'depth' | 'waveToSample' | 'sampleToWave' | 'retrigger' | 'blendPosition';
