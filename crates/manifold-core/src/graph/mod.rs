@@ -934,7 +934,9 @@ mod control;
 mod execute;
 mod kernel;
 mod modulation;
+mod output_pdc;
 mod parallel;
+pub(crate) use output_pdc::OutputPdc;
 
 use modulation::{CompiledModTarget, ModulationTable};
 pub use modulation::{
@@ -1401,12 +1403,17 @@ impl ExecutionPlan {
             .map(|node| node.id)
     }
 
-    /// Total bytes allocated across all parallel-branch PDC delay aligners in
+    /// Total bytes allocated across all parallel-branch and output PDC delay aligners in
     /// this plan.
     pub fn pdc_buffer_bytes(&self) -> usize {
         self.nodes
             .iter()
             .flat_map(|node| node.input_aligners.iter().flatten())
+            .chain(
+                self.io
+                    .iter()
+                    .flat_map(|io| io.output_pdc.rings.iter().flatten()),
+            )
             .map(DelayAligner::buffer_bytes)
             .sum()
     }
@@ -1669,7 +1676,7 @@ impl ExecutionPlan {
     /// preallocated PDC delay aligners and refresh `latency_samples` and
     /// `tail_samples`. Callers must validate aligner capacities before mutating
     /// graph state so failed route edits remain strictly transactional.
-    pub(super) fn commit_validated_latencies_and_tail(&mut self) {
+    pub(super) fn commit_validated_latencies_and_tail(&mut self, path_tail: &mut [u64]) {
         for index in 0..self.nodes.len() {
             if !self.nodes[index].active {
                 continue;
@@ -1698,7 +1705,8 @@ impl ExecutionPlan {
                 }
             }
         }
-        self.latency_samples = if let Some(io) = &self.io {
+        self.latency_samples = if let Some(io) = &mut self.io {
+            io.output_pdc.commit(&io.outputs, &self.node_latencies);
             io.outputs
                 .iter()
                 .flatten()
@@ -1710,7 +1718,7 @@ impl ExecutionPlan {
         } else {
             0
         };
-        self.tail_samples = self.compute_active_tail_samples();
+        self.tail_samples = self.compute_active_tail_samples(path_tail);
     }
 
     #[cfg(test)]
@@ -1752,7 +1760,7 @@ impl ExecutionPlan {
         }
     }
 
-    fn compute_active_tail_samples(&mut self) -> Option<u32> {
+    fn compute_active_tail_samples(&self, path_tail: &mut [u64]) -> Option<u32> {
         let sr = self.sample_rate.max(1.0) as f64;
         let mut max_tail: u64 = self.latency_samples as u64;
         let nodes = &self.nodes;
@@ -1768,15 +1776,9 @@ impl ExecutionPlan {
                     })
             })
         };
-        let scratch = self.route_scratch.as_mut();
-        let mut fallback_stack = [0u64; 0];
-        let path_tail: &mut [u64] = match scratch {
-            Some(s) if s.tail_scratch.len() >= nodes.len() => {
-                s.tail_scratch[..nodes.len()].fill(0);
-                &mut s.tail_scratch[..nodes.len()]
-            }
-            _ => &mut fallback_stack,
-        };
+        // The patch transaction temporarily owns RouteScratch. Its prepared
+        // tail workspace must travel with the transaction as well.
+        path_tail.fill(0);
         for (idx, node) in nodes.iter().enumerate() {
             if !node.active {
                 continue;
@@ -1801,27 +1803,29 @@ impl ExecutionPlan {
                 _ => 0,
             };
             let mut upstream = 0u64;
-            if idx < path_tail.len() {
-                for (port, source) in node.sources.iter().enumerate() {
-                    if let Some((src, _)) = *source
-                        && src < idx
-                        && nodes[src].active
-                        && matches!(
-                            node.input_signals.get(port),
-                            Some(SignalKind::Audio | SignalKind::Ambisonics)
-                        )
-                    {
-                        upstream = upstream.max(path_tail[src]);
-                    }
+            for (port, source) in node.sources.iter().enumerate() {
+                if let Some((src, _)) = *source
+                    && src < idx
+                    && nodes[src].active
+                    && matches!(
+                        node.input_signals.get(port),
+                        Some(SignalKind::Audio | SignalKind::Ambisonics)
+                    )
+                {
+                    let delay = node.input_aligners[port]
+                        .as_ref()
+                        .map_or(0, |a| a.delay as u64);
+                    upstream = upstream.max(path_tail[src].saturating_add(delay));
                 }
-                let total = upstream.saturating_add(own);
-                path_tail[idx] = total;
-                if total > max_tail {
-                    max_tail = total;
-                }
-            } else if own > max_tail {
-                max_tail = own;
             }
+            let total = upstream.saturating_add(own);
+            path_tail[idx] = total;
+            if total > max_tail {
+                max_tail = total;
+            }
+        }
+        if let Some(io) = &self.io {
+            max_tail = max_tail.max(io.output_pdc.tail(&io.outputs, path_tail));
         }
         Some(max_tail.min(i32::MAX as u64 - 1) as u32)
     }

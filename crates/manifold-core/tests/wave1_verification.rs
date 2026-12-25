@@ -536,3 +536,9 @@ fn green_proof_feedback_zone_single_sample_graph_node() {
         );
     }
 }
+
+#[path = "wave1_verification/output_pdc.rs"]
+mod output_pdc;
+
+#[path = "support/rt_counter.rs"]
+mod rt_counter;

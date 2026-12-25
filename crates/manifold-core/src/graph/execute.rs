@@ -2335,7 +2335,7 @@ impl ExecutionPlan {
     }
 
     fn copy_span_outputs(
-        &self,
+        &mut self,
         sub_offset: usize,
         sub_frames: usize,
         output: Option<[&mut [f32]; 2]>,
@@ -2349,7 +2349,7 @@ impl ExecutionPlan {
                 &result[self.max_frames + src_offset..self.max_frames + src_offset + sub_frames],
             );
         }
-        if let (Some((outputs, io_out_base)), Some(io)) = (io_output, self.io.as_ref()) {
+        if let (Some((outputs, io_out_base)), Some(io)) = (io_output, self.io.as_mut()) {
             let mut route_index = 0;
             for (bus, declared) in io.layout.outputs.iter().enumerate() {
                 for channel in 0..declared.channels {
@@ -2363,7 +2363,13 @@ impl ExecutionPlan {
                             &self.nodes[node].additional_outputs[port - 1]
                         };
                         let start = lane * self.max_frames + src_offset;
-                        destination.copy_from_slice(&source[start..start + sub_frames]);
+                        let lane = &source[start..start + sub_frames];
+                        if let Some(ring) = &mut io.output_pdc.rings[route_index] {
+                            ring.process_planar(lane, sub_frames, sub_frames, sub_frames);
+                            destination.copy_from_slice(ring.output(0, sub_frames));
+                        } else {
+                            destination.copy_from_slice(lane);
+                        }
                     } else {
                         destination.fill(0.0);
                     }

@@ -428,6 +428,7 @@ impl IoLayout {
 }
 
 pub(crate) struct CompiledIo {
+    pub output_pdc: crate::graph::OutputPdc,
     pub layout: IoLayout,
     pub input_offsets: Vec<usize>,
     pub outputs: Vec<Option<(usize, usize, usize)>>,
