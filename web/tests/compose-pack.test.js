@@ -1,3 +1,4 @@
+import { createGraphWorkspace, GraphWorkspace } from 'manifold/graph';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -180,3 +181,28 @@ test('the two-bit Turing loop keeps its legacy pitch or expands through either p
     );
   }
 });
+
+for (const [kind, added] of [
+  ['euclidean-seq', 12],
+  ['turing-machine', 10],
+]) {
+  test(kind + ' reopens projects saved before sequence replay controls', () => {
+    const graph = createGraphWorkspace();
+    graph.add(kind, { id: 4 });
+    graph.connect(graph.input.output('out'), graph.output.input('in'));
+    const project = structuredClone(graph.toProject());
+    const isAdded = (p) => p.nodeId === 4 && p.id === added;
+    assert.ok(project.signal.initialParameters.some(isAdded));
+    project.signal.initialParameters = project.signal.initialParameters.filter((p) => !isAdded(p));
+    const restored = GraphWorkspace.fromProject(project);
+    assert.deepEqual(restored.toProject(), project);
+    const handle = restored.find(4);
+    const field = restored.describeNode(handle).parameters.find((p) => p.id === added);
+    handle.parameter(field.name).set(field.max);
+    assert.equal(restored.toProject().signal.initialParameters.find(isAdded).value, field.max);
+    project.signal.initialParameters = project.signal.initialParameters.filter(
+      (p) => p.nodeId !== 4 || p.id !== 0,
+    );
+    assert.throws(() => GraphWorkspace.fromProject(project), /every initial parameter/);
+  });
+}

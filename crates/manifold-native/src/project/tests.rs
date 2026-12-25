@@ -267,6 +267,23 @@ fn native_reader_accepts_every_shared_workspace_type_and_legacy_fixed_gain() {
                 ],
                 "connections": [], "initialParameters": parameters },
         });
+        if matches!(spec.id, "euclidean-seq" | "turing-machine") {
+            let mut legacy = document.clone();
+            let added = if spec.id == "euclidean-seq" { 12 } else { 10 };
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"] != added);
+            assert!(parse(&legacy).is_ok(), "{}", spec.id);
+            legacy["signal"]["initialParameters"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["id"] != 0);
+            assert!(matches!(
+                parse(&legacy),
+                Err(ProjectError::Invalid("missing parameter"))
+            ));
+        }
         let parsed = NativeProject::parse(&serde_json::to_vec(&document).unwrap());
         assert!(parsed.is_ok(), "{}: {:?}", spec.id, parsed.err());
         if spec.id == "fixed-gain" {
