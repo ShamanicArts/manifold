@@ -43,6 +43,19 @@ impl SleepGate {
         *self = Self::new();
     }
 
+    /// If this callback wakes a sleeping effect, exclude the same silent
+    /// prefix that separate callbacks would have skipped. Check before skip().
+    pub(crate) fn wake_offset(&self, input: [&[f32]; 2], peak: f32) -> usize {
+        if !self.asleep || peak <= SILENCE {
+            return 0;
+        }
+        input[0]
+            .iter()
+            .zip(input[1])
+            .position(|(l, r)| l.abs().max(r.abs()) > SILENCE)
+            .unwrap_or(input[0].len())
+    }
+
     /// Call before processing. Returns true when the block can be skipped.
     #[inline]
     pub fn skip(&mut self, input_peak: f32) -> bool {

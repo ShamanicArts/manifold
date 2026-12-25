@@ -307,6 +307,9 @@ pub struct Wander {
     rng: u32,
     first: f32,
     second: f32,
+    start: f32,
+    end: f32,
+    remaining: usize,
 }
 
 impl Wander {
@@ -317,6 +320,9 @@ impl Wander {
             rng: initial,
             first: 0.0,
             second: 0.0,
+            start: 0.0,
+            end: 0.0,
+            remaining: 0,
         }
     }
 
@@ -324,17 +330,40 @@ impl Wander {
         self.rng = self.seed;
         self.first = 0.0;
         self.second = 0.0;
+        self.start = 0.0;
+        self.end = 0.0;
+        self.remaining = 0;
     }
 
-    /// Advance by a chunk. `per_sample` is the smoothing coefficient at audio rate.
+    /// Advance in samples. Interpolate within a fixed modulation interval,
+    /// so splitting a callback consumes the same draws at the same positions.
     #[inline]
-    pub fn advance(&mut self, per_sample: f32, frames: usize) -> f32 {
+    pub fn advance(&mut self, per_sample: f32, mut frames: usize) -> f32 {
+        while frames > 0 {
+            if self.remaining == 0 {
+                self.start = self.end;
+                self.end = self.draw(per_sample);
+                self.remaining = CHUNK;
+            }
+            let count = frames.min(self.remaining);
+            self.remaining -= count;
+            frames -= count;
+        }
+        if self.remaining == 0 {
+            return self.end;
+        }
+        let t = (CHUNK - self.remaining) as f32 / CHUNK as f32;
+        self.start + t * (self.end - self.start)
+    }
+
+    #[inline]
+    fn draw(&mut self, per_sample: f32) -> f32 {
         let mut x = self.rng;
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         self.rng = x;
-        let frames = frames as f32;
+        let frames = CHUNK as f32;
         // One draw per chunk carries the energy of `frames` independent draws.
         let noise = ((x as f32) * (2.0 / u32::MAX as f32) - 1.0) / frames.sqrt();
         let k = (per_sample * frames).min(0.5);
@@ -347,6 +376,33 @@ impl Wander {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wander_draws_follow_elapsed_samples_across_splits_and_resets() {
+        let mut whole = Wander::new(531);
+        let mut sliced = whole;
+        let mut by_sample = whole;
+        for i in 0..8000 {
+            let k = 0.0001;
+            let count = i % CHUNK + 1;
+            let expected = whole.advance(k, count);
+            sliced.advance(k, count / 2);
+            assert_eq!(sliced.advance(k, count - count / 2), expected);
+            for _ in 0..count {
+                by_sample.advance(k, 1);
+            }
+            assert_eq!(by_sample.advance(k, 0), expected);
+            if i == 14 {
+                // Transfer the partial interval, then continue on the same clock.
+                by_sample = whole;
+            }
+        }
+        sliced.reset();
+        assert_eq!(
+            sliced.advance(0.0001, 15),
+            Wander::new(531).advance(0.0001, 15)
+        );
+    }
 
     #[test]
     fn every_scattering_matrix_preserves_energy() {

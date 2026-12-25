@@ -381,6 +381,20 @@ impl FdnTank {
         if inserting && let Some(insert) = insert {
             input_peak = input_peak.max(block_peak([&insert[0][..frames], &insert[1][..frames]]));
         }
+        let mut start = if frozen {
+            0
+        } else {
+            self.gate.wake_offset(input, input_peak)
+        };
+        if start != 0
+            && inserting
+            && let Some(bus) = insert
+        {
+            start = start.min(
+                self.gate
+                    .wake_offset([&bus[0][..frames], &bus[1][..frames]], input_peak),
+            );
+        }
         if bypassed || self.gate.skip(if frozen { 1.0 } else { input_peak }) {
             if bypassed {
                 self.clear_history();
@@ -399,7 +413,17 @@ impl FdnTank {
         }
 
         let mut activity = input_peak;
-        let mut start = 0;
+        if start > 0 {
+            out_l[..start].fill(0.0);
+            out_r[..start].fill(0.0);
+            self.land_controls();
+            self.lfo_phase = (self.lfo_phase + phase_step * start as f64) % TAU;
+            if let Some(send) = &mut send {
+                for side in send.iter_mut() {
+                    side.iter_mut().take(start).for_each(|s| *s = 0.0);
+                }
+            }
+        }
         while start < frames {
             let end = (start + self.chunk).min(frames);
             let dry = [&input[0][start..end], &input[1][start..end]];

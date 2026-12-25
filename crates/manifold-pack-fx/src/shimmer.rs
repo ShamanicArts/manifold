@@ -15,7 +15,7 @@ use crate::tank::{
     BlockAllpass, CHUNK, DelayBank, LEFT_SIGNS, LINES, MIN_DELAY, RIGHT_SIGNS, Row, SILENT_ROWS,
     Wander, collect, scatter_hadamard,
 };
-use manifold_node::dsp_math::{fast_sin_unit, wrap_unit_f32};
+use manifold_node::dsp_math::{fast_sin_unit, wrap_unit_f64};
 
 pub const PARAM_COUNT: usize = 6;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [0.6, 12.0, 0.65, 0.45, 0.25, 6000.0];
@@ -101,7 +101,7 @@ pub struct Shimmer {
     chunk: usize,
     damped: [f32; LINES],
     line_dc: [DcBlocker; LINES],
-    sway_phase: [f32; 2],
+    sway_phase: [f64; 2],
     wander: [Wander; LINES],
     wander_rate: f32,
     pitch_rings: [Ring; 2],
@@ -269,11 +269,12 @@ impl Shimmer {
     #[inline]
     fn swaying_delays(&mut self, frames: usize, modulation: f32) -> [f32; LINES] {
         for (phase, hz) in self.sway_phase.iter_mut().zip(SWAY_HZ) {
-            *phase = wrap_unit_f32(*phase + hz * frames as f32 / self.sample_rate);
+            *phase =
+                wrap_unit_f64(*phase + f64::from(hz) * frames as f64 / f64::from(self.sample_rate));
         }
         let reach = (0.18 + 0.82 * modulation) * MAX_MOD_MS * 0.001 * self.sample_rate;
         std::array::from_fn(|line| {
-            let turn = self.sway_phase[line & 1] + line as f32 * 0.125;
+            let turn = self.sway_phase[line & 1] as f32 + line as f32 * 0.125;
             let wander = self.wander[line].advance(self.wander_rate, frames);
             (self.tank.delays[line] + reach * (0.65 * fast_sin_unit(turn) + 0.35 * wander))
                 .max(MIN_DELAY)
@@ -405,9 +406,15 @@ impl Shimmer {
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        let mut start = self
+            .gate
+            .wake_offset([&in_l[..frames], &in_r[..frames]], input_peak);
         if self.gate.skip(input_peak) {
-            out_l[..frames].fill(0.0);
-            out_r[..frames].fill(0.0);
+            start = frames;
+        }
+        if start > 0 {
+            out_l[..start].fill(0.0);
+            out_r[..start].fill(0.0);
             self.current = self.target;
             self.tank = TankParams::compute(
                 self.current[0],
@@ -415,11 +422,11 @@ impl Shimmer {
                 self.current[5],
                 self.sample_rate,
             );
-            return;
+            if start == frames {
+                return;
+            }
         }
-
         let mut activity = input_peak;
-        let mut start = 0;
         while start < frames {
             let end = (start + self.chunk).min(frames);
             let n = end - start;
