@@ -1,34 +1,76 @@
 use manifold_node::{
     CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
-    CustomProcessCtx, GraphError,
+    CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{param, tail_for_seconds};
+use super::{STEREO_CAPABILITIES, param, tail_for_seconds};
 
-struct ChorusNode(crate::chorus::Chorus, u32);
+struct ChorusNode {
+    inner: crate::chorus::Chorus,
+    inner_r: crate::chorus::Chorus,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    tail: u32,
+    stereo_mask: u32,
+}
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        if self.stereo_mask == 0 {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        let n = output[0]
+            .len()
+            .min(output[1].len())
+            .min(self.scratch_l.len())
+            .min(self.scratch_r.len());
+        let [out_l, out_r] = output;
+        self.inner
+            .process_planar(input, [&mut out_l[..n], &mut self.scratch_r[..n]]);
+        self.inner_r
+            .process_planar(input, [&mut self.scratch_l[..n], &mut out_r[..n]]);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.tail)
     }
 }
 
@@ -37,17 +79,25 @@ impl CustomNodeFactory for ChorusFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
     }
+    fn capabilities(&self) -> NodeCapabilities {
+        STEREO_CAPABILITIES
+    }
     fn prepare(
         &self,
         config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(ChorusNode(
-            crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
-            tail_for_seconds(sr, 0.5),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(ChorusNode {
+            inner: crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
+            inner_r: crate::chorus::Chorus::new(sr, crate::chorus::defaults()),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 0.5),
+            stereo_mask: 0,
+        }))
     }
 }
 
@@ -129,30 +179,72 @@ pub fn frequency_shift_factory() -> FrequencyShiftFactory {
     })
 }
 
-struct PhaserNode(crate::phaser::Phaser, u32);
+struct PhaserNode {
+    inner: crate::phaser::Phaser,
+    inner_r: crate::phaser::Phaser,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    tail: u32,
+    stereo_mask: u32,
+}
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        if self.stereo_mask == 0 {
+            self.inner.process_planar(input, output);
+            return;
+        }
+        let n = output[0]
+            .len()
+            .min(output[1].len())
+            .min(self.scratch_l.len())
+            .min(self.scratch_r.len());
+        let [out_l, out_r] = output;
+        self.inner
+            .process_planar(input, [&mut out_l[..n], &mut self.scratch_r[..n]]);
+        self.inner_r
+            .process_planar(input, [&mut self.scratch_l[..n], &mut out_r[..n]]);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.tail)
     }
 }
 
@@ -161,17 +253,25 @@ impl CustomNodeFactory for PhaserFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
     }
+    fn capabilities(&self) -> NodeCapabilities {
+        STEREO_CAPABILITIES
+    }
     fn prepare(
         &self,
         config: &CustomNodeConfig,
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(PhaserNode(
-            crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
-            tail_for_seconds(sr, 0.5),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(PhaserNode {
+            inner: crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
+            inner_r: crate::phaser::Phaser::new(sr, crate::phaser::defaults()),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            tail: tail_for_seconds(sr, 0.5),
+            stereo_mask: 0,
+        }))
     }
 }
 

@@ -102,6 +102,19 @@ pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+/// Opt-in independent L/R stereo parameter modulation.
+pub const STEREO_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    supports_stereo_params: true,
+    ..NodeCapabilities::NONE
+};
+
+/// Live-state preservation plus opt-in independent L/R stereo parameter modulation.
+pub const LIVE_STATE_STEREO_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_live_state: true,
+    supports_stereo_params: true,
+    ..NodeCapabilities::NONE
+};
+
 /// Downcast a sibling instance for [`CustomNode::transfer_state_from`].
 pub(super) fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
     previous

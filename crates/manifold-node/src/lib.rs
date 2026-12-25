@@ -55,6 +55,10 @@ pub mod resource {
     ///   using strictly finite integer values in `0.0..=65535.0` so payloads are
     ///   lossless and NaN-free across Rust, Wasm, and JS/JSON transports.
     pub const OPAQUE_STATE: u32 = 10;
+    /// Flat modulation telemetry snapshot exported from graph-level `node_id = 0`:
+    /// - `meta = [version (1), source_count, target_count, active_route_count]`
+    /// - `data = [src_val[0..source_count], (dst_node, dst_param, eff_l, eff_r)[0..target_count]]`
+    pub const MOD_TELEMETRY: u32 = 11;
 
     /// Number of `f32` elements needed to pack `byte_len` bytes into [`OPAQUE_STATE`].
     #[inline]
@@ -130,6 +134,28 @@ pub mod resource {
         }
         true
     }
+}
+
+/// Generic graph-level command opcodes delivered via `apply_node_command(NodeId(0), opcode, args)`.
+/// Keeps core `manifold.wasm` at its lean generic export surface with zero subsystem exports.
+pub mod graph_cmd {
+    /// Register or update a modulation source slot (`0..64`):
+    /// `args = [slot, reduction, bipolar, node0, port0, ...]` (1..=16 `(node_id, output_port)` pairs).
+    /// `reduction`: `0 = Single/First`, `1 = Last`, `2 = MaxAbs`, `3 = Average`, `4 = Max`, `5 = Min`.
+    pub const MOD_REGISTER_SOURCE: u32 = 1;
+    /// Set or update a modulation route slot (`0..128`):
+    /// `args = [slot, flags, src_slot, dst_node, dst_param_id, amount, power, scale, min, max, aux_src_slot, aux_amount]`
+    /// `flags`: bit 0 = active, bit 1 = bypass, bit 2 = bipolar, bit 3 = stereo, bit 4 = has_aux.
+    /// `scale`: `0 = Linear`, `1 = Log` (octave/ratio across `[min, max]`).
+    pub const MOD_SET_ROUTE: u32 = 2;
+    /// Remove a modulation route by slot (`args = [slot]`) and restore target base value if last route.
+    pub const MOD_REMOVE_ROUTE: u32 = 3;
+    /// Clear all modulation routes (`args = []`) and restore all modulated targets to their base values.
+    pub const MOD_CLEAR_ROUTES: u32 = 4;
+    /// Clear all registered modulation source slots (`args = []`).
+    pub const MOD_CLEAR_SOURCES: u32 = 5;
+    /// Enable/disable keeping registered modulation sources awake for UI telemetry (`args = [0|1]`).
+    pub const MOD_SET_TELEMETRY_ACTIVE: u32 = 6;
 }
 
 pub type NodeId = u64;

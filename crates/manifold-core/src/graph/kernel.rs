@@ -28,6 +28,8 @@ pub(super) enum Kernel {
     Gain {
         target: f32,
         current: f32,
+        target_r: f32,
+        current_r: f32,
         smoothing: f32,
         muted: bool,
     },
@@ -205,8 +207,15 @@ impl Kernel {
             Self::MidiScaleQuantizer(node) => node.reset(),
             Self::MidiVelocityMapper(node) => node.reset(),
             Self::Gain {
-                target, current, ..
-            } => *current = *target,
+                target,
+                current,
+                target_r,
+                current_r,
+                ..
+            } => {
+                *current = *target;
+                *current_r = *target_r;
+            }
             Self::FixedGain { .. } => {}
             Self::Crossfader(state) => state.current = state.target,
             Self::Mixer(state) => {
@@ -384,6 +393,8 @@ impl Kernel {
                 Self::Gain {
                     target,
                     current: target,
+                    target_r: target,
+                    current_r: target,
                     smoothing: ((1.0 - (-1.0 / (0.010 * sample_rate as f64)).exp()) as f32)
                         .clamp(0.0001, 1.0),
                     muted: false,
@@ -603,7 +614,16 @@ impl Kernel {
         }
         match (self, parameter) {
             (Self::InputMonitor { gain }, 0) => *gain = value,
-            (Self::Gain { target, .. }, 0) => *target = value.max(0.0),
+            (
+                Self::Gain {
+                    target, target_r, ..
+                },
+                0,
+            ) => {
+                let g = value.max(0.0);
+                *target = g;
+                *target_r = g;
+            }
             (Self::Gain { muted, .. }, 1) => *muted = value >= 0.5,
             (Self::Constant { value: current }, 0) => *current = value,
             (Self::Sum2 { gain_a, .. }, 0) => *gain_a = value,
@@ -776,6 +796,45 @@ impl Kernel {
             | Self::LinkClock(_) => true,
             Self::Custom { spec, .. } => spec.accepts_midi(),
             _ => false,
+        }
+    }
+
+    #[inline]
+    pub(super) fn supports_stereo_params(&self) -> bool {
+        match self {
+            Self::Gain { .. } | Self::Svf(_) | Self::ModulatedSvf { .. } => true,
+            Self::Custom { caps, .. } => caps.supports_stereo_params,
+            _ => false,
+        }
+    }
+
+    pub(super) fn set_parameter_stereo(&mut self, parameter: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        match (self, parameter) {
+            (
+                Self::Gain {
+                    target, target_r, ..
+                },
+                0,
+            ) => {
+                *target = left.max(0.0);
+                *target_r = right.max(0.0);
+                true
+            }
+            (Self::Svf(filter), id) => filter.set_parameter_stereo(id, left, right),
+            (Self::ModulatedSvf { filter, .. }, id @ 0..=2) => {
+                filter.set_parameter_stereo(id, left, right)
+            }
+            (Self::Custom { node, caps, .. }, id) => {
+                if caps.supports_stereo_params {
+                    node.set_parameter_stereo(id, left, right)
+                } else {
+                    node.set_parameter(id, 0.5 * (left + right))
+                }
+            }
+            (other, id) => other.set_parameter(id, 0.5 * (left + right)),
         }
     }
 }

@@ -202,8 +202,26 @@ export class BrowserGraphHost {
   sendEvent(event: GraphEvent): void | Promise<EventAdmission>;
   sendEventBatch(events: readonly GraphEvent[]): Promise<EventAdmission>;
   readMidiTrace(): Promise<MidiTrace>;
+  readModTelemetry(reuse?: ModTelemetryScratch | null): ModTelemetrySnapshot | null;
+  exportModTelemetry(): Promise<ModTelemetrySnapshot | null>;
   setTransport(patch?: TransportPatch): Promise<TransportSnapshot>;
   getTransport(): TransportSnapshot;
   setIdleSleep(enabled: boolean): Promise<void>;
   close(): void | Promise<void>;
+}
+
+/** Reusable scratch buffers for zero-allocation SAB modulation telemetry reads. */
+export interface ModTelemetryScratch {
+  readonly sourceValues?: Float32Array;
+  readonly targetData?: Float32Array;
+}
+
+/** Raw flat modulation telemetry snapshot (`[sourceValues...]` + `[nodeId, paramId, effL, effR, ...]`). */
+export interface ModTelemetrySnapshot {
+  readonly version: number;
+  readonly sourceCount: number;
+  readonly targetCount: number;
+  readonly activeRouteCount: number;
+  readonly sourceValues: Float32Array;
+  readonly targetData: Float32Array;
 }

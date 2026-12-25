@@ -1,8 +1,18 @@
-import type { ControlScale, Device, DeviceControl, DevicePreset } from './device.js';
+import type {
+  ControlScale,
+  Device,
+  DeviceControl,
+  DevicePreset,
+  ModReduction,
+  ModScale,
+  ModSourceDescriptor,
+} from './device.js';
 import type { ParameterInput } from './graph-workspace.js';
 import type {
   BrowserGraphHost,
   EventAdmission,
+  ModTelemetryScratch,
+  ModTelemetrySnapshot,
   TransportPatch,
   TransportSnapshot,
 } from './graph-host.js';
@@ -55,6 +65,10 @@ export class BrowserDeviceHost {
   readonly controls: Readonly<Record<string, DeviceControlInfo>>;
   /** Declared factory presets. */
   readonly presets: readonly DevicePreset[];
+  /** Declared modulation sources (logical list; polyphonic sources include `voiceSlots`). */
+  readonly modSources: readonly LiveModSourceInfo[];
+  /** Active additive modulation routes (identity-stable frozen snapshot). */
+  readonly modRoutes: readonly LiveModRouteInfo[];
   /** Await the runtime's acceptance. Returns the accepted value. Accepts a control reference,
    *  name ('cutoff') or path ('/cutoff'); choice names and true/false for discrete controls. */
   setControl(control: ControlSelector, value: ParameterInput): Promise<number>;
@@ -68,6 +82,24 @@ export class BrowserDeviceHost {
   getControl(control: ControlSelector): number;
   /** Called after each accepted change. Returns an unsubscribe function. */
   onControl(listener: (change: ControlChange) => void): () => void;
+  /** Subscribe to live modulation route additions/updates/removals. */
+  onModulation(listener: (routes: readonly LiveModRouteInfo[]) => void): () => void;
+  /** Add or update a live additive modulation route (auto-expands across poly() voices). */
+  setModRoute(route: LiveModRouteInput): Promise<LiveModRouteInfo>;
+  /** Stage a temporary hover-audition modulation route (call `revertModPreview()` to undo). */
+  previewModRoute(route: LiveModRouteInput): Promise<LiveModRouteInfo>;
+  /** Revert the active hover-audition modulation preview, if any. */
+  revertModPreview(): Promise<boolean>;
+  /** Remove a modulation route by id, restoring unmodulated base values. */
+  removeModRoute(id: string): Promise<boolean>;
+  /** Clear all active modulation routes, restoring unmodulated base values. */
+  clearModRoutes(): Promise<boolean>;
+  /** Keep registered modulation sources awake for UI telemetry even with zero routes. */
+  setModTelemetryActive(active: boolean): Promise<boolean>;
+  /** Lock-free SAB flat modulation telemetry snapshot (prepared mode). */
+  readModTelemetry(reuse?: ModTelemetryScratch | null): DeviceModTelemetrySnapshot | null;
+  /** Async flat modulation telemetry snapshot (works in both prepared and worklet modes). */
+  exportModTelemetry(): Promise<DeviceModTelemetrySnapshot | null>;
   /** Read bounded DSP meter bands for a processor (by ref, key, path, or numeric node ID). */
   readMeters(
     processorOrKey: string | number | { readonly name: string },
@@ -197,4 +229,56 @@ export interface ControlChange {
   readonly control: DeviceControl | DeviceControlInfo;
   readonly value: number;
   readonly values: Readonly<Record<string, number>>;
+}
+
+/** Live modulation source metadata exposed on `BrowserDeviceHost.modSources`. */
+export interface LiveModSourceInfo {
+  readonly key: string;
+  readonly slot: number;
+  readonly label: string;
+  readonly bipolar: boolean;
+  readonly reduction: ModReduction;
+  readonly colour?: string;
+  readonly voiceScope?: string;
+  readonly voiceSlots?: readonly number[];
+}
+
+/** Input descriptor for `setModRoute` / `previewModRoute`. */
+export interface LiveModRouteInput {
+  readonly id?: string;
+  readonly src: string | ModSourceDescriptor | LiveModSourceInfo;
+  readonly dst: ControlSelector;
+  readonly amount: number;
+  readonly bipolar?: boolean;
+  readonly stereo?: boolean;
+  readonly bypass?: boolean;
+  readonly power?: number;
+  readonly scale?: ModScale;
+  readonly min?: number;
+  readonly max?: number;
+  readonly aux?: string | ModSourceDescriptor | LiveModSourceInfo | null;
+  readonly auxAmount?: number;
+}
+
+/** Frozen snapshot entry in `BrowserDeviceHost.modRoutes`. */
+export interface LiveModRouteInfo {
+  readonly id: string;
+  readonly src: string;
+  readonly dst: string;
+  readonly amount: number;
+  readonly bipolar: boolean;
+  readonly stereo: boolean;
+  readonly bypass: boolean;
+  readonly power: number;
+  readonly scale: ModScale;
+  readonly min: number;
+  readonly max: number;
+  readonly aux: string | null;
+  readonly auxAmount: number;
+}
+
+/** Decorated flat modulation telemetry snapshot with by-key / by-control lookups. */
+export interface DeviceModTelemetrySnapshot extends ModTelemetrySnapshot {
+  sourceValue(key: string): number;
+  targetEffective(controlNameOrPath: string): readonly [number, number] | null;
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use manifold_core::custom_node::NodeRegistry;
-use manifold_core::graph::GraphDescription;
+use manifold_core::graph::{GraphDescription, ModulationConfig};
 use manifold_core::io::IoLayout;
 use manifold_node::protocol::partials::PartialSet;
 use serde_json::Value;
@@ -126,6 +126,8 @@ pub struct NativeProject {
     targets: Vec<Target>,
     temporal: Vec<TemporalRecipe>,
     node_resources: Vec<GenericNodeResource>,
+    modulation: Option<ModulationConfig>,
+    preset_mod_routes: BTreeMap<String, Vec<Value>>,
 }
 
 /// Keep the portable project beside its prepared processor for host state saves.
@@ -189,6 +191,14 @@ impl NativeProject {
 
     pub fn io_layout(&self) -> Option<&IoLayout> {
         self.io.as_ref()
+    }
+
+    pub fn modulation(&self) -> Option<&ModulationConfig> {
+        self.modulation.as_ref()
+    }
+
+    pub fn preset_mod_routes(&self, name: &str) -> Option<&[Value]> {
+        self.preset_mod_routes.get(name).map(Vec::as_slice)
     }
 
     pub(crate) fn host_parameter_display(

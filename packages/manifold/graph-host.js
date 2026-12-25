@@ -343,6 +343,7 @@ export class BrowserGraphHost {
             sampleBindings: project.sampleBindings ?? [],
             partials: project.targets ?? [],
             nodeResources: project.nodeResources ?? [],
+            ...(project.modulation ? { modulation: project.modulation } : {}),
           },
           [
             wasmBytes,
@@ -926,6 +927,35 @@ export class BrowserGraphHost {
   /** Lock-free SAB audio-tap read when running in prepared mode; returns null before first snapshot or in worklet mode. */
   readAudioTap(nodeId, frames = 512) {
     return this.#preparedRuntime ? this.#preparedRuntime.readAudioTap(nodeId, frames) : null;
+  }
+
+  /** Lock-free SAB flat modulation telemetry read (prepared mode); returns null before first publish or in worklet mode. */
+  readModTelemetry(reuse = null) {
+    return this.#preparedRuntime ? this.#preparedRuntime.readModTelemetry(reuse) : null;
+  }
+
+  /** Async flat modulation telemetry export (works in both prepared and non-SAB worklet modes). */
+  async exportModTelemetry() {
+    const res = await this.exportNodeResource(0, {
+      slot: 0,
+      kind: 11,
+      offset: 0,
+      maxMeta: 4,
+      maxData: 128 + 256 * 4,
+    });
+    if (!res?.ok || res.meta.length < 4) return null;
+    const version = res.meta[0] | 0;
+    const sourceCount = Math.min(128, Math.max(0, res.meta[1] | 0));
+    const targetCount = Math.min(256, Math.max(0, res.meta[2] | 0));
+    const activeRouteCount = Math.max(0, res.meta[3] | 0);
+    return {
+      version,
+      sourceCount,
+      targetCount,
+      activeRouteCount,
+      sourceValues: res.data.subarray(0, sourceCount),
+      targetData: res.data.subarray(sourceCount, sourceCount + targetCount * 4),
+    };
   }
 
   /** Enable or disable universal opt-in zero-CPU idle sleep for bypassed/silent FX branches. */

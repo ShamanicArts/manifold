@@ -223,6 +223,14 @@ function createExternalNodeBridge() {
         const s = slots[handle];
         return s ? s.mod.manifold_node_set_parameter(s.modHandle, id, value) : 0;
       },
+      ext_set_parameter_stereo(handle, id, left, right) {
+        const s = slots[handle];
+        if (!s) return 0;
+        if (typeof s.mod.manifold_node_set_parameter_stereo === 'function') {
+          return s.mod.manifold_node_set_parameter_stereo(s.modHandle, id, left, right);
+        }
+        return s.mod.manifold_node_set_parameter(s.modHandle, id, 0.5 * (left + right));
+      },
       ext_parameter_target(handle, id) {
         const s = slots[handle];
         return s ? s.mod.manifold_node_parameter_target(s.modHandle, id) : Number.NaN;
@@ -663,6 +671,69 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
               ) !== 1
             )
               postPrepareParameters.push(parameter);
+          }
+          if (data.modulation && typeof data.modulation === 'object') {
+            const sendPreCmd = (opcode, args) => {
+              const ptr = engine.manifold_command_args(args.length);
+              if (!ptr) return false;
+              if (args.length) new Float32Array(engine.memory.buffer, ptr, args.length).set(args);
+              return engine.manifold_command(0, opcode, args.length) === 1;
+            };
+            const mod = data.modulation;
+            if (mod.telemetryActive !== undefined) {
+              sendPreCmd(6, [mod.telemetryActive ? 1 : 0]);
+            }
+            const redMap = {
+              first: 0,
+              last: 1,
+              maxAbs: 2,
+              'max-abs': 2,
+              average: 3,
+              avg: 3,
+              max: 4,
+              min: 5,
+            };
+            for (let i = 0; i < (mod.sources?.length ?? 0); i++) {
+              const src = mod.sources[i];
+              const slot = Number.isInteger(src.slot) ? src.slot : i;
+              const red =
+                typeof src.reduction === 'string'
+                  ? (redMap[src.reduction] ?? 0)
+                  : (src.reduction ?? 0);
+              const lanes = Array.isArray(src.lanes)
+                ? src.lanes
+                : Number.isInteger(src.nodeId)
+                  ? [{ nodeId: src.nodeId, outputPort: src.outputPort ?? 0 }]
+                  : [];
+              const args = [slot, red, src.bipolar ? 1 : 0];
+              for (const lane of lanes) args.push(lane.nodeId, lane.outputPort ?? 0);
+              if (!sendPreCmd(1, args)) throw new Error(`Modulation source rejected: ${slot}`);
+            }
+            for (let i = 0; i < (mod.routes?.length ?? 0); i++) {
+              const r = mod.routes[i];
+              const slot = Number.isInteger(r.slot) ? r.slot : i;
+              let flags = r.active === false ? 0 : 1;
+              if (r.bypass) flags |= 2;
+              if (r.bipolar) flags |= 4;
+              if (r.stereo) flags |= 8;
+              const hasAux = Number.isInteger(r.auxSrcSlot) && r.auxSrcSlot >= 0;
+              if (hasAux) flags |= 16;
+              const scale = r.scale === 'log' || r.scale === 1 ? 1 : 0;
+              const args = [
+                slot,
+                flags,
+                r.srcSlot,
+                r.dstNodeId,
+                r.dstParamId,
+                r.amount ?? 0,
+                r.power ?? 0,
+                scale,
+                r.min ?? 0,
+                r.max ?? 1,
+              ];
+              if (hasAux) args.push(r.auxSrcSlot, r.auxAmount ?? 1);
+              if (!sendPreCmd(2, args)) throw new Error(`Modulation route rejected: ${slot}`);
+            }
           }
           if (engine.manifold_prepare(sampleRate, this.capacity) !== 1)
             throw new Error('Graph preparation failed');

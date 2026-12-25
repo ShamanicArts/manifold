@@ -13,6 +13,7 @@ impl GraphDescription {
             None,
             &NodeRegistry::new(),
             CompileLimits::default(),
+            &ModulationConfig::default(),
         )
     }
 
@@ -29,6 +30,7 @@ impl GraphDescription {
             None,
             &NodeRegistry::new(),
             CompileLimits::default(),
+            &ModulationConfig::default(),
         )
     }
 
@@ -49,6 +51,7 @@ impl GraphDescription {
             Some(layout),
             &NodeRegistry::new(),
             CompileLimits::default(),
+            &ModulationConfig::default(),
         )
     }
 
@@ -83,12 +86,66 @@ impl GraphDescription {
         registry: &NodeRegistry,
         limits: CompileLimits,
     ) -> Result<ExecutionPlan, GraphError> {
+        self.compile_with_limits_and_modulation(
+            sample_rate,
+            max_frames,
+            patchable,
+            layout,
+            registry,
+            limits,
+            &ModulationConfig::default(),
+        )
+    }
+
+    /// Compile a graph with an external [`NodeRegistry`] and compile-time
+    /// [`ModulationConfig`] (registered live modulation sources & initial routes).
+    pub fn compile_with_modulation(
+        &self,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+        layout: Option<&IoLayout>,
+        registry: &NodeRegistry,
+        modulation: &ModulationConfig,
+    ) -> Result<ExecutionPlan, GraphError> {
+        self.compile_with_limits_and_modulation(
+            sample_rate,
+            max_frames,
+            patchable,
+            layout,
+            registry,
+            CompileLimits::default(),
+            modulation,
+        )
+    }
+
+    /// Compile a graph with explicit [`CompileLimits`] and compile-time [`ModulationConfig`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_limits_and_modulation(
+        &self,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+        layout: Option<&IoLayout>,
+        registry: &NodeRegistry,
+        limits: CompileLimits,
+        modulation: &ModulationConfig,
+    ) -> Result<ExecutionPlan, GraphError> {
         if let Some(io) = layout {
             io.validate(self)?;
         }
-        self.compile_inner(sample_rate, max_frames, patchable, layout, registry, limits)
+        self.compile_inner(
+            sample_rate,
+            max_frames,
+            patchable,
+            layout,
+            registry,
+            limits,
+            modulation,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compile_inner(
         &self,
         sample_rate: f32,
@@ -97,6 +154,7 @@ impl GraphDescription {
         io: Option<&IoLayout>,
         registry: &NodeRegistry,
         limits: CompileLimits,
+        modulation: &ModulationConfig,
     ) -> Result<ExecutionPlan, GraphError> {
         const MAX_SAMPLE_RATE: f32 = 1_000_000.0;
         const MAX_BLOCK_FRAMES: usize = 1_048_576;
@@ -230,6 +288,20 @@ impl GraphDescription {
                 ))
             .then_some(index)
         }));
+        let mut mod_source_mask = vec![false; self.nodes.len()];
+        for src in &modulation.sources {
+            for &(node_id, _) in &src.lanes {
+                if let Some(&idx) = index_by_id.get(&node_id) {
+                    mod_source_mask[idx] = true;
+                    stack.push(idx);
+                }
+            }
+        }
+        for route in &modulation.routes {
+            if let Some(&idx) = index_by_id.get(&route.dst_node) {
+                stack.push(idx);
+            }
+        }
         while let Some(index) = stack.pop() {
             if live[index] {
                 continue;
@@ -366,6 +438,7 @@ impl GraphDescription {
                 // Analysis is useful with nothing downstream: its readings are
                 // observed through node meters, so it runs like a capture.
                 processing_root,
+                mod_source_live: mod_source_mask[index],
                 host_input: io.and_then(|layout| {
                     layout
                         .input_bindings
@@ -599,6 +672,14 @@ impl GraphDescription {
         );
         let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
         let parallel_scratch = DagRunScratch::new(node_count);
+        let mut mod_table = ModulationTable::new(&nodes);
+        mod_table.telemetry_active = modulation.telemetry_active;
+        for src in &modulation.sources {
+            let _ = mod_table.register_source(src, &nodes);
+        }
+        for route in &modulation.routes {
+            let _ = mod_table.set_route(route, &mut nodes);
+        }
         Ok(ExecutionPlan {
             resource_match_scratch: vec![false; node_count],
             resource_history_evaluated: false,
@@ -655,6 +736,7 @@ impl GraphDescription {
             node_span_len: vec![0; node_count],
             parallel_dag,
             parallel_scratch,
+            modulation: mod_table,
         })
     }
 }

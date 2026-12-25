@@ -222,6 +222,11 @@ export interface GraphWorkspaceProject {
   readonly instances?: readonly NamedInstance[];
   readonly assets?: readonly SampleAsset[];
   readonly sampleBindings?: readonly SampleBinding[];
+  readonly modulation?: Readonly<{
+    sources: readonly Record<string, unknown>[];
+    routes: readonly Record<string, unknown>[];
+    telemetryActive?: boolean;
+  }>;
   readonly liveAuthoring?: Readonly<{
     format: 'manifold.live-project';
     version: 1;
@@ -291,6 +296,8 @@ export function decodeSampleAsset(asset: SampleAsset): {
 export class GraphWorkspace {
   readonly ioLayout: Readonly<IoLayout> | null;
   setIoLayout(layout: IoLayout): this;
+  setModulation(modulation: GraphWorkspaceProject['modulation'] | null): this;
+  getModulation(): GraphWorkspaceProject['modulation'] | null;
   describeNode(handle: NodeHandle): Readonly<{
     id: number;
     type: NodeType;

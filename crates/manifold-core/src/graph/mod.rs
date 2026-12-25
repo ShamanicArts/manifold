@@ -933,8 +933,15 @@ mod compile;
 mod control;
 mod execute;
 mod kernel;
+mod modulation;
 mod parallel;
 
+use modulation::{CompiledModTarget, ModulationTable};
+pub use modulation::{
+    MAX_MOD_ROUTES, MAX_MOD_SOURCE_LANES, MAX_MOD_SOURCES, MAX_MOD_TARGETS, MOD_FLAG_ACTIVE,
+    MOD_FLAG_BIPOLAR, MOD_FLAG_BYPASS, MOD_FLAG_HAS_AUX, MOD_FLAG_STEREO, ModReduction,
+    ModRouteSpec, ModScale, ModSourceSpec, ModulationConfig, apply_mod_value, shape_source,
+};
 use parallel::ParallelDag;
 pub use parallel::{AudioThreadPriority, AudioWorkerConfig, AudioWorkerPool, DagRunScratch};
 
@@ -1135,6 +1142,9 @@ struct CompiledNode {
     active: bool,
     always_active: bool,
     processing_root: bool,
+    /// True when registered as a compile-time modulation source so dead-node
+    /// pruning and live `set_route_from` keep it alive without forcing idle-sleep wake.
+    mod_source_live: bool,
     host_input: Option<[Option<InputChannel>; 2]>,
     scratch_slot: usize,
     additional_outputs: Vec<Vec<f32>>,
@@ -1293,6 +1303,8 @@ pub struct ExecutionPlan {
     parallel_dag: ParallelDag,
     /// Preallocated lock-free dispatch state reused across parallel blocks.
     parallel_scratch: DagRunScratch,
+    /// Preallocated additive modulation table + ping-pong CV latch.
+    modulation: ModulationTable,
 }
 
 impl ExecutionPlan {
@@ -1308,6 +1320,62 @@ impl ExecutionPlan {
     /// Compensation (PDC).
     pub fn latency_samples(&self) -> usize {
         self.latency_samples
+    }
+
+    /// Register or update a modulation source slot (`0..MAX_MOD_SOURCES`) without allocation.
+    pub fn register_mod_source(&mut self, spec: &ModSourceSpec) -> bool {
+        self.modulation.register_source(spec, &self.nodes)
+    }
+
+    /// Set or update an additive modulation route (`0..MAX_MOD_ROUTES`) without allocation.
+    /// Restores the target's base parameter value automatically when its last route is removed/bypassed.
+    pub fn set_mod_route(&mut self, spec: &ModRouteSpec) -> bool {
+        self.modulation.set_route(spec, &mut self.nodes)
+    }
+
+    /// Remove a modulation route slot and restore its target's base value if no routes remain.
+    pub fn remove_mod_route(&mut self, slot: usize) -> bool {
+        self.modulation.remove_route(slot, &mut self.nodes)
+    }
+
+    /// Clear all modulation routes and restore all modulated targets to their base values.
+    pub fn clear_mod_routes(&mut self) {
+        self.modulation.clear_routes(&mut self.nodes);
+    }
+
+    /// Clear all registered modulation source slots.
+    pub fn clear_mod_sources(&mut self) {
+        self.modulation.clear_sources();
+    }
+
+    /// Keep non-voice registered modulation sources awake under `idle_sleep` for live UI telemetry.
+    pub fn set_mod_telemetry_active(&mut self, active: bool) {
+        self.modulation.telemetry_active = active;
+    }
+
+    /// Read the most recently reduced scalar value for a registered modulation source slot.
+    pub fn mod_source_value(&self, slot: usize) -> Option<f32> {
+        self.modulation.source_value(slot)
+    }
+
+    /// Read the most recent effective `(left, right)` modulated parameter values for `(node, param)`.
+    pub fn mod_target_effective(&self, node: NodeId, param: u32) -> Option<(f32, f32)> {
+        self.modulation.target_effective(node, param)
+    }
+
+    /// Number of currently active non-bypassed modulation routes.
+    pub fn active_mod_route_count(&self) -> usize {
+        self.modulation.active_route_count()
+    }
+
+    /// Export compact flat modulation telemetry snapshot (`meta = [1, sources, targets, routes]`).
+    pub fn export_mod_telemetry(
+        &self,
+        offset: u32,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        self.modulation.export_telemetry(offset, meta_out, data_out)
     }
 
     pub fn sample_rate(&self) -> f32 {

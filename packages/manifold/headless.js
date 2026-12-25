@@ -6,9 +6,13 @@ import { GraphWorkspace, getPrimitive, resolveParameterValue } from './graph-wor
 import { decodeSampleAsset } from './sample-assets.js';
 import { packNodeConfig, resolvePackTypeId, resolveRequiredPackUrls } from './pack-manifest.js';
 import {
+  GRAPH_CMD,
   NODE_RESOURCE,
+  applyProjectModulation,
+  encodeModRouteCommand,
   exportNodeResource,
   instantiateManifoldEngine,
+  sendNodeCommand,
   uploadNodeResource,
 } from './wasm-bridge.js';
 
@@ -592,6 +596,9 @@ export async function renderDevice(
       postPrepare.push(param);
     }
   }
+  if (project.modulation) {
+    applyProjectModulation(engine, project.modulation);
+  }
   if (engine.manifold_prepare(sampleRate, CAPACITY) !== 1)
     throw new Error('Wasm graph preparation failed');
   if (graph.idleSleep && typeof engine.manifold_set_idle_sleep === 'function') {
@@ -662,6 +669,7 @@ export async function renderDevice(
   // Apply optional preset first, then requested control overrides by name ('cutoff')
   // or path ('/cutoff'), accepting numbers, booleans, and discrete choice names.
   let mergedControls = { ...(controls ?? {}) };
+  let presetModRoutes = null;
   if (preset != null) {
     const presets = project.presets ?? [];
     const lower = String(preset).trim().toLowerCase();
@@ -672,6 +680,9 @@ export async function renderDevice(
       throw new RangeError(`Unknown preset "${preset}". Available presets: ${available}`);
     }
     mergedControls = { ...found.values, ...mergedControls };
+    if (Array.isArray(found.modRoutes)) {
+      presetModRoutes = found.modRoutes;
+    }
   }
   const appliedControls = {};
   function resolveControl(key, rawValue) {
@@ -729,6 +740,15 @@ export async function renderDevice(
 
   for (const [key, value] of Object.entries(mergedControls)) {
     applyControl(resolveControl(key, value));
+  }
+  if (presetModRoutes !== null) {
+    sendNodeCommand(engine, 0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+    for (let i = 0; i < presetModRoutes.length; i++) {
+      const args = encodeModRouteCommand(presetModRoutes[i], i);
+      if (!sendNodeCommand(engine, 0, GRAPH_CMD.MOD_SET_ROUTE, args)) {
+        throw new Error(`Rust engine rejected preset modulation route ${i}`);
+      }
+    }
   }
 
   const totalFrames = Math.max(BLOCK_FRAMES, Math.round(seconds * sampleRate));

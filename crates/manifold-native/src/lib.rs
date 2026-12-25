@@ -189,10 +189,40 @@ impl NativeProcessor {
         io: Option<&IoLayout>,
         registry: &NodeRegistry,
     ) -> Result<Self, NativeError> {
+        Self::prepare_with_registry_and_modulation(
+            graph,
+            sample_rate,
+            max_frames,
+            patchable,
+            io,
+            None,
+            registry,
+        )
+    }
+
+    /// Prepare a graph with optional compile-time [`manifold_core::graph::ModulationConfig`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_with_registry_and_modulation(
+        graph: &GraphDescription,
+        sample_rate: f32,
+        max_frames: usize,
+        patchable: bool,
+        io: Option<&IoLayout>,
+        modulation: Option<&manifold_core::graph::ModulationConfig>,
+        registry: &NodeRegistry,
+    ) -> Result<Self, NativeError> {
         if max_frames > 65_536 {
             return Err(NativeError::BlockTooLarge);
         }
-        let plan = packs::compile(graph, sample_rate, max_frames, patchable, io, registry)?;
+        let plan = packs::compile_with_modulation(
+            graph,
+            sample_rate,
+            max_frames,
+            patchable,
+            io,
+            modulation,
+            registry,
+        )?;
         Ok(Self::from_plan(plan, max_frames))
     }
 
@@ -260,6 +290,45 @@ impl NativeProcessor {
     /// `CustomNode::meter`). Read on the control thread between blocks.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
         self.plan.node_meter(node, band)
+    }
+
+    /// Register or update a modulation source in the core `ModulationTable`.
+    pub fn register_mod_source(&mut self, spec: &manifold_core::graph::ModSourceSpec) -> bool {
+        self.plan.register_mod_source(spec)
+    }
+
+    /// Add or update an additive modulation route in the core `ModulationTable`.
+    pub fn set_mod_route(&mut self, spec: &manifold_core::graph::ModRouteSpec) -> bool {
+        self.plan.set_mod_route(spec)
+    }
+
+    /// Remove a modulation route by slot, restoring unmodulated base values if unreferenced.
+    pub fn remove_mod_route(&mut self, slot: usize) -> bool {
+        self.plan.remove_mod_route(slot)
+    }
+
+    /// Clear all modulation routes, restoring unmodulated base values.
+    pub fn clear_mod_routes(&mut self) {
+        self.plan.clear_mod_routes();
+    }
+
+    /// Keep registered modulation sources awake for UI telemetry even without active routes.
+    pub fn set_mod_telemetry_active(&mut self, active: bool) {
+        self.plan.set_mod_telemetry_active(active);
+    }
+
+    /// Number of active modulation routes in the core `ModulationTable`.
+    pub fn mod_route_count(&self) -> usize {
+        self.plan.active_mod_route_count()
+    }
+
+    /// Export a flat snapshot of active modulation source values and modulated target L/R values.
+    pub fn export_mod_telemetry(
+        &self,
+        meta_out: &mut [f32],
+        data_out: &mut [f32],
+    ) -> Option<(usize, usize)> {
+        self.plan.export_mod_telemetry(0, meta_out, data_out)
     }
     pub fn validate_io(
         &self,

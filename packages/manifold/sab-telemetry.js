@@ -30,9 +30,17 @@ export const TAP_HALF_FLOATS = TAP_META_FLOATS + TAP_MAX_FRAMES * 2;
 export const TAP_SLOT_HEADER_WORDS = 4;
 export const TAP_SLOT_WORDS = TAP_SLOT_HEADER_WORDS + TAP_HALF_FLOATS * 2;
 
+export const MOD_MAX_SOURCES = 128;
+export const MOD_MAX_TARGETS = 256;
+export const MOD_HEADER_WORDS = 4; // [enabled, lastReadBlock, reserved, seq]
+export const MOD_META_FLOATS = 4; // [version, sourceCount, targetCount, activeRouteCount]
+export const MOD_HALF_FLOATS = MOD_META_FLOATS + MOD_MAX_SOURCES + MOD_MAX_TARGETS * 4;
+export const MOD_TOTAL_WORDS = MOD_HEADER_WORDS + MOD_HALF_FLOATS * 2;
+
 export const METER_BASE_WORD = TELEMETRY_HEADER_WORDS;
 export const TAP_BASE_WORD = METER_BASE_WORD + METER_SLOT_COUNT * METER_SLOT_WORDS;
-export const TELEMETRY_TOTAL_WORDS = TAP_BASE_WORD + TAP_SLOT_COUNT * TAP_SLOT_WORDS;
+export const MOD_BASE_WORD = TAP_BASE_WORD + TAP_SLOT_COUNT * TAP_SLOT_WORDS;
+export const TELEMETRY_TOTAL_WORDS = MOD_BASE_WORD + MOD_TOTAL_WORDS;
 
 /** Blocks (~480 ms at 48 kHz / 128) after the last UI read before worklet stops publishing a slot. */
 export const TELEMETRY_ACTIVE_WINDOW_BLOCKS = 180;
@@ -76,6 +84,10 @@ export function resetTelemetryBank(bank) {
     Atomics.store(i32, base + 2, 0);
     Atomics.store(i32, base + 3, 0);
   }
+  Atomics.store(i32, MOD_BASE_WORD, 0);
+  Atomics.store(i32, MOD_BASE_WORD + 1, 0);
+  Atomics.store(i32, MOD_BASE_WORD + 2, 0);
+  Atomics.store(i32, MOD_BASE_WORD + 3, 0);
 }
 
 /** Claim (or refresh) a meter slot for (nodeId, count) and read latest seqlocked snapshot if ready. */
@@ -195,6 +207,55 @@ export function readTapSlot(bank, nodeId, frames, currentBlock, fallbackSampleRa
     }
     if (Atomics.load(i32, base + 3) >>> 0 === seq) {
       return { sampleRate, left, right, rmsL, rmsR, peakL, peakR, correlation };
+    }
+  }
+  return null;
+}
+
+/**
+ * Claim/refresh flat modulation telemetry publishing and read the latest seqlocked
+ * snapshot of active modulation source values + modulated target `[effL, effR]` pairs.
+ * Zero-allocation when caller passes a reusable `{ sourceValues, targetData }` scratch.
+ */
+export function readModTelemetrySlot(bank, currentBlock, reuse = null) {
+  if (!bank) return null;
+  const { i32, f32 } = bank;
+  Atomics.store(i32, MOD_BASE_WORD + 1, currentBlock | 0);
+  Atomics.store(i32, MOD_BASE_WORD, 1);
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const seq = Atomics.load(i32, MOD_BASE_WORD + 3) >>> 0;
+    if (seq === 0) return null;
+    const halfBase = MOD_BASE_WORD + MOD_HEADER_WORDS + (seq & 1) * MOD_HALF_FLOATS;
+    const version = f32[halfBase] | 0;
+    const sourceCount = Math.min(MOD_MAX_SOURCES, Math.max(0, f32[halfBase + 1] | 0));
+    const targetCount = Math.min(MOD_MAX_TARGETS, Math.max(0, f32[halfBase + 2] | 0));
+    const activeRouteCount = Math.max(0, f32[halfBase + 3] | 0);
+    const srcStart = halfBase + MOD_META_FLOATS;
+    const tgtStart = srcStart + sourceCount;
+
+    const sourceValues =
+      reuse?.sourceValues instanceof Float32Array && reuse.sourceValues.length >= sourceCount
+        ? reuse.sourceValues
+        : new Float32Array(sourceCount);
+    for (let i = 0; i < sourceCount; i++) sourceValues[i] = f32[srcStart + i];
+
+    const targetFloats = targetCount * 4;
+    const targetData =
+      reuse?.targetData instanceof Float32Array && reuse.targetData.length >= targetFloats
+        ? reuse.targetData
+        : new Float32Array(targetFloats);
+    for (let i = 0; i < targetFloats; i++) targetData[i] = f32[tgtStart + i];
+
+    if (Atomics.load(i32, MOD_BASE_WORD + 3) >>> 0 === seq) {
+      return {
+        version,
+        sourceCount,
+        targetCount,
+        activeRouteCount,
+        sourceValues: sourceValues.subarray(0, sourceCount),
+        targetData: targetData.subarray(0, targetFloats),
+      };
     }
   }
   return null;

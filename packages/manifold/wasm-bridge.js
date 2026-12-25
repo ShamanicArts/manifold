@@ -275,6 +275,15 @@ export function createExternalNodeBridge() {
         return slot ? slot.mod.manifold_node_set_parameter(slot.modHandle, id, value) : 0;
       },
 
+      ext_set_parameter_stereo(handle, id, left, right) {
+        const slot = slots[handle];
+        if (!slot) return 0;
+        if (typeof slot.mod.manifold_node_set_parameter_stereo === 'function') {
+          return slot.mod.manifold_node_set_parameter_stereo(slot.modHandle, id, left, right);
+        }
+        return slot.mod.manifold_node_set_parameter(slot.modHandle, id, 0.5 * (left + right));
+      },
+
       ext_parameter_target(handle, id) {
         const slot = slots[handle];
         return slot ? slot.mod.manifold_node_parameter_target(slot.modHandle, id) : Number.NaN;
@@ -536,7 +545,118 @@ export const NODE_RESOURCE = Object.freeze({
   MSEG_POINTS: 9,
   /** Opaque node-defined state blob serialized as packed `f32` words (e.g., mod-matrix / hosted plugin state). */
   OPAQUE_STATE: 10,
+  /** Flat modulation telemetry snapshot exported from graph-level `nodeId = 0`. */
+  MOD_TELEMETRY: 11,
 });
+
+/** Graph-level command opcodes addressed to `nodeId = 0` (`manifold_node::graph_cmd`). */
+export const GRAPH_CMD = Object.freeze({
+  MOD_REGISTER_SOURCE: 1,
+  MOD_SET_ROUTE: 2,
+  MOD_REMOVE_ROUTE: 3,
+  MOD_CLEAR_ROUTES: 4,
+  MOD_CLEAR_SOURCES: 5,
+  MOD_SET_TELEMETRY_ACTIVE: 6,
+});
+
+export const MOD_FLAG = Object.freeze({
+  ACTIVE: 1 << 0,
+  BYPASS: 1 << 1,
+  BIPOLAR: 1 << 2,
+  STEREO: 1 << 3,
+  HAS_AUX: 1 << 4,
+});
+
+export const MOD_REDUCTION = Object.freeze({
+  first: 0,
+  last: 1,
+  maxAbs: 2,
+  'max-abs': 2,
+  average: 3,
+  avg: 3,
+  max: 4,
+  min: 5,
+});
+
+export const MOD_SCALE = Object.freeze({
+  linear: 0,
+  log: 1,
+});
+
+export function encodeModSourceCommand(source, fallbackSlot = 0) {
+  const slot = Number.isInteger(source.slot) ? source.slot : fallbackSlot;
+  const reduction =
+    typeof source.reduction === 'string'
+      ? (MOD_REDUCTION[source.reduction] ?? 0)
+      : Number.isInteger(source.reduction)
+        ? source.reduction
+        : 0;
+  const bipolar = source.bipolar ? 1 : 0;
+  const lanes = Array.isArray(source.lanes)
+    ? source.lanes
+    : Number.isInteger(source.nodeId)
+      ? [{ nodeId: source.nodeId, outputPort: source.outputPort ?? 0 }]
+      : [];
+  const args = [slot, reduction, bipolar];
+  for (const lane of lanes) {
+    args.push(lane.nodeId, lane.outputPort ?? 0);
+  }
+  return args;
+}
+
+export function encodeModRouteCommand(route, fallbackSlot = 0) {
+  const slot = Number.isInteger(route.slot) ? route.slot : fallbackSlot;
+  let flags = route.active === false ? 0 : MOD_FLAG.ACTIVE;
+  if (route.bypass) flags |= MOD_FLAG.BYPASS;
+  if (route.bipolar) flags |= MOD_FLAG.BIPOLAR;
+  if (route.stereo) flags |= MOD_FLAG.STEREO;
+  const hasAux = Number.isInteger(route.auxSrcSlot) && route.auxSrcSlot >= 0;
+  if (hasAux) flags |= MOD_FLAG.HAS_AUX;
+  const scale =
+    typeof route.scale === 'string'
+      ? (MOD_SCALE[route.scale] ?? 0)
+      : Number.isInteger(route.scale)
+        ? route.scale
+        : 0;
+  const args = [
+    slot,
+    flags,
+    route.srcSlot,
+    route.dstNodeId,
+    route.dstParamId,
+    route.amount ?? 0,
+    route.power ?? 0,
+    scale,
+    route.min ?? 0,
+    route.max ?? 1,
+  ];
+  if (hasAux) {
+    args.push(route.auxSrcSlot, route.auxAmount ?? 1);
+  }
+  return args;
+}
+
+/** Stage project-level modulation sources/routes onto an active builder or prepared engine. */
+export function applyProjectModulation(engine, modulation) {
+  if (!modulation || typeof modulation !== 'object') return;
+  if (modulation.telemetryActive !== undefined) {
+    sendNodeCommand(engine, 0, GRAPH_CMD.MOD_SET_TELEMETRY_ACTIVE, [
+      modulation.telemetryActive ? 1 : 0,
+    ]);
+  }
+  for (let i = 0; i < (modulation.sources?.length ?? 0); i++) {
+    const args = encodeModSourceCommand(modulation.sources[i], i);
+    if (!sendNodeCommand(engine, 0, GRAPH_CMD.MOD_REGISTER_SOURCE, args)) {
+      throw new Error(`Rust rejected modulation source slot ${args[0]}`);
+    }
+  }
+  for (let i = 0; i < (modulation.routes?.length ?? 0); i++) {
+    const args = encodeModRouteCommand(modulation.routes[i], i);
+    if (!sendNodeCommand(engine, 0, GRAPH_CMD.MOD_SET_ROUTE, args)) {
+      throw new Error(`Rust rejected modulation route slot ${args[0]}`);
+    }
+  }
+}
 
 /**
  * Upload a typed resource (PCM, tables) to a pack/custom node in a prepared

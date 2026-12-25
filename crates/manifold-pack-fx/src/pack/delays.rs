@@ -3,7 +3,7 @@ use manifold_node::{
     CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{LIVE_STATE_CAPABILITIES, param, sibling, tail_for_seconds};
+use super::{LIVE_STATE_CAPABILITIES, STEREO_CAPABILITIES, param, sibling, tail_for_seconds};
 
 struct MultitapDelayNode(crate::multitap_delay::MultitapDelay, u32);
 impl CustomNode for MultitapDelayNode {
@@ -152,34 +152,84 @@ pub fn reverse_delay_factory() -> ReverseDelayFactory {
     })
 }
 
-struct StereoDelayNode(crate::stereo_delay::StereoDelay, u32);
+struct StereoDelayNode {
+    inner: crate::stereo_delay::StereoDelay,
+    tail: u32,
+    stereo_mix: bool,
+    mix_l: f32,
+    mix_r: f32,
+}
 impl CustomNode for StereoDelayNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
         let tr = ctx.transport();
-        if tr.valid && self.0.target_parameter(12).is_some_and(|v| v >= 0.5) {
-            self.0.set_parameter(15, tr.tempo_bpm as f32);
+        if tr.valid && self.inner.target_parameter(12).is_some_and(|v| v >= 0.5) {
+            self.inner.set_parameter(15, tr.tempo_bpm as f32);
         }
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
-        let Some(output) = ctx.output_audio(0) else {
+        let Some([out_l, out_r]) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        self.inner.process_planar(input, [out_l, out_r]);
+        if self.stereo_mix {
+            let [in_l, in_r] = input;
+            let n = out_l.len().min(out_r.len()).min(in_l.len()).min(in_r.len());
+            let dry_l = 1.0 - self.mix_l;
+            let wet_l = self.mix_l;
+            let dry_r = 1.0 - self.mix_r;
+            let wet_r = self.mix_r;
+            for i in 0..n {
+                out_l[i] = in_l[i] * dry_l + out_l[i] * wet_l;
+                out_r[i] = in_r[i] * dry_r + out_r[i] * wet_r;
+            }
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        if id == 7 {
+            if !value.is_finite() {
+                return false;
+            }
+            let clamped = value.clamp(0.0, 1.0);
+            self.stereo_mix = false;
+            self.mix_l = clamped;
+            self.mix_r = clamped;
+        }
+        self.inner.set_parameter(id, value)
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        match id {
+            7 => {
+                self.stereo_mix = true;
+                self.mix_l = left.clamp(0.0, 1.0);
+                self.mix_r = right.clamp(0.0, 1.0);
+                self.inner.set_parameter(7, 1.0)
+            }
+            0 => {
+                let ok_l = self.inner.set_parameter(0, left);
+                let ok_r = self.inner.set_parameter(1, right);
+                ok_l && ok_r
+            }
+            _ => self.inner.set_parameter(id, 0.5 * (left + right)),
+        }
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        if id == 7 && self.stereo_mix {
+            return Some(0.5 * (self.mix_l + self.mix_r));
+        }
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
-        Some(self.1)
+        Some(self.tail)
     }
 }
 
@@ -188,6 +238,9 @@ impl CustomNodeFactory for StereoDelayFactory {
     fn spec(&self) -> &CustomNodeSpec {
         &self.0
     }
+    fn capabilities(&self) -> NodeCapabilities {
+        STEREO_CAPABILITIES
+    }
     fn prepare(
         &self,
         config: &CustomNodeConfig,
@@ -195,10 +248,13 @@ impl CustomNodeFactory for StereoDelayFactory {
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         let _ = (config, max_frames);
-        Ok(Box::new(StereoDelayNode(
-            crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()),
-            tail_for_seconds(sr, 4.0),
-        )))
+        Ok(Box::new(StereoDelayNode {
+            inner: crate::stereo_delay::StereoDelay::new(sr, crate::stereo_delay::defaults()),
+            tail: tail_for_seconds(sr, 4.0),
+            stereo_mix: false,
+            mix_l: 0.5,
+            mix_r: 0.5,
+        }))
     }
 }
 

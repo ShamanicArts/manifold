@@ -10,6 +10,12 @@ pub const LIVE_STATE_CAPABILITIES: NodeCapabilities = NodeCapabilities {
     ..NodeCapabilities::NONE
 };
 
+pub const LIVE_STATE_STEREO_CAPABILITIES: NodeCapabilities = NodeCapabilities {
+    transfers_live_state: true,
+    supports_stereo_params: true,
+    ..NodeCapabilities::NONE
+};
+
 fn sibling<T: 'static>(previous: &mut dyn CustomNode) -> Option<&mut T> {
     previous
         .as_any_mut()
@@ -22,28 +28,80 @@ fn param(id: u32, name: &str, min: f32, max: f32, default: f32, discrete: bool) 
     p
 }
 
-struct WavetableOscNode(crate::wavetable_osc::WavetableOsc);
+struct WavetableOscNode {
+    inner: crate::wavetable_osc::WavetableOsc,
+    inner_r: crate::wavetable_osc::WavetableOsc,
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
+    stereo_mask: u32,
+}
 impl CustomNode for WavetableOscNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let pm = ctx.input_audio(0);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(pm, output);
+        if self.stereo_mask == 0 {
+            self.inner.process_planar(pm, output);
+            return;
+        }
+        let n = output[0]
+            .len()
+            .min(output[1].len())
+            .min(self.scratch_l.len())
+            .min(self.scratch_r.len());
+        let [out_l, out_r] = output;
+        self.inner
+            .process_planar(pm, [&mut out_l[..n], &mut self.scratch_r[..n]]);
+        self.inner_r
+            .process_planar(pm, [&mut self.scratch_l[..n], &mut out_r[..n]]);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if self.stereo_mask == 0 {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.inner.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
+        self.inner_r.reset();
     }
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        slot == 0
-            && kind == manifold_node::resource::WAVETABLE
-            && self.0.set_custom_wavetable(meta, data)
+        if slot == 0 && kind == manifold_node::resource::WAVETABLE {
+            let ok = self.inner.set_custom_wavetable(meta, data);
+            if ok {
+                let _ = self.inner_r.set_custom_wavetable(meta, data);
+            }
+            ok
+        } else {
+            false
+        }
     }
     fn export_resource(
         &self,
@@ -54,11 +112,22 @@ impl CustomNode for WavetableOscNode {
         data_out: &mut [f32],
     ) -> Option<(usize, usize)> {
         (kind == manifold_node::resource::WAVETABLE)
-            .then(|| self.0.export_wavetable(slot, offset, meta_out, data_out))
+            .then(|| {
+                self.inner
+                    .export_wavetable(slot, offset, meta_out, data_out)
+            })
             .flatten()
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
-        sibling::<Self>(previous).is_some_and(|prev| self.0.transfer_state_from(&prev.0))
+        let Some(prev) = sibling::<Self>(previous) else {
+            return false;
+        };
+        let ok = self.inner.transfer_state_from(&prev.inner);
+        if ok {
+            let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+            self.stereo_mask = prev.stereo_mask;
+        }
+        ok
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
@@ -71,7 +140,7 @@ impl CustomNodeFactory for WavetableOscFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        LIVE_STATE_STEREO_CAPABILITIES
     }
     fn prepare(
         &self,
@@ -79,10 +148,15 @@ impl CustomNodeFactory for WavetableOscFactory {
         sr: f32,
         max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        let _ = (config, max_frames);
-        Ok(Box::new(WavetableOscNode(
-            crate::wavetable_osc::WavetableOsc::new(sr, crate::wavetable_osc::DEFAULTS),
-        )))
+        let _ = config;
+        let cap = max_frames.max(1);
+        Ok(Box::new(WavetableOscNode {
+            inner: crate::wavetable_osc::WavetableOsc::new(sr, crate::wavetable_osc::DEFAULTS),
+            inner_r: crate::wavetable_osc::WavetableOsc::new(sr, crate::wavetable_osc::DEFAULTS),
+            scratch_l: vec![0.0; cap],
+            scratch_r: vec![0.0; cap],
+            stereo_mask: 0,
+        }))
     }
 }
 

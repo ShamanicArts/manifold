@@ -27,6 +27,7 @@ import {
   suggestClosest,
 } from './device-ports.js';
 import { lowerDevice } from './device-lowering.js';
+import { parseModRouteOptions } from './device-modulation.js';
 
 // High-level authoring combinators on Device: every one lowers purely to flat
 // graph primitives and endpoints — zero audio-thread JS and zero host magic.
@@ -70,15 +71,20 @@ export function exposeControls(device, mapOrGroup, maybeMap) {
 }
 
 /** Declare a validated factory preset stored in Device.presets and project.json. */
-export function declarePreset(device, state, name, values) {
+export function declarePreset(device, state, name, values, options = {}) {
   if (typeof name !== 'string' || !name.trim() || name !== name.trim())
     fail('Give the preset a non-empty name');
   if (state.presets.some((preset) => preset.name === name)) fail(`Duplicate preset name: ${name}`);
   if (!values || typeof values !== 'object' || Array.isArray(values))
     fail(`Preset "${name}" expects { controlName: value }`);
+  let rawModRoutes = options?.modRoutes;
   const resolved = {};
   const knownControlNames = [...state.controls.keys()];
   for (const [key, raw] of Object.entries(values)) {
+    if (key === 'modRoutes' && !state.controls.has('modRoutes')) {
+      rawModRoutes = raw;
+      continue;
+    }
     const found = resolveControlValue(device, state, key);
     if (!found) {
       const suggestions = suggestClosest(key, knownControlNames);
@@ -95,7 +101,29 @@ export function declarePreset(device, state, name, values) {
       );
     resolved[path] = number;
   }
-  state.presets.push(Object.freeze({ name, values: Object.freeze(resolved) }));
+  let modRoutes;
+  if (rawModRoutes !== undefined) {
+    if (!Array.isArray(rawModRoutes))
+      fail(`Preset "${name}" modRoutes must be an array of { src, dst, amount, ... }`);
+    modRoutes = Object.freeze(
+      rawModRoutes.map((route, idx) => {
+        if (!route || typeof route !== 'object' || Array.isArray(route)) {
+          fail(`Preset "${name}" modRoutes[${idx}] must be an object`);
+        }
+        const { src, dst, ...rest } = route;
+        return Object.freeze(
+          parseModRouteOptions(src, dst, rest, `Preset "${name}" modRoutes[${idx}]`),
+        );
+      }),
+    );
+  }
+  state.presets.push(
+    Object.freeze({
+      name,
+      values: Object.freeze(resolved),
+      ...(modRoutes !== undefined ? { modRoutes } : {}),
+    }),
+  );
   return device;
 }
 
@@ -591,6 +619,46 @@ export function addPoly(
         typeof nameOrSrc === 'string'
           ? poly.modulate(`${prefix}${named(nameOrSrc)}`, srcOrDst, dstOrOpts, opts)
           : poly.modulate(autoKey(polyState, `${prefix}mod`), nameOrSrc, srcOrDst, dstOrOpts),
+      modSource(srcName, outputPort, srcOpts = {}) {
+        named(srcName);
+        const ref = references.get(outputPort);
+        if (!ref || ref.owner !== poly) {
+          fail(`poly("${key}") voice.modSource("${srcName}") outputPort must belong to this voice`);
+        }
+        let port = outputPort;
+        if (ref.direction !== 'outputs' && ref.node && ref.parameter === undefined && !ref.target) {
+          const outs = Object.values(outputPort.outputs ?? {});
+          const ctrlOuts = outs.filter((p) => p.signal === 'control');
+          port = ctrlOuts.length === 1 ? ctrlOuts[0] : outs.length === 1 ? outs[0] : null;
+        }
+        if (!port || references.get(port)?.direction !== 'outputs') {
+          fail(`poly("${key}") voice.modSource("${srcName}") expects an output port`);
+        }
+        let entry = polyState.polyModSources.get(srcName);
+        if (!entry) {
+          const colour = srcOpts.colour ?? srcOpts.color ?? undefined;
+          entry = {
+            key: srcName,
+            label: srcOpts.label ?? srcName,
+            bipolar: Boolean(srcOpts.bipolar),
+            reduction: srcOpts.reduction ?? 'maxAbs',
+            ...(colour !== undefined ? { colour } : {}),
+            lanes: [],
+          };
+          polyState.polyModSources.set(srcName, entry);
+        }
+        entry.lanes.push({ voiceIndex: i - 1, outputPort: port });
+        return Object.freeze({ key: `${srcName}#${i}`, voiceKey: srcName, voiceIndex: i - 1 });
+      },
+      modRoute(src, dst, routeOpts = {}) {
+        const srcKey =
+          typeof src === 'string'
+            ? polyState.polyModSources.has(src)
+              ? `${src}#${i}`
+              : src
+            : src?.key;
+        return poly.modRoute(srcKey, dst, routeOpts);
+      },
       level(envLevelPort) {
         if (levelWired) fail(`poly("${key}") voice ${i} level feedback already wired`);
         levelWired = true;
@@ -652,6 +720,14 @@ export function addPoly(
       };
     }
     poly.control(ctrlName, cv.parameters.value, opts);
+    const ctrlEntry = polyState.controls.get(ctrlName);
+    if (ctrlEntry) {
+      ctrlEntry.polyTargets = entries.map((entry) => ({
+        voiceIndex: entry.voiceIndex,
+        node: entry.target.node,
+        parameter: entry.target.parameter,
+      }));
+    }
     for (const entry of entries) {
       const inputPort = entry.target.node.instance.inputs[entry.target.parameter];
       if (!inputPort)
@@ -695,6 +771,11 @@ export function validateDevice(device) {
     const port = spec?.inputs?.[edge.inputPort];
     if (port && port.parameter !== undefined) {
       drivenParams.add(`${edge.to}:${port.parameter}`);
+    }
+  }
+  for (const src of project.modulation?.sources ?? []) {
+    for (const lane of src.lanes ?? []) {
+      connectedIds.add(lane.nodeId);
     }
   }
   const instanceById = new Map((project.instances ?? []).map((i) => [i.nodeId, i.path]));

@@ -11,6 +11,7 @@ import {
   references,
 } from './device-ports.js';
 import { createViewCollector, networkHandler, presenter } from './device-live.js';
+import { lowerDeviceModulation } from './device-modulation.js';
 
 /** Containers are authoring structure; the existing flat GraphWorkspace owns execution. */
 export function lowerDevice(device, { previous } = {}) {
@@ -427,7 +428,11 @@ export function lowerDevice(device, { previous } = {}) {
   for (const entry of view) delete entry.order;
   for (const context of contexts)
     if (context !== root && context.state.network) fail('Declare networking on the outer Device');
-  if (root.state.presets.length) graph.setPresets(root.state.presets);
+  const { loweredPresets } = lowerDeviceModulation(contexts, root, graph, {
+    source,
+    parameter,
+  });
+  if (loweredPresets.length) graph.setPresets(loweredPresets);
   if (root.state.idleSleep) graph.setIdleSleep(true);
   const project = graph.toProject();
   const layout = contexts.flatMap((context) =>

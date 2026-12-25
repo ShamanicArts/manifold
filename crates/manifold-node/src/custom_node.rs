@@ -440,6 +440,10 @@ pub struct NodeCapabilities {
     /// parameter batches so no earlier edit can fire irreversible side effects
     /// (excitations, emitted MIDI) before a later edit refuses (default `false`).
     pub supports_atomic_parameter_commit: bool,
+    /// Opt-in support for per-channel stereo parameter modulation via
+    /// [`CustomNode::set_parameter_stereo`] (left/right parameter values).
+    /// Nodes with `false` (default) receive the mono average via `set_parameter`.
+    pub supports_stereo_params: bool,
 }
 
 impl NodeCapabilities {
@@ -457,6 +461,7 @@ impl NodeCapabilities {
         supports_note_expression: false,
         supports_poly_pressure: false,
         supports_atomic_parameter_commit: false,
+        supports_stereo_params: false,
     };
 
     pub fn is_none(&self) -> bool {
@@ -534,6 +539,7 @@ impl NodeCapabilities {
                 "supportsAtomicParameterCommit",
                 self.supports_atomic_parameter_commit,
             ),
+            ("supportsStereoParams", self.supports_stereo_params),
         ] {
             if enabled {
                 map.insert(key.into(), Value::Bool(true));
@@ -582,6 +588,7 @@ impl NodeCapabilities {
             supports_note_expression: flag("supportsNoteExpression")?,
             supports_poly_pressure: flag("supportsPolyPressure")?,
             supports_atomic_parameter_commit: flag("supportsAtomicParameterCommit")?,
+            supports_stereo_params: flag("supportsStereoParams")?,
         })
     }
 }
@@ -910,6 +917,13 @@ pub trait CustomNode: Send + 'static {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>);
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool;
+
+    /// Optional per-channel stereo parameter setter for stereo modulation
+    /// routes (`left` applied to L, `right` applied to R). Default falls back
+    /// to mono average via [`Self::set_parameter`], preserving full back-compat.
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        self.set_parameter(id, 0.5 * (left + right))
+    }
 
     /// Optional audio-thread pre-flight check invoked before applying an atomic
     /// multi-parameter batch. Nodes that may refuse a valid-range parameter due

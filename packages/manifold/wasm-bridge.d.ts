@@ -44,7 +44,38 @@ export const NODE_RESOURCE: Readonly<{
   MODAL_TABLE: 8;
   MSEG_POINTS: 9;
   OPAQUE_STATE: 10;
+  MOD_TELEMETRY: 11;
 }>;
+
+/** Graph-level command opcodes addressed to `nodeId = 0`. */
+export const GRAPH_CMD: Readonly<{
+  MOD_REGISTER_SOURCE: 1;
+  MOD_SET_ROUTE: 2;
+  MOD_REMOVE_ROUTE: 3;
+  MOD_CLEAR_ROUTES: 4;
+  MOD_CLEAR_SOURCES: 5;
+  MOD_SET_TELEMETRY_ACTIVE: 6;
+}>;
+
+export const MOD_FLAG: Readonly<{
+  ACTIVE: 1;
+  BYPASS: 2;
+  BIPOLAR: 4;
+  STEREO: 8;
+  HAS_AUX: 16;
+}>;
+
+export const MOD_REDUCTION: Readonly<Record<string, number>>;
+export const MOD_SCALE: Readonly<{ linear: 0; log: 1 }>;
+export function encodeModSourceCommand(
+  source: Record<string, any>,
+  fallbackSlot?: number,
+): number[];
+export function encodeModRouteCommand(route: Record<string, any>, fallbackSlot?: number): number[];
+export function applyProjectModulation(
+  engine: any,
+  modulation: Record<string, any> | null | undefined,
+): void;
 
 /** Type definition for Manifold node resource. */
 export interface NodeResource {

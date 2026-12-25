@@ -114,7 +114,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes {
+            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
                 position + CONTROL_SUB_BLOCK
             } else {
                 frames
@@ -171,7 +171,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes {
+            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
                 position + CONTROL_SUB_BLOCK
             } else {
                 frames
@@ -239,15 +239,28 @@ impl ExecutionPlan {
                 record.node_id == node.id && record.sample_rate_bits == self.sample_rate.to_bits()
             });
             match (&mut node.kernel, record) {
-                (Kernel::Gain { current, .. }, Some(record))
-                    if record.kind == 1
-                        && record.values[0].is_finite()
-                        && record.values[0] >= 0.0 =>
+                (
+                    Kernel::Gain {
+                        current, current_r, ..
+                    },
+                    Some(record),
+                ) if record.kind == 1
+                    && record.values[0].is_finite()
+                    && record.values[0] >= 0.0 =>
                 {
                     *current = record.values[0];
+                    *current_r = record.values[0];
                     transferred += 1;
                 }
-                (Kernel::Gain { current, .. }, _) => *current = 0.0,
+                (
+                    Kernel::Gain {
+                        current, current_r, ..
+                    },
+                    _,
+                ) => {
+                    *current = 0.0;
+                    *current_r = 0.0;
+                }
                 _ => {}
             }
         }
@@ -312,11 +325,29 @@ impl ExecutionPlan {
                 (Kernel::Svf(next), Some(Kernel::Svf(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
-                (Kernel::Gain { current, .. }, Some(Kernel::Gain { current: old, .. })) => {
+                (
+                    Kernel::Gain {
+                        current, current_r, ..
+                    },
+                    Some(Kernel::Gain {
+                        current: old,
+                        current_r: old_r,
+                        ..
+                    }),
+                ) => {
                     *current = *old;
+                    *current_r = *old_r;
                     transferred += 1;
                 }
-                (Kernel::Gain { current, .. }, _) => *current = 0.0,
+                (
+                    Kernel::Gain {
+                        current, current_r, ..
+                    },
+                    _,
+                ) => {
+                    *current = 0.0;
+                    *current_r = 0.0;
+                }
                 (Kernel::Oscillator(next), Some(Kernel::Oscillator(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
@@ -888,6 +919,7 @@ impl ExecutionPlan {
         self.midi_trace_sequence = 0;
         self.frame_clock = 0;
         self.current_transport_span = TransportSpan::inactive();
+        self.modulation.reset_processing(&mut self.nodes);
     }
 
     pub fn node_count(&self) -> usize {
@@ -1065,7 +1097,7 @@ impl ExecutionPlan {
             scratch.candidate_active[output] = true;
         }
         for (idx, node) in self.nodes.iter().enumerate() {
-            if node.processing_root {
+            if node.processing_root || node.mod_source_live {
                 scratch.candidate_active[idx] = true;
             }
         }
@@ -1184,6 +1216,8 @@ impl ExecutionPlan {
             for (_, idx) in &mut self.id_to_index {
                 *idx = scratch.old_to_new[*idx];
             }
+            self.modulation
+                .remap_nodes(&scratch.old_to_new, &self.nodes);
             if self.resource_history_evaluated {
                 for (new_idx, &old_idx) in scratch.order.iter().enumerate() {
                     self.live_continuity_scratch[new_idx] = self.resource_match_scratch[old_idx];
@@ -1352,9 +1386,11 @@ impl ExecutionPlan {
     /// Read an actual DSP target, rather than reconstructing an accepted value
     /// in a host. Unsupported target introspection is explicit.
     pub fn parameter_target(&self, node: NodeId, parameter: u32) -> Option<f32> {
-        let entry = &self.nodes[self.find_node(node)?];
+        let index = self.find_node(node)?;
+        let entry = &self.nodes[index];
         if let Some(slot) = entry.parameter_port_slot(parameter)
-            && entry.sources[entry.signal_inputs + slot].is_some()
+            && (entry.sources[entry.signal_inputs + slot].is_some()
+                || self.modulation.is_param_modulated(index, parameter))
         {
             return Some(entry.parameter_ports[slot].1);
         }

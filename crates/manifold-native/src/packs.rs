@@ -90,6 +90,38 @@ pub fn compile(
     io: Option<&IoLayout>,
     registry: &NodeRegistry,
 ) -> Result<ExecutionPlan, GraphError> {
+    compile_with_modulation(
+        graph,
+        sample_rate,
+        max_frames,
+        patchable,
+        io,
+        None,
+        registry,
+    )
+}
+
+/// Compile `graph` with `registry` and an optional [`manifold_core::graph::ModulationConfig`].
+pub fn compile_with_modulation(
+    graph: &GraphDescription,
+    sample_rate: f32,
+    max_frames: usize,
+    patchable: bool,
+    io: Option<&IoLayout>,
+    modulation: Option<&manifold_core::graph::ModulationConfig>,
+    registry: &NodeRegistry,
+) -> Result<ExecutionPlan, GraphError> {
     let registry = resolve(graph, registry)?;
-    graph.compile_with_registry(sample_rate, max_frames, patchable, io, &registry)
+    if let Some(modulation) = modulation.filter(|m| m.is_non_empty()) {
+        graph.compile_with_modulation(
+            sample_rate,
+            max_frames,
+            patchable,
+            io,
+            &registry,
+            modulation,
+        )
+    } else {
+        graph.compile_with_registry(sample_rate, max_frames, patchable, io, &registry)
+    }
 }

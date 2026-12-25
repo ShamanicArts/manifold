@@ -8,7 +8,7 @@ import {
   validateCustomSpec,
 } from './custom-nodes.js';
 import { packNodeConfig } from './pack-manifest.js';
-import { NODE_RESOURCE } from './wasm-bridge.js';
+import { NODE_RESOURCE, applyProjectModulation } from './wasm-bridge.js';
 let wasm;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -94,6 +94,16 @@ const extImports = {
     if (!entry) return 0;
     const accepted = entry.mod.manifold_node_set_parameter(entry.local, id, value);
     if (accepted === 1) entry.record.ops.push([0, id, value]);
+    return accepted;
+  },
+  ext_set_parameter_stereo(handle, id, left, right) {
+    const entry = extRecords.get(handle);
+    if (!entry) return 0;
+    const accepted =
+      typeof entry.mod.manifold_node_set_parameter_stereo === 'function'
+        ? entry.mod.manifold_node_set_parameter_stereo(entry.local, id, left, right)
+        : entry.mod.manifold_node_set_parameter(entry.local, id, 0.5 * (left + right));
+    if (accepted === 1) entry.record.ops.push([5, id, left, right]);
     return accepted;
   },
   ext_parameter_target(handle, id) {
@@ -399,6 +409,9 @@ self.onmessage = async ({ data }) => {
           1
         )
           later.push(parameter);
+      }
+      if (data.project.modulation) {
+        applyProjectModulation(wasm, data.project.modulation);
       }
       if (wasm.manifold_prepare(data.sampleRate, 2048) !== 1)
         throw new Error('Rust rejected graph preparation');

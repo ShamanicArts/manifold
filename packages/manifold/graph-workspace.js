@@ -85,6 +85,7 @@ export class GraphWorkspace {
   #io = null;
   #idleSleep = false;
   #presets = [];
+  #modulation = null;
 
   constructor() {
     this.#insert(1, 'input.raw');
@@ -231,6 +232,7 @@ export class GraphWorkspace {
             'liveAuthoring',
             'stateVersion',
             'nodeResources',
+            'modulation',
           ].includes(key),
       ) ||
       ['format', 'schemaVersion', 'projectId', 'signal'].some(
@@ -566,6 +568,9 @@ export class GraphWorkspace {
     if (project.presets !== undefined) {
       graph.setPresets(project.presets);
     }
+    if (project.modulation !== undefined) {
+      graph.setModulation(project.modulation);
+    }
     if (signal.io !== undefined) {
       graph.setIoLayout(signal.io);
       if (
@@ -611,6 +616,7 @@ export class GraphWorkspace {
     next.#nodeResources = new Map(this.#nodeResources);
     next.#sampleBindings = new Map(this.#sampleBindings);
     next.#presets = this.#presets.map(copy);
+    next.#modulation = this.#modulation ? copy(this.#modulation) : null;
     next.#generations = new Map(this.#generations);
     next.#revision = this.#revision;
     next.#inputSource = this.#inputSource;
@@ -692,8 +698,13 @@ export class GraphWorkspace {
     const seen = new Set();
     const cleaned = [];
     for (const entry of presets) {
-      if (!record(entry) || !exactKeys(entry, ['name', 'values']))
-        fail('invalid-presets', 'Each preset needs { name, values }');
+      if (
+        !record(entry) ||
+        !Object.hasOwn(entry, 'name') ||
+        !Object.hasOwn(entry, 'values') ||
+        Object.keys(entry).some((key) => !['name', 'values', 'modRoutes'].includes(key))
+      )
+        fail('invalid-presets', 'Each preset needs { name, values, modRoutes? }');
       if (typeof entry.name !== 'string' || !entry.name.trim() || seen.has(entry.name))
         fail(
           'invalid-presets',
@@ -708,7 +719,17 @@ export class GraphWorkspace {
           fail('invalid-presets', `Preset "${entry.name}" has invalid value for ${path}`);
         values[path] = value;
       }
-      cleaned.push({ name: entry.name, values });
+      let modRoutes;
+      if (entry.modRoutes !== undefined) {
+        if (!Array.isArray(entry.modRoutes))
+          fail('invalid-presets', `Preset "${entry.name}" modRoutes must be an array`);
+        modRoutes = entry.modRoutes.map((route) => copy(route));
+      }
+      cleaned.push({
+        name: entry.name,
+        values,
+        ...(modRoutes !== undefined ? { modRoutes } : {}),
+      });
     }
     this.#presets = cleaned;
     this.#revision++;
@@ -717,6 +738,34 @@ export class GraphWorkspace {
 
   listPresets() {
     return stable(this.#presets.map(copy));
+  }
+
+  setModulation(modulation) {
+    if (modulation == null) {
+      this.#modulation = null;
+      this.#revision++;
+      return this;
+    }
+    if (!record(modulation))
+      fail('invalid-modulation', 'modulation expects { sources?, routes?, telemetryActive? }');
+    const sources = Array.isArray(modulation.sources) ? modulation.sources.map(copy) : [];
+    const routes = Array.isArray(modulation.routes) ? modulation.routes.map(copy) : [];
+    const telemetryActive =
+      modulation.telemetryActive !== undefined ? Boolean(modulation.telemetryActive) : undefined;
+    this.#modulation =
+      sources.length || routes.length || telemetryActive !== undefined
+        ? {
+            sources,
+            routes,
+            ...(telemetryActive !== undefined ? { telemetryActive } : {}),
+          }
+        : null;
+    this.#revision++;
+    return this;
+  }
+
+  getModulation() {
+    return this.#modulation ? stable(copy(this.#modulation)) : null;
   }
 
   listSampleAssets() {
@@ -1440,6 +1489,7 @@ export class GraphWorkspace {
       ...(this.#nodeResources.size ? { nodeResources: this.listNodeResources() } : {}),
       ...(this.#sampleBindings.size ? { sampleBindings: this.listSampleBindings() } : {}),
       ...(this.#presets.length ? { presets: this.listPresets() } : {}),
+      ...(this.#modulation ? { modulation: copy(this.#modulation) } : {}),
     });
   }
 }

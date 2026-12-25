@@ -3,7 +3,9 @@ use manifold_node::{
     CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{LIVE_STATE_CAPABILITIES, OversampleStage, param, sibling};
+use super::{
+    LIVE_STATE_CAPABILITIES, LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, param, sibling,
+};
 
 struct BitCrusherNode(crate::bitcrusher::BitCrusher);
 impl CustomNode for BitCrusherNode {
@@ -70,7 +72,9 @@ pub fn bit_crusher_factory() -> BitCrusherFactory {
 
 struct DistortionNode {
     inner: crate::distortion::Distortion,
+    inner_r: crate::distortion::Distortion,
     oversample: OversampleStage,
+    stereo_mask: u32,
 }
 impl CustomNode for DistortionNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
@@ -82,44 +86,102 @@ impl CustomNode for DistortionNode {
             return;
         };
         let (in_l, in_r) = (&in_l[..frames], &in_r[..frames]);
-        if self.inner.skip([in_l, in_r]) {
+        if self.stereo_mask == 0 && self.inner.skip([in_l, in_r]) {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
             self.inner.reset();
+            self.inner_r.reset();
             self.oversample.reset();
             return;
         }
+        let stereo_split = self.stereo_mask != 0;
         match &mut self.oversample {
             OversampleStage::Off => {
-                for i in 0..frames {
-                    let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
-                    out_l[i] = l;
-                    out_r[i] = r;
+                if !stereo_split {
+                    for i in 0..frames {
+                        let [l, r] = self.inner.process_sample([in_l[i], in_r[i]]);
+                        out_l[i] = l;
+                        out_r[i] = r;
+                    }
+                } else {
+                    for i in 0..frames {
+                        let [l, _] = self.inner.process_sample([in_l[i], 0.0]);
+                        let [_, r] = self.inner_r.process_sample([0.0, in_r[i]]);
+                        out_l[i] = l;
+                        out_r[i] = r;
+                    }
                 }
             }
             OversampleStage::X2(os) => {
                 os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    let [ol, or] = self.inner.process_sample([l, r]);
-                    (ol, or)
+                    if !stereo_split {
+                        let [ol, or] = self.inner.process_sample([l, r]);
+                        (ol, or)
+                    } else {
+                        let [ol, _] = self.inner.process_sample([l, 0.0]);
+                        let [_, or] = self.inner_r.process_sample([0.0, r]);
+                        (ol, or)
+                    }
                 });
             }
             OversampleStage::X4(os) => {
                 os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    let [ol, or] = self.inner.process_sample([l, r]);
-                    (ol, or)
+                    if !stereo_split {
+                        let [ol, or] = self.inner.process_sample([l, r]);
+                        (ol, or)
+                    } else {
+                        let [ol, _] = self.inner.process_sample([l, 0.0]);
+                        let [_, or] = self.inner_r.process_sample([0.0, r]);
+                        (ol, or)
+                    }
                 });
             }
             OversampleStage::X8(os) => {
                 os.process_block([in_l, in_r], [out_l, out_r], |l, r| {
-                    let [ol, or] = self.inner.process_sample([l, r]);
-                    (ol, or)
+                    if !stereo_split {
+                        let [ol, or] = self.inner.process_sample([l, r]);
+                        (ol, or)
+                    } else {
+                        let [ol, _] = self.inner.process_sample([l, 0.0]);
+                        let [_, or] = self.inner_r.process_sample([0.0, r]);
+                        (ol, or)
+                    }
                 });
             }
         }
         self.inner.settle([in_l, in_r]);
+        if stereo_split {
+            self.inner_r.settle([in_l, in_r]);
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.inner.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if self.stereo_mask == 0 {
+            self.inner_r.transfer_processing_state_from(&self.inner);
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
@@ -129,6 +191,7 @@ impl CustomNode for DistortionNode {
     }
     fn reset(&mut self) {
         self.inner.reset();
+        self.inner_r.reset();
         self.oversample.reset();
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
@@ -139,6 +202,8 @@ impl CustomNode for DistortionNode {
             return false;
         }
         self.inner.transfer_processing_state_from(&prev.inner);
+        self.inner_r.transfer_processing_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
         true
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -152,7 +217,7 @@ impl CustomNodeFactory for DistortionFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        LIVE_STATE_STEREO_CAPABILITIES
     }
     fn prepare(
         &self,
@@ -165,7 +230,9 @@ impl CustomNodeFactory for DistortionFactory {
         let eff_sr = sr * oversample.rate_multiplier();
         Ok(Box::new(DistortionNode {
             inner: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
+            inner_r: crate::distortion::Distortion::new(eff_sr, 4.0, 0.7, 0.8),
             oversample,
+            stereo_mask: 0,
         }))
     }
 }

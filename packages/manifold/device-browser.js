@@ -2,13 +2,14 @@
 import { encodeMidiEvent } from './midi-event.js';
 import { BrowserAudioRouting } from './audio-routing.js';
 import { BrowserGraphHost } from './graph-host.js';
-import { NODE_RESOURCE } from './wasm-bridge.js';
+import { GRAPH_CMD, NODE_RESOURCE, encodeModRouteCommand } from './wasm-bridge.js';
 import {
   GraphContractError,
   LiveGraphSession,
   parameterValue,
   resolveParameterValue,
 } from './graph-workspace.js';
+import { configuredWorkspaceType } from './workspace-types.js';
 import { lowerDevice, deviceControlPath } from './device.js';
 
 const fail = (message, details) => {
@@ -103,6 +104,14 @@ export class BrowserDeviceHost {
   #presets = Object.freeze([]);
   #instances = new Map();
   #listeners = new Set();
+  #modListeners = new Set();
+  #modSources = Object.freeze([]);
+  #modSourceByKey = new Map();
+  #modRoutes = new Map();
+  #modRoutesSnapshot = Object.freeze([]);
+  #modSlotOwners = new Array(256).fill(null);
+  #modPreview = null;
+  #polyTargetsByPath = new Map();
   #controlSeq = 0;
   #latestControlSeq = new Map();
 
@@ -136,6 +145,14 @@ export class BrowserDeviceHost {
   get presets() {
     return this.#presets;
   }
+  /** Declared modulation sources (logical list; polyphonic sources include `voiceSlots`). */
+  get modSources() {
+    return this.#modSources;
+  }
+  /** Current additive modulation routes (identity-stable frozen snapshot). */
+  get modRoutes() {
+    return this.#modRoutesSnapshot;
+  }
 
   #adoptDevice(device, lowered) {
     const { graph, project } = lowered;
@@ -157,7 +174,13 @@ export class BrowserDeviceHost {
     }
     this.#presets = Object.freeze(
       (project.presets ?? []).map((p) =>
-        Object.freeze({ name: p.name, values: Object.freeze({ ...p.values }) }),
+        Object.freeze({
+          name: p.name,
+          values: Object.freeze({ ...p.values }),
+          ...(Array.isArray(p.modRoutes)
+            ? { modRoutes: Object.freeze(p.modRoutes.map((r) => Object.freeze({ ...r }))) }
+            : {}),
+        }),
       ),
     );
     for (const entry of controlTable(device, lowered)) {
@@ -165,6 +188,7 @@ export class BrowserDeviceHost {
       this.#byPath.set(entry.meta.path, entry);
       this.#values.set(entry.name, entry.value);
     }
+    this.#adoptModulation(project);
     this.#controls = Object.freeze(
       Object.fromEntries([...this.#byName].map(([name, entry]) => [name, entry.meta])),
     );
@@ -406,7 +430,430 @@ export class BrowserDeviceHost {
       const available = this.#presets.map((p) => p.name).join(', ') || 'none';
       fail(`Unknown preset ${JSON.stringify(name)}. Available presets: ${available}`);
     }
-    return this.setControls(preset.values);
+    const snapshot = await this.setControls(preset.values);
+    if (Array.isArray(preset.modRoutes)) {
+      await this.#applyRawModRoutes(preset.modRoutes);
+    }
+    return snapshot;
+  }
+
+  #adoptModulation(project) {
+    this.#modSourceByKey.clear();
+    this.#modRoutes.clear();
+    this.#modSlotOwners.fill(null);
+    this.#modPreview = null;
+    this.#polyTargetsByPath.clear();
+
+    const nodesById = new Map((project.signal?.nodes ?? []).map((n) => [n.id, n]));
+    for (const ep of project.endpoints ?? []) {
+      const node = nodesById.get(ep.nodeId);
+      if (node?.type !== 'control-value') continue;
+      const fanout = [];
+      for (const edge of project.signal?.connections ?? []) {
+        if (edge.from !== ep.nodeId) continue;
+        const dstNode = nodesById.get(edge.to);
+        if (!dstNode) continue;
+        const spec = configuredWorkspaceType(dstNode);
+        const paramId = spec?.inputParameters?.[edge.inputPort];
+        if (paramId !== undefined) {
+          fanout.push({ nodeId: edge.to, paramId });
+        }
+      }
+      if (fanout.length > 0) {
+        this.#polyTargetsByPath.set(ep.path, fanout);
+      }
+    }
+
+    const rawSources = project.modulation?.sources ?? [];
+    const logicalSources = [];
+    const voiceChildSlots = new Map();
+    for (const src of rawSources) {
+      if (src.voiceScope && src.voiceScope.startsWith('voice-')) {
+        const idx = Number(src.voiceScope.slice(6));
+        const baseKey = src.key?.replace(/#\d+$/, '') ?? '';
+        if (baseKey && Number.isInteger(idx)) {
+          const arr = voiceChildSlots.get(baseKey) ?? [];
+          arr[idx] = src.slot;
+          voiceChildSlots.set(baseKey, arr);
+        }
+        this.#modSourceByKey.set(src.key, Object.freeze({ ...src, voiceSlots: null }));
+        continue;
+      }
+      const entry = { ...src };
+      logicalSources.push(entry);
+    }
+    const frozenSources = logicalSources.map((src) => {
+      const vs = voiceChildSlots.get(src.key) ?? null;
+      const meta = Object.freeze({
+        key: src.key,
+        slot: src.slot,
+        label: src.label ?? src.key,
+        bipolar: Boolean(src.bipolar),
+        reduction: src.reduction ?? 'first',
+        ...(src.colour ? { colour: src.colour } : {}),
+        ...(src.voiceScope ? { voiceScope: src.voiceScope } : {}),
+        ...(vs ? { voiceSlots: Object.freeze([...vs]) } : {}),
+      });
+      this.#modSourceByKey.set(meta.key, meta);
+      const shortKey = meta.key.includes('/') ? meta.key.split('/').at(-1) : null;
+      if (shortKey && !this.#modSourceByKey.has(shortKey)) {
+        this.#modSourceByKey.set(shortKey, meta);
+      }
+      return meta;
+    });
+    this.#modSources = Object.freeze(frozenSources);
+    this.#rebuildLogicalRoutes(project.modulation?.routes ?? []);
+  }
+
+  #rebuildLogicalRoutes(rawRoutes) {
+    this.#modRoutes.clear();
+    this.#modSlotOwners.fill(null);
+    for (const r of rawRoutes) {
+      const id =
+        r.id ??
+        `${r.srcKey ?? r.srcSlot}->${(r.dstPath ?? `${r.dstNodeId}:${r.dstParamId}`).replace(/^\//, '')}`;
+      let existing = this.#modRoutes.get(id);
+      if (!existing) {
+        existing = {
+          id,
+          src: r.srcKey ?? String(r.srcSlot),
+          dst: (r.dstPath ?? '').replace(/^\//, '') || `${r.dstNodeId}:${r.dstParamId}`,
+          amount: r.amount ?? 0,
+          bipolar: Boolean(r.bipolar),
+          stereo: Boolean(r.stereo),
+          bypass: Boolean(r.bypass),
+          power: r.power ?? 0,
+          scale: r.scale ?? 'linear',
+          min: r.min,
+          max: r.max,
+          aux: r.auxSrcSlot !== undefined ? this.#findSourceKeyBySlot(r.auxSrcSlot) : null,
+          auxAmount: r.auxAmount ?? 1,
+          slots: [],
+        };
+        this.#modRoutes.set(id, existing);
+      }
+      if (Number.isInteger(r.slot) && r.slot >= 0 && r.slot < 256) {
+        existing.slots.push(r.slot);
+        this.#modSlotOwners[r.slot] = id;
+      }
+    }
+    this.#publishModRoutes();
+  }
+
+  #findSourceKeyBySlot(slot) {
+    for (const s of this.#modSources) {
+      if (s.slot === slot) return s.key;
+      if (s.voiceSlots?.includes(slot)) return s.key;
+    }
+    return null;
+  }
+
+  #publishModRoutes() {
+    this.#modRoutesSnapshot = Object.freeze(
+      [...this.#modRoutes.values()].map((r) =>
+        Object.freeze({
+          id: r.id,
+          src: r.src,
+          dst: r.dst,
+          amount: r.amount,
+          bipolar: r.bipolar,
+          stereo: r.stereo,
+          bypass: r.bypass,
+          power: r.power,
+          scale: r.scale,
+          min: r.min,
+          max: r.max,
+          aux: r.aux,
+          auxAmount: r.auxAmount,
+        }),
+      ),
+    );
+    for (const listener of [...this.#modListeners]) listener(this.#modRoutesSnapshot);
+  }
+
+  #resolveModSource(src) {
+    const key =
+      typeof src === 'string'
+        ? src.trim().replace(/^\//, '')
+        : src && typeof src === 'object' && typeof src.key === 'string'
+          ? src.key.trim().replace(/^\//, '')
+          : '';
+    const found = this.#modSourceByKey.get(key);
+    if (!found) {
+      const avail = this.#modSources.map((s) => s.key).join(', ') || 'none';
+      fail(`Unknown modulation source ${JSON.stringify(src)}. Sources: ${avail}`);
+    }
+    return found;
+  }
+
+  #resolveModDestination(dst) {
+    const entry = this.#entry(dst);
+    const polyTargets = this.#polyTargetsByPath.get(entry.meta.path);
+    return {
+      name: entry.name,
+      path: entry.meta.path,
+      min: entry.meta.min,
+      max: entry.meta.max,
+      targets: polyTargets ?? [{ nodeId: entry.endpoint.nodeId, paramId: entry.endpoint.id }],
+      isPoly: Boolean(polyTargets),
+    };
+  }
+
+  #allocModSlots(id, count, reuseSlots = []) {
+    const slots = [];
+    for (const s of reuseSlots) {
+      if (slots.length < count && this.#modSlotOwners[s] === id) slots.push(s);
+    }
+    for (let s = 0; s < 256 && slots.length < count; s++) {
+      if (this.#modSlotOwners[s] === null) slots.push(s);
+    }
+    if (slots.length < count) {
+      fail('Exceeded the 256 active modulation route slots');
+    }
+    return slots;
+  }
+
+  async #applyRawModRoutes(rawRoutes) {
+    this.#modPreview = null;
+    await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+    const cmds = [];
+    for (let i = 0; i < rawRoutes.length; i++) {
+      const r = rawRoutes[i];
+      const slot = Number.isInteger(r.slot) ? r.slot : i;
+      cmds.push(
+        this.#host.sendNodeCommand(
+          0,
+          GRAPH_CMD.MOD_SET_ROUTE,
+          encodeModRouteCommand({ ...r, slot }, slot),
+        ),
+      );
+    }
+    await Promise.all(cmds);
+    this.#rebuildLogicalRoutes(rawRoutes);
+  }
+
+  /** Add or update a live additive modulation route (auto-expands across poly() voices). */
+  async setModRoute(route) {
+    this.#requireReady();
+    if (!route || typeof route !== 'object') fail('setModRoute expects a route object');
+    const srcMeta = this.#resolveModSource(route.src);
+    const dstMeta = this.#resolveModDestination(route.dst);
+    const auxMeta = route.aux != null ? this.#resolveModSource(route.aux) : null;
+    const id =
+      typeof route.id === 'string' && route.id.trim()
+        ? route.id.trim()
+        : `${srcMeta.key}->${dstMeta.name}`;
+    const existing = this.#modRoutes.get(id);
+    const slots = this.#allocModSlots(id, dstMeta.targets.length, existing?.slots ?? []);
+    const amount = Number(route.amount ?? 0);
+    if (!Number.isFinite(amount) || Math.abs(amount) > 4) {
+      fail(`Invalid modulation amount ${route.amount}; expected [-4, 4]`);
+    }
+    const power = Number(route.power ?? 0);
+    const scale = route.scale === 'log' ? 'log' : 'linear';
+    const bipolar = Boolean(route.bipolar);
+    const stereo = Boolean(route.stereo);
+    const bypass = Boolean(route.bypass);
+    const min = Number.isFinite(route.min) ? route.min : dstMeta.min;
+    const max = Number.isFinite(route.max) ? route.max : dstMeta.max;
+    const auxAmount = Number.isFinite(route.auxAmount) ? route.auxAmount : 1;
+
+    // Release any extra slots if this route shrunk.
+    if (existing) {
+      for (const oldSlot of existing.slots) {
+        if (!slots.includes(oldSlot)) {
+          this.#modSlotOwners[oldSlot] = null;
+          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [oldSlot]);
+        }
+      }
+    }
+
+    const cmds = dstMeta.targets.map((target, idx) => {
+      const slot = slots[idx];
+      this.#modSlotOwners[slot] = id;
+      const srcSlot =
+        dstMeta.isPoly && srcMeta.voiceSlots && srcMeta.voiceSlots[idx] !== undefined
+          ? srcMeta.voiceSlots[idx]
+          : srcMeta.slot;
+      const auxSrcSlot = auxMeta
+        ? dstMeta.isPoly && auxMeta.voiceSlots && auxMeta.voiceSlots[idx] !== undefined
+          ? auxMeta.voiceSlots[idx]
+          : auxMeta.slot
+        : undefined;
+      return this.#host.sendNodeCommand(
+        0,
+        GRAPH_CMD.MOD_SET_ROUTE,
+        encodeModRouteCommand({
+          slot,
+          active: true,
+          bypass,
+          bipolar,
+          stereo,
+          srcSlot,
+          dstNodeId: target.nodeId,
+          dstParamId: target.paramId,
+          amount,
+          power,
+          scale,
+          min,
+          max,
+          ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
+        }),
+      );
+    });
+    const results = await Promise.all(cmds);
+    if (!results.every(Boolean)) {
+      fail(`Rust engine rejected modulation route "${id}"`);
+    }
+    const stored = {
+      id,
+      src: srcMeta.key,
+      dst: dstMeta.name,
+      amount,
+      bipolar,
+      stereo,
+      bypass,
+      power,
+      scale,
+      min,
+      max,
+      aux: auxMeta ? auxMeta.key : null,
+      auxAmount,
+      slots,
+    };
+    this.#modRoutes.set(id, stored);
+    if (this.#modPreview?.id === id) {
+      this.#modPreview = null;
+    }
+    this.#publishModRoutes();
+    return this.#modRoutesSnapshot.find((r) => r.id === id);
+  }
+
+  /** Stage a temporary hover-audition modulation route (call `revertModPreview()` to undo). */
+  async previewModRoute(route) {
+    this.#requireReady();
+    if (!route || typeof route !== 'object') fail('previewModRoute expects a route object');
+    const srcMeta = this.#resolveModSource(route.src);
+    const dstMeta = this.#resolveModDestination(route.dst);
+    const id =
+      typeof route.id === 'string' && route.id.trim()
+        ? route.id.trim()
+        : `${srcMeta.key}->${dstMeta.name}`;
+    if (this.#modPreview && this.#modPreview.id !== id) {
+      await this.revertModPreview();
+    }
+    if (!this.#modPreview) {
+      const prior = this.#modRoutes.get(id);
+      this.#modPreview = {
+        id,
+        previous: prior ? { ...prior } : null,
+      };
+    }
+    const savedPreview = this.#modPreview;
+    const res = await this.setModRoute({ ...route, id });
+    this.#modPreview = savedPreview;
+    return res;
+  }
+
+  /** Revert the active hover-audition modulation preview, if any. */
+  async revertModPreview() {
+    if (!this.#modPreview) return false;
+    const { id, previous } = this.#modPreview;
+    this.#modPreview = null;
+    if (previous) {
+      await this.setModRoute(previous);
+    } else {
+      await this.removeModRoute(id);
+    }
+    return true;
+  }
+
+  /** Remove a modulation route by id, restoring unmodulated base parameter values. */
+  async removeModRoute(id) {
+    this.#requireReady();
+    const existing = this.#modRoutes.get(id);
+    if (!existing) return false;
+    await Promise.all(
+      existing.slots.map((slot) => {
+        this.#modSlotOwners[slot] = null;
+        return this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]);
+      }),
+    );
+    this.#modRoutes.delete(id);
+    if (this.#modPreview?.id === id) this.#modPreview = null;
+    this.#publishModRoutes();
+    return true;
+  }
+
+  /** Clear all active modulation routes, restoring unmodulated base values. */
+  async clearModRoutes() {
+    this.#requireReady();
+    this.#modPreview = null;
+    await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+    this.#modRoutes.clear();
+    this.#modSlotOwners.fill(null);
+    this.#publishModRoutes();
+    return true;
+  }
+
+  /** Keep registered modulation sources awake for UI meters even with zero active routes. */
+  async setModTelemetryActive(active) {
+    this.#requireReady();
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_SET_TELEMETRY_ACTIVE, [active ? 1 : 0]);
+  }
+
+  #decorateModTelemetry(raw) {
+    if (!raw) return null;
+    const byKey = this.#modSourceByKey;
+    const byName = this.#byName;
+    const byPath = this.#byPath;
+    const polyByPath = this.#polyTargetsByPath;
+    return {
+      ...raw,
+      sourceValue(key) {
+        const src = byKey.get(key);
+        if (!src || src.slot >= raw.sourceValues.length) return 0;
+        return raw.sourceValues[src.slot];
+      },
+      targetEffective(controlNameOrPath) {
+        const entry =
+          typeof controlNameOrPath === 'string' && controlNameOrPath.startsWith('/')
+            ? byPath.get(controlNameOrPath)
+            : byName.get(controlNameOrPath);
+        if (!entry) return null;
+        const poly = polyByPath.get(entry.meta.path);
+        const first = poly
+          ? poly[0]
+          : { nodeId: entry.endpoint.nodeId, paramId: entry.endpoint.id };
+        const td = raw.targetData;
+        for (let i = 0; i < td.length; i += 4) {
+          if (td[i] === first.nodeId && td[i + 1] === first.paramId) {
+            return [td[i + 2], td[i + 3]];
+          }
+        }
+        return null;
+      },
+    };
+  }
+
+  /** Lock-free SAB flat modulation telemetry read (60 fps zero-alloc in prepared mode). */
+  readModTelemetry(reuse = null) {
+    this.#requireReady();
+    return this.#decorateModTelemetry(this.#host.readModTelemetry(reuse));
+  }
+
+  /** Async flat modulation telemetry export (works in both prepared and non-SAB worklet modes). */
+  async exportModTelemetry() {
+    this.#requireReady();
+    return this.#decorateModTelemetry(await this.#host.exportModTelemetry());
+  }
+
+  /** Subscribe to logical modulation route changes. */
+  onModulation(listener) {
+    if (typeof listener !== 'function')
+      throw new TypeError('onModulation expects a listener function');
+    this.#modListeners.add(listener);
+    return () => this.#modListeners.delete(listener);
   }
 
   #resolveNodeId(processorOrKey, operation) {
@@ -615,6 +1062,7 @@ export class BrowserDeviceHost {
   async close() {
     this.#closed = true;
     this.#listeners.clear();
+    this.#modListeners.clear();
     try {
       await this.#host.close();
     } finally {

@@ -9,7 +9,10 @@ use manifold_core::custom_node::{
 };
 
 use crate::capabilities::node_capabilities;
-use manifold_core::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+use manifold_core::graph::{
+    Connection, GraphDescription, MAX_MOD_ROUTES, MAX_MOD_SOURCE_LANES, MAX_MOD_SOURCES,
+    ModReduction, ModRouteSpec, ModScale, ModSourceSpec, ModulationConfig, NodeKind, NodeSpec,
+};
 use manifold_core::io::IoLayout;
 use manifold_core::node_catalog::workspace_type;
 use manifold_core::parameter_catalog::workspace_parameter;
@@ -179,6 +182,7 @@ impl NativeProject {
                 "liveAuthoring",
                 "stateVersion",
                 "nodeResources",
+                "modulation",
             ],
         )?;
         if let Some(sv) = doc.get("stateVersion") {
@@ -188,13 +192,14 @@ impl NativeProject {
             }
         }
         let mut parsed_presets = Vec::new();
+        let mut preset_mod_routes = BTreeMap::new();
         if let Some(raw_presets) = doc.get("presets") {
             let presets = raw_presets
                 .as_array()
                 .ok_or(ProjectError::Invalid("presets"))?;
             let mut names = BTreeSet::new();
             for entry in presets {
-                let entry = object(entry, &["name", "values"], &[])?;
+                let entry = object(entry, &["name", "values"], &["modRoutes"])?;
                 let name = required(entry, "name")
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -214,6 +219,12 @@ impl NativeProject {
                         return Err(ProjectError::Invalid("preset value"));
                     }
                     map.insert(path.clone(), num);
+                }
+                if let Some(raw_routes) = entry.get("modRoutes") {
+                    let routes = raw_routes
+                        .as_array()
+                        .ok_or(ProjectError::Invalid("preset modRoutes"))?;
+                    preset_mod_routes.insert(name.to_owned(), routes.clone());
                 }
                 parsed_presets.push(super::ProjectPreset {
                     name: name.to_owned(),
@@ -1268,6 +1279,246 @@ impl NativeProject {
                 });
             }
         }
+        let modulation = if let Some(raw_mod) = doc.get("modulation") {
+            let mod_obj = object(raw_mod, &[], &["sources", "routes", "telemetryActive"])?;
+            let mut cfg = ModulationConfig::default();
+            if let Some(val) = mod_obj.get("telemetryActive") {
+                cfg.telemetry_active = val
+                    .as_bool()
+                    .ok_or(ProjectError::Invalid("modulation telemetryActive"))?;
+            }
+            if let Some(raw_sources) = mod_obj.get("sources") {
+                let sources = raw_sources
+                    .as_array()
+                    .ok_or(ProjectError::Invalid("modulation sources"))?;
+                for (idx, entry) in sources.iter().enumerate() {
+                    let obj = object(
+                        entry,
+                        &[],
+                        &[
+                            "slot",
+                            "key",
+                            "label",
+                            "colour",
+                            "color",
+                            "bipolar",
+                            "reduction",
+                            "nodeId",
+                            "outputPort",
+                            "lanes",
+                            "voiceScope",
+                        ],
+                    )?;
+                    let slot = match obj.get("slot") {
+                        Some(v) => uint(v, (MAX_MOD_SOURCES - 1) as u64)? as usize,
+                        None => {
+                            if idx >= MAX_MOD_SOURCES {
+                                return Err(ProjectError::Invalid("modulation source slot"));
+                            }
+                            idx
+                        }
+                    };
+                    let bipolar = obj
+                        .get("bipolar")
+                        .map(|v| {
+                            v.as_bool()
+                                .ok_or(ProjectError::Invalid("modulation source bipolar"))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    let reduction = match obj.get("reduction") {
+                        None => ModReduction::First,
+                        Some(Value::String(s)) => match s.as_str() {
+                            "first" => ModReduction::First,
+                            "last" => ModReduction::Last,
+                            "maxAbs" | "max-abs" => ModReduction::MaxAbs,
+                            "average" | "avg" => ModReduction::Average,
+                            "max" => ModReduction::Max,
+                            "min" => ModReduction::Min,
+                            _ => return Err(ProjectError::Invalid("modulation reduction")),
+                        },
+                        Some(v) => ModReduction::from_u32(uint(v, 5)?),
+                    };
+                    let mut lanes = Vec::new();
+                    if let Some(raw_lanes) = obj.get("lanes") {
+                        let arr = raw_lanes
+                            .as_array()
+                            .ok_or(ProjectError::Invalid("modulation source lanes"))?;
+                        if arr.is_empty() || arr.len() > MAX_MOD_SOURCE_LANES {
+                            return Err(ProjectError::Invalid("modulation source lanes"));
+                        }
+                        for lane in arr {
+                            let lane_obj = object(lane, &["nodeId"], &["outputPort"])?;
+                            let node_id = uint(required(lane_obj, "nodeId"), u64::from(u32::MAX))?;
+                            if !kinds.contains_key(&node_id) {
+                                return Err(ProjectError::Invalid("modulation source nodeId"));
+                            }
+                            let port = match lane_obj.get("outputPort") {
+                                Some(v) => uint(v, 63)? as usize,
+                                None => 0,
+                            };
+                            lanes.push((u64::from(node_id), port));
+                        }
+                    } else if let Some(node_val) = obj.get("nodeId") {
+                        let node_id = uint(node_val, u64::from(u32::MAX))?;
+                        if !kinds.contains_key(&node_id) {
+                            return Err(ProjectError::Invalid("modulation source nodeId"));
+                        }
+                        let port = match obj.get("outputPort") {
+                            Some(v) => uint(v, 63)? as usize,
+                            None => 0,
+                        };
+                        lanes.push((u64::from(node_id), port));
+                    } else {
+                        return Err(ProjectError::Invalid("modulation source lanes"));
+                    }
+                    cfg.sources.push(ModSourceSpec {
+                        slot,
+                        reduction,
+                        bipolar,
+                        lanes,
+                    });
+                }
+            }
+            if let Some(raw_routes) = mod_obj.get("routes") {
+                let routes = raw_routes
+                    .as_array()
+                    .ok_or(ProjectError::Invalid("modulation routes"))?;
+                for (idx, entry) in routes.iter().enumerate() {
+                    let obj = object(
+                        entry,
+                        &["srcSlot", "dstNodeId", "dstParamId", "amount"],
+                        &[
+                            "slot",
+                            "id",
+                            "active",
+                            "bypass",
+                            "bipolar",
+                            "stereo",
+                            "power",
+                            "scale",
+                            "min",
+                            "max",
+                            "auxSrcSlot",
+                            "auxAmount",
+                            "srcKey",
+                            "dstPath",
+                        ],
+                    )?;
+                    let slot = match obj.get("slot") {
+                        Some(v) => uint(v, (MAX_MOD_ROUTES - 1) as u64)? as usize,
+                        None => {
+                            if idx >= MAX_MOD_ROUTES {
+                                return Err(ProjectError::Invalid("modulation route slot"));
+                            }
+                            idx
+                        }
+                    };
+                    let src_slot =
+                        uint(required(obj, "srcSlot"), (MAX_MOD_SOURCES - 1) as u64)? as usize;
+                    let dst_node = uint(required(obj, "dstNodeId"), u64::from(u32::MAX))?;
+                    let Some(dst_kind) = kinds.get(&dst_node) else {
+                        return Err(ProjectError::Invalid("modulation route dstNodeId"));
+                    };
+                    let dst_param = uint(required(obj, "dstParamId"), u64::from(u32::MAX))?;
+                    let dst_node_spec = graph
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == u64::from(dst_node))
+                        .ok_or(ProjectError::Invalid("modulation route dstNodeId"))?;
+                    let (default_min, default_max, _) =
+                        configured_parameter_range(dst_kind, &dst_node_spec.kind, dst_param)
+                            .unwrap_or((0.0, 1.0, false));
+                    let amount = float(required(obj, "amount"), -4.0, 4.0)?;
+                    let active = obj
+                        .get("active")
+                        .map(|v| {
+                            v.as_bool()
+                                .ok_or(ProjectError::Invalid("modulation route active"))
+                        })
+                        .transpose()?
+                        .unwrap_or(true);
+                    let bypass = obj
+                        .get("bypass")
+                        .map(|v| {
+                            v.as_bool()
+                                .ok_or(ProjectError::Invalid("modulation route bypass"))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    let bipolar = obj
+                        .get("bipolar")
+                        .map(|v| {
+                            v.as_bool()
+                                .ok_or(ProjectError::Invalid("modulation route bipolar"))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    let stereo = obj
+                        .get("stereo")
+                        .map(|v| {
+                            v.as_bool()
+                                .ok_or(ProjectError::Invalid("modulation route stereo"))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    let power = obj
+                        .get("power")
+                        .map(|v| float(v, -4.0, 4.0))
+                        .transpose()?
+                        .unwrap_or(0.0);
+                    let scale = match obj.get("scale") {
+                        None => ModScale::Linear,
+                        Some(Value::String(s)) => match s.as_str() {
+                            "linear" => ModScale::Linear,
+                            "log" => ModScale::Log,
+                            _ => return Err(ProjectError::Invalid("modulation route scale")),
+                        },
+                        Some(v) => ModScale::from_u32(uint(v, 1)?),
+                    };
+                    let min = obj
+                        .get("min")
+                        .map(|v| float(v, -f32::MAX, f32::MAX))
+                        .transpose()?
+                        .unwrap_or(default_min);
+                    let max = obj
+                        .get("max")
+                        .map(|v| float(v, -f32::MAX, f32::MAX))
+                        .transpose()?
+                        .unwrap_or(default_max);
+                    let aux_src_slot = obj
+                        .get("auxSrcSlot")
+                        .filter(|v| !v.is_null())
+                        .map(|v| uint(v, (MAX_MOD_SOURCES - 1) as u64).map(|u| u as usize))
+                        .transpose()?;
+                    let aux_amount = obj
+                        .get("auxAmount")
+                        .map(|v| float(v, -4.0, 4.0))
+                        .transpose()?
+                        .unwrap_or(1.0);
+                    cfg.routes.push(ModRouteSpec {
+                        slot,
+                        active,
+                        bypass,
+                        bipolar,
+                        stereo,
+                        src_slot,
+                        dst_node: u64::from(dst_node),
+                        dst_param,
+                        amount,
+                        power,
+                        scale,
+                        min,
+                        max,
+                        aux_src_slot,
+                        aux_amount,
+                    });
+                }
+            }
+            cfg.is_non_empty().then_some(cfg)
+        } else {
+            None
+        };
         let io = signal
             .get("io")
             .map(|value| {
@@ -1305,6 +1556,8 @@ impl NativeProject {
             targets,
             temporal,
             node_resources,
+            modulation,
+            preset_mod_routes,
         })
     }
 }

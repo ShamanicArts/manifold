@@ -5,7 +5,7 @@ const CAPACITY = 2048;
 
 // Lock-free SAB telemetry layout (must match packages/manifold/sab-telemetry.js)
 const TELEMETRY_HEADER_WORDS = 4;
-const METER_SLOT_COUNT = 16;
+const METER_SLOT_COUNT = 64;
 const METER_MAX_BANDS = 32;
 const METER_SLOT_HEADER_WORDS = 4;
 const METER_SLOT_WORDS = METER_SLOT_HEADER_WORDS + METER_MAX_BANDS * 2;
@@ -15,8 +15,14 @@ const TAP_META_FLOATS = 8;
 const TAP_HALF_FLOATS = TAP_META_FLOATS + TAP_MAX_FRAMES * 2;
 const TAP_SLOT_HEADER_WORDS = 4;
 const TAP_SLOT_WORDS = TAP_SLOT_HEADER_WORDS + TAP_HALF_FLOATS * 2;
+const MOD_MAX_SOURCES = 128;
+const MOD_MAX_TARGETS = 256;
+const MOD_HEADER_WORDS = 4;
+const MOD_META_FLOATS = 4;
+const MOD_HALF_FLOATS = MOD_META_FLOATS + MOD_MAX_SOURCES + MOD_MAX_TARGETS * 4;
 const METER_BASE_WORD = TELEMETRY_HEADER_WORDS;
 const TAP_BASE_WORD = METER_BASE_WORD + METER_SLOT_COUNT * METER_SLOT_WORDS;
+const MOD_BASE_WORD = TAP_BASE_WORD + TAP_SLOT_COUNT * TAP_SLOT_WORDS;
 const TELEMETRY_ACTIVE_WINDOW_BLOCKS = 180;
 const TELEMETRY_PUBLISH_STRIDE = 4;
 
@@ -153,6 +159,12 @@ class PreparedNodeModules {
           if (args.length) new Float32Array(mod.memory.buffer, dst, args.length).set(args);
           mod.manifold_node_apply_command(local, opcode, args.length);
         }
+      } else if (op[0] === 5) {
+        if (typeof mod.manifold_node_set_parameter_stereo === 'function') {
+          mod.manifold_node_set_parameter_stereo(local, op[1], op[2], op[3]);
+        } else {
+          mod.manifold_node_set_parameter(local, op[1], 0.5 * (op[2] + op[3]));
+        }
       }
     }
     // Audio ports stage two planes; control ports stage one (same as wasm-bridge.js).
@@ -279,6 +291,14 @@ class PreparedNodeModules {
       ext_set_parameter: (handle, id, value) => {
         const slot = this.slots.get(handle);
         return slot ? slot.mod.manifold_node_set_parameter(slot.local, id, value) : 0;
+      },
+      ext_set_parameter_stereo: (handle, id, left, right) => {
+        const slot = this.slots.get(handle);
+        if (!slot) return 0;
+        if (typeof slot.mod.manifold_node_set_parameter_stereo === 'function') {
+          return slot.mod.manifold_node_set_parameter_stereo(slot.local, id, left, right);
+        }
+        return slot.mod.manifold_node_set_parameter(slot.local, id, 0.5 * (left + right));
       },
       ext_parameter_target: (handle, id) => {
         const slot = this.slots.get(handle);
@@ -1260,6 +1280,34 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
         f32[dstBase + i] = mem[srcBase + i];
       }
       Atomics.store(i32, base + 3, nextSeq | 0);
+    }
+
+    if (
+      Atomics.load(i32, MOD_BASE_WORD) > 0 &&
+      audioBlock - Atomics.load(i32, MOD_BASE_WORD + 1) <= TELEMETRY_ACTIVE_WINDOW_BLOCKS
+    ) {
+      const maxData = MOD_MAX_SOURCES + MOD_MAX_TARGETS * 4;
+      const ok =
+        wasm.manifold_prepared_resource_export(handle, 0, 0, 11, 0, MOD_META_FLOATS, maxData) === 1;
+      if (ok) {
+        const ptr = wasm.manifold_prepared_resource_export_ptr(handle) >>> 2;
+        const metaLen = wasm.manifold_prepared_resource_export_meta_len(handle) >>> 0;
+        const dataLen = wasm.manifold_prepared_resource_export_data_len(handle) >>> 0;
+        if (metaLen >= MOD_META_FLOATS && dataLen <= maxData) {
+          const mem = this.syncMem();
+          const nextSeq = ((Atomics.load(i32, MOD_BASE_WORD + 3) >>> 0) + 1) >>> 0 || 1;
+          const halfBase = MOD_BASE_WORD + MOD_HEADER_WORDS + (nextSeq & 1) * MOD_HALF_FLOATS;
+          for (let i = 0; i < MOD_META_FLOATS; i++) {
+            f32[halfBase + i] = mem[ptr + i];
+          }
+          const srcDataBase = ptr + metaLen;
+          const dstDataBase = halfBase + MOD_META_FLOATS;
+          for (let i = 0; i < dataLen; i++) {
+            f32[dstDataBase + i] = mem[srcDataBase + i];
+          }
+          Atomics.store(i32, MOD_BASE_WORD + 3, nextSeq | 0);
+        }
+      }
     }
   }
   publishParameters(active) {

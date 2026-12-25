@@ -64,10 +64,26 @@ pub extern "C" fn manifold_resource_commit() -> u32 {
 }
 
 /// Reusable argument staging for [`manifold_command`]; returns null if too long.
+/// When a `manifold_graph_begin` builder is active (before `manifold_prepare`),
+/// stages into the builder so graph-level `node_id == 0` modulation sources and
+/// routes can be registered prior to compilation and dead-node pruning.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
     if len as usize > MAX_COMMAND_ARGS {
         return std::ptr::null_mut();
+    }
+    let builder_ptr = GRAPH_BUILDER.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |builder| {
+                if builder.command_args.len() < MAX_COMMAND_ARGS {
+                    builder.command_args.resize(MAX_COMMAND_ARGS, 0.0);
+                }
+                builder.command_args.as_mut_ptr()
+            })
+    });
+    if !builder_ptr.is_null() {
+        return builder_ptr;
     }
     ENGINE.with(|slot| {
         slot.borrow_mut()
@@ -81,9 +97,28 @@ pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
     })
 }
 
-/// Apply a node-defined command (`CustomNode::apply_command`) between process calls.
+/// Apply a node-defined command (`CustomNode::apply_command`) or graph-level
+/// command (`node_id == 0`) between process calls (or during graph build).
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_command(node_id: u32, opcode: u32, args_len: u32) -> u32 {
+    if node_id == 0 {
+        let handled = GRAPH_BUILDER.with(|slot| {
+            slot.borrow_mut().as_mut().map(|builder| {
+                let len = args_len as usize;
+                if len > builder.command_args.len() {
+                    return 0;
+                }
+                u32::from(
+                    builder
+                        .modulation
+                        .apply_graph_command(opcode, &builder.command_args[..len]),
+                )
+            })
+        });
+        if let Some(result) = handled {
+            return result;
+        }
+    }
     ENGINE.with(|slot| {
         slot.borrow_mut().as_mut().map_or(0, |engine| {
             let len = args_len as usize;

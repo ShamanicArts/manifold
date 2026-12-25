@@ -8,6 +8,7 @@ import { createSharedControlRing } from './sab-ring.js';
 import {
   createTelemetryBank,
   readMeterSlot,
+  readModTelemetrySlot,
   readTapSlot,
   resetTelemetryBank,
 } from './sab-telemetry.js';
@@ -944,6 +945,10 @@ export class PreparedGraphRuntime {
       Atomics.load(this.control, 0),
       this.context?.sampleRate || 48000,
     );
+  }
+  readModTelemetry(reuse = null) {
+    if (!this.ready || this.closed || !this.telemetry) return null;
+    return readModTelemetrySlot(this.telemetry, Atomics.load(this.control, 0), reuse);
   }
   async exportNodeResource(nodeId, { slot = 0, kind, offset = 0, maxMeta = 0, maxData = 0 }) {
     if (!this.ready || this.closed || !Number.isInteger(nodeId))

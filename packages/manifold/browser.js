@@ -200,6 +200,12 @@ function player(context, host, close, extra = {}) {
     get presets() {
       return host.presets;
     },
+    get modSources() {
+      return host.modSources;
+    },
+    get modRoutes() {
+      return host.modRoutes;
+    },
     get diagnostics() {
       return host.diagnostics;
     },
@@ -208,6 +214,15 @@ function player(context, host, close, extra = {}) {
     loadPreset: (name) => host.loadPreset(name),
     getControl: (control) => host.getControl(control),
     onControl: (listener) => host.onControl(listener),
+    onModulation: (listener) => host.onModulation(listener),
+    setModRoute: (route) => host.setModRoute(route),
+    previewModRoute: (route) => host.previewModRoute(route),
+    revertModPreview: () => host.revertModPreview(),
+    removeModRoute: (id) => host.removeModRoute(id),
+    clearModRoutes: () => host.clearModRoutes(),
+    setModTelemetryActive: (active) => host.setModTelemetryActive(active),
+    readModTelemetry: (reuse) => host.readModTelemetry(reuse),
+    exportModTelemetry: () => host.exportModTelemetry(),
     readMeters: (processorOrKey, count) => host.readMeters(processorOrKey, count),
     readMetersBatch: (entries) => host.readMetersBatch(entries),
     sendCommand: (processorOrKey, opcode, args) => host.sendCommand(processorOrKey, opcode, args),

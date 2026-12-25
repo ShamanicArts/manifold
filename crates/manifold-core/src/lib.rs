@@ -99,8 +99,12 @@ pub struct Filter {
     mode: FilterMode,
     cutoff: f32,
     target_cutoff: f32,
+    cutoff_r: f32,
+    target_cutoff_r: f32,
     resonance: f32,
     target_resonance: f32,
+    resonance_r: f32,
+    target_resonance_r: f32,
     drive: f32,
     target_drive: f32,
     cutoff_smoothing: f32,
@@ -113,6 +117,12 @@ pub struct Filter {
     cached_a1: f32,
     cached_a2: f32,
     cached_a3: f32,
+    cached_cutoff_r: f32,
+    cached_resonance_r: f32,
+    cached_k_r: f32,
+    cached_a1_r: f32,
+    cached_a2_r: f32,
+    cached_a3_r: f32,
     non_finite_faults: u64,
 }
 
@@ -128,8 +138,12 @@ impl Filter {
             mode: FilterMode::Lowpass,
             cutoff: 3200.0,
             target_cutoff: 3200.0,
+            cutoff_r: 3200.0,
+            target_cutoff_r: 3200.0,
             resonance: 0.75,
             target_resonance: 0.75,
+            resonance_r: 0.75,
+            target_resonance_r: 0.75,
             drive: 0.0,
             target_drive: 0.0,
             cutoff_smoothing: (1.0 - (-1.0 / (0.020 * sample_rate)).exp()).clamp(0.0001, 1.0),
@@ -142,6 +156,12 @@ impl Filter {
             cached_a1: 0.0,
             cached_a2: 0.0,
             cached_a3: 0.0,
+            cached_cutoff_r: -1.0,
+            cached_resonance_r: -1.0,
+            cached_k_r: 0.0,
+            cached_a1_r: 0.0,
+            cached_a2_r: 0.0,
+            cached_a3_r: 0.0,
             non_finite_faults: 0,
         }
     }
@@ -178,10 +198,20 @@ impl Filter {
         } else {
             self.target_cutoff
         };
+        self.cutoff_r = if previous.cutoff_r.is_finite() {
+            previous.cutoff_r.clamp(20.0, 20_000.0)
+        } else {
+            self.target_cutoff_r
+        };
         self.resonance = if previous.resonance.is_finite() {
             previous.resonance.clamp(0.06, 1.0)
         } else {
             self.target_resonance
+        };
+        self.resonance_r = if previous.resonance_r.is_finite() {
+            previous.resonance_r.clamp(0.06, 1.0)
+        } else {
+            self.target_resonance_r
         };
         self.drive = if previous.drive.is_finite() {
             previous.drive.clamp(0.0, 10.0)
@@ -212,12 +242,41 @@ impl Filter {
         }
         match id {
             0 => self.mode = FilterMode::from_parameter(value),
-            1 => self.target_cutoff = value.clamp(20.0, 20_000.0),
-            2 => self.target_resonance = value.clamp(0.06, 1.0),
+            1 => {
+                let c = value.clamp(20.0, 20_000.0);
+                self.target_cutoff = c;
+                self.target_cutoff_r = c;
+            }
+            2 => {
+                let r = value.clamp(0.06, 1.0);
+                self.target_resonance = r;
+                self.target_resonance_r = r;
+            }
             3 => self.target_drive = value.clamp(0.0, 10.0),
             _ => return false,
         }
         true
+    }
+
+    /// Stereo per-channel parameter setter (`id == 1` cutoff, `id == 2` resonance).
+    /// Zero overhead when `left == right` (mono fast path in `process_planar_with_cv`).
+    pub fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        match id {
+            1 => {
+                self.target_cutoff = left.clamp(20.0, 20_000.0);
+                self.target_cutoff_r = right.clamp(20.0, 20_000.0);
+                true
+            }
+            2 => {
+                self.target_resonance = left.clamp(0.06, 1.0);
+                self.target_resonance_r = right.clamp(0.06, 1.0);
+                true
+            }
+            _ => self.set_parameter(id, 0.5 * (left + right)),
+        }
     }
 
     pub fn reset(&mut self) {
@@ -227,7 +286,9 @@ impl Filter {
     /// Apply authored values before processing begins or after a slot type switch.
     pub fn settle(&mut self) {
         self.cutoff = self.target_cutoff;
+        self.cutoff_r = self.target_cutoff_r;
         self.resonance = self.target_resonance;
+        self.resonance_r = self.target_resonance_r;
         self.drive = self.target_drive;
         self.reset();
     }
@@ -263,21 +324,33 @@ impl Filter {
         let mut a1 = self.cached_a1;
         let mut a2 = self.cached_a2;
         let mut a3 = self.cached_a3;
+        let mut c_cut_r = self.cached_cutoff_r;
+        let mut c_res_r = self.cached_resonance_r;
+        let mut k_r = self.cached_k_r;
+        let mut a1_r = self.cached_a1_r;
+        let mut a2_r = self.cached_a2_r;
+        let mut a3_r = self.cached_a3_r;
+
+        let stereo_split = (self.target_cutoff - self.target_cutoff_r).abs() > 1e-4
+            || (self.cutoff - self.cutoff_r).abs() > 1e-4
+            || (self.target_resonance - self.target_resonance_r).abs() > 1e-5
+            || (self.resonance - self.resonance_r).abs() > 1e-5;
 
         let depth_finite = depth_hz.is_finite();
         for index in 0..left_in.len() {
-            let requested_cutoff = match cv {
+            let cv_offset = match cv {
                 Some(cv) => {
                     let mod_val = cv[index];
                     if mod_val.is_finite() && depth_finite {
-                        (self.target_cutoff + mod_val * depth_hz).clamp(20.0, 20_000.0)
+                        mod_val * depth_hz
                     } else {
                         self.non_finite_faults = self.non_finite_faults.saturating_add(1);
-                        self.target_cutoff
+                        0.0
                     }
                 }
-                None => self.target_cutoff,
+                None => 0.0,
             };
+            let requested_cutoff = (self.target_cutoff + cv_offset).clamp(20.0, 20_000.0);
             if !self.cutoff.is_finite() {
                 self.cutoff = self.target_cutoff;
                 self.non_finite_faults = self.non_finite_faults.saturating_add(1);
@@ -307,7 +380,38 @@ impl Filter {
             }
 
             left_out[index] = self.process_sample(left_in[index], 0, k, a1, a2, a3);
-            right_out[index] = self.process_sample(right_in[index], 1, k, a1, a2, a3);
+            if stereo_split {
+                let requested_cutoff_r = (self.target_cutoff_r + cv_offset).clamp(20.0, 20_000.0);
+                if !self.cutoff_r.is_finite() {
+                    self.cutoff_r = self.target_cutoff_r;
+                    self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+                }
+                if !self.resonance_r.is_finite() {
+                    self.resonance_r = self.target_resonance_r;
+                    self.non_finite_faults = self.non_finite_faults.saturating_add(1);
+                }
+                self.cutoff_r += (requested_cutoff_r - self.cutoff_r) * self.cutoff_smoothing;
+                self.resonance_r +=
+                    (self.target_resonance_r - self.resonance_r) * self.resonance_smoothing;
+                let cutoff_r = self.cutoff_r.clamp(20.0, max_cutoff);
+                let resonance_r = self.resonance_r.clamp(0.06, 1.0);
+                if (cutoff_r - c_cut_r).abs() > 1e-4 * cutoff_r
+                    || (resonance_r - c_res_r).abs() > 1e-5
+                {
+                    let g_r = manifold_node::dsp_math::fast_tan(pi_over_sr * cutoff_r).min(8.0);
+                    k_r = 2.0 * (1.0 - resonance_r * 0.85);
+                    a1_r = 1.0 / (1.0 + g_r * (g_r + k_r));
+                    a2_r = g_r * a1_r;
+                    a3_r = g_r * a2_r;
+                    c_cut_r = cutoff_r;
+                    c_res_r = resonance_r;
+                }
+                right_out[index] = self.process_sample(right_in[index], 1, k_r, a1_r, a2_r, a3_r);
+            } else {
+                self.cutoff_r = self.cutoff;
+                self.resonance_r = self.resonance;
+                right_out[index] = self.process_sample(right_in[index], 1, k, a1, a2, a3);
+            }
         }
         self.cached_cutoff = c_cut;
         self.cached_resonance = c_res;
@@ -315,6 +419,12 @@ impl Filter {
         self.cached_a1 = a1;
         self.cached_a2 = a2;
         self.cached_a3 = a3;
+        self.cached_cutoff_r = c_cut_r;
+        self.cached_resonance_r = c_res_r;
+        self.cached_k_r = k_r;
+        self.cached_a1_r = a1_r;
+        self.cached_a2_r = a2_r;
+        self.cached_a3_r = a3_r;
     }
 
     #[inline]

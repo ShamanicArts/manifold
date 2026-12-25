@@ -3,7 +3,10 @@ use manifold_node::{
     CustomProcessCtx, GraphError, NodeCapabilities,
 };
 
-use super::{LIVE_STATE_CAPABILITIES, OversampleStage, param, sibling, tail_for_seconds};
+use super::{
+    LIVE_STATE_CAPABILITIES, LIVE_STATE_STEREO_CAPABILITIES, OversampleStage, param, sibling,
+    tail_for_seconds,
+};
 
 struct FormantFilterNode(crate::formant_filter::FormantFilter);
 impl CustomNode for FormantFilterNode {
@@ -127,8 +130,10 @@ pub fn resonator_factory() -> ResonatorFactory {
 
 struct AnalogFilterNode {
     inner: crate::analog_filter::AnalogFilter,
+    inner_r: crate::analog_filter::AnalogFilter,
     oversample: OversampleStage,
     tail: u32,
+    stereo_mask: u32,
 }
 
 impl CustomNode for AnalogFilterNode {
@@ -140,7 +145,7 @@ impl CustomNode for AnalogFilterNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        if self.inner.is_bypassed() {
+        if self.stereo_mask == 0 && self.inner.is_bypassed() {
             let n = output[0]
                 .len()
                 .min(output[1].len())
@@ -149,10 +154,37 @@ impl CustomNode for AnalogFilterNode {
             output[0][..n].copy_from_slice(&input[0][..n]);
             output[1][..n].copy_from_slice(&input[1][..n]);
             self.inner.snap_bypassed();
+            self.inner_r.snap_bypassed();
             return;
         }
+        let stereo_split = self.stereo_mask != 0;
         match &mut self.oversample {
-            OversampleStage::Off => self.inner.process_planar(input, fm, output),
+            OversampleStage::Off => {
+                if !stereo_split {
+                    self.inner.process_planar(input, fm, output);
+                } else {
+                    let n = output[0]
+                        .len()
+                        .min(output[1].len())
+                        .min(input[0].len())
+                        .min(input[1].len());
+                    let [in_l, in_r] = input;
+                    let [out_l, out_r] = output;
+                    for i in 0..n {
+                        let (fl, fr) = match fm {
+                            Some([a, b]) => (
+                                a.get(i).copied().unwrap_or(0.0),
+                                b.get(i).copied().unwrap_or(0.0),
+                            ),
+                            None => (0.0, 0.0),
+                        };
+                        let (ol, _) = self.inner.process_frame(in_l[i], 0.0, fl, 0.0);
+                        let (_, or) = self.inner_r.process_frame(0.0, in_r[i], 0.0, fr);
+                        out_l[i] = ol;
+                        out_r[i] = or;
+                    }
+                }
+            }
             OversampleStage::X2(os) => {
                 let mut step = 0usize;
                 os.process_block(input, output, |l, r| {
@@ -165,7 +197,13 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
-                    self.inner.process_frame(l, r, fl, fr)
+                    if !stereo_split {
+                        self.inner.process_frame(l, r, fl, fr)
+                    } else {
+                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
+                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
+                        (ol, or)
+                    }
                 });
             }
             OversampleStage::X4(os) => {
@@ -180,7 +218,13 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
-                    self.inner.process_frame(l, r, fl, fr)
+                    if !stereo_split {
+                        self.inner.process_frame(l, r, fl, fr)
+                    } else {
+                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
+                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
+                        (ol, or)
+                    }
                 });
             }
             OversampleStage::X8(os) => {
@@ -195,13 +239,45 @@ impl CustomNode for AnalogFilterNode {
                         ),
                         None => (0.0, 0.0),
                     };
-                    self.inner.process_frame(l, r, fl, fr)
+                    if !stereo_split {
+                        self.inner.process_frame(l, r, fl, fr)
+                    } else {
+                        let (ol, _) = self.inner.process_frame(l, 0.0, fl, 0.0);
+                        let (_, or) = self.inner_r.process_frame(0.0, r, 0.0, fr);
+                        (ol, or)
+                    }
                 });
             }
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.inner.set_parameter(id, value)
+        let ok = self.inner.set_parameter(id, value);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, value);
+            if id < 32 {
+                self.stereo_mask &= !(1u32 << id);
+            }
+        }
+        ok
+    }
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        if (left - right).abs() <= 1e-6 {
+            return self.set_parameter(id, left);
+        }
+        if self.stereo_mask == 0 {
+            let _ = self.inner_r.transfer_state_from(&self.inner);
+        }
+        let ok = self.inner.set_parameter(id, left);
+        if ok {
+            let _ = self.inner_r.set_parameter(id, right);
+            if id < 32 {
+                self.stereo_mask |= 1u32 << id;
+            }
+        }
+        ok
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
@@ -214,6 +290,7 @@ impl CustomNode for AnalogFilterNode {
     }
     fn reset(&mut self) {
         self.inner.reset();
+        self.inner_r.reset();
         self.oversample.reset();
     }
     fn transfer_state_from(&mut self, previous: &mut dyn CustomNode, _meta: &[f32]) -> bool {
@@ -225,6 +302,8 @@ impl CustomNode for AnalogFilterNode {
         {
             return false;
         }
+        let _ = self.inner_r.transfer_state_from(&prev.inner_r);
+        self.stereo_mask = prev.stereo_mask;
         self.oversample.transfer_state_from(&prev.oversample)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -238,7 +317,7 @@ impl CustomNodeFactory for AnalogFilterFactory {
         &self.0
     }
     fn capabilities(&self) -> NodeCapabilities {
-        LIVE_STATE_CAPABILITIES
+        LIVE_STATE_STEREO_CAPABILITIES
     }
     fn prepare(
         &self,
@@ -251,8 +330,13 @@ impl CustomNodeFactory for AnalogFilterFactory {
         let eff_sr = sr * oversample.rate_multiplier();
         Ok(Box::new(AnalogFilterNode {
             inner: crate::analog_filter::AnalogFilter::new(eff_sr, crate::analog_filter::DEFAULTS),
+            inner_r: crate::analog_filter::AnalogFilter::new(
+                eff_sr,
+                crate::analog_filter::DEFAULTS,
+            ),
             oversample,
             tail: tail_for_seconds(sr, 0.5),
+            stereo_mask: 0,
         }))
     }
 }

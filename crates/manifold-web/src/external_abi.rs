@@ -35,6 +35,7 @@ unsafe extern "C" {
         out_ports: usize,
     );
     fn ext_set_parameter(handle: u32, id: u32, value: f32) -> u32;
+    fn ext_set_parameter_stereo(handle: u32, id: u32, left: f32, right: f32) -> u32;
     fn ext_parameter_target(handle: u32, id: u32) -> f32;
     fn ext_send_event(handle: u32, kind: u32, a: u32, b: u32, c: u32, value: f32);
     fn ext_reset(handle: u32);
@@ -213,6 +214,15 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| h.set_parameter(handle, id, value))
     }
 
+    pub(super) unsafe fn ext_set_parameter_stereo(
+        handle: u32,
+        id: u32,
+        left: f32,
+        right: f32,
+    ) -> u32 {
+        NATIVE_HOST.with_borrow_mut(|h| h.set_parameter_stereo(handle, id, left, right))
+    }
+
     pub(super) unsafe fn ext_parameter_target(handle: u32, id: u32) -> f32 {
         NATIVE_HOST.with_borrow(|h| h.parameter_target(handle, id))
     }
@@ -383,7 +393,7 @@ mod native_bridge {
 use native_bridge::{
     ext_apply_command, ext_create, ext_destroy, ext_drain_midi, ext_export_resource, ext_latency,
     ext_meter, ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
-    ext_set_parameter, ext_set_transport, ext_transfer_state,
+    ext_set_parameter, ext_set_parameter_stereo, ext_set_transport, ext_transfer_state,
 };
 
 struct DynamicWasmNode {
@@ -496,6 +506,10 @@ impl CustomNode for DynamicWasmNode {
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         unsafe { ext_set_parameter(self.handle, id, value) == 1 }
+    }
+
+    fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+        unsafe { ext_set_parameter_stereo(self.handle, id, left, right) == 1 }
     }
 
     fn parameter_target(&self, id: u32) -> Option<f32> {

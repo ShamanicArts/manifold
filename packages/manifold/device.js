@@ -31,6 +31,7 @@ import {
   validateDevice,
 } from './device-combinators.js';
 import { lowerDevice } from './device-lowering.js';
+import { declareModRoute, declareModSource } from './device-modulation.js';
 
 // Control-side declarations only. A lowered graph is always a detached draft.
 export { audio, midi } from './device-ports.js';
@@ -70,6 +71,9 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
     controls: new Map(),
     presets: [],
     connections: [],
+    modSources: new Map(),
+    polyModSources: new Map(),
+    modRoutes: [],
     layout: [],
     groups: [],
     network: null,
@@ -230,8 +234,14 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
     macro(key, targets, options) {
       return declareMacro(device, state, key, targets, options);
     },
-    preset(name, values) {
-      return declarePreset(device, state, name, values);
+    preset(name, values, options) {
+      return declarePreset(device, state, name, values, options);
+    },
+    modSource(key, outputPort, options) {
+      return declareModSource(device, state, key, outputPort, options);
+    },
+    modRoute(src, dst, options) {
+      return declareModRoute(device, state, src, dst, options);
     },
     mix(keyOrStages, stagesOrOpts, maybeOpts) {
       return addMix(device, state, keyOrStages, stagesOrOpts, maybeOpts);

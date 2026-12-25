@@ -1,0 +1,448 @@
+import { devices, fail, named, ownerOf, references } from './device-ports.js';
+
+const VALID_REDUCTIONS = new Set([
+  'first',
+  'last',
+  'maxAbs',
+  'max-abs',
+  'average',
+  'avg',
+  'max',
+  'min',
+]);
+const VALID_SCALES = new Set(['linear', 'log']);
+
+function resolveSourceOutputPort(device, outputPort, key) {
+  const ref = references.get(outputPort);
+  if (!ref || ref.owner !== device) {
+    fail(`modSource("${key}") outputPort must belong to this Device`);
+  }
+  if (ref.direction === 'outputs') return outputPort;
+  // Convenience: allow passing a processor with a single control (or single) output port.
+  if (ref.node && ref.parameter === undefined && !ref.target) {
+    const outs = Object.values(outputPort.outputs ?? {});
+    const ctrlOuts = outs.filter((p) => p.signal === 'control');
+    if (ctrlOuts.length === 1) return ctrlOuts[0];
+    if (outs.length === 1) return outs[0];
+  }
+  fail(`modSource("${key}") expects an output port (e.g. lfo.outputs.out)`);
+}
+
+/** Register a named modulation source on a Device (keeps node live against dead-node pruning). */
+export function declareModSource(device, state, key, outputPort, options = {}) {
+  named(key);
+  if (state.modSources.has(key)) fail(`Duplicate modulation source "${key}"`);
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    fail(`modSource("${key}") options must be an object`);
+  }
+  const port = resolveSourceOutputPort(device, outputPort, key);
+  const reduction = options.reduction ?? 'first';
+  if (typeof reduction !== 'string' || !VALID_REDUCTIONS.has(reduction)) {
+    fail(`modSource("${key}") reduction must be one of first, last, maxAbs, average, max, min`);
+  }
+  const colour = options.colour ?? options.color ?? undefined;
+  if (colour !== undefined && (typeof colour !== 'string' || !colour.trim())) {
+    fail(`modSource("${key}") colour must be a non-empty string`);
+  }
+  const label = options.label ?? key;
+  if (typeof label !== 'string' || !label.trim()) {
+    fail(`modSource("${key}") label must be a non-empty string`);
+  }
+  const entry = {
+    key,
+    outputPort: port,
+    label,
+    bipolar: Boolean(options.bipolar),
+    reduction,
+    ...(colour !== undefined ? { colour } : {}),
+  };
+  state.modSources.set(key, entry);
+  return Object.freeze({
+    key,
+    label,
+    bipolar: entry.bipolar,
+    reduction,
+    ...(colour !== undefined ? { colour } : {}),
+  });
+}
+
+function normalizeSourceKey(src, label) {
+  if (typeof src === 'string' && src.trim()) return src.trim().replace(/^\//, '');
+  if (src && typeof src === 'object' && typeof src.key === 'string' && src.key.trim()) {
+    return src.key.trim().replace(/^\//, '');
+  }
+  fail(`${label} expects a modulation source key or descriptor returned by modSource()`);
+}
+
+/** Validate and normalize a logical modulation route descriptor. */
+export function parseModRouteOptions(src, dst, options = {}, label = 'modRoute') {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    fail(`${label} options must be an object`);
+  }
+  const srcKey = normalizeSourceKey(src, label);
+  const amount = options.amount ?? 0;
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || Math.abs(amount) > 4) {
+    fail(`${label} amount must be a finite number in [-4, 4]`);
+  }
+  const power = options.power ?? 0;
+  if (typeof power !== 'number' || !Number.isFinite(power) || power < -4 || power > 4) {
+    fail(`${label} power must be a finite number in [-4, 4]`);
+  }
+  const scale = options.scale ?? 'linear';
+  if (typeof scale !== 'string' || !VALID_SCALES.has(scale)) {
+    fail(`${label} scale must be "linear" or "log"`);
+  }
+  const auxKey =
+    options.aux !== undefined && options.aux !== null
+      ? normalizeSourceKey(options.aux, `${label}.aux`)
+      : null;
+  const auxAmount = options.auxAmount ?? 1;
+  if (typeof auxAmount !== 'number' || !Number.isFinite(auxAmount) || Math.abs(auxAmount) > 4) {
+    fail(`${label} auxAmount must be a finite number in [-4, 4]`);
+  }
+  if (
+    options.min !== undefined &&
+    (typeof options.min !== 'number' || !Number.isFinite(options.min))
+  ) {
+    fail(`${label} min must be a finite number`);
+  }
+  if (
+    options.max !== undefined &&
+    (typeof options.max !== 'number' || !Number.isFinite(options.max))
+  ) {
+    fail(`${label} max must be a finite number`);
+  }
+  return {
+    id: typeof options.id === 'string' && options.id.trim() ? options.id.trim() : null,
+    srcKey,
+    dst,
+    amount,
+    bipolar: Boolean(options.bipolar),
+    stereo: Boolean(options.stereo),
+    bypass: Boolean(options.bypass),
+    power,
+    scale,
+    min: options.min,
+    max: options.max,
+    auxKey,
+    auxAmount,
+  };
+}
+
+/** Declare an additive modulation route on a Device (lowered into core ModulationTable). */
+export function declareModRoute(device, state, src, dst, options = {}) {
+  const parsed = parseModRouteOptions(src, dst, options, 'modRoute');
+  if (dst === undefined || dst === null) {
+    fail('modRoute expects a destination parameter ref, DeviceControl, or control name');
+  }
+  if (typeof dst !== 'string') {
+    const data = references.get(dst);
+    if (!data || data.owner !== device) {
+      fail('modRoute destination reference must belong to this Device');
+    }
+  }
+  state.modRoutes.push(parsed);
+  return device;
+}
+
+function contextControlPrefix(context, root) {
+  if (context === root) return '';
+  return context.path
+    .slice(root.path.length)
+    .replace(/^\/processors\//, '')
+    .replace(/\/processors\//g, '/');
+}
+
+function resolveControlTarget(context, root, nameOrPath, parameterFn) {
+  const clean = nameOrPath.replace(/^\//, '');
+  // Search current context first, then root + nested devices.
+  const search = (ctx, keyPath) => {
+    const parts = keyPath.split('/');
+    let cur = ctx;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const node = cur.state.nodes.get(parts[i]);
+      if (!node?.device) return null;
+      cur = cur.children.get(node);
+    }
+    const ctrl = cur.state.controls.get(parts.at(-1));
+    if (!ctrl) return null;
+    return { ctx: cur, entry: ctrl, path: `/${keyPath}` };
+  };
+  const found = search(context, clean) ?? (context !== root ? search(root, clean) : null);
+  if (!found) return null;
+  const target = found.entry.target;
+  const polyTargets = found.entry.polyTargets;
+  if (Array.isArray(polyTargets) && polyTargets.length > 0) {
+    return {
+      path: found.path,
+      min: found.entry.control.min,
+      max: found.entry.control.max,
+      polyTargets: polyTargets.map((pt) => {
+        const p = parameterFn(found.ctx, { node: pt.node, parameter: pt.parameter });
+        return {
+          voiceIndex: pt.voiceIndex,
+          nodeId: p.node.id,
+          paramId: p.description.id,
+          min: p.description.min,
+          max: p.description.max,
+        };
+      }),
+    };
+  }
+  const p = parameterFn(found.ctx, target);
+  return {
+    path: found.path,
+    min: found.entry.control.min ?? p.description.min,
+    max: found.entry.control.max ?? p.description.max,
+    targets: [
+      {
+        nodeId: p.node.id,
+        paramId: p.description.id,
+        min: p.description.min,
+        max: p.description.max,
+      },
+    ],
+  };
+}
+
+function resolveRouteDestination(context, root, dst, parameterFn) {
+  if (typeof dst === 'string') {
+    const found = resolveControlTarget(context, root, dst, parameterFn);
+    if (!found) fail(`modRoute references unknown control "${dst}"`);
+    return found;
+  }
+  const data = references.get(dst);
+  if (!data) fail('modRoute destination is not a valid Device parameter or control reference');
+  // DeviceControl reference (`device.controls.cutoff` or `voices.controls.cutoff`)
+  if (data.control && data.key) {
+    const ownerCtx =
+      context.state.controls.get(data.key)?.control === dst
+        ? context
+        : [...context.children.values()].find(
+            (c) => c.state.controls.get(data.key)?.control === dst,
+          );
+    if (ownerCtx) {
+      const prefix = contextControlPrefix(ownerCtx, root);
+      const fullPath = prefix ? `${prefix}/${data.key}` : data.key;
+      const resolved = resolveControlTarget(ownerCtx, root, data.key, parameterFn);
+      if (resolved) return { ...resolved, path: `/${fullPath}` };
+    }
+  }
+  // Nested Device control accessed via `voices.controls.cutoff` -> ownerOf returns { node, parameter }
+  if (data.node?.device && data.parameter) {
+    const child = context.children.get(data.node);
+    const prefix = contextControlPrefix(child, root);
+    const resolved = resolveControlTarget(child, root, data.parameter, parameterFn);
+    if (resolved) return { ...resolved, path: `/${prefix ? `${prefix}/` : ''}${data.parameter}` };
+  }
+  // Direct processor parameter reference (`filt.parameters.cutoffHz`)
+  if (data.node && data.parameter) {
+    const p = parameterFn(context, data);
+    const prefix = contextControlPrefix(context, root);
+    const dstPath = `/${prefix ? `${prefix}/` : ''}${data.node.key}/${data.parameter}`;
+    return {
+      path: dstPath,
+      min: p.description.min,
+      max: p.description.max,
+      targets: [
+        {
+          nodeId: p.node.id,
+          paramId: p.description.id,
+          min: p.description.min,
+          max: p.description.max,
+        },
+      ],
+    };
+  }
+  fail('modRoute destination must be a processor parameter, DeviceControl, or control name');
+}
+
+/**
+ * Lower all Device/poly modulation sources, initial routes, and preset modRoutes
+ * into flat `project.modulation` and slot-indexed preset `modRoutes`.
+ */
+export function lowerDeviceModulation(contexts, root, graph, { source, parameter }) {
+  const sources = [];
+  const sourceByKey = new Map();
+  let nextSourceSlot = 0;
+
+  const allocSource = (entry) => {
+    if (nextSourceSlot >= 128) fail('Device exceeded the 128 modulation source slot limit');
+    const slot = nextSourceSlot++;
+    const record = { slot, ...entry };
+    sources.push(record);
+    return record;
+  };
+
+  for (const context of contexts) {
+    const prefix = contextControlPrefix(context, root);
+    const polySources = context.state.polyModSources;
+    if (polySources && polySources.size > 0) {
+      for (const [name, entry] of polySources.entries()) {
+        const fullKey = prefix ? `${prefix}/${name}` : name;
+        const voiceLanes = entry.lanes.map((lane) => {
+          const out = source(context, lane.outputPort);
+          if (!out) fail(`poly modSource("${fullKey}") voice ${lane.voiceIndex + 1} has no output`);
+          return { voiceIndex: lane.voiceIndex, nodeId: out.nodeId, outputPort: out.index };
+        });
+        const summary = allocSource({
+          key: fullKey,
+          label: entry.label,
+          bipolar: entry.bipolar,
+          ...(entry.colour ? { colour: entry.colour } : {}),
+          reduction: entry.reduction,
+          voiceScope: 'poly',
+          lanes: voiceLanes.map(({ nodeId, outputPort }) => ({ nodeId, outputPort })),
+        });
+        const voiceSlots = [];
+        for (const lane of voiceLanes) {
+          const voiceKey = `${fullKey}#${lane.voiceIndex + 1}`;
+          const rec = allocSource({
+            key: voiceKey,
+            label: `${entry.label} #${lane.voiceIndex + 1}`,
+            bipolar: entry.bipolar,
+            ...(entry.colour ? { colour: entry.colour } : {}),
+            reduction: 'first',
+            voiceScope: `voice-${lane.voiceIndex}`,
+            lanes: [{ nodeId: lane.nodeId, outputPort: lane.outputPort }],
+          });
+          voiceSlots[lane.voiceIndex] = rec.slot;
+          sourceByKey.set(voiceKey, { ...rec, voiceSlots: null });
+          if (prefix)
+            sourceByKey.set(`${name}#${lane.voiceIndex + 1}`, { ...rec, voiceSlots: null });
+        }
+        const meta = { ...summary, voiceSlots };
+        sourceByKey.set(fullKey, meta);
+        if (prefix && !sourceByKey.has(name)) sourceByKey.set(name, meta);
+      }
+    }
+    for (const [key, entry] of context.state.modSources.entries()) {
+      const fullKey = prefix ? `${prefix}/${key}` : key;
+      const out = source(context, entry.outputPort);
+      if (!out) fail(`modSource("${fullKey}") has no output port`);
+      const rec = allocSource({
+        key: fullKey,
+        label: entry.label,
+        bipolar: entry.bipolar,
+        ...(entry.colour ? { colour: entry.colour } : {}),
+        reduction: entry.reduction,
+        lanes: [{ nodeId: out.nodeId, outputPort: out.index }],
+      });
+      const meta = { ...rec, voiceSlots: null };
+      sourceByKey.set(fullKey, meta);
+      if (prefix && !sourceByKey.has(key)) sourceByKey.set(key, meta);
+    }
+  }
+
+  const lookupSource = (context, srcKey) => {
+    const prefix = contextControlPrefix(context, root);
+    return (
+      (prefix ? sourceByKey.get(`${prefix}/${srcKey}`) : null) ?? sourceByKey.get(srcKey) ?? null
+    );
+  };
+
+  const expandRoutes = (context, rawRoutes) => {
+    const lowered = [];
+    let nextSlot = 0;
+    for (let i = 0; i < rawRoutes.length; i++) {
+      const route = rawRoutes[i];
+      const srcMeta = lookupSource(context, route.srcKey);
+      if (!srcMeta) {
+        const available = [...new Set(sources.map((s) => s.key))].join(', ') || 'none';
+        fail(`modRoute references unknown source "${route.srcKey}". Sources: ${available}`);
+      }
+      const auxMeta = route.auxKey ? lookupSource(context, route.auxKey) : null;
+      if (route.auxKey && !auxMeta) {
+        fail(`modRoute references unknown aux source "${route.auxKey}"`);
+      }
+      const dst = resolveRouteDestination(context, root, route.dst, parameter);
+      const id = route.id ?? `${srcMeta.key}->${dst.path.replace(/^\//, '')}`;
+      const min = route.min ?? dst.min;
+      const max = route.max ?? dst.max;
+      if (dst.polyTargets) {
+        for (const target of dst.polyTargets) {
+          if (nextSlot >= 256) fail('Device exceeded the 256 modulation route slot limit');
+          const srcSlot =
+            srcMeta.voiceSlots && srcMeta.voiceSlots[target.voiceIndex] !== undefined
+              ? srcMeta.voiceSlots[target.voiceIndex]
+              : srcMeta.slot;
+          const auxSrcSlot = auxMeta
+            ? auxMeta.voiceSlots && auxMeta.voiceSlots[target.voiceIndex] !== undefined
+              ? auxMeta.voiceSlots[target.voiceIndex]
+              : auxMeta.slot
+            : undefined;
+          lowered.push({
+            slot: nextSlot++,
+            id,
+            srcKey: srcMeta.key,
+            dstPath: dst.path,
+            srcSlot,
+            dstNodeId: target.nodeId,
+            dstParamId: target.paramId,
+            amount: route.amount,
+            bipolar: route.bipolar,
+            stereo: route.stereo,
+            bypass: route.bypass,
+            power: route.power,
+            scale: route.scale,
+            min,
+            max,
+            ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount: route.auxAmount } : {}),
+          });
+        }
+      } else {
+        for (const target of dst.targets) {
+          if (nextSlot >= 256) fail('Device exceeded the 256 modulation route slot limit');
+          lowered.push({
+            slot: nextSlot++,
+            id,
+            srcKey: srcMeta.key,
+            dstPath: dst.path,
+            srcSlot: srcMeta.slot,
+            dstNodeId: target.nodeId,
+            dstParamId: target.paramId,
+            amount: route.amount,
+            bipolar: route.bipolar,
+            stereo: route.stereo,
+            bypass: route.bypass,
+            power: route.power,
+            scale: route.scale,
+            min,
+            max,
+            ...(auxMeta ? { auxSrcSlot: auxMeta.slot, auxAmount: route.auxAmount } : {}),
+          });
+        }
+      }
+    }
+    return lowered;
+  };
+
+  const allRoutes = [];
+  for (const context of contexts) {
+    if (context.state.modRoutes.length) {
+      const batch = expandRoutes(context, context.state.modRoutes);
+      for (const r of batch) {
+        r.slot = allRoutes.length;
+        if (r.slot >= 256) fail('Device exceeded the 256 modulation route slot limit');
+        allRoutes.push(r);
+      }
+    }
+  }
+
+  if (sources.length || allRoutes.length) {
+    graph.setModulation({ sources, routes: allRoutes });
+  }
+
+  // Lower preset modRoutes (if any preset specifies them).
+  const loweredPresets = root.state.presets.map((preset) => {
+    if (!preset.modRoutes) return preset;
+    const loweredModRoutes = expandRoutes(root, preset.modRoutes);
+    return {
+      name: preset.name,
+      values: preset.values,
+      modRoutes: loweredModRoutes,
+    };
+  });
+
+  return { loweredPresets };
+}

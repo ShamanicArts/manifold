@@ -228,6 +228,7 @@ export const PORT_CATALOG = {
       "a": 1.0
     },
     "capabilities": {
+      "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 126,
@@ -1684,6 +1685,9 @@ export const PORT_CATALOG = {
     "args": {
       "a": 0.6,
       "b": 0.45
+    },
+    "capabilities": {
+      "supportsStereoParams": true
     },
     "code": 35,
     "configuration": {},
@@ -3360,6 +3364,7 @@ export const PORT_CATALOG = {
       "b": 0.7
     },
     "capabilities": {
+      "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 17,
@@ -11485,6 +11490,9 @@ export const PORT_CATALOG = {
       "a": 0.4,
       "b": 0.7
     },
+    "capabilities": {
+      "supportsStereoParams": true
+    },
     "code": 34,
     "configuration": {},
     "inputs": [
@@ -14145,6 +14153,9 @@ export const PORT_CATALOG = {
       "a": 250.0,
       "b": 375.0
     },
+    "capabilities": {
+      "supportsStereoParams": true
+    },
     "code": 18,
     "configuration": {},
     "inputs": [
@@ -15879,6 +15890,7 @@ export const PORT_CATALOG = {
   "wavetable-osc": {
     "args": {},
     "capabilities": {
+      "supportsStereoParams": true,
       "transfersLiveState": true
     },
     "code": 129,

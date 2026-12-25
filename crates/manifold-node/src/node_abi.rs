@@ -614,6 +614,13 @@ impl ModuleHost {
         u32::from(slot.node.set_parameter(id, value))
     }
 
+    pub fn set_parameter_stereo(&mut self, handle: u32, id: u32, left: f32, right: f32) -> u32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return 0;
+        };
+        u32::from(slot.node.set_parameter_stereo(id, left, right))
+    }
+
     pub fn parameter_target(&self, handle: u32, id: u32) -> f32 {
         self.slot(handle)
             .and_then(|slot| slot.node.parameter_target(id))
@@ -931,6 +938,16 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_set_parameter(handle: u32, id: u32, value: f32) -> u32 {
                 with_host(&HOST, init, |host| host.set_parameter(handle, id, value))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_set_parameter_stereo(
+                handle: u32,
+                id: u32,
+                left: f32,
+                right: f32,
+            ) -> u32 {
+                with_host(&HOST, init, |host| host.set_parameter_stereo(handle, id, left, right))
             }
 
             #[unsafe(no_mangle)]

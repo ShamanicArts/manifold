@@ -2,7 +2,8 @@
 
 use manifold_core::events::{EventKind, TimedEvent};
 use manifold_core::graph::{
-    Connection, ExecutionPlan, GraphDescription, LiveStateRecord, NodeKind, NodeSpec,
+    Connection, ExecutionPlan, GraphDescription, LiveStateRecord, ModulationConfig, NodeKind,
+    NodeSpec,
 };
 use manifold_core::io::IoLayout;
 use manifold_core::io::prepare_planar_buffer;
@@ -45,6 +46,8 @@ struct GraphBuilder {
     patchable: bool,
     io: Option<IoLayout>,
     io_upload: Vec<u8>,
+    modulation: ModulationConfig,
+    command_args: Vec<f32>,
 }
 
 thread_local! {
@@ -73,6 +76,8 @@ pub extern "C" fn manifold_graph_begin(node_count: u32, connection_count: u32) -
             patchable: false,
             io: None,
             io_upload: Vec::new(),
+            modulation: ModulationConfig::default(),
+            command_args: Vec::new(),
         });
     });
     1
@@ -351,17 +356,39 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
                 if builder.description.nodes.len() == builder.expected_nodes
                     && builder.description.connections.len() == builder.expected_connections =>
             {
-                Some((builder.description, builder.patchable, builder.io))
+                Some((
+                    builder.description,
+                    builder.patchable,
+                    builder.io,
+                    builder.modulation,
+                ))
             }
             Some(_) => None,
-            None => Some((fallback, false, None)),
+            None => Some((fallback, false, None, ModulationConfig::default())),
         }
     });
-    let Some((description, patchable, io)) = description else {
+    let Some((description, patchable, io, modulation)) = description else {
         return 0;
     };
     let plan = with_custom_registry(|registry| {
-        description.compile_with_registry(sample_rate, capacity, patchable, io.as_ref(), registry)
+        if modulation.is_non_empty() {
+            description.compile_with_modulation(
+                sample_rate,
+                capacity,
+                patchable,
+                io.as_ref(),
+                registry,
+                &modulation,
+            )
+        } else {
+            description.compile_with_registry(
+                sample_rate,
+                capacity,
+                patchable,
+                io.as_ref(),
+                registry,
+            )
+        }
     });
     let Ok(plan) = plan else {
         return 0;
@@ -388,7 +415,7 @@ pub extern "C" fn manifold_prepare(sample_rate: f32, max_frames: u32) -> u32 {
         events: Vec::with_capacity(256),
         live_state: vec![LiveStateRecord::default(); description.nodes.len()],
         resource_upload: None,
-        resource_export: vec![0.0; capacity * 2 + 16],
+        resource_export: vec![0.0; (capacity * 2 + 16).max(1408)],
         resource_export_meta_len: 0,
         resource_export_data_len: 0,
         command_args: vec![0.0; 1024],

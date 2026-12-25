@@ -150,12 +150,13 @@ impl NativeProject {
             };
             prepared_temporal.push((entry.node, entry.speed, analysis.frames, recipe));
         }
-        let mut processor = NativeProcessor::prepare_with_registry(
+        let mut processor = NativeProcessor::prepare_with_registry_and_modulation(
             &self.graph,
             sample_rate,
             max_frames,
             patchable,
             self.io.as_ref(),
+            self.modulation.as_ref(),
             &self.registry,
         )
         .map_err(ProjectError::Prepare)?;

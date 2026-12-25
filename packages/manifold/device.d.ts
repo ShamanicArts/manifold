@@ -326,10 +326,58 @@ export type DeviceNode =
   | DeviceInstance<any, any>;
 /** What a chain stage may be: a port, a processor or a nested Device. */
 export type DeviceStage = DevicePort<SignalType, 'inputs' | 'outputs'> | DeviceNode;
+/** Reduction mode for multi-lane (polyphonic) modulation sources. */
+export type ModReduction =
+  | 'first'
+  | 'last'
+  | 'maxAbs'
+  | 'max-abs'
+  | 'average'
+  | 'avg'
+  | 'max'
+  | 'min';
+/** Scaling mode when applying additive modulation onto a parameter's base value. */
+export type ModScale = 'linear' | 'log';
+/** Options for `device.modSource(...)` and `voice.modSource(...)`. */
+export interface ModSourceOptions {
+  readonly label?: string;
+  readonly bipolar?: boolean;
+  readonly colour?: string;
+  readonly color?: string;
+  readonly reduction?: ModReduction;
+}
+/** Frozen descriptor returned by `device.modSource(...)`. */
+export interface ModSourceDescriptor {
+  readonly key: string;
+  readonly label: string;
+  readonly bipolar: boolean;
+  readonly reduction: ModReduction;
+  readonly colour?: string;
+}
+/** Options for `device.modRoute(...)` and `voice.modRoute(...)`. */
+export interface ModRouteOptions {
+  readonly id?: string;
+  readonly amount: number;
+  readonly bipolar?: boolean;
+  readonly stereo?: boolean;
+  readonly bypass?: boolean;
+  readonly power?: number;
+  readonly scale?: ModScale;
+  readonly min?: number;
+  readonly max?: number;
+  readonly aux?: string | ModSourceDescriptor | null;
+  readonly auxAmount?: number;
+}
+/** Preset-level modulation route descriptor. */
+export interface PresetModRoute extends ModRouteOptions {
+  readonly src: string | ModSourceDescriptor;
+  readonly dst: DeviceParameter | DeviceControl | string;
+}
 /** Type definition for Manifold device preset. */
 export interface DevicePreset {
   readonly name: string;
   readonly values: Readonly<Record<string, number>>;
+  readonly modRoutes?: readonly Record<string, unknown>[];
 }
 /** Type definition for Manifold device validation warning. */
 export interface DeviceValidationWarning {
@@ -388,6 +436,18 @@ export interface PolyVoiceScope {
   mix: Device['mix'];
   wetDry: Device['wetDry'];
   modulate: Device['modulate'];
+  /** Register a per-voice modulation source (auto-lowers 1:1 per voice and reduced multi-lane summary for FX/UI). */
+  modSource(
+    key: string,
+    outputPort: DevicePort<'control', 'outputs'> | DeviceNode,
+    options?: ModSourceOptions,
+  ): Readonly<{ readonly key: string; readonly voiceKey: string; readonly voiceIndex: number }>;
+  /** Declare a per-voice additive modulation route in the core ModulationTable. */
+  modRoute(
+    src: string | ModSourceDescriptor | { readonly key: string },
+    dst: DeviceParameter | DeviceControl | string,
+    options: ModRouteOptions,
+  ): Device;
   /** Feed this voice's envelope level back to the allocator via cvFeedback for quietest-release stealing. */
   level(envLevelPort: DevicePort<'control', 'outputs'>): DeviceProcessor<'cv-feedback'>;
   control(
@@ -521,8 +581,24 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     targets: readonly MacroTarget[],
     options?: DeviceControlOptions,
   ): DeviceControl;
-  /** Declare a validated factory preset stored in Device.presets and project.json. */
-  preset(name: string, values: Readonly<Record<string, ParameterInput>>): this;
+  /** Declare a validated factory preset stored in Device.presets and project.json (with optional `modRoutes`). */
+  preset(
+    name: string,
+    values: Readonly<Record<string, ParameterInput | readonly PresetModRoute[]>>,
+    options?: { readonly modRoutes?: readonly PresetModRoute[] },
+  ): this;
+  /** Register a named modulation source in the core ModulationTable (keeps source live against dead-node pruning). */
+  modSource(
+    key: string,
+    outputPort: DevicePort<'control', 'outputs'> | DeviceNode,
+    options?: ModSourceOptions,
+  ): ModSourceDescriptor;
+  /** Declare an additive modulation route in the core ModulationTable (supports poly() fanout & 1:1 voice pairing). */
+  modRoute(
+    src: string | ModSourceDescriptor,
+    dst: DeviceParameter | DeviceControl | string,
+    options: ModRouteOptions,
+  ): this;
   /** Mix 2+ audio stages through a configured mixer node. Name may be omitted. */
   mix(
     name: string,
