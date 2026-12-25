@@ -33,7 +33,7 @@ use manifold_node::{
   - In JS `defineCustomNode(spec)`, parameter-modulation inputs appear on `node.inputs.<paramName>` (e.g. `sat.inputs.drive`), falling back to `node.inputs['parameter:<id>']` only if a parameter name collides with a signal port name.
 - **Unconnected declared inputs** are passed as **zero-filled silence slices**, not `None` (`None` only occurs if `port >= input_count` or the signal kind doesn't match).
 - **Borrow rule in `process`:** `ctx.output_audio(&mut self, ...)` borrows `ctx` mutably. Always read `ctx.frames()`, `ctx.input_audio(...)`, and `ctx.input_control(...)` **before** calling `ctx.output_audio(...)` (their returned slices carry `'a` and stay live while writing outputs, or copy into pre-allocated scratch buffers).
-- **Real-time rules:** allocate all scratch buffers inside `CustomNodeFactory::prepare(...)`. Keep `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, `reset`, and `transfer_state_from` completely lock-free and allocation-free. `reset()` must clear filter/delay/DC state while **preserving** accepted parameter targets.
+- **Real-time rules:** allocate all scratch buffers inside `CustomNodeFactory::prepare(...)`. Keep `process`, `set_parameter`, `parameter_target`, `send_event`, `meter`, `reset`, and `transfer_state_from` completely lock-free and allocation-free. `reset()` must clear filter/delay/DC state while **preserving** accepted parameter targets. For example, a processing reset on `manifold/tape-deck` rewinds the loaded reel, clears flywheel and capture history, and cancels scrubbing and uncommitted takes. It keeps the reel, shuffle matrix, playback selection (playing or paused), routing and controls.
 
 ### Trait & Context Signatures
 ```rust

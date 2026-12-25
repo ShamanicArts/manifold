@@ -254,6 +254,14 @@ test('tape deck lives only in manifold-tape.wasm and runs as a resource/command-
     for (const v of out) energy += v * v;
   }
   assert.ok(energy > 1, `tape deck reel should play through core manifold.wasm (energy ${energy})`);
+  assert.ok(engine.manifold_get_node_meter(2, 4) > 0.9);
+  assert.equal(engine.manifold_graph_reset_processing(), 1);
+  assert.equal(engine.manifold_get_node_meter(2, 4), 0, 'reset removes flywheel history');
+  assert.equal(engine.manifold_get_node_meter(2, 7), 1, 'loaded reel remains available');
+  assert.equal(engine.manifold_process(128), 1);
+  const expected = 1 - (1 - 0.0045) ** 128 + 0.0022 * Math.sin(2 * Math.PI * 0.52 * 128 / 48000);
+  assert.ok(Math.abs(engine.manifold_get_node_meter(2, 4) - expected) < 1e-6,
+    'the first live block starts with zero wow phase');
   assert.equal(sendNodeCommand(engine, 2, 2), true, 'PAUSE');
   assert.equal(engine.manifold_get_node_meter(2, 2), 0);
   assert.equal(sendNodeCommand(engine, 2, 999), false, 'unknown opcode is rejected');

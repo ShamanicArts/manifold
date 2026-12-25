@@ -219,6 +219,38 @@ impl TapeDeck {
         }
     }
 
+    /// Rewind signal history in place. Keep the loaded reel, matrix, playback
+    /// intent, source routing and accepted controls. Discard uncommitted input.
+    pub(crate) fn reset_processing(&mut self) {
+        self.ring.clear();
+        self.total_frames = 0;
+        self.first_loop_active = false;
+        self.first_loop_start_frame = 0;
+        self.pos = 0.0;
+        self.vel = 0.0;
+        self.effective_vel = 0.0;
+        self.scrubbing = false;
+        self.scrub_vel = 0.0;
+        self.target_vel = if self.playing {
+            self.speed_setting
+        } else {
+            0.0
+        };
+        self.wow_phase = 0.0;
+        self.last_step_idx = -1;
+        self.current_step_idx = 0;
+        self.step_xfade = 1.0;
+        self.prev_out_l = 0.0;
+        self.prev_out_r = 0.0;
+        for track in &mut self.tracks {
+            track.gain = track.target_gain;
+            track.rms_acc = 0.0;
+            track.rms_samples = 0;
+            track.rms_last = 0.0;
+            track.last_pos_norm = 0.0;
+        }
+    }
+
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
     }
@@ -474,9 +506,13 @@ impl TapeDeck {
             .min(cap.saturating_sub(1))
             .min(self.commit_scratch_l.len())
             .max(1);
+        // CaptureRing::clear resets the cursors without touching PCM. Pad a
+        // short capture on the left so no pre-reset samples leak into a take.
+        let padding = avail.saturating_sub(self.ring.captured());
+        self.commit_scratch_l[..padding].fill(0.0);
+        self.commit_scratch_r[..padding].fill(0.0);
         let start = self.ring.start_of_recent(avail);
-
-        for i in 0..avail {
+        for i in padding..avail {
             let p = (start + i) % cap;
             self.commit_scratch_l[i] = self.ring.sample(p, 0);
             self.commit_scratch_r[i] = self.ring.sample(p, 1);
@@ -721,6 +757,27 @@ impl TapeDeck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_take_after_reset_never_reads_the_old_capture_ring() {
+        let mut deck = TapeDeck::new(8_000.0, 1.0, 1);
+        let loud = [0.8; 128];
+        let mut left = [0.0; 128];
+        let mut right = [0.0; 128];
+        for _ in 0..64 {
+            deck.process([&loud, &loud], [&mut left, &mut right]);
+        }
+        deck.reset_processing();
+        let mut quiet = [0.0; 128];
+        quiet[24] = 0.1;
+        deck.process([&quiet, &quiet], [&mut left, &mut right]);
+        deck.commit_bars(0, 0.0625, false).unwrap();
+        let take = deck.track(0).unwrap();
+        for channel in [take.left(), take.right()] {
+            assert_eq!(channel[channel.len() - 128 + 24], 0.1);
+            assert_eq!(channel.iter().filter(|&&s| s != 0.0).count(), 1);
+        }
+    }
 
     #[test]
     fn first_loop_infers_tempo_and_commits_clean_loop() {
