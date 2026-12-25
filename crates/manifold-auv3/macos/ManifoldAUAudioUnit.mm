@@ -142,8 +142,11 @@ struct RealtimeRenderState {
         NSString *unitName = info.unit[0] != '\0' ? [NSString stringWithUTF8String:info.unit] : nil;
 
         AudioUnitParameterOptions flags = kAudioUnitParameterFlag_IsReadable |
-                                          kAudioUnitParameterFlag_IsWritable |
-                                          kAudioUnitParameterFlag_CanRamp;
+                                          kAudioUnitParameterFlag_IsWritable;
+        // Indexed parameters accept instantaneous changes only.
+        if (!info.discrete) {
+            flags |= kAudioUnitParameterFlag_CanRamp;
+        }
         AudioUnitParameterUnit unit = info.discrete ? kAudioUnitParameterUnit_Indexed
                                                     : (unitName ? kAudioUnitParameterUnit_CustomUnit
                                                                 : kAudioUnitParameterUnit_Generic);
