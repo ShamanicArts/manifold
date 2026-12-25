@@ -553,6 +553,78 @@ export const WIDGET_CATALOG = Object.freeze([
     "category": "shell",
     "surfaceMethod": null,
     "description": "Host multi-device rack container shell"
+  },
+  {
+    "id": "theme-switcher",
+    "mount": "mountThemeSwitcher",
+    "kind": "shell",
+    "category": "shell",
+    "surfaceMethod": null,
+    "description": "Live-synced theme switcher dropdown bound to onThemeChange"
+  },
+  {
+    "id": "value-cell",
+    "mount": "mountValueCell",
+    "kind": "browser-canvas",
+    "category": "controls",
+    "surfaceMethod": null,
+    "description": "Compact draggable and type-in value cell with label lip and modulation target support"
+  },
+  {
+    "id": "step-selector",
+    "mount": "mountStepSelector",
+    "kind": "browser-canvas",
+    "category": "controls",
+    "surfaceMethod": null,
+    "description": "Inline chevron choice stepper with themed viewport-clamped dropdown list"
+  },
+  {
+    "id": "readout-field",
+    "mount": "mountReadoutField",
+    "kind": "browser-canvas",
+    "category": "controls",
+    "surfaceMethod": null,
+    "description": "Large typographic numeric readout field with drag, type-in, modulation bar, and optional dual-unit pair"
+  },
+  {
+    "id": "floating-panel",
+    "mount": "mountFloatingPanel",
+    "kind": "shell",
+    "category": "overlays",
+    "surfaceMethod": null,
+    "description": "Hovering glass or bevel control dock anchored over full-bleed graph canvases"
+  },
+  {
+    "id": "category-picker",
+    "mount": "mountCategoryPicker",
+    "kind": "shell",
+    "category": "overlays",
+    "surfaceMethod": null,
+    "description": "Two-column searchable categorized destination picker built on openPopover"
+  },
+  {
+    "id": "spine-section",
+    "mount": "mountSpineSection",
+    "kind": "shell",
+    "category": "layout",
+    "surfaceMethod": null,
+    "description": "Collapsible module section with rotated palette-scoped left spine and power toggle"
+  },
+  {
+    "id": "tab-rail",
+    "mount": "mountTabRail",
+    "kind": "shell",
+    "category": "layout",
+    "surfaceMethod": null,
+    "description": "Horizontal or vertical tab rail with live mini-canvas activity indicators"
+  },
+  {
+    "id": "scroll-region",
+    "mount": "mountScrollRegion",
+    "kind": "shell",
+    "category": "layout",
+    "surfaceMethod": null,
+    "description": "Overflow scroll container with dynamic start and end edge fade masks"
   }
 ]);
 export const THEME_SPEC = Object.freeze({
