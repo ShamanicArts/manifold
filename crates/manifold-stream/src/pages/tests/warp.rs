@@ -237,3 +237,172 @@ fn source_rate_belongs_to_the_map_and_wsola_refuses_unconverted_pcm() {
     );
     assert_eq!(l[16], 1.);
 }
+
+#[test]
+fn marked_attacks_use_mapped_taps_but_leave_unmarked_audio_and_grain_phase_alone() {
+    let map = WarpMap::new(
+        vec![
+            WarpMarker {
+                beat: 0.,
+                source_frame: 0.,
+            },
+            WarpMarker {
+                beat: 0.25,
+                source_frame: 3000.,
+            },
+            WarpMarker {
+                beat: 0.5,
+                source_frame: 9000.,
+            },
+            WarpMarker {
+                beat: 1.,
+                source_frame: 16000.,
+            },
+        ],
+        16000,
+    )
+    .unwrap();
+    // Deliberately leave the final warp marker and a weak click at 6200
+    // unprotected. Tempo anchors and transient selections are independent.
+    let sample = |frame| match frame {
+        3000 => 0.75,
+        9000 => -0.5,
+        6200 => 0.25,
+        _ => (frame as f64 * 0.06).sin() as f32 * 0.015,
+    };
+    let tempo = TempoMap::constant(180., 4, 4).unwrap();
+    let render = |mode, protected, pattern: &[usize]| {
+        let (mut job, mut player) = prepare(
+            Probe {
+                sample,
+                ..source(16000)
+            },
+            257,
+            12,
+            0,
+        );
+        let mut warp = PagedWarp::new(2, 48000., 511).unwrap();
+        if protected {
+            warp = warp.with_transients(vec![3000, 9000], 1100, 256).unwrap();
+        }
+        let mut l = vec![0.; 10000];
+        let mut r = l.clone();
+        let mut first = 0;
+        for &block in pattern.iter().cycle() {
+            if first == l.len() {
+                break;
+            }
+            let frames = block.min(l.len() - first);
+            let span = tempo.span_for_block(first as u64, frames, 48000., None);
+            warp.prefetch(&mut player, frames, &span, &map, mode)
+                .unwrap();
+            fill(&mut job);
+            let report = warp
+                .process_block(
+                    &mut player,
+                    &mut [&mut l[first..], &mut r[first..]],
+                    frames,
+                    &span,
+                    &map,
+                    mode,
+                )
+                .unwrap();
+            assert_eq!(report, WarpRead::default());
+            first += frames;
+        }
+        for (x, y) in l.iter().zip(r) {
+            assert_eq!(*x, -y);
+        }
+        l
+    };
+    let blocks = [1, 17, 63, 128, 511];
+    let plain = render(WarpMode::Wsola, false, &blocks);
+    let locked = render(WarpMode::Wsola, true, &blocks);
+    let fixed = render(WarpMode::Wsola, true, &[128]);
+    let mapped = render(WarpMode::Varispeed, false, &blocks);
+    for i in 0..locked.len() {
+        let pos = map.beat_to_source_frame(i as f64 / 16000.);
+        let distance = (pos - 3000.).abs().min((pos - 9000.).abs());
+        if distance < 1100. {
+            assert_eq!(locked[i], mapped[i]);
+        }
+        if distance > 1356. {
+            assert_eq!(locked[i], plain[i]);
+        }
+        assert!((locked[i] - fixed[i]).abs() < 1e-6);
+    }
+    assert!(plain[4000].abs() < 0.1);
+    assert_eq!(locked[4000], 0.75);
+    assert_eq!(locked[8000], -0.5);
+    for anchor in [4000, 8000] {
+        let peaks = locked[anchor - 950..anchor + 950]
+            .iter()
+            .filter(|x| x.abs() > 0.35)
+            .count();
+        assert_eq!(peaks, 1);
+    }
+}
+
+#[test]
+fn transient_metadata_is_prepared_and_validated_before_use() {
+    let make = || PagedWarp::new(2, 48000., 128).unwrap();
+    assert!(matches!(
+        make().with_transients(vec![1, 1], 128, 64),
+        Err(WarpError::NonMonotonicSource)
+    ));
+    assert!(matches!(
+        make().with_transients(vec![2, 1], 128, 64),
+        Err(WarpError::NonMonotonicSource)
+    ));
+    assert!(matches!(
+        make().with_transients(vec![1], 128, 0),
+        Err(WarpError::InvalidFrames)
+    ));
+    let warp = make().with_transients(vec![0, 4096], 128, 64).unwrap();
+    assert_eq!(warp.memory_bytes(), make().memory_bytes() + 16);
+    let (_, mut player) = prepare(source(4096), 512, 4, 0);
+    let map = WarpMap::from_bpm(120., 48000., 4096).unwrap();
+    let span = TempoMap::constant(120., 4, 4)
+        .unwrap()
+        .span_for_block(0, 128, 48000., None);
+    assert_eq!(
+        warp.prefetch(&mut player, 128, &span, &map, WarpMode::Wsola),
+        Err(WarpError::OutOfBounds)
+    );
+}
+
+#[test]
+fn missing_transient_taps_retain_the_scheduled_overlap_on_both_channels() {
+    let map = WarpMap::from_bpm(120., 48000., 8192).unwrap();
+    let tempo = TempoMap::constant(120., 4, 4).unwrap();
+    let mut plain = PagedWarp::new(2, 48000., 128).unwrap();
+    let mut protected = PagedWarp::new(2, 48000., 128)
+        .unwrap()
+        .with_transients(vec![4200], 256, 64)
+        .unwrap();
+    let (mut job, mut player) = prepare(source(8192), 512, 6, 0);
+    let mode = WarpMode::Wsola;
+    let start = tempo.span_for_block(0, 128, 48000., None);
+    plain
+        .prefetch(&mut player, 128, &start, &map, mode)
+        .unwrap();
+    fill(&mut job);
+    for (source_start, misses) in [(0, 0), (4200, 128)] {
+        let span = tempo.span_for_block(source_start, 128, 48000., None);
+        let mut a = [0.; 128];
+        let mut b = a;
+        let mut x = a;
+        let mut y = a;
+        plain
+            .process_block(&mut player, &mut [&mut a, &mut b], 128, &span, &map, mode)
+            .unwrap();
+        let report = protected
+            .process_block(&mut player, &mut [&mut x, &mut y], 128, &span, &map, mode)
+            .unwrap();
+        assert_eq!(report.starved_frames, misses);
+        assert_eq!(report.missed_grains, 0);
+        assert!(a[127] > 0.);
+        assert_eq!(a, x);
+        assert_eq!(b, y);
+    }
+}
