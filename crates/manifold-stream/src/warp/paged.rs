@@ -5,11 +5,33 @@ use crate::PagedPlayback;
 use std::ops::Range;
 
 /// Late Hermite reads silence both channels. A late WSOLA window skips one
-/// grain while letting already scheduled overlap drain normally.
+/// grain while letting already scheduled overlap drain normally. A late
+/// transient-protection tap counts as a starved frame but retains that overlap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WarpRead {
     pub starved_frames: usize,
     pub missed_grains: usize,
+}
+
+struct TransientGuard {
+    anchors: Box<[u64]>,
+    radius: u32,
+    fade: u32,
+}
+
+impl TransientGuard {
+    fn weight(&self, pos: f64) -> f32 {
+        let upper = self.anchors.partition_point(|&a| (a as f64) < pos);
+        let before = upper
+            .checked_sub(1)
+            .map_or(f64::INFINITY, |i| pos - self.anchors[i] as f64);
+        let after = self
+            .anchors
+            .get(upper)
+            .map_or(f64::INFINITY, |&a| a as f64 - pos);
+        let x = ((before.min(after) - f64::from(self.radius)) / f64::from(self.fade)).clamp(0., 1.);
+        (1. - x * x * (3. - 2. * x)) as f32
+    }
 }
 
 /// Per-voice, marker-driven processing over a shared [`PagedPlayback`].
@@ -24,6 +46,7 @@ pub struct PagedWarp {
     engine: WarpEngine,
     windows: Vec<Vec<f32>>,
     previous: Vec<Vec<f32>>,
+    guard: Option<TransientGuard>,
 }
 
 impl PagedWarp {
@@ -35,8 +58,43 @@ impl PagedWarp {
             engine,
             windows,
             previous,
+            guard: None,
         })
     }
+
+    /// Opt into transient protection before playback. Pass strictly increasing
+    /// absolute **source frames**, independently of the tempo-map markers.
+    /// In WSOLA mode, use mapped Hermite samples within `radius` of each
+    /// attack, fading back over `fade` additional source frames on each side.
+    /// Overlapping ranges take the strongest weight. This trades local pitch
+    /// preservation for attack timing without resetting the grain scheduler.
+    /// Choose a radius covering the measured transient displacement and a
+    /// nonzero fade. Dense marks may approach continuous varispeed playback.
+    /// An empty list disables protection. This preparation call may allocate.
+    pub fn with_transients(
+        mut self,
+        anchors: Vec<u64>,
+        radius: u32,
+        fade: u32,
+    ) -> Result<Self, WarpError> {
+        if anchors.is_empty() {
+            self.guard = None;
+            return Ok(self);
+        }
+        if fade == 0 {
+            return Err(WarpError::InvalidFrames);
+        }
+        if anchors.windows(2).any(|p| p[0] >= p[1]) {
+            return Err(WarpError::NonMonotonicSource);
+        }
+        self.guard = Some(TransientGuard {
+            anchors: anchors.into_boxed_slice(),
+            radius,
+            fade,
+        });
+        Ok(self)
+    }
+
     /// Includes the bounded candidate search and prior half-window. The
     /// shared I/O cache is charged separately to the worker.
     pub fn memory_bytes(&self) -> usize {
@@ -44,6 +102,10 @@ impl PagedWarp {
             + (self.engine.window_size + 2 * self.engine.search_radius + self.engine.hop)
                 * self.engine.channels
                 * std::mem::size_of::<f32>()
+            + self
+                .guard
+                .as_ref()
+                .map_or(0, |g| std::mem::size_of_val(g.anchors.as_ref()))
     }
     pub fn reset(&mut self) {
         self.engine.reset();
@@ -63,7 +125,13 @@ impl PagedWarp {
         if pages.format().channels as usize != self.engine.channels {
             return Err(WarpError::InvalidChannels);
         }
-        if pages.format().total_frames != map.total_source_frames() {
+        if pages.format().total_frames != map.total_source_frames()
+            || self
+                .guard
+                .as_ref()
+                .and_then(|g| g.anchors.last())
+                .is_some_and(|&a| a >= map.total_source_frames())
+        {
             return Err(WarpError::OutOfBounds);
         }
         Ok(())
@@ -115,12 +183,25 @@ impl PagedWarp {
                 } else {
                     0
                 };
-                for i in (first..frames).step_by(engine.hop) {
-                    ready &= pages.request_range(
-                        search_window(engine, position(i), total),
-                        i,
-                        protected,
-                    );
+                let request_grain = |pages: &mut PagedPlayback, i: usize, pos: f64| {
+                    pages.request_range(search_window(engine, pos, total), i, protected)
+                };
+                if let Some(guard) = &self.guard {
+                    let mut next = first;
+                    for i in 0..frames {
+                        let pos = position(i);
+                        if i == next {
+                            ready &= request_grain(pages, i, pos);
+                            next = next.saturating_add(engine.hop);
+                        }
+                        if guard.weight(pos) > 0.0 {
+                            ready &= pages.request_range(taps(pos, total), i, protected);
+                        }
+                    }
+                } else {
+                    for i in (first..frames).step_by(engine.hop) {
+                        ready &= request_grain(pages, i, position(i));
+                    }
                 }
             }
         }
@@ -141,7 +222,7 @@ impl PagedWarp {
     ) -> Result<WarpRead, WarpError> {
         self.validate(pages, map, mode)?;
         let mut report = WarpRead::default();
-        let reader = Reader {
+        let mut reader = Reader {
             protected: pages.protect(),
             pages,
             windows: &mut self.windows,
@@ -151,7 +232,36 @@ impl PagedWarp {
         };
         let mapper = |i: usize| map.beat_to_source_frame(span.ppq_at_frame(i, frames));
         self.engine
-            .process_with_mapper(reader, 0.0, out, frames, mode, None, mapper)?;
+            .process_with_mapper(&mut reader, 0.0, out, frames, mode, None, mapper)?;
+        if mode == WarpMode::Wsola
+            && let Some(guard) = &self.guard
+        {
+            let mut src = &mut reader;
+            for i in 0..frames {
+                let pos = mapper(i);
+                let weight = guard.weight(pos);
+                if weight == 0.0 {
+                    continue;
+                }
+                src.protected = src.pages.protect();
+                let mut attack = [0.; 2];
+                for (ch, value) in attack.iter_mut().enumerate().take(out.len()) {
+                    *value = src.cubic(ch, pos);
+                }
+                // A missing attack read falls back to the scheduled overlap on
+                // both channels. Report the miss even if that overlap is audible.
+                if src.missed_sample() {
+                    continue;
+                }
+                for (ch, channel) in out.iter_mut().enumerate() {
+                    let x = channel[i] * (1.0 - weight) + attack[ch] * weight;
+                    channel[i] = x;
+                    if i + 1 == frames {
+                        self.engine.last_out[ch] = x;
+                    }
+                }
+            }
+        }
         Ok(report)
     }
 }
@@ -180,7 +290,7 @@ struct Reader<'a> {
     late: bool,
 }
 
-impl Source for Reader<'_> {
+impl Source for &mut Reader<'_> {
     fn channels(&self) -> usize {
         self.pages.format().channels as usize
     }

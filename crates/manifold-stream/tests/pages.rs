@@ -159,7 +159,10 @@ fn warped_prefetch_and_render_never_allocate_or_free() {
             },
         )
         .unwrap();
-    let mut warp = PagedWarp::new(2, 48000., 1024).unwrap();
+    let mut warp = PagedWarp::new(2, 48000., 1024)
+        .unwrap()
+        .with_transients(vec![512], 128, 128)
+        .unwrap();
     let map = WarpMap::from_bpm(120., 48000., 8192).unwrap();
     let span = TempoMap::constant(120., 4, 4)
         .unwrap()
