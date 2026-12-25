@@ -1,5 +1,7 @@
 # Repeatable follow-up runs
 
+The [review index](review.md) maps all native instruments and effects to code revisions and pull requests. See the [render matrix](host-results.md), [class inventory](host-ids.md), [tuning and mapping rechecks](recheck/README.md), [bowed decay](bowed-tail/README.md), [surround export measurements](w04/README.md) and [WSOLA attack scoring](attack-study/README.md).
+
 The [implementation register](../implementation.md) separates the original decisions from current evidence. The six text captures here use Node 24.24.0 on the [prepared-range branch](https://github.com/ShamanicArts/manifold/commit/445fe423), based on b18066c8. The probes load the packaged Wasm from the working directory. They use synthetic inputs, including DC diagnostics. Do not send the buffers to monitors.
 
 From the root of that code checkout, point ATLAS at the absolute path of the research branch’s docs/research/capability-atlas directory. Use a separate checkout so the probes and the code revision can be chosen independently.

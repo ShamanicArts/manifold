@@ -1,6 +1,6 @@
 # Manifold instrument and DSP atlas
 
-Follow the [implementation and verification register](../implementation.md) for subsequent changes, review links and remaining experiments.
+Follow the [implementation and verification register](../implementation.md) for subsequent changes and measured limits. The [review index](../studies/review.md) maps the native instrument sets to source snapshots and individual PRs.
 
 **Which sounds can we build today, where does a real patch fall apart, and what new primitives are worth their cost?**
 
