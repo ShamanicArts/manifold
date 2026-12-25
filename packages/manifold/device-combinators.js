@@ -512,7 +512,31 @@ export function addPoly(
   const polyState = devices.get(poly);
   polyState.polyVoiceCount = voiceCount;
   poly.input('midi', midi.events);
-  poly.output('audio', audio.stereo);
+
+  let outputNames;
+  if (options.outputs === undefined) {
+    outputNames = ['audio'];
+  } else {
+    if (
+      !Array.isArray(options.outputs) ||
+      options.outputs.length < 1 ||
+      options.outputs.length > 16
+    ) {
+      fail(`poly("${key}") options.outputs expects an array of 1 to 16 output bus names`);
+    }
+    const seenOutputs = new Set();
+    outputNames = options.outputs.map((outName) => {
+      const clean = named(outName);
+      if (seenOutputs.has(clean)) {
+        fail(`poly("${key}") duplicate output bus "${clean}"`);
+      }
+      seenOutputs.add(clean);
+      return clean;
+    });
+  }
+  for (const outName of outputNames) {
+    poly.output(outName, audio.stereo);
+  }
 
   const RESERVED_VOICE_INPUTS = new Set([
     'midi',
@@ -571,17 +595,25 @@ export function addPoly(
   poly.connect(poly.inputs.midi, alloc.inputs.midi);
 
   const defaultGain = Number((1 / Math.sqrt(voiceCount)).toFixed(4));
-  const bus = poly.add('mix', mixer, {
-    config: { inputs: voiceCount },
-    masterLevel: options.gain ?? defaultGain,
+  const outputBuses = outputNames.map((outName) => {
+    const busKey = outName === 'audio' ? 'mix' : `mix_${outName}`;
+    const bus = poly.add(busKey, mixer, {
+      config: { inputs: voiceCount },
+      masterLevel: options.gain ?? defaultGain,
+    });
+    poly.connect(bus, poly.outputs[outName]);
+    return [outName, bus];
   });
-  poly.connect(bus, poly.outputs.audio);
 
   const voiceControls = new Map();
 
   for (let i = 1; i <= voiceCount; i++) {
     const prefix = `v${i}_`;
     let levelWired = false;
+    const voiceOutputs = {};
+    for (const [outName, bus] of outputBuses) {
+      voiceOutputs[outName] = bus.inputs[`in-${i}`];
+    }
     const voice = Object.freeze({
       index: i - 1,
       number: i,
@@ -595,9 +627,7 @@ export function addPoly(
         pressure: alloc.outputs[`pressure-${i}`],
         slide: alloc.outputs[`slide-${i}`],
       }),
-      outputs: Object.freeze({
-        audio: bus.inputs[`in-${i}`],
-      }),
+      outputs: Object.freeze(voiceOutputs),
       add: (nameOrDef, defOrOpts, opts) => {
         if (typeof nameOrDef === 'string') {
           return poly.add(`${prefix}${named(nameOrDef)}`, defOrOpts, opts);
