@@ -152,6 +152,8 @@ For overlapping strikes on the same key use [scoped note expression](references/
 
 ## 4. Authoring a Device (Quick Example)
 
+For non-octave polyphonic instruments, see [Keyboard tuning](references/keyboard-tuning.md) for scale preparation, key maps and held-note retuning.
+
 ```js
 import { createEffect, distortion, modulatedSvf, lfo, crossfader } from '@shamanicarts/manifold';
 
