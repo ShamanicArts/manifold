@@ -174,3 +174,80 @@ test('pluginRuntime supports modulation.*, preset.apply, chunked resource.upload
     runtime.request({ operation: 'node.command', nodeIds: [], op: 2, args: [] }),
   );
 });
+
+test('pluginRuntime exposes nodeMeters(), readMeter(nodeIdOrPath, slot), snapshot().nodeMeters, and custom-view API', async () => {
+  const device = {
+    name: 'Meter Test',
+    endpoints: [{ path: '/gain', nodeId: 4, id: 0 }],
+    instances: [{ path: '/loudness', nodeId: 9 }],
+    initialParameters: [{ nodeId: 4, id: 0, value: 0.5 }],
+  };
+  const runtime = pluginRuntime(device, () => {});
+
+  runtime.receive({
+    nodes: [
+      { id: 4, type: 'gain' },
+      { id: 9, type: 'manifold/loudness-meter' },
+    ],
+    connections: [],
+    controls: [{ id: 91, nodeId: 4, parameterId: 0, min: 0, max: 2, normalized: 0.25 }],
+    nodeMeters: {
+      9: [-14.2, -13.8, -14.5, -1.1, 0.98, 0.4, 0.4, 8.2],
+      7: [-3.5, Number.NaN],
+    },
+  });
+
+  assert.deepEqual(runtime.nodeMeters()['9'], [-14.2, -13.8, -14.5, -1.1, 0.98, 0.4, 0.4, 8.2]);
+  assert.deepEqual(runtime.snapshot().nodeMeters, runtime.nodeMeters());
+  assert.equal(runtime.readMeter(9), -14.2);
+  assert.equal(runtime.readMeter('9', 2), -14.5);
+  assert.equal(runtime.readMeter('/loudness', 0), -14.2);
+  assert.equal(runtime.readMeter('loudness', 7), 8.2);
+  assert.equal(runtime.readMeter(7, 0), -3.5);
+  assert.equal(runtime.readMeter(7, 1), null);
+  assert.equal(runtime.readMeter(999, 0), null);
+  assert.equal(runtime.readMeter('/missing', 0), null);
+
+  // Verify custom-view mount api exposes nodeMeters() and readMeter().
+  const el = { style: {}, replaceChildren() {} };
+  const mounted = await mountCustomView(
+    el,
+    {
+      version: 1,
+      role: 'instrument',
+      source: `export default function view() {
+        return {
+          mount(el, api) {
+            el.meters = () => api.nodeMeters();
+            el.read = (target, slot) => api.readMeter(target, slot);
+            return { update() {}, dispose() {} };
+          }
+        };
+      }`,
+    },
+    runtime,
+  );
+  assert.equal(el.read('/loudness', 3), -1.1);
+  assert.equal(el.read(7, 0), -3.5);
+  assert.equal(el.meters()['9'].length, 8);
+
+  // Verify subsequent snapshot updates nodeMeters and document.instances lookup.
+  runtime.receive({
+    nodes: [
+      { id: 4, type: 'gain' },
+      { id: 12, type: 'manifold/limiter' },
+    ],
+    instances: [{ path: '/master/limiter', nodeId: 12 }],
+    connections: [],
+    controls: [{ id: 91, nodeId: 4, parameterId: 0, min: 0, max: 2, normalized: 0.25 }],
+    nodeMeters: {
+      12: [-6.25],
+    },
+  });
+  assert.equal(runtime.readMeter('/master/limiter', 0), -6.25);
+  assert.equal(runtime.readMeter('limiter', 0), -6.25);
+  assert.equal(runtime.readMeter(9, 0), null);
+  assert.equal(el.read('limiter', 0), -6.25);
+  assert.deepEqual(runtime.snapshot().nodeMeters, { 12: [-6.25] });
+  mounted.dispose();
+});
