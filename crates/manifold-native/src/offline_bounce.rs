@@ -24,7 +24,10 @@ use manifold_stream::{
 use sha2::{Digest, Sha256};
 
 use crate::parameters::{AutomationRampCurve, AutomationRampResolution, TimedAutomationRamp};
-use crate::{AudioBlock, NativeError, NativeProcessor};
+use crate::{
+    AudioBlock, InputBuffers, InputBus, IoError, NativeError, NativeProcessor, OutputBuffers,
+    OutputBus,
+};
 
 /// Highest block size accepted by offline bounce configuration validation.
 pub const MAX_OFFLINE_BLOCK_FRAMES: usize = 65_536;
@@ -306,6 +309,10 @@ pub(crate) fn sanitize_file_component(name: &str) -> Result<String, String> {
 }
 
 /// Streaming offline renderer entry points.
+///
+/// For a graph with declared I/O, render its single stereo bus (including
+/// explicit channel routing) or a mono bus for mono export. Audio inputs are
+/// silent. The renderer never selects among multiple declared output buses.
 pub struct OfflineRenderer;
 
 impl OfflineRenderer {
@@ -543,6 +550,15 @@ fn validate_plan_config(
             plan.max_frames()
         )));
     }
+    if let Some(io) = plan.io_layout()
+        && (io.outputs.len() != 1
+            || !(io.outputs[0].channels == 2
+                || (io.outputs[0].channels == 1 && config.channels == 1)))
+    {
+        return Err(OfflineBounceError::InvalidConfig(
+            "offline bounce requires one stereo output bus or one mono bus for mono export".into(),
+        ));
+    }
     let plan_rate = plan.sample_rate();
     if !plan_rate.is_finite() || plan_rate <= 0.0 || plan_rate.round() as u32 != config.sample_rate
     {
@@ -678,6 +694,92 @@ fn tail_mode(plan: &ExecutionPlan, config: &OfflineBounceConfig) -> TailMode {
     }
 }
 
+// The render closures borrow their plans mutably, so take only the prepared
+// timing and routing information needed by the writer.
+struct BouncePlan {
+    latency_trim: usize,
+    tail: TailMode,
+    input_widths: Vec<usize>,
+    output_width: Option<usize>,
+}
+
+impl BouncePlan {
+    fn new(plan: &ExecutionPlan, config: &OfflineBounceConfig) -> Self {
+        let io = plan.io_layout();
+        Self {
+            latency_trim: if config.compensate_pdc {
+                plan.latency_samples()
+            } else {
+                0
+            },
+            tail: tail_mode(plan, config),
+            input_widths: io
+                .into_iter()
+                .flat_map(|io| &io.inputs)
+                .map(|bus| if bus.optional { 0 } else { bus.channels })
+                .collect(),
+            output_width: io.map(|io| io.outputs[0].channels),
+        }
+    }
+
+    // Every required input channel can point at the same zeroed buffer.
+    // In the declared I/O API an empty channel list means "optional and absent".
+    fn bind<'a>(
+        &self,
+        lanes: &'a mut Vec<&'a [f32]>,
+        silence: &'a [f32],
+    ) -> Result<Option<DeclaredBus<'a>>, OfflineBounceError> {
+        let Some(width) = self.output_width else {
+            return Ok(None);
+        };
+        let n = self.input_widths.iter().copied().max().unwrap_or(0);
+        lanes
+            .try_reserve_exact(n)
+            .map_err(|_| OfflineBounceError::InvalidConfig("silent input channel count".into()))?;
+        lanes.resize(n, silence);
+        let inputs = self
+            .input_widths
+            .iter()
+            .map(|&w| InputBus {
+                channels: &lanes[..w],
+            })
+            .collect();
+        Ok(Some(DeclaredBus { inputs, width }))
+    }
+}
+
+struct DeclaredBus<'a> {
+    inputs: Vec<InputBus<'a, 'a>>,
+    width: usize,
+}
+
+impl DeclaredBus<'_> {
+    fn render(
+        &self,
+        left: &mut [f32],
+        right: &mut [f32],
+        process: impl FnOnce(&[InputBus<'_, '_>], &mut [OutputBus<'_, '_>]) -> Result<(), NativeError>,
+    ) -> Result<(), OfflineBounceError> {
+        let mut lanes = [&mut *left, &mut *right];
+        let mut outputs = [OutputBus {
+            channels: &mut lanes[..self.width],
+        }];
+        process(&self.inputs, &mut outputs).map_err(|err| match err {
+            NativeError::Io(IoError::Event(ev)) | NativeError::Event(ev) => {
+                OfflineBounceError::Event(ev)
+            }
+            other => {
+                OfflineBounceError::InvalidConfig(format!("declared bus bounce failed: {other:?}"))
+            }
+        })?;
+        if self.width == 1 {
+            // The mono file encoder averages its internal stereo pair.
+            right.copy_from_slice(left);
+        }
+        Ok(())
+    }
+}
+
 fn render_plan_to_writer(
     plan: &mut ExecutionPlan,
     config: &OfflineBounceConfig,
@@ -701,21 +803,30 @@ fn render_plan_to_writer(
     }
     plan.set_transport_sample(0);
 
-    let latency_trim = if config.compensate_pdc {
-        plan.latency_samples()
-    } else {
-        0
-    };
-    let tail = tail_mode(plan, config);
     render_blocks_to_writer(
         config,
         events,
-        latency_trim,
-        tail,
+        BouncePlan::new(plan, config),
         writer,
         progress,
-        |_block_start, silence, left, right, block_events| {
+        |_block_start, silence, bus, left, right, block_events| {
             let frames = left.len();
+            if let Some(bus) = bus {
+                return bus.render(left, right, |inputs, outputs| {
+                    let result = if let Some(pool) = pool {
+                        plan.process_io_parallel(
+                            pool,
+                            &InputBuffers::Buses(inputs),
+                            &mut OutputBuffers::Buses(outputs),
+                            block_events,
+                            frames,
+                        )
+                    } else {
+                        plan.process_io(inputs, outputs, frames, block_events)
+                    };
+                    result.map_err(NativeError::Io)
+                });
+            }
             if let Some(pool) = pool {
                 plan.process_parallel_with_events(
                     pool,
@@ -773,28 +884,15 @@ fn render_processor_to_writer(
     }
     processor.set_transport_sample(0);
 
-    let latency_trim = if config.compensate_pdc {
-        processor.latency_samples()
-    } else {
-        0
-    };
-    let tail = tail_mode(processor.plan(), config);
     let mut block_ramps: Vec<TimedAutomationRamp> = Vec::with_capacity(ramps.len());
     let result = render_blocks_to_writer(
         config,
         events,
-        latency_trim,
-        tail,
+        BouncePlan::new(processor.plan(), config),
         writer,
         progress,
-        |block_start, silence, left, right, block_events| {
+        |block_start, silence, bus, left, right, block_events| {
             let frames = left.len();
-            let block = AudioBlock {
-                main: Some([&silence[..frames], &silence[..frames]]),
-                sidechain: None,
-                output: [left, right],
-                events: block_events,
-            };
             block_ramps.clear();
             for ramp in ramps {
                 if let Some(sliced) = TimedAutomationRamp::slice_for_block(
@@ -810,6 +908,36 @@ fn render_processor_to_writer(
                     block_ramps.push(sliced);
                 }
             }
+            if let Some(bus) = bus {
+                return bus.render(left, right, |inputs, outputs| {
+                    if block_ramps.is_empty()
+                        && let Some(pool) = pool
+                    {
+                        processor.process_io_parallel(
+                            pool,
+                            &InputBuffers::Buses(inputs),
+                            &mut OutputBuffers::Buses(outputs),
+                            block_events,
+                            frames,
+                        )
+                    } else {
+                        processor.process_io_ramped_automation(
+                            inputs,
+                            outputs,
+                            frames,
+                            block_events,
+                            &block_ramps,
+                            AutomationRampResolution::SampleAccurate,
+                        )
+                    }
+                });
+            }
+            let block = AudioBlock {
+                main: Some([&silence[..frames], &silence[..frames]]),
+                sidechain: None,
+                output: [left, right],
+                events: block_events,
+            };
             let result = if !block_ramps.is_empty() {
                 processor.process_ramped_automation(
                     block,
@@ -841,20 +969,28 @@ fn render_processor_to_writer(
 fn render_blocks_to_writer<F>(
     config: &OfflineBounceConfig,
     events: &[TimelineMidiEvent],
-    latency_trim: usize,
-    tail: TailMode,
+    plan: BouncePlan,
     writer: &mut WavWriter,
     mut progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
     mut render_block: F,
 ) -> Result<RenderedSummary, OfflineBounceError>
 where
-    F: FnMut(u64, &[f32], &mut [f32], &mut [f32], &[TimedEvent]) -> Result<(), OfflineBounceError>,
+    F: FnMut(
+        u64,
+        &[f32],
+        Option<&DeclaredBus<'_>>,
+        &mut [f32],
+        &mut [f32],
+        &[TimedEvent],
+    ) -> Result<(), OfflineBounceError>,
 {
-    let tail_cap = match &tail {
+    let latency_trim = plan.latency_trim;
+    let tail = &plan.tail;
+    let tail_cap = match tail {
         TailMode::Fixed(frames) => *frames,
         TailMode::UntilSilent { cap, .. } => *cap,
     };
-    let min_tail_frames = match &tail {
+    let min_tail_frames = match tail {
         TailMode::Fixed(frames) => *frames,
         TailMode::UntilSilent {
             min_tail_frames, ..
@@ -863,13 +999,13 @@ where
     let fixed_tail = matches!(tail, TailMode::Fixed(_));
     let max_output_frames = config.duration_frames.saturating_add(tail_cap);
     let min_output_frames = config.duration_frames.saturating_add(min_tail_frames);
-    let threshold_linear = match &tail {
+    let threshold_linear = match tail {
         TailMode::UntilSilent {
             threshold_linear, ..
         } => *threshold_linear,
         TailMode::Fixed(_) => 0.0,
     };
-    let consecutive_silent_frames = match &tail {
+    let consecutive_silent_frames = match tail {
         TailMode::UntilSilent {
             consecutive_silent_frames,
             ..
@@ -881,6 +1017,19 @@ where
         StreamingPeakCache::new(usize::from(config.channels), config.peak_base_bin_frames)?;
     let block_capacity = config.block_frames;
     let silence = vec![0.0_f32; block_capacity];
+    // A render consists of full blocks and at most one partial block. Prepare
+    // both bus views once so no channel descriptors are allocated in the loop.
+    let last_frames = ((max_output_frames % block_capacity as u64) as usize
+        + latency_trim % block_capacity)
+        % block_capacity;
+    let mut full_lanes = Vec::new();
+    let mut last_lanes = Vec::new();
+    let full = plan.bind(&mut full_lanes, &silence)?;
+    let last = if last_frames == 0 {
+        None
+    } else {
+        plan.bind(&mut last_lanes, &silence[..last_frames])?
+    };
     let mut block_left = vec![0.0_f32; block_capacity];
     let mut block_right = vec![0.0_f32; block_capacity];
     let mut interleaved = Vec::with_capacity(block_capacity * usize::from(config.channels));
@@ -925,6 +1074,11 @@ where
         render_block(
             raw_position,
             &silence[..frames],
+            if frames == block_capacity {
+                full.as_ref()
+            } else {
+                last.as_ref()
+            },
             &mut block_left[..frames],
             &mut block_right[..frames],
             &event_buf,

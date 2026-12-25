@@ -639,3 +639,205 @@ fn duplex_io_midi_aligner_native_processor_and_stream_record_end_to_end() {
     );
     drop(worker);
 }
+
+#[test]
+fn declared_stereo_bounce_honors_output_bindings_and_timed_events() {
+    use manifold_native::offline_bounce::read_wav_interleaved;
+    use manifold_native::{AudioBus, InputBinding, IoLayout, OutputChannel};
+    let dir = TestDir::new("bound-output");
+    let mut ws = GraphWorkspace::new();
+    ws.add(7, "midi-input").unwrap();
+    ws.add(8, "voice-synth").unwrap();
+    ws.add(9, "gain").unwrap();
+    ws.connect(7, "out", 8, "midi").unwrap();
+    ws.connect(8, "out", 9, "audio").unwrap();
+    // Like a Device, bind the instrument itself and leave node 3 disconnected.
+    ws.set_io_layout(IoLayout {
+        version: 1,
+        inputs: vec![],
+        outputs: vec![AudioBus {
+            id: "main".into(),
+            name: "Main".into(),
+            channels: 2,
+            optional: false,
+        }],
+        input_bindings: vec![InputBinding {
+            node: 1,
+            channels: [None, None],
+        }],
+        output_bindings: vec![
+            None,
+            Some(OutputChannel {
+                node: 9,
+                port: 0,
+                channel: 0,
+            }),
+        ],
+    })
+    .unwrap();
+    let events = [TimelineMidiEvent {
+        sample: 77,
+        node: 7,
+        kind: EventKind::NoteOn {
+            channel: 0,
+            note: 52,
+            velocity: 105,
+        },
+    }];
+    let config = OfflineBounceConfig {
+        block_frames: 128,
+        duration_frames: 2061,
+        ..Default::default()
+    };
+    let mut processor = prepare_workspace(&ws, 128);
+    let path = dir.path("declared.wav");
+    OfflineRenderer::bounce_processor_to_wav(
+        &mut processor,
+        &config,
+        &events,
+        &[],
+        None,
+        &path,
+        None,
+    )
+    .unwrap();
+    let (_, _, pcm) = read_wav_interleaved(&path).unwrap();
+    assert_eq!(pcm.len(), 2 * 2061);
+    assert!(pcm[..2 * 77].iter().all(|&s| s == 0.));
+    assert!(pcm.iter().step_by(2).all(|&s| s == 0.));
+    assert!(pcm.iter().skip(1).step_by(2).any(|&s| s.abs() > 0.001));
+
+    let pool = AudioWorkerPool::new(2);
+    let mut other = prepare_workspace(&ws, 128);
+    OfflineRenderer::bounce_timed_events_to_wav(
+        other.plan_mut(),
+        &config,
+        &events,
+        Some(&pool),
+        &path,
+        None,
+    )
+    .unwrap();
+    assert_eq!(read_wav_interleaved(&path).unwrap().2, pcm);
+
+    let mono = OfflineBounceConfig {
+        channels: 1,
+        ..config.clone()
+    };
+    let mut summed = prepare_workspace(&ws, 128);
+    OfflineRenderer::bounce_processor_to_wav(
+        &mut summed,
+        &mono,
+        &events,
+        &[],
+        Some(&pool),
+        &path,
+        None,
+    )
+    .unwrap();
+    let (_, channels, downmix) = read_wav_interleaved(&path).unwrap();
+    assert_eq!(channels, 1);
+    assert!(
+        downmix
+            .iter()
+            .copied()
+            .eq(pcm.chunks_exact(2).map(|pair| 0.5 * pair[1]))
+    );
+
+    let ramp = TimelineAutomationRamp {
+        start_sample: 0,
+        end_sample: 2000,
+        id: graph_parameter_id(9, 0),
+        start_normalized: 0.,
+        end_normalized: 0.1,
+        curve: AutomationRampCurve::Linear,
+    };
+    let mut other = prepare_workspace(&ws, 128);
+    OfflineRenderer::bounce_processor_to_wav(
+        &mut other,
+        &config,
+        &events,
+        &[ramp],
+        Some(&pool),
+        &path,
+        None,
+    )
+    .unwrap();
+    let (_, _, faded) = read_wav_interleaved(&path).unwrap();
+    assert_ne!(faded, pcm);
+    assert!(faded.iter().step_by(2).all(|&s| s == 0.));
+    assert!(faded.iter().any(|s| s.abs() > 0.001));
+}
+
+#[test]
+fn declared_mono_bounce_preserves_level_and_rejects_ambiguous_layouts_up_front() {
+    use manifold_native::offline_bounce::read_wav_interleaved;
+    use manifold_native::{
+        AudioBus, InputBinding, InputChannel, IoLayout, OfflineBounceError, OutputChannel,
+    };
+
+    let dir = TestDir::new("mono-output");
+    let path = dir.path("mono.wav");
+    let mut ws = GraphWorkspace::new();
+    ws.add(7, "constant").unwrap();
+    ws.set_parameter(7, 0, 0.25).unwrap();
+    let bus = |name: &str, channels| AudioBus {
+        id: name.into(),
+        name: name.into(),
+        channels,
+        optional: false,
+    };
+    let mut io = IoLayout {
+        version: 1,
+        inputs: vec![
+            bus("source", 3),
+            AudioBus {
+                optional: true,
+                ..bus("key", 1)
+            },
+        ],
+        outputs: vec![bus("main", 1)],
+        input_bindings: vec![InputBinding {
+            node: 1,
+            channels: [
+                Some(InputChannel { bus: 0, channel: 2 }),
+                Some(InputChannel { bus: 1, channel: 0 }),
+            ],
+        }],
+        output_bindings: vec![Some(OutputChannel {
+            node: 7,
+            port: 0,
+            channel: 0,
+        })],
+    };
+    ws.set_io_layout(io.clone()).unwrap();
+    let mut config = OfflineBounceConfig {
+        block_frames: 128,
+        duration_frames: 257,
+        channels: 1,
+        ..Default::default()
+    };
+    let mut proc = prepare_workspace(&ws, 128);
+    OfflineRenderer::bounce_stereo_to_wav(proc.plan_mut(), &config, &[], &path, None).unwrap();
+    let (_, channels, pcm) = read_wav_interleaved(&path).unwrap();
+    assert_eq!(channels, 1);
+    assert_eq!(pcm, vec![0.25; 257]);
+
+    // No implicit mono duplication and no implicit selection of a main bus.
+    let original = fs::read(&path).unwrap();
+    config.channels = 2;
+    assert!(matches!(
+        OfflineRenderer::bounce_stereo_to_wav(proc.plan_mut(), &config, &[], &path, None),
+        Err(OfflineBounceError::InvalidConfig(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    io.outputs.push(bus("send", 1));
+    io.output_bindings.push(None);
+    ws.set_io_layout(io).unwrap();
+    let mut proc = prepare_workspace(&ws, 128);
+    assert!(matches!(
+        OfflineRenderer::bounce_processor_to_wav(&mut proc, &config, &[], &[], None, &path, None),
+        Err(OfflineBounceError::InvalidConfig(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
