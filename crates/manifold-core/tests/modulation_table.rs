@@ -644,3 +644,252 @@ fn voice_to_fx_reduction_and_idle_sleep_waking() {
         out_l[127]
     );
 }
+
+#[test]
+fn multi_route_distinct_domains_are_strictly_commutative() {
+    let make_plan = |first_max: f32, second_max: f32| {
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Constant { value: 0.125 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 1.0 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Output,
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::Constant { value: 1.0 },
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+            ],
+        };
+        let modulation = ModulationConfig {
+            sources: vec![ModSourceSpec {
+                slot: 0,
+                reduction: ModReduction::First,
+                bipolar: false,
+                lanes: vec![(10, 0)],
+            }],
+            routes: vec![
+                ModRouteSpec {
+                    slot: 0,
+                    active: true,
+                    bypass: false,
+                    bipolar: false,
+                    stereo: false,
+                    src_slot: 0,
+                    dst_node: 2,
+                    dst_param: 0,
+                    amount: 0.125,
+                    power: 0.0,
+                    scale: ModScale::Linear,
+                    min: 0.0,
+                    max: first_max,
+                    aux_src_slot: None,
+                    aux_amount: 1.0,
+                },
+                ModRouteSpec {
+                    slot: 1,
+                    active: true,
+                    bypass: false,
+                    bipolar: false,
+                    stereo: false,
+                    src_slot: 0,
+                    dst_node: 2,
+                    dst_param: 0,
+                    amount: 0.125,
+                    power: 0.0,
+                    scale: ModScale::Linear,
+                    min: 0.0,
+                    max: second_max,
+                    aux_src_slot: None,
+                    aux_amount: 1.0,
+                },
+            ],
+            telemetry_active: false,
+        };
+        graph
+            .compile_with_modulation(
+                48_000.0,
+                128,
+                false,
+                None,
+                &NodeRegistry::new(),
+                &modulation,
+            )
+            .unwrap()
+    };
+
+    let mut plan_ab = make_plan(2.0, 8.0);
+    let mut plan_ba = make_plan(8.0, 2.0);
+    let zeros = [0.0_f32; 128];
+    let mut l_ab = [0.0_f32; 128];
+    let mut r_ab = [0.0_f32; 128];
+    let mut l_ba = [0.0_f32; 128];
+    let mut r_ba = [0.0_f32; 128];
+    for _ in 0..30 {
+        plan_ab.process([&zeros, &zeros], [&mut l_ab, &mut r_ab]);
+        plan_ba.process([&zeros, &zeros], [&mut l_ba, &mut r_ba]);
+    }
+    // Base 1.0 + 0.125*(2-0) + 0.125*(8-0) = 2.25 regardless of route order (clamped to Gain max 4.0).
+    assert_eq!(plan_ab.mod_target_effective(2, 0), Some((2.25, 2.25)));
+    assert_eq!(plan_ba.mod_target_effective(2, 0), Some((2.25, 2.25)));
+    for i in 0..128 {
+        assert_eq!(
+            l_ab[i].to_bits(),
+            l_ba[i].to_bits(),
+            "route order mismatch at sample {i}: {} vs {}",
+            l_ab[i],
+            l_ba[i]
+        );
+    }
+}
+
+#[test]
+fn cv_latch_cadence_is_block_partition_and_mid_block_noop_invariant() {
+    let make_plan = || {
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Constant { value: 0.25 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 1.0 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Gain { gain: 1.0 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::Lfo {
+                        waveform: 0,
+                        rate: 19.0,
+                    },
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+            ],
+        };
+        let modulation = ModulationConfig {
+            sources: vec![ModSourceSpec {
+                slot: 0,
+                reduction: ModReduction::First,
+                bipolar: true,
+                lanes: vec![(10, 0)],
+            }],
+            routes: vec![ModRouteSpec {
+                slot: 0,
+                active: true,
+                bypass: false,
+                bipolar: true,
+                stereo: false,
+                src_slot: 0,
+                dst_node: 2,
+                dst_param: 0,
+                amount: 0.25,
+                power: 0.0,
+                scale: ModScale::Linear,
+                min: 0.0,
+                max: 2.0,
+                aux_src_slot: None,
+                aux_amount: 1.0,
+            }],
+            telemetry_active: false,
+        };
+        graph
+            .compile_with_modulation(
+                48_000.0,
+                256,
+                false,
+                None,
+                &NodeRegistry::new(),
+                &modulation,
+            )
+            .unwrap()
+    };
+
+    let total = 256;
+    let zeros = vec![0.0_f32; total];
+    let mut ref_l = vec![0.0_f32; total];
+    let mut ref_r = vec![0.0_f32; total];
+    let mut plan_ref = make_plan();
+    plan_ref.process([&zeros, &zeros], [&mut ref_l, &mut ref_r]);
+
+    // Split at frame 31 with an unrelated no-op gain=1.0 edit, plus irregular partitions.
+    let mut split_l = vec![0.0_f32; total];
+    let mut split_r = vec![0.0_f32; total];
+    let mut plan_split = make_plan();
+    let chunks = [31usize, 1, 17, 15, 63, 1, 128];
+    let mut pos = 0;
+    for (idx, &len) in chunks.iter().enumerate() {
+        plan_split.process(
+            [&zeros[pos..pos + len], &zeros[pos..pos + len]],
+            [&mut split_l[pos..pos + len], &mut split_r[pos..pos + len]],
+        );
+        if idx == 0 {
+            // Unrelated no-op edit at frame 31 must not shift the 32-sample CV latch grid.
+            assert!(plan_split.set_parameter(3, 0, 1.0));
+        }
+        pos += len;
+    }
+    assert_eq!(pos, total);
+
+    for i in 0..total {
+        assert_eq!(
+            ref_l[i].to_bits(),
+            split_l[i].to_bits(),
+            "partition/mid-block no-op mismatch at sample {i}: {} vs {}",
+            ref_l[i],
+            split_l[i]
+        );
+        assert_eq!(
+            ref_r[i].to_bits(),
+            split_r[i].to_bits(),
+            "partition/mid-block no-op mismatch R at sample {i}"
+        );
+    }
+}

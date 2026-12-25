@@ -2004,3 +2004,67 @@ fn idle_sleep_keeps_cv_modulated_linear_blend_and_mixer_branches_active() {
         "CV-modulated blend/mixer branch must stay awake and audible (peak={peak})"
     );
 }
+
+#[test]
+fn idle_sleep_never_leaks_aliased_scratch_from_sleeping_nodes() {
+    // Non-patchable `compile()` shares scratch slots across non-overlapping live ranges.
+    // Sleeping nodes must zero their scratch slot on EVERY sleeping block so upstream
+    // writes into an aliased slot never leak downstream.
+    let build = || {
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Svf,
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Delay { max_delay_ms: 20.0 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Gain { gain: 0.21 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::LinearBlend { mix: 0.0 },
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                edge(1, 2, 0),
+                edge(2, 3, 0),
+                edge(3, 4, 0),
+                edge(4, 5, 0),
+                edge(1, 5, 1),
+                edge(5, 6, 0),
+            ],
+        };
+        graph.compile(48_000.0, 128).unwrap()
+    };
+
+    let mut plan_off = build();
+    let mut plan_on = build();
+    plan_on.set_idle_sleep(true);
+
+    let input = [0.35_f32; 128];
+    let zeros = [0.0_f32; 128];
+    for blk in 0..64 {
+        let src = if blk < 8 { &zeros } else { &input };
+        let [out_off, _] = process(&mut plan_off, src, src);
+        let [out_on, _] = process(&mut plan_on, src, src);
+        for (i, (a, b)) in out_off.iter().zip(out_on.iter()).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "aliased scratch leak under idle_sleep at blk={blk} sample={i}: off={a} on={b}"
+            );
+        }
+    }
+}

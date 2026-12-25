@@ -154,6 +154,31 @@ unsafe fn write_cv_latch_outputs(
     }
 }
 
+#[inline]
+unsafe fn zero_sleeping_node_outputs(
+    span: &SpanContext<'_, '_, '_, '_>,
+    index: usize,
+    frames: usize,
+    max_frames: usize,
+) {
+    unsafe {
+        let node = &mut *span.nodes.add(index);
+        let slot = node.scratch_slot;
+        let buf = std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
+        buf[..frames].fill(0.0);
+        buf[max_frames..max_frames + frames].fill(0.0);
+        for extra in &mut node.additional_outputs {
+            extra[..frames].fill(0.0);
+            extra[max_frames..max_frames + frames].fill(0.0);
+        }
+        if !node.ambisonics_output.is_empty() {
+            let foa_len = (frames * crate::FOA_CHANNELS).min(node.ambisonics_output.len());
+            node.ambisonics_output[..foa_len].fill(0.0);
+        }
+        write_cv_latch_zero(span, index);
+    }
+}
+
 unsafe fn process_node_span<'a, 'b, 'c, 'd>(
     span: &SpanContext<'a, 'b, 'c, 'd>,
     index: usize,
@@ -170,22 +195,14 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
         }
         if span.idle_sleep {
             if !*span.demand_active.add(index) {
+                // Always zero the node's scratch slot because non-patchable `compile()`
+                // aliases scratch slots across non-overlapping live ranges.
+                zero_sleeping_node_outputs(span, index, frames, max_frames);
                 if !*span.node_sleeping.add(index) {
-                    let slot = (*nodes.add(index)).scratch_slot;
-                    let buf =
-                        std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
-                    buf[..frames].fill(0.0);
-                    buf[max_frames..max_frames + frames].fill(0.0);
-                    let node = &mut *nodes.add(index);
-                    for extra in &mut node.additional_outputs {
-                        extra[..frames].fill(0.0);
-                        extra[max_frames..max_frames + frames].fill(0.0);
-                    }
                     *span.node_sleeping.add(index) = true;
                     *span.node_output_silent.add(index) = true;
                     *span.node_silent_samples.add(index) = 0;
                 }
-                write_cv_latch_zero(span, index);
                 return;
             }
             if *span.node_sleeping.add(index) {
@@ -218,7 +235,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         && *span.node_silent_samples.add(index) >= tail
                     {
                         *span.node_sleeping.add(index) = true;
-                        write_cv_latch_zero(span, index);
+                        zero_sleeping_node_outputs(span, index, frames, max_frames);
                         return;
                     }
                     *span.node_silent_samples.add(index) =
@@ -245,20 +262,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 _ => false,
             };
             if sleeping {
-                let node = &mut *nodes.add(index);
-                let slot = node.scratch_slot;
-                let buf =
-                    std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
-                buf[..frames].fill(0.0);
-                buf[max_frames..max_frames + frames].fill(0.0);
-                for extra in &mut node.additional_outputs {
-                    extra[..frames].fill(0.0);
-                    extra[max_frames..max_frames + frames].fill(0.0);
-                }
-                if !node.ambisonics_output.is_empty() {
-                    let foa_len = (frames * crate::FOA_CHANNELS).min(node.ambisonics_output.len());
-                    node.ambisonics_output[..foa_len].fill(0.0);
-                }
+                zero_sleeping_node_outputs(span, index, frames, max_frames);
                 return;
             }
         }
@@ -370,16 +374,10 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         std::slice::from_raw_parts(span.mod_targets, span.mod_target_count);
                     for t in targets {
                         if t.dst_idx == index && t.dst_param == id {
-                            let eff_l = apply_mod_value(value, t.sum_l, t.scale, t.min, t.max);
+                            let (eff_l, eff_r) = t.apply_onto(value);
                             if t.has_stereo && current.kernel.supports_stereo_params() {
-                                let eff_r = apply_mod_value(value, t.sum_r, t.scale, t.min, t.max);
                                 current.kernel.set_parameter_stereo(id, eff_l, eff_r);
                             } else {
-                                let eff_r = if t.has_stereo {
-                                    apply_mod_value(value, t.sum_r, t.scale, t.min, t.max)
-                                } else {
-                                    eff_l
-                                };
                                 current.kernel.set_parameter(
                                     id,
                                     if t.has_stereo {
@@ -1443,10 +1441,12 @@ impl ExecutionPlan {
         let Some(index) = self.find_node(node) else {
             return false;
         };
-        if value.is_finite()
-            && let Some(slot) = self.nodes[index].parameter_port_slot(parameter)
-        {
-            self.nodes[index].parameter_ports[slot].1 = value;
+        if value.is_finite() {
+            if let Some(slot) = self.nodes[index].parameter_port_slot(parameter) {
+                self.nodes[index].parameter_ports[slot].1 = value;
+            }
+            self.modulation
+                .on_target_base_changed(index, parameter, value);
         }
         if let Kernel::MidiTranspose(effect) = &mut self.nodes[index].kernel {
             if parameter != 0 || !value.is_finite() {
@@ -1886,11 +1886,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
-                position + CONTROL_SUB_BLOCK
-            } else {
-                frames
-            };
+            let max_step = self.next_sub_block_end(position, frames);
             let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span(
@@ -2035,11 +2031,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
-                position + CONTROL_SUB_BLOCK
-            } else {
-                frames
-            };
+            let max_step = self.next_sub_block_end(position, frames);
             let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span_parallel(
@@ -2548,6 +2540,17 @@ impl ExecutionPlan {
     }
 
     // Internal DSP span dispatcher carrying explicit input and block-relative MIDI offsets.
+    #[inline]
+    pub(super) fn next_sub_block_end(&self, position: usize, frames: usize) -> usize {
+        if self.modulation.has_active_routes() {
+            position + self.modulation.sub_block_remaining()
+        } else if self.has_modulated_nodes {
+            position + CONTROL_SUB_BLOCK
+        } else {
+            frames
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_audio_span(
         &mut self,
@@ -2638,7 +2641,7 @@ impl ExecutionPlan {
         if self.idle_sleep {
             self.compute_demand_active();
         }
-        self.modulation.apply_sub_block(&mut self.nodes);
+        self.modulation.apply_if_needed(&mut self.nodes);
         let node_count = self.nodes.len();
         if let Some(pool) = pool {
             let transport_span = self.compute_span_for_frames(frames);
@@ -2685,7 +2688,7 @@ impl ExecutionPlan {
                 midi_offset,
             );
         }
-        self.modulation.swap_cv_latches();
+        self.modulation.advance_frames(frames);
         for bus in &mut self.feedback_buses {
             if !bus.has_written {
                 for i in 0..frames {

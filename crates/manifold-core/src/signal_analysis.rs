@@ -106,11 +106,13 @@ impl SignalAnalysis {
     }
 
     fn lag_range(&self) -> (usize, usize) {
-        let low = self.params[2].min(self.params[3]);
-        let high = self.params[2].max(self.params[3]);
-        let min_lag = ((self.sample_rate / high).floor() as usize).max(2);
-        let max_lag = ((self.sample_rate / low).ceil() as usize).min(WINDOW);
-        (min_lag, max_lag.max(min_lag + 1))
+        let low = self.params[2].min(self.params[3]).max(1.0);
+        let high = self.params[2].max(self.params[3]).max(low);
+        let max_allowed = WINDOW.saturating_sub(1);
+        let min_lag =
+            ((self.sample_rate / high).floor() as usize).clamp(2, max_allowed.saturating_sub(1));
+        let max_lag = ((self.sample_rate / low).ceil() as usize).clamp(min_lag + 1, max_allowed);
+        (min_lag, max_lag)
     }
 
     fn start_scan(&mut self) {
@@ -280,5 +282,20 @@ mod tests {
             analysis.process_sample([0.0, 0.0]);
         }
         assert!(analysis.last().peak < 1e-3);
+    }
+
+    #[test]
+    fn low_max_pitch_at_high_sample_rate_never_underflows() {
+        for sr in [22_050.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut analysis = SignalAnalysis::new(sr, [20.0, 100.0, 20.0, 100.0]);
+            for n in 0..4096 {
+                let x = 0.4 * (TAU * 60.0 * n as f64 / sr as f64).sin() as f32;
+                let out = analysis.process_sample([x, x]);
+                assert!(out.rms.is_finite());
+                assert!(out.peak.is_finite());
+                assert!(out.pitch.is_finite());
+                assert!(out.clarity.is_finite());
+            }
+        }
     }
 }

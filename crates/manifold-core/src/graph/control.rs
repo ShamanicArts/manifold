@@ -114,11 +114,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
-                position + CONTROL_SUB_BLOCK
-            } else {
-                frames
-            };
+            let max_step = self.next_sub_block_end(position, frames);
             let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span(
@@ -171,11 +167,7 @@ impl ExecutionPlan {
                     deadline.saturating_sub(self.frame_clock).min(frames as u64) as usize
                 })
                 .max(position);
-            let max_step = if self.has_modulated_nodes || self.modulation.has_active_routes() {
-                position + CONTROL_SUB_BLOCK
-            } else {
-                frames
-            };
+            let max_step = self.next_sub_block_end(position, frames);
             let at = external.min(internal).min(max_step).min(frames);
             if at > position {
                 self.render_audio_span_parallel(

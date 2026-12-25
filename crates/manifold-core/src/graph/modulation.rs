@@ -12,7 +12,7 @@
 
 use manifold_node::{NodeId, graph_cmd};
 
-use super::CompiledNode;
+use super::{CONTROL_SUB_BLOCK, CompiledNode};
 
 pub const MAX_MOD_SOURCES: usize = 128;
 pub const MAX_MOD_SOURCE_LANES: usize = 16;
@@ -32,7 +32,8 @@ pub enum ModReduction {
     /// Single lane (or lane 0).
     #[default]
     First = 0,
-    /// Last non-zero / most active lane (falls back to lane 0).
+    /// Highest-indexed non-zero lane (`|v| > 1e-6`), falling back to lane 0
+    /// (not chronological voice-age order).
     Last = 1,
     /// Lane with greatest absolute magnitude (preserves sign).
     MaxAbs = 2,
@@ -327,14 +328,53 @@ pub(super) struct CompiledModTarget {
     pub(super) dst_node_id: NodeId,
     pub(super) dst_param: u32,
     pub(super) dst_param_slot: Option<usize>,
-    pub(super) scale: ModScale,
+    /// Authored base value fallback when `dst_param_slot` is `None`.
+    pub(super) base_fallback: f32,
     pub(super) min: f32,
     pub(super) max: f32,
     pub(super) has_stereo: bool,
-    pub(super) sum_l: f32,
-    pub(super) sum_r: f32,
+    pub(super) has_log: bool,
+    pub(super) sum_lin_l: f32,
+    pub(super) sum_lin_r: f32,
+    pub(super) sum_log_l: f32,
+    pub(super) sum_log_r: f32,
     pub(super) eff_l: f32,
     pub(super) eff_r: f32,
+}
+
+impl CompiledModTarget {
+    #[inline]
+    pub(super) fn apply_onto(&self, base: f32) -> (f32, f32) {
+        let eff_l = combine_mod_value(
+            base,
+            self.sum_lin_l,
+            self.sum_log_l,
+            self.has_log,
+            self.min,
+            self.max,
+        );
+        let eff_r = if self.has_stereo {
+            combine_mod_value(
+                base,
+                self.sum_lin_r,
+                self.sum_log_r,
+                self.has_log,
+                self.min,
+                self.max,
+            )
+        } else {
+            eff_l
+        };
+        (eff_l, eff_r)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PrevModTarget {
+    dst_idx: usize,
+    dst_param: u32,
+    dst_param_slot: Option<usize>,
+    base_fallback: f32,
 }
 
 pub(super) struct ModulationTable {
@@ -350,8 +390,10 @@ pub(super) struct ModulationTable {
     active_route_count: usize,
     targets: Box<[CompiledModTarget]>,
     target_count: usize,
-    prev_targets: Box<[(usize, u32, Option<usize>)]>,
+    prev_targets: Box<[PrevModTarget]>,
     prev_target_count: usize,
+    sub_block_remaining: usize,
+    needs_apply: bool,
     pub(super) telemetry_active: bool,
 }
 
@@ -379,10 +421,36 @@ impl ModulationTable {
             active_route_count: 0,
             targets: vec![CompiledModTarget::default(); MAX_MOD_TARGETS].into_boxed_slice(),
             target_count: 0,
-            prev_targets: vec![(0, 0, None); MAX_MOD_TARGETS].into_boxed_slice(),
+            prev_targets: vec![PrevModTarget::default(); MAX_MOD_TARGETS].into_boxed_slice(),
             prev_target_count: 0,
+            sub_block_remaining: CONTROL_SUB_BLOCK,
+            needs_apply: true,
             telemetry_active: false,
         }
+    }
+
+    #[inline]
+    pub(super) fn sub_block_remaining(&self) -> usize {
+        self.sub_block_remaining.max(1)
+    }
+
+    /// Record an authored base parameter edit from `ExecutionPlan::set_parameter`.
+    /// Returns `true` when the edited parameter is an active modulation target.
+    #[inline]
+    pub(super) fn on_target_base_changed(
+        &mut self,
+        dst_idx: usize,
+        dst_param: u32,
+        value: f32,
+    ) -> bool {
+        for t in &mut self.targets[..self.target_count] {
+            if t.dst_idx == dst_idx && t.dst_param == dst_param {
+                t.base_fallback = value;
+                self.needs_apply = true;
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn has_active_routes(&self) -> bool {
@@ -500,6 +568,7 @@ impl ModulationTable {
             lanes: compiled_lanes,
         };
         self.recompute_source_slot_count();
+        self.needs_apply = true;
         true
     }
 
@@ -509,6 +578,7 @@ impl ModulationTable {
         }
         self.source_values.fill(0.0);
         self.source_slot_count = 0;
+        self.needs_apply = true;
     }
 
     /// Install or update a modulation route slot (`0..MAX_MOD_ROUTES`) and restore any
@@ -712,9 +782,21 @@ impl ModulationTable {
         }
     }
 
+    /// Apply modulation only at exact 32-sample latch boundaries or after a
+    /// target base/route edit, keeping unrelated mid-block splits bit-exact.
+    #[inline]
+    pub(super) fn apply_if_needed(&mut self, nodes: &mut [CompiledNode]) {
+        if !self.needs_apply {
+            return;
+        }
+        self.apply_sub_block(nodes);
+        self.needs_apply = false;
+    }
+
     /// Evaluate all registered source values from `cv_latch_prev`, accumulate active
     /// modulation routes onto each target's unmodulated base value, and push modulated
-    /// mono/stereo parameters to target kernels. Strictly zero heap allocations.
+    /// mono/stereo parameters to target kernels. Strictly zero heap allocations and
+    /// strictly commutative across route order even when routes use distinct domains.
     pub(super) fn apply_sub_block(&mut self, nodes: &mut [CompiledNode]) {
         // 1. Reduce every registered modulation source slot from `cv_latch_prev`.
         for s in 0..self.source_slot_count {
@@ -733,11 +815,15 @@ impl ModulationTable {
 
         // 2. Zero target accumulators.
         for t in &mut self.targets[..self.target_count] {
-            t.sum_l = 0.0;
-            t.sum_r = 0.0;
+            t.sum_lin_l = 0.0;
+            t.sum_lin_r = 0.0;
+            t.sum_log_l = 0.0;
+            t.sum_log_r = 0.0;
+            t.has_log = false;
         }
 
-        // 3. Accumulate every active non-bypassed route into its target slot.
+        // 3. Accumulate every active non-bypassed route into its target slot using
+        //    each route's own `(scale, min, max)` so route ordering is strictly commutative.
         for &route_idx in &self.active_route_indices[..self.active_route_count] {
             let route = &self.routes[route_idx as usize];
             let src = &self.sources[route.src_slot];
@@ -756,12 +842,32 @@ impl ModulationTable {
                 depth *= (aux_val * route.aux_amount).clamp(-4.0, 4.0);
             }
             let delta = shaped * depth;
+            if !delta.is_finite() {
+                continue;
+            }
+            let lo = route.min.min(route.max);
+            let hi = route.min.max(route.max);
             let t = &mut self.targets[route.target_idx as usize];
-            t.sum_l += delta;
-            if route.stereo {
-                t.sum_r -= delta;
-            } else {
-                t.sum_r += delta;
+            match route.scale {
+                ModScale::Log if lo > 0.0 && hi > lo => {
+                    let log_step = delta.clamp(-4.0, 4.0) * (hi / lo).ln();
+                    t.sum_log_l += log_step;
+                    if route.stereo {
+                        t.sum_log_r -= log_step;
+                    } else {
+                        t.sum_log_r += log_step;
+                    }
+                    t.has_log = true;
+                }
+                _ => {
+                    let lin_step = delta * (hi - lo);
+                    t.sum_lin_l += lin_step;
+                    if route.stereo {
+                        t.sum_lin_r -= lin_step;
+                    } else {
+                        t.sum_lin_r += lin_step;
+                    }
+                }
             }
         }
 
@@ -771,14 +877,9 @@ impl ModulationTable {
             let base = if let Some(slot) = t.dst_param_slot {
                 node.parameter_ports[slot].1
             } else {
-                node.kernel.target_parameter(t.dst_param).unwrap_or(0.0)
+                t.base_fallback
             };
-            let eff_l = apply_mod_value(base, t.sum_l, t.scale, t.min, t.max);
-            let eff_r = if t.has_stereo {
-                apply_mod_value(base, t.sum_r, t.scale, t.min, t.max)
-            } else {
-                eff_l
-            };
+            let (eff_l, eff_r) = t.apply_onto(base);
             t.eff_l = eff_l;
             t.eff_r = eff_r;
             if t.has_stereo && node.kernel.supports_stereo_params() {
@@ -796,24 +897,41 @@ impl ModulationTable {
         }
     }
 
+    /// Advance the fixed 32-sample CV latch clock by `frames` and swap latches
+    /// strictly on exact `CONTROL_SUB_BLOCK` boundaries.
     #[inline]
-    pub(super) fn swap_cv_latches(&mut self) {
+    pub(super) fn advance_frames(&mut self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        if frames < self.sub_block_remaining {
+            self.sub_block_remaining -= frames;
+            return;
+        }
         std::mem::swap(&mut self.cv_latch_prev, &mut self.cv_latch_next);
+        let rem = (frames - self.sub_block_remaining) % CONTROL_SUB_BLOCK;
+        self.sub_block_remaining = CONTROL_SUB_BLOCK - rem;
+        self.needs_apply = true;
     }
 
     pub(super) fn reset_processing(&mut self, nodes: &mut [CompiledNode]) {
         self.cv_latch_prev.fill(0.0);
         self.cv_latch_next.fill(0.0);
         self.source_values.fill(0.0);
+        self.sub_block_remaining = CONTROL_SUB_BLOCK;
+        self.needs_apply = true;
         for t in &mut self.targets[..self.target_count] {
             let node = &mut nodes[t.dst_idx];
             let base = if let Some(slot) = t.dst_param_slot {
                 node.parameter_ports[slot].1
             } else {
-                node.kernel.target_parameter(t.dst_param).unwrap_or(0.0)
+                t.base_fallback
             };
-            t.sum_l = 0.0;
-            t.sum_r = 0.0;
+            t.sum_lin_l = 0.0;
+            t.sum_lin_r = 0.0;
+            t.sum_log_l = 0.0;
+            t.sum_log_r = 0.0;
+            t.has_log = false;
             t.eff_l = base;
             t.eff_r = base;
             if node.kernel.supports_stereo_params() {
@@ -912,11 +1030,17 @@ impl ModulationTable {
     }
 
     fn rebuild_active_lists_and_restore(&mut self, nodes: &mut [CompiledNode]) {
-        // Snapshot previous active targets so we can restore any removed/bypassed ones.
+        // Snapshot previous active targets so we can restore any removed/bypassed ones
+        // and preserve authored `base_fallback` across route rebuilds.
         self.prev_target_count = self.target_count;
         for i in 0..self.target_count {
             let t = &self.targets[i];
-            self.prev_targets[i] = (t.dst_idx, t.dst_param, t.dst_param_slot);
+            self.prev_targets[i] = PrevModTarget {
+                dst_idx: t.dst_idx,
+                dst_param: t.dst_param,
+                dst_param_slot: t.dst_param_slot,
+                base_fallback: t.base_fallback,
+            };
         }
 
         self.active_route_count = 0;
@@ -932,6 +1056,8 @@ impl ModulationTable {
                 let t = &mut self.targets[t_idx];
                 if t.dst_idx == r.dst_idx && t.dst_param == r.dst_param {
                     t.has_stereo |= r.stereo;
+                    t.min = t.min.min(r.min);
+                    t.max = t.max.max(r.max);
                     found_t = Some(t_idx);
                     break;
                 }
@@ -940,8 +1066,14 @@ impl ModulationTable {
                 idx
             } else if self.target_count < MAX_MOD_TARGETS {
                 let idx = self.target_count;
+                let prev_base = self.prev_targets[..self.prev_target_count]
+                    .iter()
+                    .find(|p| p.dst_idx == r.dst_idx && p.dst_param == r.dst_param)
+                    .map(|p| p.base_fallback);
                 let base = if let Some(slot) = r.dst_param_slot {
                     nodes[r.dst_idx].parameter_ports[slot].1
+                } else if let Some(prev) = prev_base {
+                    prev
                 } else {
                     nodes[r.dst_idx]
                         .kernel
@@ -953,12 +1085,15 @@ impl ModulationTable {
                     dst_node_id: r.dst_node_id,
                     dst_param: r.dst_param,
                     dst_param_slot: r.dst_param_slot,
-                    scale: r.scale,
+                    base_fallback: base,
                     min: r.min,
                     max: r.max,
                     has_stereo: r.stereo,
-                    sum_l: 0.0,
-                    sum_r: 0.0,
+                    has_log: false,
+                    sum_lin_l: 0.0,
+                    sum_lin_r: 0.0,
+                    sum_log_l: 0.0,
+                    sum_log_r: 0.0,
                     eff_l: base,
                     eff_r: base,
                 };
@@ -974,24 +1109,25 @@ impl ModulationTable {
 
         // Restore unmodulated base value for any target that lost all active routes.
         for i in 0..self.prev_target_count {
-            let (dst_idx, dst_param, dst_param_slot) = self.prev_targets[i];
+            let prev = self.prev_targets[i];
             let still_active = self.targets[..self.target_count]
                 .iter()
-                .any(|t| t.dst_idx == dst_idx && t.dst_param == dst_param);
-            if !still_active && dst_idx < nodes.len() {
-                let node = &mut nodes[dst_idx];
-                let base = if let Some(slot) = dst_param_slot {
+                .any(|t| t.dst_idx == prev.dst_idx && t.dst_param == prev.dst_param);
+            if !still_active && prev.dst_idx < nodes.len() {
+                let node = &mut nodes[prev.dst_idx];
+                let base = if let Some(slot) = prev.dst_param_slot {
                     node.parameter_ports[slot].1
                 } else {
-                    node.kernel.target_parameter(dst_param).unwrap_or(0.0)
+                    prev.base_fallback
                 };
                 if node.kernel.supports_stereo_params() {
-                    node.kernel.set_parameter_stereo(dst_param, base, base);
+                    node.kernel.set_parameter_stereo(prev.dst_param, base, base);
                 } else {
-                    node.kernel.set_parameter(dst_param, base);
+                    node.kernel.set_parameter(prev.dst_param, base);
                 }
             }
         }
+        self.needs_apply = true;
     }
 }
 
@@ -1081,6 +1217,29 @@ pub fn shape_source(raw: f32, src_bipolar: bool, route_bipolar: bool, power: f32
     } else {
         x.signum() * mag.powf(exp)
     }
+}
+
+#[inline]
+fn combine_mod_value(
+    base: f32,
+    sum_lin: f32,
+    sum_log: f32,
+    has_log: bool,
+    min: f32,
+    max: f32,
+) -> f32 {
+    let lo = min.min(max);
+    let hi = min.max(max);
+    if !base.is_finite() || !sum_lin.is_finite() || !sum_log.is_finite() {
+        return lo;
+    }
+    let scaled_base = if has_log {
+        let clamped_log = sum_log.clamp(-32.0, 32.0);
+        base.clamp(lo, hi) * clamped_log.exp()
+    } else {
+        base
+    };
+    (scaled_base + sum_lin).clamp(lo, hi)
 }
 
 /// Apply accumulated normalized modulation `delta` onto `base` in either Linear or Log domain.
