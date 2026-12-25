@@ -280,6 +280,13 @@ fn os_delay_base(os_factor: u8) -> f64 {
 const DECIM_STAGE1_SIDE: usize = 15;
 const DECIM_STAGE2_SIDE: usize = 7;
 const DECIM_ATTENUATION_DB: f64 = 110.0;
+/// Exact integer host-rate latency of `OscDecimator2x` (`29 / 2 = 14.5` -> 15 samples).
+const DECIM2_LATENCY: usize = DECIM_STAGE1_SIDE;
+/// Exact integer host-rate latency of `OscDecimator4x` (`(58 + 13) / 4 = 17.75` -> 18 samples).
+const DECIM4_LATENCY: usize =
+    (2 * (2 * DECIM_STAGE1_SIDE - 1) + (2 * DECIM_STAGE2_SIDE - 1)).div_ceil(4);
+/// Crossfade duration (in host-rate samples) when effective unison voice count changes mid-note.
+const UNISON_XFADE_SAMPLES: usize = 96;
 
 fn decim_bessel_i0(x: f64) -> f64 {
     let quarter_x_squared = 0.25 * x * x;
@@ -400,6 +407,10 @@ struct OscDecimator2x {
 }
 
 impl OscDecimator2x {
+    const fn latency_samples() -> usize {
+        DECIM2_LATENCY
+    }
+
     fn new() -> Self {
         let _ = decim_taps();
         Self {
@@ -458,6 +469,10 @@ struct OscDecimator4x {
 }
 
 impl OscDecimator4x {
+    const fn latency_samples() -> usize {
+        DECIM4_LATENCY
+    }
+
     fn new() -> Self {
         let _ = decim_taps();
         Self {
@@ -1675,6 +1690,16 @@ pub struct WavetableOsc {
     dc_r: f32,
     dc_x: [f32; 2],
     dc_y: [f32; 2],
+    quality_tier: u8,
+    pm_seen: bool,
+    min_os_factor: u8,
+    // Click-free unison voice-count ramp state (zero overhead in steady state, ramp_rem == 0).
+    ramp_rem: usize,
+    ramp_active_unison: usize,
+    ramp_gain_l: [f32; MAX_UNISON],
+    ramp_gain_r: [f32; MAX_UNISON],
+    ramp_step_l: [f32; MAX_UNISON],
+    ramp_step_r: [f32; MAX_UNISON],
     // Persistent block-rate unison & mipmap caches (PC-060a):
     // retained across 32-sample sub-blocks and recomputed only on parameter change.
     unison_cache_valid: bool,
@@ -1864,6 +1889,15 @@ impl WavetableOsc {
             dc_r,
             dc_x: [0.0; 2],
             dc_y: [0.0; 2],
+            quality_tier: 0,
+            pm_seen: false,
+            min_os_factor: 1,
+            ramp_rem: 0,
+            ramp_active_unison: 0,
+            ramp_gain_l: [0.0; MAX_UNISON],
+            ramp_gain_r: [0.0; MAX_UNISON],
+            ramp_step_l: [0.0; MAX_UNISON],
+            ramp_step_r: [0.0; MAX_UNISON],
             unison_cache_valid: false,
             cached_unison: 0,
             cached_unison_stack: 0,
@@ -2032,6 +2066,59 @@ impl WavetableOsc {
         self.target.get(id as usize).copied()
     }
 
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Affects only zero-PDC-jump levers (unison cap & spectral hop cadence); never alters latency.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
+    }
+
+    /// Enforce a minimum oversampling factor (`1`, `2`, or `4`) so stereo-split L/R
+    /// instances stay identically phase- and latency-aligned.
+    #[inline]
+    pub fn set_min_os_factor(&mut self, factor: u8) {
+        self.min_os_factor = match factor {
+            4.. => 4,
+            2 | 3 => 2,
+            _ => 1,
+        };
+    }
+
+    /// Resolve the active oversampling factor (`1`, `2`, or `4`) for the current parameters
+    /// and PM connection state, completely invariant across `QualityTier`.
+    #[inline]
+    pub fn resolve_os_factor(&self, has_pm: bool) -> u8 {
+        let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
+        let is_am_mode = warp_mode == WARP_MODE_AM;
+        let phase_warp_active = warp_mode != 0
+            && !is_am_mode
+            && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4);
+        let am_active =
+            is_am_mode && has_pm && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4);
+        let pm_active = !is_am_mode && has_pm && (self.pm_index > 1e-4 || self.target[9] > 1e-4);
+        let natural: u8 = if (phase_warp_active && matches!(warp_mode, 2 | 6))
+            || (pm_active && (self.pm_index > 0.25 || self.target[9] > 0.25))
+        {
+            4
+        } else if phase_warp_active || am_active || pm_active {
+            2
+        } else {
+            1
+        };
+        natural.max(self.min_os_factor)
+    }
+
+    /// Exact integer host-rate PDC latency in samples for the active oversampling decimator
+    /// (`0` at 1×, `15` at 2×, `18` at 4×). Always invariant across `QualityTier`.
+    #[inline]
+    pub fn latency_samples(&self) -> usize {
+        match self.resolve_os_factor(self.pm_seen) {
+            1 => 0,
+            2 => OscDecimator2x::latency_samples(),
+            _ => OscDecimator4x::latency_samples(),
+        }
+    }
+
     pub fn reset(&mut self) {
         self.freq_hz = self.target[1];
         self.table_pos = self.target[2];
@@ -2050,6 +2137,14 @@ impl WavetableOsc {
         self.last_os_factor = 1;
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
+        self.pm_seen = false;
+        self.min_os_factor = 1;
+        self.ramp_rem = 0;
+        self.ramp_active_unison = 0;
+        self.ramp_gain_l = [0.0; MAX_UNISON];
+        self.ramp_gain_r = [0.0; MAX_UNISON];
+        self.ramp_step_l = [0.0; MAX_UNISON];
+        self.ramp_step_r = [0.0; MAX_UNISON];
         self.invalidate_caches();
         self.seed_phases();
     }
@@ -2076,6 +2171,15 @@ impl WavetableOsc {
         self.last_os_factor = previous.last_os_factor;
         self.dc_x = previous.dc_x;
         self.dc_y = previous.dc_y;
+        self.quality_tier = previous.quality_tier;
+        self.pm_seen = previous.pm_seen;
+        self.min_os_factor = previous.min_os_factor;
+        self.ramp_rem = previous.ramp_rem;
+        self.ramp_active_unison = previous.ramp_active_unison;
+        self.ramp_gain_l = previous.ramp_gain_l;
+        self.ramp_gain_r = previous.ramp_gain_r;
+        self.ramp_step_l = previous.ramp_step_l;
+        self.ramp_step_r = previous.ramp_step_r;
         self.invalidate_caches();
         true
     }
@@ -2128,7 +2232,13 @@ impl WavetableOsc {
             || (self.spectral.last_table_pos - self.table_pos).abs() > 1e-4
             || (self.spectral.last_amount - self.spectral_amount).abs() > 1e-4;
 
-        let min_hop = ((self.sample_rate * (256.0 / 48_000.0)).round() as usize).clamp(256, 2048);
+        let hop_floor = match self.quality_tier {
+            1 => 384,
+            2.. => 512,
+            _ => 256,
+        };
+        let min_hop = ((self.sample_rate * (hop_floor as f32 / 48_000.0)).round() as usize)
+            .clamp(hop_floor, 2048);
         if !structural_dirty
             && (!mod_dirty
                 || self.spectral.xfade_rem > 0
@@ -2507,9 +2617,15 @@ impl WavetableOsc {
 
         let table_idx = (self.target[0].round() as usize).min(NUM_TABLES - 1);
         let warp_mode = (self.target[3].round() as usize).min(NUM_WARP_MODES - 1);
-        let unison = (self.target[5].round() as usize).clamp(1, MAX_UNISON);
+        let authored_unison = (self.target[5].round() as usize).clamp(1, MAX_UNISON);
+        let eff_unison = match self.quality_tier {
+            1 => authored_unison.min(8),
+            2.. => authored_unison.min(4),
+            _ => authored_unison,
+        };
         let unison_stack = (self.target[12].round() as usize).min(NUM_UNISON_STACK_MODES - 1);
         let spectral_mode = (self.target[14].round() as usize).min(NUM_SPECTRAL_MODES - 1);
+        self.pm_seen = pm.is_some();
 
         let inv_sr = 1.0 / f64::from(self.sample_rate);
         let inv_tau = 1.0 / TAU;
@@ -2544,23 +2660,41 @@ impl WavetableOsc {
 
         // Recompute unison ratios & L/R gains ONLY when unison inputs actually change (PC-060a).
         let unison_dirty = !self.unison_cache_valid
-            || self.cached_unison != unison
+            || self.cached_unison != eff_unison
             || self.cached_unison_stack != unison_stack
             || (self.cached_detune_cents - self.detune_cents).abs() > 1e-4
             || (self.cached_spread - self.spread).abs() > 1e-5
             || (self.cached_unison_blend - self.unison_blend).abs() > 1e-5;
         if unison_dirty {
-            let (ratios, gains_l, gains_r) = compute_unison_voices(
-                unison,
+            let prev_active = if self.ramp_rem > 0 {
+                self.ramp_active_unison
+            } else if self.unison_cache_valid {
+                self.cached_unison
+            } else {
+                0
+            };
+            let unison_count_changed = self.unison_cache_valid && self.cached_unison != eff_unison;
+            let old_ratios = self.voice_ratio;
+            if unison_count_changed && self.ramp_rem == 0 {
+                self.ramp_gain_l = self.voice_gain_l;
+                self.ramp_gain_r = self.voice_gain_r;
+            }
+            let (mut ratios, gains_l, gains_r) = compute_unison_voices(
+                eff_unison,
                 self.detune_cents,
                 self.spread,
                 self.unison_blend,
                 unison_stack,
             );
+            if unison_count_changed && prev_active > eff_unison {
+                // Keep fading-out voices on their previous pitch ratios while they fade to 0.
+                ratios[eff_unison..prev_active]
+                    .copy_from_slice(&old_ratios[eff_unison..prev_active]);
+            }
             self.voice_ratio = ratios;
             self.voice_gain_l = gains_l;
             self.voice_gain_r = gains_r;
-            self.cached_unison = unison;
+            self.cached_unison = eff_unison;
             self.cached_unison_stack = unison_stack;
             self.cached_detune_cents = self.detune_cents;
             self.cached_spread = self.spread;
@@ -2568,7 +2702,36 @@ impl WavetableOsc {
             self.unison_cache_valid = true;
             self.last_freq_key = -1.0;
             self.last_mip_key = -1.0;
+            if unison_count_changed {
+                let active = prev_active.max(eff_unison);
+                let inv_n = 1.0 / UNISON_XFADE_SAMPLES as f32;
+                for v in 0..active {
+                    self.ramp_step_l[v] = (self.voice_gain_l[v] - self.ramp_gain_l[v]) * inv_n;
+                    self.ramp_step_r[v] = (self.voice_gain_r[v] - self.ramp_gain_r[v]) * inv_n;
+                }
+                for v in active..MAX_UNISON {
+                    self.ramp_gain_l[v] = 0.0;
+                    self.ramp_gain_r[v] = 0.0;
+                    self.ramp_step_l[v] = 0.0;
+                    self.ramp_step_r[v] = 0.0;
+                }
+                self.ramp_active_unison = active;
+                self.ramp_rem = UNISON_XFADE_SAMPLES;
+            } else if self.ramp_rem > 0 {
+                let active = self.ramp_active_unison.max(eff_unison);
+                let inv_n = 1.0 / self.ramp_rem as f32;
+                for v in 0..active {
+                    self.ramp_step_l[v] = (self.voice_gain_l[v] - self.ramp_gain_l[v]) * inv_n;
+                    self.ramp_step_r[v] = (self.voice_gain_r[v] - self.ramp_gain_r[v]) * inv_n;
+                }
+                self.ramp_active_unison = active;
+            }
         }
+        let eval_unison = if self.ramp_rem > 0 {
+            self.ramp_active_unison.max(eff_unison)
+        } else {
+            eff_unison
+        };
 
         let max_vf = self.sample_rate * 0.45;
         // Zero-cost silent oscillator fast path: when muted (`level == 0`), skip
@@ -2585,13 +2748,15 @@ impl WavetableOsc {
             self.table_pos += (self.target[2] - self.table_pos) * bs;
             self.warp += (self.target[4] - self.warp) * bs;
             self.pm_index += (self.target[9] - self.pm_index) * bs;
+            self.ramp_rem = 0;
+            self.ramp_active_unison = eff_unison;
             let base_f = self.freq_hz;
             let dt_block = frames as f64 * inv_sr;
             for (phase, &ratio) in self
                 .phases
                 .iter_mut()
                 .zip(self.voice_ratio.iter())
-                .take(unison)
+                .take(eff_unison)
             {
                 let vf = (base_f * ratio).clamp(10.0, max_vf);
                 *phase = manifold_node::dsp_math::wrap_unit_f64(*phase + f64::from(vf) * dt_block);
@@ -2613,22 +2778,11 @@ impl WavetableOsc {
         }
 
         let is_am_mode = warp_mode == WARP_MODE_AM;
-        let phase_warp_active = warp_mode != 0
-            && !is_am_mode
-            && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4);
         let am_active =
             is_am_mode && pm.is_some() && (self.warp.abs() > 1e-4 || self.target[4].abs() > 1e-4);
         let pm_active =
             !is_am_mode && pm.is_some() && (self.pm_index > 1e-4 || self.target[9] > 1e-4);
-        let os_factor: u8 = if (phase_warp_active && matches!(warp_mode, 2 | 6))
-            || (pm_active && (self.pm_index > 0.25 || self.target[9] > 0.25))
-        {
-            4
-        } else if phase_warp_active || am_active || pm_active {
-            2
-        } else {
-            1
-        };
+        let os_factor = self.resolve_os_factor(pm.is_some());
         if spectral_mode == 0 {
             self.spectral.valid = false;
             self.spectral.xfade_rem = 0;
@@ -2640,7 +2794,7 @@ impl WavetableOsc {
                 warp_mode,
                 os_factor,
                 &ratios,
-                unison,
+                eval_unison,
                 frames,
             );
         }
@@ -2652,7 +2806,7 @@ impl WavetableOsc {
                 spectral_mode,
                 old_os,
                 os_factor,
-                unison,
+                eval_unison,
                 warp_mode,
                 pm_active,
                 am_active,
@@ -2684,7 +2838,7 @@ impl WavetableOsc {
             self.refresh_freq_and_mip_cache(
                 self.freq_hz,
                 warp_stretch,
-                unison,
+                eval_unison,
                 max_vf,
                 inv_eval_sr,
                 table_over_sr,
@@ -2713,7 +2867,7 @@ impl WavetableOsc {
                 let base_f = self.freq_hz;
                 if (base_f - self.last_freq_key).abs() > base_f * 1e-5 {
                     self.last_freq_key = base_f;
-                    for v in 0..unison {
+                    for v in 0..eval_unison {
                         let vf = (base_f * self.voice_ratio[v]).clamp(10.0, max_vf);
                         let inc = f64::from(vf) * inv_eval_sr;
                         self.voice_inc[v] = inc;
@@ -2724,7 +2878,7 @@ impl WavetableOsc {
                 if (mip_key - self.last_mip_key).abs() > mip_key * 0.01 {
                     self.last_mip_key = mip_key;
                     let mut uniform = true;
-                    for v in 0..unison {
+                    for v in 0..eval_unison {
                         let vf = (base_f * self.voice_ratio[v]).clamp(10.0, max_vf);
                         let cycles_per_table = (vf * warp_stretch) * table_over_sr;
                         let mip_f = (cycles_per_table * 2.0)
@@ -2749,6 +2903,23 @@ impl WavetableOsc {
                 }
                 frames_idx = resolve_frame_indices(frame_count, self.table_pos);
             }
+
+            let (step_unison, active_gain_l, active_gain_r) = if self.ramp_rem > 0 {
+                let n = self.ramp_active_unison;
+                for v in 0..n {
+                    self.ramp_gain_l[v] += self.ramp_step_l[v];
+                    self.ramp_gain_r[v] += self.ramp_step_r[v];
+                }
+                self.ramp_rem -= 1;
+                if self.ramp_rem == 0 {
+                    self.ramp_gain_l = self.voice_gain_l;
+                    self.ramp_gain_r = self.voice_gain_r;
+                    self.ramp_active_unison = eff_unison;
+                }
+                (n, &self.ramp_gain_l, &self.ramp_gain_r)
+            } else {
+                (eff_unison, &self.voice_gain_l, &self.voice_gain_r)
+            };
 
             let (pm_l, pm_r) = match pm {
                 Some([a, b]) => (
@@ -2785,7 +2956,7 @@ impl WavetableOsc {
                         spectral_mix,
                         frame_count,
                         frames_idx,
-                        unison,
+                        step_unison,
                         0,
                         0.0,
                         false,
@@ -2803,18 +2974,18 @@ impl WavetableOsc {
                     self.prev_am = am_cur;
                     if SINGLE_CH {
                         let gains = if ch == 0 {
-                            &self.voice_gain_l
+                            active_gain_l
                         } else {
-                            &self.voice_gain_r
+                            active_gain_r
                         };
-                        let d = dot_mono(&samples, gains, unison) * gain;
+                        let d = dot_mono(&samples, gains, step_unison) * gain;
                         let y = d - self.dc_x[ch] + dc_r * self.dc_y[ch];
                         self.dc_x[ch] = d;
                         self.dc_y[ch] = y;
                         out_l[i] = y;
                     } else {
                         let (acc_l, acc_r) =
-                            dot_stereo(&samples, &self.voice_gain_l, &self.voice_gain_r, unison);
+                            dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                         let dl = acc_l * gain;
                         let dr = acc_r * gain;
                         let yl = dl - self.dc_x[0] + dc_r * self.dc_y[0];
@@ -2834,9 +3005,9 @@ impl WavetableOsc {
                     self.prev_am = am_cur;
                     if SINGLE_CH {
                         let gains = if ch == 0 {
-                            &self.voice_gain_l
+                            active_gain_l
                         } else {
-                            &self.voice_gain_r
+                            active_gain_r
                         };
                         let mut sub = [0.0f32; 2];
                         if am_active {
@@ -2850,7 +3021,7 @@ impl WavetableOsc {
                                     spectral_mix,
                                     frame_count,
                                     frames_idx,
-                                    unison,
+                                    step_unison,
                                     warp_mode,
                                     self.warp,
                                     pm_active,
@@ -2865,7 +3036,7 @@ impl WavetableOsc {
                                     &mut samples,
                                 );
                                 let m = am_mod_gain(self.warp, am_start[ch] + am_delta[ch] * frac);
-                                *slot = dot_mono(&samples, gains, unison) * gain * m;
+                                *slot = dot_mono(&samples, gains, step_unison) * gain * m;
                             }
                         } else {
                             for (step, slot) in sub.iter_mut().enumerate() {
@@ -2877,7 +3048,7 @@ impl WavetableOsc {
                                     spectral_mix,
                                     frame_count,
                                     frames_idx,
-                                    unison,
+                                    step_unison,
                                     warp_mode,
                                     self.warp,
                                     pm_active,
@@ -2891,7 +3062,7 @@ impl WavetableOsc {
                                     self.uniform_mip,
                                     &mut samples,
                                 );
-                                *slot = dot_mono(&samples, gains, unison) * gain;
+                                *slot = dot_mono(&samples, gains, step_unison) * gain;
                             }
                         }
                         let d = self.decimator2.process_channel(ch, sub[0], sub[1]);
@@ -2912,7 +3083,7 @@ impl WavetableOsc {
                                     spectral_mix,
                                     frame_count,
                                     frames_idx,
-                                    unison,
+                                    step_unison,
                                     warp_mode,
                                     self.warp,
                                     pm_active,
@@ -2926,12 +3097,8 @@ impl WavetableOsc {
                                     self.uniform_mip,
                                     &mut samples,
                                 );
-                                let (acc_l, acc_r) = dot_stereo(
-                                    &samples,
-                                    &self.voice_gain_l,
-                                    &self.voice_gain_r,
-                                    unison,
-                                );
+                                let (acc_l, acc_r) =
+                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 let ml = am_mod_gain(self.warp, am_start[0] + am_delta[0] * frac);
                                 let mr = am_mod_gain(self.warp, am_start[1] + am_delta[1] * frac);
                                 *slot = [acc_l * gain * ml, acc_r * gain * mr];
@@ -2946,7 +3113,7 @@ impl WavetableOsc {
                                     spectral_mix,
                                     frame_count,
                                     frames_idx,
-                                    unison,
+                                    step_unison,
                                     warp_mode,
                                     self.warp,
                                     pm_active,
@@ -2960,12 +3127,8 @@ impl WavetableOsc {
                                     self.uniform_mip,
                                     &mut samples,
                                 );
-                                let (acc_l, acc_r) = dot_stereo(
-                                    &samples,
-                                    &self.voice_gain_l,
-                                    &self.voice_gain_r,
-                                    unison,
-                                );
+                                let (acc_l, acc_r) =
+                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 *slot = [acc_l * gain, acc_r * gain];
                             }
                         }
@@ -2982,38 +3145,70 @@ impl WavetableOsc {
                     let pm_start = self.prev_pm;
                     let pm_delta = pm_mono - pm_start;
                     self.prev_pm = pm_mono;
+                    let am_start = self.prev_am;
+                    let am_delta = [am_cur[0] - am_start[0], am_cur[1] - am_start[1]];
                     self.prev_am = am_cur;
                     if SINGLE_CH {
                         let gains = if ch == 0 {
-                            &self.voice_gain_l
+                            active_gain_l
                         } else {
-                            &self.voice_gain_r
+                            active_gain_r
                         };
                         let mut sub = [0.0f32; 4];
-                        for (step, slot) in sub.iter_mut().enumerate() {
-                            let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
-                            eval_substep_samples(
-                                wt,
-                                &self.spectral,
-                                use_spectral,
-                                spectral_mix,
-                                frame_count,
-                                frames_idx,
-                                unison,
-                                warp_mode,
-                                self.warp,
-                                pm_active,
-                                pm_sub,
-                                &mut self.phases,
-                                &self.voice_inc,
-                                &self.voice_dt,
-                                &self.voice_m0,
-                                &self.voice_m1,
-                                &self.voice_mfrac,
-                                self.uniform_mip,
-                                &mut samples,
-                            );
-                            *slot = dot_mono(&samples, gains, unison) * gain;
+                        if am_active {
+                            for (step, slot) in sub.iter_mut().enumerate() {
+                                let frac = (step + 1) as f32 * 0.25;
+                                let pm_sub = pm_start + pm_delta * frac;
+                                eval_substep_samples(
+                                    wt,
+                                    &self.spectral,
+                                    use_spectral,
+                                    spectral_mix,
+                                    frame_count,
+                                    frames_idx,
+                                    step_unison,
+                                    warp_mode,
+                                    self.warp,
+                                    pm_active,
+                                    pm_sub,
+                                    &mut self.phases,
+                                    &self.voice_inc,
+                                    &self.voice_dt,
+                                    &self.voice_m0,
+                                    &self.voice_m1,
+                                    &self.voice_mfrac,
+                                    self.uniform_mip,
+                                    &mut samples,
+                                );
+                                let m = am_mod_gain(self.warp, am_start[ch] + am_delta[ch] * frac);
+                                *slot = dot_mono(&samples, gains, step_unison) * gain * m;
+                            }
+                        } else {
+                            for (step, slot) in sub.iter_mut().enumerate() {
+                                let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
+                                eval_substep_samples(
+                                    wt,
+                                    &self.spectral,
+                                    use_spectral,
+                                    spectral_mix,
+                                    frame_count,
+                                    frames_idx,
+                                    step_unison,
+                                    warp_mode,
+                                    self.warp,
+                                    pm_active,
+                                    pm_sub,
+                                    &mut self.phases,
+                                    &self.voice_inc,
+                                    &self.voice_dt,
+                                    &self.voice_m0,
+                                    &self.voice_m1,
+                                    &self.voice_mfrac,
+                                    self.uniform_mip,
+                                    &mut samples,
+                                );
+                                *slot = dot_mono(&samples, gains, step_unison) * gain;
+                            }
                         }
                         let d = self.decimator4.process_channel(ch, sub);
                         let y = d - self.dc_x[ch] + dc_r * self.dc_y[ch];
@@ -3022,36 +3217,65 @@ impl WavetableOsc {
                         out_l[i] = y;
                     } else {
                         let mut sub = [[0.0f32; 2]; 4];
-                        for (step, slot) in sub.iter_mut().enumerate() {
-                            let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
-                            eval_substep_samples(
-                                wt,
-                                &self.spectral,
-                                use_spectral,
-                                spectral_mix,
-                                frame_count,
-                                frames_idx,
-                                unison,
-                                warp_mode,
-                                self.warp,
-                                pm_active,
-                                pm_sub,
-                                &mut self.phases,
-                                &self.voice_inc,
-                                &self.voice_dt,
-                                &self.voice_m0,
-                                &self.voice_m1,
-                                &self.voice_mfrac,
-                                self.uniform_mip,
-                                &mut samples,
-                            );
-                            let (acc_l, acc_r) = dot_stereo(
-                                &samples,
-                                &self.voice_gain_l,
-                                &self.voice_gain_r,
-                                unison,
-                            );
-                            *slot = [acc_l * gain, acc_r * gain];
+                        if am_active {
+                            for (step, slot) in sub.iter_mut().enumerate() {
+                                let frac = (step + 1) as f32 * 0.25;
+                                let pm_sub = pm_start + pm_delta * frac;
+                                eval_substep_samples(
+                                    wt,
+                                    &self.spectral,
+                                    use_spectral,
+                                    spectral_mix,
+                                    frame_count,
+                                    frames_idx,
+                                    step_unison,
+                                    warp_mode,
+                                    self.warp,
+                                    pm_active,
+                                    pm_sub,
+                                    &mut self.phases,
+                                    &self.voice_inc,
+                                    &self.voice_dt,
+                                    &self.voice_m0,
+                                    &self.voice_m1,
+                                    &self.voice_mfrac,
+                                    self.uniform_mip,
+                                    &mut samples,
+                                );
+                                let (acc_l, acc_r) =
+                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
+                                let ml = am_mod_gain(self.warp, am_start[0] + am_delta[0] * frac);
+                                let mr = am_mod_gain(self.warp, am_start[1] + am_delta[1] * frac);
+                                *slot = [acc_l * gain * ml, acc_r * gain * mr];
+                            }
+                        } else {
+                            for (step, slot) in sub.iter_mut().enumerate() {
+                                let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
+                                eval_substep_samples(
+                                    wt,
+                                    &self.spectral,
+                                    use_spectral,
+                                    spectral_mix,
+                                    frame_count,
+                                    frames_idx,
+                                    step_unison,
+                                    warp_mode,
+                                    self.warp,
+                                    pm_active,
+                                    pm_sub,
+                                    &mut self.phases,
+                                    &self.voice_inc,
+                                    &self.voice_dt,
+                                    &self.voice_m0,
+                                    &self.voice_m1,
+                                    &self.voice_mfrac,
+                                    self.uniform_mip,
+                                    &mut samples,
+                                );
+                                let (acc_l, acc_r) =
+                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
+                                *slot = [acc_l * gain, acc_r * gain];
+                            }
                         }
                         let [dl, dr] = self.decimator4.process(sub);
                         let yl = dl - self.dc_x[0] + dc_r * self.dc_y[0];
@@ -4500,6 +4724,198 @@ mod tests {
             assert!(
                 diff_l < 1e-6 && diff_r < 1e-6,
                 "PC-059b process_channel mismatch (wm={wm}, unison={unison}, sm={sm}): diff_l={diff_l}, diff_r={diff_r}"
+            );
+        }
+    }
+
+    #[test]
+    fn pc063d_decimator_impulse_delay_matches_reported_latency() {
+        // Measure exact host-rate impulse peak through OscDecimator2x and OscDecimator4x.
+        let mut d2 = OscDecimator2x::new();
+        let mut peak2_idx = 0usize;
+        let mut peak2_val = 0.0f32;
+        for n in 0..40 {
+            let s = if n == 0 { 1.0 } else { 0.0 };
+            let [y, _] = d2.process([[s, s], [s, s]]);
+            if y.abs() > peak2_val {
+                peak2_val = y.abs();
+                peak2_idx = n;
+            }
+        }
+        assert_eq!(peak2_idx, OscDecimator2x::latency_samples());
+        assert_eq!(OscDecimator2x::latency_samples(), 15);
+
+        let mut d4 = OscDecimator4x::new();
+        let mut peak4_idx = 0usize;
+        let mut peak4_val = 0.0f32;
+        for n in 0..48 {
+            let s = if n == 0 { 1.0 } else { 0.0 };
+            let [y, _] = d4.process([[s, s], [s, s], [s, s], [s, s]]);
+            if y.abs() > peak4_val {
+                peak4_val = y.abs();
+                peak4_idx = n;
+            }
+        }
+        assert_eq!(peak4_idx, OscDecimator4x::latency_samples());
+        assert_eq!(OscDecimator4x::latency_samples(), 18);
+
+        let mut osc = WavetableOsc::new(48_000.0, DEFAULTS);
+        assert_eq!(osc.latency_samples(), 0); // 1x plain
+        assert!(osc.set_parameter(3, 1.0)); // Bend
+        assert!(osc.set_parameter(4, 0.5));
+        assert_eq!(osc.latency_samples(), 15); // 2x
+        assert!(osc.set_parameter(3, 2.0)); // Sync
+        assert_eq!(osc.latency_samples(), 18); // 4x
+    }
+
+    #[test]
+    fn pc064_wavetable_quality_tier_unison_cap_gain_match_spectral_hop_and_click_free_switch() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0;
+        init[1] = 440.0;
+        init[2] = 0.5; // Saw
+        init[5] = 16.0; // 16-voice unison
+        init[6] = 50.0; // 50 cents detune so all 16 voices beat through full cycles in 1 s
+        init[7] = 0.85; // wide stereo spread
+        init[8] = 1.0; // full phase scatter so steady-state unison voices are uncorrelated
+        init[10] = 0.8;
+
+        // 1. Studio (0) is bit-identical to default; Live (1) caps to 8; Eco (2) caps to 4;
+        //    equal-power gain norm stays unit-power, RMS loudness matches, and stereo width survives.
+        let mut osc_default = WavetableOsc::new(sr, init);
+        let mut osc_studio = WavetableOsc::new(sr, init);
+        let mut osc_live = WavetableOsc::new(sr, init);
+        let mut osc_eco = WavetableOsc::new(sr, init);
+        osc_studio.set_quality_tier(0);
+        osc_live.set_quality_tier(1);
+        osc_eco.set_quality_tier(2);
+
+        let n = 48_000usize;
+        let (mut dl, mut dr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut sl, mut sr_b) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut ll, mut lr) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let (mut el, mut er) = (vec![0.0f32; n], vec![0.0f32; n]);
+        osc_default.process_planar(None, [&mut dl, &mut dr]);
+        osc_studio.process_planar(None, [&mut sl, &mut sr_b]);
+        osc_live.process_planar(None, [&mut ll, &mut lr]);
+        osc_eco.process_planar(None, [&mut el, &mut er]);
+
+        assert_eq!(dl, sl, "Studio tier must be bit-identical to default L");
+        assert_eq!(dr, sr_b, "Studio tier must be bit-identical to default R");
+        assert_eq!(osc_studio.cached_unison, 16);
+        assert_eq!(osc_live.cached_unison, 8);
+        assert_eq!(osc_eco.cached_unison, 4);
+        assert_eq!(osc_eco.target_parameter(5), Some(16.0));
+        for (label, osc) in [
+            ("studio", &osc_studio),
+            ("live", &osc_live),
+            ("eco", &osc_eco),
+        ] {
+            let pow_l: f32 = osc
+                .voice_gain_l
+                .iter()
+                .take(osc.cached_unison)
+                .map(|g| g * g)
+                .sum();
+            let pow_r: f32 = osc
+                .voice_gain_r
+                .iter()
+                .take(osc.cached_unison)
+                .map(|g| g * g)
+                .sum();
+            assert!(
+                (pow_l - 1.0).abs() < 1e-5 && (pow_r - 1.0).abs() < 1e-5,
+                "{label}: unison power norm mismatch (L={pow_l}, R={pow_r})"
+            );
+        }
+
+        let rms_s = stereo_rms(&sl[2048..], &sr_b[2048..]);
+        let rms_l = stereo_rms(&ll[2048..], &lr[2048..]);
+        let rms_e = stereo_rms(&el[2048..], &er[2048..]);
+        assert!(
+            (rms_l / rms_s - 1.0).abs() < 0.2 && (rms_e / rms_s - 1.0).abs() < 0.2,
+            "RMS mismatch across quality tiers: studio={rms_s:.4}, live={rms_l:.4}, eco={rms_e:.4}"
+        );
+        assert!(
+            stereo_diff_rms(&ll[2048..], &lr[2048..]) > 0.05
+                && stereo_diff_rms(&el[2048..], &er[2048..]) > 0.05,
+            "Stereo spread lost in Live/Eco"
+        );
+
+        // 2. Spectral hop cadence floor: Live >= 384, Eco >= 512.
+        let mut spec_init = DEFAULTS;
+        spec_init[1] = 220.0;
+        spec_init[10] = 0.8;
+        spec_init[14] = 7.0; // LowPass spectral mode
+        spec_init[15] = 0.2;
+        for (tier, expected_floor) in [(1u8, 384usize), (2u8, 512usize)] {
+            let mut osc = WavetableOsc::new(sr, spec_init);
+            osc.set_quality_tier(tier);
+            let (mut bl, mut br) = ([0.0f32; 64], [0.0f32; 64]);
+            osc.process_planar(None, [&mut bl, &mut br]);
+            // Advance less than expected_floor while modulating spectralAmount: no rebuild yet.
+            let mut rebuilt_early = false;
+            for step in 1..(expected_floor / 64) {
+                let _ = osc.set_parameter(15, 0.2 + step as f32 * 0.08);
+                let prev_buf = osc.spectral.active_buf;
+                osc.process_planar(None, [&mut bl, &mut br]);
+                if osc.spectral.active_buf != prev_buf {
+                    rebuilt_early = true;
+                }
+            }
+            assert!(
+                !rebuilt_early,
+                "tier {tier} rebuilt spectral frame before {expected_floor}-sample hop floor"
+            );
+            // Cross the hop floor -> must rebuild cleanly.
+            let prev_buf = osc.spectral.active_buf;
+            let _ = osc.set_parameter(15, 0.9);
+            for _ in 0..4 {
+                osc.process_planar(None, [&mut bl, &mut br]);
+            }
+            assert_ne!(
+                osc.spectral.active_buf, prev_buf,
+                "tier {tier} failed to rebuild spectral frame after hop floor"
+            );
+        }
+
+        // 3. Mid-note tier switches (Studio -> Live -> Eco -> Live -> Studio) across 1x, 2x, 4x:
+        //    zero NaNs, constant latency, smooth click-free transitions.
+        for (wm, warp, expected_lat) in [(0.0f32, 0.0f32, 0usize), (1.0, 0.5, 15), (2.0, 0.5, 18)] {
+            let mut sw_init = init;
+            sw_init[3] = wm;
+            sw_init[4] = warp;
+            let mut osc = WavetableOsc::new(sr, sw_init);
+            let mut prev_l = 0.0f32;
+            let mut prev_r = 0.0f32;
+            let mut baseline_step = 0.0f32;
+            let mut switch_step = 0.0f32;
+            let tiers = [0u8, 0, 1, 1, 2, 2, 1, 1, 0, 0];
+            let (mut bl, mut br) = ([0.0f32; 128], [0.0f32; 128]);
+            for (idx, &tier) in tiers.iter().enumerate() {
+                osc.set_quality_tier(tier);
+                assert_eq!(osc.latency_samples(), expected_lat);
+                osc.process_planar(None, [&mut bl, &mut br]);
+                assert_eq!(osc.latency_samples(), expected_lat);
+                for i in 0..128 {
+                    assert!(bl[i].is_finite() && br[i].is_finite());
+                    if idx == 1 {
+                        baseline_step = baseline_step
+                            .max((bl[i] - prev_l).abs())
+                            .max((br[i] - prev_r).abs());
+                    } else if idx > 1 && i < 4 {
+                        switch_step = switch_step
+                            .max((bl[i] - prev_l).abs())
+                            .max((br[i] - prev_r).abs());
+                    }
+                    prev_l = bl[i];
+                    prev_r = br[i];
+                }
+            }
+            assert!(
+                switch_step <= (baseline_step * 2.2).max(0.25),
+                "wm={wm}: click on mid-note quality tier switch (switch_step={switch_step:.4}, baseline={baseline_step:.4})"
             );
         }
     }

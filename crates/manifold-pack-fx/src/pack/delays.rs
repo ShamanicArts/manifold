@@ -468,6 +468,7 @@ pub fn mod_delay_factory() -> ModDelayFactory {
 struct TimeShaperNode(crate::time_shaper::TimeShaper, u32);
 impl CustomNode for TimeShaperNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.0.apply_host_transport(ctx.transport());
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
@@ -636,4 +637,260 @@ pub fn multiband_split_factory() -> MultibandSplitFactory {
             param(1, "highHz", 800.0_f32, 12000.0_f32, 2800.0_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod time_shaper_transport_tests {
+    use super::*;
+    use manifold_node::{MAX_CUSTOM_PORTS, SignalKind, TransportState};
+
+    fn run_time_shaper(
+        node: &mut dyn CustomNode,
+        sr: f32,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        transport: TransportState,
+    ) {
+        let frames = in_l.len();
+        let mut in_sigs = [SignalKind::Control; MAX_CUSTOM_PORTS];
+        in_sigs[0] = SignalKind::Audio;
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let zero = [0.0f32; 1];
+        let mut in_left: [&[f32]; MAX_CUSTOM_PORTS] = [&zero; MAX_CUSTOM_PORTS];
+        let mut in_right: [&[f32]; MAX_CUSTOM_PORTS] = [&zero; MAX_CUSTOM_PORTS];
+        in_left[0] = in_l;
+        in_right[0] = in_r;
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, sr, frames, 1, in_sigs, in_left, in_right, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        )
+        .with_transport(transport);
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn pc063d_time_shaper_locks_to_transport_tempo_and_ppq_and_falls_back_when_invalid() {
+        let sr = 48_000.0f32;
+        let factory = time_shaper_factory();
+
+        // 1. Tempo + PPQ lock matches an equivalent manual-tempo node and is partition-invariant
+        //    across beat/bar boundaries in both HalfTime (mode 2) and Reverse (mode 3).
+        for mode in [2.0f32, 3.0f32] {
+            let mut synced_whole = factory
+                .prepare(&CustomNodeConfig::default(), sr, 24_000)
+                .unwrap();
+            let mut synced_split = factory
+                .prepare(&CustomNodeConfig::default(), sr, 256)
+                .unwrap();
+            let mut manual_180 = factory
+                .prepare(&CustomNodeConfig::default(), sr, 24_000)
+                .unwrap();
+            let mut manual_120 = factory
+                .prepare(&CustomNodeConfig::default(), sr, 24_000)
+                .unwrap();
+
+            for n in [
+                &mut synced_whole,
+                &mut synced_split,
+                &mut manual_180,
+                &mut manual_120,
+            ] {
+                assert!(n.set_parameter(0, mode)); // HalfTime / Reverse
+                assert!(n.set_parameter(1, 120.0)); // Manual fallback tempo = 120 BPM
+                assert!(n.set_parameter(2, 0.5)); // 0.5-beat window
+                assert!(n.set_parameter(6, 1.0)); // 100% wet
+            }
+            assert!(manual_180.set_parameter(1, 180.0));
+
+            let total = 20_480usize;
+            let input: Vec<f32> = (0..total)
+                .map(|i| {
+                    let f = 180.0 + (i as f32 / total as f32) * 520.0;
+                    (std::f32::consts::TAU * f * i as f32 / sr).sin() * 0.5
+                })
+                .collect();
+
+            // Start synced nodes at bar 1 beat 3.75 so processing crosses the bar boundary (4.0).
+            let start_ppq = 3.75f64;
+            let host_bpm = 180.0f64;
+            let tr_start = TransportState {
+                playing: true,
+                tempo_bpm: host_bpm,
+                ppq_position: start_ppq,
+                bar_start_ppq: 0.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                valid: true,
+            };
+
+            let (mut whole_l, mut whole_r) = (vec![0.0f32; total], vec![0.0f32; total]);
+            run_time_shaper(
+                synced_whole.as_mut(),
+                sr,
+                &input,
+                &input,
+                &mut whole_l,
+                &mut whole_r,
+                tr_start,
+            );
+
+            let (mut split_l, mut split_r) = (vec![0.0f32; total], vec![0.0f32; total]);
+            let beat_samples = (60.0 / host_bpm) * f64::from(sr);
+            let block = 256usize;
+            for offset in (0..total).step_by(block) {
+                let tr = TransportState {
+                    ppq_position: start_ppq + (offset as f64 / beat_samples),
+                    ..tr_start
+                };
+                run_time_shaper(
+                    synced_split.as_mut(),
+                    sr,
+                    &input[offset..offset + block],
+                    &input[offset..offset + block],
+                    &mut split_l[offset..offset + block],
+                    &mut split_r[offset..offset + block],
+                    tr,
+                );
+            }
+
+            let part_err = whole_l
+                .iter()
+                .zip(&split_l)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                part_err < 1e-5,
+                "mode {mode}: TimeShaper transport sync diverged across block partitions & bar boundary (err={part_err})"
+            );
+
+            // Synced node starting at ppq=4.0 (bar downbeat, phase 0.0) at 180 BPM must match
+            // manual 180 BPM and differ clearly from manual 120 BPM.
+            synced_whole.reset();
+            let tr_bar = TransportState {
+                ppq_position: 4.0,
+                bar_start_ppq: 4.0,
+                ..tr_start
+            };
+            run_time_shaper(
+                synced_whole.as_mut(),
+                sr,
+                &input,
+                &input,
+                &mut whole_l,
+                &mut whole_r,
+                tr_bar,
+            );
+            let (mut m180_l, mut m180_r) = (vec![0.0f32; total], vec![0.0f32; total]);
+            run_time_shaper(
+                manual_180.as_mut(),
+                sr,
+                &input,
+                &input,
+                &mut m180_l,
+                &mut m180_r,
+                TransportState::inactive(),
+            );
+            let (mut m120_l, mut m120_r) = (vec![0.0f32; total], vec![0.0f32; total]);
+            run_time_shaper(
+                manual_120.as_mut(),
+                sr,
+                &input,
+                &input,
+                &mut m120_l,
+                &mut m120_r,
+                TransportState::inactive(),
+            );
+            let err_vs_180 = whole_l
+                .iter()
+                .zip(&m180_l)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            let diff_vs_120 = whole_l[10_000..]
+                .iter()
+                .zip(&m120_l[10_000..])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                err_vs_180 < 1e-5,
+                "mode {mode}: synced 180 BPM at ppq=4.0 must match manual 180 BPM (err={err_vs_180})"
+            );
+            assert!(
+                diff_vs_120 > 0.05,
+                "mode {mode}: synced 180 BPM did not override manual 120 BPM (diff={diff_vs_120})"
+            );
+            // Manual tempo parameter target must never be clobbered by host transport.
+            assert_eq!(synced_whole.parameter_target(1), Some(120.0));
+        }
+
+        // 2. When transport transitions from valid -> invalid, TimeShaper falls back to manual tempo.
+        let mut fallback = factory
+            .prepare(&CustomNodeConfig::default(), sr, 4096)
+            .unwrap();
+        let mut ref_manual = factory
+            .prepare(&CustomNodeConfig::default(), sr, 4096)
+            .unwrap();
+        for n in [&mut fallback, &mut ref_manual] {
+            assert!(n.set_parameter(0, 0.0)); // TimeCurve
+            assert!(n.set_parameter(1, 90.0)); // Manual 90 BPM
+            assert!(n.set_parameter(2, 1.0));
+            assert!(n.set_parameter(3, 0.5)); // 0.5 window delay
+            assert!(n.set_parameter(6, 1.0));
+        }
+        let chirp: Vec<f32> = (0..4096)
+            .map(|i| (std::f32::consts::TAU * (150.0 + i as f32 * 0.08) * i as f32 / sr).sin())
+            .collect();
+        let (mut fl, mut fr) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        let (mut rl, mut rr) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        // First block with valid 240 BPM transport (short window), then reset & run invalid transport.
+        run_time_shaper(
+            fallback.as_mut(),
+            sr,
+            &chirp,
+            &chirp,
+            &mut fl,
+            &mut fr,
+            TransportState {
+                playing: true,
+                tempo_bpm: 240.0,
+                ppq_position: 0.0,
+                bar_start_ppq: 0.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                valid: true,
+            },
+        );
+        // Now drop transport.valid -> false and settle back to manual 90 BPM.
+        for _ in 0..8 {
+            run_time_shaper(
+                fallback.as_mut(),
+                sr,
+                &chirp,
+                &chirp,
+                &mut fl,
+                &mut fr,
+                TransportState::inactive(),
+            );
+            run_time_shaper(
+                ref_manual.as_mut(),
+                sr,
+                &chirp,
+                &chirp,
+                &mut rl,
+                &mut rr,
+                TransportState::inactive(),
+            );
+        }
+        let fallback_err = fl[2048..]
+            .iter()
+            .zip(&rl[2048..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            fallback_err < 1e-3,
+            "TimeShaper failed to fall back to manual 90 BPM when !transport.valid (err={fallback_err})"
+        );
+    }
 }

@@ -72,11 +72,14 @@ struct WavetableOscNode {
 }
 impl CustomNode for WavetableOscNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tier = ctx.quality_tier();
         let pm = ctx.input_audio(0);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
         if !self.stereo_split_active {
+            self.inner.set_min_os_factor(1);
+            self.inner.set_quality_tier(tier);
             self.inner.process_planar(pm, output);
             return;
         }
@@ -86,6 +89,17 @@ impl CustomNode for WavetableOscNode {
         if n == 0 {
             return;
         }
+        self.inner.set_min_os_factor(1);
+        self.inner_r.set_min_os_factor(1);
+        let has_pm = pm.is_some();
+        let shared_os = self
+            .inner
+            .resolve_os_factor(has_pm)
+            .max(self.inner_r.resolve_os_factor(has_pm));
+        self.inner.set_min_os_factor(shared_os);
+        self.inner_r.set_min_os_factor(shared_os);
+        self.inner.set_quality_tier(tier);
+        self.inner_r.set_quality_tier(tier);
         if self.reconverge_rem == 0 {
             self.inner.process_channel(0, pm, &mut out_l[..n]);
             self.inner_r.process_channel(1, pm, &mut out_r[..n]);
@@ -106,6 +120,8 @@ impl CustomNode for WavetableOscNode {
         ) {
             self.stereo_split_active = false;
             self.split_processed = false;
+            self.inner.set_min_os_factor(1);
+            self.inner_r.set_min_os_factor(1);
             if xfade_n < n {
                 let pm_tail = pm.map(|[a, b]| {
                     let sa = xfade_n.min(a.len());
@@ -159,6 +175,15 @@ impl CustomNode for WavetableOscNode {
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
         self.inner.target_parameter(id)
+    }
+    fn latency_samples(&self) -> usize {
+        if self.stereo_split_active {
+            self.inner
+                .latency_samples()
+                .max(self.inner_r.latency_samples())
+        } else {
+            self.inner.latency_samples()
+        }
     }
     fn reset(&mut self) {
         self.inner.reset();
@@ -2325,5 +2350,125 @@ mod wavetable_osc_pack_tests {
                 "PC-059b WavetableOscNode {label} single-channel diverged from independent refs: err_l={max_err_l}, err_r={max_err_r}"
             );
         }
+    }
+
+    #[test]
+    fn pc063d_pc064_wavetable_osc_node_honest_pdc_latency_and_quality_tier_invariance() {
+        let sr = 48_000.0;
+        let factory = wavetable_osc_factory();
+        let mut node = factory
+            .prepare(&CustomNodeConfig::default(), sr, 128)
+            .unwrap();
+
+        let run_with_tier = |n: &mut dyn CustomNode,
+                             pm: Option<[&[f32]; 2]>,
+                             out_l: &mut [f32],
+                             out_r: &mut [f32],
+                             tier: u8| {
+            let frames = out_l.len();
+            let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+            let zero = [0.0_f32; 128];
+            let (in_count, in_l, in_r) = match pm {
+                Some([a, b]) => (1, [a; MAX_CUSTOM_PORTS], [b; MAX_CUSTOM_PORTS]),
+                None => (
+                    0,
+                    [&zero[..frames]; MAX_CUSTOM_PORTS],
+                    [&zero[..frames]; MAX_CUSTOM_PORTS],
+                ),
+            };
+            let mut extra = Vec::new();
+            let mut ctx = CustomProcessCtx::new(
+                frames, sr, frames, in_count, in_sigs, in_l, in_r, 1, out_sigs, out_l, out_r,
+                &mut extra,
+            )
+            .with_quality_tier(tier);
+            n.process(&mut ctx);
+        };
+
+        let (mut out_l, mut out_r) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let pm_sig: Vec<f32> = (0..128)
+            .map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin())
+            .collect();
+
+        // 1. Mono path: 0 at 1x, 15 at 2x (Bend / low PM), 18 at 4x (Sync / high PM).
+        assert_eq!(node.latency_samples(), 0);
+        assert!(node.set_parameter(5, 16.0)); // 16-voice unison
+        assert!(node.set_parameter(6, 25.0));
+        assert!(node.set_parameter(7, 0.8));
+        assert!(node.set_parameter(10, 0.85));
+
+        assert!(node.set_parameter(3, 1.0)); // Bend
+        assert!(node.set_parameter(4, 0.5));
+        assert_eq!(node.latency_samples(), 15);
+
+        assert!(node.set_parameter(3, 2.0)); // Sync -> 4x
+        assert_eq!(node.latency_samples(), 18);
+
+        // PM-driven 2x/4x once PM cable is connected:
+        assert!(node.set_parameter(3, 0.0));
+        assert!(node.set_parameter(4, 0.0));
+        assert!(node.set_parameter(9, 0.2)); // low PM -> 2x when connected
+        run_with_tier(
+            node.as_mut(),
+            Some([&pm_sig, &pm_sig]),
+            &mut out_l,
+            &mut out_r,
+            0,
+        );
+        assert_eq!(node.latency_samples(), 15);
+        assert!(node.set_parameter(9, 0.8)); // high PM -> 4x when connected
+        run_with_tier(
+            node.as_mut(),
+            Some([&pm_sig, &pm_sig]),
+            &mut out_l,
+            &mut out_r,
+            0,
+        );
+        assert_eq!(node.latency_samples(), 18);
+
+        // 2. Stereo-split path reports exact max active latency and stays aligned.
+        assert!(node.set_parameter(9, 0.0));
+        run_with_tier(node.as_mut(), None, &mut out_l, &mut out_r, 0);
+        assert_eq!(node.latency_samples(), 0);
+
+        assert!(node.set_parameter(3, 1.0)); // Bend
+        assert!(node.set_parameter_stereo(4, 0.0, 0.5)); // L=1x, R=2x -> shared 2x (15)
+        assert_eq!(node.latency_samples(), 15);
+        run_with_tier(node.as_mut(), None, &mut out_l, &mut out_r, 0);
+        assert_eq!(node.latency_samples(), 15);
+
+        // 3. QualityTier switching mid-note (Studio -> Live -> Eco -> Studio) never jumps latency
+        //    and produces finite, stereo, click-free audio.
+        let mut prev_l = out_l[127];
+        let mut prev_r = out_r[127];
+        let mut max_step = 0.0_f32;
+        for &tier in &[0u8, 1, 2, 1, 0] {
+            run_with_tier(node.as_mut(), None, &mut out_l, &mut out_r, tier);
+            assert_eq!(
+                node.latency_samples(),
+                15,
+                "latency jumped during stereo-split tier {tier}"
+            );
+            for i in 0..128 {
+                assert!(out_l[i].is_finite() && out_r[i].is_finite());
+                if i < 4 {
+                    max_step = max_step
+                        .max((out_l[i] - prev_l).abs())
+                        .max((out_r[i] - prev_r).abs());
+                }
+                prev_l = out_l[i];
+                prev_r = out_r[i];
+            }
+        }
+        assert!(
+            max_step < 0.4,
+            "WavetableOscNode clicked on mid-note tier switch (max_step={max_step})"
+        );
+
+        // Reconverge back to mono warp=0 -> latency returns to 0.
+        assert!(node.set_parameter(4, 0.0));
+        run_with_tier(node.as_mut(), None, &mut out_l, &mut out_r, 2);
+        assert_eq!(node.latency_samples(), 0);
     }
 }

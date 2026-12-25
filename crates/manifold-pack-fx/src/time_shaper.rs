@@ -7,6 +7,8 @@
 
 use std::f64::consts::PI;
 
+use manifold_node::TransportState;
+
 use crate::tail::{SleepGate, block_peak, glide_coefficient};
 
 pub const DEFAULTS: [f32; 7] = [0.0, 120.0, 1.0, 0.0, 0.0, 450.0, 1.0];
@@ -22,7 +24,8 @@ pub struct TimeShaper {
     write_pos: usize,
 
     mode: u8,          // 0 = TimeCurve, 1 = TapeStop, 2 = HalfTime, 3 = Reverse
-    tempo: f64,        // 20..300 BPM
+    tempo: f64,        // 20..300 BPM (manual fallback when host transport is invalid)
+    host_tempo: f64,   // > 0 when locked to valid host transport BPM
     window_beats: f64, // 0.125..4.0 beats
     time_offset: f64,  // 0..1 normalized scrub depth
     stop_param: f64,   // 0..1 (>0.5 engages vinyl brake)
@@ -57,6 +60,7 @@ impl TimeShaper {
             write_pos: 0,
             mode: 0,
             tempo: 120.0,
+            host_tempo: 0.0,
             window_beats: 1.0,
             time_offset: 0.0,
             stop_param: 0.0,
@@ -131,12 +135,43 @@ impl TimeShaper {
         self.buf_l.fill(0.0);
         self.buf_r.fill(0.0);
         self.write_pos = 0;
+        self.host_tempo = 0.0;
         self.smoothed_delay = 0.0;
         self.tape_speed = 1.0;
         self.tape_lag = 0.0;
         self.window_phase = 0.0;
         self.cur_mix = self.mix as f32;
         self.gate.reset();
+    }
+
+    #[inline]
+    fn effective_tempo(&self) -> f64 {
+        if self.host_tempo > 0.0 {
+            self.host_tempo
+        } else {
+            self.tempo
+        }
+    }
+
+    /// Lock tempo and rhythmic window phase to host DAW transport when valid,
+    /// falling back to manual `tempo` parameter whenever `transport.valid == false`.
+    pub fn apply_host_transport(&mut self, transport: TransportState) {
+        if !transport.valid {
+            self.host_tempo = 0.0;
+            return;
+        }
+        if transport.tempo_bpm.is_finite() && transport.tempo_bpm > 0.0 {
+            self.host_tempo = transport.tempo_bpm.clamp(20.0, 300.0);
+        } else {
+            self.host_tempo = 0.0;
+        }
+        if transport.playing && transport.ppq_position.is_finite() {
+            let beat_samples = (60.0 / self.effective_tempo()) * self.sample_rate;
+            let max_buf = (self.mask - 8) as f64;
+            let window_samples = (beat_samples * self.window_beats).clamp(256.0, max_buf * 0.48);
+            let effective_beats = window_samples / beat_samples;
+            self.window_phase = (transport.ppq_position / effective_beats).rem_euclid(1.0);
+        }
     }
 
     #[inline]
@@ -215,7 +250,7 @@ impl TimeShaper {
             return;
         }
 
-        let beat_samples = (60.0 / self.tempo) * self.sample_rate;
+        let beat_samples = (60.0 / self.effective_tempo()) * self.sample_rate;
         let max_buf = (self.mask - 8) as f64;
         let window_samples = (beat_samples * self.window_beats).clamp(256.0, max_buf * 0.48);
         let phase_inc = 1.0 / window_samples;

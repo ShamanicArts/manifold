@@ -240,6 +240,9 @@ pub struct FdnTank {
     duck_attack: f32,
     duck_release: f32,
     gate: SleepGate,
+    quality_tier: u8,
+    eco_mix: f32,
+    eco_smooth: f32,
 }
 
 impl FdnTank {
@@ -290,11 +293,22 @@ impl FdnTank {
             duck_attack: glide_coefficient(sr, 0.008),
             duck_release: glide_coefficient(sr, 0.220),
             gate: SleepGate::new(),
+            quality_tier: 0,
+            eco_mix: 0.0,
+            eco_smooth: glide_coefficient(sr, 0.01),
         }
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: Studio/Live run full input + internal diffusion; Eco smoothly bypasses
+    /// extra input diffuser stages and internal tank allpasses without clearing delay tails.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
@@ -330,6 +344,7 @@ impl FdnTank {
     fn land_controls(&mut self) {
         self.glides = Glides::landed(&self.target);
         self.pre_delay = self.glides.pre_delay_ms * 0.001 * self.sample_rate;
+        self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
     }
 
     /// Take over the retiring node's tail. Buffers are swapped, not copied.
@@ -351,6 +366,8 @@ impl FdnTank {
         self.wander = previous.wander;
         self.duck_envelope = previous.duck_envelope;
         self.gate = previous.gate;
+        self.quality_tier = previous.quality_tier;
+        self.eco_mix = previous.eco_mix;
         true
     }
 
@@ -472,15 +489,52 @@ impl FdnTank {
     ) -> [Row; 2] {
         let frames = dry[0].len();
         let ms = 0.001 * self.sample_rate;
+        let eco_target = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
+        let eco_before = self.eco_mix;
+        if (eco_target - self.eco_mix).abs() < 1e-4 {
+            self.eco_mix = eco_target;
+        } else {
+            let step_k = 1.0 - (1.0 - self.eco_smooth).powi(frames as i32);
+            self.eco_mix += (eco_target - self.eco_mix) * step_k;
+            if (eco_target - self.eco_mix).abs() < 1e-4 {
+                self.eco_mix = eco_target;
+            }
+        }
+        let eco_after = self.eco_mix;
+
         let mut injected = self.pre_delay_chunk(dry);
         for (row_buf, diff_bank) in injected.iter_mut().zip(self.input_diff.iter_mut()) {
-            let row = &mut row_buf[..frames];
-            for (allpass, gain) in diff_bank.iter_mut().zip(INPUT_DIFF_GAINS) {
-                allpass.process(row, gain, 0.0);
+            if eco_before == 0.0 && eco_after == 0.0 {
+                let row = &mut row_buf[..frames];
+                for (allpass, gain) in diff_bank.iter_mut().zip(INPUT_DIFF_GAINS) {
+                    allpass.process(row, gain, 0.0);
+                }
+            } else if eco_before == 1.0 && eco_after == 1.0 {
+                let row = &mut row_buf[..frames];
+                diff_bank[0].process(row, INPUT_DIFF_GAINS[0], 0.0);
+                diff_bank[1].process(row, INPUT_DIFF_GAINS[1], 0.0);
+            } else {
+                diff_bank[0].process(&mut row_buf[..frames], INPUT_DIFF_GAINS[0], 0.0);
+                diff_bank[1].process(&mut row_buf[..frames], INPUT_DIFF_GAINS[1], 0.0);
+                let eco_row = *row_buf;
+                let row = &mut row_buf[..frames];
+                diff_bank[2].process(row, INPUT_DIFF_GAINS[2], 0.0);
+                diff_bank[3].process(row, INPUT_DIFF_GAINS[3], 0.0);
+                let eco_step = (eco_after - eco_before) / frames as f32;
+                let mut m = eco_before;
+                for i in 0..frames {
+                    m += eco_step;
+                    row[i] += (eco_row[i] - row[i]) * m;
+                }
+                if eco_after >= 1.0 {
+                    diff_bank[2].clear();
+                    diff_bank[3].clear();
+                }
             }
         }
 
         let nyquist = 0.45 * self.sample_rate;
+        let eff_tank_diffuse = self.glides.tank_diffuse * (1.0 - eco_after);
         self.decay.resolve(
             [
                 self.glides.size,
@@ -490,7 +544,7 @@ impl FdnTank {
                 self.target[6],
                 self.target[3].min(nyquist),
                 self.target[5].min(nyquist),
-                self.glides.tank_diffuse,
+                eff_tank_diffuse,
             ],
             self.sample_rate,
         );
@@ -501,9 +555,26 @@ impl FdnTank {
 
         let (g0, g1) = (before.tank_diffuse * 0.65, self.glides.tank_diffuse * 0.65);
         if g0 > 1e-4 || g1 > 1e-4 {
-            let step = (g1 - g0) / frames as f32;
-            for (allpass, row) in self.diffusers.iter_mut().zip(&mut rows) {
-                allpass.process(&mut row[..frames], g0, step);
+            if eco_before == 0.0 && eco_after == 0.0 {
+                let step = (g1 - g0) / frames as f32;
+                for (allpass, row) in self.diffusers.iter_mut().zip(&mut rows) {
+                    allpass.process(&mut row[..frames], g0, step);
+                }
+            } else if eco_before < 1.0 || eco_after < 1.0 {
+                let step = (g1 - g0) / frames as f32;
+                let eco_step = (eco_after - eco_before) / frames as f32;
+                for (allpass, row) in self.diffusers.iter_mut().zip(&mut rows) {
+                    let pre_ap = *row;
+                    allpass.process(&mut row[..frames], g0, step);
+                    let mut m = eco_before;
+                    for i in 0..frames {
+                        m += eco_step;
+                        row[i] += (pre_ap[i] - row[i]) * m;
+                    }
+                    if eco_after >= 1.0 {
+                        allpass.clear();
+                    }
+                }
             }
         }
         let mut wet = collect(&rows);

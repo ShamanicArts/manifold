@@ -138,6 +138,7 @@ pub fn comb_factory() -> CombFactory {
 struct ReverbNode(crate::reverb::Reverb, u32);
 impl CustomNode for ReverbNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.0.set_quality_tier(ctx.quality_tier());
         let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
@@ -220,6 +221,11 @@ struct ShimmerNode {
 }
 impl CustomNode for ShimmerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tier = ctx.quality_tier();
+        self.inner.set_quality_tier(tier);
+        if self.stereo_split_active {
+            self.inner_r.set_quality_tier(tier);
+        }
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
@@ -539,6 +545,7 @@ struct FdnTankNode {
 
 impl CustomNode for FdnTankNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.tank.set_quality_tier(ctx.quality_tier());
         let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
@@ -900,5 +907,207 @@ mod shimmer_stereo_tests {
             !shimmer.stereo_split_active,
             "PC-059a: ShimmerNode leaked stereo_split_active"
         );
+    }
+
+    fn run_block_with_tier(
+        node: &mut dyn CustomNode,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        tier: u8,
+        output_count: usize,
+        extra: &mut [Vec<f32>],
+    ) {
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut ctx = CustomProcessCtx::new(
+            frames,
+            48_000.0,
+            frames,
+            1,
+            in_sigs,
+            [in_l; MAX_CUSTOM_PORTS],
+            [in_r; MAX_CUSTOM_PORTS],
+            output_count,
+            out_sigs,
+            out_l,
+            out_r,
+            extra,
+        )
+        .with_quality_tier(tier);
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn pc064_reverb_fdn_and_shimmer_eco_tier_preserves_tails_zero_clicks_and_constant_latency() {
+        let sr = 48_000.0;
+        let frames = 128usize;
+        let tone: Vec<f32> = (0..frames)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 293.66 * i as f32 / sr).sin())
+            .collect();
+        let zero = [0.0_f32; 128];
+
+        struct Case {
+            label: &'static str,
+            studio: Box<dyn CustomNode>,
+            live: Box<dyn CustomNode>,
+            out_ports: usize,
+        }
+
+        let mut rev_a = reverb_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut rev_b = reverb_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        for n in [&mut rev_a, &mut rev_b] {
+            assert!(n.set_parameter(0, 0.85)); // roomSize
+            assert!(n.set_parameter(2, 1.0)); // full wet
+            assert!(n.set_parameter(3, 0.0)); // 0 dry
+        }
+
+        let mut fdn_a = fdn_tank_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut fdn_b = fdn_tank_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        for n in [&mut fdn_a, &mut fdn_b] {
+            assert!(n.set_parameter(1, 4.0)); // decaySec
+            assert!(n.set_parameter(12, 1.0)); // full wet
+            assert!(n.set_parameter(14, 0.85)); // tankDiffuse active
+        }
+
+        let mut shim_a = shimmer_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut shim_b = shimmer_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        for n in [&mut shim_a, &mut shim_b] {
+            assert!(n.set_parameter(2, 0.78)); // feedback
+            assert!(n.set_parameter(3, 1.0)); // full wet
+        }
+
+        let cases = [
+            Case {
+                label: "reverb",
+                studio: rev_a,
+                live: rev_b,
+                out_ports: 1,
+            },
+            Case {
+                label: "fdn-tank",
+                studio: fdn_a,
+                live: fdn_b,
+                out_ports: 2,
+            },
+            Case {
+                label: "shimmer",
+                studio: shim_a,
+                live: shim_b,
+                out_ports: 1,
+            },
+        ];
+
+        for Case {
+            label,
+            mut studio,
+            mut live,
+            out_ports,
+        } in cases
+        {
+            let mut extra_a = vec![vec![0.0_f32; frames * 2]; out_ports.saturating_sub(1)];
+            let mut extra_b = vec![vec![0.0_f32; frames * 2]; out_ports.saturating_sub(1)];
+            let (mut al, mut ar) = ([0.0_f32; 128], [0.0_f32; 128]);
+            let (mut bl, mut br) = ([0.0_f32; 128], [0.0_f32; 128]);
+
+            // 1. Studio (0) and Live (1) must be bit-identical and keep latency constant (0).
+            assert_eq!(studio.latency_samples(), 0);
+            for blk in 0..24 {
+                let sig = if blk < 12 { &tone[..] } else { &zero[..] };
+                run_block_with_tier(
+                    studio.as_mut(),
+                    [sig, sig],
+                    [&mut al, &mut ar],
+                    0,
+                    out_ports,
+                    &mut extra_a,
+                );
+                run_block_with_tier(
+                    live.as_mut(),
+                    [sig, sig],
+                    [&mut bl, &mut br],
+                    1,
+                    out_ports,
+                    &mut extra_b,
+                );
+                assert_eq!(
+                    al, bl,
+                    "{label}: Live diverged from Studio L at block {blk}"
+                );
+                assert_eq!(
+                    ar, br,
+                    "{label}: Live diverged from Studio R at block {blk}"
+                );
+            }
+
+            // 2. Mid-tail switch Studio -> Eco -> Studio: tail energy survives, zero NaNs,
+            //    zero clicks across tier switches, and latency stays constant.
+            let pre_tail_rms = (al.iter().map(|v| v * v).sum::<f32>() / frames as f32).sqrt();
+            assert!(
+                pre_tail_rms > 0.02,
+                "{label}: expected live tail before Eco switch, got rms={pre_tail_rms}"
+            );
+            let mut prev_l = al[frames - 1];
+            let mut prev_r = ar[frames - 1];
+            let mut max_switch_step = 0.0_f32;
+            for blk in 0..32 {
+                // Switch Studio -> Eco at blk 0, back Eco -> Studio at blk 16, mid-tail AND
+                // also excite with a continuous burst at blk 8..12 & 20..24 to stress diffuser xfade.
+                let tier = if blk < 16 { 2 } else { 0 };
+                let sig = if (8..12).contains(&blk) || (20..24).contains(&blk) {
+                    &tone[..]
+                } else {
+                    &zero[..]
+                };
+                run_block_with_tier(
+                    studio.as_mut(),
+                    [sig, sig],
+                    [&mut al, &mut ar],
+                    tier,
+                    out_ports,
+                    &mut extra_a,
+                );
+                assert_eq!(
+                    studio.latency_samples(),
+                    0,
+                    "{label}: latency jumped at tier {tier}"
+                );
+                for i in 0..frames {
+                    assert!(al[i].is_finite() && ar[i].is_finite());
+                    if blk == 0 || blk == 16 || blk == 1 || blk == 17 {
+                        max_switch_step = max_switch_step
+                            .max((al[i] - prev_l).abs())
+                            .max((ar[i] - prev_r).abs());
+                    }
+                    prev_l = al[i];
+                    prev_r = ar[i];
+                }
+                if blk == 0 {
+                    let eco_rms = (al.iter().map(|v| v * v).sum::<f32>() / frames as f32).sqrt();
+                    assert!(
+                        eco_rms > pre_tail_rms * 0.4,
+                        "{label}: Eco switch dropped reverb tail (before={pre_tail_rms}, after={eco_rms})"
+                    );
+                }
+            }
+            assert!(
+                max_switch_step < 0.35,
+                "{label}: click on Studio<->Eco mid-tail switch (max_step={max_switch_step})"
+            );
+        }
     }
 }

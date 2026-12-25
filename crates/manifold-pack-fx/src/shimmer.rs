@@ -110,6 +110,9 @@ pub struct Shimmer {
     band_limit: BandLimiter,
     pitch_dc: [DcBlocker; 2],
     gate: SleepGate,
+    quality_tier: u8,
+    eco_mix: f32,
+    eco_smooth: f32,
 }
 
 impl Shimmer {
@@ -159,6 +162,9 @@ impl Shimmer {
             band_limit: BandLimiter::new(rate),
             pitch_dc: [DcBlocker::new(rate, 20.0); 2],
             gate: SleepGate::new(),
+            quality_tier: 0,
+            eco_mix: 0.0,
+            eco_smooth: glide_coefficient(rate, 0.01),
         }
     }
 
@@ -199,6 +205,7 @@ impl Shimmer {
             self.current[5],
             self.sample_rate,
         );
+        self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
         self.clear_history();
     }
 
@@ -209,6 +216,13 @@ impl Shimmer {
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         set_value(&mut self.target, id, value)
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: Studio/Live run full 4-stage diffusion; Eco crossfades cleanly to 2 stages.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     /// Copy live tank, diffuser, splicer, and filter state from another instance at the same
@@ -238,6 +252,8 @@ impl Shimmer {
         self.band_limit.copy_state_from(&previous.band_limit);
         self.pitch_dc = previous.pitch_dc;
         self.gate = previous.gate;
+        self.quality_tier = previous.quality_tier;
+        self.eco_mix = previous.eco_mix;
     }
 
     fn approach_targets(&mut self, frames: usize) {
@@ -284,6 +300,19 @@ impl Shimmer {
     #[inline]
     fn process_chunk(&mut self, dry: [&[f32]; 2]) -> [Row; 2] {
         let frames = dry[0].len();
+        let eco_target = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
+        let eco_before = self.eco_mix;
+        if (eco_target - self.eco_mix).abs() < 1e-4 {
+            self.eco_mix = eco_target;
+        } else {
+            let step_k = 1.0 - (1.0 - self.eco_smooth).powi(frames as i32);
+            self.eco_mix += (eco_target - self.eco_mix) * step_k;
+            if (eco_target - self.eco_mix).abs() < 1e-4 {
+                self.eco_mix = eco_target;
+            }
+        }
+        let eco_after = self.eco_mix;
+
         let mut diffused = [[0.0f32; CHUNK]; 2];
         let [own, other] = SIDE_FEED;
         for side in 0..2 {
@@ -291,8 +320,30 @@ impl Shimmer {
             for (dst, (&near, &far)) in row.iter_mut().zip(dry[side].iter().zip(dry[1 - side])) {
                 *dst = self.input_dc[side].process(own * near + other * far);
             }
-            for (allpass, gain) in self.diffusers[side].iter_mut().zip(DIFFUSER_GAINS) {
-                allpass.process(row, gain, 0.0);
+            if eco_before == 0.0 && eco_after == 0.0 {
+                for (allpass, gain) in self.diffusers[side].iter_mut().zip(DIFFUSER_GAINS) {
+                    allpass.process(row, gain, 0.0);
+                }
+            } else if eco_before == 1.0 && eco_after == 1.0 {
+                self.diffusers[side][0].process(row, DIFFUSER_GAINS[0], 0.0);
+                self.diffusers[side][1].process(row, DIFFUSER_GAINS[1], 0.0);
+            } else {
+                self.diffusers[side][0].process(row, DIFFUSER_GAINS[0], 0.0);
+                self.diffusers[side][1].process(row, DIFFUSER_GAINS[1], 0.0);
+                let eco_row = diffused[side];
+                let row = &mut diffused[side][..frames];
+                self.diffusers[side][2].process(row, DIFFUSER_GAINS[2], 0.0);
+                self.diffusers[side][3].process(row, DIFFUSER_GAINS[3], 0.0);
+                let eco_step = (eco_after - eco_before) / frames as f32;
+                let mut m = eco_before;
+                for i in 0..frames {
+                    m += eco_step;
+                    row[i] += (eco_row[i] - row[i]) * m;
+                }
+                if eco_after >= 1.0 {
+                    self.diffusers[side][2].clear();
+                    self.diffusers[side][3].clear();
+                }
             }
         }
 
@@ -422,6 +473,7 @@ impl Shimmer {
                 self.current[5],
                 self.sample_rate,
             );
+            self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
             if start == frames {
                 return;
             }
