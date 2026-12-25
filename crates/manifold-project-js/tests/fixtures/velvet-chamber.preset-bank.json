@@ -1,0 +1,54 @@
+{
+  "format": "manifold.preset-bank",
+  "schemaVersion": 1,
+  "bankId": "arts.shamanic.manifold.velvet-chamber.factory",
+  "bankVersion": "1.0.0",
+  "deviceId": "arts.shamanic.manifold.velvet-chamber",
+  "deviceVersionRange": "^1.0.0",
+  "controls": [
+    { "id": "/cutoffHz", "min": 20.0, "max": 20000.0, "unit": "Hz", "discrete": false },
+    { "id": "/decaySec", "min": 0.15, "max": 60.0, "unit": "s", "discrete": false },
+    { "id": "/diffusion", "min": 0.0, "max": 1.0, "unit": null, "discrete": false },
+    { "id": "/driveDb", "min": 0.0, "max": 24.0, "unit": "dB", "discrete": false },
+    { "id": "/highDampHz", "min": 500.0, "max": 18000.0, "unit": "Hz", "discrete": false },
+    { "id": "/outputLevel", "min": 0.0, "max": 1.5, "unit": null, "discrete": false },
+    { "id": "/resonance", "min": 0.0, "max": 1.05, "unit": null, "discrete": false },
+    { "id": "/size", "min": 0.25, "max": 3.0, "unit": null, "discrete": false },
+    { "id": "/wetMix", "min": 0.0, "max": 1.0, "unit": null, "discrete": false }
+  ],
+  "migrations": [
+    { "kind": "rename", "from": "/mix", "to": "/wetMix" }
+  ],
+  "presets": [
+    {
+      "id": "warm-studio-chamber",
+      "name": "Warm Studio Chamber",
+      "values": {
+        "/cutoffHz": { "value": 4800.0, "unit": "Hz" },
+        "/decaySec": { "value": 1.8, "unit": "s" },
+        "/diffusion": { "value": 0.82, "unit": null },
+        "/driveDb": { "value": 4.5, "unit": "dB" },
+        "/highDampHz": { "value": 5200.0, "unit": "Hz" },
+        "/outputLevel": { "value": 1.0, "unit": null },
+        "/resonance": { "value": 0.22, "unit": null },
+        "/size": { "value": 0.9, "unit": null },
+        "/wetMix": { "value": 0.38, "unit": null }
+      }
+    },
+    {
+      "id": "bright-slap-hall",
+      "name": "Bright Slap Hall",
+      "values": {
+        "/cutoffHz": { "value": 11500.0, "unit": "Hz" },
+        "/decaySec": { "value": 0.65, "unit": "s" },
+        "/diffusion": { "value": 0.6, "unit": null },
+        "/driveDb": { "value": 9.0, "unit": "dB" },
+        "/highDampHz": { "value": 12000.0, "unit": "Hz" },
+        "/outputLevel": { "value": 0.9, "unit": null },
+        "/resonance": { "value": 0.35, "unit": null },
+        "/size": { "value": 0.55, "unit": null },
+        "/wetMix": { "value": 0.58, "unit": null }
+      }
+    }
+  ]
+}

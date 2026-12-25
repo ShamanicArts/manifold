@@ -7,6 +7,7 @@ pub mod engine;
 pub mod native_host;
 pub mod pack_requirements;
 pub mod package;
+pub mod preset_bank;
 #[cfg(feature = "scripting")]
 mod psychoscript_adapter;
 pub mod publication;
