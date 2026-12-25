@@ -1029,9 +1029,70 @@ function resolveKeepElements(keep, rootEl, doc) {
   return resolved;
 }
 
+const NON_INERT_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT', 'HEAD']);
+
+function nodeContainsAny(parent, targets) {
+  for (const target of targets) {
+    if (target === parent) return true;
+    if (typeof parent.contains === 'function' && parent.contains(target)) return true;
+  }
+  return false;
+}
+
+function applyInertBackground(rootEl, overlay, keptElements, doc) {
+  const saved = [];
+  const visited = new Set();
+  const protectedNodes = [overlay, ...keptElements];
+  const keptSet = new Set(keptElements);
+
+  function markSiblings(container) {
+    const children = Array.from(container?.children ?? []);
+    for (const child of children) {
+      if (!child || child.nodeType !== 1 || visited.has(child)) continue;
+      if (child === overlay || keptSet.has(child)) continue;
+      if (NON_INERT_TAGS.has(String(child.tagName ?? '').toUpperCase())) continue;
+      if (child.classList?.contains?.('mf-announcer')) continue;
+      if (nodeContainsAny(child, protectedNodes)) {
+        markSiblings(child);
+        continue;
+      }
+      visited.add(child);
+      const prevInert = Boolean(child.inert);
+      const prevAriaHidden =
+        typeof child.getAttribute === 'function' ? child.getAttribute('aria-hidden') : null;
+      child.inert = true;
+      child.setAttribute?.('aria-hidden', 'true');
+      saved.push({ el: child, prevInert, prevAriaHidden });
+    }
+  }
+
+  let ancestor = rootEl;
+  while (ancestor) {
+    markSiblings(ancestor);
+    if (ancestor === doc.body || ancestor === doc.documentElement) break;
+    const parent = ancestor.parentElement ?? null;
+    if (!parent || parent === doc.documentElement) break;
+    ancestor = parent;
+  }
+
+  return saved;
+}
+
+function restoreInertBackground(saved) {
+  for (const entry of saved) {
+    entry.el.inert = entry.prevInert;
+    if (entry.prevAriaHidden === null) {
+      entry.el.removeAttribute?.('aria-hidden');
+    } else {
+      entry.el.setAttribute?.('aria-hidden', entry.prevAriaHidden);
+    }
+  }
+}
+
 /**
  * Open a full-page overlay inside `rootEl`, optionally keeping specified pinned elements
- * elevated above the backdrop (`z-index`) with Escape dismissal and focus trap/restoration.
+ * elevated above the backdrop (`z-index`) with Escape dismissal, background `inert`
+ * isolation, and focus trap/restoration.
  */
 export function openPageOverlay(rootEl, content, options = {}) {
   const doc = getDocument(rootEl);
@@ -1042,6 +1103,7 @@ export function openPageOverlay(rootEl, content, options = {}) {
       backdrop: null,
       keptElements: [],
       close() {},
+      destroy() {},
       isOpen: () => false,
     };
   }
@@ -1056,6 +1118,7 @@ export function openPageOverlay(rootEl, content, options = {}) {
           escape: options.dismiss?.escape !== false,
           backdrop: Boolean(options.dismiss?.backdrop),
         };
+  const inertBackground = options.inertBackground !== false;
   const previousFocus = options.trigger ?? doc.activeElement ?? null;
 
   const isViewportRoot = rootEl === doc.body || rootEl === doc.documentElement;
@@ -1118,6 +1181,7 @@ export function openPageOverlay(rootEl, content, options = {}) {
 
   let open = true;
   let releaseFocus = () => {};
+  let savedInert = [];
 
   const onBackdropClick = () => {
     if (open && dismissCfg.backdrop) close();
@@ -1148,6 +1212,8 @@ export function openPageOverlay(rootEl, content, options = {}) {
     if (setRootRelative && rootEl.style) {
       rootEl.style.position = prevRootPosition;
     }
+    restoreInertBackground(savedInert);
+    savedInert = [];
     overlay.remove?.();
     releaseFocus();
     options.onClose?.();
@@ -1159,11 +1225,15 @@ export function openPageOverlay(rootEl, content, options = {}) {
     backdrop: backdropEl,
     keptElements,
     close,
+    destroy: close,
     isOpen: () => open,
   };
 
   mountContentSlot(surface, content, handle);
   rootEl.appendChild(overlay);
+  if (inertBackground) {
+    savedInert = applyInertBackground(rootEl, overlay, keptElements, doc);
+  }
 
   backdropEl.addEventListener?.('click', onBackdropClick);
   if (dismissCfg.escape) {

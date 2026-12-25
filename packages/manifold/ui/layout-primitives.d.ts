@@ -102,10 +102,23 @@ export interface TabRailHandle {
 /** Mount a horizontal or vertical ARIA tab rail with optional mini-canvas activity indicators. */
 export function mountTabRail(el: HTMLElement, options: TabRailOptions): TabRailHandle;
 
+/** Scroll snap behaviour for `mountScrollRegion`. */
+export type ScrollRegionSnap = 'none' | 'card';
+
+/** Scroll affordance indicator mode for `mountScrollRegion`. */
+export type ScrollRegionIndicator = 'none' | 'bar' | 'chip';
+
+/** Edge fade mask presentation mode for `mountScrollRegion`. */
+export type ScrollRegionFadeMode = 'overlay' | 'gutter' | 'none';
+
 /** Options accepted by `mountScrollRegion`. */
 export interface ScrollRegionOptions {
   readonly axis?: 'y' | 'x' | 'both';
   readonly fadeSize?: number;
+  readonly snap?: ScrollRegionSnap;
+  readonly snapSelector?: string;
+  readonly indicator?: ScrollRegionIndicator;
+  readonly fade?: ScrollRegionFadeMode;
   readonly ariaLabel?: string;
   readonly className?: string;
   readonly content?: LayoutSlotContent<ScrollRegionHandle>;
@@ -115,6 +128,9 @@ export interface ScrollRegionOptions {
 export interface ScrollRegionFadeState {
   readonly fadeStart: boolean;
   readonly fadeEnd: boolean;
+  readonly canScrollStart: boolean;
+  readonly canScrollEnd: boolean;
+  readonly clippedCount: number;
   readonly xStart: boolean;
   readonly xEnd: boolean;
   readonly yStart: boolean;
@@ -125,7 +141,9 @@ export interface ScrollRegionFadeState {
 export interface ScrollRegionHandle {
   readonly element: HTMLElement | null;
   readonly viewport: HTMLElement | null;
+  readonly chip: HTMLButtonElement | null;
   updateFades(): ScrollRegionFadeState | void;
+  refresh(): ScrollRegionFadeState | void;
   scrollTo(optionsOrX: ScrollToOptions | number, y?: number): void;
   destroy(): void;
 }

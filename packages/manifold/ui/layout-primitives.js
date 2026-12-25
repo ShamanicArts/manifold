@@ -67,7 +67,8 @@ const LAYOUT_CSS = `
   flex: 0 0 auto;
 }
 .mf-spine-section[data-enabled='false'] {
-  border-color: var(--mf-border-subtle);
+  border-color: var(--mf-border);
+  background: var(--mf-surface-disabled, var(--mf-surface-alt));
 }
 .mf-spine-rail {
   width: var(--spine-w);
@@ -134,7 +135,7 @@ const LAYOUT_CSS = `
   overflow: hidden;
 }
 .mf-spine-section[data-enabled='false'] .mf-spine-label-btn {
-  color: var(--mf-text-dim);
+  color: var(--mf-ink-disabled, var(--mf-text-muted));
 }
 .mf-spine-label {
   display: inline-block;
@@ -166,7 +167,13 @@ const LAYOUT_CSS = `
   display: none;
 }
 .mf-spine-section[data-enabled='false'] .mf-spine-body {
-  opacity: 0.52;
+  color: var(--mf-ink-disabled, var(--mf-text-muted));
+  border-color: var(--mf-border);
+}
+[data-mf-surface='well'] .mf-spine-section[data-enabled='false'] .mf-spine-label-btn,
+[data-mf-surface='well'] .mf-spine-section[data-enabled='false'] .mf-spine-body,
+.mf-spine-section[data-enabled='false'] [data-mf-surface='well'] {
+  color: var(--mf-well-ink-disabled, var(--mf-well-text-muted));
 }
 
 /* ── Tab rail with live mini-canvas activity indicators ──────────────────── */
@@ -219,8 +226,18 @@ const LAYOUT_CSS = `
   box-shadow: inset 2px 0 0 var(--lp-accent, var(--mf-accent));
 }
 .mf-tab-rail-item[disabled] {
-  opacity: 0.42;
+  color: var(--mf-ink-disabled, var(--mf-text-muted));
+  border-color: var(--mf-border);
+  background: var(--mf-surface-disabled, transparent);
   cursor: not-allowed;
+}
+[data-mf-surface='well'] .mf-tab-rail-item[disabled] {
+  color: var(--mf-well-ink-disabled, var(--mf-well-text-muted));
+  border-color: var(--mf-well-border, var(--mf-border));
+}
+.mf-tab-rail-item[disabled] .mf-tab-rail-badge {
+  color: var(--mf-well-ink-disabled, var(--mf-well-text-muted));
+  border-color: var(--mf-border);
 }
 .mf-tab-rail-item:focus-visible {
   outline: 2px solid var(--mf-focus);
@@ -290,6 +307,96 @@ const LAYOUT_CSS = `
 }
 .mf-scroll-region[data-axis='both'] > .mf-scroll-region-viewport {
   overflow: auto;
+}
+.mf-scroll-region[data-snap='card'][data-axis='y'] > .mf-scroll-region-viewport {
+  scroll-snap-type: y proximity;
+  scroll-padding-block: 8px;
+}
+.mf-scroll-region[data-snap='card'][data-axis='x'] > .mf-scroll-region-viewport {
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 8px;
+}
+.mf-scroll-region[data-snap='card'][data-axis='both'] > .mf-scroll-region-viewport {
+  scroll-snap-type: both proximity;
+  scroll-padding: 8px;
+}
+.mf-scroll-region[data-snap='card']:not([data-snap-selector]) > .mf-scroll-region-viewport > *,
+.mf-scroll-region[data-snap='card'] [data-mf-snap-item='true'] {
+  scroll-snap-align: start;
+}
+.mf-scroll-region[data-indicator='bar'] > .mf-scroll-region-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mf-border-strong) transparent;
+}
+.mf-scroll-region[data-indicator='bar'] > .mf-scroll-region-viewport::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.mf-scroll-region[data-indicator='bar'] > .mf-scroll-region-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mf-scroll-region[data-indicator='bar'] > .mf-scroll-region-viewport::-webkit-scrollbar-thumb {
+  background: var(--mf-border-strong);
+  border-radius: 999px;
+}
+.mf-scroll-region[data-fade='gutter'][data-axis='y'] > .mf-scroll-region-viewport {
+  padding-block: var(--scroll-fade-size, 8px);
+}
+.mf-scroll-region[data-fade='gutter'][data-axis='x'] > .mf-scroll-region-viewport {
+  padding-inline: var(--scroll-fade-size, 8px);
+}
+.mf-scroll-region[data-fade='gutter'][data-axis='both'] > .mf-scroll-region-viewport {
+  padding: var(--scroll-fade-size, 8px);
+}
+.mf-scroll-region[data-fade='none']::before,
+.mf-scroll-region[data-fade='none']::after {
+  display: none;
+  opacity: 0;
+}
+.mf-scroll-region-chip {
+  position: absolute;
+  z-index: 3;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--mf-well-border, var(--mf-border-strong));
+  background: var(--mf-surface-well);
+  color: var(--mf-well-text, var(--mf-text));
+  font-family: var(--mf-font);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 2px 8px var(--mf-shadow);
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.mf-scroll-region[data-axis='y'] > .mf-scroll-region-chip,
+.mf-scroll-region[data-axis='both'] > .mf-scroll-region-chip {
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+}
+.mf-scroll-region[data-axis='x'] > .mf-scroll-region-chip {
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.mf-scroll-region-chip:hover {
+  border-color: var(--mf-well-accent, var(--mf-accent));
+  color: var(--mf-well-accent, var(--mf-accent));
+}
+.mf-scroll-region-chip:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: 1px;
+}
+.mf-scroll-region-chip[hidden],
+.mf-scroll-region-chip[data-visible='false'] {
+  display: none;
 }
 .mf-scroll-region::before,
 .mf-scroll-region::after {
@@ -823,8 +930,9 @@ export function mountTabRail(el, options = {}) {
 }
 
 /**
- * Mount a scroll container with clean edge fade masks (`data-fade-start` / `data-fade-end`)
- * driven by scroll position and `ResizeObserver`.
+ * Mount a scroll container with clean edge fade masks (`data-fade-start` / `data-fade-end`),
+ * optional card snapping (`snap: 'card'`, `snapSelector`), visible scroll affordance
+ * (`indicator: 'bar' | 'chip'`), and gutter-safe fades (`fade: 'overlay' | 'gutter' | 'none'`).
  */
 export function mountScrollRegion(el, options = {}) {
   const doc = getDocument(el);
@@ -832,7 +940,9 @@ export function mountScrollRegion(el, options = {}) {
     return {
       element: null,
       viewport: null,
+      chip: null,
       updateFades() {},
+      refresh() {},
       scrollTo() {},
       destroy() {},
     };
@@ -844,9 +954,18 @@ export function mountScrollRegion(el, options = {}) {
     options.content === undefined && Array.isArray(el.children) ? [...el.children] : [];
 
   const axis = options.axis === 'x' || options.axis === 'both' ? options.axis : 'y';
+  const snap = options.snap === 'card' ? 'card' : 'none';
+  const snapSelector =
+    typeof options.snapSelector === 'string' && options.snapSelector.trim()
+      ? options.snapSelector.trim()
+      : null;
+  const indicator =
+    options.indicator === 'bar' || options.indicator === 'chip' ? options.indicator : 'none';
+  const fade = options.fade === 'gutter' || options.fade === 'none' ? options.fade : 'overlay';
+  const defaultFadeSize = fade === 'gutter' ? 8 : 20;
   const fadeSize = Math.max(
     0,
-    Math.round(Number.isFinite(options.fadeSize) ? Number(options.fadeSize) : 20),
+    Math.round(Number.isFinite(options.fadeSize) ? Number(options.fadeSize) : defaultFadeSize),
   );
 
   const root = doc.createElement('div');
@@ -857,6 +976,12 @@ export function mountScrollRegion(el, options = {}) {
     }
   }
   setDataAttr(root, 'axis', 'data-axis', axis);
+  setDataAttr(root, 'snap', 'data-snap', snap);
+  if (snapSelector) {
+    setDataAttr(root, 'snapSelector', 'data-snap-selector', snapSelector);
+  }
+  setDataAttr(root, 'indicator', 'data-indicator', indicator);
+  setDataAttr(root, 'fade', 'data-fade', fade);
   root.style.setProperty('--scroll-fade-size', `${fadeSize}px`);
   if (options.ariaLabel) root.setAttribute('aria-label', String(options.ariaLabel));
 
@@ -864,7 +989,138 @@ export function mountScrollRegion(el, options = {}) {
   viewport.className = 'mf-scroll-region-viewport';
   root.appendChild(viewport);
 
+  let chip = null;
+  if (indicator === 'chip') {
+    chip = doc.createElement('button');
+    chip.type = 'button';
+    chip.className = 'mf-scroll-region-chip';
+    setDataAttr(chip, 'mfSurface', 'data-mf-surface', 'well');
+    chip.hidden = true;
+    setDataAttr(chip, 'visible', 'data-visible', 'false');
+    root.appendChild(chip);
+  }
+
+  /** @type {Set<HTMLElement>} */
+  const markedSnapItems = new Set();
+
+  function querySnapItems() {
+    if (snapSelector && typeof viewport.querySelectorAll === 'function') {
+      try {
+        return Array.from(viewport.querySelectorAll(snapSelector));
+      } catch {
+        return [];
+      }
+    }
+    return Array.from(viewport.children ?? []);
+  }
+
+  function applySnapItems() {
+    if (snap !== 'card' || !snapSelector) return;
+    const matched = new Set(querySnapItems());
+    for (const prev of [...markedSnapItems]) {
+      if (!matched.has(prev)) {
+        removeDataAttr(prev, 'mfSnapItem', 'data-mf-snap-item');
+        if (prev.style) {
+          prev.style.removeProperty?.('scroll-snap-align');
+          if ('scrollSnapAlign' in prev.style) prev.style.scrollSnapAlign = '';
+        }
+        markedSnapItems.delete(prev);
+      }
+    }
+    for (const item of matched) {
+      setDataAttr(item, 'mfSnapItem', 'data-mf-snap-item', 'true');
+      if (item.style) {
+        item.style.setProperty?.('scroll-snap-align', 'start');
+        item.style.scrollSnapAlign = 'start';
+      }
+      markedSnapItems.add(item);
+    }
+  }
+
   const EPS = 1;
+
+  function measureClippedItems(scrollTop, scrollLeft, clientHeight, clientWidth) {
+    const items = querySnapItems();
+    if (items.length === 0) {
+      return { clippedCount: 0, firstClippedStart: null };
+    }
+    const isHorizontal = axis === 'x';
+    const scrollPos = isHorizontal ? scrollLeft : scrollTop;
+    const clientExtent = isHorizontal ? clientWidth : clientHeight;
+
+    // Prefer bounding rect comparison when viewport & items have real non-zero geometry.
+    const vpRect =
+      typeof viewport.getBoundingClientRect === 'function'
+        ? viewport.getBoundingClientRect()
+        : null;
+    const vpExtent = vpRect
+      ? isHorizontal
+        ? Number(vpRect.width) || 0
+        : Number(vpRect.height) || 0
+      : 0;
+
+    let rectClippedCount = 0;
+    let rectFirstStart = null;
+    let hasDistinctRects = false;
+    if (vpRect && vpExtent > 0) {
+      const vpStart = isHorizontal ? Number(vpRect.left) || 0 : Number(vpRect.top) || 0;
+      const vpEnd = isHorizontal
+        ? Number(vpRect.right) || vpStart + vpExtent
+        : Number(vpRect.bottom) || vpStart + vpExtent;
+      for (const item of items) {
+        if (typeof item.getBoundingClientRect !== 'function') continue;
+        const r = item.getBoundingClientRect();
+        const itemExtent = isHorizontal ? Number(r.width) || 0 : Number(r.height) || 0;
+        if (itemExtent <= 0) continue;
+        const itemStart = isHorizontal ? Number(r.left) || 0 : Number(r.top) || 0;
+        const itemEnd = isHorizontal
+          ? Number(r.right) || itemStart + itemExtent
+          : Number(r.bottom) || itemStart + itemExtent;
+        if (itemEnd > vpEnd + 2) {
+          hasDistinctRects = true;
+          rectClippedCount += 1;
+          if (rectFirstStart === null) {
+            rectFirstStart = Math.max(0, scrollPos + (itemStart - vpStart));
+          }
+        }
+      }
+    }
+    if (hasDistinctRects) {
+      return { clippedCount: rectClippedCount, firstClippedStart: rectFirstStart };
+    }
+
+    // Fallback to offsetTop/offsetHeight (or offsetLeft/offsetWidth) when available.
+    const hasOffsetLayout = items.some((it) => {
+      const off = isHorizontal ? Number(it.offsetLeft) : Number(it.offsetTop);
+      return Number.isFinite(off) && off > 0;
+    });
+    if (hasOffsetLayout && clientExtent > 0) {
+      let clippedCount = 0;
+      let firstClippedStart = null;
+      const visibleEnd = scrollPos + clientExtent;
+      for (const item of items) {
+        const start = Number(isHorizontal ? item.offsetLeft : item.offsetTop) || 0;
+        const size =
+          Number(
+            isHorizontal
+              ? item.offsetWidth || item.clientWidth
+              : item.offsetHeight || item.clientHeight,
+          ) || 0;
+        if (size <= 0) continue;
+        if (start + size > visibleEnd + 2) {
+          clippedCount += 1;
+          if (firstClippedStart === null) {
+            firstClippedStart = start;
+          }
+        }
+      }
+      return { clippedCount, firstClippedStart };
+    }
+
+    return { clippedCount: 0, firstClippedStart: null };
+  }
+
+  let lastFirstClippedStart = null;
 
   function updateFades() {
     const scrollTop = Number(viewport.scrollTop) || 0;
@@ -879,17 +1135,61 @@ export function mountScrollRegion(el, options = {}) {
     const xStart = scrollLeft > EPS;
     const xEnd = scrollWidth > clientWidth + EPS && scrollLeft + clientWidth < scrollWidth - EPS;
 
-    const fadeStart = axis === 'x' ? xStart : axis === 'y' ? yStart : yStart || xStart;
-    const fadeEnd = axis === 'x' ? xEnd : axis === 'y' ? yEnd : yEnd || xEnd;
+    const canScrollStart = axis === 'x' ? xStart : axis === 'y' ? yStart : yStart || xStart;
+    const canScrollEnd = axis === 'x' ? xEnd : axis === 'y' ? yEnd : yEnd || xEnd;
+    const fadeStart = fade !== 'none' && canScrollStart;
+    const fadeEnd = fade !== 'none' && canScrollEnd;
 
     setDataAttr(root, 'fadeStart', 'data-fade-start', fadeStart ? 'true' : 'false');
     setDataAttr(root, 'fadeEnd', 'data-fade-end', fadeEnd ? 'true' : 'false');
-    setDataAttr(root, 'fadeYStart', 'data-fade-y-start', yStart ? 'true' : 'false');
-    setDataAttr(root, 'fadeYEnd', 'data-fade-y-end', yEnd ? 'true' : 'false');
-    setDataAttr(root, 'fadeXStart', 'data-fade-x-start', xStart ? 'true' : 'false');
-    setDataAttr(root, 'fadeXEnd', 'data-fade-x-end', xEnd ? 'true' : 'false');
+    setDataAttr(
+      root,
+      'fadeYStart',
+      'data-fade-y-start',
+      fade !== 'none' && yStart ? 'true' : 'false',
+    );
+    setDataAttr(root, 'fadeYEnd', 'data-fade-y-end', fade !== 'none' && yEnd ? 'true' : 'false');
+    setDataAttr(
+      root,
+      'fadeXStart',
+      'data-fade-x-start',
+      fade !== 'none' && xStart ? 'true' : 'false',
+    );
+    setDataAttr(root, 'fadeXEnd', 'data-fade-x-end', fade !== 'none' && xEnd ? 'true' : 'false');
 
-    return { fadeStart, fadeEnd, xStart, xEnd, yStart, yEnd };
+    const { clippedCount, firstClippedStart } = canScrollEnd
+      ? measureClippedItems(scrollTop, scrollLeft, clientHeight, clientWidth)
+      : { clippedCount: 0, firstClippedStart: null };
+    lastFirstClippedStart = firstClippedStart;
+
+    if (chip) {
+      chip.hidden = !canScrollEnd;
+      setDataAttr(chip, 'visible', 'data-visible', canScrollEnd ? 'true' : 'false');
+      const arrow = axis === 'x' ? '\u25B8' : '\u25BE';
+      const label = clippedCount > 0 ? `${arrow} ${clippedCount} more` : `${arrow} More`;
+      chip.textContent = label;
+      chip.setAttribute(
+        'aria-label',
+        clippedCount > 0 ? `Scroll to ${clippedCount} more items` : 'Scroll for more',
+      );
+    }
+
+    return {
+      fadeStart,
+      fadeEnd,
+      canScrollStart,
+      canScrollEnd,
+      clippedCount,
+      xStart,
+      xEnd,
+      yStart,
+      yEnd,
+    };
+  }
+
+  function refresh() {
+    applySnapItems();
+    return updateFades();
   }
 
   function scrollTo(optionsOrX, maybeY) {
@@ -911,13 +1211,32 @@ export function mountScrollRegion(el, options = {}) {
     updateFades();
   }
 
+  const onChipClick = () => {
+    const isHorizontal = axis === 'x';
+    const scrollPos = Number(isHorizontal ? viewport.scrollLeft : viewport.scrollTop) || 0;
+    const clientExtent = Number(isHorizontal ? viewport.clientWidth : viewport.clientHeight) || 0;
+    const scrollExtent = Number(isHorizontal ? viewport.scrollWidth : viewport.scrollHeight) || 0;
+    const maxScroll = Math.max(0, scrollExtent - clientExtent);
+    const pageTarget = Math.min(maxScroll, scrollPos + Math.max(1, clientExtent));
+    const target =
+      lastFirstClippedStart !== null && lastFirstClippedStart > scrollPos + 2
+        ? Math.min(maxScroll, lastFirstClippedStart)
+        : pageTarget;
+    scrollTo(
+      isHorizontal ? { left: target, behavior: 'smooth' } : { top: target, behavior: 'smooth' },
+    );
+  };
+
   const onScroll = () => updateFades();
   viewport.addEventListener('scroll', onScroll, { passive: true });
+  chip?.addEventListener('click', onChipClick);
 
   const handle = {
     element: root,
     viewport,
+    chip,
     updateFades,
+    refresh,
     scrollTo,
     destroy,
   };
@@ -925,12 +1244,32 @@ export function mountScrollRegion(el, options = {}) {
   mountSlotContent(viewport, options.content, handle, existingChildren);
   el.replaceChildren(root);
 
+  let mutationObserver = null;
+  const MutationObsCtor = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+  if (typeof MutationObsCtor === 'function' && (snapSelector || indicator === 'chip')) {
+    try {
+      mutationObserver = new MutationObsCtor(() => {
+        refresh();
+      });
+      mutationObserver.observe(viewport, {
+        childList: true,
+        subtree: Boolean(snapSelector),
+      });
+    } catch {
+      mutationObserver = null;
+    }
+  }
+
   const stopResizeViewport = observeResize(viewport, updateFades);
   const stopResizeRoot = observeResize(root, updateFades);
-  updateFades();
+  refresh();
 
   function destroy() {
     viewport.removeEventListener('scroll', onScroll);
+    chip?.removeEventListener('click', onChipClick);
+    mutationObserver?.disconnect?.();
+    mutationObserver = null;
+    markedSnapItems.clear();
     stopResizeViewport();
     stopResizeRoot();
     root.remove?.();

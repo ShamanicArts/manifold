@@ -142,6 +142,7 @@ export interface PageOverlayOptions {
   readonly keep?: Element | string | readonly (Element | string)[];
   readonly backdrop?: boolean | string;
   readonly dismiss?: PageOverlayDismissOptions | false;
+  readonly inertBackground?: boolean;
   readonly zIndex?: number;
   readonly label?: string;
   readonly ariaLabel?: string;
@@ -157,6 +158,7 @@ export interface PageOverlayHandle {
   readonly backdrop: HTMLElement | null;
   readonly keptElements: readonly Element[];
   close(): void;
+  destroy(): void;
   isOpen(): boolean;
 }
 

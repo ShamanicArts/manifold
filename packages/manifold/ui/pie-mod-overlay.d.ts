@@ -22,13 +22,18 @@ export interface ModulatableControlHandle {
   setModulation?(input: ModulationInput, colour?: string | null): void;
 }
 
+/** Positioning mode or pixel offsets for `.mf-mod-presence-dots` on target controls. */
+export type PieModDotOffset = { readonly top?: number; readonly right?: number } | 'ring-hug';
+
 /** Options accepted by `attachPieModOverlay`. */
 export interface PieModOverlayOptions extends ModulationSessionOptions {
   readonly session?: ModulationSession;
   readonly adapter?: ModulationSessionAdapter;
   readonly pieSize?: number;
   readonly miniPieSize?: number;
+  readonly maxInlinePies?: number;
   readonly maxEmbeddedPies?: number;
+  readonly dotOffset?: PieModDotOffset;
   readonly mountTarget?: HTMLElement | null;
   readonly document?: Document;
 }

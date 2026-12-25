@@ -9,6 +9,105 @@ import { createModulationSession } from './mod-session.js';
 import { mountPieDial } from './pie-dial.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const PIE_MOD_STYLE_ID = 'mf-pie-mod-overlay-style';
+
+const PIE_MOD_CSS = `
+.mf-mod-overflow-badge {
+  position: fixed;
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--mf-border-strong);
+  background: var(--mf-surface-elevated, var(--mf-surface));
+  color: var(--mf-text);
+  font-family: var(--mf-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 6px var(--mf-shadow);
+}
+.mf-mod-overflow-badge:hover {
+  border-color: var(--mf-accent);
+  color: var(--mf-accent-text, var(--mf-accent));
+}
+.mf-mod-overflow-badge:focus-visible {
+  outline: 2px solid var(--mf-focus);
+  outline-offset: 1px;
+}
+`;
+
+function ensurePieModStyles(doc) {
+  if (!doc || typeof doc.createElement !== 'function') return;
+  if (typeof doc.getElementById === 'function' && doc.getElementById(PIE_MOD_STYLE_ID)) return;
+  const host = doc.head ?? doc.documentElement ?? doc.body;
+  if (!host || typeof host.appendChild !== 'function') return;
+  const style = doc.createElement('style');
+  style.id = PIE_MOD_STYLE_ID;
+  style.textContent = PIE_MOD_CSS;
+  host.appendChild(style);
+}
+
+function applyDotOffset(dotsEl, cellEl, dotOffset) {
+  if (!dotsEl || !dotsEl.style) return;
+  if (dotOffset === 'ring-hug') {
+    let top = 4;
+    let right = 4;
+    const canvasEl =
+      typeof cellEl?.querySelector === 'function' ? cellEl.querySelector('canvas') : null;
+    if (
+      canvasEl &&
+      typeof cellEl.getBoundingClientRect === 'function' &&
+      typeof canvasEl.getBoundingClientRect === 'function'
+    ) {
+      const cellRect = cellEl.getBoundingClientRect();
+      const canvasRect = canvasEl.getBoundingClientRect();
+      if (
+        cellRect &&
+        canvasRect &&
+        canvasRect.width > 0 &&
+        canvasRect.height > 0 &&
+        cellRect.width > 0 &&
+        cellRect.height > 0 &&
+        canvasRect.left >= cellRect.left &&
+        canvasRect.right <= cellRect.right &&
+        canvasRect.top >= cellRect.top &&
+        canvasRect.bottom <= cellRect.bottom
+      ) {
+        const radius = Math.min(canvasRect.width, canvasRect.height) / 2;
+        const inset = Math.round(radius * 0.18);
+        top = Math.max(2, Math.round(canvasRect.top - cellRect.top + inset));
+        right = Math.max(2, Math.round(cellRect.right - canvasRect.right + inset));
+      }
+    }
+    dotsEl.style.top = `${top}px`;
+    dotsEl.style.right = `${right}px`;
+    if (dotsEl.dataset) dotsEl.dataset.dotOffset = 'ring-hug';
+    dotsEl.setAttribute?.('data-dot-offset', 'ring-hug');
+    return;
+  }
+
+  if (dotOffset && typeof dotOffset === 'object') {
+    const top = Number.isFinite(dotOffset.top) ? Number(dotOffset.top) : 2;
+    const right = Number.isFinite(dotOffset.right) ? Number(dotOffset.right) : 2;
+    dotsEl.style.top = `${top}px`;
+    dotsEl.style.right = `${right}px`;
+    if (dotsEl.dataset) dotsEl.dataset.dotOffset = 'custom';
+    dotsEl.setAttribute?.('data-dot-offset', 'custom');
+    return;
+  }
+
+  dotsEl.style.top = '2px';
+  dotsEl.style.right = '2px';
+  if (dotsEl.dataset) dotsEl.dataset.dotOffset = 'default';
+  dotsEl.setAttribute?.('data-dot-offset', 'default');
+}
 
 function fmtDepth(amount, bipolar) {
   const pct = Math.round((Number(amount) || 0) * 100);
@@ -87,9 +186,15 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
   const mountRoot = opts.mountTarget ?? doc.body ?? doc.documentElement;
   const pieSize = Math.max(12, Math.round(Number(opts.pieSize) || 22));
   const miniPieSize = Math.max(12, Math.round(Number(opts.miniPieSize) || 15));
+  const maxInlinePies = Number.isFinite(opts.maxInlinePies)
+    ? Math.max(1, Math.round(Number(opts.maxInlinePies)))
+    : 1;
   const maxEmbeddedPies = Math.max(1, Math.round(Number(opts.maxEmbeddedPies) || 4));
+  const defaultDotOffset = opts.dotOffset ?? null;
 
-  /** @type {Map<string, { cellEl: HTMLElement, controlHandle: any, dotsEl: HTMLElement, detachCtx: () => void, detachSession: (() => void) | null }>} */
+  ensurePieModStyles(doc);
+
+  /** @type {Map<string, { cellEl: HTMLElement, controlHandle: any, dotsEl: HTMLElement, dotOffset: any, detachCtx: () => void, detachSession: (() => void) | null }>} */
   const targetVisuals = new Map();
   /** @type {Map<string, { container: HTMLElement, pies: Array<{ handle: any, detachAux: () => void }> }>} */
   const embeddedStrips = new Map();
@@ -460,10 +565,19 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
 
     const dotsEl = doc.createElement('div');
     dotsEl.className = 'mf-mod-presence-dots';
+    const targetDotOffset = meta?.dotOffset ?? defaultDotOffset;
+    applyDotOffset(dotsEl, cellEl, targetDotOffset);
     cellEl.appendChild(dotsEl);
 
     const detachCtx = attachContextMenu(cellEl, buildTargetContextMenu(targetId));
-    targetVisuals.set(targetId, { cellEl, controlHandle, dotsEl, detachCtx, detachSession });
+    targetVisuals.set(targetId, {
+      cellEl,
+      controlHandle,
+      dotsEl,
+      dotOffset: targetDotOffset,
+      detachCtx,
+      detachSession,
+    });
     render(session.getSnapshot());
     return () => unregisterTarget(targetId);
   }
@@ -578,6 +692,41 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
     floatingPies.push({ host, route, handle, detachAux });
   }
 
+  function mountOverflowBadge(targetId, count, x, y) {
+    const vw = Number(win?.innerWidth) || 1280;
+    const vh = Number(win?.innerHeight) || 720;
+    const badge = doc.createElement('button');
+    badge.type = 'button';
+    badge.className = 'mf-mod-overflow-badge';
+    badge.style.left = `${Math.round(clamp(x, 6, Math.max(6, vw - 28)))}px`;
+    badge.style.top = `${Math.round(clamp(y, 6, Math.max(6, vh - 20)))}px`;
+    badge.textContent = `+${count}`;
+    if (badge.dataset) {
+      badge.dataset.modOverflowTarget = targetId;
+      badge.dataset.modOverflowCount = String(count);
+    }
+    badge.setAttribute('data-mod-overflow-target', targetId);
+    badge.setAttribute('data-mod-overflow-count', String(count));
+    badge.setAttribute('aria-label', `${count} more modulation route${count > 1 ? 's' : ''}`);
+    badge.title = `${count} more modulation route${count > 1 ? 's' : ''} — click to inspect all routes`;
+    badge.addEventListener('pointerenter', () => session.keepHoverOpen());
+    badge.addEventListener('pointerleave', () => session.releaseHover());
+    badge.addEventListener('pointerdown', (event) => event.stopPropagation?.());
+    badge.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const vis = targetVisuals.get(targetId);
+      openContextMenu({
+        anchor: vis?.cellEl ?? null,
+        mountTarget: mountRoot,
+        x: Math.round(x),
+        y: Math.round(y),
+        ...buildTargetContextMenu(targetId)(),
+      });
+    });
+    overlayLayer.appendChild(badge);
+  }
+
   function renderEmbeddedStrips(routes) {
     for (const [sourceId, strip] of embeddedStrips.entries()) {
       for (const p of strip.pies) {
@@ -661,6 +810,9 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
       byTarget.get(r.targetId).push(r);
     }
     for (const [targetId, vis] of targetVisuals.entries()) {
+      if (vis.dotOffset === 'ring-hug') {
+        applyDotOffset(vis.dotsEl, vis.cellEl, vis.dotOffset);
+      }
       const list = byTarget.get(targetId) ?? [];
       vis.dotsEl.replaceChildren();
       const shown = list.slice(0, 3);
@@ -843,6 +995,9 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
     }
 
     const desired = [];
+    const overflowBadges = [];
+    const shownCountByTarget = new Map();
+
     if (selectedSourceId) {
       for (const r of routes) {
         if (r.sourceId !== selectedSourceId) continue;
@@ -856,6 +1011,7 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
           y: rect.top - 4,
           emphasis: true,
         });
+        shownCountByTarget.set(r.targetId, (shownCountByTarget.get(r.targetId) ?? 0) + 1);
       }
     }
 
@@ -864,34 +1020,54 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
       if (entry && entry.el.isConnected !== false) {
         const rect = entry.el.getBoundingClientRect?.();
         if (rect && rect.width > 0 && rect.height > 0) {
+          const alreadyShown = shownCountByTarget.get(hoveredTargetId) ?? 0;
           const tRoutes = routes.filter(
             (r) => r.targetId === hoveredTargetId && r.sourceId !== selectedSourceId,
           );
+          const remainingSlots = Math.max(0, maxInlinePies - alreadyShown);
+          const shownExtra = tRoutes.slice(0, remainingSlots);
+          const overflowCount = Math.max(0, tRoutes.length - shownExtra.length);
           const stepY = pieSize + 3;
-          const baseY = selectedSourceId ? rect.top + pieSize + 1 : rect.top - 4;
-          tRoutes.forEach((r, idx) => {
+          const baseY = alreadyShown > 0 ? rect.top - 4 + alreadyShown * stepY : rect.top - 4;
+          const pieX = rect.right - pieSize * 0.65;
+          shownExtra.forEach((r, idx) => {
             desired.push({
               route: r,
-              x: rect.right - pieSize * 0.65,
+              x: pieX,
               y: baseY + idx * stepY,
               emphasis: false,
             });
           });
+          if (overflowCount > 0) {
+            const totalShown = alreadyShown + shownExtra.length;
+            overflowBadges.push({
+              targetId: hoveredTargetId,
+              count: overflowCount,
+              x: pieX,
+              y: rect.top - 4 + totalShown * stepY,
+            });
+          }
         }
       }
     }
 
-    const nextKey = desired
-      .map(
+    const nextKey = [
+      ...desired.map(
         (d) =>
           `${d.route.sourceId}:${d.route.targetId}:${Math.round(d.x)}:${Math.round(d.y)}:${d.route.enabled !== false}:${(Number(d.route.amount) || 0).toFixed(2)}:${d.route.aux ?? ''}:${Boolean(d.route.bipolar)}:${Boolean(d.route.stereo)}`,
-      )
-      .join('|');
+      ),
+      ...overflowBadges.map(
+        (b) => `ov:${b.targetId}:${b.count}:${Math.round(b.x)}:${Math.round(b.y)}`,
+      ),
+    ].join('|');
 
     if (nextKey !== lastFloatingKey) {
       clearFloatingPies();
       for (const d of desired) {
         mountOneFloatingPie(d.route, d.x, d.y, d.emphasis);
+      }
+      for (const b of overflowBadges) {
+        mountOverflowBadge(b.targetId, b.count, b.x, b.y);
       }
       lastFloatingKey = nextKey;
     }
