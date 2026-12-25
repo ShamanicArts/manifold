@@ -204,8 +204,8 @@ export function addInstance(device, state, key, definition, options = {}) {
     // Convenience helper for wavetableOsc custom 2D wavetables (NODE_RESOURCE.WAVETABLE = 7).
     wavetable(frames) {
       const list = Array.isArray(frames) ? frames : frames?.frames;
-      if (!Array.isArray(list) || list.length === 0 || list.length > 32) {
-        fail('wavetable expects 1..32 single-cycle frames (number[] or Float32Array[])');
+      if (!Array.isArray(list) || list.length === 0 || list.length > 256) {
+        fail('wavetable expects 1..256 single-cycle frames (number[] or Float32Array[])');
       }
       const firstLen = list[0]?.length ?? 0;
       if (!Number.isInteger(firstLen) || firstLen < 8) {

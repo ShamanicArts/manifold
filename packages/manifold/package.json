@@ -325,6 +325,8 @@
     "device-combinators.js",
     "device-ports.js",
     "device-instances.js",
+    "wavetable-morph.js",
+    "wavetable-morph.d.ts",
     "device-controls.js",
     "device-lowering.js",
     "device-modulation.js",

@@ -390,3 +390,13 @@ createTonewheelEngine(organOptions).inputs.midi;
 const wheel: number = prepareTonewheelMap(organOptions).keys[0].terminals[1];
 // @ts-expect-error A stop needs a semitone offset.
 prepareTonewheelMap({ stops: [{ gain: 1 }] });
+
+import { prepareWavetableMorph, wavetableOsc } from '../index.js';
+const morph = prepareWavetableMorph(new Float32Array(64), new Float32Array(64), {
+  frameCount: 65,
+  halfTurn: 'negative',
+});
+const morphInstrument = createInstrument({ id: 'cycle', name: 'Cycle' });
+morphInstrument.add('table', wavetableOsc, { table: 'Custom' }).wavetable(morph);
+// @ts-expect-error Non-deterministic half-turn policies are not supported.
+prepareWavetableMorph(morph[0], morph[1], { halfTurn: 'random' });
