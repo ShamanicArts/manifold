@@ -141,6 +141,130 @@ fn fft_radix2(re: &mut [f32], im: &mut [f32], inverse: bool) {
     }
 }
 
+/// Precomputed tables for a packed `TABLE_SIZE / 2`-point complex IFFT that
+/// synthesizes a `TABLE_SIZE`-sample real waveform directly from its positive-
+/// frequency spectrum with zero runtime `sin`/`cos` calls and zero allocations.
+struct RealIfftPlan {
+    bitrev: [u16; TABLE_SIZE / 2],
+    tw_re: [f32; TABLE_SIZE / 2],
+    tw_im: [f32; TABLE_SIZE / 2],
+    unpack_cos: [f32; TABLE_SIZE / 2],
+    unpack_sin: [f32; TABLE_SIZE / 2],
+}
+
+fn real_ifft_plan() -> &'static RealIfftPlan {
+    static PLAN: OnceLock<RealIfftPlan> = OnceLock::new();
+    PLAN.get_or_init(|| {
+        const HALF: usize = TABLE_SIZE / 2;
+        let bits = HALF.trailing_zeros();
+        let mut bitrev = [0u16; HALF];
+        for (i, slot) in bitrev.iter_mut().enumerate() {
+            *slot = (i.reverse_bits() >> (usize::BITS - bits)) as u16;
+        }
+        let mut tw_re = [0.0f32; HALF];
+        let mut tw_im = [0.0f32; HALF];
+        let mut half_stage = 1usize;
+        while half_stage < HALF {
+            let len = half_stage << 1;
+            let step = std::f64::consts::TAU / len as f64;
+            for k in 0..half_stage {
+                let ang = step * k as f64;
+                tw_re[half_stage + k] = ang.cos() as f32;
+                tw_im[half_stage + k] = ang.sin() as f32;
+            }
+            half_stage <<= 1;
+        }
+        let mut unpack_cos = [0.0f32; HALF];
+        let mut unpack_sin = [0.0f32; HALF];
+        let n_step = std::f64::consts::TAU / TABLE_SIZE as f64;
+        for k in 0..HALF {
+            let ang = n_step * k as f64;
+            unpack_cos[k] = ang.cos() as f32;
+            unpack_sin[k] = ang.sin() as f32;
+        }
+        RealIfftPlan {
+            bitrev,
+            tw_re,
+            tw_im,
+            unpack_cos,
+            unpack_sin,
+        }
+    })
+}
+
+/// Synthesize a real `TABLE_SIZE`-sample waveform from Hermitian-symmetric
+/// positive-frequency bins `spec_re[1..TABLE_SIZE/2]`, `spec_im[1..TABLE_SIZE/2]`
+/// (DC = 0, Nyquist = 0) using a packed `TABLE_SIZE / 2`-pt complex IFFT.
+/// Returns the peak absolute value of `out`. Zero heap allocations.
+fn real_ifft_1024(
+    spec_re: &[f32; TABLE_SIZE / 2],
+    spec_im: &[f32; TABLE_SIZE / 2],
+    z_re: &mut [f32; TABLE_SIZE / 2],
+    z_im: &mut [f32; TABLE_SIZE / 2],
+    out: &mut [f32; TABLE_SIZE],
+) -> f32 {
+    const HALF: usize = TABLE_SIZE / 2;
+    let plan = real_ifft_plan();
+    z_re[0] = 0.0;
+    z_im[0] = 0.0;
+    for k in 1..HALF {
+        let ar = spec_re[k];
+        let ai = spec_im[k];
+        let br = spec_re[HALF - k];
+        let bi = -spec_im[HALF - k];
+        let er = 0.5 * (ar + br);
+        let ei = 0.5 * (ai + bi);
+        let dr = 0.5 * (ar - br);
+        let di = 0.5 * (ai - bi);
+        let c = plan.unpack_cos[k];
+        let s = plan.unpack_sin[k];
+        let or = dr * c - di * s;
+        let oi = dr * s + di * c;
+        let j = plan.bitrev[k] as usize;
+        z_re[j] = er - oi;
+        z_im[j] = ei + or;
+    }
+
+    let mut half_stage = 1usize;
+    while half_stage < HALF {
+        let len = half_stage << 1;
+        let tw_r = &plan.tw_re[half_stage..len];
+        let tw_i = &plan.tw_im[half_stage..len];
+        let mut start = 0usize;
+        while start < HALF {
+            for k in 0..half_stage {
+                let w_re = tw_r[k];
+                let w_im = tw_i[k];
+                let a = start + k;
+                let b = a + half_stage;
+                let u_re = z_re[a];
+                let u_im = z_im[a];
+                let b_re = z_re[b];
+                let b_im = z_im[b];
+                let v_re = b_re * w_re - b_im * w_im;
+                let v_im = b_re * w_im + b_im * w_re;
+                z_re[a] = u_re + v_re;
+                z_im[a] = u_im + v_im;
+                z_re[b] = u_re - v_re;
+                z_im[b] = u_im - v_im;
+            }
+            start += len;
+        }
+        half_stage = len;
+    }
+
+    let inv_half = 1.0 / HALF as f32;
+    let mut peak = 0.0f32;
+    for m in 0..HALF {
+        let e = z_re[m] * inv_half;
+        let o = z_im[m] * inv_half;
+        out[2 * m] = e;
+        out[2 * m + 1] = o;
+        peak = peak.max(e.abs().max(o.abs()));
+    }
+    peak
+}
+
 /// Exact group delay (in base-rate samples) of the active oversampling decimator.
 #[inline]
 fn os_delay_base(os_factor: u8) -> f64 {
@@ -153,21 +277,29 @@ fn os_delay_base(os_factor: u8) -> f64 {
     }
 }
 
-/// One wavetable frame stored as 8 bandlimited octave mipmaps.
+/// One wavetable frame stored as 8 bandlimited octave mipmaps plus its
+/// normalized positive-frequency mip-0 spectrum (cached off-audio so real-time
+/// spectral morphing needs zero forward FFTs in `process`).
 #[derive(Clone)]
 struct MipFrame {
     mips: [[f32; TABLE_SIZE]; NUM_MIPS],
+    spec_re: [f32; TABLE_SIZE / 2],
+    spec_im: [f32; TABLE_SIZE / 2],
+    mip0_peak: f32,
 }
 
 impl MipFrame {
     /// Build 8 bandlimited octave mipmaps from positive-frequency harmonic spectra
-    /// `spec_re[1..128]`, `spec_im[1..128]` (where `k` is harmonic number, DC omitted).
+    /// `spec_re[1..512]`, `spec_im[1..512]` (where `k` is harmonic number, DC omitted).
     fn from_harmonics(harm_re: &[f32; TABLE_SIZE / 2], harm_im: &[f32; TABLE_SIZE / 2]) -> Self {
         let mut mips = [[0.0f32; TABLE_SIZE]; NUM_MIPS];
+        let mut spec_re = [0.0f32; TABLE_SIZE / 2];
+        let mut spec_im = [0.0f32; TABLE_SIZE / 2];
         // First synthesize mip 0 to measure its peak so every mip shares consistent loudness
         let mut norm_peak = 1.0f32;
+        let mut mip0_peak = 0.0f32;
         for (mip, dst) in mips.iter_mut().enumerate() {
-            let max_h = (TABLE_SIZE / 2) >> mip; // 128, 64, 32, 16, 8, 4, 2, 1
+            let max_h = (TABLE_SIZE / 2) >> mip; // 512, 256, 128, 64, 32, 16, 8, 4
             let mut re = [0.0f32; TABLE_SIZE];
             let mut im = [0.0f32; TABLE_SIZE];
             let limit = max_h.clamp(1, TABLE_SIZE / 2 - 1);
@@ -182,6 +314,10 @@ impl MipFrame {
                 };
                 let hr = harm_re[k] * sigma;
                 let hi = harm_im[k] * sigma;
+                if mip == 0 {
+                    spec_re[k] = hr;
+                    spec_im[k] = hi;
+                }
                 // Hermitian symmetry for real-valued IFFT
                 re[k] = hr;
                 im[k] = hi;
@@ -193,11 +329,26 @@ impl MipFrame {
                 norm_peak = re.iter().fold(0.0f32, |acc, &v| acc.max(v.abs())).max(1e-5);
             }
             let inv_peak = 1.0 / norm_peak;
+            if mip == 0 {
+                for k in 1..=limit {
+                    spec_re[k] *= inv_peak;
+                    spec_im[k] *= inv_peak;
+                }
+            }
             for i in 0..TABLE_SIZE {
-                dst[i] = (re[i] * inv_peak).clamp(-1.5, 1.5);
+                let s = (re[i] * inv_peak).clamp(-1.5, 1.5);
+                dst[i] = s;
+                if mip == 0 {
+                    mip0_peak = mip0_peak.max(s.abs());
+                }
             }
         }
-        Self { mips }
+        Self {
+            mips,
+            spec_re,
+            spec_im,
+            mip0_peak,
+        }
     }
 
     /// Build bandlimited octave mipmaps from an arbitrary single-cycle PCM slice.
@@ -209,6 +360,9 @@ impl MipFrame {
         if src_len < 2 {
             return Self {
                 mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                spec_re: [0.0f32; TABLE_SIZE / 2],
+                spec_im: [0.0f32; TABLE_SIZE / 2],
+                mip0_peak: 0.0,
             };
         }
         let src_peak = samples
@@ -218,6 +372,9 @@ impl MipFrame {
         if src_peak <= 0.0 {
             return Self {
                 mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                spec_re: [0.0f32; TABLE_SIZE / 2],
+                spec_im: [0.0f32; TABLE_SIZE / 2],
+                mip0_peak: 0.0,
             };
         }
 
@@ -268,6 +425,9 @@ impl MipFrame {
         if max_bin < src_peak * (TABLE_SIZE as f32) * 1e-4 {
             return Self {
                 mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                spec_re: [0.0f32; TABLE_SIZE / 2],
+                spec_im: [0.0f32; TABLE_SIZE / 2],
+                mip0_peak: 0.0,
             };
         }
         Self::from_harmonics(&harm_re, &harm_im)
@@ -862,8 +1022,8 @@ fn apply_spectral_morph(
     mode: usize,
     amount: f32,
     max_harm: usize,
-    in_re: &[f32; TABLE_SIZE],
-    in_im: &[f32; TABLE_SIZE],
+    in_re: &[f32; TABLE_SIZE / 2],
+    in_im: &[f32; TABLE_SIZE / 2],
     out_re: &mut [f32; TABLE_SIZE / 2],
     out_im: &mut [f32; TABLE_SIZE / 2],
 ) {
@@ -1105,11 +1265,14 @@ struct SpectralState {
     active_buf: usize,
     xfade_rem: usize,
     xfade_total: usize,
-    fft_re: [f32; TABLE_SIZE],
-    fft_im: [f32; TABLE_SIZE],
+    src_re: [f32; TABLE_SIZE / 2],
+    src_im: [f32; TABLE_SIZE / 2],
+    z_re: [f32; TABLE_SIZE / 2],
+    z_im: [f32; TABLE_SIZE / 2],
     out_re: [f32; TABLE_SIZE / 2],
     out_im: [f32; TABLE_SIZE / 2],
     valid: bool,
+    samples_since_rebuild: usize,
     last_table_idx: usize,
     last_table_pos: f32,
     last_mode: usize,
@@ -1125,11 +1288,14 @@ impl SpectralState {
             active_buf: 0,
             xfade_rem: 0,
             xfade_total: 0,
-            fft_re: [0.0; TABLE_SIZE],
-            fft_im: [0.0; TABLE_SIZE],
+            src_re: [0.0; TABLE_SIZE / 2],
+            src_im: [0.0; TABLE_SIZE / 2],
+            z_re: [0.0; TABLE_SIZE / 2],
+            z_im: [0.0; TABLE_SIZE / 2],
             out_re: [0.0; TABLE_SIZE / 2],
             out_im: [0.0; TABLE_SIZE / 2],
             valid: false,
+            samples_since_rebuild: usize::MAX,
             last_table_idx: usize::MAX,
             last_table_pos: -1.0,
             last_mode: 0,
@@ -1144,6 +1310,7 @@ impl SpectralState {
         self.xfade_rem = 0;
         self.xfade_total = 0;
         self.valid = false;
+        self.samples_since_rebuild = usize::MAX;
         self.last_table_idx = usize::MAX;
         self.last_table_pos = -1.0;
         self.last_mode = 0;
@@ -1158,6 +1325,7 @@ impl SpectralState {
         self.xfade_rem = other.xfade_rem;
         self.xfade_total = other.xfade_total;
         self.valid = other.valid;
+        self.samples_since_rebuild = other.samples_since_rebuild;
         self.last_table_idx = other.last_table_idx;
         self.last_table_pos = other.last_table_pos;
         self.last_mode = other.last_mode;
@@ -1437,8 +1605,10 @@ impl WavetableOsc {
         true
     }
 
-    /// Recompute the ping-pong spectral frame buffer once per block when dirty.
-    /// Zero heap allocations, zero locks.
+    /// Recompute the ping-pong spectral frame buffer when dirty, throttled to a
+    /// minimum hop cadence (~5.3 ms / 256 samples @ 48 kHz) for smooth continuous
+    /// modulation while rebuilding immediately on structural changes (mode/table/reset).
+    /// Zero forward FFTs, zero heap allocations, zero locks.
     #[allow(clippy::too_many_arguments)]
     fn prepare_spectral_block(
         &mut self,
@@ -1450,6 +1620,11 @@ impl WavetableOsc {
         unison: usize,
         frames: usize,
     ) {
+        // Skip resynthesis completely when the oscillator is silent.
+        if self.level <= 1e-6 && self.target[10] <= 1e-6 {
+            return;
+        }
+
         let max_ratio = voice_ratio[..unison].iter().copied().fold(1.0f32, f32::max);
         let warp_stretch = warp_slope_stretch(warp_mode, self.warp);
         let eval_sr = self.sample_rate * f32::from(os_factor);
@@ -1457,14 +1632,22 @@ impl WavetableOsc {
         let max_harm =
             (((eval_sr * 0.45) / max_freq).floor() as usize).clamp(1, TABLE_SIZE / 2 - 1);
 
-        let dirty = !self.spectral.valid
+        let structural_dirty = !self.spectral.valid
             || self.spectral.last_table_idx != table_idx
             || self.spectral.last_mode != spectral_mode
-            || self.spectral.last_max_harm != max_harm
-            || self.spectral.last_custom_gen != self.custom_gen
+            || self.spectral.last_custom_gen != self.custom_gen;
+        let mod_dirty = self.spectral.last_max_harm != max_harm
             || (self.spectral.last_table_pos - self.table_pos).abs() > 1e-4
             || (self.spectral.last_amount - self.spectral_amount).abs() > 1e-4;
-        if !dirty {
+
+        let min_hop = ((self.sample_rate * (256.0 / 48_000.0)).round() as usize).clamp(256, 2048);
+        if !structural_dirty
+            && (!mod_dirty
+                || self.spectral.xfade_rem > 0
+                || self.spectral.samples_since_rebuild < min_hop)
+        {
+            self.spectral.samples_since_rebuild =
+                self.spectral.samples_since_rebuild.saturating_add(frames);
             return;
         }
 
@@ -1493,56 +1676,63 @@ impl WavetableOsc {
         };
 
         let sp = &mut *self.spectral;
-        let m0 = &wt.frames[f0].mips[0];
-        let mut src_peak = 0.0f32;
-        if f0 == f1 {
-            sp.fft_re.copy_from_slice(m0);
-            for &s in m0 {
-                src_peak = src_peak.max(s.abs());
-            }
+        let frame0 = &wt.frames[f0];
+        let src_peak = if f0 == f1 {
+            apply_spectral_morph(
+                spectral_mode,
+                self.spectral_amount,
+                max_harm,
+                &frame0.spec_re,
+                &frame0.spec_im,
+                &mut sp.out_re,
+                &mut sp.out_im,
+            );
+            frame0.mip0_peak
         } else {
-            let m1 = &wt.frames[f1].mips[0];
-            for ((dst, &a), &b) in sp.fft_re.iter_mut().zip(m0.iter()).zip(m1.iter()) {
-                let v = a + (b - a) * ffrac;
-                *dst = v;
-                src_peak = src_peak.max(v.abs());
+            let frame1 = &wt.frames[f1];
+            let inv = 1.0 - ffrac;
+            for k in 1..TABLE_SIZE / 2 {
+                sp.src_re[k] = frame0.spec_re[k] * inv + frame1.spec_re[k] * ffrac;
+                sp.src_im[k] = frame0.spec_im[k] * inv + frame1.spec_im[k] * ffrac;
+            }
+            apply_spectral_morph(
+                spectral_mode,
+                self.spectral_amount,
+                max_harm,
+                &sp.src_re,
+                &sp.src_im,
+                &mut sp.out_re,
+                &mut sp.out_im,
+            );
+            frame0.mip0_peak * inv + frame1.mip0_peak * ffrac
+        };
+
+        // Apply Gibbs-suppressing upper-band taper and zero bins above max_harm.
+        sp.out_re[0] = 0.0;
+        sp.out_im[0] = 0.0;
+        let taper_start = (max_harm * 3) / 4;
+        if max_harm < TABLE_SIZE / 2 - 1 && max_harm > 4 {
+            let inv_span = PI / (max_harm - taper_start) as f32;
+            for k in (taper_start + 1)..=max_harm {
+                let sigma = 0.5 * (1.0 + ((k - taper_start) as f32 * inv_span).cos());
+                sp.out_re[k] *= sigma;
+                sp.out_im[k] *= sigma;
             }
         }
-        sp.fft_im.fill(0.0);
+        if max_harm + 1 < TABLE_SIZE / 2 {
+            sp.out_re[max_harm + 1..].fill(0.0);
+            sp.out_im[max_harm + 1..].fill(0.0);
+        }
 
-        fft_radix2(&mut sp.fft_re, &mut sp.fft_im, false);
-        apply_spectral_morph(
-            spectral_mode,
-            self.spectral_amount,
-            max_harm,
-            &sp.fft_re,
-            &sp.fft_im,
-            &mut sp.out_re,
-            &mut sp.out_im,
+        let next_buf = if sp.valid { 1 - sp.active_buf } else { 0 };
+        let peak = real_ifft_1024(
+            &sp.out_re,
+            &sp.out_im,
+            &mut sp.z_re,
+            &mut sp.z_im,
+            &mut sp.tables[next_buf],
         );
 
-        // Reconstruct Hermitian-symmetric bandlimited spectrum (DC = 0, Nyquist = 0).
-        sp.fft_re.fill(0.0);
-        sp.fft_im.fill(0.0);
-        let taper_start = (max_harm * 3) / 4;
-        let apply_taper = max_harm < TABLE_SIZE / 2 - 1 && max_harm > 4;
-        for k in 1..=max_harm {
-            let sigma = if apply_taper && k > taper_start {
-                let t = (k - taper_start) as f32 / (max_harm - taper_start) as f32;
-                0.5 * (1.0 + (PI * t).cos())
-            } else {
-                1.0
-            };
-            let hr = sp.out_re[k] * sigma;
-            let hi = sp.out_im[k] * sigma;
-            sp.fft_re[k] = hr;
-            sp.fft_im[k] = hi;
-            sp.fft_re[TABLE_SIZE - k] = hr;
-            sp.fft_im[TABLE_SIZE - k] = -hi;
-        }
-        fft_radix2(&mut sp.fft_re, &mut sp.fft_im, true);
-
-        let peak = sp.fft_re.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
         let scale = if peak < 1e-5 {
             0.0
         } else if matches!(spectral_mode, 9 | 11) {
@@ -1557,21 +1747,23 @@ impl WavetableOsc {
             (target_peak / peak).min(4.0)
         };
 
+        let dst = &mut sp.tables[next_buf];
+        for slot in dst.iter_mut() {
+            *slot = (*slot * scale).clamp(-2.5, 2.5);
+        }
+
         if sp.valid {
-            sp.active_buf = 1 - sp.active_buf;
-            sp.xfade_total = frames.clamp(1, 64);
+            sp.active_buf = next_buf;
+            sp.xfade_total = frames.clamp(32, 128).min(min_hop);
             sp.xfade_rem = sp.xfade_total;
         } else {
             sp.active_buf = 0;
             sp.xfade_total = 0;
             sp.xfade_rem = 0;
         }
-        let dst = &mut sp.tables[sp.active_buf];
-        for (slot, &val) in dst.iter_mut().zip(sp.fft_re.iter()) {
-            *slot = (val * scale).clamp(-2.5, 2.5);
-        }
 
         sp.valid = true;
+        sp.samples_since_rebuild = 0;
         sp.last_table_idx = table_idx;
         sp.last_table_pos = self.table_pos;
         sp.last_mode = spectral_mode;
@@ -3270,5 +3462,85 @@ mod tests {
             max_jump < 0.06,
             "Sweeping spectralAmount caused excessive discontinuity: max_jump={max_jump}"
         );
+    }
+
+    #[test]
+    fn packed_real_ifft_matches_radix2_complex_ifft_to_1e5() {
+        let mut spec_re = [0.0f32; TABLE_SIZE / 2];
+        let mut spec_im = [0.0f32; TABLE_SIZE / 2];
+        for k in 1..TABLE_SIZE / 2 {
+            let kf = k as f32;
+            spec_re[k] = (kf * 0.37).sin() / (1.0 + 0.05 * kf);
+            spec_im[k] = (kf * 0.71).cos() / (1.0 + 0.04 * kf);
+        }
+
+        // Reference: full TABLE_SIZE-pt Hermitian complex IFFT.
+        let mut ref_re = [0.0f32; TABLE_SIZE];
+        let mut ref_im = [0.0f32; TABLE_SIZE];
+        for k in 1..TABLE_SIZE / 2 {
+            ref_re[k] = spec_re[k];
+            ref_im[k] = spec_im[k];
+            ref_re[TABLE_SIZE - k] = spec_re[k];
+            ref_im[TABLE_SIZE - k] = -spec_im[k];
+        }
+        fft_radix2(&mut ref_re, &mut ref_im, true);
+
+        // Packed HALF-pt real IFFT with precomputed twiddles.
+        let mut z_re = [0.0f32; TABLE_SIZE / 2];
+        let mut z_im = [0.0f32; TABLE_SIZE / 2];
+        let mut out = [0.0f32; TABLE_SIZE];
+        let peak = real_ifft_1024(&spec_re, &spec_im, &mut z_re, &mut z_im, &mut out);
+        assert!(peak > 0.01);
+
+        let max_err = out
+            .iter()
+            .zip(ref_re.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "packed real_ifft_1024 diverged from reference fft_radix2: max_err={max_err}"
+        );
+    }
+
+    #[test]
+    fn spectral_hop_throttle_skips_silent_level_and_tracks_continuous_modulation() {
+        let sr = 48_000.0;
+        let mut init = DEFAULTS;
+        init[0] = 0.0; // BasicShapes
+        init[1] = 220.0;
+        init[2] = 0.5;
+        init[10] = 0.0; // level = 0 (silent)
+        init[14] = 2.0; // FormantScale
+        init[15] = 0.4;
+        let mut osc = WavetableOsc::new(sr, init);
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+        osc.process_planar(None, [&mut l, &mut r]);
+        // Silent oscillator must skip spectral table build completely.
+        assert!(
+            !osc.spectral.valid,
+            "silent oscillator must skip spectral FFT"
+        );
+
+        // Raise level: structural build runs immediately on first active block.
+        assert!(osc.set_parameter(10, 0.8));
+        osc.process_planar(None, [&mut l, &mut r]);
+        assert!(osc.spectral.valid);
+        let first_amt = osc.spectral.last_amount;
+
+        // Modulating spectralAmount within a 64-sample block (< 256-sample hop) defers rebuild.
+        assert!(osc.set_parameter(15, 0.9));
+        osc.process_planar(None, [&mut l, &mut r]);
+        assert_eq!(osc.spectral.last_amount, first_amt);
+
+        // Once 256 samples have elapsed across 64-sample blocks, spectral buffer rebuilds & crossfades.
+        for _ in 0..4 {
+            osc.process_planar(None, [&mut l, &mut r]);
+        }
+        assert!(
+            (osc.spectral.last_amount - first_amt).abs() > 0.01,
+            "spectral buffer must rebuild after >=256-sample hop"
+        );
+        assert!(l.iter().all(|s| s.is_finite()));
     }
 }
