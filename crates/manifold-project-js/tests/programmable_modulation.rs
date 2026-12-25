@@ -592,3 +592,181 @@ fn modulation_continuity_across_silence_at_44100_48000_and_96000_hz() {
         rate_summaries.join(", ")
     );
 }
+
+fn render_dc_automated_partitioned(
+    pkg_bytes: &[u8],
+    registry: &Arc<NodeRegistry>,
+    total_frames: usize,
+    partition: &[usize],
+    slot_lanes: &[(u32, &[(u64, f64)])],
+) -> (Vec<f32>, usize) {
+    let pkg = ProjectPackage::parse_with_registry(pkg_bytes, registry).expect("parse pkg");
+    let project = NativeProject::parse_with_registry(pkg.state(), registry).expect("parse proj");
+    let slots = host_slots(&project, HostSurface::Exported);
+    let max_block = partition.iter().copied().max().unwrap_or(BLOCK_FRAMES);
+    let mut prepared = project
+        .prepare_patchable_with_state(SAMPLE_RATE, max_block)
+        .expect("prepare");
+    let in_planar = vec![1.0f32; max_block * 2];
+    let mut out_planar = vec![0.0f32; max_block * 2];
+    let mut left_curve = Vec::with_capacity(total_frames);
+    let mut auto = Vec::new();
+
+    let mut pos = 0usize;
+    let mut step_idx = 0usize;
+    let mut final_chunk = 0usize;
+    while pos < total_frames {
+        let chunk = partition[step_idx % partition.len()].min(total_frames - pos);
+        final_chunk = chunk;
+        let base_frame = pos as u64;
+        auto.clear();
+        for &(slot, pts) in slot_lanes {
+            let param = slots[&(slot as usize)].expect("slot bound");
+            for &(frame, val) in pts {
+                if frame >= base_frame && frame < base_frame + chunk as u64 {
+                    auto.push(TimedAutomation {
+                        offset: (frame - base_frame) as usize,
+                        id: u64::from(HOST_SLOT_BASE) + u64::from(slot),
+                        normalized: param.to_normalized(val as f32).unwrap(),
+                    });
+                }
+            }
+        }
+        auto.sort_by_key(|a| a.offset);
+        out_planar[..chunk * 2].fill(0.0);
+        prepared
+            .processor
+            .process_io_planar_host_automated(
+                &in_planar[..chunk * 2],
+                &mut out_planar[..chunk * 2],
+                chunk,
+                chunk,
+                &[],
+                &auto,
+            )
+            .expect("process partitioned");
+        for &s in &out_planar[..chunk] {
+            assert!(s.is_finite(), "non-finite sample in automated render");
+            left_curve.push(s);
+        }
+        pos += chunk;
+        step_idx += 1;
+    }
+    (left_curve, final_chunk)
+}
+
+#[test]
+fn consecutive_automation_changes_spanning_partial_final_block() {
+    let registry = full_registry();
+    let pkg = ProjectPackage::parse_with_registry(LFO_MOD_BYTES, &registry).expect("parse");
+    let base_slot = host_slot_for_path(pkg.state(), "/baseGain");
+    let depth_slot = host_slot_for_path(pkg.state(), "/modDepth");
+
+    // 16 * 128 + 91 = 2,139 frames -> final partial block is 91 frames [2048..2139).
+    let total_frames = 16 * BLOCK_FRAMES + 91;
+    // Consecutive automation changes spanning penultimate full block (2040) across boundary
+    // (2048) and inside the 91-frame partial final block (2075, 2105, 2125).
+    let base_pts = [
+        (2_040u64, 0.30f64),
+        (2_048, 0.90),
+        (2_075, 0.15),
+        (2_105, 0.95),
+    ];
+    let depth_pts = [(2_048u64, 0.40f64), (2_125, 0.0)];
+    let lanes: [(u32, &[(u64, f64)]); 2] = [(base_slot, &base_pts), (depth_slot, &depth_pts)];
+
+    // 1. Sample-accurate `[1]`-frame reference vs `[128]` (91-frame partial final block)
+    //    vs irregular `[19, 64, 113, 29, 128, 7]`.
+    let (ref_1f, _) =
+        render_dc_automated_partitioned(LFO_MOD_BYTES, &registry, total_frames, &[1], &lanes);
+    let (curve_128, tail_128) =
+        render_dc_automated_partitioned(LFO_MOD_BYTES, &registry, total_frames, &[128], &lanes);
+    let (curve_irreg, tail_irreg) = render_dc_automated_partitioned(
+        LFO_MOD_BYTES,
+        &registry,
+        total_frames,
+        &[19, 64, 113, 29, 128, 7],
+        &lanes,
+    );
+    assert_eq!(tail_128, 91);
+    assert!(tail_irreg > 0);
+
+    let max_diff_128 = curve_128
+        .iter()
+        .zip(&ref_1f)
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    let max_diff_irreg = curve_irreg
+        .iter()
+        .zip(&ref_1f)
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    let sha_ref = pcm_sha256(&ref_1f);
+    assert_eq!(
+        max_diff_128, 0.0,
+        "91-frame partial final block automation must match 1-frame sample-accurate ref bit-for-bit (diff={max_diff_128})"
+    );
+    assert_eq!(
+        max_diff_irreg, 0.0,
+        "irregular partition automation must match 1-frame sample-accurate ref bit-for-bit (diff={max_diff_irreg})"
+    );
+    assert_eq!(pcm_sha256(&curve_128), sha_ref);
+    assert_eq!(pcm_sha256(&curve_irreg), sha_ref);
+
+    // 2. Verify the partial final block events genuinely moved the audio (contrast against
+    //    omitting events at >= 2048).
+    let truncated_base = [(2_040u64, 0.30f64)];
+    let (curve_no_tail_auto, _) = render_dc_automated_partitioned(
+        LFO_MOD_BYTES,
+        &registry,
+        total_frames,
+        &[128],
+        &[(base_slot, &truncated_base)],
+    );
+    let tail_delta = curve_128[2_048..]
+        .iter()
+        .zip(&curve_no_tail_auto[2_048..])
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    assert!(
+        tail_delta > 0.05,
+        "partial final block automation must visibly alter the final 91 frames (delta={tail_delta:.5})"
+    );
+
+    // 3. Negative control: out-of-bounds automation offset (`offset == 91` on a 91-frame partial
+    //    block) and unknown host slot fail closed with Err!
+    let project = NativeProject::parse_with_registry(pkg.state(), &registry).unwrap();
+    let slots = host_slots(&project, HostSurface::Exported);
+    let base_param = slots[&(base_slot as usize)].unwrap();
+    let mut prepared = project
+        .prepare_patchable_with_state(SAMPLE_RATE, BLOCK_FRAMES)
+        .unwrap();
+    let in_p = vec![1.0f32; 91 * 2];
+    let mut out_p = vec![0.0f32; 91 * 2];
+    let oob_auto = [TimedAutomation {
+        offset: 91,
+        id: u64::from(HOST_SLOT_BASE) + u64::from(base_slot),
+        normalized: base_param.to_normalized(0.5).unwrap(),
+    }];
+    assert!(
+        prepared
+            .processor
+            .process_io_planar_host_automated(&in_p, &mut out_p, 91, 91, &[], &oob_auto)
+            .is_err(),
+        "automation offset == partial_frames (91) must fail closed"
+    );
+    let bad_slot_auto = [TimedAutomation {
+        offset: 0,
+        id: u64::from(HOST_SLOT_BASE) + 999,
+        normalized: 0.5,
+    }];
+    assert!(
+        prepared
+            .processor
+            .process_io_planar_host_automated(&in_p, &mut out_p, 91, 91, &[], &bad_slot_auto)
+            .is_err(),
+        "unknown automation slot must fail closed"
+    );
+
+    println!(
+        "[#68-verify-partial-auto] PASS fixture_sha={} | total_frames={total_frames} tail_128={tail_128} tail_irreg={tail_irreg} | diff_128={max_diff_128:.1} diff_irreg={max_diff_irreg:.1} tail_delta={tail_delta:.4} sha={sha_ref}",
+        sha256_hex(LFO_MOD_BYTES)
+    );
+}
