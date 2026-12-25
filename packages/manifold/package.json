@@ -109,6 +109,10 @@
       "types": "./ui-perception.d.ts",
       "default": "./ui-perception.js"
     },
+    "./source-lint": {
+      "types": "./source-lint.d.ts",
+      "default": "./source-lint.js"
+    },
     "./ui-propose": {
       "types": "./ui-propose.d.ts",
       "default": "./ui-propose.js"
@@ -387,6 +391,8 @@
     "confined-bundle.generated.js",
     "ui-perception.js",
     "ui-perception.d.ts",
+    "source-lint.js",
+    "source-lint.d.ts",
     "ui-propose.js",
     "ui-propose.d.ts",
     "ui"

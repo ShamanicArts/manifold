@@ -237,6 +237,10 @@
     .editor-host .cm-activeLine { background: color-mix(in oklch, var(--wash) 55%, transparent); }
     .editor-host .cm-activeLineGutter { background: var(--wash); color: var(--ink); }
     .editor-host .cm-error-line { background: var(--err-wash) !important; box-shadow: inset 2px 0 0 var(--err); }
+    .editor-host .cm-warn-line { background: rgba(255, 158, 100, 0.10) !important; box-shadow: inset 2px 0 0 var(--tag-ctrl); }
+    .cmd-btn.lint-ok { color: var(--tag-swap); }
+    .cmd-btn.lint-warn { color: var(--tag-ctrl); background: rgba(255, 158, 100, 0.12); font-weight: 600; }
+    .cmd-btn.lint-err { color: var(--err); background: var(--err-wash); font-weight: 600; }
     .editor-host .cm-tooltip.cm-tooltip-autocomplete {
       background: var(--panel); border: 1px solid var(--line); border-radius: 0;
       font-family: var(--mono); font-size: 11.5px; color: var(--ink);
@@ -270,22 +274,44 @@
     .scope-meter { display: flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 10.5px; color: var(--quiet); }
     .meter-track { width: 48px; height: 4px; background: var(--line); overflow: hidden; }
     .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--signal), var(--accent) 72%, var(--err)); transition: width 45ms linear; }
+    .midi-strip {
+      display: flex; align-items: center; gap: 6px;
+      height: 28px; padding: 0 8px;
+      border-bottom: 1px solid var(--line-soft); background: var(--panel);
+      font-family: var(--mono); font-size: 10.5px; color: var(--quiet);
+    }
+    .midi-connect-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 20px; padding: 0 8px;
+      border: 1px solid var(--line); border-radius: 2px;
+      background: var(--wash); color: var(--ink-bright);
+      font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
+      transition: background 80ms ease, border-color 80ms ease;
+    }
+    .midi-connect-btn:hover { border-color: var(--tag-midi); }
+    .midi-connect-btn.midi-on { border-color: var(--tag-midi); background: var(--accent-wash); }
     .midi-dot {
       display: inline-block; width: 6px; height: 6px; border-radius: 50%;
-      background: var(--faint); margin-right: 5px; vertical-align: 1px;
+      background: var(--faint); flex-shrink: 0;
       transition: background 80ms ease, box-shadow 80ms ease;
     }
-    .cmd-btn.midi-on .midi-dot { background: var(--tag-midi); }
-    .cmd-btn.midi-pulse .midi-dot {
+    .midi-connect-btn.midi-on .midi-dot { background: var(--tag-midi); }
+    .midi-connect-btn.midi-pulse .midi-dot {
       background: #fff; box-shadow: 0 0 8px var(--tag-midi);
     }
     .midi-select {
-      height: 24px; max-width: 170px; padding: 0 6px;
+      height: 20px; flex: 1; min-width: 110px; max-width: 210px; padding: 0 6px;
       border: 1px solid var(--line); border-radius: 2px;
-      background: var(--well); color: var(--ink-bright);
+      background: var(--well); color: var(--ink);
       font-family: var(--mono); font-size: 10.5px; cursor: pointer; outline: none;
     }
     .midi-select:hover, .midi-select:focus { border-color: var(--tag-midi); }
+    .midi-activity {
+      margin-left: auto; font-size: 10px; color: var(--faint);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px;
+    }
+    .midi-activity.live { color: var(--tag-midi); }
 
     /* Device Face — rendered 100% by @manifold/ui-web/project-view from the Device source! */
     .face-zone {
@@ -300,7 +326,7 @@
       padding: 12px; gap: 12px; min-height: 0; font-family: var(--sans);
     }
     .face-scroll .manifold-controls { gap: 10px; }
-    .face-scroll .manifold-controls.has-groups { gap: 14px; }
+    .face-scroll .manifold-controls.has-groups { grid-template-columns: 1fr; gap: 12px; }
     .face-scroll .manifold-controls > section { gap: 7px; }
     .face-scroll .manifold-controls h3 {
       font-family: var(--mono); font-size: 10px; font-weight: 600;
@@ -395,6 +421,7 @@
           <span class="file-name" id="fileName">dub-echo-arp.mjs</span>
         </div>
         <div class="strip-actions">
+          <button class="cmd-btn lint-ok" id="btnLint" type="button" title="Run Manifold script validator (catches magic enum ints, control loops, crowded rows, graph bloat)">0 lints</button>
           <button class="cmd-btn active" id="btnAuto" type="button" title="Compile automatically 360ms after edits">Auto</button>
           <button class="cmd-btn" id="btnReset" type="button" title="Restore preset source">Reset</button>
           <button class="cmd-btn" id="btnCopy" type="button" title="Copy ES module source">Copy</button>
@@ -427,10 +454,15 @@
                 <span id="dbReadout">-inf dB</span>
               </div>
             </div>
-            <select class="midi-select" id="midiSelect" hidden aria-label="MIDI input device"></select>
-            <button class="cmd-btn" id="btnMidi" type="button" title="Connect hardware MIDI keyboard/controller via Web MIDI"><span class="midi-dot" id="midiDot"></span>MIDI</button>
             <button class="cmd-btn run-btn" id="btnAudio" type="button">&#9654; PLAY</button>
           </div>
+        </div>
+        <div class="midi-strip" id="midiStrip">
+          <button class="midi-connect-btn" id="btnMidi" type="button" title="Connect hardware MIDI keyboard or controller via Web MIDI"><span class="midi-dot" id="midiDot"></span>Connect MIDI</button>
+          <select class="midi-select" id="midiSelect" disabled aria-label="MIDI input device">
+            <option value="__off__">Not connected</option>
+          </select>
+          <span class="midi-activity" id="midiActivity">click Connect MIDI</span>
         </div>
         <div class="scope-wrap">
           <canvas id="scopeCanvas"></canvas>

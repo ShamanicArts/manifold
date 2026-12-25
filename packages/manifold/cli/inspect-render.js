@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { lowerDevice } from '../device.js';
 import { analyzePitches, compareAudio, decodeWav, encodeWav, renderDevice } from '../headless.js';
-import { inspectDeviceUi, inspectHtmlUi } from '../ui-perception.js';
+import { inspectDeviceSource, inspectDeviceUi, inspectHtmlUi } from '../ui-perception.js';
 import { proposeFaceplates } from '../ui-propose.js';
 import { loadDeviceForCommand, parseCompares, parseControlAssignments } from './args.js';
 
@@ -336,6 +336,15 @@ export async function cmdInspect(positionals, flags) {
       return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
     });
 
+  let sourceLint = null;
+  if (/\.(m?js)$/i.test(abs) && existsSync(abs)) {
+    try {
+      const sourceText = await readFile(abs, 'utf8');
+      sourceLint = inspectDeviceSource(sourceText, { project, view: lowered?.view ?? [] });
+    } catch {
+      // Ignore non-module sources
+    }
+  }
   const uiReport = wantUi
     ? inspectDeviceUi(lowered ?? { project, identity, view: [] }, viewport)
     : null;
@@ -383,6 +392,7 @@ export async function cmdInspect(positionals, flags) {
     presentation: lowered?.view ?? [],
     warnings,
     performanceHints: analyzePerformanceHints(project),
+    ...(sourceLint ? { sourceLint } : {}),
     ...(uiReport ? { ui: uiReport } : {}),
     ...(htmlReport ? { htmlUi: htmlReport } : {}),
     ...(proposals ? { layoutProposals: proposals } : {}),
@@ -432,6 +442,15 @@ export async function cmdInspect(positionals, flags) {
   if (summary.performanceHints.length) {
     console.log(`  Perf hints (${summary.performanceHints.length}):`);
     for (const h of summary.performanceHints) console.log(`    ~ ${h}`);
+  }
+  if (sourceLint && sourceLint.issues.length) {
+    console.log(
+      `  Source lint (${sourceLint.issues.length} issue${sourceLint.issues.length === 1 ? '' : 's'}, score ${sourceLint.score}/100):`,
+    );
+    for (const iss of sourceLint.issues) {
+      console.log(`    [${iss.severity}:${iss.code}] L${iss.line}: ${iss.message}`);
+      console.log(`      -> ${iss.suggestion}`);
+    }
   }
   if (uiReport) {
     printUiReport(summary.identity.name, uiReport);

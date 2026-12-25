@@ -1457,3 +1457,5 @@ export function inspectHtmlUi(htmlSource, options = {}) {
     svg: renderCompactSvg(width, Math.max(240, cy + pad), title, svgSections),
   };
 }
+
+export { inspectDeviceSource } from './source-lint.js';

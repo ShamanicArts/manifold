@@ -17,6 +17,7 @@ import * as manifoldApi from '@shamanicarts/manifold';
 import { LiveProjectRuntime } from '@shamanicarts/manifold/live-project';
 import { BrowserGraphHost } from '@shamanicarts/manifold/browser';
 import { decodeMidiControl } from '../../packages/manifold/midi-control.js';
+import { inspectDeviceSource } from '../../packages/manifold/source-lint.js';
 import { mountProjectView } from '@shamanicarts/manifold/ui/project-view';
 
 import manifoldSkillMd from '../../skills/manifold/SKILL.md?raw';
@@ -42,6 +43,7 @@ const editorHost = document.getElementById('codeEditorHost');
 const syncDot = document.getElementById('syncDot');
 const btnCopySkill = document.getElementById('btnCopySkill');
 const btnTheme = document.getElementById('btnTheme');
+const btnLint = document.getElementById('btnLint');
 const btnAuto = document.getElementById('btnAuto');
 const btnReset = document.getElementById('btnReset');
 const btnCopy = document.getElementById('btnCopy');
@@ -49,6 +51,7 @@ const btnExport = document.getElementById('btnExport');
 const btnApply = document.getElementById('btnApply');
 const btnMidi = document.getElementById('btnMidi');
 const midiSelect = document.getElementById('midiSelect');
+const midiActivity = document.getElementById('midiActivity');
 const btnAudio = document.getElementById('btnAudio');
 const statusBar = document.getElementById('statusBar');
 const statusText = document.getElementById('statusText');
@@ -93,23 +96,42 @@ function pulseMidiLed() {
   midiPulseTimer = setTimeout(() => btnMidi?.classList.remove('midi-pulse'), 90);
 }
 
+function showMidiActivity(text, live = true) {
+  if (!midiActivity) return;
+  midiActivity.textContent = text;
+  midiActivity.classList.toggle('live', live);
+}
+
 function handleHardwareMidiMessage(port, msg) {
   const event = decodeMidiControl(msg.data, 'midi:' + port.id);
   if (!event) return;
   pulseMidiLed();
-  if (!hasMidiInput()) return;
+  const label =
+    event.type === 'note-on'
+      ? `${midiName(event.note)} v${event.velocity}`
+      : event.type === 'note-off'
+        ? `${midiName(event.note)} off`
+        : event.type === 'control-change'
+          ? `CC${event.controller} ${event.value}`
+          : event.type;
+  if (!hasMidiInput()) {
+    showMidiActivity(`${label} (FX has no MIDI in)`, false);
+    return;
+  }
+  showMidiActivity(label, true);
   const dispatch = async () => {
     if (!host?.ready) {
       if (event.type !== 'note-on') return;
-      try {
-        await startAudio();
-      } catch {
-        return;
-      }
+      await startAudio();
+    }
+    if (audioCtx?.state === 'suspended') {
+      await audioCtx.resume();
     }
     await runtime?.request({ operation: 'event.send', event, origin: 'midi' });
   };
-  void dispatch().catch(() => {});
+  void dispatch().catch((err) => {
+    logLine(`MIDI send failed: ${err?.message || err}`, { tag: 'MIDI', cls: 'err' });
+  });
 }
 
 function unbindMidiPorts() {
@@ -126,7 +148,7 @@ function refreshMidiInputs() {
   midiSelect.innerHTML = '';
   const allOpt = document.createElement('option');
   allOpt.value = '__all__';
-  allOpt.textContent = inputs.length ? `All MIDI (${inputs.length})` : 'No MIDI inputs';
+  allOpt.textContent = inputs.length ? `All MIDI (${inputs.length})` : 'No MIDI devices found';
   midiSelect.append(allOpt);
   for (const port of inputs) {
     const opt = document.createElement('option');
@@ -145,7 +167,7 @@ function refreshMidiInputs() {
     }
   }
   midiSelect.value = midiSelectedId;
-  midiSelect.hidden = false;
+  midiSelect.disabled = false;
 
   const activePorts =
     midiSelectedId === '__off__'
@@ -158,27 +180,47 @@ function refreshMidiInputs() {
     port.onmidimessage = (msg) => handleHardwareMidiMessage(port, msg);
     midiBoundPorts.add(port);
     if (port.connection !== 'open' && typeof port.open === 'function') {
-      void port.open().catch(() => {});
+      void port.open().catch((err) => {
+        logLine(`Could not open MIDI port "${port.name}": ${err?.message || err}`, {
+          tag: 'MIDI',
+          cls: 'err',
+        });
+      });
     }
   }
   const connected = activePorts.length > 0;
   btnMidi.classList.toggle('midi-on', connected);
-  btnMidi.classList.toggle('active', connected);
+  btnMidi.innerHTML = `<span class="midi-dot" id="midiDot"></span>${connected ? 'MIDI On' : 'Connect MIDI'}`;
   btnMidi.title = connected
     ? `MIDI connected: ${activePorts.map((p) => p.name || p.id).join(', ')}`
     : inputs.length
-      ? 'MIDI disconnected — pick an input or click MIDI'
+      ? 'MIDI disconnected — pick an input or click Connect MIDI'
       : 'Web MIDI active — plug in a USB/virtual MIDI controller';
+  showMidiActivity(
+    connected
+      ? `${activePorts.length} port${activePorts.length === 1 ? '' : 's'} live`
+      : midiSelectedId === '__off__'
+        ? 'disconnected'
+        : 'waiting for device',
+    connected,
+  );
 }
 
 async function connectWebMidi() {
   if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
     setStatus('Web MIDI is not supported in this browser (use Chromium/Chrome/Edge)', true);
+    showMidiActivity('unsupported browser', false);
     logLine('Web MIDI unavailable (navigator.requestMIDIAccess not supported)', {
       tag: 'MIDI',
       cls: 'err',
     });
     return;
+  }
+  // Clicking Connect MIDI is a user gesture — unlock Web Audio too so hardware keys sound right away!
+  if (!host?.ready) {
+    void startAudio().catch(() => {});
+  } else if (audioCtx?.state === 'suspended') {
+    void audioCtx.resume().catch(() => {});
   }
   if (midiAccess) {
     if (midiSelectedId === '__off__') {
@@ -212,6 +254,7 @@ async function connectWebMidi() {
     }
   } catch (err) {
     setStatus(`Web MIDI access denied: ${err?.message || err}`, true);
+    showMidiActivity('access denied', false);
     logLine(`Web MIDI error: ${err?.message || err}`, { tag: 'MIDI', cls: 'err' });
   }
 }
@@ -363,9 +406,11 @@ function manifoldCompletionSource(context) {
   return { from: word.from, options: MANIFOLD_EXPORTS, validFor: /^[A-Za-z0-9_]*$/ };
 }
 
-// --- Inline error-line highlight ---
+// --- Inline error & lint warning line highlights ---
 const setErrorLineEffect = StateEffect.define();
+const setWarnLinesEffect = StateEffect.define();
 const errorLineDeco = Decoration.line({ class: 'cm-error-line' });
+const warnLineDeco = Decoration.line({ class: 'cm-warn-line' });
 const errorLineField = StateField.define({
   create: () => Decoration.none,
   update(decos, tr) {
@@ -382,9 +427,96 @@ const errorLineField = StateField.define({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+const warnLinesField = StateField.define({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    decos = decos.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setWarnLinesEffect)) {
+        const nums = [...new Set(e.value ?? [])]
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= tr.state.doc.lines)
+          .sort((a, b) => a - b);
+        if (!nums.length) return Decoration.none;
+        return Decoration.set(nums.map((n) => warnLineDeco.range(tr.state.doc.line(n).from)));
+      }
+    }
+    return decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 function setErrorLine(lineNum) {
   cmView.dispatch({ effects: setErrorLineEffect.of(lineNum) });
+}
+function setWarnLines(lineNums) {
+  cmView.dispatch({ effects: setWarnLinesEffect.of(lineNums) });
+}
+function focusEditorLine(lineNum) {
+  const clamped = Math.max(1, Math.min(cmView.state.doc.lines, lineNum));
+  const line = cmView.state.doc.line(clamped);
+  focusSourceRange(line.from, line.to);
+}
+
+let lastLintReport = {
+  source: 'device-source',
+  score: 100,
+  ok: true,
+  errorCount: 0,
+  warningCount: 0,
+  issues: [],
+};
+
+function runSourceLint(source, { verbose = false } = {}) {
+  const snap = runtime?.snapshot?.();
+  lastLintReport = inspectDeviceSource(source, {
+    project: runtime?.project ?? null,
+    view: snap?.view ?? null,
+  });
+  const count = lastLintReport.issues.length;
+  setWarnLines(lastLintReport.issues.map((i) => i.line));
+  if (btnLint) {
+    btnLint.textContent = count === 0 ? '0 lints' : `${count} lint${count === 1 ? '' : 's'}`;
+    btnLint.classList.toggle('lint-ok', count === 0);
+    btnLint.classList.toggle('lint-warn', count > 0 && lastLintReport.errorCount === 0);
+    btnLint.classList.toggle('lint-err', lastLintReport.errorCount > 0);
+    btnLint.title =
+      count === 0
+        ? 'Script validator: 100/100 (0 smells)'
+        : `Script validator: ${lastLintReport.score}/100 (${count} issue${count === 1 ? '' : 's'}) — click to inspect`;
+  }
+  if (verbose) printLintReport(lastLintReport);
+  return lastLintReport;
+}
+
+function printLintReport(report) {
+  if (!report.issues.length) {
+    logLine(`Script validator: PASS (100/100, 0 smells)`, { tag: 'LINT' });
+    return;
+  }
+  logLine(
+    `Script validator: ${report.score}/100 (${report.errorCount} error${report.errorCount === 1 ? '' : 's'}, ${report.warningCount} warning${report.warningCount === 1 ? '' : 's'})`,
+    { tag: 'LINT', cls: report.errorCount ? 'err' : '' },
+  );
+  for (const iss of report.issues) {
+    const row = document.createElement('div');
+    row.className = `c-line ${iss.severity === 'error' ? 'err' : ''}`.trim();
+    const tag = document.createElement('span');
+    tag.className = 'c-tag ctrl';
+    tag.textContent = iss.code;
+    const link = document.createElement('span');
+    link.className = 'c-link';
+    link.textContent = `L${iss.line}`;
+    link.addEventListener('click', () => focusEditorLine(iss.line));
+    row.append(
+      tag,
+      document.createTextNode(' '),
+      link,
+      document.createTextNode(` ${iss.message} — ${iss.suggestion}`),
+    );
+    consoleLog.appendChild(row);
+  }
+  while (consoleLog.children.length > 120) consoleLog.firstElementChild.remove();
+  consoleLog.scrollTop = consoleLog.scrollHeight;
 }
 
 function parseErrorLine(err) {
@@ -431,6 +563,7 @@ const cmView = new EditorView({
       javascript(),
       themeCompartment.of(cmThemeExt(theme)),
       errorLineField,
+      warnLinesField,
       autocompletion({ override: [manifoldCompletionSource], activateOnTyping: true }),
       keymap.of([indentWithTab]),
       Prec.highest(
@@ -563,6 +696,7 @@ function createRuntimeFromSource(source) {
         return host?.ready ?? false;
       },
       setParameter: (edit) => host.setParameter(edit),
+      setParameterBatch: (edits) => host.setParameterBatch(edits),
       replaceGraph: (project) => host.replaceGraph(project),
       sendEvent: (event) => host.sendEvent(event),
     },
@@ -580,6 +714,7 @@ async function applySource(source, { quiet = false } = {}) {
     setErrorLine(null);
     syncDot.classList.remove('dirty', 'err');
     remountDeviceFace();
+    const lintReport = runSourceLint(source);
     const ms = Math.max(0.1, performance.now() - t0).toFixed(1);
     const nCount = runtime.project.signal?.nodes?.length ?? 0;
     if (host?.ready) {
@@ -597,7 +732,11 @@ async function applySource(source, { quiet = false } = {}) {
           : `Graph hot-swapped into manifold.wasm (${audioCtx.sampleRate} Hz)`,
       );
     } else {
-      setStatus('Compiled cleanly — press ▶ PLAY to boot manifold.wasm');
+      setStatus(
+        lintReport.issues.length
+          ? `Compiled with ${lintReport.issues.length} lint warning${lintReport.issues.length === 1 ? '' : 's'} — click lint badge or press ▶ PLAY`
+          : 'Compiled cleanly — press ▶ PLAY to boot manifold.wasm',
+      );
     }
     return { ok: true, nodes: nCount, ms: Number(ms) };
   } catch (err) {
@@ -785,6 +924,14 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: 'manifold_lint_source',
+    description:
+      'Run the Manifold script validator on the active editor source (catches magic enum integers, dynamic control loops, duplicated group titles, crowded rows, orphaned controls, and oversized graphs).',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+    execute: () => JSON.stringify(runSourceLint(getSource())),
+  },
+  {
     name: 'manifold_get_skill',
     description:
       'Return the complete Manifold Agent Skill (SKILL.md) covering installation, Device authoring, browser/iframe hosting, custom Rust nodes, and CLAP/VST3 export.',
@@ -896,6 +1043,12 @@ async function runConsoleCommand(raw) {
     logLine('graph | goto <nodeId>             Inspect compiled graph or jump to code', {
       tag: 'HELP',
     });
+    logLine(
+      'lint                              Validate script for smells (magic ints, loops, layout)',
+      {
+        tag: 'HELP',
+      },
+    );
     logLine('docs [query] | skill | mcp        Handbook topics, copy SKILL.md, WebMCP tools', {
       tag: 'HELP',
     });
@@ -1024,6 +1177,10 @@ async function runConsoleCommand(raw) {
     logLine(`Jumped to node #${id}: ${loc.excerpt || ''}`, { tag: 'GRAPH' });
     return;
   }
+  if (cmd === 'lint' || cmd === 'validate') {
+    runSourceLint(getSource(), { verbose: true });
+    return;
+  }
   if (cmd === 'docs') {
     const topics = await getHandbookTopics();
     const q = arg.toLowerCase();
@@ -1149,6 +1306,10 @@ btnCopySkill.addEventListener('click', async () => {
 btnAudio.addEventListener('click', () => {
   if (host?.ready) void stopAudio();
   else void startAudio();
+});
+
+btnLint?.addEventListener('click', () => {
+  runSourceLint(getSource(), { verbose: true });
 });
 
 btnApply.addEventListener('click', () => {

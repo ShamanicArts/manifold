@@ -1,6 +1,7 @@
 @import './manifold-ui.css';
 
 .manifold-project-view {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: 1fr;
   gap: var(--mf-gutter);
@@ -130,6 +131,12 @@
   gap: var(--mf-gutter);
 }
 
+@container (max-width: 600px) {
+  .manifold-controls.has-groups {
+    grid-template-columns: 1fr;
+  }
+}
+
 .manifold-controls > section {
   display: flex;
   flex-direction: column;
@@ -198,14 +205,15 @@
 .manifold-row {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: var(--mf-control-gap, 6px);
   min-width: 0;
 }
 
 .manifold-row > * {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 56px;
+  min-width: 54px;
 }
 
 .manifold-column {

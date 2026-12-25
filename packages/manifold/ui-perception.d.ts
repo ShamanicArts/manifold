@@ -69,3 +69,9 @@ export interface UiInspectOptions {
 export function inspectDeviceUi(lowered: unknown, options?: UiInspectOptions): DeviceUiReport;
 /** Inspect and validate Html Ui. */
 export function inspectHtmlUi(htmlSource: string, options?: UiInspectOptions): HtmlUiReport;
+export { inspectDeviceSource } from './source-lint.js';
+export type {
+  DeviceSourceInspectOptions,
+  DeviceSourceReport,
+  SourceLintIssue,
+} from './source-lint.js';
