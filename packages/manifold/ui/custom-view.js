@@ -42,6 +42,8 @@ export async function mountCustomView(
   const api = Object.freeze({
     snapshot: () => runtime.snapshot(),
     analysis,
+    nodeMeters: () => runtime.nodeMeters?.() ?? {},
+    readMeter: (nodeIdOrPath, slot = 0) => runtime.readMeter?.(nodeIdOrPath, slot) ?? null,
     get layout() {
       return view.layout ?? [];
     },
