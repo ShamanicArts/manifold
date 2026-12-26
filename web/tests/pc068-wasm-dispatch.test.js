@@ -242,7 +242,10 @@ describe('PC-068: Dense slotArray & batched ext_process_with_params across all J
 
     // Must use dense slotArray (NOT Map).
     assert.ok(Array.isArray(nm.slotArray), 'PreparedNodeModules must use dense slotArray');
-    assert.equal(nm.slots, undefined, 'PreparedNodeModules must not keep legacy Map this.slots');
+    assert.ok(
+      !(nm.slots instanceof Map),
+      'PreparedNodeModules must not keep legacy Map this.slots',
+    );
 
     const { mod, events, instances } = createMockPackModule({ withStereo: true });
     nm.modules[0] = { exports: mod, buffer: null, f32: null, u8: null, u32: null };

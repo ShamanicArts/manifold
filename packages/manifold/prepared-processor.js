@@ -146,6 +146,38 @@ class PreparedNodeModules {
     this.modules = [];
     // Dense 1-based flat slot table (index 0 unused): zero Map hashing on hot audio path.
     this.slotArray = [null];
+    this.slotCount = 0;
+    const self = this;
+    this.slots = {
+      get size() {
+        return self.slotCount;
+      },
+      get(handle) {
+        const s = self.slotArray[handle];
+        return s ?? undefined;
+      },
+      has(handle) {
+        return Boolean(self.slotArray[handle]);
+      },
+      *keys() {
+        for (let i = 1; i < self.slotArray.length; i++) {
+          if (self.slotArray[i]) yield i;
+        }
+      },
+      *values() {
+        for (let i = 1; i < self.slotArray.length; i++) {
+          if (self.slotArray[i]) yield self.slotArray[i];
+        }
+      },
+      *entries() {
+        for (let i = 1; i < self.slotArray.length; i++) {
+          if (self.slotArray[i]) yield [i, self.slotArray[i]];
+        }
+      },
+      [Symbol.iterator]() {
+        return this.entries();
+      },
+    };
   }
   bind(memory) {
     this.memory = memory;
@@ -311,12 +343,14 @@ class PreparedNodeModules {
       outB0: fastStereo ? outIdx[0] << 2 : 0,
       outB1: fastStereo ? outIdx[1] << 2 : 0,
     };
+    this.slotCount += 1;
   }
   release(handle) {
     const slot = this.slotArray[handle];
     if (!slot) return;
     slot.mod.manifold_node_destroy(slot.local);
     this.slotArray[handle] = null;
+    this.slotCount = Math.max(0, this.slotCount - 1);
   }
   processSlot(slot, frames, inPtrs, inPorts, outPtrs, outPorts) {
     const addresses = this.coreU32;
