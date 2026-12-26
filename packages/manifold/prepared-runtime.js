@@ -351,7 +351,8 @@ export class PreparedGraphRuntime {
       loopEnabled: false,
       valid: false,
     };
-    this.controlRing = createSharedControlRing(512);
+    this.controlRing = createSharedControlRing(1024);
+    this.portParamOpsInFlight = 0;
     this.telemetry = createTelemetryBank();
     this.closePromise = null;
     this.compilerFailed = false;
@@ -932,19 +933,37 @@ export class PreparedGraphRuntime {
       const value = validateParamEdit(entry, update.nodeId, update.id, update.value);
       return { ...update, value, kind: entry.kind, path: entry.path };
     });
+    const ring = this.controlRing;
+    if (
+      ring &&
+      !this.busy &&
+      !this.closed &&
+      this.portParamOpsInFlight === 0 &&
+      this.context?.state === 'running' &&
+      Atomics.load(this.control, 0) > 0 &&
+      ring.freeSlots() >= resolved.length &&
+      ring.setParameters(resolved)
+    ) {
+      return Promise.resolve();
+    }
+    this.portParamOpsInFlight++;
     const operation = this.commandTail.then(async () => {
-      if (this.closed) throw new Error('Graph host closed before parameter command');
-      let rollback = this.rollbackPool.get(resolved.length);
-      if (!rollback) {
-        rollback = new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT);
-        this.rollbackPool.set(resolved.length, rollback);
+      try {
+        if (this.closed) throw new Error('Graph host closed before parameter command');
+        let rollback = this.rollbackPool.get(resolved.length);
+        if (!rollback) {
+          rollback = new SharedArrayBuffer(resolved.length * Float32Array.BYTES_PER_ELEMENT);
+          this.rollbackPool.set(resolved.length, rollback);
+        }
+        await this.send(this.node.port, {
+          type: 'parameter-batch',
+          updates: resolved,
+          rollback,
+        });
+        this.readPublishedParameters();
+      } finally {
+        this.portParamOpsInFlight = Math.max(0, this.portParamOpsInFlight - 1);
       }
-      await this.send(this.node.port, {
-        type: 'parameter-batch',
-        updates: resolved,
-        rollback,
-      });
-      this.readPublishedParameters();
     });
     this.commandTail = operation.catch(() => {});
     return operation;

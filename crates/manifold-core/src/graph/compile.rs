@@ -1057,12 +1057,25 @@ pub(super) fn refresh_voice_owners_and_sub_block(
         if !kernel_eligible {
             continue;
         }
-        let has_midi_port = nodes[idx]
-            .input_signals
-            .iter()
-            .chain(nodes[idx].output_signals.iter())
-            .any(|s| *s == SignalKind::Midi);
-        if has_midi_port {
+        // A node that emits MIDI or actually receives a wired MIDI input is driven
+        // outside any single VoiceAllocator lane. Nodes that merely declare an
+        // optional unconnected MIDI input (e.g. `manifold/sample-region` inside
+        // `poly()` driven strictly by voice `gate` + `speed` CV) inherit the
+        // voice owner cleanly so idle voices still sleep.
+        let has_connected_midi_input =
+            nodes[idx]
+                .input_signals
+                .iter()
+                .enumerate()
+                .any(|(port, s)| {
+                    *s == SignalKind::Midi
+                        && nodes[idx]
+                            .sources
+                            .get(port)
+                            .is_some_and(|src| src.is_some())
+                });
+        let has_midi_output = nodes[idx].output_signals.contains(&SignalKind::Midi);
+        if has_connected_midi_input || has_midi_output {
             continue;
         }
 

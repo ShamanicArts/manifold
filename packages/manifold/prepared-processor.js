@@ -648,6 +648,9 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     const ringBuf = options.processorOptions.controlRing;
     this.ringWords = ringBuf ? new Int32Array(ringBuf) : null;
     this.ringMask = this.ringWords ? (this.ringWords[2] | 0) - 1 : 0;
+    this.ringChangedScratch = new Int32Array(
+      Math.max(16, this.ringWords ? this.ringWords[2] | 0 : 1024),
+    );
     const telBuf = options.processorOptions.telemetry;
     this.telemetryI32 = telBuf ? new Int32Array(telBuf) : null;
     this.telemetryF32 = telBuf ? new Float32Array(telBuf) : null;
@@ -814,8 +817,36 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             for (const handle of created) this.nodeModules.release(handle);
             throw error;
           }
+          const nodeByPathAndKind = new Map();
+          const nodeByIdAndKind = new Map();
+          for (let i = 0; i < data.nodes.length; i++) {
+            const node = data.nodes[i];
+            if (node.path !== null) {
+              const key = `${node.type}\0${node.path}`;
+              if (!nodeByPathAndKind.has(key)) nodeByPathAndKind.set(key, node);
+            } else {
+              const key = `${node.type}\0${node.id}`;
+              if (!nodeByIdAndKind.has(key)) nodeByIdAndKind.set(key, node);
+            }
+          }
+          const endpointByNodeParam = new Map();
+          for (let i = 0; i < data.endpoints.length; i++) {
+            const entry = data.endpoints[i];
+            const key = entry.nodeId * 65536 + (entry.id & 0xffff);
+            if (!endpointByNodeParam.has(key)) endpointByNodeParam.set(key, entry);
+          }
+          const paramIndexByNodeParam = new Map();
+          for (let i = 0; i < data.parameters.length; i++) {
+            const param = data.parameters[i];
+            const key = param.nodeId * 65536 + (param.id & 0xffff);
+            if (!paramIndexByNodeParam.has(key)) paramIndexByNodeParam.set(key, i);
+          }
           this.pending = {
             ...data,
+            nodeByPathAndKind,
+            nodeByIdAndKind,
+            endpointByNodeParam,
+            paramIndexByNodeParam,
             input: new Float32Array(
               this.memory.buffer,
               data.inputPtr,
@@ -858,18 +889,30 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           )
             throw new Error('Invalid parameter rollback storage');
           const oldValues = new Float32Array(data.rollback);
-          const resolved = data.updates.map((update) => {
-            const node = active.nodes.find(
-              (node) =>
-                node.type === update.kind &&
-                (update.path !== null
-                  ? node.path === update.path
-                  : node.path === null && node.id === update.nodeId),
-            );
+          const resolved = new Array(data.updates.length);
+          const seenKeys = new Set();
+          const changedIndices = new Int32Array(data.updates.length);
+          let changedIndexCount = 0;
+          for (let index = 0; index < data.updates.length; index++) {
+            const update = data.updates[index];
+            const node = active.nodeByPathAndKind
+              ? update.path !== null
+                ? active.nodeByPathAndKind.get(`${update.kind}\0${update.path}`)
+                : active.nodeByIdAndKind.get(`${update.kind}\0${update.nodeId}`)
+              : active.nodes.find(
+                  (n) =>
+                    n.type === update.kind &&
+                    (update.path !== null
+                      ? n.path === update.path
+                      : n.path === null && n.id === update.nodeId),
+                );
             if (!node) throw new Error('Parameter instance no longer exists');
-            const endpoint = active.endpoints.find(
-              (entry) => entry.nodeId === node.id && entry.id === update.id,
-            );
+            const paramKey = node.id * 65536 + (update.id & 0xffff);
+            const endpoint = active.endpointByNodeParam
+              ? active.endpointByNodeParam.get(paramKey)
+              : active.endpoints.find(
+                  (entry) => entry.nodeId === node.id && entry.id === update.id,
+                );
             let nextValue = update.value;
             if (endpoint && Number.isFinite(nextValue)) {
               const lowTol = Math.max(1e-6, Math.abs(endpoint.min) * 1e-6);
@@ -881,27 +924,25 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
             }
             if (endpoint && (nextValue < endpoint.min || nextValue > endpoint.max))
               throw new Error('Value exceeds published parameter range');
-            return { ...update, value: nextValue, nodeId: node.id };
-          });
-          for (let index = 0; index < resolved.length; index++) {
-            const update = resolved[index];
-            if (
-              !Number.isFinite(update.value) ||
-              resolved
-                .slice(0, index)
-                .some((old) => old.nodeId === update.nodeId && old.id === update.id)
-            )
+            if (!Number.isFinite(nextValue) || seenKeys.has(paramKey))
               throw new Error('Invalid or duplicate parameter');
+            seenKeys.add(paramKey);
             const old = this.wasm.manifold_prepared_parameter_target(
               active.handle,
-              update.nodeId,
+              node.id,
               update.id,
             );
             if (!Number.isFinite(old)) throw new Error('Parameter target unavailable');
             oldValues[index] = old;
+            resolved[index] = { ...update, value: nextValue, nodeId: node.id };
+            const paramIdx = active.paramIndexByNodeParam?.get(paramKey);
+            if (paramIdx !== undefined) {
+              changedIndices[changedIndexCount++] = paramIdx;
+            }
           }
           let changed = 0;
-          for (const update of resolved) {
+          for (let index = 0; index < resolved.length; index++) {
+            const update = resolved[index];
             if (
               this.wasm.manifold_prepared_parameter(
                 active.handle,
@@ -910,20 +951,24 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
                 update.value,
               ) !== 1
             ) {
-              for (let index = 0; index < changed; index++) {
-                const old = resolved[index];
+              for (let undo = 0; undo < changed; undo++) {
+                const old = resolved[undo];
                 this.wasm.manifold_prepared_parameter(
                   active.handle,
                   old.nodeId,
                   old.id,
-                  oldValues[index],
+                  oldValues[undo],
                 );
               }
               throw new Error('Rust rejected parameter batch');
             }
             changed++;
           }
-          this.publishParameters(active);
+          if (changedIndexCount > 0 && changedIndexCount < active.parameters.length) {
+            this.publishParametersIncremental(active, changedIndices, changedIndexCount);
+          } else {
+            this.publishParameters(active);
+          }
           this.port.postMessage({ type: 'parameters-applied', requestId: data.requestId });
         } else if (data.type === 'events') {
           try {
@@ -1522,9 +1567,10 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
     }
   }
   publishParameters(active) {
+    const len = active.parameters.length;
     const sequence = (Atomics.load(active.parameterControl, 0) + 1) >>> 0;
-    const base = (sequence % 2) * active.parameters.length;
-    for (let index = 0; index < active.parameters.length; index++) {
+    const base = (sequence % 2) * len;
+    for (let index = 0; index < len; index++) {
       const parameter = active.parameters[index];
       active.parameterValues[base + index] = this.wasm.manifold_prepared_parameter_target(
         active.handle,
@@ -1533,6 +1579,30 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
       );
     }
     Atomics.store(active.parameterControl, 0, sequence);
+  }
+  publishParametersIncremental(active, changedIndices, count) {
+    const len = active.parameters.length;
+    if (len === 0 || count <= 0) return;
+    const prevSeq = Atomics.load(active.parameterControl, 0) >>> 0;
+    if (prevSeq === 0) {
+      this.publishParameters(active);
+      return;
+    }
+    const nextSeq = (prevSeq + 1) >>> 0;
+    const prevBase = (prevSeq % 2) * len;
+    const nextBase = (nextSeq % 2) * len;
+    active.parameterValues.copyWithin(nextBase, prevBase, prevBase + len);
+    for (let i = 0; i < count; i++) {
+      const idx = changedIndices[i];
+      if (idx < 0 || idx >= len) continue;
+      const parameter = active.parameters[idx];
+      active.parameterValues[nextBase + idx] = this.wasm.manifold_prepared_parameter_target(
+        active.handle,
+        parameter.nodeId,
+        parameter.id,
+      );
+    }
+    Atomics.store(active.parameterControl, 0, nextSeq);
   }
   applyOverloadTier(handle, tier) {
     if (
@@ -1820,7 +1890,10 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
         const w = Atomics.load(words, 0);
         let ringProcessed = 0;
         let ringAdmitted = 0;
-        let ringParamChanged = false;
+        let ringParamCount = 0;
+        let ringParamOverflow = false;
+        const scratch = this.ringChangedScratch;
+        const scratchCap = scratch.length;
         while (r !== w) {
           const base = 16 + (r & mask) * 4;
           const cmd = words[base];
@@ -1904,7 +1977,16 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
                 this.ringScratchF32[0],
               ) === 1
             ) {
-              ringParamChanged = true;
+              const paramIdx = active.paramIndexByNodeParam?.get(nodeId * 65536 + (arg1 & 0xffff));
+              if (paramIdx !== undefined) {
+                if (ringParamCount < scratchCap) {
+                  scratch[ringParamCount++] = paramIdx;
+                } else {
+                  ringParamOverflow = true;
+                }
+              } else {
+                ringParamOverflow = true;
+              }
             }
           }
           if (cmd >= 2 && cmd <= 6) {
@@ -1922,7 +2004,11 @@ class ManifoldPreparedProcessor extends AudioWorkletProcessor {
           Atomics.store(words, 1, r);
           Atomics.add(words, 4, ringProcessed);
           if (ringAdmitted > 0) Atomics.add(this.control, 11, ringAdmitted);
-          if (ringParamChanged) this.publishParameters(active);
+          if (ringParamOverflow) {
+            this.publishParameters(active);
+          } else if (ringParamCount > 0) {
+            this.publishParametersIncremental(active, scratch, ringParamCount);
+          }
         }
       }
       for (let index = 0; index < this.eventCount; index++) {

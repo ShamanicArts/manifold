@@ -55,6 +55,13 @@ export function createSharedControlRing(capacity = 512) {
   words[2] = slots;
   const mask = slots - 1;
 
+  function freeSlots() {
+    const w = Atomics.load(words, 0);
+    const r = Atomics.load(words, 1);
+    const used = (w - r) | 0;
+    return used >= slots ? 0 : slots - used;
+  }
+
   function pushRaw(cmd, nodeId, arg1, arg2) {
     const w = Atomics.load(words, 0);
     const r = Atomics.load(words, 1);
@@ -71,12 +78,34 @@ export function createSharedControlRing(capacity = 512) {
     return true;
   }
 
+  function setParameters(updates) {
+    const count = updates.length | 0;
+    if (count <= 0) return true;
+    const w = Atomics.load(words, 0);
+    const r = Atomics.load(words, 1);
+    if (((w - r) | 0) + count > slots) {
+      return false;
+    }
+    for (let i = 0; i < count; i++) {
+      const u = updates[i];
+      const base = HEADER_WORDS + ((w + i) & mask) * SLOT_WORDS;
+      words[base] = SAB_CMD.SET_PARAM;
+      words[base + 1] = u.nodeId | 0;
+      words[base + 2] = u.id | 0;
+      words[base + 3] = f32ToBits(u.value);
+    }
+    Atomics.store(words, 0, (w + count) | 0);
+    return true;
+  }
+
   return {
     buffer,
     capacity: slots,
+    freeSlots,
     setParameter(nodeId, paramId, value) {
       return pushRaw(SAB_CMD.SET_PARAM, nodeId, paramId, f32ToBits(value));
     },
+    setParameters,
     noteOn(nodeId, channel, note, velocity) {
       return pushRaw(
         SAB_CMD.NOTE_ON,

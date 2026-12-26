@@ -2,6 +2,7 @@
 
 use std::f64::consts::TAU;
 
+use manifold_node::QualityTier;
 pub use manifold_node::protocol::partials::{MAX_PARTIALS, Partial, PartialSet};
 
 const MAX_UNISON: usize = 8;
@@ -143,20 +144,49 @@ impl SineBank {
     }
 
     pub fn process_planar(&mut self, sync: Option<&[f32]>, output: [&mut [f32]; 2]) {
+        self.process_planar_with_quality(sync, output, QualityTier::Studio);
+    }
+
+    pub fn process_planar_with_quality(
+        &mut self,
+        sync: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+        quality_tier: QualityTier,
+    ) {
         let [left, right] = output;
         assert_eq!(left.len(), right.len());
         if let Some(sync) = sync {
             assert_eq!(sync.len(), left.len());
         }
+        let raw_count = self.partials.count.min(MAX_PARTIALS);
+        let eco_amp_floor = if quality_tier == QualityTier::Eco {
+            let peak_amp = self.partials.partials[..raw_count]
+                .iter()
+                .map(|p| p.amplitude.max(0.0))
+                .fold(0.0f32, f32::max);
+            // Prune partials below -48 dB relative to the loudest partial in Eco.
+            (peak_amp * 0.004).max(1e-6)
+        } else {
+            0.0
+        };
         // Keep rendering any retiring partials until their smoothed amplitude finishes fading out.
-        let mut active = self.partials.count;
-        for (index, amp) in self
-            .current_partial_amplitudes
-            .iter_mut()
-            .enumerate()
-            .skip(self.partials.count)
-        {
-            if *amp > 1e-5 {
+        let mut target_amps = [0.0f32; MAX_PARTIALS];
+        let mut active = 0usize;
+        for (index, amp) in self.current_partial_amplitudes.iter_mut().enumerate() {
+            if index < raw_count {
+                let raw = self.partials.partials[index].amplitude.max(0.0);
+                let kept = if eco_amp_floor > 0.0 && raw < eco_amp_floor {
+                    0.0
+                } else {
+                    raw
+                };
+                target_amps[index] = kept;
+                if kept > 1e-6 || *amp > 1e-5 {
+                    active = index + 1;
+                } else if *amp <= 1e-5 {
+                    *amp = 0.0;
+                }
+            } else if *amp > 1e-5 {
                 active = index + 1;
             } else {
                 *amp = 0.0;
@@ -172,7 +202,12 @@ impl SineBank {
             right.fill(0.0);
             return;
         }
-        let target_unison = self.target[4] as usize;
+        let requested_unison = (self.target[4] as usize).clamp(1, MAX_UNISON);
+        let target_unison = match quality_tier {
+            QualityTier::Studio => requested_unison,
+            QualityTier::Live => requested_unison.min(2),
+            QualityTier::Eco => 1,
+        };
         let layout_unison = if target_unison > self.last_requested_unison {
             for voice in self.last_requested_unison..target_unison {
                 self.running_phases[voice] = self.running_phases[0];
@@ -185,10 +220,7 @@ impl SineBank {
         };
         let voice_limit = layout_unison.clamp(1, MAX_UNISON);
         let placement_center = (layout_unison as f32 - 1.0) * 0.5;
-        let amplitude_sum: f32 = self.partials.partials[..active]
-            .iter()
-            .map(|p| p.amplitude.max(0.0))
-            .sum();
+        let amplitude_sum: f32 = target_amps[..active].iter().copied().sum();
         let bank_normalizer = if amplitude_sum > 1e-6 {
             1.0 / amplitude_sum
         } else {
@@ -234,10 +266,8 @@ impl SineBank {
                 let tgt = if v < target_unison { 1.0 } else { 0.0 };
                 (tgt - self.unison_gains[v]).abs() < 1e-4
             })
-            && (0..active).all(|i| {
-                (self.partials.partials[i].amplitude - self.current_partial_amplitudes[i]).abs()
-                    < 1e-5
-            });
+            && (0..active)
+                .all(|i| (target_amps[i] - self.current_partial_amplitudes[i]).abs() < 1e-5);
 
         if settled {
             if self.current_amplitude <= 1e-6 {
@@ -375,11 +405,12 @@ impl SineBank {
             self.current_spread += (self.target[3] - self.current_spread) * self.spread_smoothing;
             let pitch_ratio = self.current_frequency.max(1.0) as f64 / reference_fundamental as f64;
             let mut live_amp_sum = 0.0f32;
-            for index in 0..active {
-                self.current_partial_amplitudes[index] += (self.partials.partials[index].amplitude
-                    - self.current_partial_amplitudes[index])
-                    * self.partial_smoothing;
-                live_amp_sum += self.current_partial_amplitudes[index].max(0.0);
+            for (cur, &tgt) in self.current_partial_amplitudes[..active]
+                .iter_mut()
+                .zip(&target_amps[..active])
+            {
+                *cur += (tgt - *cur) * self.partial_smoothing;
+                live_amp_sum += cur.max(0.0);
             }
             if amplitude_sum > 1e-6 {
                 if self.current_norm_sum <= 1e-6 {
@@ -925,6 +956,83 @@ mod tests {
         assert!(
             tail_peak < 1e-4,
             "release did not decay to silence, tail_peak={tail_peak}"
+        );
+    }
+
+    #[test]
+    fn quality_tier_scales_unison_and_prunes_tiny_partials_without_level_drop() {
+        let sr = 48_000.0_f32;
+        let mut set = PartialSet {
+            count: MAX_PARTIALS,
+            fundamental: 220.0,
+            partials: [Partial {
+                frequency: 0.0,
+                amplitude: 0.0,
+                phase: 0.0,
+                decay_rate: 0.0,
+            }; MAX_PARTIALS],
+        };
+        // 4 dominant harmonics + 60 sub--48 dB dust partials.
+        for i in 0..MAX_PARTIALS {
+            set.partials[i] = Partial {
+                frequency: 220.0 * (i + 1) as f32,
+                amplitude: if i < 4 { 1.0 / (i + 1) as f32 } else { 0.001 },
+                phase: 0.0,
+                decay_rate: 0.0,
+            };
+        }
+
+        let make_bank = || {
+            let mut b = SineBank::new(sr, DEFAULTS);
+            b.set_parameter(0, 220.0);
+            b.set_parameter(1, 0.8);
+            b.set_parameter(2, 1.0);
+            b.set_parameter(3, 0.8);
+            b.set_parameter(4, 6.0);
+            b.set_parameter(5, 18.0);
+            assert!(b.load_partials(set));
+            b
+        };
+
+        let mut studio = make_bank();
+        let mut live = make_bank();
+        let mut eco = make_bank();
+        let mut l_s = vec![0.0f32; 4096];
+        let mut r_s = vec![0.0f32; 4096];
+        let mut l_l = vec![0.0f32; 4096];
+        let mut r_l = vec![0.0f32; 4096];
+        let mut l_e = vec![0.0f32; 4096];
+        let mut r_e = vec![0.0f32; 4096];
+
+        studio.process_planar_with_quality(None, [&mut l_s, &mut r_s], QualityTier::Studio);
+        live.process_planar_with_quality(None, [&mut l_l, &mut r_l], QualityTier::Live);
+        eco.process_planar_with_quality(None, [&mut l_e, &mut r_e], QualityTier::Eco);
+
+        // Studio keeps all 6 unison voices; Live caps at 2; Eco caps at 1 and prunes < -48 dB partials.
+        assert_eq!(studio.last_requested_unison, 6);
+        assert_eq!(live.last_requested_unison, 2);
+        assert_eq!(eco.last_requested_unison, 1);
+        assert!(eco.current_partial_amplitudes[0] > 0.5);
+        assert!(eco.current_partial_amplitudes[4] < 1e-4);
+
+        let rms = |buf: &[f32]| (buf.iter().map(|&x| x * x).sum::<f32>() / buf.len() as f32).sqrt();
+        let rms_s = rms(&l_s[2048..]);
+        let rms_l = rms(&l_l[2048..]);
+        let rms_e = rms(&l_e[2048..]);
+        assert!(rms_s > 0.1 && rms_l > 0.1 && rms_e > 0.1);
+        // Eco stays centered mono (L == R) with gain matched closely to Studio.
+        let lr_diff = l_e[2048..]
+            .iter()
+            .zip(&r_e[2048..])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            lr_diff < 1e-5,
+            "Eco single-voice should be mono-centered, diff={lr_diff}"
+        );
+        assert!(
+            (rms_e / rms_s) > 0.5 && (rms_e / rms_s) < 2.0,
+            "Eco RMS drifted wildly from Studio: studio={rms_s} eco={rms_e}"
         );
     }
 }

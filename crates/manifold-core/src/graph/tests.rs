@@ -3803,3 +3803,145 @@ fn pc063c_per_voice_note_id_resolution_and_non_destructive_param_offsets() {
     assert_eq!(plan.record_note_on_id(0, 60, 777), Some(0));
     assert_eq!(plan.voice_for_note_id(777), Some(0));
 }
+
+#[test]
+fn unconnected_optional_midi_input_preserves_voice_owner_while_connected_midi_breaks_it() {
+    use crate::custom_node::{
+        CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
+        CustomProcessCtx, NodeRegistry,
+    };
+    use std::sync::Arc;
+
+    struct OptionalMidiGen;
+    impl CustomNode for OptionalMidiGen {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            let trig = ctx
+                .input_control(1)
+                .and_then(|c| c.first().copied())
+                .unwrap_or(0.0);
+            if let Some([l, r]) = ctx.output_audio(0) {
+                l.fill(trig);
+                r.fill(trig);
+            }
+        }
+        fn set_parameter(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn parameter_target(&self, _id: u32) -> Option<f32> {
+            None
+        }
+        fn reset(&mut self) {}
+    }
+
+    struct OptionalMidiGenFactory(CustomNodeSpec);
+    impl CustomNodeFactory for OptionalMidiGenFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.0
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(OptionalMidiGen))
+        }
+    }
+
+    let spec = CustomNodeSpec {
+        type_id: "test/optional-midi-gen".to_owned(),
+        display_name: "Optional Midi Gen".to_owned(),
+        version: "1.0.0".to_owned(),
+        inputs: vec![
+            CustomPortSpec {
+                name: "midi".to_owned(),
+                signal: SignalKind::Midi,
+            },
+            CustomPortSpec {
+                name: "trigger".to_owned(),
+                signal: SignalKind::Control,
+            },
+        ],
+        outputs: vec![CustomPortSpec {
+            name: "audio".to_owned(),
+            signal: SignalKind::Audio,
+        }],
+        parameters: vec![],
+    };
+    let mut reg = NodeRegistry::new();
+    reg.register(OptionalMidiGenFactory(spec.clone())).unwrap();
+
+    let build = |wire_midi: bool| {
+        let nodes = vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::VoiceAllocator { voices: 2 }),
+            node(
+                10,
+                NodeKind::Oscillator {
+                    waveform: 0,
+                    frequency: 220.0,
+                    amplitude: 0.5,
+                },
+            ),
+            node(
+                11,
+                NodeKind::Custom {
+                    spec: Arc::new(spec.clone()),
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(
+                12,
+                NodeKind::Mixer {
+                    inputs: 2,
+                    gains: vec![0.5, 0.5],
+                    pans: vec![0.0, 0.0],
+                    master: 1.0,
+                },
+            ),
+            node(20, NodeKind::Output),
+        ];
+        // Voice 0 pitch -> osc freq; Voice 0 gate (port 1) -> optional-midi-gen trigger (port 1).
+        let osc_freq_port = nodes[2].kind.signal_input_count()
+            + nodes[2]
+                .kind
+                .parameter_port_ids()
+                .iter()
+                .position(|&id| id == 1)
+                .unwrap();
+        let mut connections = vec![
+            edge(1, 2, 0),
+            Connection {
+                from: 2,
+                output_port: 0,
+                to: 10,
+                input_port: osc_freq_port,
+            },
+            Connection {
+                from: 2,
+                output_port: 1,
+                to: 11,
+                input_port: 1,
+            },
+            edge(10, 12, 0),
+            edge(11, 12, 1),
+            edge(12, 20, 0),
+        ];
+        if wire_midi {
+            connections.push(edge(1, 11, 0));
+        }
+        let desc = GraphDescription { nodes, connections };
+        desc.compile_with_registry(48_000.0, 128, false, None, &reg)
+            .unwrap()
+    };
+
+    // Unconnected MIDI port: custom node AND downstream mixer inherit voice lane (2, 0).
+    let plan_unwired = build(false);
+    assert_eq!(plan_unwired.node_voice_lane(11), Some((2, 0)));
+    assert_eq!(plan_unwired.node_voice_lane(12), Some((2, 0)));
+
+    // Connected MIDI port: custom node stays unowned and protects shared mixer from voice sleep.
+    let plan_wired = build(true);
+    assert_eq!(plan_wired.node_voice_lane(11), None);
+    assert_eq!(plan_wired.node_voice_lane(12), None);
+}

@@ -21,7 +21,11 @@ export interface SharedControlMeters {
 export interface SharedControlRingWriter {
   readonly buffer: SharedArrayBuffer;
   readonly capacity: number;
+  freeSlots(): number;
   setParameter(nodeId: number, paramId: number, value: number): boolean;
+  setParameters(
+    updates: readonly { readonly nodeId: number; readonly id: number; readonly value: number }[],
+  ): boolean;
   noteOn(nodeId: number, channel: number, note: number, velocity: number): boolean;
   noteOff(nodeId: number, channel: number, note: number): boolean;
   controlChange(nodeId: number, channel: number, controller: number, value: number): boolean;
