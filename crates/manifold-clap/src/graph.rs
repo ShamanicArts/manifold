@@ -251,15 +251,37 @@ impl Instance {
         ) else {
             return false;
         };
-        if let Ok(bank) = self.values.lock() {
-            for &(slot, norm) in &edits {
-                bank.write_slot(slot, norm as f32);
+        let has_pooled_resources = !project.resolve_preset_resources(preset_idx).is_empty();
+        if has_pooled_resources {
+            let Ok(_control) = self.control.lock() else {
+                return false;
+            };
+            let Some(current) = self.core.current_state_bytes() else {
+                return false;
+            };
+            let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&current) else {
+                return false;
+            };
+            if !project.patch_document_with_preset(&mut doc, preset_idx) {
+                return false;
             }
-        }
-        if let Some(routes) = project.preset_mod_routes_by_index(preset_idx) {
-            let _ = self
-                .core
-                .apply_preset_mod_routes_to_state(preset_idx, routes);
+            let Ok(updated) = serde_json::to_vec(&doc) else {
+                return false;
+            };
+            if !self.restore_locked(updated, true, false, PackageUpdate::Preserve) {
+                return false;
+            }
+        } else {
+            if let Ok(bank) = self.values.lock() {
+                for &(slot, norm) in &edits {
+                    bank.write_slot(slot, norm as f32);
+                }
+            }
+            if let Some(routes) = project.preset_mod_routes_by_index(preset_idx) {
+                let _ = self
+                    .core
+                    .apply_preset_mod_routes_to_state(preset_idx, routes);
+            }
         }
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {

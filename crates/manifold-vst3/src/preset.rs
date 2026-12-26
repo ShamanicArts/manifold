@@ -121,4 +121,35 @@ mod tests {
         damaged["control"]["bundle"] = "tampered".into();
         assert!(export_graph_preset(&serde_json::to_vec(&damaged).unwrap()).is_err());
     }
+
+    #[test]
+    fn preset_v2_with_resource_pool_exports_verbatim_in_vstpreset_container() {
+        use manifold_core::resource;
+        use manifold_native::project::PooledResource;
+
+        let mut doc: serde_json::Value = serde_json::from_slice(DEFAULT_PROJECT).unwrap();
+        let wt = PooledResource::new(
+            resource::WAVETABLE,
+            0,
+            vec![1.0, 4.0],
+            vec![0.0, 1.0, 0.0, -1.0],
+        );
+        let digest = wt.content_digest();
+        doc["resourcePool"] = serde_json::json!({
+            digest.clone(): wt.to_json_compact(),
+        });
+        doc["presets"] = serde_json::json!([
+            {
+                "name": "Pooled V2",
+                "schemaVersion": 2,
+                "values": {},
+                "switches": {},
+                "resources": { "1": digest }
+            }
+        ]);
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let preset = export_graph_preset(&bytes).unwrap();
+        let list = u64::from_le_bytes(preset[40..48].try_into().unwrap()) as usize;
+        assert_eq!(&preset[48..list], bytes.as_slice());
+    }
 }

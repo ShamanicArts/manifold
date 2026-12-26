@@ -363,6 +363,12 @@ impl NativeProject {
             loop_specs,
             capture_capacity,
             decoded_asset_bytes,
+            endpoints: self.endpoints,
+            instances: self.instances,
+            presets: self.presets,
+            preset_mod_routes: self.preset_mod_routes,
+            preset_mod_route_specs: self.preset_mod_route_specs,
+            resource_pool: self.resource_pool,
         })
     }
 }

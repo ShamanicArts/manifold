@@ -252,6 +252,40 @@ impl GraphProcessor {
         let Some(edits) = project.preset_host_values(index, surface) else {
             return false;
         };
+        let has_pooled_resources = !project.resolve_preset_resources(index).is_empty();
+        if has_pooled_resources {
+            let Ok(_control) = self.control.lock() else {
+                return false;
+            };
+            let Some(current) = self.core.current_state_bytes() else {
+                return false;
+            };
+            let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&current) else {
+                return false;
+            };
+            if !project.patch_document_with_preset(&mut doc, index) {
+                return false;
+            }
+            let Ok(updated) = serde_json::to_vec(&doc) else {
+                return false;
+            };
+            let prev_program = if let Ok(bank) = self.values.lock() {
+                let prev = bank.factory_program();
+                bank.write_slots_and_program([], Some(index as u32));
+                Some(prev)
+            } else {
+                None
+            };
+            let ok = self.restore_graph_locked(updated, true, PackageUpdate::Preserve, None, None)
+                == kResultOk;
+            if !ok
+                && let Some(prev) = prev_program
+                && let Ok(bank) = self.values.lock()
+            {
+                bank.write_slots_and_program([], Some(prev));
+            }
+            return ok;
+        }
         let Ok(bank) = self.values.lock() else {
             return false;
         };

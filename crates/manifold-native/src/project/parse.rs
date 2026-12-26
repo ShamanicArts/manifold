@@ -182,6 +182,8 @@ impl NativeProject {
                 "liveAuthoring",
                 "stateVersion",
                 "nodeResources",
+                "resourcePool",
+                "resource_pool",
                 "modulation",
             ],
         )?;
@@ -191,6 +193,13 @@ impl NativeProject {
                 return Err(ProjectError::Invalid("unsupported newer stateVersion"));
             }
         }
+        if doc.contains_key("resourcePool") && doc.contains_key("resource_pool") {
+            return Err(ProjectError::Invalid("duplicate resourcePool"));
+        }
+        let resource_pool = match doc.get("resourcePool").or_else(|| doc.get("resource_pool")) {
+            Some(raw_pool) => super::ResourcePool::from_json(raw_pool)?,
+            None => super::ResourcePool::new(),
+        };
         let mut parsed_presets = Vec::new();
         let mut preset_mod_routes = BTreeMap::new();
         if let Some(raw_presets) = doc.get("presets") {
@@ -199,7 +208,17 @@ impl NativeProject {
                 .ok_or(ProjectError::Invalid("presets"))?;
             let mut names = BTreeSet::new();
             for entry in presets {
-                let entry = object(entry, &["name", "values"], &["modRoutes"])?;
+                let entry = object(
+                    entry,
+                    &["name", "values"],
+                    &[
+                        "modRoutes",
+                        "schemaVersion",
+                        "schema_version",
+                        "switches",
+                        "resources",
+                    ],
+                )?;
                 let name = required(entry, "name")
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -220,15 +239,78 @@ impl NativeProject {
                     }
                     map.insert(path.clone(), num);
                 }
-                if let Some(raw_routes) = entry.get("modRoutes") {
+                if entry.contains_key("schemaVersion") && entry.contains_key("schema_version") {
+                    return Err(ProjectError::Invalid("preset schemaVersion"));
+                }
+                let explicit_version = match entry
+                    .get("schemaVersion")
+                    .or_else(|| entry.get("schema_version"))
+                {
+                    Some(v) => {
+                        let ver = uint(v, 2)?;
+                        if ver == 0 {
+                            return Err(ProjectError::Invalid("preset schemaVersion"));
+                        }
+                        Some(ver)
+                    }
+                    None => None,
+                };
+                let mut switches = BTreeMap::new();
+                if let Some(raw_switches) = entry.get("switches") {
+                    let switch_map = raw_switches
+                        .as_object()
+                        .ok_or(ProjectError::Invalid("preset switches"))?;
+                    for (path, value) in switch_map {
+                        if !path.starts_with('/') {
+                            return Err(ProjectError::Invalid("preset switch path"));
+                        }
+                        let num = float(value, -f32::MAX, f32::MAX)?;
+                        switches.insert(path.clone(), num);
+                    }
+                }
+                let mut resources = BTreeMap::new();
+                if let Some(raw_resources) = entry.get("resources") {
+                    let res_map = raw_resources
+                        .as_object()
+                        .ok_or(ProjectError::Invalid("preset resources"))?;
+                    for (binding_key, digest_val) in res_map {
+                        if super::resource_pool::parse_resource_binding_key(binding_key, 0)
+                            .is_none()
+                        {
+                            return Err(ProjectError::Invalid("preset resource key"));
+                        }
+                        let digest = digest_val
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or(ProjectError::Invalid("preset resource digest"))?;
+                        if !resource_pool.contains(digest) {
+                            return Err(ProjectError::Invalid("preset resource digest"));
+                        }
+                        resources.insert(binding_key.clone(), digest.to_owned());
+                    }
+                }
+                let has_mod_routes = if let Some(raw_routes) = entry.get("modRoutes") {
                     let routes = raw_routes
                         .as_array()
                         .ok_or(ProjectError::Invalid("preset modRoutes"))?;
                     preset_mod_routes.insert(name.to_owned(), routes.clone());
-                }
+                    true
+                } else {
+                    false
+                };
+                let has_v2_fields = has_mod_routes || !switches.is_empty() || !resources.is_empty();
+                let schema_version = explicit_version.unwrap_or(if has_v2_fields {
+                    super::PRESET_SCHEMA_VERSION_V2
+                } else {
+                    super::PRESET_SCHEMA_VERSION_V1
+                });
                 parsed_presets.push(super::ProjectPreset {
                     name: name.to_owned(),
                     values: map,
+                    schema_version,
+                    mod_routes: Vec::new(),
+                    switches,
+                    resources,
                 });
             }
         }
@@ -1403,12 +1485,13 @@ impl NativeProject {
             None
         };
         let mut preset_mod_route_specs = Vec::with_capacity(parsed_presets.len());
-        for preset in &parsed_presets {
+        for preset in &mut parsed_presets {
             if let Some(raw_routes) = preset_mod_routes.get(&preset.name) {
                 let mut specs = Vec::with_capacity(raw_routes.len());
                 for (idx, entry) in raw_routes.iter().enumerate() {
                     specs.push(parse_mod_route_spec(entry, idx, &kinds, &graph)?);
                 }
+                preset.mod_routes = specs.clone();
                 preset_mod_route_specs.push(Some(specs));
             } else {
                 preset_mod_route_specs.push(None);
@@ -1454,6 +1537,7 @@ impl NativeProject {
             modulation,
             preset_mod_routes,
             preset_mod_route_specs,
+            resource_pool,
         })
     }
 }

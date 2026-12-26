@@ -48,6 +48,7 @@ pub mod live_events;
 pub mod live_parameters;
 pub mod live_routes;
 pub mod loop_state_mailbox;
+pub mod morph;
 pub mod offline_bounce;
 pub mod pack_port;
 pub mod packs;
@@ -60,6 +61,11 @@ pub mod retirement_ring;
 pub mod track_freeze;
 pub mod visual_analysis;
 
+pub use morph::{
+    DEFAULT_MORPH_SMOOTHING_MS, MORPH_HYSTERESIS_HIGH, MORPH_HYSTERESIS_LOW, MorphBank,
+    MorphCorners, MorphModRouteEntry, MorphMode, MorphParamEntry, MorphSnapshot,
+    compile_morph_bank,
+};
 pub use offline_bounce::{
     OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer,
     ProcessorStemTarget, SampleEncoding, StemBounceReport, StemRenderTarget, TailPolicy,
@@ -113,6 +119,7 @@ pub struct NativeProcessor {
     poly_params: poly_params::PolyParamTable,
     slot_bindings: std::collections::BTreeMap<u32, u64>,
     event_scratch: Vec<TimedEvent>,
+    morph_bank: Option<morph::MorphBank>,
 }
 
 impl NativeProcessor {
@@ -420,6 +427,7 @@ impl NativeProcessor {
             poly_params: poly_params::PolyParamTable::default(),
             slot_bindings: std::collections::BTreeMap::new(),
             event_scratch: Vec::with_capacity(MAX_SPLIT_MIDI_EVENTS),
+            morph_bank: None,
         }
     }
 
@@ -720,6 +728,198 @@ impl NativeProcessor {
         self.plan.clear_node_param_offsets();
         self.plan.reset_processing();
         self.event_scratch.clear();
+        if let Some(bank) = &mut self.morph_bank {
+            bank.reset();
+        }
+    }
+
+    /// Off-audio compilation of a Tier-1 1D (`A <-> B`) or 2D (`A/B/C/D`) patch
+    /// morph bank against this processor's prepared parameter surface.
+    pub fn compile_morph_bank(
+        &self,
+        corners: &morph::MorphCorners,
+        endpoints: &[project::ParameterEndpoint],
+    ) -> morph::MorphBank {
+        morph::compile_morph_bank(
+            corners,
+            &self.host_parameters,
+            &self.current_parameter_values,
+            endpoints,
+            &self.plan,
+        )
+    }
+
+    /// Install a pre-compiled [`morph::MorphBank`] on this processor (off-audio).
+    pub fn set_morph_bank(&mut self, bank: Option<morph::MorphBank>) {
+        self.morph_bank = bank;
+    }
+
+    /// Compile and install 1D or 2D patch morph corners off the audio thread.
+    pub fn set_morph_corners(
+        &mut self,
+        corners: &morph::MorphCorners,
+        endpoints: &[project::ParameterEndpoint],
+    ) {
+        let bank = self.compile_morph_bank(corners, endpoints);
+        self.morph_bank = Some(bank);
+    }
+
+    /// Compile and install a 1D `A <-> B` morph bank directly from two presets in `project`.
+    pub fn set_morph_presets_1d(
+        &mut self,
+        project: &project::NativeProject,
+        preset_a: usize,
+        preset_b: usize,
+    ) -> bool {
+        let (Some(a), Some(b)) = (
+            morph::MorphSnapshot::from_project_preset(project, preset_a),
+            morph::MorphSnapshot::from_project_preset(project, preset_b),
+        ) else {
+            return false;
+        };
+        let corners = morph::MorphCorners::Line { a, b };
+        self.set_morph_corners(&corners, project.parameter_endpoints());
+        true
+    }
+
+    /// Compile and install a 2D `A / B / C / D` XY morph bank directly from four presets in `project`.
+    pub fn set_morph_presets_2d(
+        &mut self,
+        project: &project::NativeProject,
+        preset_a: usize,
+        preset_b: usize,
+        preset_c: usize,
+        preset_d: usize,
+    ) -> bool {
+        let (Some(a), Some(b), Some(c), Some(d)) = (
+            morph::MorphSnapshot::from_project_preset(project, preset_a),
+            morph::MorphSnapshot::from_project_preset(project, preset_b),
+            morph::MorphSnapshot::from_project_preset(project, preset_c),
+            morph::MorphSnapshot::from_project_preset(project, preset_d),
+        ) else {
+            return false;
+        };
+        let corners = morph::MorphCorners::Quad { a, b, c, d };
+        self.set_morph_corners(&corners, project.parameter_endpoints());
+        true
+    }
+
+    pub fn morph_bank(&self) -> Option<&morph::MorphBank> {
+        self.morph_bank.as_ref()
+    }
+
+    pub fn clear_morph_bank(&mut self) {
+        self.morph_bank = None;
+    }
+
+    /// Set the exponential morph smoothing time constant in milliseconds (`0.0` = instant).
+    /// Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn set_morph_smoothing_ms(&mut self, ms: f32) {
+        if let Some(bank) = &mut self.morph_bank {
+            bank.set_smoothing_ms(ms);
+        }
+    }
+
+    /// Current morph smoothing time constant in milliseconds.
+    #[inline]
+    pub fn morph_smoothing_ms(&self) -> f32 {
+        self.morph_bank.as_ref().map_or(
+            morph::DEFAULT_MORPH_SMOOTHING_MS,
+            morph::MorphBank::smoothing_ms,
+        )
+    }
+
+    /// Current smoothed `(x, y)` morph position.
+    #[inline]
+    pub fn morph_position(&self) -> (f32, f32) {
+        self.morph_bank
+            .as_ref()
+            .map_or((0.0, 0.0), morph::MorphBank::position)
+    }
+
+    /// RT-safe per-block 1D `A <-> B` morph update (`morph` in `0.0..=1.0`).
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_1d(&mut self, morph: f32) -> bool {
+        self.apply_morph_1d_for_frames(morph, self.max_frames)
+    }
+
+    /// RT-safe 1D `A <-> B` morph update with an explicit block frame count for smoothing.
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_1d_for_frames(&mut self, morph: f32, frames: usize) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (morph, 0.0),
+            frames,
+            sample_rate,
+            false,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
+    }
+
+    /// RT-safe per-block 2D XY (`A/B/C/D`) bilinear morph update (`x, y` in `0.0..=1.0`).
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_2d(&mut self, x: f32, y: f32) -> bool {
+        self.apply_morph_2d_for_frames(x, y, self.max_frames)
+    }
+
+    /// RT-safe 2D XY bilinear morph update with an explicit block frame count for smoothing.
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_2d_for_frames(&mut self, x: f32, y: f32, frames: usize) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (x, y),
+            frames,
+            sample_rate,
+            false,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
+    }
+
+    /// RT-safe immediate (unsmoothed) 1D morph snap. Zero heap allocations, zero locks.
+    #[inline]
+    pub fn snap_morph_1d(&mut self, morph: f32) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (morph, 0.0),
+            self.max_frames,
+            sample_rate,
+            true,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
+    }
+
+    /// RT-safe immediate (unsmoothed) 2D XY morph snap. Zero heap allocations, zero locks.
+    #[inline]
+    pub fn snap_morph_2d(&mut self, x: f32, y: f32) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (x, y),
+            self.max_frames,
+            sample_rate,
+            true,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
     }
 
     /// Fixed public host slots; a slot may be unbound in a given project.

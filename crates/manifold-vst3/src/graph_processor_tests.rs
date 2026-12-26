@@ -3579,3 +3579,133 @@ fn vst3_offline_setup_forces_studio_and_network_quality_ipc_snapshots() {
     assert_eq!(unsafe { controller.terminate() }, kResultOk);
     assert_eq!(unsafe { processor.terminate() }, kResultOk);
 }
+
+#[test]
+fn vst3_preset_v2_preserves_resource_pool_and_recalls_switches_mod_routes_and_pooled_resources() {
+    use manifold_core::resource;
+    use manifold_native::project::PooledResource;
+
+    let mseg_a = PooledResource::new(
+        resource::MSEG_POINTS,
+        0,
+        vec![],
+        vec![0.0, 0.25, 0.0, 1.0, 0.25, 0.0],
+    );
+    let mseg_b = PooledResource::new(
+        resource::MSEG_POINTS,
+        0,
+        vec![],
+        vec![0.0, 0.85, 0.0, 1.0, 0.85, 0.0],
+    );
+    let digest_a = mseg_a.content_digest();
+    let digest_b = mseg_b.content_digest();
+
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "analog-filter").unwrap();
+    ws.add(5, "lfo").unwrap();
+    ws.add(6, "mseg").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.0).unwrap();
+    ws.set_parameter(4, 1, 1000.0).unwrap();
+    ws.register_instance("/filter", 4).unwrap();
+    ws.register_instance("/env1", 6).unwrap();
+    ws.register_parameter("/filter/mode", 4, 0, 0.0, 6.0, 0.0)
+        .unwrap();
+    ws.register_parameter("/filter/cutoff", 4, 1, 20.0, 20000.0, 1000.0)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    ws.bind_host_slot(1, 4, 1).unwrap();
+    let mut project = ws.to_project().unwrap();
+    project["resourcePool"] = serde_json::json!({
+        digest_a.clone(): mseg_a.to_json_compact(),
+        digest_b.clone(): mseg_b.to_json_compact()
+    });
+    project["modulation"] = serde_json::json!({
+        "sources": [
+            {
+                "slot": 0,
+                "key": "lfo1",
+                "bipolar": true,
+                "reduction": "first",
+                "lanes": [{ "nodeId": 5, "outputPort": 0 }]
+            }
+        ],
+        "routes": []
+    });
+    project["presets"] = serde_json::json!([
+        {
+            "name": "Warm V2",
+            "schemaVersion": 2,
+            "values": { "/filter/cutoff": 600.0 },
+            "switches": { "/filter/mode": 1.0 },
+            "resources": { "env1": digest_a.clone() },
+            "modRoutes": []
+        },
+        {
+            "name": "Bright V2",
+            "schemaVersion": 2,
+            "values": { "/filter/cutoff": 4800.0 },
+            "switches": { "/filter/mode": 3.0 },
+            "resources": { "env1#0": digest_b.clone() },
+            "modRoutes": [
+                {
+                    "slot": 0,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 1,
+                    "amount": 0.4,
+                    "bipolar": true,
+                    "scale": "log"
+                }
+            ]
+        }
+    ]);
+
+    let bytes = serde_json::to_vec(&project).unwrap();
+    let processor = GraphProcessor::new();
+    assert_eq!(processor.restore_bytes(bytes), kResultOk);
+    let mut setup = ProcessSetup {
+        processMode: ProcessModes_::kRealtime as i32,
+        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+        maxSamplesPerBlock: 128,
+        sampleRate: 48_000.0,
+    };
+    assert_eq!(unsafe { processor.setupProcessing(&mut setup) }, kResultOk);
+    assert_eq!(unsafe { processor.setActive(1) }, kResultOk);
+
+    // Apply PresetV2 #1 ("Bright V2") and render one block to adopt the updated runtime.
+    assert!(processor.apply_preset_by_index(1));
+    render_package_block(&processor);
+
+    // Verify getState / host_state_bytes preserves resourcePool, PresetV2 fields,
+    // vst3Program, active modRoutes, and active nodeResources.
+    let saved_bytes = processor.host_state_bytes().expect("vst3 saved state");
+    let saved: serde_json::Value = serde_json::from_slice(&saved_bytes).unwrap();
+    assert_eq!(saved["vst3Program"], 1);
+    assert_eq!(saved["resourcePool"].as_object().unwrap().len(), 2);
+    assert_eq!(saved["presets"][1]["schemaVersion"], 2);
+    assert_eq!(saved["presets"][1]["switches"]["/filter/mode"], 3.0);
+    assert_eq!(saved["presets"][1]["resources"]["env1#0"], digest_b);
+    assert_eq!(saved["modulation"]["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["nodeResources"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["nodeResources"][0]["nodeId"], 6);
+    assert_eq!(saved["nodeResources"][0]["kind"], resource::MSEG_POINTS);
+
+    // Round-trip saved bytes through a fresh GraphProcessor via setState-equivalent restore.
+    let (_bypass, program, clean_bytes) = crate::graph_contract::strip_vst3_state(saved_bytes);
+    assert_eq!(program, 1);
+    let reloaded = GraphProcessor::new();
+    assert_eq!(
+        reloaded.restore_bytes_admission(clean_bytes, Some(program)),
+        kResultOk
+    );
+    let round_tripped: serde_json::Value =
+        serde_json::from_slice(&reloaded.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(round_tripped["vst3Program"], 1);
+    assert_eq!(round_tripped["resourcePool"].as_object().unwrap().len(), 2);
+    assert_eq!(round_tripped["presets"][1]["resources"]["env1#0"], digest_b);
+
+    assert_eq!(unsafe { processor.setActive(0) }, kResultOk);
+    assert_eq!(unsafe { processor.terminate() }, kResultOk);
+}

@@ -4123,3 +4123,159 @@ fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality(
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_preset_v2_preserves_resource_pool_and_recalls_switches_mod_routes_and_pooled_resources() {
+    use manifold_core::resource;
+    use manifold_native::project::PooledResource;
+
+    let mseg_a = PooledResource::new(
+        resource::MSEG_POINTS,
+        0,
+        vec![],
+        vec![0.0, 0.25, 0.0, 1.0, 0.25, 0.0],
+    );
+    let mseg_b = PooledResource::new(
+        resource::MSEG_POINTS,
+        0,
+        vec![],
+        vec![0.0, 0.85, 0.0, 1.0, 0.85, 0.0],
+    );
+    let digest_a = mseg_a.content_digest();
+    let digest_b = mseg_b.content_digest();
+
+    let mut ws = manifold_native::author::GraphWorkspace::new();
+    ws.add(4, "analog-filter").unwrap();
+    ws.add(5, "lfo").unwrap();
+    ws.add(6, "mseg").unwrap();
+    ws.connect(1, "out", 4, "audio").unwrap();
+    ws.connect(4, "out", 3, "in").unwrap();
+    ws.set_parameter(4, 0, 0.0).unwrap();
+    ws.set_parameter(4, 1, 1000.0).unwrap();
+    ws.register_instance("/filter", 4).unwrap();
+    ws.register_instance("/env1", 6).unwrap();
+    ws.register_parameter("/filter/mode", 4, 0, 0.0, 6.0, 0.0)
+        .unwrap();
+    ws.register_parameter("/filter/cutoff", 4, 1, 20.0, 20000.0, 1000.0)
+        .unwrap();
+    ws.bind_host_slot(0, 4, 0).unwrap();
+    ws.bind_host_slot(1, 4, 1).unwrap();
+    let mut project = ws.to_project().unwrap();
+    project["resourcePool"] = serde_json::json!({
+        digest_a.clone(): mseg_a.to_json_compact(),
+        digest_b.clone(): mseg_b.to_json_compact()
+    });
+    project["modulation"] = serde_json::json!({
+        "sources": [
+            {
+                "slot": 0,
+                "key": "lfo1",
+                "bipolar": true,
+                "reduction": "first",
+                "lanes": [{ "nodeId": 5, "outputPort": 0 }]
+            }
+        ],
+        "routes": []
+    });
+    project["presets"] = serde_json::json!([
+        {
+            "name": "Warm V2",
+            "schemaVersion": 2,
+            "values": { "/filter/cutoff": 600.0 },
+            "switches": { "/filter/mode": 1.0 },
+            "resources": { "env1": digest_a.clone() },
+            "modRoutes": []
+        },
+        {
+            "name": "Bright V2",
+            "schemaVersion": 2,
+            "values": { "/filter/cutoff": 4800.0 },
+            "switches": { "/filter/mode": 3.0 },
+            "resources": { "env1#0": digest_b.clone() },
+            "modRoutes": [
+                {
+                    "slot": 0,
+                    "srcSlot": 0,
+                    "dstNodeId": 4,
+                    "dstParamId": 1,
+                    "amount": 0.4,
+                    "bipolar": true,
+                    "scale": "log"
+                }
+            ]
+        }
+    ]);
+
+    let bytes = serde_json::to_vec(&project).unwrap();
+    let instance = Instance::new(null(), crate::graph_descriptor());
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(instance.restore(bytes));
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    // Load PresetV2 #1 ("Bright V2") via CLAP preset_load extension.
+    let preset_ext = unsafe {
+        &*(extension(plugin, CLAP_EXT_PRESET_LOAD.as_ptr()) as *const clap_plugin_preset_load)
+    };
+    let key = std::ffi::CString::new("Bright V2").unwrap();
+    assert!(unsafe { preset_ext.from_location.unwrap()(plugin, 0, null(), key.as_ptr()) });
+
+    // Render one block so the off-audio prepared runtime with pooled resources is adopted atomically.
+    let mut in_l = [0.25f32; 128];
+    let mut in_r = [0.25f32; 128];
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let in_buf = clap_audio_buffer {
+        data32: in_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 128,
+        transport: null(),
+        audio_inputs: &in_buf,
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 1,
+        audio_outputs_count: 1,
+        in_events: null(),
+        out_events: null(),
+    };
+    assert_eq!(unsafe { process(plugin, &block) }, CLAP_PROCESS_CONTINUE);
+
+    // Save CLAP state and verify resourcePool, PresetV2 fields, switch, modRoutes, and active nodeResources all survived.
+    let saved_bytes = instance.host_state_bytes().expect("clap saved state");
+    let saved: serde_json::Value = serde_json::from_slice(&saved_bytes).unwrap();
+    assert_eq!(saved["resourcePool"].as_object().unwrap().len(), 2);
+    assert_eq!(saved["presets"][1]["schemaVersion"], 2);
+    assert_eq!(saved["presets"][1]["switches"]["/filter/mode"], 3.0);
+    assert_eq!(saved["presets"][1]["resources"]["env1#0"], digest_b);
+    assert_eq!(saved["modulation"]["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["nodeResources"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["nodeResources"][0]["nodeId"], 6);
+    assert_eq!(saved["nodeResources"][0]["kind"], resource::MSEG_POINTS);
+
+    // Re-load saved CLAP state into a fresh instance to verify full state round-trip.
+    let reloaded = Instance::new(null(), crate::graph_descriptor());
+    assert!(reloaded.restore(saved_bytes));
+    let round_tripped: serde_json::Value =
+        serde_json::from_slice(&reloaded.host_state_bytes().unwrap()).unwrap();
+    assert_eq!(round_tripped["resourcePool"].as_object().unwrap().len(), 2);
+    assert_eq!(round_tripped["presets"][1]["resources"]["env1#0"], digest_b);
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
