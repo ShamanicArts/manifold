@@ -689,12 +689,12 @@ impl CustomNode for SineBankNode {
             self.seen_rev = rev;
             self.bank.load_partials(set);
         }
-        let quality = manifold_node::QualityTier::from_u8(ctx.quality_tier());
+        self.bank.set_quality_tier(ctx.quality_tier());
         let sync = ctx.input_audio(0).map(|[l, _]| l);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.bank.process_planar_with_quality(sync, output, quality);
+        self.bank.process_planar(sync, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.bank.set_parameter(id, value)

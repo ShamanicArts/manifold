@@ -2,7 +2,6 @@
 
 use std::f64::consts::TAU;
 
-use manifold_node::QualityTier;
 pub use manifold_node::protocol::partials::{MAX_PARTIALS, Partial, PartialSet};
 
 const MAX_UNISON: usize = 8;
@@ -32,6 +31,7 @@ pub struct SineBank {
     dc_r: f32,
     dc_x1: [f32; 2],
     dc_y1: [f32; 2],
+    quality_tier: u8,
 }
 
 impl SineBank {
@@ -70,9 +70,18 @@ impl SineBank {
             dc_r: (-TAU * 12.0 / rate).exp() as f32,
             dc_x1: [0.0; 2],
             dc_y1: [0.0; 2],
+            quality_tier: 0,
         };
         node.reset();
         node
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: Live caps effective unison at 2; Eco caps at 1 and prunes
+    /// partials more than 48 dB below the loudest partial.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -144,26 +153,20 @@ impl SineBank {
     }
 
     pub fn process_planar(&mut self, sync: Option<&[f32]>, output: [&mut [f32]; 2]) {
-        self.process_planar_with_quality(sync, output, QualityTier::Studio);
-    }
-
-    pub fn process_planar_with_quality(
-        &mut self,
-        sync: Option<&[f32]>,
-        output: [&mut [f32]; 2],
-        quality_tier: QualityTier,
-    ) {
         let [left, right] = output;
         assert_eq!(left.len(), right.len());
         if let Some(sync) = sync {
             assert_eq!(sync.len(), left.len());
         }
         let raw_count = self.partials.count.min(MAX_PARTIALS);
-        let eco_amp_floor = if quality_tier == QualityTier::Eco {
-            let peak_amp = self.partials.partials[..raw_count]
-                .iter()
-                .map(|p| p.amplitude.max(0.0))
-                .fold(0.0f32, f32::max);
+        let eco_amp_floor = if self.quality_tier >= 2 {
+            let mut peak_amp = 0.0f32;
+            for i in 0..raw_count {
+                let a = self.partials.partials[i].amplitude.max(0.0);
+                if a > peak_amp {
+                    peak_amp = a;
+                }
+            }
             // Prune partials below -48 dB relative to the loudest partial in Eco.
             (peak_amp * 0.004).max(1e-6)
         } else {
@@ -203,10 +206,12 @@ impl SineBank {
             return;
         }
         let requested_unison = (self.target[4] as usize).clamp(1, MAX_UNISON);
-        let target_unison = match quality_tier {
-            QualityTier::Studio => requested_unison,
-            QualityTier::Live => requested_unison.min(2),
-            QualityTier::Eco => 1,
+        let target_unison = if self.quality_tier >= 2 {
+            1
+        } else if self.quality_tier == 1 {
+            requested_unison.min(2)
+        } else {
+            requested_unison
         };
         let layout_unison = if target_unison > self.last_requested_unison {
             for voice in self.last_requested_unison..target_unison {
@@ -220,7 +225,10 @@ impl SineBank {
         };
         let voice_limit = layout_unison.clamp(1, MAX_UNISON);
         let placement_center = (layout_unison as f32 - 1.0) * 0.5;
-        let amplitude_sum: f32 = target_amps[..active].iter().copied().sum();
+        let mut amplitude_sum = 0.0f32;
+        for &amp in &target_amps[..active] {
+            amplitude_sum += amp;
+        }
         let bank_normalizer = if amplitude_sum > 1e-6 {
             1.0 / amplitude_sum
         } else {
@@ -973,8 +981,8 @@ mod tests {
             }; MAX_PARTIALS],
         };
         // 4 dominant harmonics + 60 sub--48 dB dust partials.
-        for i in 0..MAX_PARTIALS {
-            set.partials[i] = Partial {
+        for (i, slot) in set.partials.iter_mut().enumerate() {
+            *slot = Partial {
                 frequency: 220.0 * (i + 1) as f32,
                 amplitude: if i < 4 { 1.0 / (i + 1) as f32 } else { 0.001 },
                 phase: 0.0,
@@ -982,7 +990,7 @@ mod tests {
             };
         }
 
-        let make_bank = || {
+        let make_bank = |tier: u8| {
             let mut b = SineBank::new(sr, DEFAULTS);
             b.set_parameter(0, 220.0);
             b.set_parameter(1, 0.8);
@@ -990,13 +998,14 @@ mod tests {
             b.set_parameter(3, 0.8);
             b.set_parameter(4, 6.0);
             b.set_parameter(5, 18.0);
+            b.set_quality_tier(tier);
             assert!(b.load_partials(set));
             b
         };
 
-        let mut studio = make_bank();
-        let mut live = make_bank();
-        let mut eco = make_bank();
+        let mut studio = make_bank(0);
+        let mut live = make_bank(1);
+        let mut eco = make_bank(2);
         let mut l_s = vec![0.0f32; 4096];
         let mut r_s = vec![0.0f32; 4096];
         let mut l_l = vec![0.0f32; 4096];
@@ -1004,9 +1013,9 @@ mod tests {
         let mut l_e = vec![0.0f32; 4096];
         let mut r_e = vec![0.0f32; 4096];
 
-        studio.process_planar_with_quality(None, [&mut l_s, &mut r_s], QualityTier::Studio);
-        live.process_planar_with_quality(None, [&mut l_l, &mut r_l], QualityTier::Live);
-        eco.process_planar_with_quality(None, [&mut l_e, &mut r_e], QualityTier::Eco);
+        studio.process_planar(None, [&mut l_s, &mut r_s]);
+        live.process_planar(None, [&mut l_l, &mut r_l]);
+        eco.process_planar(None, [&mut l_e, &mut r_e]);
 
         // Studio keeps all 6 unison voices; Live caps at 2; Eco caps at 1 and prunes < -48 dB partials.
         assert_eq!(studio.last_requested_unison, 6);
