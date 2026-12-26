@@ -9,6 +9,8 @@ Release notes are generated automatically on every `vX.Y.Z` release via `scripts
 
 ### Fixed
 
+- **ui:** enforce keyboard-only focus rings across web and native egui (never mouse or touch) ([`e7b3e4f9`](https://github.com/ShamanicArts/manifold/commit/e7b3e4f901b73b907c8f686be6b676e9567b9dcd))
+- **services:** wait for tiny_http listener socket close in RemoteUiServer::stop ([`111cfd0e`](https://github.com/ShamanicArts/manifold/commit/111cfd0e14ce35fa8bf8d38cec12195d410509aa))
 - **ui:** scope openPageOverlay inert to rootEl and protect options.trigger (PC-062e) ([`45669a57`](https://github.com/ShamanicArts/manifold/commit/45669a57f880a87cf9e7a7b9d4765c14e022ad5a))
 
 ### Changed
