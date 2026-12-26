@@ -89,6 +89,9 @@ pub struct Chorus {
     anti_alias: Reconstruction,
     reconstruct: Reconstruction,
     gate: SleepGate,
+    quality_tier: u8,
+    eco_mix: f32,
+    eco_smooth: f32,
 }
 
 impl Chorus {
@@ -109,7 +112,18 @@ impl Chorus {
             anti_alias: Reconstruction::new(sample_rate),
             reconstruct: Reconstruction::new(sample_rate),
             gate: SleepGate::new(),
+            quality_tier: 0,
+            eco_mix: 0.0,
+            eco_smooth: glide_coefficient(sample_rate, 0.01),
         }
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: Studio/Live run all authored voices; Eco crossfades (~10 ms)
+    /// extra voices past 2 out with equal-power RMS compensation and intact delay tails.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     /// Restart a selected slot using its prepared delay storage.
@@ -132,6 +146,7 @@ impl Chorus {
         self.anti_alias.state = [[0.0; 2]; 2];
         self.reconstruct.state = [[0.0; 2]; 2];
         self.gate.reset();
+        self.eco_mix = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -162,6 +177,8 @@ impl Chorus {
         self.anti_alias = previous.anti_alias;
         self.reconstruct = previous.reconstruct;
         self.gate = previous.gate;
+        self.quality_tier = previous.quality_tier;
+        self.eco_mix = previous.eco_mix;
     }
 
     fn advance_phases(&mut self, frames: usize) {
@@ -192,20 +209,96 @@ impl Chorus {
         let advance = self.current[0] / self.sample_rate * frames as f32;
         let feedback = self.current[4];
         let mix_step = (self.current[6] - before[6]) * per_frame;
+        let eco_target = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
+        let eco_before = self.eco_mix;
+        if (eco_target - self.eco_mix).abs() < 1e-4 {
+            self.eco_mix = eco_target;
+        } else {
+            let step_k = 1.0 - (1.0 - self.eco_smooth).powi(frames as i32);
+            self.eco_mix += (eco_target - self.eco_mix) * step_k;
+            if (eco_target - self.eco_mix).abs() < 1e-4 {
+                self.eco_mix = eco_target;
+            }
+        }
+        let eco_after = self.eco_mix;
+        let extra_voices = voices > 2;
         let mut peak = 0.0f32;
         for (channel, (dry, out)) in dry.into_iter().zip(out).enumerate() {
             let mut sum = [0.0; CHUNK];
-            for voice in 0..voices {
-                let phase = self.phase[channel][voice];
-                let next = wrap_unit_f32(phase + advance);
-                self.phase[channel][voice] = next;
-                let from = self.voice_delay(&before, channel, voice, voices, phase);
-                let to = self.voice_delay(&self.current, channel, voice, voices, next);
-                let mut row = [0.0; CHUNK];
-                let step = (to - from) * per_frame;
-                self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
-                for (total, sample) in sum.iter_mut().zip(row) {
-                    *total += sample;
+            if !extra_voices || (eco_before == 0.0 && eco_after == 0.0) {
+                for voice in 0..voices {
+                    let phase = self.phase[channel][voice];
+                    let next = wrap_unit_f32(phase + advance);
+                    self.phase[channel][voice] = next;
+                    let from = self.voice_delay(&before, channel, voice, voices, phase);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next);
+                    let mut row = [0.0; CHUNK];
+                    let step = (to - from) * per_frame;
+                    self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
+                    for (total, sample) in sum.iter_mut().zip(row) {
+                        *total += sample;
+                    }
+                }
+            } else if eco_before == 1.0 && eco_after == 1.0 {
+                let eco_scale = (voices as f32 * 0.5).sqrt();
+                for voice in 0..2 {
+                    let phase = self.phase[channel][voice];
+                    let next = wrap_unit_f32(phase + advance);
+                    self.phase[channel][voice] = next;
+                    let from = self.voice_delay(&before, channel, voice, voices, phase);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next);
+                    let mut row = [0.0; CHUNK];
+                    let step = (to - from) * per_frame;
+                    self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
+                    for (total, sample) in sum.iter_mut().zip(row) {
+                        *total += sample;
+                    }
+                }
+                for voice in 2..voices {
+                    let phase = self.phase[channel][voice];
+                    self.phase[channel][voice] = wrap_unit_f32(phase + advance);
+                }
+                #[allow(clippy::needless_range_loop)] // Blood-lowered chunk scaling loop
+                for i in 0..frames {
+                    sum[i] *= eco_scale;
+                }
+            } else {
+                for voice in 0..2 {
+                    let phase = self.phase[channel][voice];
+                    let next = wrap_unit_f32(phase + advance);
+                    self.phase[channel][voice] = next;
+                    let from = self.voice_delay(&before, channel, voice, voices, phase);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next);
+                    let mut row = [0.0; CHUNK];
+                    let step = (to - from) * per_frame;
+                    self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
+                    for (total, sample) in sum.iter_mut().zip(row) {
+                        *total += sample;
+                    }
+                }
+                let mut extra_sum = [0.0; CHUNK];
+                for voice in 2..voices {
+                    let phase = self.phase[channel][voice];
+                    let next = wrap_unit_f32(phase + advance);
+                    self.phase[channel][voice] = next;
+                    let from = self.voice_delay(&before, channel, voice, voices, phase);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next);
+                    let mut row = [0.0; CHUNK];
+                    let step = (to - from) * per_frame;
+                    self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
+                    for (total, sample) in extra_sum.iter_mut().zip(row) {
+                        *total += sample;
+                    }
+                }
+                let eco_step = (eco_after - eco_before) * per_frame;
+                let extra_count = (voices - 2) as f32;
+                let voices_f = voices as f32;
+                let mut m = eco_before;
+                for i in 0..frames {
+                    m += eco_step;
+                    let w = (1.0 - m).clamp(0.0, 1.0);
+                    let comp = (voices_f / (2.0 + extra_count * w * w)).sqrt();
+                    sum[i] = (sum[i] + extra_sum[i] * w) * comp;
                 }
             }
             let mut stored = [0.0; CHUNK];

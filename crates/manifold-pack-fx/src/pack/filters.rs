@@ -249,6 +249,7 @@ struct AnalogFilterNode {
 
 impl CustomNode for AnalogFilterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tier = ctx.quality_tier();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
@@ -256,6 +257,10 @@ impl CustomNode for AnalogFilterNode {
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
+        self.inner.set_quality_tier(tier);
+        if self.stereo_split_active {
+            self.inner_r.set_quality_tier(tier);
+        }
         if (!self.stereo_split_active && self.inner.is_bypassed())
             || (self.stereo_split_active && self.inner.is_bypassed() && self.inner_r.is_bypassed())
         {
@@ -1712,5 +1717,208 @@ mod analog_filter_stereo_tests {
                 );
             }
         }
+    }
+
+    fn run_block_with_tier(
+        node: &mut dyn CustomNode,
+        input: [&[f32]; 2],
+        fm: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        tier: u8,
+    ) {
+        let [in_l, in_r] = input;
+        let [fm_l, fm_r] = fm;
+        let [out_l, out_r] = output;
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut in_ls = [in_l; MAX_CUSTOM_PORTS];
+        let mut in_rs = [in_r; MAX_CUSTOM_PORTS];
+        in_ls[1] = fm_l;
+        in_rs[1] = fm_r;
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, 48_000.0, frames, 2, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        )
+        .with_quality_tier(tier);
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn pc064b_analog_filter_eco_zero_pdc_jump_bit_identical_studio_live_and_click_free_switch() {
+        let sr = 48_000.0;
+        let frames = 128usize;
+        let factory = analog_filter_factory();
+        let zero = [0.0_f32; 128];
+
+        // 1. Latency invariance across 1x, 2x, 4x, 8x oversampling and all quality tiers.
+        for (os, expected_lat) in [(1.0_f64, 0usize), (2.0, 29), (4.0, 36), (8.0, 38)] {
+            let cfg = CustomNodeConfig::new().with("oversample", os);
+            let mut node = factory.prepare(&cfg, sr, frames).unwrap();
+            let (mut ol, mut or) = ([0.0_f32; 128], [0.0_f32; 128]);
+            for tier in [0u8, 1, 2, 1, 0] {
+                assert_eq!(
+                    node.latency_samples(),
+                    expected_lat,
+                    "os={os}x before tier {tier}"
+                );
+                run_block_with_tier(
+                    node.as_mut(),
+                    [&zero, &zero],
+                    [&zero, &zero],
+                    [&mut ol, &mut or],
+                    tier,
+                );
+                assert_eq!(
+                    node.latency_samples(),
+                    expected_lat,
+                    "os={os}x after tier {tier}"
+                );
+            }
+        }
+
+        // 2. Across all 8 topologies at 1x and 2x OS:
+        //    - Studio (0) and Live (1) are bit-identical
+        //    - Eco (2) is finite, gain-matched, and Studio -> Eco -> Studio is click-free.
+        let mut in_buf = [0.0_f32; 128];
+        for (os, expected_lat) in [(1.0_f64, 0usize), (2.0, 29)] {
+            let cfg = CustomNodeConfig::new().with("oversample", os);
+            for topo in 0..8usize {
+                let mut studio = factory.prepare(&cfg, sr, frames).unwrap();
+                let mut live = factory.prepare(&cfg, sr, frames).unwrap();
+                let mut eco = factory.prepare(&cfg, sr, frames).unwrap();
+                for n in [&mut studio, &mut live, &mut eco] {
+                    assert!(n.set_parameter(0, topo as f32));
+                    assert!(n.set_parameter(1, 1100.0)); // cutoffHz
+                    assert!(n.set_parameter(2, 0.55)); // resonance
+                    assert!(n.set_parameter(3, 6.0)); // driveDb
+                    assert!(n.set_parameter(4, 0.4)); // bassComp
+                    assert!(n.set_parameter(5, 0.35)); // morph
+                    assert!(n.set_parameter(7, 1.0)); // mix
+                }
+                let (mut sl, mut sr_b) = ([0.0_f32; 128], [0.0_f32; 128]);
+                let (mut ll, mut lr) = ([0.0_f32; 128], [0.0_f32; 128]);
+                let (mut el, mut er) = ([0.0_f32; 128], [0.0_f32; 128]);
+                let mut sq_s = 0.0_f64;
+                let mut sq_e = 0.0_f64;
+                let mut count = 0usize;
+                for blk in 0..24 {
+                    for (i, slot) in in_buf.iter_mut().enumerate() {
+                        let t = (blk * frames + i) as f32 / sr;
+                        *slot = 0.25 * (std::f32::consts::TAU * 261.63 * t).sin()
+                            + 0.12 * (std::f32::consts::TAU * 659.25 * t).sin();
+                    }
+                    run_block_with_tier(
+                        studio.as_mut(),
+                        [&in_buf, &in_buf],
+                        [&zero, &zero],
+                        [&mut sl, &mut sr_b],
+                        0,
+                    );
+                    run_block_with_tier(
+                        live.as_mut(),
+                        [&in_buf, &in_buf],
+                        [&zero, &zero],
+                        [&mut ll, &mut lr],
+                        1,
+                    );
+                    run_block_with_tier(
+                        eco.as_mut(),
+                        [&in_buf, &in_buf],
+                        [&zero, &zero],
+                        [&mut el, &mut er],
+                        2,
+                    );
+                    assert_eq!(sl, ll, "topo={topo} os={os}x: Live diverged from Studio L");
+                    assert_eq!(
+                        sr_b, lr,
+                        "topo={topo} os={os}x: Live diverged from Studio R"
+                    );
+                    assert_eq!(eco.latency_samples(), expected_lat);
+                    if blk >= 8 {
+                        for i in 0..frames {
+                            assert!(el[i].is_finite() && er[i].is_finite());
+                            sq_s += f64::from(sl[i]) * f64::from(sl[i]);
+                            sq_e += f64::from(el[i]) * f64::from(el[i]);
+                            count += 1;
+                        }
+                    }
+                }
+                let rms_s = (sq_s / count as f64).sqrt() as f32;
+                let rms_e = (sq_e / count as f64).sqrt() as f32;
+                assert!(
+                    rms_s > 0.01 && (rms_e / rms_s - 1.0).abs() < 0.2,
+                    "topo={topo} os={os}x: Eco RMS mismatch studio={rms_s:.4} eco={rms_e:.4}"
+                );
+
+                // Mid-audio Studio -> Eco -> Studio switch
+                let mut prev_l = sl[frames - 1];
+                let mut prev_r = sr_b[frames - 1];
+                let mut baseline_step = 0.0_f32;
+                let mut switch_step = 0.0_f32;
+                for (blk, &tier) in [0u8, 0, 2, 2, 2, 0, 0].iter().enumerate() {
+                    for (i, slot) in in_buf.iter_mut().enumerate() {
+                        let t = ((24 + blk) * frames + i) as f32 / sr;
+                        *slot = 0.25 * (std::f32::consts::TAU * 261.63 * t).sin()
+                            + 0.12 * (std::f32::consts::TAU * 659.25 * t).sin();
+                    }
+                    run_block_with_tier(
+                        studio.as_mut(),
+                        [&in_buf, &in_buf],
+                        [&zero, &zero],
+                        [&mut sl, &mut sr_b],
+                        tier,
+                    );
+                    assert_eq!(studio.latency_samples(), expected_lat);
+                    for i in 0..frames {
+                        assert!(sl[i].is_finite() && sr_b[i].is_finite());
+                        let step = (sl[i] - prev_l).abs().max((sr_b[i] - prev_r).abs());
+                        if blk == 1 {
+                            baseline_step = baseline_step.max(step);
+                        } else if (blk == 2 || blk == 5) && i < 8 {
+                            switch_step = switch_step.max(step);
+                        }
+                        prev_l = sl[i];
+                        prev_r = sr_b[i];
+                    }
+                }
+                assert!(
+                    switch_step <= (baseline_step * 2.5).max(0.25),
+                    "topo={topo} os={os}x: click on Studio<->Eco switch (switch={switch_step:.4}, baseline={baseline_step:.4})"
+                );
+            }
+        }
+
+        // 3. Ladder24 self-oscillation at res=1.03 stays bounded & active in Eco.
+        let mut self_osc = factory
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        assert!(self_osc.set_parameter(0, 0.0));
+        assert!(self_osc.set_parameter(1, 880.0));
+        assert!(self_osc.set_parameter(2, 1.03));
+        let mut seed = [0.0_f32; 128];
+        seed[0] = 1e-3;
+        let (mut ol, mut or) = ([0.0_f32; 128], [0.0_f32; 128]);
+        for blk in 0..96 {
+            let inp = if blk == 0 { &seed } else { &zero };
+            run_block_with_tier(
+                self_osc.as_mut(),
+                [inp, inp],
+                [&zero, &zero],
+                [&mut ol, &mut or],
+                2,
+            );
+            assert!(
+                ol.iter()
+                    .chain(or.iter())
+                    .all(|s| s.is_finite() && s.abs() < 2.5)
+            );
+        }
+        let tail_rms = (ol.iter().map(|s| s * s).sum::<f32>() / frames as f32).sqrt();
+        assert!(
+            tail_rms > 0.15,
+            "Ladder24 Eco self-oscillation died out: rms={tail_rms}"
+        );
     }
 }

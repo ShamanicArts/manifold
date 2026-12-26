@@ -83,6 +83,15 @@ fn fast_tanh(x: f32) -> f32 {
     c * (27.0 + c2) / (27.0 + 9.0 * c2)
 }
 
+/// Division-free C1 cubic soft-clipper (`slope 1` at `0`, exact `±1` for `|x| >= 1.5`).
+/// Used only in `Eco (tier 2)` to remove per-stage floating-point divisions while
+/// keeping unity small-signal gain and bounded self-oscillation headroom.
+#[inline(always)]
+fn eco_tanh(x: f32) -> f32 {
+    let c = x.clamp(-1.5, 1.5);
+    c * (1.0 - 0.148_148_15 * c * c)
+}
+
 /// Secant gain `tanh(x) / x` in `(0, 1]` for Mystran's cheap nonlinear ZDF solve.
 /// Exact `1.0` at `x = 0` so small-signal cutoff and resonance stay bit-accurate,
 /// smoothly compressing each stage's transconductance under hot drive.
@@ -140,6 +149,7 @@ pub struct AnalogFilter {
     fm_delay_l: [f32; FM_DELAY_CAP],
     fm_delay_r: [f32; FM_DELAY_CAP],
     fm_delay_pos: usize,
+    quality_tier: u8,
 }
 
 impl AnalogFilter {
@@ -185,7 +195,15 @@ impl AnalogFilter {
             fm_delay_l: [0.0; FM_DELAY_CAP],
             fm_delay_r: [0.0; FM_DELAY_CAP],
             fm_delay_pos: 0,
+            quality_tier: 0,
         }
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: never changes oversampling factor or delay alignment.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     /// Configure the host-rate dry delay (in samples) matching an enclosing oversampler's
@@ -416,6 +434,7 @@ impl AnalogFilter {
         self.mix = previous.mix;
         self.cached_fc = previous.cached_fc;
         self.cached_g = previous.cached_g;
+        self.quality_tier = previous.quality_tier;
         if self.dry_latency == previous.dry_latency {
             self.dry_delay_l = previous.dry_delay_l;
             self.dry_delay_r = previous.dry_delay_r;
@@ -490,6 +509,68 @@ impl AnalogFilter {
         y3 * (1.0 - morph) + y1 * morph
     }
 
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn process_ladder24_eco_precomputed(
+        st: &mut ChannelState,
+        x: f32,
+        d: f32,
+        cap_g: f32,
+        cap_g2: f32,
+        cap_g3: f32,
+        k: f32,
+        comp: f32,
+        inv_fb: f32,
+        morph: f32,
+    ) -> f32 {
+        // Eco (tier 2) ZDF 4-pole ladder: linearized per-stage TPT cascade with
+        // division-free input differential-pair soft-clipper (`eco_tanh`).
+        // Identical TPT states `st.s[0..4]`, cutoff, resonance, and bassComp to Studio.
+        const INV_HEADROOM: f32 = 0.45;
+        const HEADROOM: f32 = 1.0 / INV_HEADROOM;
+        let s0 = st.s[0] * d;
+        let s1 = st.s[1] * d;
+        let s2 = st.s[2] * d;
+        let s3 = st.s[3] * d;
+        let s_sum = cap_g3 * s0 + cap_g2 * s1 + cap_g * s2 + s3;
+        let u = (x * comp - k * s_sum) * inv_fb;
+        let u_sat = eco_tanh(u * INV_HEADROOM) * HEADROOM;
+
+        let y0 = cap_g * u_sat + s0;
+        let y1 = cap_g * y0 + s1;
+        let y2 = cap_g * y1 + s2;
+        let y3 = cap_g * y2 + s3;
+
+        st.s[0] = 2.0 * y0 - st.s[0];
+        st.s[1] = 2.0 * y1 - st.s[1];
+        st.s[2] = 2.0 * y2 - st.s[2];
+        st.s[3] = 2.0 * y3 - st.s[3];
+
+        y3 * (1.0 - morph) + y1 * morph
+    }
+
+    #[inline]
+    fn process_ladder24_eco(
+        st: &mut ChannelState,
+        x: f32,
+        g: f32,
+        res: f32,
+        bass_comp: f32,
+        morph: f32,
+    ) -> f32 {
+        let d = 1.0 / (1.0 + g);
+        let cap_g = g * d;
+        let cap_g2 = cap_g * cap_g;
+        let cap_g3 = cap_g2 * cap_g;
+        let cap_g4 = cap_g2 * cap_g2;
+        let k = res * 4.15;
+        let comp = 1.0 + k * bass_comp;
+        let inv_fb = 1.0 / (1.0 + k * cap_g4);
+        Self::process_ladder24_eco_precomputed(
+            st, x, d, cap_g, cap_g2, cap_g3, k, comp, inv_fb, morph,
+        )
+    }
+
     #[inline]
     fn process_diode303(st: &mut ChannelState, x: f32, g: f32, res: f32, bass_comp: f32) -> f32 {
         // Exact Zavalishin §5.4 coupled 4-stage TPT diode ladder (open-top TB-303/EMS topology,
@@ -543,6 +624,75 @@ impl AnalogFilter {
         y4
     }
 
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn process_diode303_eco_precomputed(
+        st: &mut ChannelState,
+        x: f32,
+        h: f32,
+        d1: f32,
+        d2: f32,
+        d3: f32,
+        d4: f32,
+        g1: f32,
+        g2: f32,
+        g3: f32,
+        g4: f32,
+        k: f32,
+        comp: f32,
+        inv_fb: f32,
+    ) -> f32 {
+        let s4 = st.s[3] * d4;
+        let s3 = (st.s[2] + h * s4) * d3;
+        let s2 = (st.s[1] + h * s3) * d2;
+        let s1 = (st.s[0] + h * s2) * d1;
+        let big_s = g4 * (g3 * (g2 * s1 + s2) + s3) + s4;
+
+        let u = (x * comp - k * big_s) * inv_fb;
+        const ASYM_DC_OFFSET_ECO: f32 = 0.079_981_04; // 2.0 * eco_tanh(0.04)
+        let u_sat = eco_tanh((u + 0.08) * 0.5) * 2.0 - ASYM_DC_OFFSET_ECO;
+
+        let y1 = g1 * u_sat + s1;
+        let y2 = g2 * y1 + s2;
+        let y3 = g3 * y2 + s3;
+        let y4 = g4 * y3 + s4;
+
+        st.s[0] = 2.0 * y1 - st.s[0];
+        st.s[1] = 2.0 * y2 - st.s[1];
+        st.s[2] = 2.0 * y3 - st.s[2];
+        st.s[3] = 2.0 * y4 - st.s[3];
+
+        y4
+    }
+
+    #[inline]
+    fn process_diode303_eco(
+        st: &mut ChannelState,
+        x: f32,
+        g: f32,
+        res: f32,
+        bass_comp: f32,
+    ) -> f32 {
+        const DIODE_CUTOFF_SCALE: f32 = 1.52;
+        let gd = (g * DIODE_CUTOFF_SCALE).min(24.0);
+        let h = 0.5 * gd;
+        let d4 = 1.0 / (1.0 + h);
+        let g4 = h * d4;
+        let d3 = 1.0 / (1.0 + 2.0 * h - h * g4);
+        let g3 = h * d3;
+        let d2 = 1.0 / (1.0 + 2.0 * h - h * g3);
+        let g2 = h * d2;
+        let d1 = 1.0 / (1.0 + 3.0 * h - h * g2);
+        let g1 = (2.0 * h) * d1;
+        let big_g = g1 * g2 * g3 * g4;
+        let k = res * 17.5;
+        let comp = 1.0 + k * bass_comp;
+        let inv_fb = 1.0 / (1.0 + k * big_g);
+        Self::process_diode303_eco_precomputed(
+            st, x, h, d1, d2, d3, d4, g1, g2, g3, g4, k, comp, inv_fb,
+        )
+    }
+
     #[inline]
     fn process_sallen_key(st: &mut ChannelState, x: f32, g: f32, res: f32, morph: f32) -> f32 {
         // Exact Zavalishin §5.5 implicit ZDF Korg MS-20 Sallen-Key LP/HP with asymmetric
@@ -563,6 +713,39 @@ impl AnalogFilter {
         const ASYM_SK_OFFSET: f32 = 0.038_980_24; // fast_tanh(0.06 * 0.65)
         let fb =
             k * (fast_tanh((y_bp_lin + ASYM_SK_BIAS) * 0.65) - ASYM_SK_OFFSET) * INV_CLIP_SCALE;
+
+        let y1 = cap_g * (x + fb) + s1;
+        let y2 = cap_g * y1 + s2;
+        st.s[0] = 2.0 * y1 - st.s[0];
+        st.s[1] = 2.0 * y2 - st.s[1];
+
+        if morph <= 1e-5 {
+            y2
+        } else {
+            let y_bp = y1 - y2;
+            let damping = (2.0 - k).max(0.0);
+            let hp = x - damping * y_bp - y2;
+            y2 * (1.0 - morph) + hp * morph
+        }
+    }
+
+    #[inline]
+    fn process_sallen_key_eco(st: &mut ChannelState, x: f32, g: f32, res: f32, morph: f32) -> f32 {
+        let cap_g = g / (1.0 + g);
+        let one_minus_g = 1.0 - cap_g;
+        let k = res * 2.02;
+
+        let s1 = one_minus_g * st.s[0];
+        let s2 = one_minus_g * st.s[1];
+
+        let denom = (1.0 - k * cap_g * one_minus_g).max(0.15);
+        let y1_lin = (cap_g * x + s1 - k * cap_g * s2) / denom;
+        let y_bp_lin = one_minus_g * y1_lin - s2;
+        const INV_CLIP_SCALE: f32 = 1.0 / 0.65;
+        const ASYM_SK_BIAS: f32 = 0.06;
+        const ASYM_SK_OFFSET_ECO: f32 = 0.038_991_21; // eco_tanh(0.06 * 0.65)
+        let fb =
+            k * (eco_tanh((y_bp_lin + ASYM_SK_BIAS) * 0.65) - ASYM_SK_OFFSET_ECO) * INV_CLIP_SCALE;
 
         let y1 = cap_g * (x + fb) + s1;
         let y2 = cap_g * y1 + s2;
@@ -607,6 +790,31 @@ impl AnalogFilter {
     }
 
     #[inline]
+    fn process_sem_morph_eco(st: &mut ChannelState, x: f32, g: f32, res: f32, morph: f32) -> f32 {
+        let r = (2.0 - 1.98 * res.min(0.995)).max(0.02);
+        let d = 1.0 / (1.0 + g * (g + r));
+        let hp = (x - r * st.s[0] - g * st.s[0] - st.s[1]) * d;
+        let v1 = g * hp;
+        let bp = eco_tanh(v1 + st.s[0]);
+        st.s[0] = bp + v1;
+        let v2 = g * bp;
+        let lp = v2 + st.s[1];
+        st.s[1] = lp + v2;
+        let notch = lp + hp;
+
+        if morph < 0.333_333_34 {
+            let t = morph * 3.0;
+            lp * (1.0 - t) + notch * t
+        } else if morph < 0.666_666_7 {
+            let t = (morph - 0.333_333_34) * 3.0;
+            notch * (1.0 - t) + hp * t
+        } else {
+            let t = (morph - 0.666_666_7) * 3.0;
+            hp * (1.0 - t) + bp * t
+        }
+    }
+
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     fn process_comb_channel(
         &mut self,
@@ -625,36 +833,53 @@ impl AnalogFilter {
         let frac = delay - whole as f32;
         let w = self.comb_write;
         let mask = self.comb_mask;
-        let i0 = w.wrapping_sub(whole - 1) & mask;
-        let i1 = w.wrapping_sub(whole) & mask;
-        let i2 = w.wrapping_sub(whole + 1) & mask;
-        let i3 = w.wrapping_sub(whole + 2) & mask;
-        let y0 = if ch == 0 {
-            self.comb_l[i0]
+        let eco = self.quality_tier >= 2;
+        let delayed = if eco {
+            let i1 = w.wrapping_sub(whole) & mask;
+            let i2 = w.wrapping_sub(whole + 1) & mask;
+            let y1 = if ch == 0 {
+                self.comb_l[i1]
+            } else {
+                self.comb_r[i1]
+            };
+            let y2 = if ch == 0 {
+                self.comb_l[i2]
+            } else {
+                self.comb_r[i2]
+            };
+            y1 + (y2 - y1) * frac
         } else {
-            self.comb_r[i0]
+            let i0 = w.wrapping_sub(whole - 1) & mask;
+            let i1 = w.wrapping_sub(whole) & mask;
+            let i2 = w.wrapping_sub(whole + 1) & mask;
+            let i3 = w.wrapping_sub(whole + 2) & mask;
+            let y0 = if ch == 0 {
+                self.comb_l[i0]
+            } else {
+                self.comb_r[i0]
+            };
+            let y1 = if ch == 0 {
+                self.comb_l[i1]
+            } else {
+                self.comb_r[i1]
+            };
+            let y2 = if ch == 0 {
+                self.comb_l[i2]
+            } else {
+                self.comb_r[i2]
+            };
+            let y3 = if ch == 0 {
+                self.comb_l[i3]
+            } else {
+                self.comb_r[i3]
+            };
+            // 4-point cubic Hermite (Catmull-Rom) interpolation across [y0, y1, y2, y3].
+            let c0 = y1;
+            let c1 = 0.5 * (y2 - y0);
+            let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+            ((c3 * frac + c2) * frac + c1) * frac + c0
         };
-        let y1 = if ch == 0 {
-            self.comb_l[i1]
-        } else {
-            self.comb_r[i1]
-        };
-        let y2 = if ch == 0 {
-            self.comb_l[i2]
-        } else {
-            self.comb_r[i2]
-        };
-        let y3 = if ch == 0 {
-            self.comb_l[i3]
-        } else {
-            self.comb_r[i3]
-        };
-        // 4-point cubic Hermite (Catmull-Rom) interpolation across [y0, y1, y2, y3].
-        let c0 = y1;
-        let c1 = 0.5 * (y2 - y0);
-        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-        let delayed = ((c3 * frac + c2) * frac + c1) * frac + c0;
 
         // Feedback-loop damping LP controlled by morph (0 = bright, 1 = dark damped).
         let alpha = if morph <= 1e-4 {
@@ -662,7 +887,12 @@ impl AnalogFilter {
         } else {
             let damp_hz =
                 (18_000.0 * fast_exp2(-5.906_890_6 * morph)).clamp(200.0, self.sample_rate * 0.45);
-            let base_a = (1.0 - (-TAU * damp_hz / self.sample_rate).exp()).clamp(0.005, 1.0);
+            let base_a = if eco {
+                (1.0 - fast_exp2((-TAU * std::f32::consts::LOG2_E) * damp_hz / self.sample_rate))
+                    .clamp(0.005, 1.0)
+            } else {
+                (1.0 - (-TAU * damp_hz / self.sample_rate).exp()).clamp(0.005, 1.0)
+            };
             let inv_m = 1.0 - morph;
             let inv_m2 = inv_m * inv_m;
             base_a + (1.0 - base_a) * (inv_m2 * inv_m2)
@@ -674,7 +904,12 @@ impl AnalogFilter {
         let fb_mag = res.clamp(0.0, 0.97);
         let fb = if is_minus { -fb_mag } else { fb_mag };
         let pre = x * drive + fb * st_damp;
-        let y = self.dc[ch].process(fast_tanh(pre * 0.6) * (1.0 / 0.6));
+        let sat = if eco {
+            eco_tanh(pre * 0.6) * (1.0 / 0.6)
+        } else {
+            fast_tanh(pre * 0.6) * (1.0 / 0.6)
+        };
+        let y = self.dc[ch].process(sat);
 
         let w_idx = w & mask;
         if ch == 0 {
@@ -686,6 +921,7 @@ impl AnalogFilter {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn process_formant(
         st: &mut ChannelState,
         x: f32,
@@ -694,6 +930,7 @@ impl AnalogFilter {
         drive: f32,
         morph: f32,
         sr: f32,
+        eco: bool,
     ) -> f32 {
         let v_pos = (morph * 4.0).clamp(0.0, 4.0);
         let v0 = (v_pos as usize).min(3);
@@ -704,7 +941,11 @@ impl AnalogFilter {
         let r = res.clamp(0.0, 1.05);
         let q = 2.0 + r * (6.0 + 10.0 * r);
         let damp = 1.0 / q;
-        let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+        let driven = if eco {
+            eco_tanh(x * drive * 0.7) * (1.0 / 0.7)
+        } else {
+            fast_tanh(x * drive * 0.7) * (1.0 / 0.7)
+        };
         let mut sum = 0.0f32;
         #[allow(clippy::needless_range_loop)] // Blood-lowered fixed 3-band formant loop
         for b in 0..3 {
@@ -727,7 +968,11 @@ impl AnalogFilter {
             st.formant_s[b * 2 + 1] = 2.0 * v2_svf - s1;
             sum += (v1_svf * damp) * band_gain;
         }
-        fast_tanh(sum * 0.85) * (1.0 / 0.85)
+        if eco {
+            eco_tanh(sum * 0.85) * (1.0 / 0.85)
+        } else {
+            fast_tanh(sum * 0.85) * (1.0 / 0.85)
+        }
     }
 
     #[inline]
@@ -743,6 +988,7 @@ impl AnalogFilter {
         morph: f32,
         fm_depth: f32,
         sr: f32,
+        eco: bool,
     ) -> f32 {
         let max_fc = sr * 0.45;
         let fm_clamped = fm_val.clamp(-2.0, 2.0);
@@ -767,7 +1013,11 @@ impl AnalogFilter {
             0.0
         };
         let carrier = osc * (1.0 - ext_blend) + fm_clamped * ext_blend;
-        let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+        let driven = if eco {
+            eco_tanh(x * drive * 0.7) * (1.0 / 0.7)
+        } else {
+            fast_tanh(x * drive * 0.7) * (1.0 / 0.7)
+        };
         let rm = driven * carrier;
         let am = driven * (0.5 + 0.5 * carrier);
         let mod_sig = rm * (1.0 - morph) + am * morph;
@@ -789,7 +1039,12 @@ impl AnalogFilter {
         let hp = mod_sig - r_damp * v1 - v2;
         let tilted = v2 + r_damp * v1 + (1.0 - 0.55 * morph) * hp;
         let sculpted = tilted + (res.clamp(0.0, 1.05) * 1.5) * (v1 * r_damp);
-        dc.process(fast_tanh(sculpted * 0.8) * (1.0 / 0.8))
+        let sat = if eco {
+            eco_tanh(sculpted * 0.8) * (1.0 / 0.8)
+        } else {
+            fast_tanh(sculpted * 0.8) * (1.0 / 0.8)
+        };
+        dc.process(sat)
     }
 
     #[inline]
@@ -827,6 +1082,7 @@ impl AnalogFilter {
         let inputs = [in_l, in_r];
         let fms = [fm_l, fm_r];
         let mut outs = [0.0f32; 2];
+        let eco = self.quality_tier >= 2;
 
         for ch in 0..2 {
             let x = inputs[ch];
@@ -840,11 +1096,48 @@ impl AnalogFilter {
                     shared_g
                 };
                 let driven = x * drive;
-                match topology {
-                    1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
-                    2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
-                    3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
-                    _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
+                if eco {
+                    match topology {
+                        1 => Self::process_diode303_eco(&mut self.channels[ch], driven, g, res, bc),
+                        2 => Self::process_sallen_key_eco(
+                            &mut self.channels[ch],
+                            driven,
+                            g,
+                            res,
+                            morph,
+                        ),
+                        3 => Self::process_sem_morph_eco(
+                            &mut self.channels[ch],
+                            driven,
+                            g,
+                            res,
+                            morph,
+                        ),
+                        _ => Self::process_ladder24_eco(
+                            &mut self.channels[ch],
+                            driven,
+                            g,
+                            res,
+                            bc,
+                            morph,
+                        ),
+                    }
+                } else {
+                    match topology {
+                        1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
+                        2 => {
+                            Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph)
+                        }
+                        3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
+                        _ => Self::process_ladder24(
+                            &mut self.channels[ch],
+                            driven,
+                            g,
+                            res,
+                            bc,
+                            morph,
+                        ),
+                    }
                 }
             } else if topology == 4 || topology == 5 {
                 let fc = if has_fm {
@@ -861,7 +1154,7 @@ impl AnalogFilter {
                 } else {
                     self.cutoff_hz.clamp(20.0, max_fc)
                 };
-                Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr)
+                Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr, eco)
             } else {
                 Self::process_ring_mod(
                     &mut self.channels[ch],
@@ -874,6 +1167,7 @@ impl AnalogFilter {
                     morph,
                     fm_depth,
                     sr,
+                    eco,
                 )
             };
         }
@@ -915,6 +1209,7 @@ impl AnalogFilter {
         let fm_depth = self.fm_depth;
         let fm_amt = fm_depth * 4.0;
         let has_fm = fm_amt.abs() > 1e-5;
+        let eco = self.quality_tier >= 2;
 
         if topology <= 3 {
             let g = if has_fm {
@@ -930,11 +1225,29 @@ impl AnalogFilter {
                 self.cached_g
             };
             let driven = x * drive;
-            match topology {
-                1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
-                2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
-                3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
-                _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
+            if eco {
+                match topology {
+                    1 => Self::process_diode303_eco(&mut self.channels[ch], driven, g, res, bc),
+                    2 => {
+                        Self::process_sallen_key_eco(&mut self.channels[ch], driven, g, res, morph)
+                    }
+                    3 => Self::process_sem_morph_eco(&mut self.channels[ch], driven, g, res, morph),
+                    _ => Self::process_ladder24_eco(
+                        &mut self.channels[ch],
+                        driven,
+                        g,
+                        res,
+                        bc,
+                        morph,
+                    ),
+                }
+            } else {
+                match topology {
+                    1 => Self::process_diode303(&mut self.channels[ch], driven, g, res, bc),
+                    2 => Self::process_sallen_key(&mut self.channels[ch], driven, g, res, morph),
+                    3 => Self::process_sem_morph(&mut self.channels[ch], driven, g, res, morph),
+                    _ => Self::process_ladder24(&mut self.channels[ch], driven, g, res, bc, morph),
+                }
             }
         } else if topology == 4 || topology == 5 {
             let fc = if has_fm {
@@ -952,7 +1265,7 @@ impl AnalogFilter {
             } else {
                 self.cutoff_hz.clamp(20.0, max_fc)
             };
-            Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr)
+            Self::process_formant(&mut self.channels[ch], x, fc, res, drive, morph, sr, eco)
         } else {
             Self::process_ring_mod(
                 &mut self.channels[ch],
@@ -965,6 +1278,7 @@ impl AnalogFilter {
                 morph,
                 fm_depth,
                 sr,
+                eco,
             )
         }
     }
@@ -1038,14 +1352,87 @@ impl AnalogFilter {
             let morph = self.morph;
             let mix = self.mix;
             let dry_mix = 1.0 - mix;
+            let eco = self.quality_tier >= 2;
 
             let mut st = self.channels[ch];
             if topology == 0 {
                 let full_wet = mix >= 0.999_99;
+                if eco {
+                    let d = 1.0 / (1.0 + g);
+                    let cap_g = g * d;
+                    let cap_g2 = cap_g * cap_g;
+                    let cap_g3 = cap_g2 * cap_g;
+                    let cap_g4 = cap_g2 * cap_g2;
+                    let k = res * 4.15;
+                    let comp = 1.0 + k * bc;
+                    let inv_fb = 1.0 / (1.0 + k * cap_g4);
+                    for i in 0..frames {
+                        let x = input[i];
+                        let w = Self::process_ladder24_eco_precomputed(
+                            &mut st,
+                            x * drive,
+                            d,
+                            cap_g,
+                            cap_g2,
+                            cap_g3,
+                            k,
+                            comp,
+                            inv_fb,
+                            morph,
+                        );
+                        output[i] = if full_wet { w } else { x * dry_mix + w * mix };
+                    }
+                } else {
+                    for i in 0..frames {
+                        let x = input[i];
+                        let w = Self::process_ladder24(&mut st, x * drive, g, res, bc, morph);
+                        output[i] = if full_wet { w } else { x * dry_mix + w * mix };
+                    }
+                }
+            } else if eco && topology == 1 {
+                let gd = (g * 1.52).min(24.0);
+                let h = 0.5 * gd;
+                let d4 = 1.0 / (1.0 + h);
+                let g4 = h * d4;
+                let d3 = 1.0 / (1.0 + 2.0 * h - h * g4);
+                let g3 = h * d3;
+                let d2 = 1.0 / (1.0 + 2.0 * h - h * g3);
+                let g2 = h * d2;
+                let d1 = 1.0 / (1.0 + 3.0 * h - h * g2);
+                let g1 = (2.0 * h) * d1;
+                let big_g = g1 * g2 * g3 * g4;
+                let k = res * 17.5;
+                let comp = 1.0 + k * bc;
+                let inv_fb = 1.0 / (1.0 + k * big_g);
                 for i in 0..frames {
                     let x = input[i];
-                    let w = Self::process_ladder24(&mut st, x * drive, g, res, bc, morph);
-                    output[i] = if full_wet { w } else { x * dry_mix + w * mix };
+                    let w = Self::process_diode303_eco_precomputed(
+                        &mut st,
+                        x * drive,
+                        h,
+                        d1,
+                        d2,
+                        d3,
+                        d4,
+                        g1,
+                        g2,
+                        g3,
+                        g4,
+                        k,
+                        comp,
+                        inv_fb,
+                    );
+                    output[i] = x * dry_mix + w * mix;
+                }
+            } else if eco {
+                for i in 0..frames {
+                    let x = input[i];
+                    let w = if topology == 2 {
+                        Self::process_sallen_key_eco(&mut st, x * drive, g, res, morph)
+                    } else {
+                        Self::process_sem_morph_eco(&mut st, x * drive, g, res, morph)
+                    };
+                    output[i] = x * dry_mix + w * mix;
                 }
             } else {
                 for i in 0..frames {
@@ -1098,9 +1485,14 @@ impl AnalogFilter {
                     * damp;
             }
             let mut st = self.channels[ch];
+            let eco = self.quality_tier >= 2;
             for i in 0..frames {
                 let x = input[i];
-                let driven = fast_tanh(x * drive * 0.7) * (1.0 / 0.7);
+                let driven = if eco {
+                    eco_tanh(x * drive * 0.7) * (1.0 / 0.7)
+                } else {
+                    fast_tanh(x * drive * 0.7) * (1.0 / 0.7)
+                };
                 let mut sum = 0.0f32;
                 #[allow(clippy::needless_range_loop)] // Fixed 3-band formant loop
                 for b in 0..3 {
@@ -1113,7 +1505,11 @@ impl AnalogFilter {
                     st.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
                     sum += v1_s * gains[b];
                 }
-                let w = fast_tanh(sum * 0.85) * (1.0 / 0.85);
+                let w = if eco {
+                    eco_tanh(sum * 0.85) * (1.0 / 0.85)
+                } else {
+                    fast_tanh(sum * 0.85) * (1.0 / 0.85)
+                };
                 output[i] = x * dry_mix + w * mix;
             }
             Self::flush_channel_state(&mut st);
@@ -1208,6 +1604,7 @@ impl AnalogFilter {
             let morph = self.morph;
             let mix = self.mix;
             let dry_mix = 1.0 - mix;
+            let eco = self.quality_tier >= 2;
 
             // Settled block fast path (no parameter smoothing, no audio-rate FM):
             // compute `g` once per block and dispatch straight into the active topology.
@@ -1215,25 +1612,181 @@ impl AnalogFilter {
                 let full_wet = mix >= 0.999_99;
                 let mut ch0 = self.channels[0];
                 let mut ch1 = self.channels[1];
-                for i in 0..frames {
-                    let xl = in_l[i];
-                    let wl = Self::process_ladder24(&mut ch0, xl * drive, g, res, bc, morph);
-                    out_l[i] = if full_wet {
-                        wl
-                    } else {
-                        xl * dry_mix + wl * mix
-                    };
+                if eco {
+                    let d = 1.0 / (1.0 + g);
+                    let cap_g = g * d;
+                    let cap_g2 = cap_g * cap_g;
+                    let cap_g3 = cap_g2 * cap_g;
+                    let cap_g4 = cap_g2 * cap_g2;
+                    let k = res * 4.15;
+                    let comp = 1.0 + k * bc;
+                    let inv_fb = 1.0 / (1.0 + k * cap_g4);
+                    for i in 0..frames {
+                        let xl = in_l[i];
+                        let wl = Self::process_ladder24_eco_precomputed(
+                            &mut ch0,
+                            xl * drive,
+                            d,
+                            cap_g,
+                            cap_g2,
+                            cap_g3,
+                            k,
+                            comp,
+                            inv_fb,
+                            morph,
+                        );
+                        out_l[i] = if full_wet {
+                            wl
+                        } else {
+                            xl * dry_mix + wl * mix
+                        };
 
-                    let xr = in_r[i];
-                    let wr = Self::process_ladder24(&mut ch1, xr * drive, g, res, bc, morph);
-                    out_r[i] = if full_wet {
-                        wr
-                    } else {
-                        xr * dry_mix + wr * mix
-                    };
+                        let xr = in_r[i];
+                        let wr = Self::process_ladder24_eco_precomputed(
+                            &mut ch1,
+                            xr * drive,
+                            d,
+                            cap_g,
+                            cap_g2,
+                            cap_g3,
+                            k,
+                            comp,
+                            inv_fb,
+                            morph,
+                        );
+                        out_r[i] = if full_wet {
+                            wr
+                        } else {
+                            xr * dry_mix + wr * mix
+                        };
+                    }
+                } else {
+                    for i in 0..frames {
+                        let xl = in_l[i];
+                        let wl = Self::process_ladder24(&mut ch0, xl * drive, g, res, bc, morph);
+                        out_l[i] = if full_wet {
+                            wl
+                        } else {
+                            xl * dry_mix + wl * mix
+                        };
+
+                        let xr = in_r[i];
+                        let wr = Self::process_ladder24(&mut ch1, xr * drive, g, res, bc, morph);
+                        out_r[i] = if full_wet {
+                            wr
+                        } else {
+                            xr * dry_mix + wr * mix
+                        };
+                    }
                 }
                 self.channels[0] = ch0;
                 self.channels[1] = ch1;
+                self.flush_states();
+                return;
+            }
+
+            if eco && topology == 1 {
+                let gd = (g * 1.52).min(24.0);
+                let h = 0.5 * gd;
+                let d4 = 1.0 / (1.0 + h);
+                let g4 = h * d4;
+                let d3 = 1.0 / (1.0 + 2.0 * h - h * g4);
+                let g3 = h * d3;
+                let d2 = 1.0 / (1.0 + 2.0 * h - h * g3);
+                let g2 = h * d2;
+                let d1 = 1.0 / (1.0 + 3.0 * h - h * g2);
+                let g1 = (2.0 * h) * d1;
+                let big_g = g1 * g2 * g3 * g4;
+                let k = res * 17.5;
+                let comp = 1.0 + k * bc;
+                let inv_fb = 1.0 / (1.0 + k * big_g);
+                let mut ch0 = self.channels[0];
+                let mut ch1 = self.channels[1];
+                for i in 0..frames {
+                    let xl = in_l[i];
+                    let xr = in_r[i];
+                    let wl = Self::process_diode303_eco_precomputed(
+                        &mut ch0,
+                        xl * drive,
+                        h,
+                        d1,
+                        d2,
+                        d3,
+                        d4,
+                        g1,
+                        g2,
+                        g3,
+                        g4,
+                        k,
+                        comp,
+                        inv_fb,
+                    );
+                    let wr = Self::process_diode303_eco_precomputed(
+                        &mut ch1,
+                        xr * drive,
+                        h,
+                        d1,
+                        d2,
+                        d3,
+                        d4,
+                        g1,
+                        g2,
+                        g3,
+                        g4,
+                        k,
+                        comp,
+                        inv_fb,
+                    );
+                    out_l[i] = xl * dry_mix + wl * mix;
+                    out_r[i] = xr * dry_mix + wr * mix;
+                }
+                self.channels[0] = ch0;
+                self.channels[1] = ch1;
+                self.flush_states();
+                return;
+            }
+
+            if eco {
+                for i in 0..frames {
+                    let xl = in_l[i];
+                    let xr = in_r[i];
+                    let wl = if topology == 2 {
+                        Self::process_sallen_key_eco(
+                            &mut self.channels[0],
+                            xl * drive,
+                            g,
+                            res,
+                            morph,
+                        )
+                    } else {
+                        Self::process_sem_morph_eco(
+                            &mut self.channels[0],
+                            xl * drive,
+                            g,
+                            res,
+                            morph,
+                        )
+                    };
+                    let wr = if topology == 2 {
+                        Self::process_sallen_key_eco(
+                            &mut self.channels[1],
+                            xr * drive,
+                            g,
+                            res,
+                            morph,
+                        )
+                    } else {
+                        Self::process_sem_morph_eco(
+                            &mut self.channels[1],
+                            xr * drive,
+                            g,
+                            res,
+                            morph,
+                        )
+                    };
+                    out_l[i] = xl * dry_mix + wl * mix;
+                    out_r[i] = xr * dry_mix + wr * mix;
+                }
                 self.flush_states();
                 return;
             }
@@ -1273,6 +1826,7 @@ impl AnalogFilter {
             let drive = self.drive_gain;
             let mix = self.mix;
             let dry_mix = 1.0 - mix;
+            let eco = self.quality_tier >= 2;
 
             let mut a1s = [0.0f32; 3];
             let mut a2s = [0.0f32; 3];
@@ -1297,7 +1851,11 @@ impl AnalogFilter {
             let mut ch1 = self.channels[1];
             for i in 0..frames {
                 let xl = in_l[i];
-                let driven_l = fast_tanh(xl * drive * 0.7) * (1.0 / 0.7);
+                let driven_l = if eco {
+                    eco_tanh(xl * drive * 0.7) * (1.0 / 0.7)
+                } else {
+                    fast_tanh(xl * drive * 0.7) * (1.0 / 0.7)
+                };
                 let mut sum_l = 0.0f32;
                 #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band loop
                 for b in 0..3 {
@@ -1310,11 +1868,19 @@ impl AnalogFilter {
                     ch0.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
                     sum_l += v1_s * gains[b];
                 }
-                let wl = fast_tanh(sum_l * 0.85) * (1.0 / 0.85);
+                let wl = if eco {
+                    eco_tanh(sum_l * 0.85) * (1.0 / 0.85)
+                } else {
+                    fast_tanh(sum_l * 0.85) * (1.0 / 0.85)
+                };
                 out_l[i] = xl * dry_mix + wl * mix;
 
                 let xr = in_r[i];
-                let driven_r = fast_tanh(xr * drive * 0.7) * (1.0 / 0.7);
+                let driven_r = if eco {
+                    eco_tanh(xr * drive * 0.7) * (1.0 / 0.7)
+                } else {
+                    fast_tanh(xr * drive * 0.7) * (1.0 / 0.7)
+                };
                 let mut sum_r = 0.0f32;
                 #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band loop
                 for b in 0..3 {
@@ -1327,7 +1893,11 @@ impl AnalogFilter {
                     ch1.formant_s[b * 2 + 1] = 2.0 * v2_s - s1;
                     sum_r += v1_s * gains[b];
                 }
-                let wr = fast_tanh(sum_r * 0.85) * (1.0 / 0.85);
+                let wr = if eco {
+                    eco_tanh(sum_r * 0.85) * (1.0 / 0.85)
+                } else {
+                    fast_tanh(sum_r * 0.85) * (1.0 / 0.85)
+                };
                 out_r[i] = xr * dry_mix + wr * mix;
             }
             self.channels[0] = ch0;

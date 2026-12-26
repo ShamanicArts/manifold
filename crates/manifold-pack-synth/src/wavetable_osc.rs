@@ -278,8 +278,10 @@ fn os_delay_base(os_factor: u8) -> f64 {
 }
 
 const DECIM_STAGE1_SIDE: usize = 15;
+const DECIM_STAGE1_ECO_SIDE: usize = 8;
 const DECIM_STAGE2_SIDE: usize = 7;
 const DECIM_ATTENUATION_DB: f64 = 110.0;
+const DECIM_ECO_ATTENUATION_DB: f64 = 72.0;
 /// Exact integer host-rate latency of `OscDecimator2x` (`29 / 2 = 14.5` -> 15 samples).
 const DECIM2_LATENCY: usize = DECIM_STAGE1_SIDE;
 /// Exact integer host-rate latency of `OscDecimator4x` (`(58 + 13) / 4 = 17.75` -> 18 samples).
@@ -326,6 +328,7 @@ fn design_halfband_taps<const SIDE: usize>(attenuation_db: f64) -> [f32; SIDE] {
 
 struct DecimTaps {
     stage1: [f32; DECIM_STAGE1_SIDE],
+    stage1_eco: [f32; DECIM_STAGE1_ECO_SIDE],
     stage2: [f32; DECIM_STAGE2_SIDE],
 }
 
@@ -333,6 +336,7 @@ fn decim_taps() -> &'static DecimTaps {
     static TAPS: OnceLock<DecimTaps> = OnceLock::new();
     TAPS.get_or_init(|| DecimTaps {
         stage1: design_halfband_taps::<DECIM_STAGE1_SIDE>(DECIM_ATTENUATION_DB),
+        stage1_eco: design_halfband_taps::<DECIM_STAGE1_ECO_SIDE>(DECIM_ECO_ATTENUATION_DB),
         stage2: design_halfband_taps::<DECIM_STAGE2_SIDE>(DECIM_ATTENUATION_DB),
     })
 }
@@ -384,6 +388,20 @@ fn symmetric_sum_15(taps: &[f32; DECIM_STAGE1_SIDE], h: &[f32]) -> f32 {
     let r2 = Simd4::load_slice(&h[23..]);
     let acc = t2.mul_add(l2 + r2, t1.mul_add(l1 + r1, t0 * (l0 + r0)));
     acc.hsum() + taps[12] * (h[2] + h[27]) + taps[13] * (h[1] + h[28]) + taps[14] * (h[0] + h[29])
+}
+
+/// Fully unrolled 8-tap symmetric half-band dot product (2× Simd4, zero scalar tail)
+/// centered on the exact same `h[14], h[15]` pair as [`symmetric_sum_15`] so group delay
+/// (`14.5` base samples) and PDC latency (`15` at 2×, `18` at 4×) remain 100% invariant in Eco.
+#[inline(always)]
+fn symmetric_sum_8(taps: &[f32; DECIM_STAGE1_ECO_SIDE], h: &[f32]) -> f32 {
+    let t0 = Simd4::load_slice(&taps[0..]);
+    let t1 = Simd4::load_slice(&taps[4..]);
+    let l0 = Simd4::load_slice_rev(&h[11..]);
+    let r0 = Simd4::load_slice(&h[15..]);
+    let l1 = Simd4::load_slice_rev(&h[7..]);
+    let r1 = Simd4::load_slice(&h[19..]);
+    t1.mul_add(l1 + r1, t0 * (l0 + r0)).hsum()
 }
 
 /// Fully unrolled 7-tap symmetric half-band dot product (1× Simd4 + 3 scalar tail).
@@ -457,6 +475,32 @@ impl OscDecimator2x {
         self.odd[1].push(samples[1][1]);
         [o0, o1]
     }
+
+    #[inline(always)]
+    fn process_channel_eco(&mut self, ch: usize, s0: f32, s1: f32) -> f32 {
+        let taps = &decim_taps().stage1_eco;
+        let ch = ch & 1;
+        self.even[ch].push(s0);
+        let centre = self.odd[ch].window()[DECIM_STAGE1_SIDE - 1];
+        let out = 0.5 * centre + symmetric_sum_8(taps, self.even[ch].window());
+        self.odd[ch].push(s1);
+        out
+    }
+
+    #[inline(always)]
+    fn process_eco(&mut self, samples: [[f32; 2]; 2]) -> [f32; 2] {
+        let taps = &decim_taps().stage1_eco;
+        self.even[0].push(samples[0][0]);
+        let c0 = self.odd[0].window()[DECIM_STAGE1_SIDE - 1];
+        let o0 = 0.5 * c0 + symmetric_sum_8(taps, self.even[0].window());
+        self.odd[0].push(samples[1][0]);
+
+        self.even[1].push(samples[0][1]);
+        let c1 = self.odd[1].window()[DECIM_STAGE1_SIDE - 1];
+        let o1 = 0.5 * c1 + symmetric_sum_8(taps, self.even[1].window());
+        self.odd[1].push(samples[1][1]);
+        [o0, o1]
+    }
 }
 
 /// Two-stage 4x-to-1x Kaiser half-band decimator supporting both stereo
@@ -522,6 +566,23 @@ impl OscDecimator4x {
         let m0_r = self.stage2_channel(1, samples[0][1], samples[1][1]);
         let m1_r = self.stage2_channel(1, samples[2][1], samples[3][1]);
         self.down1.process([[m0_l, m0_r], [m1_l, m1_r]])
+    }
+
+    #[inline(always)]
+    fn process_channel_eco(&mut self, ch: usize, s: [f32; 4]) -> f32 {
+        let ch = ch & 1;
+        let m0 = self.stage2_channel(ch, s[0], s[1]);
+        let m1 = self.stage2_channel(ch, s[2], s[3]);
+        self.down1.process_channel_eco(ch, m0, m1)
+    }
+
+    #[inline(always)]
+    fn process_eco(&mut self, samples: [[f32; 2]; 4]) -> [f32; 2] {
+        let m0_l = self.stage2_channel(0, samples[0][0], samples[1][0]);
+        let m1_l = self.stage2_channel(0, samples[2][0], samples[3][0]);
+        let m0_r = self.stage2_channel(1, samples[0][1], samples[1][1]);
+        let m1_r = self.stage2_channel(1, samples[2][1], samples[3][1]);
+        self.down1.process_eco([[m0_l, m0_r], [m1_l, m1_r]])
     }
 }
 
@@ -908,6 +969,7 @@ fn apply_warp_voices(
     warp: f32,
     unison: usize,
     voice_dt: &[f32; MAX_UNISON],
+    eco: bool,
     wp: &mut [f32; MAX_UNISON],
     win: &mut [f32; MAX_UNISON],
 ) -> bool {
@@ -934,19 +996,36 @@ fn apply_warp_voices(
         // 2: Sync — hard oscillator sync ratio 1x..7x with symmetric bandlimited raised-cosine wrap
         2 => {
             let ratio = 1.0 + w.abs() * 6.0;
-            for v in 0..unison {
-                let p = wp[v];
-                wp[v] = (p * ratio).fract();
-                let win_w = 0.06_f32.max(10.0 * voice_dt[v]).min(0.45);
-                win[v] = if p > 1.0 - win_w {
-                    let u = ((1.0 - p) / win_w).clamp(0.0, 1.0);
-                    0.5 - 0.5 * (PI * u).cos()
-                } else if p < win_w {
-                    let u = (p / win_w).clamp(0.0, 1.0);
-                    0.5 - 0.5 * (PI * u).cos()
-                } else {
-                    1.0
-                };
+            if eco {
+                for v in 0..unison {
+                    let p = wp[v];
+                    wp[v] = (p * ratio).fract();
+                    let win_w = 0.06_f32.max(10.0 * voice_dt[v]).min(0.45);
+                    win[v] = if p > 1.0 - win_w {
+                        let u = ((1.0 - p) / win_w).clamp(0.0, 1.0);
+                        u * u * (3.0 - 2.0 * u)
+                    } else if p < win_w {
+                        let u = (p / win_w).clamp(0.0, 1.0);
+                        u * u * (3.0 - 2.0 * u)
+                    } else {
+                        1.0
+                    };
+                }
+            } else {
+                for v in 0..unison {
+                    let p = wp[v];
+                    wp[v] = (p * ratio).fract();
+                    let win_w = 0.06_f32.max(10.0 * voice_dt[v]).min(0.45);
+                    win[v] = if p > 1.0 - win_w {
+                        let u = ((1.0 - p) / win_w).clamp(0.0, 1.0);
+                        0.5 - 0.5 * (PI * u).cos()
+                    } else if p < win_w {
+                        let u = (p / win_w).clamp(0.0, 1.0);
+                        0.5 - 0.5 * (PI * u).cos()
+                    } else {
+                        1.0
+                    };
+                }
             }
             true
         }
@@ -984,13 +1063,23 @@ fn apply_warp_voices(
             let depth = 1.0 + w.abs() * 2.5;
             let n0 = depth.floor();
             let frac = depth - n0;
-            let tau_n0 = TAU * n0;
-            let tau_n1 = TAU * (n0 + 1.0);
-            for p in &mut wp[..unison] {
-                let x = *p;
-                let s0 = (tau_n0 * x - std::f32::consts::FRAC_PI_2).sin();
-                let s1 = (tau_n1 * x - std::f32::consts::FRAC_PI_2).sin();
-                *p = 0.5 + 0.5 * (s0 + (s1 - s0) * frac);
+            if eco {
+                let n1 = n0 + 1.0;
+                for p in &mut wp[..unison] {
+                    let x = *p;
+                    let s0 = manifold_node::dsp_math::fast_sin_unit(n0 * x - 0.25);
+                    let s1 = manifold_node::dsp_math::fast_sin_unit(n1 * x - 0.25);
+                    *p = 0.5 + 0.5 * (s0 + (s1 - s0) * frac);
+                }
+            } else {
+                let tau_n0 = TAU * n0;
+                let tau_n1 = TAU * (n0 + 1.0);
+                for p in &mut wp[..unison] {
+                    let x = *p;
+                    let s0 = (tau_n0 * x - std::f32::consts::FRAC_PI_2).sin();
+                    let s1 = (tau_n1 * x - std::f32::consts::FRAC_PI_2).sin();
+                    *p = 0.5 + 0.5 * (s0 + (s1 - s0) * frac);
+                }
             }
             false
         }
@@ -1720,6 +1809,7 @@ pub struct WavetableOsc {
     voice_m1: [usize; MAX_UNISON],
     voice_mfrac: [f32; MAX_UNISON],
     uniform_mip: bool,
+    cached_eco: bool,
 }
 
 /// Evaluate all `unison` voices for one (possibly oversampled) substep into `samples[..unison]`
@@ -1739,6 +1829,7 @@ fn eval_substep_samples(
     warp: f32,
     pm_active: bool,
     pm_sub: f32,
+    eco: bool,
     phases: &mut [f64; MAX_UNISON],
     voice_inc: &[f64; MAX_UNISON],
     voice_dt: &[f32; MAX_UNISON],
@@ -1766,7 +1857,11 @@ fn eval_substep_samples(
     }
 
     let mut win = [1.0f32; MAX_UNISON];
-    let has_win = apply_warp_voices(warp_mode, warp, unison, voice_dt, &mut wp, &mut win);
+    let has_win = if warp_mode != 0 && warp_mode != WARP_MODE_AM && warp.abs() >= 1e-4 {
+        apply_warp_voices(warp_mode, warp, unison, voice_dt, eco, &mut wp, &mut win)
+    } else {
+        false
+    };
 
     if use_spectral {
         let cur = &spectral.tables[spectral.active_buf];
@@ -1916,6 +2011,7 @@ impl WavetableOsc {
             voice_m1: [0; MAX_UNISON],
             voice_mfrac: [0.0; MAX_UNISON],
             uniform_mip: false,
+            cached_eco: false,
         };
         osc.seed_phases();
         osc
@@ -2411,6 +2507,7 @@ impl WavetableOsc {
         let inv_eval_sr = inv_sr / f64::from(new_os);
         let table_over_sr = TABLE_SIZE as f32 / eval_sr;
         let warp_stretch = warp_slope_stretch(warp_mode, self.warp);
+        let eco = self.quality_tier >= 2;
         let mut voice_inc = [0.0f64; MAX_UNISON];
         let mut voice_dt = [0.0f32; MAX_UNISON];
         let mut voice_m0 = [0usize; MAX_UNISON];
@@ -2427,12 +2524,18 @@ impl WavetableOsc {
                 .max(1.0)
                 .log2()
                 .clamp(0.0, (NUM_MIPS - 1) as f32);
-            let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
-            let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
-            let m1 = if mfrac < 0.02 {
-                m0
+            let (m0, m1, mfrac) = if eco {
+                let m = (mip_f.round() as usize).min(NUM_MIPS - 1);
+                (m, m, 0.0)
             } else {
-                (m0 + 1).min(NUM_MIPS - 1)
+                let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
+                let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
+                let m1 = if mfrac < 0.02 {
+                    m0
+                } else {
+                    (m0 + 1).min(NUM_MIPS - 1)
+                };
+                (m0, m1, mfrac)
             };
             voice_m0[v] = m0;
             voice_m1[v] = m1;
@@ -2482,6 +2585,7 @@ impl WavetableOsc {
                         self.warp,
                         pm_active,
                         pm_hold,
+                        eco,
                         &mut self.phases,
                         &voice_inc,
                         &voice_dt,
@@ -2521,6 +2625,7 @@ impl WavetableOsc {
                         self.warp,
                         pm_active,
                         pm_hold,
+                        eco,
                         &mut self.phases,
                         &voice_inc,
                         &voice_dt,
@@ -2540,6 +2645,7 @@ impl WavetableOsc {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn refresh_freq_and_mip_cache(
         &mut self,
         base_f: f32,
@@ -2548,6 +2654,7 @@ impl WavetableOsc {
         max_vf: f32,
         inv_eval_sr: f64,
         table_over_sr: f32,
+        eco: bool,
     ) {
         if (base_f - self.last_freq_key).abs() > base_f * 1e-5 {
             self.last_freq_key = base_f;
@@ -2559,7 +2666,8 @@ impl WavetableOsc {
             }
         }
         let mip_key = base_f * warp_stretch;
-        if (mip_key - self.last_mip_key).abs() > mip_key * 0.01 {
+        if eco != self.cached_eco || (mip_key - self.last_mip_key).abs() > mip_key * 0.01 {
+            self.cached_eco = eco;
             self.last_mip_key = mip_key;
             let mut uniform = true;
             for v in 0..unison {
@@ -2569,12 +2677,18 @@ impl WavetableOsc {
                     .max(1.0)
                     .log2()
                     .clamp(0.0, (NUM_MIPS - 1) as f32);
-                let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
-                let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
-                let m1 = if mfrac < 0.02 {
-                    m0
+                let (m0, m1, mfrac) = if eco {
+                    let m = (mip_f.round() as usize).min(NUM_MIPS - 1);
+                    (m, m, 0.0)
                 } else {
-                    (m0 + 1).min(NUM_MIPS - 1)
+                    let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
+                    let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
+                    let m1 = if mfrac < 0.02 {
+                        m0
+                    } else {
+                        (m0 + 1).min(NUM_MIPS - 1)
+                    };
+                    (m0, m1, mfrac)
                 };
                 self.voice_m0[v] = m0;
                 self.voice_m1[v] = m1;
@@ -2821,6 +2935,7 @@ impl WavetableOsc {
         let eval_sr = self.sample_rate * f32::from(os_factor);
         let inv_eval_sr = inv_sr / f64::from(os_factor);
         let table_over_sr = TABLE_SIZE as f32 / eval_sr;
+        let eco = self.quality_tier >= 2;
 
         let sample_smooth_needed = (self.target[1] - self.freq_hz).abs() > 1e-5
             || (self.target[2] - self.table_pos).abs() > 1e-6
@@ -2842,6 +2957,7 @@ impl WavetableOsc {
                 max_vf,
                 inv_eval_sr,
                 table_over_sr,
+                eco,
             );
         }
 
@@ -2853,8 +2969,156 @@ impl WavetableOsc {
         };
         let frame_count = wt.frames.len();
         let mut frames_idx = resolve_frame_indices(frame_count, self.table_pos);
-        let mut samples = [0.0f32; MAX_UNISON];
         let dc_r = self.dc_r;
+
+        // Eco (tier 2) hoisted 1x steady-state fast path: skips per-sample PM/AM/warp/spectral/ramp
+        // branches, avoids stack staging arrays, and reads a single bandlimited mip directly.
+        if eco
+            && os_factor == 1
+            && !sample_smooth_needed
+            && !use_spectral
+            && self.ramp_rem == 0
+            && frame_count > 0
+            && self.uniform_mip
+        {
+            self.prev_pm = 0.0;
+            self.prev_am = [0.0, 0.0];
+            let (f0, f1, ffrac) = frames_idx;
+            let m0 = self.voice_m0[0];
+            let gain = self.level;
+            let unison = eff_unison;
+            if f0 == f1 {
+                let tbl = &wt.frames[f0].mips[m0];
+                if SINGLE_CH {
+                    let gains = if ch == 0 {
+                        &self.voice_gain_l
+                    } else {
+                        &self.voice_gain_r
+                    };
+                    let mut dc_x = self.dc_x[ch];
+                    let mut dc_y = self.dc_y[ch];
+                    for slot in &mut out_l[..frames] {
+                        let mut acc = 0.0f32;
+                        for (v, &vg) in gains.iter().enumerate().take(unison) {
+                            let ph = self.phases[v];
+                            let s = sample_table_linear(tbl, ph as f32);
+                            let next = ph + self.voice_inc[v];
+                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                            acc += s * vg;
+                        }
+                        let d = acc * gain;
+                        let y = d - dc_x + dc_r * dc_y;
+                        dc_x = d;
+                        dc_y = y;
+                        *slot = y;
+                    }
+                    self.dc_x[ch] = dc_x;
+                    self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(dc_y);
+                } else {
+                    let mut dc_xl = self.dc_x[0];
+                    let mut dc_xr = self.dc_x[1];
+                    let mut dc_yl = self.dc_y[0];
+                    let mut dc_yr = self.dc_y[1];
+                    for i in 0..frames {
+                        let mut acc_l = 0.0f32;
+                        let mut acc_r = 0.0f32;
+                        for v in 0..unison {
+                            let ph = self.phases[v];
+                            let s = sample_table_linear(tbl, ph as f32);
+                            let next = ph + self.voice_inc[v];
+                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                            acc_l += s * self.voice_gain_l[v];
+                            acc_r += s * self.voice_gain_r[v];
+                        }
+                        let dl = acc_l * gain;
+                        let dr = acc_r * gain;
+                        let yl = dl - dc_xl + dc_r * dc_yl;
+                        let yr = dr - dc_xr + dc_r * dc_yr;
+                        dc_xl = dl;
+                        dc_xr = dr;
+                        dc_yl = yl;
+                        dc_yr = yr;
+                        out_l[i] = yl;
+                        out_r[i] = yr;
+                    }
+                    self.dc_x = [dc_xl, dc_xr];
+                    self.dc_y = [
+                        manifold_node::dsp_math::flush_denormal(dc_yl),
+                        manifold_node::dsp_math::flush_denormal(dc_yr),
+                    ];
+                }
+            } else {
+                let tbl0 = &wt.frames[f0].mips[m0];
+                let tbl1 = &wt.frames[f1].mips[m0];
+                if SINGLE_CH {
+                    let gains = if ch == 0 {
+                        &self.voice_gain_l
+                    } else {
+                        &self.voice_gain_r
+                    };
+                    let mut dc_x = self.dc_x[ch];
+                    let mut dc_y = self.dc_y[ch];
+                    for slot in &mut out_l[..frames] {
+                        let mut acc = 0.0f32;
+                        for (v, &vg) in gains.iter().enumerate().take(unison) {
+                            let ph = self.phases[v];
+                            let pf = ph as f32;
+                            let s0 = sample_table_linear(tbl0, pf);
+                            let s1 = sample_table_linear(tbl1, pf);
+                            let s = s0 + (s1 - s0) * ffrac;
+                            let next = ph + self.voice_inc[v];
+                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                            acc += s * vg;
+                        }
+                        let d = acc * gain;
+                        let y = d - dc_x + dc_r * dc_y;
+                        dc_x = d;
+                        dc_y = y;
+                        *slot = y;
+                    }
+                    self.dc_x[ch] = dc_x;
+                    self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(dc_y);
+                } else {
+                    let mut dc_xl = self.dc_x[0];
+                    let mut dc_xr = self.dc_x[1];
+                    let mut dc_yl = self.dc_y[0];
+                    let mut dc_yr = self.dc_y[1];
+                    for i in 0..frames {
+                        let mut acc_l = 0.0f32;
+                        let mut acc_r = 0.0f32;
+                        for v in 0..unison {
+                            let ph = self.phases[v];
+                            let pf = ph as f32;
+                            let s0 = sample_table_linear(tbl0, pf);
+                            let s1 = sample_table_linear(tbl1, pf);
+                            let s = s0 + (s1 - s0) * ffrac;
+                            let next = ph + self.voice_inc[v];
+                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                            acc_l += s * self.voice_gain_l[v];
+                            acc_r += s * self.voice_gain_r[v];
+                        }
+                        let dl = acc_l * gain;
+                        let dr = acc_r * gain;
+                        let yl = dl - dc_xl + dc_r * dc_yl;
+                        let yr = dr - dc_xr + dc_r * dc_yr;
+                        dc_xl = dl;
+                        dc_xr = dr;
+                        dc_yl = yl;
+                        dc_yr = yr;
+                        out_l[i] = yl;
+                        out_r[i] = yr;
+                    }
+                    self.dc_x = [dc_xl, dc_xr];
+                    self.dc_y = [
+                        manifold_node::dsp_math::flush_denormal(dc_yl),
+                        manifold_node::dsp_math::flush_denormal(dc_yr),
+                    ];
+                }
+            }
+            return;
+        }
+
+        let mut samples = [0.0f32; MAX_UNISON];
 
         for i in 0..frames {
             if sample_smooth_needed {
@@ -2875,7 +3139,8 @@ impl WavetableOsc {
                     }
                 }
                 let mip_key = base_f * warp_stretch;
-                if (mip_key - self.last_mip_key).abs() > mip_key * 0.01 {
+                if eco != self.cached_eco || (mip_key - self.last_mip_key).abs() > mip_key * 0.01 {
+                    self.cached_eco = eco;
                     self.last_mip_key = mip_key;
                     let mut uniform = true;
                     for v in 0..eval_unison {
@@ -2885,12 +3150,18 @@ impl WavetableOsc {
                             .max(1.0)
                             .log2()
                             .clamp(0.0, (NUM_MIPS - 1) as f32);
-                        let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
-                        let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
-                        let m1 = if mfrac < 0.02 {
-                            m0
+                        let (m0, m1, mfrac) = if eco {
+                            let m = (mip_f.round() as usize).min(NUM_MIPS - 1);
+                            (m, m, 0.0)
                         } else {
-                            (m0 + 1).min(NUM_MIPS - 1)
+                            let m0 = (mip_f.floor() as usize).min(NUM_MIPS - 1);
+                            let mfrac = (mip_f - m0 as f32).clamp(0.0, 1.0);
+                            let m1 = if mfrac < 0.02 {
+                                m0
+                            } else {
+                                (m0 + 1).min(NUM_MIPS - 1)
+                            };
+                            (m0, m1, mfrac)
                         };
                         self.voice_m0[v] = m0;
                         self.voice_m1[v] = m1;
@@ -2921,12 +3192,16 @@ impl WavetableOsc {
                 (eff_unison, &self.voice_gain_l, &self.voice_gain_r)
             };
 
-            let (pm_l, pm_r) = match pm {
-                Some([a, b]) => (
-                    a.get(i).copied().unwrap_or(0.0),
-                    b.get(i).copied().unwrap_or(0.0),
-                ),
-                None => (0.0, 0.0),
+            let (pm_l, pm_r) = if pm_active || am_active {
+                match pm {
+                    Some([a, b]) => (
+                        a.get(i).copied().unwrap_or(0.0),
+                        b.get(i).copied().unwrap_or(0.0),
+                    ),
+                    None => (0.0, 0.0),
+                }
+            } else {
+                (0.0, 0.0)
             };
             let pm_mono = if pm_active {
                 0.5 * (pm_l + pm_r) * self.pm_index * inv_tau
@@ -2961,6 +3236,7 @@ impl WavetableOsc {
                         0.0,
                         false,
                         0.0,
+                        eco,
                         &mut self.phases,
                         &self.voice_inc,
                         &self.voice_dt,
@@ -3026,6 +3302,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3053,6 +3330,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3065,7 +3343,11 @@ impl WavetableOsc {
                                 *slot = dot_mono(&samples, gains, step_unison) * gain;
                             }
                         }
-                        let d = self.decimator2.process_channel(ch, sub[0], sub[1]);
+                        let d = if eco {
+                            self.decimator2.process_channel_eco(ch, sub[0], sub[1])
+                        } else {
+                            self.decimator2.process_channel(ch, sub[0], sub[1])
+                        };
                         let y = d - self.dc_x[ch] + dc_r * self.dc_y[ch];
                         self.dc_x[ch] = d;
                         self.dc_y[ch] = y;
@@ -3088,6 +3370,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3118,6 +3401,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3132,7 +3416,11 @@ impl WavetableOsc {
                                 *slot = [acc_l * gain, acc_r * gain];
                             }
                         }
-                        let [dl, dr] = self.decimator2.process(sub);
+                        let [dl, dr] = if eco {
+                            self.decimator2.process_eco(sub)
+                        } else {
+                            self.decimator2.process(sub)
+                        };
                         let yl = dl - self.dc_x[0] + dc_r * self.dc_y[0];
                         let yr = dr - self.dc_x[1] + dc_r * self.dc_y[1];
                         self.dc_x = [dl, dr];
@@ -3171,6 +3459,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3198,6 +3487,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3210,7 +3500,11 @@ impl WavetableOsc {
                                 *slot = dot_mono(&samples, gains, step_unison) * gain;
                             }
                         }
-                        let d = self.decimator4.process_channel(ch, sub);
+                        let d = if eco {
+                            self.decimator4.process_channel_eco(ch, sub)
+                        } else {
+                            self.decimator4.process_channel(ch, sub)
+                        };
                         let y = d - self.dc_x[ch] + dc_r * self.dc_y[ch];
                         self.dc_x[ch] = d;
                         self.dc_y[ch] = y;
@@ -3233,6 +3527,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3263,6 +3558,7 @@ impl WavetableOsc {
                                     self.warp,
                                     pm_active,
                                     pm_sub,
+                                    eco,
                                     &mut self.phases,
                                     &self.voice_inc,
                                     &self.voice_dt,
@@ -3277,7 +3573,11 @@ impl WavetableOsc {
                                 *slot = [acc_l * gain, acc_r * gain];
                             }
                         }
-                        let [dl, dr] = self.decimator4.process(sub);
+                        let [dl, dr] = if eco {
+                            self.decimator4.process_eco(sub)
+                        } else {
+                            self.decimator4.process(sub)
+                        };
                         let yl = dl - self.dc_x[0] + dc_r * self.dc_y[0];
                         let yr = dr - self.dc_x[1] + dc_r * self.dc_y[1];
                         self.dc_x = [dl, dr];
@@ -4916,6 +5216,129 @@ mod tests {
             assert!(
                 switch_step <= (baseline_step * 2.2).max(0.25),
                 "wm={wm}: click on mid-note quality tier switch (switch_step={switch_step:.4}, baseline={baseline_step:.4})"
+            );
+        }
+    }
+
+    #[test]
+    fn pc064b_wavetable_eco_single_mip_fast_path_decimator_and_click_free_switch() {
+        let sr = 48_000.0;
+
+        // 1. Eco single-mip activates `uniform_mip` on fractional mip frequencies while
+        //    staying bandlimited at high pitch (C8 sawtooth @ 4186 Hz).
+        let mut hi_init = DEFAULTS;
+        hi_init[0] = 0.0; // BasicShapes
+        hi_init[1] = 4186.0;
+        hi_init[2] = 0.5; // Saw
+        hi_init[10] = 1.0;
+        let mut osc_hi_studio = WavetableOsc::new(sr, hi_init);
+        let mut osc_hi_eco = WavetableOsc::new(sr, hi_init);
+        osc_hi_eco.set_quality_tier(2);
+        let (mut sl, mut sr_b) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        let (mut el, mut er) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        osc_hi_studio.process_planar(None, [&mut sl, &mut sr_b]);
+        osc_hi_eco.process_planar(None, [&mut el, &mut er]);
+        assert!(
+            osc_hi_eco.uniform_mip && osc_hi_eco.voice_m0[0] == osc_hi_eco.voice_m1[0],
+            "Eco must select a single bandlimited mip and enable uniform_mip"
+        );
+        let fund = dft_mag(&el[1024..], 4186.0, sr);
+        let alias = dft_mag(&el[1024..], 18_698.0, sr);
+        let alias_db = 20.0 * (alias.max(1e-9) / fund.max(1e-9)).log10();
+        assert!(
+            alias_db < -55.0,
+            "Eco single-mip C8 saw must stay bandlimited (<-55 dB): got {alias_db:.1} dB"
+        );
+
+        // 2. Across 1x (plain & frame-morph), 2x (Bend & Fold), and 4x (Sync):
+        //    - Studio (0) and Live (1) are bit-identical when unison <= 8
+        //    - latency_samples() is strictly invariant across Studio/Live/Eco
+        //    - Studio -> Eco -> Studio mid-note is finite, gain-matched, and click-free.
+        let cases: &[(f32, f32, f32, usize, &str)] = &[
+            (0.0, 0.0, 0.5, 0, "1x-single-frame"),
+            (0.0, 0.0, 0.37, 0, "1x-morph-frame"),
+            (1.0, 0.55, 0.5, 15, "2x-bend"),
+            (5.0, 0.6, 0.25, 15, "2x-fold"),
+            (2.0, 0.5, 0.5, 18, "4x-sync"),
+        ];
+        for &(wm, warp, tpos, expected_lat, label) in cases {
+            let mut init = DEFAULTS;
+            init[0] = 0.0;
+            init[1] = 330.0;
+            init[2] = tpos;
+            init[3] = wm;
+            init[4] = warp;
+            init[5] = 4.0;
+            init[6] = 20.0;
+            init[7] = 0.8;
+            init[10] = 0.8;
+
+            let mut osc_s = WavetableOsc::new(sr, init);
+            let mut osc_l = WavetableOsc::new(sr, init);
+            let mut osc_e = WavetableOsc::new(sr, init);
+            osc_s.set_quality_tier(0);
+            osc_l.set_quality_tier(1);
+            osc_e.set_quality_tier(2);
+            assert_eq!(osc_s.latency_samples(), expected_lat, "{label}: Studio lat");
+            assert_eq!(osc_l.latency_samples(), expected_lat, "{label}: Live lat");
+            assert_eq!(osc_e.latency_samples(), expected_lat, "{label}: Eco lat");
+
+            let (mut al, mut ar) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            let (mut bl, mut br) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            let (mut cl, mut cr) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+            osc_s.process_planar(None, [&mut al, &mut ar]);
+            osc_l.process_planar(None, [&mut bl, &mut br]);
+            osc_e.process_planar(None, [&mut cl, &mut cr]);
+            assert_eq!(al, bl, "{label}: Live diverged from Studio L");
+            assert_eq!(ar, br, "{label}: Live diverged from Studio R");
+            let rms_s = stereo_rms(&al[1024..], &ar[1024..]);
+            let rms_e = stereo_rms(&cl[1024..], &cr[1024..]);
+            assert!(
+                (rms_e / rms_s - 1.0).abs() < 0.12,
+                "{label}: RMS mismatch Studio={rms_s:.4} vs Eco={rms_e:.4}"
+            );
+
+            // Mid-note switch Studio -> Eco -> Studio
+            let mut osc = WavetableOsc::new(sr, init);
+            let mut prev_l = 0.0f32;
+            let mut prev_r = 0.0f32;
+            let mut baseline_step = 0.0f32;
+            let mut switch_step = 0.0f32;
+            let (mut wl, mut wr) = ([0.0f32; 128], [0.0f32; 128]);
+            for (blk, &tier) in [0u8, 0, 2, 2, 2, 0, 0].iter().enumerate() {
+                osc.set_quality_tier(tier);
+                assert_eq!(
+                    osc.latency_samples(),
+                    expected_lat,
+                    "{label}: lat before blk {blk}"
+                );
+                osc.process_planar(None, [&mut wl, &mut wr]);
+                assert_eq!(
+                    osc.latency_samples(),
+                    expected_lat,
+                    "{label}: lat after blk {blk}"
+                );
+                for i in 0..128 {
+                    assert!(
+                        wl[i].is_finite() && wr[i].is_finite(),
+                        "{label}: non-finite"
+                    );
+                    if blk == 1 {
+                        baseline_step = baseline_step
+                            .max((wl[i] - prev_l).abs())
+                            .max((wr[i] - prev_r).abs());
+                    } else if (blk == 2 || blk == 5) && i < 8 {
+                        switch_step = switch_step
+                            .max((wl[i] - prev_l).abs())
+                            .max((wr[i] - prev_r).abs());
+                    }
+                    prev_l = wl[i];
+                    prev_r = wr[i];
+                }
+            }
+            assert!(
+                switch_step <= (baseline_step * 2.2).max(0.25),
+                "{label}: click on Studio<->Eco switch (switch={switch_step:.4}, baseline={baseline_step:.4})"
             );
         }
     }

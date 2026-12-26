@@ -204,6 +204,8 @@ pub struct MultibandDynamics {
     atk_coeff: f32,
     rel_coeff: f32,
     band_lin: [f32; 3],
+    quality_tier: u8,
+    eco_gain: [f32; 3],
 }
 
 impl MultibandDynamics {
@@ -232,7 +234,17 @@ impl MultibandDynamics {
             atk_coeff,
             rel_coeff,
             band_lin: [1.0; 3],
+            quality_tier: 0,
+            eco_gain: [1.0; 3],
         }
+    }
+
+    /// Set the active per-block quality tier (`0` = Studio, `1` = Live, `2` = Eco).
+    /// Zero-PDC-jump: LR4 crossovers stay identical across all tiers; Eco evaluates
+    /// log/exp dynamics gain once per 8-sample control sub-block with linear gain ramping.
+    #[inline]
+    pub fn set_quality_tier(&mut self, tier: u8) {
+        self.quality_tier = tier;
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -304,6 +316,7 @@ impl MultibandDynamics {
         self.low_phase.reset();
         self.env = [1e-5; 3];
         self.gr_db = [0.0; 3];
+        self.eco_gain = [1.0; 3];
     }
 
     pub fn meter(&self, band: usize) -> Option<f32> {
@@ -324,6 +337,7 @@ impl MultibandDynamics {
             out_l[..frames].copy_from_slice(&in_l[..frames]);
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             self.gr_db = [0.0; 3];
+            self.eco_gain = [1.0; 3];
             return;
         }
 
@@ -344,6 +358,7 @@ impl MultibandDynamics {
                 out_l[..frames].fill(0.0);
                 out_r[..frames].fill(0.0);
                 self.gr_db = [0.0; 3];
+                self.eco_gain = [1.0; 3];
                 return;
             }
         }
@@ -358,40 +373,121 @@ impl MultibandDynamics {
         let wet = self.mix;
         let dry = 1.0 - wet;
 
-        for i in 0..frames {
-            let il = in_l[i];
-            let ir = in_r[i];
+        if self.quality_tier >= 2 {
+            // Eco (tier 2): keep LR4 crossovers 100% phase-coherent and zero-latency,
+            // but evaluate per-band log/exp gain reduction once per 8-sample sub-block
+            // (~0.17 ms at 48 kHz) and linearly ramp each band's linear gain across the chunk.
+            let atk_full = 1.0 - (1.0 - atk).powi(8);
+            let rel_full = 1.0 - (1.0 - rel).powi(8);
+            let mut start = 0usize;
+            while start < frames {
+                let chunk_len = (frames - start).min(8);
+                let mut lo_l = [0.0f32; 8];
+                let mut lo_r = [0.0f32; 8];
+                let mut mid_l = [0.0f32; 8];
+                let mut mid_r = [0.0f32; 8];
+                let mut hi_l = [0.0f32; 8];
+                let mut hi_r = [0.0f32; 8];
+                let mut peak = [0.0f32; 3];
 
-            let (low, rest) = self.xover_lo.split(il, ir);
-            let (mid, high) = self.xover_hi.split(rest.0, rest.1);
-            let low = self.low_phase.process(low.0, low.1);
-            let bands = [low, mid, high];
+                for j in 0..chunk_len {
+                    let il = in_l[start + j];
+                    let ir = in_r[start + j];
+                    let (low_raw, rest) = self.xover_lo.split(il, ir);
+                    let (mid, high) = self.xover_hi.split(rest.0, rest.1);
+                    let low = self.low_phase.process(low_raw.0, low_raw.1);
+                    lo_l[j] = low.0;
+                    lo_r[j] = low.1;
+                    mid_l[j] = mid.0;
+                    mid_r[j] = mid.1;
+                    hi_l[j] = high.0;
+                    hi_r[j] = high.1;
+                    peak[0] = peak[0].max(low.0.abs().max(low.1.abs()));
+                    peak[1] = peak[1].max(mid.0.abs().max(mid.1.abs()));
+                    peak[2] = peak[2].max(high.0.abs().max(high.1.abs()));
+                }
 
-            let mut sum_l = 0.0f32;
-            let mut sum_r = 0.0f32;
-            for (b, &(bl, br)) in bands.iter().enumerate() {
-                let det = bl.abs().max(br.abs());
-                let coeff = if det > self.env[b] { atk } else { rel };
-                self.env[b] += (det - self.env[b]) * coeff;
-                let lvl_db = manifold_node::dsp_math::fast_lin_to_db(self.env[b].max(1e-5));
-
-                let gr = if lvl_db > thresh {
-                    -(lvl_db - thresh) * slope_down
-                } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
-                    ((up_thresh - lvl_db) * up_slope).min(18.0)
+                let (atk_c, rel_c) = if chunk_len == 8 {
+                    (atk_full, rel_full)
                 } else {
-                    0.0
+                    let k = chunk_len as i32;
+                    (1.0 - (1.0 - atk).powi(k), 1.0 - (1.0 - rel).powi(k))
                 };
-                self.gr_db[b] = gr;
-                // Blend per band, not against the raw input: the crossovers turn the
-                // phase, and a raw dry path would notch around each one.
-                let g = dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
-                sum_l += bl * g;
-                sum_r += br * g;
-            }
+                let inv_n = 1.0 / chunk_len as f32;
+                let mut g_cur = self.eco_gain;
+                let mut g_step = [0.0f32; 3];
+                #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band dynamics loop
+                for b in 0..3 {
+                    let det = peak[b];
+                    let coeff = if det > self.env[b] { atk_c } else { rel_c };
+                    self.env[b] += (det - self.env[b]) * coeff;
+                    let lvl_db = manifold_node::dsp_math::fast_lin_to_db(self.env[b].max(1e-5));
+                    let gr = if lvl_db > thresh {
+                        -(lvl_db - thresh) * slope_down
+                    } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
+                        ((up_thresh - lvl_db) * up_slope).min(18.0)
+                    } else {
+                        0.0
+                    };
+                    self.gr_db[b] = gr;
+                    let target_g =
+                        dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
+                    g_step[b] = (target_g - g_cur[b]) * inv_n;
+                    self.eco_gain[b] = target_g;
+                }
 
-            out_l[i] = sum_l;
-            out_r[i] = sum_r;
+                for j in 0..chunk_len {
+                    g_cur[0] += g_step[0];
+                    g_cur[1] += g_step[1];
+                    g_cur[2] += g_step[2];
+                    out_l[start + j] =
+                        lo_l[j] * g_cur[0] + mid_l[j] * g_cur[1] + hi_l[j] * g_cur[2];
+                    out_r[start + j] =
+                        lo_r[j] * g_cur[0] + mid_r[j] * g_cur[1] + hi_r[j] * g_cur[2];
+                }
+                start += chunk_len;
+            }
+        } else {
+            for i in 0..frames {
+                let il = in_l[i];
+                let ir = in_r[i];
+
+                let (low, rest) = self.xover_lo.split(il, ir);
+                let (mid, high) = self.xover_hi.split(rest.0, rest.1);
+                let low = self.low_phase.process(low.0, low.1);
+                let bands = [low, mid, high];
+
+                let mut sum_l = 0.0f32;
+                let mut sum_r = 0.0f32;
+                for (b, &(bl, br)) in bands.iter().enumerate() {
+                    let det = bl.abs().max(br.abs());
+                    let coeff = if det > self.env[b] { atk } else { rel };
+                    self.env[b] += (det - self.env[b]) * coeff;
+                    let lvl_db = manifold_node::dsp_math::fast_lin_to_db(self.env[b].max(1e-5));
+
+                    let gr = if lvl_db > thresh {
+                        -(lvl_db - thresh) * slope_down
+                    } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
+                        ((up_thresh - lvl_db) * up_slope).min(18.0)
+                    } else {
+                        0.0
+                    };
+                    self.gr_db[b] = gr;
+                    // Blend per band, not against the raw input: the crossovers turn the
+                    // phase, and a raw dry path would notch around each one.
+                    let g = dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
+                    sum_l += bl * g;
+                    sum_r += br * g;
+                }
+
+                out_l[i] = sum_l;
+                out_r[i] = sum_r;
+            }
+            #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band Eco gain sync
+            for b in 0..3 {
+                self.eco_gain[b] = dry
+                    + wet * manifold_node::dsp_math::fast_db_to_lin(self.gr_db[b]) * band_lin[b];
+            }
         }
         self.xover_lo.flush_denormals();
         self.xover_hi.flush_denormals();

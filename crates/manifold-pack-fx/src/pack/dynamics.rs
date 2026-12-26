@@ -414,12 +414,14 @@ pub fn noise_gate_factory() -> NoiseGateFactory {
 struct MultibandDynamicsNode(crate::multiband_dynamics::MultibandDynamics);
 impl CustomNode for MultibandDynamicsNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tier = ctx.quality_tier();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
+        self.0.set_quality_tier(tier);
         self.0.process_planar(input, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -484,4 +486,132 @@ pub fn multiband_dynamics_factory() -> MultibandDynamicsFactory {
             param(10, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_node::{
+        CustomNodeConfig, CustomNodeFactory, CustomProcessCtx, MAX_CUSTOM_PORTS, SignalKind,
+    };
+
+    fn run_block_with_tier(
+        node: &mut dyn CustomNode,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        tier: u8,
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames,
+            48_000.0,
+            frames,
+            1,
+            in_sigs,
+            [in_l; MAX_CUSTOM_PORTS],
+            [in_r; MAX_CUSTOM_PORTS],
+            1,
+            out_sigs,
+            out_l,
+            out_r,
+            &mut extra,
+        )
+        .with_quality_tier(tier);
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn pc064b_multiband_dynamics_eco_subblock_gain_zero_pdc_and_click_free_switch() {
+        let sr = 48_000.0;
+        let frames = 128usize;
+        let mut studio = multiband_dynamics_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut live = multiband_dynamics_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut eco = multiband_dynamics_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+
+        for n in [&mut studio, &mut live, &mut eco] {
+            assert!(n.set_parameter(2, -16.0)); // thresholdDb
+            assert!(n.set_parameter(3, 6.0)); // downRatio
+            assert!(n.set_parameter(4, 0.75)); // upDepth
+            assert!(n.set_parameter(10, 1.0)); // mix
+        }
+        assert_eq!(studio.latency_samples(), 0);
+        assert_eq!(live.latency_samples(), 0);
+        assert_eq!(eco.latency_samples(), 0);
+
+        let mut in_buf = [0.0_f32; 128];
+        let (mut sl, mut sr_b) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let (mut ll, mut lr) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let (mut el, mut er) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let mut sq_s = 0.0_f64;
+        let mut sq_e = 0.0_f64;
+        let mut count = 0usize;
+        for blk in 0..48 {
+            for (i, slot) in in_buf.iter_mut().enumerate() {
+                let t = (blk * frames + i) as f32 / sr;
+                *slot = 0.45 * (std::f32::consts::TAU * 110.0 * t).sin()
+                    + 0.35 * (std::f32::consts::TAU * 900.0 * t).sin()
+                    + 0.12 * (std::f32::consts::TAU * 5200.0 * t).sin();
+            }
+            run_block_with_tier(studio.as_mut(), &in_buf, &in_buf, &mut sl, &mut sr_b, 0);
+            run_block_with_tier(live.as_mut(), &in_buf, &in_buf, &mut ll, &mut lr, 1);
+            run_block_with_tier(eco.as_mut(), &in_buf, &in_buf, &mut el, &mut er, 2);
+            assert_eq!(sl, ll, "OTT Live diverged from Studio L at blk {blk}");
+            assert_eq!(sr_b, lr, "OTT Live diverged from Studio R at blk {blk}");
+            if blk >= 16 {
+                for i in 0..frames {
+                    assert!(el[i].is_finite() && er[i].is_finite());
+                    sq_s += f64::from(sl[i]) * f64::from(sl[i]);
+                    sq_e += f64::from(el[i]) * f64::from(el[i]);
+                    count += 1;
+                }
+            }
+        }
+        let rms_s = (sq_s / count as f64).sqrt() as f32;
+        let rms_e = (sq_e / count as f64).sqrt() as f32;
+        assert!(
+            rms_s > 0.05 && (rms_e / rms_s - 1.0).abs() < 0.12,
+            "OTT Eco RMS mismatch: studio={rms_s:.4}, eco={rms_e:.4}"
+        );
+
+        // Mid-audio Studio -> Eco -> Studio switch stays finite, click-free, and 0-latency.
+        let mut prev_l = sl[frames - 1];
+        let mut prev_r = sr_b[frames - 1];
+        let mut baseline_step = 0.0_f32;
+        let mut switch_step = 0.0_f32;
+        for (blk, &tier) in [0u8, 0, 2, 2, 2, 0, 0].iter().enumerate() {
+            for (i, slot) in in_buf.iter_mut().enumerate() {
+                let t = ((48 + blk) * frames + i) as f32 / sr;
+                *slot = 0.45 * (std::f32::consts::TAU * 110.0 * t).sin()
+                    + 0.35 * (std::f32::consts::TAU * 900.0 * t).sin();
+            }
+            run_block_with_tier(studio.as_mut(), &in_buf, &in_buf, &mut sl, &mut sr_b, tier);
+            assert_eq!(studio.latency_samples(), 0);
+            for i in 0..frames {
+                assert!(sl[i].is_finite() && sr_b[i].is_finite());
+                let step = (sl[i] - prev_l).abs().max((sr_b[i] - prev_r).abs());
+                if blk == 1 {
+                    baseline_step = baseline_step.max(step);
+                } else if (blk == 2 || blk == 5) && i < 16 {
+                    switch_step = switch_step.max(step);
+                }
+                prev_l = sl[i];
+                prev_r = sr_b[i];
+            }
+        }
+        assert!(
+            switch_step <= (baseline_step * 2.2).max(0.15),
+            "OTT click on Studio<->Eco switch: switch={switch_step:.4}, baseline={baseline_step:.4}"
+        );
+    }
 }

@@ -21,16 +21,19 @@ struct ChorusNode {
 }
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tier = ctx.quality_tier();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
+        self.inner.set_quality_tier(tier);
         if !self.stereo_split_active {
             self.inner.process_planar(input, output);
             return;
         }
+        self.inner_r.set_quality_tier(tier);
         self.split_processed = true;
         let frames = output[0]
             .len()
@@ -588,6 +591,146 @@ mod tests {
         assert!(
             !phaser.stereo_split_active,
             "PC-059a: PhaserNode leaked stereo_split_active"
+        );
+    }
+
+    fn run_stereo_block_with_tier(
+        node: &mut dyn CustomNode,
+        in_l: &[f32],
+        in_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        tier: u8,
+    ) {
+        let frames = in_l.len();
+        let in_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let out_sigs = [SignalKind::Audio; MAX_CUSTOM_PORTS];
+        let in_ls = [in_l; MAX_CUSTOM_PORTS];
+        let in_rs = [in_r; MAX_CUSTOM_PORTS];
+        let mut extra = Vec::new();
+        let mut ctx = CustomProcessCtx::new(
+            frames, 48_000.0, frames, 1, in_sigs, in_ls, in_rs, 1, out_sigs, out_l, out_r,
+            &mut extra,
+        )
+        .with_quality_tier(tier);
+        node.process(&mut ctx);
+    }
+
+    #[test]
+    fn pc064b_chorus_eco_voice_crossfade_gain_matched_tail_intact_and_zero_pdc_jump() {
+        let sr = 48_000.0;
+        let frames = 128usize;
+        let mut studio = chorus_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut live = chorus_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        let mut eco = chorus_factory()
+            .prepare(&CustomNodeConfig::default(), sr, frames)
+            .unwrap();
+        for n in [&mut studio, &mut live, &mut eco] {
+            assert!(n.set_parameter(0, 0.8)); // rateHz
+            assert!(n.set_parameter(1, 0.55)); // depth
+            assert!(n.set_parameter(2, 4.0)); // 4 voices -> Eco caps to 2 with equal-power RMS comp
+            assert!(n.set_parameter(3, 0.8)); // spread
+            assert!(n.set_parameter(4, 0.6)); // feedback (live tail)
+            assert!(n.set_parameter(6, 1.0)); // full wet
+        }
+        assert_eq!(studio.latency_samples(), 0);
+        assert_eq!(live.latency_samples(), 0);
+        assert_eq!(eco.latency_samples(), 0);
+
+        // 1. Studio (0) and Live (1) must be bit-identical, and steady-state Eco RMS matches Studio.
+        let mut sum_sq_s = 0.0_f64;
+        let mut sum_sq_e = 0.0_f64;
+        let mut count = 0usize;
+        let (mut sl, mut sr_b) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let (mut ll, mut lr) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let (mut el, mut er) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let mut in_buf = [0.0_f32; 128];
+        for blk in 0..80 {
+            for (i, slot) in in_buf.iter_mut().enumerate() {
+                let t = (blk * frames + i) as f32 / sr;
+                *slot = 0.3 * (std::f32::consts::TAU * 220.0 * t).sin()
+                    + 0.15 * (std::f32::consts::TAU * 554.37 * t).sin();
+            }
+            run_stereo_block_with_tier(studio.as_mut(), &in_buf, &in_buf, &mut sl, &mut sr_b, 0);
+            run_stereo_block_with_tier(live.as_mut(), &in_buf, &in_buf, &mut ll, &mut lr, 1);
+            run_stereo_block_with_tier(eco.as_mut(), &in_buf, &in_buf, &mut el, &mut er, 2);
+            assert_eq!(sl, ll, "Chorus Live diverged from Studio L at block {blk}");
+            assert_eq!(
+                sr_b, lr,
+                "Chorus Live diverged from Studio R at block {blk}"
+            );
+            assert_eq!(studio.latency_samples(), 0);
+            assert_eq!(eco.latency_samples(), 0);
+            if blk >= 24 {
+                for i in 0..frames {
+                    assert!(el[i].is_finite() && er[i].is_finite());
+                    sum_sq_s += f64::from(sl[i]) * f64::from(sl[i])
+                        + f64::from(sr_b[i]) * f64::from(sr_b[i]);
+                    sum_sq_e +=
+                        f64::from(el[i]) * f64::from(el[i]) + f64::from(er[i]) * f64::from(er[i]);
+                    count += 2;
+                }
+            }
+        }
+        let rms_s = (sum_sq_s / count as f64).sqrt() as f32;
+        let rms_e = (sum_sq_e / count as f64).sqrt() as f32;
+        assert!(
+            rms_s > 0.05 && (rms_e / rms_s - 1.0).abs() < 0.2,
+            "Chorus Eco equal-power RMS mismatch: studio={rms_s:.4}, eco={rms_e:.4}"
+        );
+
+        // 2. Mid-audio Studio -> Eco -> Studio switch (active audio AND mid-tail into silence):
+        //    zero NaNs, click-free crossfade, delay tails survive intact, latency stays 0.
+        let zero = [0.0_f32; 128];
+        let mut prev_l = sl[frames - 1];
+        let mut prev_r = sr_b[frames - 1];
+        let mut baseline_step = 0.0_f32;
+        let mut switch_step = 0.0_f32;
+        for blk in 0..32 {
+            let tier = if blk < 4 {
+                0
+            } else if blk < 18 {
+                2
+            } else {
+                0
+            };
+            let sig: &[f32] = if blk < 12 {
+                for (i, slot) in in_buf.iter_mut().enumerate() {
+                    let t = ((80 + blk) * frames + i) as f32 / sr;
+                    *slot = 0.3 * (std::f32::consts::TAU * 220.0 * t).sin();
+                }
+                &in_buf
+            } else {
+                &zero
+            };
+            run_stereo_block_with_tier(studio.as_mut(), sig, sig, &mut sl, &mut sr_b, tier);
+            assert_eq!(studio.latency_samples(), 0);
+            for i in 0..frames {
+                assert!(sl[i].is_finite() && sr_b[i].is_finite());
+                let step = (sl[i] - prev_l).abs().max((sr_b[i] - prev_r).abs());
+                if blk == 2 {
+                    baseline_step = baseline_step.max(step);
+                } else if matches!(blk, 4..=8 | 18..=22) {
+                    switch_step = switch_step.max(step);
+                }
+                prev_l = sl[i];
+                prev_r = sr_b[i];
+            }
+            if blk == 18 {
+                let tail_rms = (sl.iter().map(|v| v * v).sum::<f32>() / frames as f32).sqrt();
+                assert!(
+                    tail_rms > 0.005,
+                    "Chorus delay tail was reset on Eco->Studio switch (rms={tail_rms})"
+                );
+            }
+        }
+        assert!(
+            switch_step <= (baseline_step * 2.5).max(0.15),
+            "Chorus click on Studio<->Eco switch: switch={switch_step:.4}, baseline={baseline_step:.4}"
         );
     }
 }
