@@ -34,7 +34,7 @@ Usage:
                     [--target <triple>] [--no-web-build] [--json]
   manifold init     <dir> [--effect | --instrument | --rack | --blood] [--web]
   manifold build    [dir] [--wasm | --native | --all] [--opt 3|z] [--no-test] [--out <dir>] [--json]
-  manifold upgrade  [--check] [--force] [--version <x.y.z>] [--json]
+  manifold upgrade  [--check] [--force] [--nightly] [--version <semver>] [--json]
 
 Run 'manifold <command> --help' for command options.`;
 

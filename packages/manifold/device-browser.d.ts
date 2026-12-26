@@ -149,7 +149,10 @@ export class BrowserDeviceHost {
     nameOrV2: string | PresetV2 | PresetV2Input | DevicePreset,
     options?: { readonly pool?: ResourcePool | SerializedResourcePool | null },
   ): Promise<Readonly<Record<string, number>>>;
-  /** Snapshot current controls, switches, modRoutes, and uploaded resources as a PresetV2 record. */
+  /**
+   * @experimental Unstable internal prototype — not a supported cross-runtime preset contract.
+   * Snapshot current controls, switches, modRoutes, and uploaded resources as a PresetV2 record.
+   */
   exportPresetV2(
     name: string,
     options?: {

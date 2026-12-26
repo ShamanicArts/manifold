@@ -22,7 +22,8 @@ All notable changes to **Manifold** (\`@shamanicarts/manifold\` and the Rust wor
 Release notes are generated automatically on every \`vX.Y.Z\` release via \`scripts/generate-changelog.mjs\`.
 `;
 
-const NOISE_SUBJECT_RE = /^(?:release:\s*v?\d+\.\d+\.\d+|merge\s+(?:pull request|branch)\b)/i;
+const NOISE_SUBJECT_RE =
+  /^(?:release(?:\([^)]+\))?:\s*v?\d+\.\d+\.\d+|merge\s+(?:pull request|branch)\b)/i;
 const REBUILD_CHORE_RE = /^chore\((?:wasm|release|deps|generated)\):/i;
 const CONVENTIONAL_RE = /^([a-z][a-z0-9_-]*)(?:\(([^)]+)\))?(!)?:\s+(.+)$/i;
 
@@ -41,6 +42,10 @@ function git(args, { allowFailure = false } = {}) {
 
 export function normalizeVersion(tagOrVer) {
   return String(tagOrVer || '').replace(/^v/i, '').trim();
+}
+
+export function isPrereleaseVersion(tagOrVer) {
+  return /-/.test(normalizeVersion(tagOrVer));
 }
 
 export function listVersionTags() {
@@ -206,10 +211,22 @@ export function formatReleaseSection({
   const groups = groupCommits(commits);
 
   const lines = [`## [${tag}] - ${releaseDate}`, ''];
+  const prerelease = isPrereleaseVersion(ver);
+
+  if (prerelease) {
+    lines.push(
+      '> [!WARNING]',
+      `> **Nightly prerelease (\`${tag}\`)** — for fast internal iteration and testing only. Not a stable downstream release, not published to crates.io, and may contain \`@experimental\` APIs subject to breaking changes before stable promotion.`,
+      '',
+    );
+  }
 
   if (cratesVersion) {
-    const modeNote =
-      jsOnly || cratesVersion !== ver ? 'JS/CLI release' : 'lockstep Rust crates + JSR';
+    const modeNote = prerelease
+      ? 'nightly prerelease · crates.io skipped'
+      : jsOnly || cratesVersion !== ver
+        ? 'JS/CLI release'
+        : 'lockstep Rust crates + JSR';
     lines.push(`> JS/JSR: \`${ver}\` · Rust crates: \`${cratesVersion}\` (${modeNote})`, '');
   }
 

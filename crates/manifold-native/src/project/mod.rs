@@ -33,7 +33,8 @@ pub use resource_pool::{PooledResource, ResolvedPresetResource, ResourcePool};
 
 /// Preset schema version for legacy v1 parameter-only presets.
 pub const PRESET_SCHEMA_VERSION_V1: u32 = 1;
-/// Preset schema version for self-contained v2 presets (mod routes, switches, pooled resources).
+/// **EXPERIMENTAL / UNSTABLE:** Internal prototype schema version for v2 presets.
+/// Not a supported cross-runtime preset format; subject to complete redesign.
 pub const PRESET_SCHEMA_VERSION_V2: u32 = 2;
 
 #[derive(Debug, PartialEq, Eq)]

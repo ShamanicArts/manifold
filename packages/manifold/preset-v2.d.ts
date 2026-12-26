@@ -1,5 +1,8 @@
 /**
- * Content-addressed PresetV2 schema and deduplicated ResourcePool.
+ * @experimental Internal prototype ONLY — NOT a supported or production-ready
+ * preset format and NOT for downstream adoption. Wire encoding, digests,
+ * resource target addressing, and apply semantics are unstable and subject to
+ * complete redesign.
  * @module
  */
 
@@ -37,7 +40,10 @@ export interface SerializedResourceEntry {
 /** Map of content-addressed resource digests to serialized resource entries. */
 export type SerializedResourcePool = Readonly<Record<string, SerializedResourceEntry>>;
 
-/** Content-addressed deduplicated resource store keyed by 64-bit FNV-1a digest. */
+/**
+ * @experimental Unstable internal prototype — not for downstream adoption.
+ * Content-addressed deduplicated resource store.
+ */
 export interface ResourcePool extends Iterable<readonly [string, ResourceEntry]> {
   readonly size: number;
   add(entry: ResourceEntryInput): string;
@@ -87,7 +93,10 @@ export interface PresetV2Input {
   readonly morphSites?: readonly MorphSiteLayout[];
 }
 
-/** Schema-version-2 preset record with optional switches, modRoutes, digest-addressed resources, and Voronoi morph sites. */
+/**
+ * @experimental Unstable internal prototype — not a supported cross-runtime preset contract.
+ * Schema-version-2 preset record with optional switches, modRoutes, pooled resources, and Voronoi morph sites.
+ */
 export interface PresetV2 {
   readonly schemaVersion: 2;
   readonly name: string;
@@ -146,7 +155,10 @@ export function isResourcePool(value: unknown): value is ResourcePool;
 /** True when `value` is a `schemaVersion: 2` `PresetV2` record. */
 export function isPresetV2(value: unknown): value is PresetV2;
 
-/** Create a content-addressed deduplicated resource pool. */
+/**
+ * @experimental Unstable internal prototype — not for downstream adoption.
+ * Create a content-addressed deduplicated resource pool.
+ */
 export function createResourcePool(
   initial?:
     | ResourcePool
@@ -156,10 +168,16 @@ export function createResourcePool(
     | null,
 ): ResourcePool;
 
-/** Build a `schemaVersion: 2` preset record, deduplicating inline resources into `pool` when provided. */
+/**
+ * @experimental Unstable internal prototype — not for downstream adoption.
+ * Build a `schemaVersion: 2` preset record, deduplicating inline resources into `pool` when provided.
+ */
 export function createPresetV2(input: PresetV2Input, pool?: ResourcePool | null): PresetV2;
 
-/** Serialize presets and their deduplicated resource pool as `{ schemaVersion: 2, resourcePool, presets }` JSON. */
+/**
+ * @experimental Unstable internal prototype — not for downstream adoption.
+ * Serialize presets and their deduplicated resource pool as `{ schemaVersion: 2, resourcePool, presets }` JSON.
+ */
 export function serializePresetBank(
   presets:
     | readonly (PresetV2Input | LegacyPresetV1)[]
@@ -172,5 +190,8 @@ export function serializePresetBank(
   },
 ): string;
 
-/** Parse a PresetV2 bank (JSON string or object) or legacy v1 preset array/map into a normalized PresetV2 bank. */
+/**
+ * @experimental Unstable internal prototype — not for downstream adoption.
+ * Parse a PresetV2 bank (JSON string or object) or legacy v1 preset array/map into a normalized PresetV2 bank.
+ */
 export function parsePresetBank(jsonOrObject: string | unknown): ParsedPresetBank;

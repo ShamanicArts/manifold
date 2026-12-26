@@ -114,14 +114,23 @@ jobs:
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
+          IS_PRERELEASE=0
+          if [[ "${VER}" == *-* ]]; then
+            IS_PRERELEASE=1
+          fi
           node scripts/generate-changelog.mjs \
             --extract "${GITHUB_REF_NAME}" \
             --changelog CHANGELOG.md \
             --out dist-release/RELEASE_NOTES.md
+          PRERELEASE_FLAGS=()
+          if [ "${IS_PRERELEASE}" -eq 1 ]; then
+            PRERELEASE_FLAGS+=(--prerelease)
+          fi
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release edit "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
-              --notes-file dist-release/RELEASE_NOTES.md
+              --notes-file dist-release/RELEASE_NOTES.md \
+              "${PRERELEASE_FLAGS[@]}"
             gh release upload "${GITHUB_REF_NAME}" \
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
@@ -131,11 +140,12 @@ jobs:
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
               --title "${GITHUB_REF_NAME}" \
-              --notes-file dist-release/RELEASE_NOTES.md
+              --notes-file dist-release/RELEASE_NOTES.md \
+              "${PRERELEASE_FLAGS[@]}"
           fi
 
       - name: Publish Rust crates to crates.io (parallel topological waves)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |

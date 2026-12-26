@@ -1,8 +1,10 @@
-//! Content-addressed deduplicated resource pool and PresetV2 resource resolution.
+//! **EXPERIMENTAL / UNSTABLE:** Internal prototype for deduplicated preset
+//! resources (`resourcePool` / `PresetV2`).
 //!
-//! Identical custom resources (wavetables, MSEG curves, modal tables, tap tables,
-//! stereo PCM, opaque plugin state) referenced across any number of presets are
-//! stored once under their deterministic SHA-256 content digest.
+//! This module is **not** a supported or production-ready cross-runtime preset
+//! contract and must not be adopted by downstream hosts or storage formats.
+//! Manifold's real preset architecture is still being designed; this wire shape,
+//! hashing, and target-resolution syntax are subject to complete replacement.
 
 use std::collections::BTreeMap;
 

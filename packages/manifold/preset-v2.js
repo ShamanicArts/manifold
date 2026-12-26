@@ -1,8 +1,13 @@
 // @ts-self-types="./preset-v2.d.ts"
 
 /**
- * Content-addressed PresetV2 format and deduplicated ResourcePool.
- * Zero dependencies; runs identically in browsers, AudioWorklets, and Node.
+ * @experimental Internal prototype ONLY — NOT a supported or production-ready
+ * preset format and NOT for downstream adoption. The wire schema, hashing,
+ * resource addressing, and apply semantics are actively under redesign and will
+ * change incompatibly once Manifold's canonical preset architecture is signed off.
+ *
+ * Temporary deduplicated resource pool and PresetV2 prototype used by
+ * in-progress plugin experiments.
  */
 
 export const PRESET_SCHEMA_VERSION = 2;

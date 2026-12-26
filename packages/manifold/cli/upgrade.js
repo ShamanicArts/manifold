@@ -11,17 +11,46 @@ function readCurrentVersion() {
   return String(PKG_META.version || '0.0.0');
 }
 
-function compareSemver(a, b) {
-  const pa = String(a)
+function parseSemver(v) {
+  const cleaned = String(v || '')
     .replace(/^v/, '')
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = String(b)
-    .replace(/^v/, '')
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0);
+    .trim();
+  const dashIdx = cleaned.indexOf('-');
+  const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
+  const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
+  const core = coreStr.split('.').map((n) => parseInt(n, 10) || 0);
+  const pre = preStr ? preStr.split('.') : [];
+  return { core, pre };
+}
+
+export function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
   for (let i = 0; i < 3; i++) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+    if ((pa.core[i] ?? 0) !== (pb.core[i] ?? 0)) {
+      return (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+    }
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i++) {
+    const ia = pa.pre[i];
+    const ib = pb.pre[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const na = /^\d+$/.test(ia) ? parseInt(ia, 10) : null;
+    const nb = /^\d+$/.test(ib) ? parseInt(ib, 10) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na - nb;
+    } else if (na !== null) {
+      return -1;
+    } else if (nb !== null) {
+      return 1;
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1;
+    }
   }
   return 0;
 }
@@ -36,8 +65,25 @@ function detectInstallKind() {
   return 'standalone';
 }
 
-async function fetchLatestRelease(currentVersion) {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+function releaseToTarget(data) {
+  const tag = String(data.tag_name || '').trim();
+  const version = tag.replace(/^v/, '');
+  if (!version) throw new Error('GitHub release is missing tag_name');
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const tarballAsset =
+    assets.find((a) => a.name === 'manifold.tgz') ??
+    assets.find((a) => a.name === `shamanicarts-manifold-${version}.tgz`);
+  const tarballUrl =
+    tarballAsset?.browser_download_url ??
+    `https://github.com/${REPO}/releases/download/v${version}/shamanicarts-manifold-${version}.tgz`;
+  return { version, tag, tarballUrl, prerelease: Boolean(data.prerelease) };
+}
+
+async function fetchLatestRelease(currentVersion, { nightly = false } = {}) {
+  const url = nightly
+    ? `https://api.github.com/repos/${REPO}/releases?per_page=20`
+    : `https://api.github.com/repos/${REPO}/releases/latest`;
+  const res = await fetch(url, {
     headers: {
       Accept: 'application/vnd.github+json',
       'User-Agent': `manifold-cli/${currentVersion}`,
@@ -47,29 +93,35 @@ async function fetchLatestRelease(currentVersion) {
     throw new Error(`Failed to check GitHub releases (HTTP ${res.status})`);
   }
   const data = await res.json();
-  const tag = String(data.tag_name || '').trim();
-  const version = tag.replace(/^v/, '');
-  if (!version) throw new Error('Latest GitHub release is missing tag_name');
-  const assets = Array.isArray(data.assets) ? data.assets : [];
-  const tarballAsset =
-    assets.find((a) => a.name === 'manifold.tgz') ??
-    assets.find((a) => a.name === `shamanicarts-manifold-${version}.tgz`);
-  const tarballUrl =
-    tarballAsset?.browser_download_url ??
-    `https://github.com/${REPO}/releases/download/v${version}/shamanicarts-manifold-${version}.tgz`;
-  return { version, tag, tarballUrl };
+  if (!nightly) {
+    return releaseToTarget(data);
+  }
+  const list = Array.isArray(data) ? data : [];
+  const match = list.find(
+    (rel) =>
+      rel &&
+      !rel.draft &&
+      Boolean(rel.prerelease) &&
+      typeof rel.tag_name === 'string' &&
+      /-nightly\./.test(rel.tag_name),
+  );
+  if (!match) {
+    throw new Error('No nightly prerelease found on GitHub Releases yet.');
+  }
+  return releaseToTarget(match);
 }
 
 export async function cmdUpgrade(positionals, flags) {
   if (flags.help) {
     console.log(
-      'Usage: manifold upgrade [--check] [--force] [--version <x.y.z>] [--json]\n' +
+      'Usage: manifold upgrade [--check] [--force] [--nightly] [--version <x.y.z[-pre]>] [--json]\n' +
         '  Check for and install the latest Manifold CLI release (zero npmjs.org).\n' +
         '  Options:\n' +
-        '    --check             Check latest version without installing\n' +
-        '    --force             Reinstall even if already on the target version\n' +
-        '    --version <x.y.z>   Install a specific release version\n' +
-        '    --json              Machine-readable JSON output',
+        '    --check                Check latest version without installing\n' +
+        '    --force                Reinstall even if already on the target version\n' +
+        '    --nightly              Opt into the latest nightly prerelease channel\n' +
+        '    --version <semver>     Install a specific stable or prerelease version\n' +
+        '    --json                 Machine-readable JSON output',
     );
     return 0;
   }
@@ -77,16 +129,20 @@ export async function cmdUpgrade(positionals, flags) {
   const current = readCurrentVersion();
   const kind = detectInstallKind();
   const explicit = flags.version ? String(flags.version).replace(/^v/, '').trim() : null;
-  if (explicit !== null && !/^\d+\.\d+\.\d+$/.test(explicit)) {
-    throw new Error(`Invalid --version value "${flags.version}": expected semver X.Y.Z`);
+  if (explicit !== null && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(explicit)) {
+    throw new Error(
+      `Invalid --version value "${flags.version}": expected semver X.Y.Z or X.Y.Z-nightly.YYYYMMDD.N`,
+    );
   }
+  const nightly = Boolean(flags.nightly);
   const target = explicit
     ? {
         version: explicit,
         tag: `v${explicit}`,
         tarballUrl: `https://github.com/${REPO}/releases/download/v${explicit}/shamanicarts-manifold-${explicit}.tgz`,
+        prerelease: explicit.includes('-'),
       }
-    : await fetchLatestRelease(current);
+    : await fetchLatestRelease(current, { nightly });
 
   const upToDate = compareSemver(current, target.version) >= 0 && !explicit;
   if (flags.check || (upToDate && !flags.force)) {

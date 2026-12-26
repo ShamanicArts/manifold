@@ -4,9 +4,11 @@ import {
   extractReleaseSection,
   formatReleaseSection,
   groupCommits,
+  isPrereleaseVersion,
   parseCommitSubject,
   upsertChangelog,
 } from '../../scripts/generate-changelog.mjs';
+import { compareSemver } from '../../packages/manifold/cli/upgrade.js';
 
 test('changelog parser groups conventional & breaking commits and skips release noise', () => {
   assert.equal(parseCommitSubject({ subject: 'release: v0.2.60' }), null);
@@ -111,4 +113,49 @@ test('upsertChangelog prepends new releases, updates existing ones idempotently,
   assert.match(extracted, /encoder mode/);
   assert.match(extracted, /log scaling/);
   assert.doesNotMatch(extracted, /scroll snap polish/);
+});
+
+test('nightly prereleases emit warning banner, skip nightly release noise, and order below stable', () => {
+  assert.equal(isPrereleaseVersion('0.2.68-nightly.20261226.1'), true);
+  assert.equal(isPrereleaseVersion('0.2.68'), false);
+  assert.equal(
+    parseCommitSubject({
+      subject: 'release(nightly): v0.2.68-nightly.20261226.1 (prerelease; crates pinned at 0.2.66)',
+    }),
+    null,
+  );
+
+  const notes = formatReleaseSection({
+    version: '0.2.68-nightly.20261226.1',
+    date: '2026-12-26',
+    cratesVersion: '0.2.66',
+    jsOnly: true,
+    previousTag: 'v0.2.67',
+    commits: [
+      {
+        hash: 'aaaa1111',
+        shortHash: 'aaaa1111',
+        subject: 'release(nightly): v0.2.68-nightly.20261226.1',
+        body: '',
+      },
+      {
+        hash: 'bbbb2222',
+        shortHash: 'bbbb2222',
+        subject: 'docs(presets): mark PresetV2 experimental',
+        body: '',
+      },
+    ],
+  });
+
+  assert.match(notes, /\[!WARNING\]/);
+  assert.match(notes, /Nightly prerelease/);
+  assert.match(notes, /crates\.io skipped/);
+  assert.match(notes, /mark PresetV2 experimental/);
+  assert.doesNotMatch(notes, /release\(nightly\)/);
+
+  assert.ok(compareSemver('0.2.67', '0.2.68-nightly.20261226.1') < 0);
+  assert.ok(compareSemver('0.2.68-nightly.20261226.1', '0.2.68-nightly.20261226.2') < 0);
+  assert.ok(compareSemver('0.2.68-nightly.20261226.2', '0.2.68-nightly.20261227.1') < 0);
+  assert.ok(compareSemver('0.2.68-nightly.20261227.1', '0.2.68') < 0);
+  assert.equal(compareSemver('0.2.68', 'v0.2.68'), 0);
 });
