@@ -3,6 +3,27 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.64] - 2026-12-26
+
+> JS/JSR: `0.2.64` · Rust crates: `0.2.64` (lockstep Rust crates + JSR)
+
+### Added
+
+- **native:** add PresetV2 deduplicated ResourcePool and RT-safe Tier-1 morph engine ([`2e628305`](https://github.com/ShamanicArts/manifold/commit/2e628305b5412d97059ad114a22ed82d08d751d1))
+- **ui:** PC-066 manifold-ui egui catch-up, portable ManifoldCanvas, and web-slot ([`e84cd271`](https://github.com/ShamanicArts/manifold/commit/e84cd271426e72858fd7412b72ff7c2bbf0b4db9))
+- **manifold:** add PresetV2 resource pool and playable patch morphing (PC-065) ([`b26cb08e`](https://github.com/ShamanicArts/manifold/commit/b26cb08e6d22366f1a83de8eb43103a64c88d2d3))
+
+### Performance
+
+- **synth, fx:** add zero-PDC-jump Eco (tier 2) DSP headroom (PC-064b) ([`bc48f724`](https://github.com/ShamanicArts/manifold/commit/bc48f7241d90d01085731b32560f72ed23636c00))
+
+### Changed
+
+- **wasm, pkg, skill:** wire manifold-canvas exports, guard confined Symbol.for, rebuild Wasm & sync SKILL.md ([`eeec3eef`](https://github.com/ShamanicArts/manifold/commit/eeec3eefe25617344c94fbda412a5b9487559db0))
+- **repo:** remove three accidental zero-byte root files (Auto, Eco, Studio) ([`472c861c`](https://github.com/ShamanicArts/manifold/commit/472c861cc5937249a6e95eb0680b7c5e07e567a8))
+
+**Full Changelog:** [`v0.2.63...v0.2.64`](https://github.com/ShamanicArts/manifold/compare/v0.2.63...v0.2.64)
+
 ## [v0.2.63] - 2026-12-26
 
 > JS/JSR: `0.2.63` · Rust crates: `0.2.62` (JS/CLI release)

@@ -14,8 +14,8 @@ name = "manifold_pack_spectral"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.2.62", path = "../manifold-node" }
-manifold-pack-sampler = { version = "0.2.62", path = "../manifold-pack-sampler", default-features = false }
+manifold-node = { version = "0.2.64", path = "../manifold-node" }
+manifold-pack-sampler = { version = "0.2.64", path = "../manifold-pack-sampler", default-features = false }
 
 [dev-dependencies]
 serde_json = "1"
