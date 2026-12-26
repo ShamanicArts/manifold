@@ -3,6 +3,20 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.66] - 2026-12-26
+
+> JS/JSR: `0.2.66` · Rust crates: `0.2.66` (lockstep Rust crates + JSR)
+
+### Fixed
+
+- **ui:** scope openPageOverlay inert to rootEl and protect options.trigger (PC-062e) ([`45669a57`](https://github.com/ShamanicArts/manifold/commit/45669a57f880a87cf9e7a7b9d4765c14e022ad5a))
+
+### Changed
+
+- **ui:** move donut and looper widgets out of core into ui/looper and widgets_looper ([`b00b8e26`](https://github.com/ShamanicArts/manifold/commit/b00b8e26b0032476b377045a74af1a8419457fc4))
+
+**Full Changelog:** [`v0.2.65...v0.2.66`](https://github.com/ShamanicArts/manifold/compare/v0.2.65...v0.2.66)
+
 ## [v0.2.65] - 2026-12-26
 
 > JS/JSR: `0.2.65` · Rust crates: `0.2.65` (lockstep Rust crates + JSR)

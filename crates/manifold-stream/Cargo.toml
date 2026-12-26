@@ -13,7 +13,7 @@ categories = ["multimedia::audio"]
 name = "manifold_stream"
 
 [dependencies]
-manifold-node = { path = "../manifold-node", version = "0.2.65" }
+manifold-node = { path = "../manifold-node", version = "0.2.66" }
 
 [dev-dependencies]
-manifold-core = { path = "../manifold-core", version = "0.2.65", default-features = false }
+manifold-core = { path = "../manifold-core", version = "0.2.66", default-features = false }

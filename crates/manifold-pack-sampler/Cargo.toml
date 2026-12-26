@@ -14,7 +14,7 @@ name = "manifold_pack_sampler"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-manifold-node = { version = "0.2.65", path = "../manifold-node" }
+manifold-node = { version = "0.2.66", path = "../manifold-node" }
 
 [features]
 default = ["module"]
