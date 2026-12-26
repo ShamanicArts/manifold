@@ -161,8 +161,8 @@ impl SineBank {
         let raw_count = self.partials.count.min(MAX_PARTIALS);
         let eco_amp_floor = if self.quality_tier >= 2 {
             let mut peak_amp = 0.0f32;
-            for i in 0..raw_count {
-                let a = self.partials.partials[i].amplitude.max(0.0);
+            for partial in &self.partials.partials[..raw_count] {
+                let a = partial.amplitude.max(0.0);
                 if a > peak_amp {
                     peak_amp = a;
                 }
