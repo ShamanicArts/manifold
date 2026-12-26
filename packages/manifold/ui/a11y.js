@@ -3,6 +3,96 @@
 // - `createAnnouncer`: polite/assertive ARIA live regions for preset/mode/transport/value updates
 // - `getSharedAnnouncer`: lazy document/root-scoped announcer used by Manifold widgets
 // - `bindDialogFocus`: Escape-to-close, Tab focus trap, and focus restoration for popups/drawers
+// - `installFocusModalityTracker` / `getFocusModality` / `focusWithoutRing`: keyboard-only focus rings
+
+const FOCUS_MODALITY_ATTR = 'data-mf-focus-modality';
+const KEYBOARD_NAV_KEYS = new Set([
+  'Tab',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'Enter',
+  ' ',
+  'Escape',
+]);
+const trackedModalityDocs = new WeakMap();
+
+/**
+ * Install an idempotent capture-phase input modality tracker on `doc`.
+ * Sets `data-mf-focus-modality="pointer"` on mouse/touch/pen input and
+ * `data-mf-focus-modality="keyboard"` on keyboard navigation keys so focus
+ * rings stay strictly keyboard-only and never flash on mouse drags.
+ */
+export function installFocusModalityTracker(doc = globalThis.document) {
+  if (!doc || typeof doc.addEventListener !== 'function') return () => {};
+  const existing = trackedModalityDocs.get(doc);
+  if (existing) return existing;
+
+  const setModality = (mode) => {
+    const root = doc.documentElement ?? doc.body ?? null;
+    root?.setAttribute?.(FOCUS_MODALITY_ATTR, mode);
+  };
+
+  // Start in pointer modality so focus outlines NEVER appear until actual keyboard navigation.
+  const initialRoot = doc.documentElement ?? doc.body ?? null;
+  if (initialRoot && !initialRoot.getAttribute?.(FOCUS_MODALITY_ATTR)) {
+    setModality('pointer');
+  }
+
+  const onPointer = () => setModality('pointer');
+  const onKeyDown = (event) => {
+    if (!event || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (KEYBOARD_NAV_KEYS.has(event.key)) {
+      setModality('keyboard');
+    }
+  };
+
+  doc.addEventListener('pointerdown', onPointer, true);
+  doc.addEventListener('mousedown', onPointer, true);
+  doc.addEventListener('touchstart', onPointer, true);
+  doc.addEventListener('keydown', onKeyDown, true);
+
+  const cleanup = () => {
+    doc.removeEventListener('pointerdown', onPointer, true);
+    doc.removeEventListener('mousedown', onPointer, true);
+    doc.removeEventListener('touchstart', onPointer, true);
+    doc.removeEventListener('keydown', onKeyDown, true);
+    trackedModalityDocs.delete(doc);
+  };
+  trackedModalityDocs.set(doc, cleanup);
+  return cleanup;
+}
+
+/** Return the active focus modality (`'pointer'` or `'keyboard'`) for `doc`. */
+export function getFocusModality(doc = globalThis.document) {
+  const root = doc?.documentElement ?? doc?.body ?? null;
+  const val = root?.getAttribute?.(FOCUS_MODALITY_ATTR);
+  return val === 'keyboard' ? 'keyboard' : 'pointer';
+}
+
+/**
+ * Programmatically focus `element` from a pointer handler without triggering
+ * keyboard focus rings (`data-mf-focus-modality="pointer"` + `focusVisible: false`).
+ */
+export function focusWithoutRing(element) {
+  if (!element || typeof element.focus !== 'function') return;
+  const doc = element.ownerDocument ?? globalThis.document;
+  if (doc) {
+    installFocusModalityTracker(doc);
+    const root = doc.documentElement ?? doc.body ?? null;
+    root?.setAttribute?.(FOCUS_MODALITY_ATTR, 'pointer');
+  }
+  try {
+    element.focus({ preventScroll: true, focusVisible: false });
+  } catch {
+    element.focus({ preventScroll: true });
+  }
+}
 
 const SR_ONLY_STYLE = {
   position: 'absolute',

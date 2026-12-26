@@ -488,6 +488,79 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
       /looper/i,
     );
 
+    // Keyboard-only focus rings: pointerdown / touchstart keep modality='pointer' and pass focusVisible: false;
+    // only keyboard navigation (Tab/Arrows) enables modality='keyboard'.
+    const { installFocusModalityTracker, getFocusModality } = await import(
+      '../../packages/manifold/ui/a11y.js'
+    );
+    const docListeners = new Map();
+    const fakeDocRoot = dom.createElement('html');
+    const fakeDoc = {
+      documentElement: fakeDocRoot,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const arr = docListeners.get(type) ?? [];
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      },
+      dispatch(type, ev) {
+        for (const fn of docListeners.get(type) ?? []) fn(ev);
+      },
+    };
+    const stopModality = installFocusModalityTracker(fakeDoc);
+    assert.equal(
+      getFocusModality(fakeDoc),
+      'pointer',
+      'starts in pointer modality (never mouse ring)',
+    );
+    fakeDoc.dispatch('keydown', { key: 'Tab' });
+    assert.equal(getFocusModality(fakeDoc), 'keyboard', 'Tab enables keyboard focus rings');
+    fakeDoc.dispatch('pointerdown', { pointerType: 'mouse', button: 0 });
+    assert.equal(
+      getFocusModality(fakeDoc),
+      'pointer',
+      'mouse pointerdown clears keyboard focus ring',
+    );
+    fakeDoc.dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(getFocusModality(fakeDoc), 'keyboard', 'Arrow key enables keyboard focus rings');
+    fakeDoc.dispatch('touchstart', {});
+    assert.equal(getFocusModality(fakeDoc), 'pointer', 'touchstart clears keyboard focus ring');
+    stopModality();
+
+    const knobModSlot = dom.createElement('div');
+    knobModSlot.ownerDocument = fakeDoc;
+    const focusCalls = [];
+    knobModSlot.focus = (opts) => focusCalls.push(opts);
+    const knobMod = mountKnob(knobModSlot, { label: 'Detune', value: 0.5 });
+    fakeDoc.dispatch('keydown', { key: 'Tab' });
+    assert.equal(getFocusModality(fakeDoc), 'keyboard');
+    knobModSlot.dispatch('pointerdown', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientY: 50,
+    });
+    assert.equal(getFocusModality(fakeDoc), 'pointer', 'knob pointerdown forces pointer modality');
+    assert.equal(
+      focusCalls.at(-1)?.focusVisible,
+      false,
+      'knob pointerdown passes focusVisible: false',
+    );
+    knobMod.destroy();
+
+    const cssText = await readFile(
+      new URL('../../packages/manifold/ui/manifold-ui.css', import.meta.url),
+      'utf8',
+    );
+    assert.match(
+      cssText,
+      /:root\[data-mf-focus-modality='keyboard'\] \.mf-widget:focus-visible/,
+      'manifold-ui.css must gate widget focus rings strictly on keyboard modality',
+    );
+
     const tabSlot = dom.createElement('div');
     const tabEvents = [];
     const tabs = mountTabs(tabSlot, {

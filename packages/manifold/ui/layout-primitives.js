@@ -149,9 +149,9 @@ const LAYOUT_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mf-spine-power:focus-visible,
-.mf-spine-collapse:focus-visible,
-.mf-spine-label-btn:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-spine-power:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-spine-collapse:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-spine-label-btn:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: -1px;
 }
@@ -239,7 +239,7 @@ const LAYOUT_CSS = `
   color: var(--mf-well-ink-disabled, var(--mf-well-text-muted));
   border-color: var(--mf-border);
 }
-.mf-tab-rail-item:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-tab-rail-item:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: -1px;
 }
@@ -390,7 +390,7 @@ const LAYOUT_CSS = `
   border-color: var(--mf-well-accent, var(--mf-accent));
   color: var(--mf-well-accent, var(--mf-accent));
 }
-.mf-scroll-region-chip:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-scroll-region-chip:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: 1px;
 }

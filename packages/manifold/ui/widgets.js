@@ -9,6 +9,7 @@ import {
 } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
 import { attachContextMenu } from './context-menu.js';
+import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { drawIcon } from './icons.js';
 import {
@@ -477,7 +478,7 @@ export function mountSegmented(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     choicePointerId = e.pointerId;
     try {
       element.setPointerCapture?.(e.pointerId);
@@ -656,7 +657,7 @@ export function mountRadio(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     choicePointerId = e.pointerId;
     try {
       element.setPointerCapture?.(e.pointerId);
@@ -867,7 +868,7 @@ export function mountNumberBox(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     const part = partAt(e);
     const mult = e.shiftKey ? 10 : 1;
     if (part === 'minus') {
@@ -1416,7 +1417,7 @@ export function mountKnob(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     dragging = true;
     knobPointerId = e.pointerId;
     dragStartY = e.clientY;
@@ -1678,7 +1679,7 @@ export function mountXYPad(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     dragging = true;
     xyPointerId = e.pointerId;
     try {

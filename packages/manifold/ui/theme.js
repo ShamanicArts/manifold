@@ -3,6 +3,7 @@
 // Theme presets, palette pairs, and aliases are generated from packages/manifold/ui-spec.json
 // so JS (@shamanicarts/manifold/ui) and Rust (crates/manifold-ui) stay 1:1.
 
+import { installFocusModalityTracker } from './a11y.js';
 import { DEFAULT_THEME_ID, PALETTE_ALIASES, THEME_SPEC } from './ui-spec.generated.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -154,6 +155,8 @@ export function contrastInk(bgHex, theme) {
 
 /** Invoke an optional `spec.onMount(handle)` lifecycle hook (used by `createBindings`). */
 export function finishMount(handle, spec) {
+  const doc = handle?.element?.ownerDocument ?? globalThis.document;
+  if (doc) installFocusModalityTracker(doc);
   if (typeof spec?.onMount === 'function') spec.onMount(handle);
   return handle;
 }
@@ -1060,6 +1063,7 @@ export function applyTheme(element, themeOrName, overrides) {
   const theme = createTheme(themeOrName, overrides);
   const target = element ?? globalThis.document?.documentElement;
   if (target) {
+    installFocusModalityTracker(target.ownerDocument ?? globalThis.document);
     target.__mfTheme = theme;
     writeCssTokens(target, theme);
     if (target === globalThis.document?.documentElement || target === globalThis.document?.body) {

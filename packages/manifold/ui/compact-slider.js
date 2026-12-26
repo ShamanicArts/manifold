@@ -10,6 +10,7 @@ import {
   resolveTheme,
   finishMount,
 } from './theme.js';
+import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
   drawHorizontalSliderModulation,
@@ -355,7 +356,7 @@ export function mountCompactSlider(element, spec = {}) {
     activePointerId = event.pointerId;
     fineDrag = event.shiftKey;
     pointerAnchor = { x: event.clientX, unit: toUnit(value) };
-    element.focus?.({ preventScroll: true });
+    focusWithoutRing(element);
     try {
       element.setPointerCapture?.(event.pointerId);
     } catch {}

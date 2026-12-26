@@ -2682,6 +2682,7 @@ impl ProjectView {
         self.control_geometry.clear();
         self.web_slots.clear();
         self.repaint = Some(ui.ctx().clone());
+        widgets::update_focus_modality(ui.ctx());
         ui.ctx().set_theme(if self.theme.light {
             egui::Theme::Light
         } else {
@@ -4102,5 +4103,77 @@ mod interaction_tests {
             (ph - 0.25).abs() < 0.05,
             "expected ~0.25 at 3 o'clock, got {ph}"
         );
+    }
+
+    #[test]
+    fn focus_ring_modality_is_keyboard_only_never_mouse_or_touch() {
+        let context = egui::Context::default();
+        assert!(
+            !widgets::is_keyboard_focus_visible(&context),
+            "focus rings must default OFF before keyboard navigation"
+        );
+
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| widgets::update_focus_modality(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        assert!(widgets::is_keyboard_focus_visible(&context));
+
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerButton {
+                    pos: Pos2::new(20.0, 20.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| widgets::update_focus_modality(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        assert!(!widgets::is_keyboard_focus_visible(&context));
+
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| widgets::update_focus_modality(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        assert!(widgets::is_keyboard_focus_visible(&context));
+
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: Pos2::new(30.0, 30.0),
+                    force: None,
+                }],
+                ..Default::default()
+            },
+            |ui| widgets::update_focus_modality(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        assert!(!widgets::is_keyboard_focus_visible(&context));
     }
 }

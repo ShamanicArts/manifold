@@ -37,7 +37,7 @@ const PIE_MOD_CSS = `
   border-color: var(--mf-accent);
   color: var(--mf-accent-text, var(--mf-accent));
 }
-.mf-mod-overflow-badge:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-mod-overflow-badge:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: 1px;
 }

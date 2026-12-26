@@ -44,7 +44,7 @@ const OVERLAY_CSS = `
   line-height: 1.35;
   outline: none;
 }
-.mf-popover:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-popover:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: 1px;
 }
@@ -219,8 +219,8 @@ const OVERLAY_CSS = `
   color: var(--mf-text);
   background: var(--mf-control-hover);
 }
-.mf-floating-panel-collapse:focus-visible,
-.mf-floating-panel-tab:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-floating-panel-collapse:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-floating-panel-tab:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: 1px;
 }
@@ -265,7 +265,7 @@ const OVERLAY_CSS = `
   overflow: auto;
   outline: none;
 }
-.mf-page-overlay-surface:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-page-overlay-surface:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: -2px;
 }
@@ -402,8 +402,8 @@ const OVERLAY_CSS = `
   opacity: 0.42;
   cursor: not-allowed;
 }
-.mf-cat-picker-cat:focus-visible,
-.mf-cat-picker-item:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-cat-picker-cat:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-cat-picker-item:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: -1px;
 }

@@ -88,7 +88,7 @@
   border-color: var(--mf-border-strong);
 }
 
-.manifold-controls select:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .manifold-controls select:focus-visible {
   outline: 1.5px solid var(--mf-accent);
   outline-offset: 1px;
 }
@@ -413,7 +413,7 @@
   outline: none;
 }
 
-.manifold-keyboard-keys:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .manifold-keyboard-keys:focus-visible {
   box-shadow: 0 0 0 1.5px var(--mf-accent);
   border-radius: var(--mf-radius-control);
 }

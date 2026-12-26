@@ -102,7 +102,14 @@ export {
 export { buildAuditionBuffer, mountAuditionBar } from './audition-bar.js';
 export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
 export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
-export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
+export {
+  createAnnouncer,
+  getSharedAnnouncer,
+  bindDialogFocus,
+  installFocusModalityTracker,
+  getFocusModality,
+  focusWithoutRing,
+} from './a11y.js';
 export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
 export { mountPieDial } from './pie-dial.js';
 export { createModulationSession } from './mod-session.js';

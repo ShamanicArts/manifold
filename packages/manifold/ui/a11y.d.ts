@@ -20,3 +20,21 @@ export declare function bindDialogFocus(
   trigger?: HTMLElement | null,
   options?: { onClose?: () => void; label?: string },
 ): () => void;
+
+/** Input modality controlling whether focus outlines are shown. */
+export type FocusModality = 'keyboard' | 'pointer';
+
+/**
+ * Install an idempotent document-level pointer/keyboard modality tracker
+ * (`data-mf-focus-modality="pointer|keyboard"` on `document.documentElement`).
+ */
+export declare function installFocusModalityTracker(doc?: Document | null): () => void;
+
+/** Return the active focus modality for `doc` (`'keyboard'` or `'pointer'`). */
+export declare function getFocusModality(doc?: Document | null): FocusModality;
+
+/**
+ * Focus an interactive element from a pointer handler without showing a
+ * keyboard focus ring (`focusVisible: false` + `data-mf-focus-modality="pointer"`).
+ */
+export declare function focusWithoutRing(element?: HTMLElement | null): void;

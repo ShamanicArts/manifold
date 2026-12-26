@@ -193,7 +193,7 @@ test('PC-045: mountKeyboard preserves container classes, focuses without scrolli
     const firstKey = kbEl.children[0];
     assert.ok(firstKey?.onpointerdown);
     firstKey.onpointerdown({ preventDefault() {}, pointerId: 1 });
-    assert.deepEqual(kbEl._focusCalls, [{ preventScroll: true }]);
+    assert.deepEqual(kbEl._focusCalls, [{ preventScroll: true, focusVisible: false }]);
     handle.destroy();
   } finally {
     globalThis.document = prevDoc;

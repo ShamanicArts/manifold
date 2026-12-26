@@ -241,8 +241,18 @@ body.mf-app {
   border: 0;
 }
 
-.mf-app :focus-visible,
-.mf-app [tabindex]:focus-visible {
+/* Focus rings are strictly keyboard-only — never shown on mouse or touch. */
+:root:not([data-mf-focus-modality='keyboard']) .mf-app :focus,
+:root:not([data-mf-focus-modality='keyboard']) .mf-app :focus-visible,
+:root:not([data-mf-focus-modality='keyboard']) .mf-widget:focus,
+:root:not([data-mf-focus-modality='keyboard']) .mf-widget:focus-visible,
+:root:not([data-mf-focus-modality='keyboard']) .mf-slider:focus,
+:root:not([data-mf-focus-modality='keyboard']) .mf-slider:focus-visible {
+  outline: none;
+}
+
+:root[data-mf-focus-modality='keyboard'] .mf-app :focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-app [tabindex]:focus-visible {
   outline: 2px solid var(--mf-focus);
   outline-offset: 1px;
 }
@@ -529,8 +539,8 @@ body.mf-app {
   height: 100%;
 }
 
-.mf-widget:focus-visible,
-.mf-slider:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-widget:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-slider:focus-visible {
   outline: 1.5px solid var(--mf-accent);
   outline-offset: 1px;
 }
@@ -1828,7 +1838,7 @@ body.mf-app {
   overflow: hidden;
 }
 
-.mf-ctx-slider-track:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-ctx-slider-track:focus-visible {
   outline: 1px solid var(--mf-focus);
   border-color: var(--mf-accent);
 }
@@ -1862,7 +1872,7 @@ body.mf-app {
   outline: none;
 }
 
-.mf-pie-dial:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-pie-dial:focus-visible {
   box-shadow: 0 0 0 2px var(--mf-focus);
 }
 
@@ -2414,10 +2424,10 @@ body.mf-app {
   box-shadow: none;
 }
 
-.mf-theme-switcher-trigger:focus-visible,
-.mf-theme-switcher-option:focus-visible,
-.mf-preset-trigger:focus-visible,
-.mf-preset-option:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-theme-switcher-trigger:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-theme-switcher-option:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-preset-trigger:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-preset-option:focus-visible {
   outline: 2px solid var(--mf-accent);
   outline-offset: 1px;
 }

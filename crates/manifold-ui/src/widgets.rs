@@ -6,8 +6,75 @@ use crate::theme::{PalettePair, Theme, ToggleStyle};
 use crate::{Component, Parameter};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
+fn focus_modality_id() -> egui::Id {
+    egui::Id::new("manifold_ui_keyboard_focus_visible")
+}
+
+/// Update whether focus rings should be visible for this `egui::Context`.
+///
+/// Focus rings are strictly keyboard/screen-reader-only — never shown on mouse
+/// clicks, mouse drags, or touch input.
+pub fn update_focus_modality(ctx: &egui::Context) {
+    let (saw_pointer, saw_keyboard) = ctx.input(|input| {
+        let mut pointer = false;
+        let mut keyboard = false;
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton { pressed: true, .. } | egui::Event::Touch { .. } => {
+                    pointer = true;
+                }
+                egui::Event::Key {
+                    pressed: true,
+                    key,
+                    modifiers,
+                    ..
+                } if !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
+                    if matches!(
+                        key,
+                        egui::Key::Tab
+                            | egui::Key::ArrowUp
+                            | egui::Key::ArrowDown
+                            | egui::Key::ArrowLeft
+                            | egui::Key::ArrowRight
+                            | egui::Key::Home
+                            | egui::Key::End
+                            | egui::Key::PageUp
+                            | egui::Key::PageDown
+                            | egui::Key::Enter
+                            | egui::Key::Space
+                            | egui::Key::Escape
+                    ) {
+                        keyboard = true;
+                    }
+                }
+                egui::Event::AccessKitActionRequest(req)
+                    if req.action == egui::accesskit::Action::Focus =>
+                {
+                    keyboard = true;
+                }
+                _ => {}
+            }
+        }
+        (pointer, keyboard)
+    });
+    if saw_pointer {
+        ctx.data_mut(|d| d.insert_temp(focus_modality_id(), false));
+    } else if saw_keyboard {
+        ctx.data_mut(|d| d.insert_temp(focus_modality_id(), true));
+    }
+}
+
+/// Returns `true` only when the most recent navigation modality was keyboard / AccessKit.
+pub fn is_keyboard_focus_visible(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(focus_modality_id()).unwrap_or(false))
+}
+
 /// Draw a crisp keyboard focus ring around any focused custom Manifold widget.
+/// No-op when the user is interacting via mouse or touch.
 pub fn draw_focus_ring(painter: &egui::Painter, rect: Rect, radius: f32, theme: &Theme) {
+    if !is_keyboard_focus_visible(painter.ctx()) {
+        return;
+    }
     painter.rect_stroke(
         rect.expand(1.5),
         (radius + 1.5).max(2.0),

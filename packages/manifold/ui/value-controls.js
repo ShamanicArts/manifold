@@ -6,7 +6,7 @@
 //
 // Zero external dependencies. Styles are injected lazily once per Document using pure --mf-* tokens.
 
-import { getSharedAnnouncer } from './a11y.js';
+import { focusWithoutRing, getSharedAnnouncer } from './a11y.js';
 import {
   parseModulationInput,
   parseModulationRange,
@@ -90,7 +90,7 @@ const VALUE_CONTROLS_CSS = `
   border-color: var(--mf-border-strong);
 }
 
-.mf-vc-box:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-vc-box:focus-visible {
   border-color: var(--vc-accent);
   box-shadow: 0 0 0 2px var(--mf-focus);
 }
@@ -361,8 +361,8 @@ const VALUE_CONTROLS_CSS = `
   outline: none;
 }
 
-.mf-ss-trigger:focus-visible,
-.mf-ss-btn:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-ss-trigger:focus-visible,
+:root[data-mf-focus-modality='keyboard'] .mf-ss-btn:focus-visible {
   box-shadow: inset 0 0 0 2px var(--mf-focus);
 }
 
@@ -555,7 +555,7 @@ const VALUE_CONTROLS_CSS = `
   outline: none;
 }
 
-.mf-rf-segment:focus-visible {
+:root[data-mf-focus-modality='keyboard'] .mf-rf-segment:focus-visible {
   box-shadow: 0 0 0 2px var(--mf-focus);
 }
 
@@ -1390,7 +1390,7 @@ function bindNumericSurface({
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
 
     e.preventDefault?.();
-    surfaceEl.focus?.({ preventScroll: true });
+    focusWithoutRing(surfaceEl);
 
     if (e.altKey || e.metaKey) {
       if (resetValue !== value) {

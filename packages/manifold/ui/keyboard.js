@@ -2,6 +2,7 @@
 // Presentation-only keyboard with octave shifting, scale highlighting/fold, and
 // clean separation between software keybed input and external/hardware MIDI display.
 // Note events go to the project's authored controller, or directly to a started Manifold player.
+import { focusWithoutRing } from './a11y.js';
 
 const SCALE_INTERVALS = Object.freeze({
   chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -243,7 +244,7 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
       button.onpointerdown = (event) => {
         event.preventDefault();
-        element.focus({ preventScroll: true });
+        focusWithoutRing(element);
         button.setPointerCapture(event.pointerId);
         pointers.set(event.pointerId, note);
         renderActive();

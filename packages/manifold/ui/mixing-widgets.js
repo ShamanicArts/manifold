@@ -3,6 +3,7 @@
 // Zero dependencies, theme-reactive across all Manifold ThemeTokens & skins.
 import { fillRoundedRect, strokeRoundedRect } from './compact-slider.js';
 import { attachContextMenu } from './context-menu.js';
+import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
   drawVerticalFaderModulation,
@@ -529,7 +530,7 @@ export function mountFader(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    element.focus({ preventScroll: true });
+    focusWithoutRing(element);
     dragging = true;
     faderPointerId = e.pointerId;
     dragStartY = e.clientY;

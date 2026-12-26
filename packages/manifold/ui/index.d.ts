@@ -311,8 +311,15 @@ export { enableTouchSurface, bindContinuousDrag } from './touch-drag.js';
 export type { ContinuousDragHandlers } from './touch-drag.js';
 export { ICON_PATHS, listIcons, iconSvg, createIcon, drawIcon } from './icons.js';
 export type { IconName, IconOptions } from './icons.js';
-export { createAnnouncer, getSharedAnnouncer, bindDialogFocus } from './a11y.js';
-export type { AnnouncerHandle } from './a11y.js';
+export {
+  createAnnouncer,
+  getSharedAnnouncer,
+  bindDialogFocus,
+  installFocusModalityTracker,
+  getFocusModality,
+  focusWithoutRing,
+} from './a11y.js';
+export type { AnnouncerHandle, FocusModality } from './a11y.js';
 export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
 export type {
   ContextMenuHandle,
