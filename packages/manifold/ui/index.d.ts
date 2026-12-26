@@ -418,6 +418,24 @@ export type {
   ScrollRegionFadeState,
   ScrollRegionHandle,
 } from './layout-primitives.js';
+export {
+  createCanvasBuilder,
+  renderManifoldCanvas,
+  mountManifoldCanvas,
+  resolveCanvasColor,
+} from './manifold-canvas.js';
+export type {
+  CanvasColorToken,
+  CanvasPathCmd,
+  CanvasCommand,
+  CanvasPathBuilder,
+  CanvasBuilder,
+  CanvasCommandSource,
+  RenderManifoldCanvasOptions,
+  CanvasPointerInfo,
+  ManifoldCanvasSpec,
+  ManifoldCanvasHandle,
+} from './manifold-canvas.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export interface WidgetCatalogEntry {
   readonly id: string;

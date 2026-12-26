@@ -10,6 +10,9 @@ import { mountChordPads } from './chord-pads.js';
 import { mountWavetableView, mountGranularView } from './synth-widgets.js';
 import { mountTimeline } from './daw-widgets.js';
 import { mountEuclidean } from './generative-widgets.js';
+import { mountManifoldCanvas } from './manifold-canvas.js';
+import { mountValueCell, mountStepSelector, mountReadoutField } from './value-controls.js';
+import { mountScrollRegion } from './layout-primitives.js';
 import {
   applyTheme,
   observeResize,
@@ -85,7 +88,7 @@ function applyPortableStyle(el, style) {
 }
 
 function schemaOf(component) {
-  const { activeNotes, points, color, style, label, children, tabs, ...rest } = component;
+  const { activeNotes, points, commands, color, style, label, children, tabs, ...rest } = component;
   return JSON.stringify({
     ...rest,
     ...(Array.isArray(children) ? { children: children.map(schemaOf) } : {}),
@@ -525,6 +528,30 @@ export function mountProjectView(
       return wrap;
     }
 
+    if (component.type === 'scroll-region') {
+      const host = document.createElement('div');
+      host.className = 'manifold-scroll-region';
+      host.dataset.componentId = component.id;
+      const maxH = component.maxHeight ?? component.height ?? component.style?.height;
+      if (Number.isFinite(maxH)) host.style.maxHeight = `${maxH}px`;
+      applyPortableStyle(host, component.style);
+      const region = mountScrollRegion(host, {
+        axis: component.axis ?? 'y',
+        ariaLabel: component.label || 'Scroll region',
+        content: (container) => {
+          for (const child of component.children ?? []) {
+            container.append(mountLeafOrContainer(child, state, palKey, outBindings, groupCounter));
+          }
+        },
+      });
+      outBindings.push({
+        paint: () => region.refresh?.(),
+        destroy: () => region.destroy?.(),
+        sync: () => {},
+      });
+      return host;
+    }
+
     // ── Leaf primitives ─────────────────────────────────────────────────────
     if (component.type === 'filter-response') {
       const canvas = document.createElement('canvas');
@@ -556,9 +583,18 @@ export function mountProjectView(
       return canvas;
     }
 
-    if (['parameter', 'control'].includes(component.type)) {
+    if (
+      ['parameter', 'control', 'value-cell', 'step-selector', 'readout-field'].includes(
+        component.type,
+      )
+    ) {
       const endpoint = findEndpoint(state, component.path, component.type);
       const operation = component.type === 'control' ? 'control.set' : 'parameter.set';
+      const effectiveWidget =
+        !component.widget &&
+        ['value-cell', 'step-selector', 'readout-field'].includes(component.type)
+          ? component.type
+          : component.widget;
       if (!endpoint) {
         const missing = document.createElement('span');
         missing.textContent = component.label ?? component.path;
@@ -568,9 +604,109 @@ export function mountProjectView(
       const emitValue = (next) =>
         send(component.path, isDiscrete ? Math.round(next) : next, operation);
 
+      if (effectiveWidget === 'value-cell') {
+        const row = document.createElement('div');
+        row.className = 'manifold-value-cell';
+        row.dataset.parameterPath = component.path;
+        if (component.surface) row.dataset.mfSurface = component.surface;
+        applyPortableStyle(row, component.style);
+        const cellGesture = bindElementGesture(row, component.path);
+        const cell = mountValueCell(row, {
+          label: component.label ?? component.path.slice(1),
+          min: endpoint.min,
+          max: endpoint.max,
+          value: endpoint.default,
+          defaultValue: endpoint.default,
+          step: isDiscrete ? 1 : 0,
+          scale: component.scale ?? 'linear',
+          unit: component.unit ?? '',
+          disabled: Boolean(component.disabled),
+          surface: component.surface,
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent ? { accent: component.style.accent } : {}),
+          onChange: emitValue,
+        });
+        cellGesture.afterMount();
+        outBindings.push({
+          destroy: () => {
+            cellGesture.detach();
+            cell.destroy();
+          },
+          sync: (st) => {
+            cell.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      if (effectiveWidget === 'readout-field') {
+        const row = document.createElement('div');
+        row.className = 'manifold-readout-field';
+        row.dataset.parameterPath = component.path;
+        if (component.surface) row.dataset.mfSurface = component.surface;
+        applyPortableStyle(row, component.style);
+        const rfGesture = bindElementGesture(row, component.path);
+        const rf = mountReadoutField(row, {
+          label: component.label ?? component.path.slice(1),
+          min: endpoint.min,
+          max: endpoint.max,
+          value: endpoint.default,
+          defaultValue: endpoint.default,
+          step: isDiscrete ? 1 : 0,
+          scale: component.scale ?? 'linear',
+          unit: component.unit ?? '',
+          disabled: Boolean(component.disabled),
+          surface: component.surface,
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent ? { accent: component.style.accent } : {}),
+          onChange: emitValue,
+        });
+        rfGesture.afterMount();
+        outBindings.push({
+          destroy: () => {
+            rfGesture.detach();
+            rf.destroy();
+          },
+          sync: (st) => {
+            rf.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
+      if (component.choices?.length && effectiveWidget === 'step-selector') {
+        const row = document.createElement('div');
+        row.className = 'manifold-step-selector';
+        row.dataset.parameterPath = component.path;
+        if (component.surface) row.dataset.mfSurface = component.surface;
+        applyPortableStyle(row, component.style);
+        const stepper = mountStepSelector(row, {
+          label: component.label ?? component.path.slice(1),
+          choices: component.choices.map((choice, index) => ({
+            label: choice,
+            value: component.choiceValues?.[index] ?? index,
+            disabled: component.disabledChoices?.includes(index) ?? false,
+          })),
+          value: endpoint.default,
+          wrap: component.wrap !== false,
+          disabled: Boolean(component.disabled),
+          surface: component.surface,
+          palette: component.style?.accent ? undefined : palKey,
+          ...(component.style?.accent ? { accent: component.style.accent } : {}),
+          onChange: (next) => send(component.path, Number(next), operation),
+        });
+        outBindings.push({
+          destroy: stepper.destroy,
+          sync: (st) => {
+            stepper.setValue(Number(value(st, component.path)), false);
+          },
+        });
+        return row;
+      }
+
       if (
-        component.widget === 'toggle' ||
-        (!component.widget &&
+        effectiveWidget === 'toggle' ||
+        (!effectiveWidget &&
           !component.choices?.length &&
           isDiscrete &&
           endpoint.min === 0 &&
@@ -866,10 +1002,11 @@ export function mountProjectView(
         return row;
       }
 
-      if (component.widget === 'knob') {
+      if (effectiveWidget === 'knob' || effectiveWidget === 'encoder') {
         const row = document.createElement('div');
         row.className = 'manifold-knob';
         row.dataset.parameterPath = component.path;
+        if (component.surface) row.dataset.mfSurface = component.surface;
         if (component.description) row.setAttribute('aria-description', component.description);
         applyPortableStyle(row, component.style);
         const formatVal =
@@ -883,6 +1020,7 @@ export function mountProjectView(
                   unit: component.unit ?? '',
                 });
         const knobKeyGesture = bindElementGesture(row, component.path, { pointer: false });
+        const effectiveMode = effectiveWidget === 'encoder' ? 'encoder' : component.mode;
         const knob = mountKnob(row, {
           label: component.label ?? component.path.slice(1),
           min: endpoint.min,
@@ -892,7 +1030,8 @@ export function mountProjectView(
           scale: component.scale ?? 'linear',
           unit: component.unit ?? '',
           format: formatVal,
-          ...(component.mode ? { mode: component.mode } : {}),
+          disabled: Boolean(component.disabled),
+          ...(effectiveMode ? { mode: effectiveMode } : {}),
           ...(component.wrap !== undefined ? { wrap: component.wrap } : {}),
           ...(component.detents !== undefined ? { detents: component.detents } : {}),
           ...(component.turns !== undefined ? { turns: component.turns } : {}),
@@ -1178,6 +1317,125 @@ export function mountProjectView(
         },
       });
       return btnEl;
+    }
+
+    if (component.type === 'canvas') {
+      const host = document.createElement('div');
+      host.className = 'manifold-canvas';
+      host.dataset.componentId = component.id;
+      applyPortableStyle(host, component.style);
+      const canvasHandle = mountManifoldCanvas(host, {
+        commands: component.commands ?? [],
+        width: component.width ?? component.style?.width,
+        height: component.height ?? component.style?.height ?? UI_METRICS.canvasHeight ?? 140,
+        label: component.label ?? 'Canvas',
+        palette: component.style?.accent ? undefined : palKey,
+        background: component.style?.background,
+        border: component.style?.border,
+      });
+      outBindings.push({
+        paint: canvasHandle.redraw,
+        destroy: canvasHandle.destroy,
+        sync: (st) => {
+          const cur = findCurrent(st);
+          canvasHandle.setCommands(cur?.commands ?? []);
+        },
+      });
+      return host;
+    }
+
+    if (component.type === 'web-slot') {
+      const slotEl = document.createElement('div');
+      slotEl.className = 'manifold-web-slot';
+      slotEl.dataset.componentId = component.id;
+      slotEl.dataset.webSlotId = component.id;
+      if (component.url) slotEl.dataset.webSlotUrl = component.url;
+      slotEl.setAttribute('role', 'region');
+      slotEl.setAttribute('aria-label', component.label ?? 'WebView Slot');
+      slotEl.style.height = `${component.height ?? component.style?.height ?? UI_METRICS.webSlotHeight ?? 180}px`;
+      if (Number.isFinite(component.width ?? component.style?.width)) {
+        slotEl.style.width = `${component.width ?? component.style?.width}px`;
+      }
+      applyPortableStyle(slotEl, component.style);
+      const caption = document.createElement('span');
+      caption.className = 'manifold-web-slot-fallback';
+      caption.textContent =
+        component.fallbackLabel ?? component.label ?? component.url ?? 'Embedded WebView Slot';
+      slotEl.append(caption);
+      outBindings.push({
+        sync: (st) => {
+          const cur = findCurrent(st);
+          const theme = resolveTheme(element);
+          slotEl.style.backgroundColor = cur.style?.background ?? theme.surfaces.well;
+          slotEl.style.border = `1px solid ${cur.style?.border ?? theme.surfaces.wellBorder ?? theme.surfaces.border}`;
+          caption.style.color = theme.ink.wellMuted ?? theme.ink.muted;
+          caption.textContent =
+            cur.fallbackLabel ?? cur.label ?? cur.url ?? 'Embedded WebView Slot';
+        },
+      });
+      return slotEl;
+    }
+
+    if (component.type === 'quality-badge') {
+      const modes = ['auto', 'studio', 'live', 'eco'];
+      let currentMode = 'auto';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'manifold-quality-badge';
+      btn.dataset.componentId = component.id;
+      btn.disabled = Boolean(component.disabled);
+      applyPortableStyle(btn, component.style);
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const idx = modes.indexOf(currentMode);
+        const next = modes[(idx + 1 + modes.length) % modes.length];
+        currentMode = next;
+        Promise.resolve(
+          request({ operation: 'quality.setMode', mode: next, origin: 'retained' }),
+        ).catch(onError);
+      });
+      outBindings.push({
+        sync: (st) => {
+          const cur = findCurrent(st);
+          const q = st.quality ?? {};
+          currentMode = String(q.mode || 'auto').toLowerCase();
+          const tier = String(q.effectiveTier || 'studio').toUpperCase();
+          const text = q.offline
+            ? `OFFLINE · ${tier}`
+            : currentMode === 'auto'
+              ? `AUTO · ${tier}`
+              : currentMode.toUpperCase();
+          btn.textContent = cur.label ? `${cur.label} ${text}` : text;
+          btn.setAttribute('aria-label', `${cur.label || 'Audio Quality Mode'}: ${text}`);
+        },
+      });
+      return btn;
+    }
+
+    if (component.type === 'network-status') {
+      const pill = document.createElement('span');
+      pill.className = 'manifold-network-status';
+      pill.dataset.componentId = component.id;
+      pill.setAttribute('role', 'status');
+      applyPortableStyle(pill, component.style);
+      outBindings.push({
+        sync: (st) => {
+          const cur = findCurrent(st);
+          const n = st.network ?? {};
+          let text = 'NET OFF';
+          if (n.error) {
+            text = 'NET ERR';
+          } else if (n.active) {
+            const parts = [];
+            if (n.oscPort > 0) parts.push(`OSC :${n.oscPort}`);
+            if (n.oscQueryUrl) parts.push('OSCQ');
+            if (n.linkPeers > 0 || n.linkTempo != null) parts.push(`LINK ${n.linkPeers ?? 0}`);
+            text = parts.length ? parts.join(' · ') : 'NET ACTIVE';
+          }
+          pill.textContent = cur.label ? `${cur.label} ${text}` : text;
+        },
+      });
+      return pill;
     }
 
     if (component.type === 'curve') {
@@ -2197,6 +2455,11 @@ export function mountDeviceView(
       if (edits.length > 1)
         return player.setControls(Object.fromEntries(edits.map((e) => [e.path, e.value])));
       return;
+    }
+    if (command.operation === 'quality.setMode' && typeof player.setQualityMode === 'function') {
+      const res = await player.setQualityMode(command.mode);
+      mounted.paint();
+      return res;
     }
     if (command.operation === 'event.send') {
       const sent = await play(command.event);

@@ -986,7 +986,9 @@ pub fn draw_numberbox_themed(
     rect
 }
 
-/// Port of `knob.lua`: `-135°..+135°` rotary arc dial with pointer line, vertical drag & dblclick reset.
+/// Port of `knob.lua`: `-135°..+135°` rotary pot OR 360° continuous rotary encoder
+/// (`component.mode == "encoder"` or `component.widget == "encoder"`), with detent ticks,
+/// cap dimple, surface-aware ink, vertical drag & dblclick reset.
 pub fn draw_knob(
     ui: &mut egui::Ui,
     component: &Component,
@@ -1003,110 +1005,136 @@ pub fn draw_knob_themed(
     value: &mut f64,
     theme: &Theme,
 ) -> Rect {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), Sense::click_and_drag());
-    if response.clicked() {
-        response.request_focus();
-    }
-    if response.dragged() {
-        response.request_focus();
-        let dy = -response.drag_delta().y as f64;
-        let cur_t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
-        let next_t = (cur_t + dy / 150.0).clamp(0.0, 1.0);
-        *value = norm_to_value(next_t, parameter.min, parameter.max, &component.scale);
-        if parameter.discrete {
-            *value = value.round();
+    let is_encoder = component.mode.eq_ignore_ascii_case("encoder")
+        || component.widget.eq_ignore_ascii_case("encoder");
+    let wrap = is_encoder && component.wrap.unwrap_or(false);
+    let turns = component.turns.unwrap_or(1.0).max(0.25);
+    let disabled = component.disabled;
+    let sense = if disabled {
+        Sense::hover()
+    } else {
+        Sense::click_and_drag()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(68.0, 76.0), sense);
+    let mut edit_buf: Option<String> = None;
+
+    if !disabled {
+        if response.clicked() {
+            response.request_focus();
         }
-    }
-    if response.double_clicked() {
-        *value = parameter.default.clamp(parameter.min, parameter.max);
-    }
-    // Support direct keyboard numeric entry when focused (`0-9`, `.`, `-`, Enter commits, Escape cancels).
-    let buf_id = response.id.with("numberbox_edit_buf");
-    let mut edit_buf: Option<String> = ui.data(|d| d.get_temp(buf_id));
-    if response.has_focus() {
-        let mut typed = String::new();
-        ui.input(|i| {
-            for ev in &i.events {
-                if let egui::Event::Text(t) = ev {
-                    for ch in t.chars() {
-                        if ch.is_ascii_digit() || ch == '.' || ch == '-' {
-                            typed.push(ch);
+        if response.dragged() {
+            response.request_focus();
+            let fine = if ui.input(|i| i.modifiers.shift) {
+                0.2
+            } else {
+                1.0
+            };
+            let dy = -response.drag_delta().y as f64 * fine;
+            let cur_t = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
+            let sens = if is_encoder {
+                140.0 * f64::from(turns.max(1.0))
+            } else {
+                150.0
+            };
+            let raw_t = cur_t + dy / sens;
+            let next_t = if wrap {
+                raw_t.rem_euclid(1.0)
+            } else {
+                raw_t.clamp(0.0, 1.0)
+            };
+            *value = norm_to_value(next_t, parameter.min, parameter.max, &component.scale);
+            if parameter.discrete {
+                *value = value.round();
+            }
+        }
+        if response.double_clicked() {
+            *value = parameter.default.clamp(parameter.min, parameter.max);
+        }
+        // Support direct keyboard numeric entry when focused (`0-9`, `.`, `-`, Enter commits, Escape cancels).
+        let buf_id = response.id.with("numberbox_edit_buf");
+        edit_buf = ui.data(|d| d.get_temp(buf_id));
+        if response.has_focus() {
+            let mut typed = String::new();
+            ui.input(|i| {
+                for ev in &i.events {
+                    if let egui::Event::Text(t) = ev {
+                        for ch in t.chars() {
+                            if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                                typed.push(ch);
+                            }
                         }
                     }
                 }
+            });
+            if !typed.is_empty() {
+                let buf = edit_buf.get_or_insert_with(String::new);
+                buf.push_str(&typed);
             }
-        });
-        if !typed.is_empty() {
-            let buf = edit_buf.get_or_insert_with(String::new);
-            buf.push_str(&typed);
-        }
-        if let Some(buf) = edit_buf.as_mut() {
-            if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-                buf.pop();
-                if buf.is_empty() {
+            if let Some(buf) = edit_buf.as_mut() {
+                if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                    buf.pop();
+                    if buf.is_empty() {
+                        edit_buf = None;
+                    }
+                } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if let Ok(parsed) = buf.trim().parse::<f64>() {
+                        *value = parsed.clamp(parameter.min, parameter.max);
+                        if parameter.discrete {
+                            *value = value.round();
+                        }
+                    }
+                    edit_buf = None;
+                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     edit_buf = None;
                 }
-            } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if let Ok(parsed) = buf.trim().parse::<f64>() {
-                    *value = parsed.clamp(parameter.min, parameter.max);
-                    if parameter.discrete {
-                        *value = value.round();
-                    }
-                }
-                edit_buf = None;
-            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                edit_buf = None;
+            }
+        } else if let Some(buf) = edit_buf.take()
+            && let Ok(parsed) = buf.trim().parse::<f64>()
+        {
+            *value = parsed.clamp(parameter.min, parameter.max);
+            if parameter.discrete {
+                *value = value.round();
             }
         }
-    } else if let Some(buf) = edit_buf.take()
-        && let Ok(parsed) = buf.trim().parse::<f64>()
-    {
-        *value = parsed.clamp(parameter.min, parameter.max);
-        if parameter.discrete {
-            *value = value.round();
+        if let Some(ref buf) = edit_buf {
+            ui.data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(buf_id));
         }
-    }
-    if let Some(ref buf) = edit_buf {
-        ui.data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+        apply_slider_accessibility(
+            ui,
+            &response,
+            component,
+            parameter,
+            value,
+            egui::accesskit::Orientation::Horizontal,
+        );
     } else {
-        ui.data_mut(|d| d.remove::<String>(buf_id));
+        let label = if component.label.is_empty() {
+            component.path.trim_start_matches('/')
+        } else {
+            component.label.as_str()
+        };
+        let formatted = format_value(*value, parameter, &component.unit);
+        ui.ctx().accesskit_node_builder(response.id, |b| {
+            b.set_role(egui::accesskit::Role::Slider);
+            b.set_label(label.to_owned());
+            b.set_value(formatted);
+            b.set_disabled();
+        });
     }
-    apply_slider_accessibility(
-        ui,
-        &response,
-        component,
-        parameter,
-        value,
-        egui::accesskit::Orientation::Horizontal,
-    );
 
-    let bg = parse_hex(&component.style.background, theme.control);
-    let accent = resolve_palette(component, theme, None).colour;
+    let surface = crate::theme::SurfaceContext::from_name(&component.surface);
+    let surf = surface.resolve(theme);
+    let bg = parse_hex(&component.style.background, surf.control);
+    let raw_accent = resolve_palette(component, theme, None).colour;
+    let accent = if disabled { surf.disabled } else { raw_accent };
     let cx = rect.center().x;
     let cy = rect.top() + rect.height() * 0.4;
-    let r = (rect.width().min(rect.height()) * 0.32).max(10.0);
+    let r = (rect.width().min(rect.height()) * 0.30).max(10.0);
     let t = value_to_norm(*value, parameter.min, parameter.max, &component.scale) as f32;
 
-    let start_rad = (-135.0_f32 - 90.0).to_radians();
-    let end_rad = (135.0_f32 - 90.0).to_radians();
-    let angle = start_rad + t * (end_rad - start_rad);
-
     let painter = ui.painter();
-    painter.circle_filled(
-        Pos2::new(cx, cy),
-        r - 3.0,
-        if response.hovered() {
-            theme.control_hover
-        } else {
-            bg
-        },
-    );
-    painter.circle_stroke(
-        Pos2::new(cx, cy),
-        r - 3.0,
-        Stroke::new(1.0, theme.border_strong),
-    );
-
     let arc_points = |from: f32, to: f32, steps: usize| -> Vec<Pos2> {
         (0..=steps)
             .map(|i| {
@@ -1115,48 +1143,187 @@ pub fn draw_knob_themed(
             })
             .collect()
     };
-    painter.add(Shape::line(
-        arc_points(start_rad, end_rad, 36),
-        Stroke::new(3.0, theme.border),
-    ));
-    if t > 0.002 {
+
+    if is_encoder {
+        // 360° continuous rotary encoder: top start (-90°), full circle collar, outer detent ticks, cap dimple
+        let start_rad = -std::f32::consts::FRAC_PI_2;
+        let sweep_rad = std::f32::consts::TAU;
+        let pointer_angle = start_rad + t * turns * sweep_rad;
+
+        // Outer detent ticks matching JS drawEncoderDetents
+        let detent_count = component.detents.unwrap_or(12).clamp(6, 48);
+        let tick_inner = r + 2.6;
+        let major_step = (detent_count / 4).max(1);
+        for i in 0..detent_count {
+            let a = start_rad + (i as f32 / detent_count as f32) * sweep_rad;
+            let is_top = i == 0;
+            let is_major = i % major_step == 0;
+            let tick_len = if is_top {
+                4.0
+            } else if is_major {
+                2.8
+            } else {
+                1.9
+            };
+            let tick_col = if is_top && !disabled {
+                accent
+            } else if is_major {
+                surf.muted
+            } else {
+                surf.border
+            };
+            let tick_w = if is_top {
+                1.5
+            } else if is_major {
+                1.1
+            } else {
+                0.85
+            };
+            painter.line_segment(
+                [
+                    Pos2::new(cx + a.cos() * tick_inner, cy + a.sin() * tick_inner),
+                    Pos2::new(
+                        cx + a.cos() * (tick_inner + tick_len),
+                        cy + a.sin() * (tick_inner + tick_len),
+                    ),
+                ],
+                Stroke::new(tick_w, tick_col),
+            );
+        }
+
+        // Full 360° background collar
         painter.add(Shape::line(
-            arc_points(start_rad, angle, 36),
+            arc_points(start_rad, start_rad + sweep_rad, 48),
+            Stroke::new(3.0, surf.track),
+        ));
+
+        // Active sweep ring (or rotating comet arc when wrap=true)
+        let active_col = if !disabled && response.dragged() {
+            brighten(accent, 18)
+        } else {
+            accent
+        };
+        if wrap {
+            painter.add(Shape::line(
+                arc_points(pointer_angle - 0.30, pointer_angle + 0.30, 16),
+                Stroke::new(3.0, active_col),
+            ));
+        } else if t > 0.002 {
+            painter.add(Shape::line(
+                arc_points(start_rad, start_rad + t * sweep_rad, 48),
+                Stroke::new(3.0, active_col),
+            ));
+        }
+
+        // Center machined cap
+        let cap_r = (r - 3.2).max(5.0);
+        painter.circle_filled(
+            Pos2::new(cx, cy),
+            cap_r,
+            if disabled {
+                theme.surface_disabled()
+            } else if response.hovered() {
+                surf.control_hover
+            } else {
+                bg
+            },
+        );
+        painter.circle_stroke(
+            Pos2::new(cx, cy),
+            cap_r,
             Stroke::new(
-                3.0,
-                if response.dragged() {
-                    brighten(accent, 18)
-                } else {
+                1.0,
+                if !disabled && response.dragged() {
                     accent
+                } else {
+                    surf.border
                 },
             ),
+        );
+
+        // Cap dimple indicator matching JS drawEncoderCapDimple
+        let dot_r = (cap_r * 0.17).clamp(1.8, 3.2);
+        let dist = (cap_r - dot_r - 2.2).max(2.0);
+        let dimple = Pos2::new(
+            cx + pointer_angle.cos() * dist,
+            cy + pointer_angle.sin() * dist,
+        );
+        painter.circle_filled(dimple, dot_r, if disabled { surf.dim } else { active_col });
+        painter.circle_stroke(
+            dimple,
+            dot_r,
+            Stroke::new(0.7, crate::theme::with_alpha(surf.text, 0.4)),
+        );
+    } else {
+        // Standard 270° rotary potentiometer
+        let start_rad = (-135.0_f32 - 90.0).to_radians();
+        let end_rad = (135.0_f32 - 90.0).to_radians();
+        let angle = start_rad + t * (end_rad - start_rad);
+
+        painter.circle_filled(
+            Pos2::new(cx, cy),
+            r - 3.0,
+            if disabled {
+                theme.surface_disabled()
+            } else if response.hovered() {
+                surf.control_hover
+            } else {
+                bg
+            },
+        );
+        painter.circle_stroke(
+            Pos2::new(cx, cy),
+            r - 3.0,
+            Stroke::new(1.0, theme.border_strong),
+        );
+        painter.add(Shape::line(
+            arc_points(start_rad, end_rad, 36),
+            Stroke::new(3.0, surf.border),
         ));
+        if t > 0.002 {
+            painter.add(Shape::line(
+                arc_points(start_rad, angle, 36),
+                Stroke::new(
+                    3.0,
+                    if !disabled && response.dragged() {
+                        brighten(accent, 18)
+                    } else {
+                        accent
+                    },
+                ),
+            ));
+        }
+        painter.line_segment(
+            [
+                Pos2::new(cx + angle.cos() * (r * 0.25), cy + angle.sin() * (r * 0.25)),
+                Pos2::new(cx + angle.cos() * (r * 0.78), cy + angle.sin() * (r * 0.78)),
+            ],
+            Stroke::new(2.0, if disabled { surf.disabled } else { surf.text }),
+        );
     }
-    painter.line_segment(
-        [
-            Pos2::new(cx + angle.cos() * (r * 0.25), cy + angle.sin() * (r * 0.25)),
-            Pos2::new(cx + angle.cos() * (r * 0.78), cy + angle.sin() * (r * 0.78)),
-        ],
-        Stroke::new(2.0, theme.text),
-    );
-    let formatted = format_value(*value, parameter, &component.unit);
+
+    let formatted = if let Some(ref buf) = edit_buf {
+        format!("{buf}_")
+    } else {
+        format_value(*value, parameter, &component.unit)
+    };
     painter.text(
-        Pos2::new(cx, rect.top() + rect.height() * 0.72),
+        Pos2::new(cx, rect.top() + rect.height() * 0.74),
         Align2::CENTER_CENTER,
         formatted,
         FontId::proportional(10.5),
-        theme.text,
+        if disabled { surf.disabled } else { surf.text },
     );
     if !component.label.is_empty() {
         painter.text(
-            Pos2::new(cx, rect.top() + rect.height() * 0.9),
+            Pos2::new(cx, rect.top() + rect.height() * 0.91),
             Align2::CENTER_CENTER,
             &component.label,
             FontId::proportional(9.5),
-            theme.text_muted,
+            if disabled { surf.disabled } else { surf.muted },
         );
     }
-    if response.has_focus() {
+    if !disabled && response.has_focus() {
         draw_focus_ring(painter, rect, theme.control_radius, theme);
     }
     rect

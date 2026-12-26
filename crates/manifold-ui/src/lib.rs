@@ -4,11 +4,13 @@
 pub use egui;
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde::Deserialize;
+pub mod canvas;
 pub mod gesture;
 pub mod spec_generated;
 pub mod theme;
 pub mod widgets;
 pub mod widgets_extended;
+pub mod widgets_modern;
 pub mod widgets_pro;
 pub mod widgets_rich;
 
@@ -111,6 +113,34 @@ pub struct Component {
     pub style: ComponentStyle,
     #[serde(default)]
     pub height: Option<f32>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default, rename = "maxHeight")]
+    pub max_height: Option<f32>,
+    #[serde(default)]
+    pub axis: String,
+    #[serde(default)]
+    pub surface: String,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub wrap: Option<bool>,
+    #[serde(default)]
+    pub detents: Option<usize>,
+    #[serde(default)]
+    pub turns: Option<f32>,
+    #[serde(default)]
+    pub commands: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, rename = "fallbackLabel")]
+    pub fallback_label: String,
+    #[serde(default, rename = "drivePath")]
+    pub drive_path: String,
+    #[serde(default, rename = "symmetryPath")]
+    pub symmetry_path: String,
     #[serde(default, rename = "fontSize")]
     pub font_size: Option<f32>,
     #[serde(default)]
@@ -331,6 +361,43 @@ pub struct Parameter {
     pub operation: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct ViewQualityState {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default, rename = "effectiveTier")]
+    pub effective_tier: String,
+    #[serde(default)]
+    pub offline: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
+pub struct ViewNetworkState {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default, rename = "oscPort")]
+    pub osc_port: u16,
+    #[serde(default, rename = "oscQueryUrl")]
+    pub osc_query_url: Option<String>,
+    #[serde(default, rename = "linkPeers")]
+    pub link_peers: usize,
+    #[serde(default, rename = "linkTempo")]
+    pub link_tempo: Option<f64>,
+    #[serde(default, rename = "paramCount")]
+    pub param_count: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Exact bounded screen rectangle recorded for an optional `{ type: "web-slot" }` leaf
+/// so native GUI hosts (`manifold-native-gui`) can position an OS child WebView over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebSlotRect {
+    pub id: String,
+    pub url: String,
+    pub rect: [f32; 4],
+}
+
 #[derive(Default, Deserialize)]
 pub struct ViewSnapshot {
     #[serde(default)]
@@ -341,6 +408,10 @@ pub struct ViewSnapshot {
     pub parameters: Vec<Parameter>,
     #[serde(default)]
     pub analysis: ViewAnalysis,
+    #[serde(default)]
+    pub quality: ViewQualityState,
+    #[serde(default)]
+    pub network: ViewNetworkState,
 }
 
 #[derive(Default)]
@@ -349,6 +420,7 @@ pub struct ProjectView {
     pub commands: Vec<serde_json::Value>,
     repaint: Option<egui::Context>,
     pub control_geometry: Vec<serde_json::Value>,
+    web_slots: Vec<WebSlotRect>,
     keyboard_held: std::collections::BTreeMap<(String, u8), ()>,
     chord_pad_states: std::collections::BTreeMap<String, widgets_rich::ChordPadState>,
     active_tabs: std::collections::BTreeMap<String, String>,
@@ -357,6 +429,9 @@ pub struct ProjectView {
     /// Active group palette name (`cyan`, `amber`, `violet`, ...) propagated to
     /// children that do not specify an explicit `palette` or `style.accent`.
     current_group_palette_name: Option<String>,
+    /// Active surface context (`Panel`, `Well`, `Raised`, `Inset`, `Floating`)
+    /// inherited by child widgets unless overridden on a component.
+    current_surface: theme::SurfaceContext,
     /// The computer keyboard plays on-screen keyboards unless the user turns it off.
     pub computer_keys_off: bool,
     /// Controls moved by the gesture in progress, with the value each had when
@@ -372,6 +447,12 @@ impl ProjectView {
         if let Some(ctx) = &self.repaint {
             ctx.request_repaint();
         }
+    }
+
+    /// Exact bounded sub-rects emitted by `{ type: "web-slot" }` leaves during the most
+    /// recent frame, for optional OS child WebView placement by native GUI hosts.
+    pub fn web_slots(&self) -> &[WebSlotRect] {
+        &self.web_slots
     }
     fn tree_has_keyboard_owner(components: &[Component], owner: &str) -> bool {
         for c in components {
@@ -594,13 +675,13 @@ impl ProjectView {
     }
     fn draw_group_items(&mut self, ui: &mut egui::Ui, items: &[&Component]) {
         let mut idx = 0;
+        let is_rotary = |c: &Component| {
+            c.kind == "parameter" && matches!(c.widget.as_str(), "knob" | "encoder")
+        };
         while idx < items.len() {
-            if items[idx].kind == "parameter" && items[idx].widget == "knob" {
+            if is_rotary(items[idx]) {
                 let start = idx;
-                while idx < items.len()
-                    && items[idx].kind == "parameter"
-                    && items[idx].widget == "knob"
-                {
+                while idx < items.len() && is_rotary(items[idx]) {
                     idx += 1;
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -620,18 +701,30 @@ impl ProjectView {
         let is_monitor = |kind: &str| {
             matches!(
                 kind,
-                "curve" | "scope" | "spectrum" | "vectorscope" | "loudness"
+                "curve" | "scope" | "spectrum" | "vectorscope" | "loudness" | "canvas"
             )
         };
         let is_deck = |kind: &str| matches!(kind, "keyboard" | "chord-pads");
-        let is_container =
-            |kind: &str| matches!(kind, "group" | "row" | "column" | "grid" | "tabs");
+        let is_container = |kind: &str| {
+            matches!(
+                kind,
+                "group" | "row" | "column" | "grid" | "tabs" | "scroll-region"
+            )
+        };
         let is_full_span = |c: &Component| {
             c.span.as_str() == Some("full")
                 || c.span.as_u64() == Some(2)
                 || matches!(
                     c.kind.as_str(),
-                    "row" | "column" | "grid" | "tabs" | "keyboard" | "chord-pads"
+                    "row"
+                        | "column"
+                        | "grid"
+                        | "tabs"
+                        | "scroll-region"
+                        | "keyboard"
+                        | "chord-pads"
+                        | "canvas"
+                        | "web-slot"
                 )
         };
 
@@ -1229,6 +1322,11 @@ impl ProjectView {
                 None
             };
         let component = owned_effective.as_ref().unwrap_or(component);
+        let prev_surface = self.current_surface;
+        if !component.surface.is_empty() {
+            self.current_surface = theme::SurfaceContext::from_name(&component.surface);
+        }
+        let active_surface = self.current_surface;
         ui.push_id(&component.id, |ui| ui.scope(|ui| match component.kind.as_str() {
             "group" => {
                 let prev_pal = self.current_group_palette_name.clone();
@@ -1506,19 +1604,163 @@ impl ProjectView {
                         self.draw_component(ui, child);
                     }
                 }
+                let tab_rect = ui.min_rect();
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "tabs",
+                    "id": component.id,
+                    "activeTab": next_active,
+                    "rect": [tab_rect.min.x, tab_rect.min.y, tab_rect.width(), tab_rect.height()]
+                }));
+            }
+            "scroll-region" => {
+                let axis = component.axis.trim().to_ascii_lowercase();
+                let mut scroll = match axis.as_str() {
+                    "x" | "horizontal" => egui::ScrollArea::horizontal(),
+                    "both" => egui::ScrollArea::both(),
+                    _ => egui::ScrollArea::vertical(),
+                };
+                if let Some(h) = component.max_height.or(component.height).or(component.style.height) {
+                    scroll = scroll.max_height(h.clamp(40.0, 2000.0));
+                }
+                let bg = color(&component.style.background, Color32::TRANSPARENT);
+                let pad = component.style.padding.unwrap_or(0.0);
+                let gap = component.gap.or(component.style.gap).unwrap_or(self.theme.control_gap);
+                let frame_resp = egui::Frame::new()
+                    .fill(bg)
+                    .corner_radius(component.style.radius.unwrap_or(0.0))
+                    .inner_margin(pad)
+                    .show(ui, |ui| {
+                        scroll
+                            .id_salt(&component.id)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                                for child in &component.children {
+                                    self.draw_component(ui, child);
+                                }
+                            });
+                    });
+                let rect = frame_resp.response.rect;
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "scroll-region",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "canvas" => {
+                let rect = canvas::draw_manifold_canvas(ui, component, &self.theme, group_pair);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "canvas",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "web-slot" => {
+                let rect = widgets_modern::draw_web_slot_themed(
+                    ui,
+                    component,
+                    &self.theme,
+                    active_surface,
+                );
+                let rect_arr = [rect.min.x, rect.min.y, rect.width(), rect.height()];
+                self.web_slots.push(WebSlotRect {
+                    id: component.id.clone(),
+                    url: component.url.clone(),
+                    rect: rect_arr,
+                });
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "web-slot",
+                    "id": component.id,
+                    "url": component.url,
+                    "rect": rect_arr
+                }));
+            }
+            "quality-badge" => {
+                let quality = self.state.quality.clone();
+                let (rect, next_mode) = widgets_modern::draw_quality_badge_themed(
+                    ui,
+                    component,
+                    &quality,
+                    &self.theme,
+                    active_surface,
+                );
+                if let Some(mode) = next_mode {
+                    self.state.quality.mode = mode.clone();
+                    self.commands.push(serde_json::json!({
+                        "operation": "quality.setMode",
+                        "mode": mode,
+                        "origin": "egui"
+                    }));
+                }
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "quality-badge",
+                    "id": component.id,
+                    "mode": self.state.quality.mode,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
+            }
+            "network-status" => {
+                let network = self.state.network.clone();
+                let rect = widgets_modern::draw_network_status_themed(
+                    ui,
+                    component,
+                    &network,
+                    &self.theme,
+                    active_surface,
+                );
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "network-status",
+                    "id": component.id,
+                    "active": network.active,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
             }
             "curve" => {
-                let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),component.height.unwrap_or(108.).clamp(48.,320.)),Sense::hover());
-                let painter=ui.painter_at(rect);painter.rect_filled(rect,component.style.radius.unwrap_or(self.theme.well_radius),color(&component.style.background, self.theme.well));
-                for i in 1..4{let y=rect.top()+rect.height()*i as f32/4.;painter.line_segment([Pos2::new(rect.left(),y),Pos2::new(rect.right(),y)],Stroke::new(1.,self.theme.grid));}
-                let pair = widgets::resolve_palette(component, &self.theme, group_pair);
-                let accent=color(&component.color, pair.colour);
-                let points=component.points.iter().take(1024).map(|p|Pos2::new(rect.left()+p[0]*rect.width(),rect.top()+(1.0-p[1])*rect.height())).collect();
-                painter.add(egui::Shape::line(points,Stroke::new(1.75,accent)));
-                if !component.label.is_empty() {
-                    painter.text(rect.left_top()+Vec2::new(6.,4.),egui::Align2::LEFT_TOP,&component.label,egui::FontId::proportional(10.5),color(&component.style.text, accent));
+                let drive_path = if !component.drive_path.is_empty() {
+                    component.drive_path.as_str()
+                } else {
+                    component.path.as_str()
+                };
+                let sym_path = component.symmetry_path.as_str();
+                let drive_param = (!drive_path.is_empty()).then(|| self.parameter(drive_path)).flatten();
+                let sym_param = (!sym_path.is_empty()).then(|| self.parameter(sym_path)).flatten();
+                let drive_norm = drive_param
+                    .as_ref()
+                    .map(|p| widgets::value_to_norm(p.value, p.min, p.max, &component.scale))
+                    .unwrap_or_else(|| component.value.unwrap_or(0.45));
+                let sym_norm = sym_param
+                    .as_ref()
+                    .map(|p| widgets::value_to_norm(p.value, p.min, p.max, ""))
+                    .unwrap_or(0.5);
+                let interactive = drive_param.is_some() || sym_param.is_some();
+                let (rect, edited) = widgets_modern::draw_curve_themed(
+                    ui,
+                    component,
+                    drive_norm,
+                    sym_norm,
+                    interactive,
+                    &self.theme,
+                    group_pair,
+                );
+                if let Some((next_drive, next_sym)) = edited {
+                    if let Some(dp) = drive_param {
+                        self.change(
+                            drive_path,
+                            widgets::norm_to_value(next_drive, dp.min, dp.max, &component.scale),
+                        );
+                    }
+                    if let Some(sp) = sym_param {
+                        self.change(
+                            sym_path,
+                            widgets::norm_to_value(next_sym, sp.min, sp.max, ""),
+                        );
+                    }
                 }
-                painter.rect_stroke(rect, component.style.radius.unwrap_or(self.theme.well_radius), Stroke::new(1.0, color(&component.style.border, self.theme.border)), egui::StrokeKind::Inside);
+                self.control_geometry.push(serde_json::json!({
+                    "kind": "curve",
+                    "id": component.id,
+                    "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()]
+                }));
             }
             "vectorscope" => {
                 let rect = widgets_pro::draw_vectorscope_themed(ui, component, &self.state.analysis, &self.theme, group_pair);
@@ -2017,13 +2259,22 @@ impl ProjectView {
                     }));
                 }
             }
-            "parameter" | "control" => {
+            "value-cell" | "step-selector" | "readout-field" | "parameter" | "control" => {
                 let Some(parameter) = self.parameter(&component.path) else {
                     return;
                 };
+                let effective_widget = if component.widget.is_empty()
+                    && matches!(
+                        component.kind.as_str(),
+                        "value-cell" | "step-selector" | "readout-field"
+                    ) {
+                    component.kind.as_str()
+                } else {
+                    component.widget.as_str()
+                };
                 let mut value = parameter.value;
-                if component.widget == "toggle"
-                    || (component.widget.is_empty()
+                if effective_widget == "toggle"
+                    || (effective_widget.is_empty()
                         && component.choices.is_empty()
                         && parameter.discrete
                         && parameter.min == 0.0
@@ -2036,7 +2287,22 @@ impl ProjectView {
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
-                } else if !component.choices.is_empty() && component.widget == "segmented" {
+                } else if !component.choices.is_empty() && effective_widget == "step-selector" {
+                    let rect = widgets_modern::draw_step_selector_themed(
+                        ui,
+                        component,
+                        &mut value,
+                        &self.theme,
+                        group_pair,
+                        active_surface,
+                    );
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "step-selector",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if !component.choices.is_empty() && effective_widget == "segmented" {
                     let rect = widgets::draw_segmented_themed(ui, component, &mut value, &self.theme);
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
@@ -2197,7 +2463,39 @@ impl ProjectView {
                             "kind":"choice","rect":[rect.min.x,rect.min.y,rect.width(),rect.height()],
                             "value":value,"choices":component.choices,"choiceValues":component.choice_values}));
                     }
-                } else if component.widget == "numberbox" {
+                } else if effective_widget == "value-cell" {
+                    let rect = widgets_modern::draw_value_cell_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        &self.theme,
+                        group_pair,
+                        active_surface,
+                    );
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "value-cell",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if effective_widget == "readout-field" {
+                    let rect = widgets_modern::draw_readout_field_themed(
+                        ui,
+                        component,
+                        &parameter,
+                        &mut value,
+                        &self.theme,
+                        group_pair,
+                        active_surface,
+                    );
+                    self.control_geometry.push(serde_json::json!({
+                        "path": component.path,
+                        "kind": "readout-field",
+                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                        "value": value
+                    }));
+                } else if effective_widget == "numberbox" {
                     let rect = widgets::draw_numberbox_themed(
                         ui,
                         component,
@@ -2211,7 +2509,7 @@ impl ProjectView {
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
-                } else if component.widget == "fader" {
+                } else if effective_widget == "fader" {
                     let rect = widgets_pro::draw_fader_themed(
                         ui,
                         component,
@@ -2227,7 +2525,7 @@ impl ProjectView {
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
-                } else if component.widget == "donut" {
+                } else if effective_widget == "donut" {
                     let rect = widgets_pro::draw_donut_themed(
                         ui,
                         component,
@@ -2242,7 +2540,9 @@ impl ProjectView {
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
-                } else if component.widget == "knob" {
+                } else if effective_widget == "knob" || effective_widget == "encoder" {
+                    let is_encoder = effective_widget == "encoder"
+                        || component.mode.eq_ignore_ascii_case("encoder");
                     let rect = widgets::draw_knob_themed(
                         ui,
                         component,
@@ -2252,7 +2552,7 @@ impl ProjectView {
                     );
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
-                        "kind": "knob",
+                        "kind": if is_encoder { "encoder" } else { "knob" },
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
@@ -2384,6 +2684,7 @@ impl ProjectView {
             }
             _ => {}
         }));
+        self.current_surface = prev_surface;
     }
 }
 
@@ -2393,6 +2694,7 @@ impl ProjectView {
     /// view) calls this, so they all look the same.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         self.control_geometry.clear();
+        self.web_slots.clear();
         self.repaint = Some(ui.ctx().clone());
         ui.ctx().set_theme(if self.theme.light {
             egui::Theme::Light
@@ -3448,5 +3750,288 @@ mod interaction_tests {
         // 6. Dynamics history rendered cleanly with real geometry (no fake placeholder crash)
         let dyn_r = geom_rect(&view, "dyn");
         assert!(dyn_r.width() > 100.0 && dyn_r.height() >= 76.0);
+    }
+
+    #[test]
+    fn pc066_theme_surface_tokens_and_modern_widgets_render_with_geometry() {
+        // 1. Verify v0.2.55..v0.2.62 surface/well/disabled/palette_text contrast tokens
+        // across dark and light-panel/dark-well themes (mpc-cream, arrakis-sand).
+        for id in [
+            theme::ThemeId::ManifoldSlate,
+            theme::ThemeId::MpcCream,
+            theme::ThemeId::ArrakisSand,
+            theme::ThemeId::DaylightLab,
+        ] {
+            let t = theme::Theme::preset(id);
+            let panel_cr = theme::contrast_ratio(t.ink_disabled(), t.panel);
+            assert!(
+                panel_cr >= 3.1,
+                "{:?} ink_disabled contrast on panel should be >= 3.1, got {panel_cr}",
+                id
+            );
+            let well_cr = theme::contrast_ratio(t.well_ink_disabled(), t.well);
+            assert!(
+                well_cr >= 3.1,
+                "{:?} well_ink_disabled contrast on well should be >= 3.1, got {well_cr}",
+                id
+            );
+            let cyan_panel = t.palette_text(t.palette.cyan.colour, theme::SurfaceContext::Panel);
+            assert!(
+                theme::contrast_ratio(cyan_panel, t.panel) >= 4.5,
+                "{:?} palette_text(cyan, Panel) must be >= 4.5:1",
+                id
+            );
+            let cyan_well = t.palette_text(t.palette.cyan.colour, theme::SurfaceContext::Well);
+            assert!(
+                theme::contrast_ratio(cyan_well, t.well) >= 4.5,
+                "{:?} palette_text(cyan, Well) must be >= 4.5:1",
+                id
+            );
+        }
+        let mpc = theme::Theme::preset(theme::ThemeId::MpcCream);
+        assert!(theme::is_light_color(mpc.panel));
+        assert!(!theme::is_light_color(mpc.well));
+        let well_ctx = theme::SurfaceContext::Well.resolve(&mpc);
+        assert!(theme::is_light_color(well_ctx.text));
+        assert!(!theme::is_light_color(well_ctx.control));
+
+        // 2. Render all PC-066 widgets: value-cell, step-selector, readout-field,
+        // scroll-region, tabs, quality-badge, network-status, curve, and 360° encoder.
+        let ctx = egui::Context::default();
+        let mut view = ProjectView::default();
+        view.set_theme(mpc);
+        let snap = serde_json::json!({
+            "revision": 1,
+            "quality": { "mode": "auto", "effectiveTier": "studio", "offline": false },
+            "network": { "active": true, "oscPort": 9000, "oscQueryUrl": "http://127.0.0.1:9001", "linkPeers": 2 },
+            "parameters": [
+                { "path": "/freq", "min": 20.0, "max": 20000.0, "value": 1200.0, "default": 1200.0 },
+                { "path": "/mode", "min": 0.0, "max": 2.0, "value": 0.0, "default": 0.0, "discrete": true },
+                { "path": "/gain", "min": -48.0, "max": 6.0, "value": -6.0, "default": 0.0 },
+                { "path": "/drive", "min": 0.0, "max": 1.0, "value": 0.5, "default": 0.45 },
+                { "path": "/sym", "min": 0.0, "max": 1.0, "value": 0.5, "default": 0.5 },
+                { "path": "/phase", "min": 0.0, "max": 360.0, "value": 90.0, "default": 0.0 }
+            ],
+            "components": [
+                {
+                    "id": "hdr",
+                    "type": "row",
+                    "children": [
+                        { "id": "qbadge", "type": "quality-badge", "label": "DSP" },
+                        { "id": "netstat", "type": "network-status", "label": "NET" }
+                    ]
+                },
+                {
+                    "id": "tabs1",
+                    "type": "tabs",
+                    "defaultTab": "main",
+                    "tabs": [
+                        {
+                            "id": "main",
+                            "label": "Main",
+                            "children": [
+                                {
+                                    "id": "scroll1",
+                                    "type": "scroll-region",
+                                    "maxHeight": 320.0,
+                                    "children": [
+                                        { "id": "vc", "type": "parameter", "path": "/freq", "widget": "value-cell", "label": "Freq", "unit": "Hz", "surface": "well" },
+                                        { "id": "ss", "type": "parameter", "path": "/mode", "widget": "step-selector", "label": "Mode", "choices": ["LP", "BP", "HP"], "wrap": true },
+                                        { "id": "rf", "type": "parameter", "path": "/gain", "widget": "readout-field", "label": "Gain", "unit": "dB" },
+                                        { "id": "enc", "type": "parameter", "path": "/phase", "widget": "knob", "mode": "encoder", "wrap": true, "detents": 16, "label": "Phase", "unit": "deg" },
+                                        { "id": "crv", "type": "curve", "label": "SHAPER", "drivePath": "/drive", "symmetryPath": "/sym", "height": 96.0 }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "id": "alt",
+                            "label": "Alt",
+                            "children": [
+                                { "id": "alt_lbl", "type": "label", "label": "Secondary Pane" }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        view.receive(&snap.to_string()).unwrap();
+
+        let run_frame = |events: Vec<egui::Event>, view: &mut ProjectView| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(760.0, 720.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        run_frame(vec![], &mut view);
+
+        for kind in [
+            "quality-badge",
+            "network-status",
+            "tabs",
+            "scroll-region",
+            "value-cell",
+            "step-selector",
+            "readout-field",
+            "encoder",
+            "curve",
+        ] {
+            let entry = view
+                .control_geometry
+                .iter()
+                .find(|g| g["kind"] == kind)
+                .unwrap_or_else(|| panic!("missing control_geometry for kind={kind}"));
+            let r = &entry["rect"];
+            assert!(
+                r[2].as_f64().unwrap() > 10.0 && r[3].as_f64().unwrap() > 10.0,
+                "zero-size rect for kind={kind}: {r}"
+            );
+        }
+
+        // Clicking quality-badge emits `quality.setMode` cycling auto -> studio
+        let q_rect = view
+            .control_geometry
+            .iter()
+            .find(|g| g["kind"] == "quality-badge")
+            .unwrap()["rect"]
+            .clone();
+        let q_center = Pos2::new(
+            q_rect[0].as_f64().unwrap() as f32 + q_rect[2].as_f64().unwrap() as f32 * 0.5,
+            q_rect[1].as_f64().unwrap() as f32 + q_rect[3].as_f64().unwrap() as f32 * 0.5,
+        );
+        run_frame(press(q_center, true), &mut view);
+        run_frame(press(q_center, false), &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["operation"] == "quality.setMode" && c["mode"] == "studio"),
+            "clicking quality-badge should emit quality.setMode=studio, got {:?}",
+            view.commands
+        );
+
+        // Clicking right arrow on step-selector steps choice 0 -> 1
+        let ss_rect = view
+            .control_geometry
+            .iter()
+            .find(|g| g["kind"] == "step-selector")
+            .unwrap()["rect"]
+            .clone();
+        let ss_right = Pos2::new(
+            ss_rect[0].as_f64().unwrap() as f32 + ss_rect[2].as_f64().unwrap() as f32 - 8.0,
+            ss_rect[1].as_f64().unwrap() as f32 + ss_rect[3].as_f64().unwrap() as f32 * 0.5,
+        );
+        run_frame(press(ss_right, true), &mut view);
+        run_frame(press(ss_right, false), &mut view);
+        assert!(
+            view.commands
+                .iter()
+                .any(|c| c["path"] == "/mode" && c["value"] == 1.0),
+            "clicking step-selector next should set /mode=1.0, got {:?}",
+            view.commands
+        );
+    }
+
+    #[test]
+    fn pc066_manifold_canvas_executes_all_ops_and_web_slot_emits_bounded_rect() {
+        let ctx = egui::Context::default();
+        let mut view = ProjectView::default();
+        view.set_theme(theme::Theme::preset(theme::ThemeId::ArrakisSand));
+
+        let snap = serde_json::json!({
+            "revision": 1,
+            "parameters": [],
+            "components": [
+                {
+                    "id": "plot",
+                    "type": "canvas",
+                    "label": "Transfer Plot",
+                    "height": 150.0,
+                    "palette": "cyan",
+                    "commands": [
+                        { "op": "clear", "color": "well" },
+                        { "op": "grid", "x": 8, "y": 8, "w": 300, "h": 134, "cols": 4, "rows": 4, "stroke": "grid" },
+                        { "op": "rect", "x": 12, "y": 12, "w": 64, "h": 32, "fill": "wellControl", "stroke": "wellBorder", "radius": 4, "strokeWidth": 1.2 },
+                        { "op": "circle", "cx": 140, "cy": 75, "r": 18, "fill": "palette:amber", "stroke": "#ffffff80", "strokeWidth": 1.5 },
+                        { "op": "line", "x1": 10, "y1": 120, "x2": 300, "y2": 120, "stroke": "accent", "strokeWidth": 2.0 },
+                        { "op": "polyline", "points": [[16, 110], [90, 50], [180, 95], [280, 32]], "stroke": "palette:cyan", "fill": "#22d3ee33", "closed": true, "strokeWidth": 1.8 },
+                        {
+                            "op": "path",
+                            "cmds": [
+                                { "t": "M", "x": 20, "y": 115 },
+                                { "t": "L", "x": 60, "y": 90 },
+                                { "t": "Q", "cpx": 130, "cpy": 20, "x": 200, "y": 80 },
+                                { "t": "C", "cp1x": 220, "cp1y": 100, "cp2x": 250, "cp2y": 30, "x": 290, "y": 60 },
+                                { "t": "Z" }
+                            ],
+                            "fill": "#fbbf2428",
+                            "stroke": "wellAccent",
+                            "strokeWidth": 1.5
+                        },
+                        { "op": "clip", "x": 10, "y": 10, "w": 280, "h": 120 },
+                        { "op": "text", "x": 18, "y": 18, "text": "ARRAKIS", "color": "wellText", "size": 11, "mono": true },
+                        { "op": "tag", "x": 280, "y": 16, "text": "-3.2 dB", "bg": "well", "color": "palette:cyan", "border": "wellBorder", "align": "right" },
+                        { "op": "unclip" }
+                    ]
+                },
+                {
+                    "id": "viz-slot",
+                    "type": "web-slot",
+                    "url": "https://manifold.local/visualizer",
+                    "height": 180.0,
+                    "fallbackLabel": "WebGL Visualizer"
+                }
+            ]
+        });
+        view.receive(&snap.to_string()).unwrap();
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(680.0, 520.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| view.frame(ui));
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            !out.shapes.is_empty(),
+            "ManifoldCanvas should emit egui shapes"
+        );
+
+        let canvas_geom = view
+            .control_geometry
+            .iter()
+            .find(|g| g["kind"] == "canvas" && g["id"] == "plot")
+            .expect("canvas control_geometry");
+        assert!((canvas_geom["rect"][3].as_f64().unwrap() - 150.0).abs() < 1.0);
+
+        let slot_geom = view
+            .control_geometry
+            .iter()
+            .find(|g| g["kind"] == "web-slot" && g["id"] == "viz-slot")
+            .expect("web-slot control_geometry");
+        assert_eq!(slot_geom["url"], "https://manifold.local/visualizer");
+        assert!((slot_geom["rect"][3].as_f64().unwrap() - 180.0).abs() < 1.0);
+
+        assert_eq!(view.web_slots().len(), 1);
+        assert_eq!(view.web_slots()[0].id, "viz-slot");
+        assert_eq!(view.web_slots()[0].url, "https://manifold.local/visualizer");
+        assert!((view.web_slots()[0].rect[3] - 180.0).abs() < 1.0);
     }
 }

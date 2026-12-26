@@ -172,6 +172,38 @@ impl PluginView {
                     Inbound::Ignored
                 }
             }
+            Some("quality-status") => {
+                if !message["quality"].is_null() {
+                    if let Ok(q) = serde_json::from_value::<manifold_ui::ViewQualityState>(
+                        message["quality"].clone(),
+                    ) {
+                        self.view.state.quality = q;
+                    }
+                    if let Some(face) = self.face.as_mut() {
+                        face.update_quality(message["quality"].clone());
+                    }
+                    self.dirty = true;
+                    Inbound::Redraw
+                } else {
+                    Inbound::Ignored
+                }
+            }
+            Some("network-status") => {
+                if !message["network"].is_null() {
+                    if let Ok(n) = serde_json::from_value::<manifold_ui::ViewNetworkState>(
+                        message["network"].clone(),
+                    ) {
+                        self.view.state.network = n;
+                    }
+                    if let Some(face) = self.face.as_mut() {
+                        face.update_network(message["network"].clone());
+                    }
+                    self.dirty = true;
+                    Inbound::Redraw
+                } else {
+                    Inbound::Ignored
+                }
+            }
             Some("quit") => Inbound::Quit,
             _ => Inbound::Ignored,
         }
@@ -518,5 +550,11 @@ impl PluginView {
     /// path, as `ProjectView` records them for hit-testing and agents.
     pub fn control_geometry(&self) -> &[Value] {
         &self.view.control_geometry
+    }
+
+    /// Bounded sub-rects of `{ type: "web-slot" }` leaves drawn last frame, so
+    /// native GUI hosts can position optional OS child WebViews cleanly.
+    pub fn web_slots(&self) -> &[manifold_ui::WebSlotRect] {
+        self.view.web_slots()
     }
 }

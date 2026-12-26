@@ -98,6 +98,10 @@ function buildSurface(device, view, ui, drawn) {
       }));
       ui.tabs({ ...options, tabs });
     },
+    scrollRegion(buildFn, options = {}) {
+      const children = collectNested(buildFn);
+      ui.scrollRegion({ ...options, children });
+    },
 
     // ── Leaf value controls ────────────────────────────────────────────────
     control: emitControl,
@@ -111,6 +115,12 @@ function buildSurface(device, view, ui, drawn) {
     segmented: (control, options = {}) => emitControl(control, { ...options, widget: 'segmented' }),
     numberbox: (control, options = {}) => emitControl(control, { ...options, widget: 'numberbox' }),
     dropdown: (control, options = {}) => emitControl(control, { ...options, widget: 'dropdown' }),
+    valueCell: (control, options = {}) =>
+      emitControl(control, { ...options, widget: 'value-cell' }),
+    stepSelector: (control, options = {}) =>
+      emitControl(control, { ...options, widget: 'step-selector' }),
+    readoutField: (control, options = {}) =>
+      emitControl(control, { ...options, widget: 'readout-field' }),
 
     xypad(xControl, yControl, options = {}) {
       const xPath = resolveMaybePath(device, xControl);
@@ -235,7 +245,34 @@ function buildSurface(device, view, ui, drawn) {
       const { id, ...rest } = options ?? {};
       return ui.label(text, id, rest);
     },
-    curve: (options) => ui.curve(options),
+    curve(options = {}) {
+      const { drive, symmetry, ...rest } = options ?? {};
+      const drivePath = resolveMaybePath(device, drive ?? options?.drivePath);
+      const symmetryPath = resolveMaybePath(device, symmetry ?? options?.symmetryPath);
+      if (options?.markDrawn) {
+        if (drivePath) drawn.add(drivePath);
+        if (symmetryPath) drawn.add(symmetryPath);
+      }
+      ui.curve({
+        ...rest,
+        ...(drivePath ? { drivePath } : {}),
+        ...(symmetryPath ? { symmetryPath } : {}),
+      });
+    },
+    canvas(options = {}) {
+      const rawCmds = options?.commands;
+      const commands = Array.isArray(rawCmds)
+        ? rawCmds
+        : typeof rawCmds?.build === 'function'
+          ? rawCmds.build()
+          : typeof rawCmds?.toCommands === 'function'
+            ? rawCmds.toCommands()
+            : [];
+      ui.canvas({ ...options, commands });
+    },
+    webSlot: (options = {}) => ui.webSlot(options),
+    qualityBadge: (options = {}) => ui.qualityBadge(options),
+    networkStatus: (options = {}) => ui.networkStatus(options),
     keyboard: (options = {}) =>
       ui.keyboard({
         ...options,
@@ -382,6 +419,8 @@ export function createViewCollector(out) {
       add({ ...options, id: options.id ?? `grid-${out.length}`, type: 'grid' }),
     tabs: (options = {}) =>
       add({ ...options, id: options.id ?? `tabs-${out.length}`, type: 'tabs' }),
+    scrollRegion: (options = {}) =>
+      add({ ...options, id: options.id ?? `scroll-region-${out.length}`, type: 'scroll-region' }),
     parameter: (path, options = {}) =>
       add({ ...options, id: options.id ?? path, type: 'parameter', path }),
     control: (path, options = {}) =>
@@ -411,6 +450,14 @@ export function createViewCollector(out) {
     button: (options = {}) =>
       add({ ...options, id: options.id ?? `button-${out.length}`, type: 'button' }),
     curve: (options) => add({ ...options, id: options.id ?? `curve-${out.length}`, type: 'curve' }),
+    canvas: (options = {}) =>
+      add({ ...options, id: options.id ?? `canvas-${out.length}`, type: 'canvas' }),
+    webSlot: (options = {}) =>
+      add({ ...options, id: options.id ?? `web-slot-${out.length}`, type: 'web-slot' }),
+    qualityBadge: (options = {}) =>
+      add({ ...options, id: options.id ?? `quality-badge-${out.length}`, type: 'quality-badge' }),
+    networkStatus: (options = {}) =>
+      add({ ...options, id: options.id ?? `network-status-${out.length}`, type: 'network-status' }),
     filterResponse: (base = '', id = 'response') => add({ id, type: 'filter-response', base }),
     wavetable: (options = {}) =>
       add({ ...options, id: options.id ?? `wavetable-${out.length}`, type: 'wavetable' }),

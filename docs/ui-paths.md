@@ -7,15 +7,15 @@ Manifold separates a device's DSP graph, typed controls, and presets from how it
 | Path | Authoring Surface | Native DAW Renderer | Typical RAM / Open Time | Accessibility | Status |
 |---|---|---|---|---|---|
 | **1. Full Declarative** | `device.present(ui)` | Zero-WebView Rust `egui` (`manifold-native-gui`) | ~10 MB / instant (< 1 frame) | Native OS AccessKit (VoiceOver, NVDA/Narrator, Orca AT-SPI2) | Shipped |
-| **2. Declarative + Portable Imperative Canvas** | `device.present(ui)` + portable 2D draw list (`ManifoldCanvas`) | `egui::Painter` (native) / Canvas2D (browser) | ~10–15 MB / instant | Host container + AccessKit semantics | Roadmap |
-| **3. Hybrid `egui` + Embedded WebView Leaf** | `device.present(ui)` shell + embedded WebView sub-rect | Native `egui` chrome + OS child WebView sub-window | ~40–90 MB / WebView cold start | Native AccessKit outside leaf + ARIA inside leaf | Advanced / OS-constrained |
+| **2. Declarative + Portable Imperative Canvas** | `device.present(ui)` + `ui.canvas({ commands })` (`ManifoldCanvas`) | `egui::Painter` (native) / Canvas2D (browser) | ~10–15 MB / instant | Host container + AccessKit semantics | Shipped |
+| **3. Hybrid `egui` + Embedded WebView Leaf** | `device.present(ui)` shell + `ui.webSlot({ id, url, height })` sub-rect | Native `egui` chrome + OS child WebView sub-window | ~40–90 MB / WebView cold start | Native AccessKit outside leaf + ARIA inside leaf | Shipped (layout & geometry contract; OS-constrained) |
 | **4. Full WebView (`device.webView(...)`)** | HTML, CSS, Canvas2D, WebGL, Three.js, or any web framework | Embedded OS WebView (`manifold-editor`) | ~50–120 MB / WebView cold start | Web ARIA + keyboard navigation + DAW host parameters | Shipped (with optional Lite `egui` fallback) |
 
 ---
 
 ## Path 1: Full Declarative (`device.present(ui)`)
 
-Declare layout containers (`ui.row`, `ui.column`, `ui.grid`, `ui.group`, `ui.tabs`) and typed studio primitives (`knob`, `fader`, `slider`, `toggle`, `segmented`, `dropdown`, `xypad`, `adsr`, `eq`, `scope`, `spectrum`, `vectorscope`, `loudness`, `spatial-panner`, `wavetable`, `waveform`, `granular`, `timeline`, `step-grid`, `euclidean`, `keyboard`, `chord-pads`, `meter`, `button`, `label`) directly on the `Device`.
+Declare layout containers (`ui.row`, `ui.column`, `ui.grid`, `ui.group`, `ui.tabs`, `ui.scrollRegion`) and typed studio primitives (`knob`, `encoder`, `fader`, `slider`, `toggle`, `segmented`, `dropdown`, `valueCell`, `stepSelector`, `readoutField`, `xypad`, `adsr`, `eq`, `curve`, `scope`, `spectrum`, `vectorscope`, `loudness`, `spatial-panner`, `wavetable`, `waveform`, `granular`, `timeline`, `step-grid`, `euclidean`, `keyboard`, `chord-pads`, `meter`, `qualityBadge`, `networkStatus`, `button`, `label`) directly on the `Device`.
 
 - **1:1 browser + native parity:** The exact same presentation tree renders in browsers via `mountDeviceView` (`@shamanicarts/manifold/ui`) and inside CLAP, VST3, AUv2, and AUv3 plug-ins via Manifold's zero-WebView CPU-rasterized Rust `egui` presenter (`manifold-ui` + `manifold-native-gui`).
 - **Low footprint and instant open:** Roughly **~10 MB** per plug-in window with no browser engine process, no GPU driver context sharing inside the DAW, and instant window open/close even when dozens of plug-in instances are loaded in a session.
@@ -26,30 +26,45 @@ Use Path 1 as the default whenever your instrument or effect maps cleanly onto s
 
 ---
 
-## Path 2: Declarative + Portable Imperative Canvas *(Roadmap)*
+## Path 2: Declarative + Portable Imperative Canvas (`ManifoldCanvas`)
 
-> **Status: Roadmap.** This path is planned and documented here so authors can structure custom visualizations cleanly without locking themselves into a full WebView unnecessarily.
+> **Status: Shipped.** Build portable 2D draw lists with `createCanvasBuilder()`, mount them standalone with `mountManifoldCanvas(el, spec)` / `renderManifoldCanvas(ctx, cmds, opts)`, or embed them inside declarative device faces via `ui.canvas({ commands, height, width?, palette? })`.
 
-The goal of Path 2 is to keep the zero-WebView footprint and instant startup of Path 1 while letting a device author draw custom 2D displays — bespoke filter graphs, wavetable editors, modulation curves, phase displays, or custom meters — through a bounded, deterministic 2D drawing surface (`ManifoldCanvas`) that lowers directly to:
+Path 2 preserves the zero-WebView footprint and instant startup of Path 1 while letting a device author draw custom 2D displays — bespoke filter graphs, wavetable editors, modulation curves, phase displays, or custom meters — through a bounded, deterministic, JSON-serializable 2D draw-command IR (`manifold-canvas-v1`) that lowers directly to:
 
-- **`egui::Painter`** inside `manifold-ui` / `manifold-native-gui` (CPU-rasterized, zero WebView, zero GL context conflicts), and
-- **HTML5 Canvas2D** inside the browser view.
+- **`egui::Painter`** inside `manifold-ui` (`crates/manifold-ui/src/canvas.rs`) / `manifold-native-gui` (CPU-rasterized, zero WebView, zero GL context conflicts), and
+- **HTML5 Canvas2D** inside the browser view (`packages/manifold/ui/manifold-canvas.js`).
 
-Planned properties and tradeoffs:
+### `manifold-canvas-v1` Command Set
+- `clear`: `{ op: "clear", color? }`
+- `rect`: `{ op: "rect", x, y, w, h, fill?, stroke?, strokeWidth?, radius? }`
+- `circle`: `{ op: "circle", cx, cy, r, fill?, stroke?, strokeWidth? }`
+- `line`: `{ op: "line", x1, y1, x2, y2, stroke, strokeWidth? }`
+- `polyline`: `{ op: "polyline", points: [[x, y], ...], stroke?, strokeWidth?, fill?, closed? }`
+- `path`: `{ op: "path", cmds: [{ t: "M"|"L"|"Q"|"C"|"Z", ... }], fill?, stroke?, strokeWidth? }` (quadratic and cubic Bézier curves flatten smoothly onto `egui::Painter` and render natively via `quadraticCurveTo`/`bezierCurveTo` in Canvas2D)
+- `grid`: `{ op: "grid", x, y, w, h, cols, rows, stroke?, strokeWidth? }`
+- `text`: `{ op: "text", x, y, text, color?, size?, align?, baseline?, mono? }`
+- `tag`: `{ op: "tag", x, y, text, bg?, color?, border?, align? }` (contrast-safe pill tag matching `drawCanvasTag`)
+- `clip` / `unclip`: `{ op: "clip", x, y, w, h }` / `{ op: "unclip" }`
+
+All color fields accept either **semantic theme tokens** (`"accent"`, `"text"`, `"muted"`, `"well"`, `"wellText"`, `"wellControl"`, `"wellBorder"`, `"panel"`, `"border"`, `"grid"`, `"live"`, `"warn"`, `"err"`, `"palette:cyan"`, `"palette:amber:wellText"`, etc.) or hex strings (`#rgb`, `#rrggbb`, `#rrggbbaa`) resolved identically against the active `Theme` in both Rust and JS.
+
+Properties and tradeoffs:
 - **Zero-WebView footprint:** Retains Path 1's ~10–15 MB memory budget, instant open, and native OS AccessKit for all surrounding declarative controls.
-- **Explicit draw-command boundary:** Drawing commands (`path`, `stroke`, `fill`, `rect`, `circle`, `text`, `clip`) and pointer/keyboard hit-testing run strictly off the audio thread using metered snapshots and parameter values, never touching audio callbacks.
+- **Explicit draw-command boundary:** Drawing commands and pointer/keyboard hit-testing run strictly off the audio thread using metered snapshots and parameter values, never touching audio callbacks.
 - **Tradeoff:** 2D vector/procedural drawing only — no DOM layout engine, CSS, or WebGL/Three.js shaders.
 
 ---
 
-## Path 3: Hybrid `egui` + Embedded WebView Leaf
+## Path 3: Hybrid `egui` + Embedded WebView Leaf (`web-slot`)
 
-A native `egui` shell (`device.present(ui)`) handles the surrounding chrome, parameter banks, preset bar, and accessible controls while reserving a rectangular leaf region for a native child WebView (for example, a single custom WebGL visualizer or rich HTML canvas embedded inside an otherwise lightweight native window).
+A native `egui` shell (`device.present(ui)`) handles the surrounding chrome, parameter banks, preset bar, and accessible controls while reserving a bounded rectangular leaf region via `ui.webSlot({ id, url?, height?, width?, fallbackLabel? })` (`{ type: "web-slot", ... }`).
 
+- **Exact sub-rect contract:** `manifold-ui` allocates the exact requested bounded rectangle, paints a clean themed inset fallback frame when no native child WebView is mounted, emits `{ "kind": "web-slot", "id", "url", "rect": [x, y, w, h] }` in `control_geometry`, and exposes `ProjectView::web_slots()` / `PluginView::web_slots()` so native GUI hosts (`manifold-native-gui`) can position an optional OS child WebView over the exact sub-rect.
 - **Best of both when the rich visual is localized:** Standard controls stay crisp, immediate, and natively accessible via AccessKit while one specific panel uses web graphics.
 - **Hard OS child-window z-order constraint:** On macOS (`WKWebView` / `NSView`), Windows (WebView2 / `HWND`), and Linux (X11 child window), an embedded WebView is a **native OS child window that always composites on top of the parent `egui` pixel buffer**.
   - **No floating `egui` overlays over the WebView sub-rect:** `egui` dropdown menus, context menus, tooltips, modal dialogs, and combo popups **cannot** render above the WebView rectangle — they will be clipped behind it.
-  - Design layouts so menus, dropdowns, and popups open away from the WebView leaf (for example, top/side chrome with non-overlapping bounds), or move overlay interactions inside the WebView itself.
+  - Design layouts so menus, dropdowns, and popups open away from the `web-slot` leaf (for example, top/side chrome with non-overlapping bounds), or move overlay interactions inside the WebView itself.
 - **Footprint tradeoff:** Instantiating even one embedded WebView brings in the OS WebView runtime's memory and startup cost.
 
 ---

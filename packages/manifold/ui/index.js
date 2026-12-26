@@ -117,6 +117,12 @@ export {
   mountCategoryPicker,
 } from './overlays.js';
 export { mountSpineSection, mountTabRail, mountScrollRegion } from './layout-primitives.js';
+export {
+  createCanvasBuilder,
+  renderManifoldCanvas,
+  mountManifoldCanvas,
+  resolveCanvasColor,
+} from './manifold-canvas.js';
 export { MANIFOLD_UI_CSS_URL, PROJECT_VIEW_CSS_URL, injectManifoldStyles } from './styles.js';
 export {
   WIDGET_CATALOG,

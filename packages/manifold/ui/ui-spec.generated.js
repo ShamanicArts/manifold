@@ -48,7 +48,9 @@ export const UI_METRICS = Object.freeze({
   "waveformHeight": 96,
   "euclideanHeight": 148,
   "granularHeight": 124,
-  "dynamicsHistoryHeight": 116
+  "dynamicsHistoryHeight": 116,
+  "canvasHeight": 140,
+  "webSlotHeight": 180
 });
 export const PORTABLE_COMPONENT_TYPES = Object.freeze([
   "group",
@@ -56,6 +58,7 @@ export const PORTABLE_COMPONENT_TYPES = Object.freeze([
   "column",
   "grid",
   "tabs",
+  "scroll-region",
   "parameter",
   "control",
   "label",
@@ -74,6 +77,10 @@ export const PORTABLE_COMPONENT_TYPES = Object.freeze([
   "meter",
   "button",
   "curve",
+  "canvas",
+  "web-slot",
+  "quality-badge",
+  "network-status",
   "wavetable",
   "timeline",
   "waveform",
@@ -565,25 +572,25 @@ export const WIDGET_CATALOG = Object.freeze([
   {
     "id": "value-cell",
     "mount": "mountValueCell",
-    "kind": "browser-canvas",
+    "kind": "parameter",
     "category": "controls",
-    "surfaceMethod": null,
+    "surfaceMethod": "valueCell",
     "description": "Compact draggable and type-in value cell with label lip and modulation target support"
   },
   {
     "id": "step-selector",
     "mount": "mountStepSelector",
-    "kind": "browser-canvas",
+    "kind": "parameter",
     "category": "controls",
-    "surfaceMethod": null,
+    "surfaceMethod": "stepSelector",
     "description": "Inline chevron choice stepper with themed viewport-clamped dropdown list"
   },
   {
     "id": "readout-field",
     "mount": "mountReadoutField",
-    "kind": "browser-canvas",
+    "kind": "parameter",
     "category": "controls",
-    "surfaceMethod": null,
+    "surfaceMethod": "readoutField",
     "description": "Large typographic numeric readout field with drag, type-in, modulation bar, and optional dual-unit pair"
   },
   {
@@ -621,10 +628,18 @@ export const WIDGET_CATALOG = Object.freeze([
   {
     "id": "scroll-region",
     "mount": "mountScrollRegion",
-    "kind": "shell",
+    "kind": "container",
     "category": "layout",
-    "surfaceMethod": null,
+    "surfaceMethod": "scrollRegion",
     "description": "Overflow scroll container with dynamic start and end edge fade masks"
+  },
+  {
+    "id": "canvas",
+    "mount": "mountManifoldCanvas",
+    "kind": "leaf",
+    "category": "graphics",
+    "surfaceMethod": "canvas",
+    "description": "Portable imperative 2D draw-command surface (egui::Painter native + HTML5 Canvas2D browser)"
   }
 ]);
 export const THEME_SPEC = Object.freeze({

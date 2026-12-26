@@ -25,6 +25,8 @@ pub enum HostGesture {
     End { id: u32 },
     MidiNote { on: bool, note: u8, velocity: u8 },
     MidiPanic,
+    QualitySetMode { mode: String },
+    NetworkStatus,
 }
 
 impl HostGesture {
@@ -40,6 +42,10 @@ impl HostGesture {
                 "version": 1, "kind": "midi-note", "on": on, "note": note, "velocity": velocity
             }),
             Self::MidiPanic => json!({"version": 1, "kind": "midi-panic"}),
+            Self::QualitySetMode { mode } => json!({
+                "version": 1, "kind": "quality.setMode", "mode": mode
+            }),
+            Self::NetworkStatus => json!({"version": 1, "kind": "network.status"}),
         }
         .to_string()
     }
@@ -70,6 +76,8 @@ pub struct PluginFace {
     /// Host slots inside an open begin/end gesture, mapped to their latest sent
     /// normalized value so stale async host state echoes never snap back a drag.
     active: BTreeMap<u32, f64>,
+    latest_quality: Value,
+    latest_network: Value,
     revision: u64,
 }
 
@@ -133,6 +141,8 @@ impl PluginFace {
             ab_store_a: BTreeMap::new(),
             ab_store_b: BTreeMap::new(),
             active: BTreeMap::new(),
+            latest_quality: device.get("quality").cloned().unwrap_or_else(|| json!({})),
+            latest_network: device.get("network").cloned().unwrap_or_else(|| json!({})),
             revision: 0,
         })
     }
@@ -267,9 +277,12 @@ impl PluginFace {
                     "filter-response" | "filterResponse" => 200,
                     "adsr" => 120,
                     "xypad" => 194,
+                    "canvas" => item["height"].as_u64().unwrap_or(140) as u32,
+                    "web-slot" => item["height"].as_u64().unwrap_or(180) as u32,
                     "meter" => 22,
                     _ if item["widget"].as_str() == Some("numberbox") => 40,
-                    _ if item["widget"].as_str() == Some("knob") => 44,
+                    _ if item["widget"].as_str() == Some("readout-field") => 50,
+                    _ if matches!(item["widget"].as_str(), Some("knob" | "encoder")) => 44,
                     _ => 30,
                 };
             }
@@ -397,13 +410,35 @@ impl PluginFace {
             .get("analysis")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if let Some(q) = document.get("quality").filter(|v| !v.is_null()) {
+            self.latest_quality = q.clone();
+        }
+        if let Some(n) = document.get("network").filter(|v| !v.is_null()) {
+            self.latest_network = n.clone();
+        }
         json!({
             "revision": self.revision,
             "components": self.view,
             "parameters": parameters,
-            "analysis": analysis
+            "analysis": analysis,
+            "quality": self.latest_quality,
+            "network": self.latest_network
         })
         .to_string()
+    }
+
+    /// Update cached quality state from a standalone `quality-status` host line.
+    pub fn update_quality(&mut self, quality: Value) {
+        if !quality.is_null() {
+            self.latest_quality = quality;
+        }
+    }
+
+    /// Update cached network status from a standalone `network-status` host line.
+    pub fn update_network(&mut self, network: Value) {
+        if !network.is_null() {
+            self.latest_network = network;
+        }
     }
 
     /// Translate one egui command into host gestures. The first move of a
@@ -412,6 +447,30 @@ impl PluginFace {
     /// refused with the reason.
     pub fn translate(&mut self, command: &Value) -> Result<Vec<HostGesture>, String> {
         let operation = command["operation"].as_str().unwrap_or_default();
+        if operation == "quality.setMode" {
+            let mode = match &command["mode"] {
+                Value::String(s) => {
+                    let norm = s.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "auto" | "studio" | "live" | "eco") {
+                        norm
+                    } else {
+                        return Err(format!("Invalid quality mode: {s}"));
+                    }
+                }
+                Value::Number(n) => match n.as_u64() {
+                    Some(0) => "auto".to_owned(),
+                    Some(1) => "studio".to_owned(),
+                    Some(2) => "live".to_owned(),
+                    Some(3) => "eco".to_owned(),
+                    _ => return Err(format!("Invalid quality mode: {n}")),
+                },
+                _ => return Err("Missing quality mode".to_owned()),
+            };
+            return Ok(vec![HostGesture::QualitySetMode { mode }]);
+        }
+        if operation == "network.status" {
+            return Ok(vec![HostGesture::NetworkStatus]);
+        }
         if operation == "event.send" {
             let ev = &command["event"];
             return match ev["type"].as_str().unwrap_or_default() {
@@ -594,5 +653,37 @@ mod tests {
         ]})))
         .unwrap();
         assert_eq!(settled["parameters"][0]["value"], 1.0);
+    }
+
+    #[test]
+    fn quality_and_network_state_and_commands_round_trip() {
+        let mut face = face();
+        let snap: Value = serde_json::from_str(&face.snapshot(&json!({
+            "controls": [],
+            "quality": { "mode": "auto", "effectiveTier": "live", "offline": false },
+            "network": { "active": true, "oscPort": 9000, "linkPeers": 1 }
+        })))
+        .unwrap();
+        assert_eq!(snap["quality"]["mode"], "auto");
+        assert_eq!(snap["quality"]["effectiveTier"], "live");
+        assert_eq!(snap["network"]["active"], true);
+        assert_eq!(snap["network"]["oscPort"], 9000);
+
+        let gestures = face
+            .translate(&json!({"operation": "quality.setMode", "mode": "eco"}))
+            .unwrap();
+        assert_eq!(
+            gestures,
+            vec![HostGesture::QualitySetMode {
+                mode: "eco".to_owned()
+            }]
+        );
+        let line: Value = serde_json::from_str(&gestures[0].line()).unwrap();
+        assert_eq!(line["kind"], "quality.setMode");
+        assert_eq!(line["mode"], "eco");
+        assert!(
+            face.translate(&json!({"operation": "quality.setMode", "mode": "turbo"}))
+                .is_err()
+        );
     }
 }
