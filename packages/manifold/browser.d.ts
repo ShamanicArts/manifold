@@ -17,6 +17,8 @@ export type {
   ControlChange,
   ControlSelector,
   DeviceControlInfo,
+  PreviewNetworkConfig,
+  PreviewNetworkStatus,
 } from './device-browser.js';
 
 export * from './graph-host.js';
@@ -98,6 +100,8 @@ export interface StartedDevice
     | 'resetCpuTelemetry'
     | 'setQualityMode'
     | 'getQualityReport'
+    | 'configureNetwork'
+    | 'getNetworkStatus'
     | 'dispose'
     | 'close'
   > {

@@ -6,6 +6,7 @@ import * as nodeModule from 'node:module';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { MIME, PKG_DIR } from './shared.js';
 import { loadDeviceModule } from './args.js';
+import { createPreviewNetworkBridge } from './preview-bridge.js';
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -64,9 +65,57 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
         : {}),
     },
   };
+  const netPopoverCss = `<style>
+  .mf-net-wrap { position: relative; display: inline-flex; align-items: center; }
+  .mf-net-btn.active { border-color: var(--mf-live, #4ade80); color: var(--mf-live, #4ade80); }
+  .mf-net-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 60;
+    width: 300px;
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--mf-surface-elevated, #141b28);
+    border: 1px solid var(--mf-border-strong, #35435e);
+    box-shadow: var(--mf-float-shadow, 0 10px 28px rgba(0, 0, 0, 0.55));
+    color: var(--mf-text, #e6edf6);
+    display: grid;
+    gap: 10px;
+    font: 12px/1.4 system-ui, sans-serif;
+  }
+  .mf-net-popover[hidden] { display: none; }
+  .mf-net-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mf-net-title { font-weight: 700; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mf-text-muted, #8ea0b8); }
+  .mf-net-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mf-net-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .mf-net-port {
+    width: 68px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--mf-surface-well, #0a0f18);
+    border: 1px solid var(--mf-border, #253247);
+    color: var(--mf-text, #e6edf6);
+    font: 11px ui-monospace, monospace;
+  }
+  .mf-net-info {
+    padding: 8px;
+    border-radius: 6px;
+    background: var(--mf-surface-well, #0a0f18);
+    border: 1px solid var(--mf-border-subtle, #1d2839);
+    display: grid;
+    gap: 4px;
+    font: 11px ui-monospace, monospace;
+  }
+  .mf-net-info a { color: var(--mf-accent, #38bdf8); text-decoration: none; word-break: break-all; }
+  .mf-net-info a:hover { text-decoration: underline; }
+  .mf-net-err { color: var(--mf-err, #f87171); font-size: 11px; }
+  .mf-net-muted { color: var(--mf-text-muted, #8ea0b8); font-size: 11px; }
+</style>`;
   const uiHead = hasUiWeb
     ? `<link rel="stylesheet" href="/__manifold/ui/manifold-ui.css">
-<link rel="stylesheet" href="/__manifold/ui/project-view.css">`
+<link rel="stylesheet" href="/__manifold/ui/project-view.css">
+${netPopoverCss}`
     : `<style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: #0b1120; color: #dae1f0; }
@@ -76,6 +125,7 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
   .mf-main { max-width: 960px; margin: 0 auto; padding: 14px 16px; display: grid; gap: 14px; }
   .mf-card { background: #14182b; border: 1px solid #35435e; border-radius: 6px; padding: 12px; display: grid; gap: 10px; }
   .mf-scope { width: 100%; height: 112px; display: block; background: #0d1420; border: 1px solid #1a1a3a; border-radius: 4px; }
+  .mf-btn { background: #1e293b; color: #e2e8f0; border: 1px solid #35435e; border-radius: 4px; padding: 5px 10px; font: 600 12px system-ui, sans-serif; cursor: pointer; }
   button.fallback-btn { background: #0f766e; color: #f8fafc; border: 1px solid #2dd4bf; border-radius: 4px; padding: 6px 14px; font-weight: 600; cursor: pointer; }
   button.fallback-btn.on { background: #b91c1c; border-color: #f87171; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -84,7 +134,8 @@ function previewHtmlForDevice(moduleRelUrl, device, hasUiWeb) {
   .row { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; height: 100%; padding: 0 8px; font: 600 11px system-ui, sans-serif; pointer-events: none; }
   .keys { display: flex; gap: 6px; flex-wrap: wrap; }
   .key { background: #1e293b; color: #e2e8f0; border: 1px solid #35435e; padding: 8px 12px; border-radius: 4px; cursor: pointer; }
-</style>`;
+</style>
+${netPopoverCss}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -105,6 +156,26 @@ ${uiHead}
     <span class="mf-spacer"></span>
     <span class="mf-card-meta" id="mode"></span>
     ${hasMidiIn ? '<button type="button" class="mf-btn" id="midiStatus" title="Click to connect Web MIDI controller">MIDI</button>' : ''}
+    <div class="mf-net-wrap" id="netWrap">
+      <button type="button" class="mf-btn mf-net-btn" id="netBtn" aria-expanded="false" aria-controls="netPopover" title="Opt-in local OSC, OSCQuery, and Remote Touch control">Net: Off</button>
+      <div class="mf-net-popover" id="netPopover" hidden>
+        <div class="mf-net-head">
+          <span class="mf-net-title">Local Control Bridge</span>
+          <button type="button" class="mf-btn" id="netMasterToggle">Enable</button>
+        </div>
+        <div class="mf-net-row">
+          <label class="mf-net-check"><input type="checkbox" id="netOsc"> OSC (UDP)</label>
+          <input type="number" class="mf-net-port" id="netOscPort" min="0" max="65535" value="0" title="0 = auto ephemeral port">
+        </div>
+        <label class="mf-net-check"><input type="checkbox" id="netOscQuery"> OSCQuery Discovery (HTTP)</label>
+        <div class="mf-net-row">
+          <label class="mf-net-check"><input type="checkbox" id="netRemoteUi"> Remote Touch UI (WS)</label>
+          <label class="mf-net-check mf-net-muted" title="Bind 0.0.0.0 for phone/tablet on LAN"><input type="checkbox" id="netLan"> LAN</label>
+        </div>
+        <div class="mf-net-info" id="netInfo" hidden></div>
+        <div class="mf-net-err" id="netErr" hidden></div>
+      </div>
+    </div>
     ${hasUiWeb ? '<div id="themeSlot" style="width: 172px;"></div><div id="toggleSlot" style="width: 112px;"></div>' : '<button class="fallback-btn" id="toggle">Start audio</button>'}
   </header>
   <main class="mf-main">
@@ -147,6 +218,7 @@ const auditionBar = hasUiWeb && hasAudioIn
     })
   : null;
 const state = Object.fromEntries(specs.map(s => [s.key, s.default]));
+const fallbackPainters = new Map();
 const controlsEl = document.getElementById('controls');
 
 if (hasUiWeb) {
@@ -165,6 +237,7 @@ if (hasUiWeb) {
       fill.style.width = (Math.max(0, Math.min(1, t)) * 100).toFixed(1) + '%';
       val.textContent = (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)) + (s.unit ? ' ' + s.unit : '');
     };
+    fallbackPainters.set(s.key, paint);
     paint(s.default);
     const setFrom = (e) => {
       const r = slot.getBoundingClientRect();
@@ -268,7 +341,12 @@ async function toggleAudio() {
         const ref = device.controls?.[s.key];
         if (ref) await player.setControl(ref, state[s.key]);
       }
+      player.onControl((change) => {
+        state[change.name] = change.value;
+        fallbackPainters.get(change.name)?.(change.value);
+      });
     }
+    void syncNetworkWithPlayer();
     if (toggleBtn) { toggleBtn.setLabel('Stop audio'); toggleBtn.setBg('#b91c1c'); }
     else { const b = document.getElementById('toggle'); b.textContent = 'Stop audio'; b.classList.add('on'); }
     status.textContent = 'Running · ' + ctx.sampleRate + ' Hz';
@@ -341,6 +419,164 @@ if (hasMidiIn) {
   });
   void requestHardwareMidi();
 }
+
+const netBtn = document.getElementById('netBtn');
+const netPopover = document.getElementById('netPopover');
+const netWrap = document.getElementById('netWrap');
+const netMasterToggle = document.getElementById('netMasterToggle');
+const netOsc = document.getElementById('netOsc');
+const netOscPort = document.getElementById('netOscPort');
+const netOscQuery = document.getElementById('netOscQuery');
+const netRemoteUi = document.getElementById('netRemoteUi');
+const netLan = document.getElementById('netLan');
+const netInfo = document.getElementById('netInfo');
+const netErr = document.getElementById('netErr');
+let netStatus = { active: false };
+let netPollTimer = null;
+
+function renderNetStatus(st) {
+  netStatus = st || { active: false };
+  const active = Boolean(netStatus.active);
+  netBtn.classList.toggle('active', active);
+  if (!active) {
+    netBtn.textContent = 'Net: Off';
+  } else {
+    const parts = [];
+    if (netStatus.oscPort > 0) parts.push('OSC :' + netStatus.oscPort);
+    if (netStatus.remoteUiEnabled) parts.push('Touch (' + (netStatus.remoteClients ?? 0) + ')');
+    else if (netStatus.oscQueryEnabled) parts.push('OSCQ');
+    netBtn.textContent = parts.length ? 'Net: ' + parts.join(' · ') : 'Net: On';
+  }
+  netMasterToggle.textContent = active ? 'Turn Off' : 'Enable';
+  netOsc.checked = Boolean(netStatus.oscEnabled);
+  if (netStatus.oscPort > 0 && document.activeElement !== netOscPort) {
+    netOscPort.value = String(netStatus.oscPort);
+  }
+  netOscQuery.checked = Boolean(netStatus.oscQueryEnabled);
+  netRemoteUi.checked = Boolean(netStatus.remoteUiEnabled);
+  netLan.checked = netStatus.remoteBindAddr === '0.0.0.0';
+
+  if (netStatus.error) {
+    netErr.textContent = String(netStatus.error);
+    netErr.hidden = false;
+  } else {
+    netErr.hidden = true;
+  }
+
+  const lines = [];
+  if (netStatus.oscEnabled && netStatus.oscPort > 0) {
+    lines.push('<div>OSC UDP: 127.0.0.1:' + netStatus.oscPort + '</div>');
+  }
+  if (netStatus.oscQueryEnabled && netStatus.oscQueryUrl) {
+    lines.push('<div>OSCQuery: <a href="' + netStatus.oscQueryUrl + '" target="_blank" rel="noopener">' + netStatus.oscQueryUrl + '</a></div>');
+  }
+  if (netStatus.remoteUiEnabled && netStatus.remoteUiUrl) {
+    const n = netStatus.remoteClients ?? 0;
+    lines.push('<div>Remote UI: <a href="' + netStatus.remoteUiUrl + '" target="_blank" rel="noopener">' + netStatus.remoteUiUrl + '</a> (' + n + (n === 1 ? ' client' : ' clients') + ')</div>');
+  }
+  if (lines.length) {
+    netInfo.innerHTML = lines.join('');
+    netInfo.hidden = false;
+  } else {
+    netInfo.hidden = true;
+  }
+}
+
+async function fetchNetStatus() {
+  try {
+    const st = player
+      ? await player.getNetworkStatus()
+      : await fetch('/__manifold/network/status').then((r) => r.json());
+    renderNetStatus(st);
+  } catch {}
+}
+
+async function applyNetConfig(cfg) {
+  try {
+    const st = player
+      ? await player.configureNetwork(cfg)
+      : await fetch('/__manifold/network/configure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...cfg, controls: specs }),
+        }).then((r) => r.json());
+    renderNetStatus(st);
+  } catch (err) {
+    renderNetStatus({ ...netStatus, error: err?.message ?? String(err) });
+  }
+}
+
+async function syncNetworkWithPlayer() {
+  if (!player) return;
+  const st = await player.getNetworkStatus();
+  renderNetStatus(st);
+  if (st.active) {
+    const synced = await player.configureNetwork({
+      oscEnabled: st.oscEnabled,
+      oscPort: st.oscPort,
+      oscQueryEnabled: st.oscQueryEnabled,
+      remoteUiEnabled: st.remoteUiEnabled,
+      remoteBindAddr: st.remoteBindAddr,
+    });
+    renderNetStatus(synced);
+  }
+}
+
+function readPopoverConfig() {
+  const port = Math.max(0, Math.min(65535, Number(netOscPort.value) || 0));
+  return {
+    oscEnabled: netOsc.checked,
+    oscPort: port,
+    oscQueryEnabled: netOscQuery.checked,
+    remoteUiEnabled: netRemoteUi.checked,
+    remoteBindAddr: netLan.checked ? '0.0.0.0' : '127.0.0.1',
+  };
+}
+
+netBtn.addEventListener('click', () => {
+  const open = netPopover.hidden;
+  netPopover.hidden = !open;
+  netBtn.setAttribute('aria-expanded', String(open));
+  if (open) {
+    void fetchNetStatus();
+    if (!netPollTimer) netPollTimer = setInterval(fetchNetStatus, 2000);
+  } else if (netPollTimer) {
+    clearInterval(netPollTimer);
+    netPollTimer = null;
+  }
+});
+
+document.addEventListener('pointerdown', (ev) => {
+  if (!netPopover.hidden && !netWrap.contains(ev.target)) {
+    netPopover.hidden = true;
+    netBtn.setAttribute('aria-expanded', 'false');
+    if (netPollTimer) {
+      clearInterval(netPollTimer);
+      netPollTimer = null;
+    }
+  }
+});
+
+netMasterToggle.addEventListener('click', () => {
+  if (netStatus.active) {
+    void applyNetConfig({ active: false });
+  } else {
+    const cfg = readPopoverConfig();
+    if (!cfg.oscEnabled && !cfg.oscQueryEnabled && !cfg.remoteUiEnabled) {
+      cfg.oscEnabled = true;
+      cfg.oscQueryEnabled = true;
+      cfg.remoteUiEnabled = true;
+    }
+    void applyNetConfig(cfg);
+  }
+});
+
+for (const el of [netOsc, netOscQuery, netRemoteUi, netLan]) {
+  el.addEventListener('change', () => void applyNetConfig(readPopoverConfig()));
+}
+netOscPort.addEventListener('change', () => {
+  if (netOsc.checked) void applyNetConfig(readPopoverConfig());
+});
 </script>
 </body>
 </html>`;
@@ -362,11 +598,26 @@ export async function cmdPreview(positionals, flags) {
   const info = await stat(target);
   const rootDir = info.isDirectory() ? target : dirname(target);
   let generatedHtml = null;
+  let previewDeviceName = 'Manifold Preview';
+  let previewControls = [];
   if (!info.isDirectory()) {
     const { device, foreignDevice } = await loadDeviceModule(target);
     const previewDevice = device ?? foreignDevice;
     if (!previewDevice)
       throw new Error('manifold preview expects a directory or a JS module exporting a Device');
+    previewDeviceName = previewDevice.name ?? 'Manifold Preview';
+    previewControls = Object.entries(previewDevice.controls ?? {}).map(([key, c]) => ({
+      key,
+      path: `/${key}`,
+      label: c.label ?? key,
+      min: c.min,
+      max: c.max,
+      default: c.default,
+      unit: c.unit ?? '',
+      group: c.group ?? 'Controls',
+      discrete: Boolean(c.discrete),
+      choices: Array.isArray(c.choices) ? c.choices : undefined,
+    }));
     const uiPkg = resolve(PKG_DIR, 'ui');
     const rel = '/' + relative(rootDir, target).replaceAll('\\', '/');
     generatedHtml = previewHtmlForDevice(rel, previewDevice, existsSync(uiPkg));
@@ -479,6 +730,15 @@ export async function cmdPreview(positionals, flags) {
     }
   });
 
+  const networkBridge = createPreviewNetworkBridge({
+    server,
+    getDeviceMetadata: () => ({
+      name: previewDeviceName,
+      controls: previewControls,
+    }),
+  });
+  server.once('close', () => networkBridge.close());
+
   await new Promise((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
     server.listen(requestedPort, '127.0.0.1', resolveListen);
@@ -488,6 +748,15 @@ export async function cmdPreview(positionals, flags) {
     `Manifold preview running at http://127.0.0.1:${port}/ (${isolated ? 'COOP/COEP isolated' : 'plain AudioWorklet'})`,
   );
   console.log('Press Ctrl+C to stop.');
-  await new Promise(() => {});
+  await new Promise((resolveStop) => {
+    const shutdown = () => {
+      process.off('SIGINT', shutdown);
+      process.off('SIGTERM', shutdown);
+      networkBridge.close();
+      server.close(() => resolveStop());
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  });
   return 0;
 }

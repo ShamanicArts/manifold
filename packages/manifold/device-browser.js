@@ -32,6 +32,50 @@ const fail = (message, details) => {
   throw new GraphContractError('invalid-control', message, details);
 };
 
+function normalizeBridgeBase(url) {
+  if (typeof url !== 'string') return '';
+  return url.trim().replace(/\/+$/, '');
+}
+
+function unavailableNetworkStatus(paramCount = 0) {
+  return {
+    active: false,
+    oscEnabled: false,
+    oscPort: 0,
+    oscQueryEnabled: false,
+    oscQueryUrl: null,
+    oscFeedbackTarget: null,
+    remoteUiEnabled: false,
+    remoteUiPort: 0,
+    remoteBindAddr: '127.0.0.1',
+    remoteUiUrl: null,
+    remoteWsUrl: null,
+    remoteClients: 0,
+    paramCount,
+    error: 'Preview network bridge unavailable',
+  };
+}
+
+function resolveBridgeWsUrl(base) {
+  const clean = normalizeBridgeBase(base);
+  if (clean) {
+    try {
+      const parsed = new URL(clean);
+      const wsProto = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:';
+      const basePath = parsed.pathname.replace(/\/+$/, '');
+      return `${wsProto}//${parsed.host}${basePath}/__manifold/ws?role=host`;
+    } catch {
+      return null;
+    }
+  }
+  const loc = globalThis.location;
+  if (loc && typeof loc.host === 'string' && loc.host) {
+    const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProto}//${loc.host}/__manifold/ws?role=host`;
+  }
+  return null;
+}
+
 function flattenViewParameters(view, out = [], seen = new Set()) {
   for (const component of view ?? []) {
     if (!component) continue;
@@ -141,9 +185,17 @@ export class BrowserDeviceHost {
   #pendingControlBatch = new Map();
   #pendingControlFlush = false;
   #modQueue = Promise.resolve();
+  #networkBridgeUrl = '';
+  #networkWs = null;
+  #networkWsUrl = null;
+  #networkControlUnsub = null;
+  #suppressNetworkOut = false;
 
   constructor(context, options = {}) {
     this.#context = context;
+    if (typeof options.bridgeUrl === 'string') {
+      this.#networkBridgeUrl = normalizeBridgeBase(options.bridgeUrl);
+    }
     if (options.maxModRoutes !== undefined) {
       const limit = Number(options.maxModRoutes);
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MOD_ROUTES) {
@@ -1762,6 +1814,247 @@ export class BrowserDeviceHost {
     return this.#host.getTransport();
   }
 
+  #serializeBridgeControls() {
+    const out = [];
+    for (const [name, entry] of this.#byName.entries()) {
+      const meta = entry.meta;
+      out.push({
+        key: name,
+        path: meta.path,
+        label: meta.label,
+        min: meta.min,
+        max: meta.max,
+        default: meta.default,
+        value: this.#values.get(name) ?? meta.default,
+        unit: meta.unit ?? '',
+        group: meta.group ?? 'Controls',
+        discrete: Boolean(meta.discrete),
+        ...(meta.choices ? { choices: [...meta.choices] } : {}),
+      });
+    }
+    return out;
+  }
+
+  #disconnectNetworkWs() {
+    if (this.#networkControlUnsub) {
+      try {
+        this.#networkControlUnsub();
+      } catch {}
+      this.#networkControlUnsub = null;
+    }
+    const ws = this.#networkWs;
+    this.#networkWs = null;
+    this.#networkWsUrl = null;
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        if (ws.readyState === 0 || ws.readyState === 1) {
+          ws.close();
+        }
+      } catch {}
+    }
+  }
+
+  #applyInboundNetworkControl(pathOrName, rawValue, normalizedValue) {
+    if (this.#closed || !this.ready || typeof pathOrName !== 'string' || !pathOrName) return;
+    const entry = pathOrName.startsWith('/')
+      ? this.#byPath.get(pathOrName)
+      : this.#byName.get(pathOrName);
+    if (!entry) return;
+    let value = Number(rawValue);
+    if (!Number.isFinite(value)) {
+      const norm = Number(normalizedValue);
+      if (!Number.isFinite(norm)) return;
+      const clamped = Math.max(0, Math.min(1, norm));
+      value = entry.meta.min + clamped * (entry.meta.max - entry.meta.min);
+    }
+    value = Math.max(entry.meta.min, Math.min(entry.meta.max, value));
+    if (entry.meta.discrete) value = Math.round(value);
+    this.#suppressNetworkOut = true;
+    try {
+      this.setControl(entry.meta.path, value).catch(() => {});
+    } finally {
+      this.#suppressNetworkOut = false;
+    }
+  }
+
+  #connectNetworkWs(wsUrl) {
+    if (!wsUrl || typeof globalThis.WebSocket !== 'function' || this.#closed) return;
+    if (
+      this.#networkWs &&
+      this.#networkWsUrl === wsUrl &&
+      (this.#networkWs.readyState === 0 || this.#networkWs.readyState === 1)
+    ) {
+      if (this.#networkWs.readyState === 1 && this.#byName.size > 0) {
+        try {
+          this.#networkWs.send(
+            JSON.stringify({
+              kind: 'hello',
+              role: 'host',
+              name: this.#device?.name ?? 'Manifold Device',
+              controls: this.#serializeBridgeControls(),
+              values: { ...this.#snapshot },
+            }),
+          );
+        } catch {}
+      }
+      return;
+    }
+
+    this.#disconnectNetworkWs();
+    let ws;
+    try {
+      ws = new globalThis.WebSocket(wsUrl);
+    } catch {
+      return;
+    }
+    this.#networkWs = ws;
+    this.#networkWsUrl = wsUrl;
+
+    this.#networkControlUnsub = this.onControl((change) => {
+      if (this.#suppressNetworkOut || this.#networkWs !== ws || ws.readyState !== 1) return;
+      try {
+        ws.send(
+          JSON.stringify({
+            kind: 'parameter',
+            path: change.path,
+            name: change.name,
+            value: change.value,
+          }),
+        );
+      } catch {}
+    });
+
+    ws.onopen = () => {
+      if (this.#networkWs !== ws || this.#closed) return;
+      try {
+        ws.send(
+          JSON.stringify({
+            kind: 'hello',
+            role: 'host',
+            name: this.#device?.name ?? 'Manifold Device',
+            controls: this.#serializeBridgeControls(),
+            values: { ...this.#snapshot },
+          }),
+        );
+      } catch {}
+    };
+
+    ws.onmessage = (ev) => {
+      if (this.#networkWs !== ws || this.#closed) return;
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data ?? ''));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.kind === 'parameter') {
+        const target = typeof msg.path === 'string' ? msg.path : msg.name;
+        this.#applyInboundNetworkControl(target, msg.value, msg.normalized);
+      } else if (msg.kind === 'xy') {
+        if (typeof msg.xPath === 'string') {
+          this.#applyInboundNetworkControl(msg.xPath, msg.x, msg.nx);
+        }
+        if (typeof msg.yPath === 'string' && msg.yPath !== msg.xPath) {
+          this.#applyInboundNetworkControl(msg.yPath, msg.y, msg.ny);
+        }
+      } else if (msg.kind === 'quality.setMode' && msg.mode !== undefined && this.ready) {
+        this.setQualityMode(msg.mode).catch(() => {});
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.#networkWs === ws) {
+        this.#disconnectNetworkWs();
+      }
+    };
+
+    ws.onerror = () => {
+      if (this.#networkWs === ws) {
+        this.#disconnectNetworkWs();
+      }
+    };
+  }
+
+  /** Query the opt-in `manifold preview` local OSC/OSCQuery/Remote Touch bridge status. Fails gracefully offline/on static hosts. */
+  async getNetworkStatus(options = {}) {
+    const base = normalizeBridgeBase(options?.bridgeUrl ?? this.#networkBridgeUrl);
+    if (typeof globalThis.fetch !== 'function') {
+      return unavailableNetworkStatus(this.#byName.size);
+    }
+    try {
+      const response = await globalThis.fetch(`${base}/__manifold/network/status`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response?.ok) {
+        return unavailableNetworkStatus(this.#byName.size);
+      }
+      const status = await response.json();
+      if (!status || typeof status !== 'object') {
+        return unavailableNetworkStatus(this.#byName.size);
+      }
+      return status;
+    } catch {
+      return unavailableNetworkStatus(this.#byName.size);
+    }
+  }
+
+  /** Configure the opt-in `manifold preview` local OSC/OSCQuery/Remote Touch bridge and connect/disconnect live WebSocket control sync. */
+  async configureNetwork(config = {}) {
+    const input = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    if (typeof input.bridgeUrl === 'string') {
+      this.#networkBridgeUrl = normalizeBridgeBase(input.bridgeUrl);
+    }
+    const base = normalizeBridgeBase(input.bridgeUrl ?? this.#networkBridgeUrl);
+    if (typeof globalThis.fetch !== 'function') {
+      this.#disconnectNetworkWs();
+      return unavailableNetworkStatus(this.#byName.size);
+    }
+
+    const { bridgeUrl: _bridgeUrl, ...rest } = input;
+    const payload = {
+      ...rest,
+      ...(rest.controls === undefined && this.#byName.size > 0
+        ? { controls: this.#serializeBridgeControls() }
+        : {}),
+      ...(rest.name === undefined && this.#device?.name ? { name: this.#device.name } : {}),
+    };
+
+    let status;
+    try {
+      const response = await globalThis.fetch(`${base}/__manifold/network/configure`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!response?.ok) {
+        this.#disconnectNetworkWs();
+        return unavailableNetworkStatus(this.#byName.size);
+      }
+      status = await response.json();
+      if (!status || typeof status !== 'object') {
+        this.#disconnectNetworkWs();
+        return unavailableNetworkStatus(this.#byName.size);
+      }
+    } catch {
+      this.#disconnectNetworkWs();
+      return unavailableNetworkStatus(this.#byName.size);
+    }
+
+    if (status.active && !this.#closed) {
+      const wsUrl = resolveBridgeWsUrl(base);
+      if (wsUrl) this.#connectNetworkWs(wsUrl);
+    } else {
+      this.#disconnectNetworkWs();
+    }
+    return status;
+  }
+
   /** Called with { name, path, control, value, values } after each accepted change. */
   onControl(listener) {
     if (typeof listener !== 'function')
@@ -1777,6 +2070,7 @@ export class BrowserDeviceHost {
 
   async close() {
     this.#closed = true;
+    this.#disconnectNetworkWs();
     this.#listeners.clear();
     this.#modListeners.clear();
     try {

@@ -243,6 +243,8 @@ function player(context, host, close, extra = {}) {
     resetCpuTelemetry: () => host.resetCpuTelemetry(),
     setQualityMode: (mode) => host.setQualityMode(mode),
     getQualityReport: () => host.getQualityReport(),
+    configureNetwork: (config) => host.configureNetwork(config),
+    getNetworkStatus: (options) => host.getNetworkStatus(options),
     ...extra,
     dispose: close,
     close,

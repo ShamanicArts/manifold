@@ -46,7 +46,43 @@ export type BrowserDeviceOptions = Pick<
 > & {
   /** Optional upper bound on active concrete modulation route slots (1..=256). */
   maxModRoutes?: number;
+  /** Optional base URL for the `manifold preview` opt-in local OSC/OSCQuery/Remote Touch bridge (default relative `""`). */
+  bridgeUrl?: string;
 };
+
+/** Configuration payload for the opt-in `manifold preview` local network control bridge. */
+export interface PreviewNetworkConfig {
+  readonly active?: boolean;
+  readonly oscEnabled?: boolean;
+  readonly oscPort?: number;
+  readonly oscQueryEnabled?: boolean;
+  readonly oscQueryPort?: number;
+  readonly oscFeedbackTarget?: string | null;
+  readonly remoteUiEnabled?: boolean;
+  readonly remoteUiPort?: number;
+  readonly remoteBindAddr?: string;
+  readonly bridgeUrl?: string;
+  readonly name?: string;
+  readonly controls?: readonly Record<string, unknown>[] | Readonly<Record<string, unknown>>;
+}
+
+/** Live status snapshot returned by the `manifold preview` local network bridge. */
+export interface PreviewNetworkStatus {
+  readonly active: boolean;
+  readonly oscEnabled: boolean;
+  readonly oscPort: number;
+  readonly oscQueryEnabled: boolean;
+  readonly oscQueryUrl: string | null;
+  readonly oscFeedbackTarget?: string | null;
+  readonly remoteUiEnabled: boolean;
+  readonly remoteUiPort?: number;
+  readonly remoteBindAddr?: string;
+  readonly remoteUiUrl: string | null;
+  readonly remoteWsUrl?: string | null;
+  readonly remoteClients: number;
+  readonly paramCount: number;
+  readonly error: string | null;
+}
 
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
  *  and automatically falls back to AudioWorklet execution in non-isolated pages/iframes. */
@@ -250,6 +286,10 @@ export class BrowserDeviceHost {
   setQualityMode(mode: QualityModeInput): Promise<QualityReport>;
   /** Snapshot active quality mode, effective quality tier, offline state, and CPU overload telemetry. */
   getQualityReport(): QualityReport;
+  /** Configure the opt-in `manifold preview` local OSC/OSCQuery/Remote Touch bridge and WebSocket sync. Fails gracefully when no bridge server is present. */
+  configureNetwork(config?: PreviewNetworkConfig): Promise<PreviewNetworkStatus>;
+  /** Query the current status of the `manifold preview` local network bridge. Fails gracefully when no bridge server is present. */
+  getNetworkStatus(options?: { readonly bridgeUrl?: string }): Promise<PreviewNetworkStatus>;
   /** Alias for `close()`. */
   dispose(): Promise<void>;
   /** Disconnect owned routes and dispose the runtime; leave the caller's context open. */

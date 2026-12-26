@@ -60,6 +60,56 @@ function normalizeFiniteFloats(input, label) {
   return out;
 }
 
+function normalizeNetworkConfig(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError('network.configure requires a config object');
+  }
+  const out = { ...raw };
+  if ('remoteUiEnabled' in out && out.remoteUiEnabled !== undefined) {
+    if (typeof out.remoteUiEnabled !== 'boolean') {
+      throw new TypeError('network.configure remoteUiEnabled must be a boolean');
+    }
+  }
+  if ('remoteUiPort' in out && out.remoteUiPort !== undefined && out.remoteUiPort !== null) {
+    const port = Number(out.remoteUiPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new RangeError('network.configure invalid remoteUiPort: ' + out.remoteUiPort);
+    }
+    out.remoteUiPort = port;
+  }
+  if ('remoteBindAddr' in out && out.remoteBindAddr !== undefined && out.remoteBindAddr !== null) {
+    if (typeof out.remoteBindAddr !== 'string') {
+      throw new TypeError('network.configure remoteBindAddr must be a string');
+    }
+    out.remoteBindAddr = out.remoteBindAddr.trim();
+  }
+  return out;
+}
+
+function normalizeNetworkStatus(raw) {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return raw ?? null;
+  const out = { ...raw };
+  if (out.remoteUiEnabled === undefined && raw.remote_ui_enabled !== undefined) {
+    out.remoteUiEnabled = Boolean(raw.remote_ui_enabled);
+  }
+  if (out.remoteUiPort === undefined && raw.remote_ui_port !== undefined) {
+    out.remoteUiPort = raw.remote_ui_port;
+  }
+  if (out.remoteBindAddr === undefined && raw.remote_bind_addr !== undefined) {
+    out.remoteBindAddr = raw.remote_bind_addr;
+  }
+  if (out.remoteUiUrl === undefined && raw.remote_ui_url !== undefined) {
+    out.remoteUiUrl = raw.remote_ui_url;
+  }
+  if (out.remoteWsUrl === undefined && raw.remote_ws_url !== undefined) {
+    out.remoteWsUrl = raw.remote_ws_url;
+  }
+  if (out.remoteClients === undefined && raw.remote_clients !== undefined) {
+    out.remoteClients = raw.remote_clients;
+  }
+  return out;
+}
+
 export function pluginRuntime(device, send) {
   const listeners = new Set();
   const openGestures = new Set();
@@ -76,7 +126,7 @@ export function pluginRuntime(device, send) {
   let latestNodeMeters = {};
   let latestInstances = Array.isArray(device.instances) ? device.instances : [];
   let latestPresets = device.presets ?? [];
-  let latestNetwork = device.network ?? null;
+  let latestNetwork = normalizeNetworkStatus(device.network ?? null);
   let latestQuality = device.quality ?? null;
 
   function beginGesture(path) {
@@ -133,7 +183,7 @@ export function pluginRuntime(device, send) {
     if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
     if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
-    if (document.network !== undefined) latestNetwork = document.network;
+    if (document.network !== undefined) latestNetwork = normalizeNetworkStatus(document.network);
     if (document.quality !== undefined) latestQuality = document.quality;
     state = {
       view,
@@ -336,10 +386,7 @@ export function pluginRuntime(device, send) {
         const { operation: _op, origin: _origin, ...rest } = command;
         config = rest;
       }
-      if (!config || typeof config !== 'object' || Array.isArray(config)) {
-        throw new TypeError('network.configure requires a config object');
-      }
-      send({ kind: 'network-configure', config: { ...config } });
+      send({ kind: 'network-configure', config: normalizeNetworkConfig(config) });
       return;
     }
 
