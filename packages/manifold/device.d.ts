@@ -877,6 +877,17 @@ export interface DeviceSurface {
     },
   ): void;
   curve(options: Readonly<Record<string, unknown>>): void;
+  scrollRegion(
+    build: (ui: DeviceSurface) => void,
+    options?: Readonly<Record<string, unknown>>,
+  ): void;
+  valueCell(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  stepSelector(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  readoutField(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
+  canvas(options?: Readonly<Record<string, unknown>>): void;
+  webSlot(options?: Readonly<Record<string, unknown>>): void;
+  qualityBadge(options?: Readonly<Record<string, unknown>>): void;
+  networkStatus(options?: Readonly<Record<string, unknown>>): void;
   keyboard(options?: Readonly<Record<string, unknown>>): void;
   filterResponse(id?: string): void;
   wavetable(options?: {

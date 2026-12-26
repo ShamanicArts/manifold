@@ -279,6 +279,10 @@
     "./ui/layout-primitives": {
       "types": "./ui/layout-primitives.d.ts",
       "default": "./ui/layout-primitives.js"
+    },
+    "./ui/manifold-canvas": {
+      "types": "./ui/manifold-canvas.d.ts",
+      "default": "./ui/manifold-canvas.js"
     }
   },
   "files": [

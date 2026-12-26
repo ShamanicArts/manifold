@@ -63,7 +63,8 @@
     "./ui/control-styles": "./ui/control-styles.js",
     "./ui/value-controls": "./ui/value-controls.js",
     "./ui/overlays": "./ui/overlays.js",
-    "./ui/layout-primitives": "./ui/layout-primitives.js"
+    "./ui/layout-primitives": "./ui/layout-primitives.js",
+    "./ui/manifold-canvas": "./ui/manifold-canvas.js"
   },
   "publish": {
     "include": [
@@ -211,6 +212,8 @@
       "ui-propose.d.ts",
       "jsr.json",
       "package.json",
+      "ui/manifold-canvas.js",
+      "ui/manifold-canvas.d.ts",
       "ui"
     ]
   }

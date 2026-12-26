@@ -17,7 +17,10 @@ for (let i = 0; i < BASE64_ALPHABET.length; i++) {
   BASE64_LOOKUP[BASE64_ALPHABET.charCodeAt(i)] = i;
 }
 
-const RESOURCE_POOL_BRAND = Symbol.for('manifold.preset-v2.resource-pool');
+const RESOURCE_POOL_BRAND =
+  typeof Symbol === 'function' && typeof Symbol.for === 'function'
+    ? Symbol.for('manifold.preset-v2.resource-pool')
+    : '__manifold_preset_v2_resource_pool__';
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
