@@ -384,34 +384,97 @@ export function mountLoudnessMeter(element, spec = {}) {
     const colWarn = theme.status.warn;
     const colErr = theme.status.err;
     const colAccent = theme.accent;
+    const compact = w < 320;
 
     ctx.fillStyle = theme.surfaces.well;
     ctx.fillRect(0, 0, w, h);
 
-    // Header
+    // Header (responsive so title and target never collide at narrow rack widths)
     ctx.font = `700 9.5px ${theme.typography.mono}`;
     ctx.textBaseline = 'middle';
+    const fullRight = `TARGET ${targetLufs.toFixed(0)} LUFS · LRA ${lra.toFixed(1)} LU`;
+    const shortRight = w >= 210 ? `${targetLufs.toFixed(0)} LUFS` : `T ${targetLufs.toFixed(0)}`;
+    const shortTitle = title === 'LOUDNESS · ITU-R BS.1770' ? 'LOUDNESS' : title;
+    const fullFits =
+      !compact &&
+      (ctx.measureText?.(title)?.width ?? title.length * 6) +
+        (ctx.measureText?.(fullRight)?.width ?? fullRight.length * 6) +
+        24 <=
+        w;
+    const headerTitle = fullFits ? title : shortTitle;
+    const headerRight = fullFits ? fullRight : shortRight;
     ctx.fillStyle = colAccent;
-    ctx.fillText(title, 8, 12);
+    ctx.fillText(headerTitle, 8, 12);
     ctx.textAlign = 'right';
     ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.dim;
-    ctx.fillText(`TARGET ${targetLufs.toFixed(0)} LUFS · LRA ${lra.toFixed(1)} LU`, w - 8, 12);
+    ctx.fillText(headerRight, w - 8, 12);
     ctx.textAlign = 'left';
 
     const topY = 24;
-    const botY = h - 22;
-    const meterH = Math.max(50, botY - topY);
+    const botY = compact ? h - 28 : h - 22;
+    const meterH = Math.max(40, botY - topY);
 
-    // Left section: 3 vertical LUFS bars (M, S, I) + True Peak
+    // 3 vertical LUFS bars (M, S, I) + True Peak
     const bars = [
       { key: 'M', val: momentary, col: colAccent },
       { key: 'S', val: shortTerm, col: colLive },
       { key: 'I', val: integrated, col: theme.accentAlt },
       { key: 'TP', val: truePeak, col: truePeak > -1 ? colErr : colWarn },
     ];
-    const barW = 18;
-    const barGap = 8;
-    const barsLeft = 10;
+
+    if (compact) {
+      // Compact 4-bar layout matching native Rust egui at narrow card widths (< 320px)
+      const padX = 10;
+      const barGap = Math.max(6, Math.min(12, Math.floor((w - padX * 2) * 0.05)));
+      const innerW = Math.max(60, w - padX * 2);
+      const slotW = (innerW - barGap * (bars.length - 1)) / bars.length;
+      const barW = Math.max(12, Math.min(34, Math.floor(slotW)));
+      bars.forEach((b, idx) => {
+        const slotX = padX + idx * (slotW + barGap);
+        const bx = Math.round(slotX + (slotW - barW) * 0.5);
+        ctx.fillStyle = isLight ? mixHex(theme.surfaces.well, '#000000', 0.08) : '#080b10';
+        ctx.fillRect(bx, topY, barW, meterH);
+
+        const u = dbToUnit(b.val);
+        const fh = Math.round(u * meterH);
+        const fy = topY + meterH - fh;
+        const g = ctx.createLinearGradient(0, topY + meterH, 0, topY);
+        g.addColorStop(0, withAlpha(b.col, 0.72));
+        g.addColorStop(0.76, b.col);
+        g.addColorStop(0.92, colWarn);
+        g.addColorStop(1, colErr);
+        ctx.fillStyle = g;
+        ctx.fillRect(bx + 1, fy, barW - 2, fh);
+
+        if (b.key !== 'TP') {
+          const ty = topY + meterH - dbToUnit(targetLufs) * meterH;
+          ctx.fillStyle = isLight ? '#111827' : '#ffffff';
+          ctx.fillRect(bx - 1, ty - 0.75, barW + 2, 1.5);
+        }
+
+        ctx.strokeStyle = theme.surfaces.border;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, topY + 0.5, barW - 1, meterH - 1);
+
+        const cx = slotX + slotW * 0.5;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = theme.ink.wellMuted ?? theme.ink.muted;
+        ctx.font = `700 8.5px ${theme.typography.mono}`;
+        ctx.fillText(b.key, cx, botY + 9);
+        ctx.fillStyle = b.col;
+        ctx.font = `700 8px ${theme.typography.mono}`;
+        ctx.fillText(b.val.toFixed(1), cx, botY + 20);
+      });
+      ctx.textAlign = 'left';
+      ctx.strokeStyle = theme.surfaces.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+      return;
+    }
+
+    const barW = w >= 380 ? 18 : 16;
+    const barGap = w >= 380 ? 8 : 6;
+    const barsLeft = w >= 380 ? 10 : 8;
     bars.forEach((b, idx) => {
       const bx = barsLeft + idx * (barW + barGap);
       ctx.fillStyle = isLight ? mixHex(theme.surfaces.well, '#000000', 0.08) : '#080b10';
@@ -447,9 +510,10 @@ export function mountLoudnessMeter(element, spec = {}) {
     ctx.textAlign = 'left';
 
     // Middle-right: scrolling Short-Term loudness history graph + numeric readout pills
-    const graphX = barsLeft + bars.length * (barW + barGap) + 12;
-    const readoutW = 108;
-    const graphW = Math.max(70, w - graphX - readoutW - 12);
+    const graphX = barsLeft + bars.length * (barW + barGap) + (w >= 380 ? 12 : 8);
+    const readoutW = w >= 380 ? 108 : 92;
+    const graphGap = w >= 380 ? 8 : 6;
+    const graphW = Math.max(48, w - graphX - readoutW - graphGap - 8);
 
     ctx.fillStyle = isLight ? mixHex(theme.surfaces.well, '#000000', 0.04) : '#070a0f';
     ctx.fillRect(graphX, topY, graphW, meterH);
@@ -487,7 +551,7 @@ export function mountLoudnessMeter(element, spec = {}) {
     ctx.strokeRect(graphX + 0.5, topY + 0.5, graphW - 1, meterH - 1);
 
     // Numeric LUFS readout column on right
-    const rx = graphX + graphW + 8;
+    const rx = graphX + graphW + graphGap;
     const rows = [
       { label: 'INT LUFS', val: integrated.toFixed(1), col: theme.accentAlt },
       { label: 'SHORT', val: shortTerm.toFixed(1), col: colLive },

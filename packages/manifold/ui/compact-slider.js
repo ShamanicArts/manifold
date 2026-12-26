@@ -4,8 +4,10 @@
 // and optional skin renderer hooks (`theme.renderers.slider`).
 import {
   isLightColor,
+  mixHex,
   observeResize,
   onThemeChange,
+  relativeLuminance,
   resolvePalettePair,
   resolveTheme,
   finishMount,
@@ -23,6 +25,25 @@ import {
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const round = (value) => Math.floor(value + 0.5);
+
+function contrastRatio(a, b) {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function pickReadableSliderInk(preferred, surfaceHex) {
+  if (
+    typeof preferred === 'string' &&
+    /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(preferred) &&
+    contrastRatio(preferred, surfaceHex) >= 4.5
+  ) {
+    return preferred;
+  }
+  const dark = '#0b0e14';
+  const light = '#f4f7fb';
+  return contrastRatio(dark, surfaceHex) >= contrastRatio(light, surfaceHex) ? dark : light;
+}
 
 export function rgba(argb) {
   if (typeof argb === 'string') return argb;
@@ -140,7 +161,10 @@ export function mountCompactSlider(element, spec = {}) {
   }
 
   function currentStyle(theme) {
-    if (paletteKey) return resolvePalettePair(theme, paletteKey);
+    if (paletteKey) {
+      const pair = resolvePalettePair(theme, paletteKey);
+      return { colour: pair.colour, bg: pair.bg, text: explicitStyle?.text ?? null };
+    }
     if (explicitStyle) {
       const base = resolvePalettePair(theme, 'blue');
       const colour = explicitStyle.colour ?? explicitStyle.color ?? base.colour;
@@ -148,9 +172,10 @@ export function mountCompactSlider(element, spec = {}) {
         theme.trackStyle === 'recessed' && !spec.preserveBg
           ? theme.surfaces.well
           : (explicitStyle.bg ?? base.bg);
-      return { colour, bg, text: explicitStyle.text };
+      return { colour, bg, text: explicitStyle.text ?? null };
     }
-    return resolvePalettePair(theme, 'blue');
+    const base = resolvePalettePair(theme, 'blue');
+    return { colour: base.colour, bg: base.bg, text: null };
   }
 
   function paint() {
@@ -218,26 +243,24 @@ export function mountCompactSlider(element, spec = {}) {
         ? brighten(style.colour, trackIsLight ? -8 : 10)
         : style.colour;
 
+    let fillLeft = 0;
+    let fillRight = 0;
     if (spec.bidirectional) {
       const centerX = round(
         width * clamp(((min + max) / 2 - min) / Math.max(0.001, max - min), 0, 1),
       );
       const valueX = round(width * baseT);
-      fillRoundedRect(
-        ctx,
-        Math.min(centerX, valueX),
-        0,
-        Math.abs(valueX - centerX),
-        height,
-        r,
-        fill,
-      );
+      fillLeft = Math.min(centerX, valueX);
+      fillRight = Math.max(centerX, valueX);
+      fillRoundedRect(ctx, fillLeft, 0, fillRight - fillLeft, height, r, fill);
       ctx.fillStyle = trackIsLight ? 'rgba(26,28,32,0.45)' : rgba(0x70e2e8f0);
       ctx.fillRect(Math.max(0, centerX - 1), 2, 2, Math.max(1, height - 4));
     } else {
-      fillRoundedRect(ctx, 0, 0, Math.max(0, round(width * baseT)), height, r, fill);
+      fillRight = Math.max(0, round(width * baseT));
+      fillRoundedRect(ctx, 0, 0, fillRight, height, r, fill);
     }
 
+    const scrimAlpha = hovered ? 0x36 / 255 : 0x2a / 255;
     if (trackIsLight) {
       strokeRoundedRect(
         ctx,
@@ -265,9 +288,54 @@ export function mountCompactSlider(element, spec = {}) {
       }
     }
 
-    const textColor = style.text ?? (trackIsLight ? '#14161a' : '#f4f7fb');
-    const valColor = style.text ?? (trackIsLight ? '#1a1c20' : '#e4eaf3');
-    const shadowColor = trackIsLight ? 'rgba(255,255,255,0.55)' : 0x90000000;
+    const effectiveBg = trackIsLight ? style.bg : mixHex(style.bg, '#000000', scrimAlpha);
+    const effectiveFill = trackIsLight ? fill : mixHex(fill, '#000000', scrimAlpha);
+    const preferredText = style.text ?? (trackIsLight ? '#14161a' : '#f4f7fb');
+    const preferredVal = style.text ?? (trackIsLight ? '#1a1c20' : '#e4eaf3');
+
+    const bgTextColor = pickReadableSliderInk(preferredText, effectiveBg);
+    const fillTextColor = pickReadableSliderInk(preferredText, effectiveFill);
+    const bgValColor = pickReadableSliderInk(preferredVal, effectiveBg);
+    const fillValColor = pickReadableSliderInk(preferredVal, effectiveFill);
+
+    const drawSplitText = (text, x, boxW, align, overBgCol, overFillCol) => {
+      const renderPass = (color) => {
+        if (!isLightColor(color)) {
+          drawText(ctx, text, x, 0, boxW, height, color, align, fontSize);
+        } else {
+          drawText(ctx, text, x + 1, 1, boxW, height, 0x90000000, align, fontSize);
+          drawText(ctx, text, x, 0, boxW, height, color, align, fontSize);
+        }
+      };
+      if (overBgCol === overFillCol || fillRight <= fillLeft) {
+        renderPass(overBgCol);
+        return;
+      }
+      // Unfilled track region(s)
+      if (fillLeft > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, fillLeft, height);
+        ctx.clip();
+        renderPass(overBgCol);
+        ctx.restore();
+      }
+      if (fillRight < width) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(fillRight, 0, width - fillRight, height);
+        ctx.clip();
+        renderPass(overBgCol);
+        ctx.restore();
+      }
+      // Filled region with surface-contrast ink (handles neon fills on dark themes like cyberpunk)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(fillLeft, 0, fillRight - fillLeft, height);
+      ctx.clip();
+      renderPass(overFillCol);
+      ctx.restore();
+    };
 
     if (label) {
       let caption = label,
@@ -281,24 +349,10 @@ export function mountCompactSlider(element, spec = {}) {
           caption += '…';
         }
       }
-      if (!trackIsLight)
-        drawText(ctx, caption, 4, 1, labelWidth, height, shadowColor, 'left', fontSize);
-      drawText(ctx, caption, 3, 0, labelWidth, height, textColor, 'left', fontSize);
+      drawSplitText(caption, 3, labelWidth, 'left', bgTextColor, fillTextColor);
     }
     if (valueText) {
-      if (!trackIsLight)
-        drawText(
-          ctx,
-          valueText,
-          4,
-          1,
-          Math.max(1, width - 6),
-          height,
-          shadowColor,
-          'right',
-          fontSize,
-        );
-      drawText(ctx, valueText, 3, 0, Math.max(1, width - 6), height, valColor, 'right', fontSize);
+      drawSplitText(valueText, 3, Math.max(1, width - 6), 'right', bgValColor, fillValColor);
     }
     drawHorizontalSliderModulation(ctx, {
       element,

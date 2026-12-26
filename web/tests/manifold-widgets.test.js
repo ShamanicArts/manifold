@@ -561,6 +561,73 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
       'manifold-ui.css must gate widget focus rings strictly on keyboard modality',
     );
 
+    // Narrow mountLoudnessMeter (< 320px): compact header & 4-bar layout without clipping
+    const { mountLoudnessMeter } = await import('../../packages/manifold/ui/scope-widgets.js');
+    const narrowLoud = dom.createElement('div');
+    narrowLoud.clientWidth = 220;
+    narrowLoud.clientHeight = 140;
+    const loudDraws = [];
+    const docRef = globalThis.document;
+    const origCreate = docRef.createElement.bind(docRef);
+    let overrideRect = { width: 220, height: 140 };
+    docRef.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (tag === 'canvas') {
+        el.getBoundingClientRect = () => overrideRect;
+        const origGetCtx = el.getContext.bind(el);
+        el.getContext = (kind) => {
+          const ctx = origGetCtx(kind);
+          const origFillText = ctx.fillText.bind(ctx);
+          ctx.fillText = (text, x, y) => {
+            loudDraws.push({ text: String(text), x, y, fill: ctx.fillStyle });
+            return origFillText(text, x, y);
+          };
+          return ctx;
+        };
+      }
+      return el;
+    };
+    try {
+      const lm = mountLoudnessMeter(narrowLoud, { width: 220, height: 140 });
+      assert.ok(
+        loudDraws.some((d) => d.text === 'LOUDNESS'),
+        'narrow loudness meter uses compact LOUDNESS title',
+      );
+      assert.equal(
+        loudDraws.some((d) => d.text.includes('ITU-R')),
+        false,
+        'narrow loudness meter omits long ITU-R title that collides at 220px',
+      );
+      assert.ok(
+        loudDraws.every((d) => d.x >= 0 && d.x <= 220),
+        'narrow loudness meter keeps every text coordinate inside 220px canvas',
+      );
+      lm.destroy();
+
+      // Cyberpunk compact slider: bright neon green fill must paint dark readable ink over filled region
+      overrideRect = { width: 200, height: 26 };
+      const cyberHost = dom.createElement('div');
+      cyberHost.clientWidth = 200;
+      cyberHost.clientHeight = 26;
+      applyTheme(cyberHost, 'cyberpunk');
+      loudDraws.length = 0;
+      const cyberSlider = mountCompactSlider(cyberHost, {
+        label: 'DRIVE',
+        min: 0,
+        max: 1,
+        value: 0.85,
+        palette: 'green',
+      });
+      cyberSlider.paint();
+      assert.ok(
+        loudDraws.some((d) => d.text === 'DRIVE' && d.fill === '#0b0e14'),
+        'compact slider must use dark high-contrast ink over bright cyberpunk neon fill',
+      );
+      cyberSlider.destroy();
+    } finally {
+      docRef.createElement = origCreate;
+    }
+
     const tabSlot = dom.createElement('div');
     const tabEvents = [];
     const tabs = mountTabs(tabSlot, {
