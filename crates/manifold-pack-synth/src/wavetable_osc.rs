@@ -201,8 +201,9 @@ fn real_ifft_1024(
     spec_im: &[f32; TABLE_SIZE / 2],
     z_re: &mut [f32; TABLE_SIZE / 2],
     z_im: &mut [f32; TABLE_SIZE / 2],
-    out: &mut [f32; TABLE_SIZE],
+    out: &mut [f32],
 ) -> f32 {
+    debug_assert!(out.len() >= TABLE_SIZE);
     const HALF: usize = TABLE_SIZE / 2;
     let plan = real_ifft_plan();
     z_re[0] = 0.0;
@@ -591,7 +592,7 @@ impl OscDecimator4x {
 /// spectral morphing needs zero forward FFTs in `process`).
 #[derive(Clone)]
 struct MipFrame {
-    mips: [[f32; TABLE_SIZE]; NUM_MIPS],
+    mips: [[f32; TABLE_SIZE + 1]; NUM_MIPS],
     spec_re: [f32; TABLE_SIZE / 2],
     spec_im: [f32; TABLE_SIZE / 2],
     mip0_peak: f32,
@@ -601,7 +602,7 @@ impl MipFrame {
     /// Build 8 bandlimited octave mipmaps from positive-frequency harmonic spectra
     /// `spec_re[1..512]`, `spec_im[1..512]` (where `k` is harmonic number, DC omitted).
     fn from_harmonics(harm_re: &[f32; TABLE_SIZE / 2], harm_im: &[f32; TABLE_SIZE / 2]) -> Self {
-        let mut mips = [[0.0f32; TABLE_SIZE]; NUM_MIPS];
+        let mut mips = [[0.0f32; TABLE_SIZE + 1]; NUM_MIPS];
         let mut spec_re = [0.0f32; TABLE_SIZE / 2];
         let mut spec_im = [0.0f32; TABLE_SIZE / 2];
         // First synthesize mip 0 to measure its peak so every mip shares consistent loudness
@@ -651,6 +652,7 @@ impl MipFrame {
                     mip0_peak = mip0_peak.max(s.abs());
                 }
             }
+            dst[TABLE_SIZE] = dst[0];
         }
         Self {
             mips,
@@ -668,7 +670,7 @@ impl MipFrame {
         let src_len = samples.len();
         if src_len < 2 {
             return Self {
-                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                mips: [[0.0f32; TABLE_SIZE + 1]; NUM_MIPS],
                 spec_re: [0.0f32; TABLE_SIZE / 2],
                 spec_im: [0.0f32; TABLE_SIZE / 2],
                 mip0_peak: 0.0,
@@ -680,7 +682,7 @@ impl MipFrame {
             .fold(0.0f32, |acc, &v| acc.max(v.abs()));
         if src_peak <= 0.0 {
             return Self {
-                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                mips: [[0.0f32; TABLE_SIZE + 1]; NUM_MIPS],
                 spec_re: [0.0f32; TABLE_SIZE / 2],
                 spec_im: [0.0f32; TABLE_SIZE / 2],
                 mip0_peak: 0.0,
@@ -733,7 +735,7 @@ impl MipFrame {
         // amplifying floating-point FFT roundoff dust up to unity.
         if max_bin < src_peak * (TABLE_SIZE as f32) * 1e-4 {
             return Self {
-                mips: [[0.0f32; TABLE_SIZE]; NUM_MIPS],
+                mips: [[0.0f32; TABLE_SIZE + 1]; NUM_MIPS],
                 spec_re: [0.0f32; TABLE_SIZE / 2],
                 spec_im: [0.0f32; TABLE_SIZE / 2],
                 mip0_peak: 0.0,
@@ -750,7 +752,7 @@ impl MipFrame {
         let i0 = idx & TABLE_MASK;
         let t = &self.mips[mip];
         let y0 = t[i0];
-        let y1 = t[(i0 + 1) & TABLE_MASK];
+        let y1 = t[i0 + 1];
         y0 + (y1 - y0) * frac
     }
 
@@ -763,6 +765,46 @@ impl MipFrame {
             let s1 = self.sample_mip_linear(m1, phase);
             s0 + (s1 - s0) * mfrac
         }
+    }
+
+    /// 4-wide SIMD linear mipmap lookup + optional per-voice dual-mip crossfade.
+    #[inline(always)]
+    fn sample_precomputed_x4(
+        &self,
+        idx: [usize; 4],
+        frac: Simd4,
+        m0: &[usize],
+        m1: &[usize],
+        mfrac: &[f32],
+    ) -> Simd4 {
+        let t0 = &self.mips[m0[0]];
+        let t1 = &self.mips[m0[1]];
+        let t2 = &self.mips[m0[2]];
+        let t3 = &self.mips[m0[3]];
+        let y0_a = Simd4::new(t0[idx[0]], t1[idx[1]], t2[idx[2]], t3[idx[3]]);
+        let y1_a = Simd4::new(
+            t0[idx[0] + 1],
+            t1[idx[1] + 1],
+            t2[idx[2] + 1],
+            t3[idx[3] + 1],
+        );
+        let s0 = (y1_a - y0_a).mul_add(frac, y0_a);
+        if m0[0] == m1[0] && m0[1] == m1[1] && m0[2] == m1[2] && m0[3] == m1[3] {
+            return s0;
+        }
+        let u0 = &self.mips[m1[0]];
+        let u1 = &self.mips[m1[1]];
+        let u2 = &self.mips[m1[2]];
+        let u3 = &self.mips[m1[3]];
+        let y0_b = Simd4::new(u0[idx[0]], u1[idx[1]], u2[idx[2]], u3[idx[3]]);
+        let y1_b = Simd4::new(
+            u0[idx[0] + 1],
+            u1[idx[1] + 1],
+            u2[idx[2] + 1],
+            u3[idx[3] + 1],
+        );
+        let s1 = (y1_b - y0_b).mul_add(frac, y0_b);
+        (s1 - s0).mul_add(Simd4::load_slice(mfrac), s0)
     }
 }
 
@@ -1144,60 +1186,6 @@ fn apply_warp_voices(
     }
 }
 
-#[inline(always)]
-fn dot_stereo(
-    samples: &[f32; MAX_UNISON],
-    gain_l: &[f32; MAX_UNISON],
-    gain_r: &[f32; MAX_UNISON],
-    unison: usize,
-) -> (f32, f32) {
-    if unison == 1 {
-        let s = samples[0];
-        return (s * gain_l[0], s * gain_r[0]);
-    }
-    let mut acc_l = Simd4::zero();
-    let mut acc_r = Simd4::zero();
-    let mut v = 0;
-    while v + 4 <= unison {
-        let s = Simd4::load_slice(&samples[v..]);
-        let gl = Simd4::load_slice(&gain_l[v..]);
-        let gr = Simd4::load_slice(&gain_r[v..]);
-        acc_l = s.mul_add(gl, acc_l);
-        acc_r = s.mul_add(gr, acc_r);
-        v += 4;
-    }
-    let mut sum_l = acc_l.hsum();
-    let mut sum_r = acc_r.hsum();
-    while v < unison {
-        let s = samples[v];
-        sum_l += s * gain_l[v];
-        sum_r += s * gain_r[v];
-        v += 1;
-    }
-    (sum_l, sum_r)
-}
-
-#[inline(always)]
-fn dot_mono(samples: &[f32; MAX_UNISON], gain: &[f32; MAX_UNISON], unison: usize) -> f32 {
-    if unison == 1 {
-        return samples[0] * gain[0];
-    }
-    let mut acc = Simd4::zero();
-    let mut v = 0;
-    while v + 4 <= unison {
-        let s = Simd4::load_slice(&samples[v..]);
-        let g = Simd4::load_slice(&gain[v..]);
-        acc = s.mul_add(g, acc);
-        v += 4;
-    }
-    let mut sum = acc.hsum();
-    while v < unison {
-        sum += samples[v] * gain[v];
-        v += 1;
-    }
-    sum
-}
-
 /// Peak phase-slope factor for bandlimited mipmap selection under phase warp.
 #[inline]
 fn warp_slope_stretch(warp_mode: usize, warp: f32) -> f32 {
@@ -1416,15 +1404,227 @@ fn deterministic_bin_hash(k: usize) -> f32 {
     (x & 0x00FF_FFFF) as f32 / 16_777_215.0
 }
 
+/// Advance 4 `f64` voice phases in-place with branchless `[0, 1)` wrap (using
+/// 2× `f64x2` SIMD on `x86_64` SSE2 and `wasm32 +simd128`) and return the
+/// pre-advance 4 phases demoted to `Simd4` (`f32x4`).
 #[inline(always)]
-fn sample_table_linear(table: &[f32; TABLE_SIZE], phase: f32) -> f32 {
+fn advance_phases_4(phases: &mut [f64], inc: &[f64]) -> Simd4 {
+    debug_assert!(phases.len() >= 4 && inc.len() >= 4);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            f32x4_demote_f64x2_zero, f64x2_add, f64x2_ge, f64x2_splat, f64x2_sub, i32x4_shuffle,
+            v128, v128_and, v128_load, v128_store,
+        };
+        let mut out = [0.0f32; 4];
+        unsafe {
+            let p01 = v128_load(phases.as_ptr().cast::<v128>());
+            let p23 = v128_load(phases.as_ptr().add(2).cast::<v128>());
+            let i01 = v128_load(inc.as_ptr().cast::<v128>());
+            let i23 = v128_load(inc.as_ptr().add(2).cast::<v128>());
+            let f01 = f32x4_demote_f64x2_zero(p01);
+            let f23 = f32x4_demote_f64x2_zero(p23);
+            let pf = i32x4_shuffle::<0, 1, 4, 5>(f01, f23);
+            v128_store(out.as_mut_ptr().cast::<v128>(), pf);
+            let one = f64x2_splat(1.0);
+            let n01 = f64x2_add(p01, i01);
+            let n23 = f64x2_add(p23, i23);
+            let w01 = f64x2_sub(n01, v128_and(f64x2_ge(n01, one), one));
+            let w23 = f64x2_sub(n23, v128_and(f64x2_ge(n23, one), one));
+            v128_store(phases.as_mut_ptr().cast::<v128>(), w01);
+            v128_store(phases.as_mut_ptr().add(2).cast::<v128>(), w23);
+        }
+        Simd4::load(&out)
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::{
+            _mm_add_pd, _mm_and_pd, _mm_cmpge_pd, _mm_cvtpd_ps, _mm_loadu_pd, _mm_movelh_ps,
+            _mm_set1_pd, _mm_storeu_pd, _mm_storeu_ps, _mm_sub_pd,
+        };
+        let mut out = [0.0f32; 4];
+        unsafe {
+            let p01 = _mm_loadu_pd(phases.as_ptr());
+            let p23 = _mm_loadu_pd(phases.as_ptr().add(2));
+            let i01 = _mm_loadu_pd(inc.as_ptr());
+            let i23 = _mm_loadu_pd(inc.as_ptr().add(2));
+            let f01 = _mm_cvtpd_ps(p01);
+            let f23 = _mm_cvtpd_ps(p23);
+            let pf = _mm_movelh_ps(f01, f23);
+            _mm_storeu_ps(out.as_mut_ptr(), pf);
+            let one = _mm_set1_pd(1.0);
+            let n01 = _mm_add_pd(p01, i01);
+            let n23 = _mm_add_pd(p23, i23);
+            let w01 = _mm_sub_pd(n01, _mm_and_pd(_mm_cmpge_pd(n01, one), one));
+            let w23 = _mm_sub_pd(n23, _mm_and_pd(_mm_cmpge_pd(n23, one), one));
+            _mm_storeu_pd(phases.as_mut_ptr(), w01);
+            _mm_storeu_pd(phases.as_mut_ptr().add(2), w23);
+        }
+        Simd4::load(&out)
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    )))]
+    {
+        let p0 = phases[0];
+        let p1 = phases[1];
+        let p2 = phases[2];
+        let p3 = phases[3];
+        let n0 = p0 + inc[0];
+        let n1 = p1 + inc[1];
+        let n2 = p2 + inc[2];
+        let n3 = p3 + inc[3];
+        phases[0] = if n0 >= 1.0 { n0 - 1.0 } else { n0 };
+        phases[1] = if n1 >= 1.0 { n1 - 1.0 } else { n1 };
+        phases[2] = if n2 >= 1.0 { n2 - 1.0 } else { n2 };
+        phases[3] = if n3 >= 1.0 { n3 - 1.0 } else { n3 };
+        Simd4::new(p0 as f32, p1 as f32, p2 as f32, p3 as f32)
+    }
+}
+
+/// Branchless 4-lane phase wrap into `[0, 1)`: `p - floor(p)` via `Simd4`.
+#[inline(always)]
+fn simd4_wrap_unit(p: Simd4) -> Simd4 {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{f32x4_floor, f32x4_sub, v128, v128_load, v128_store};
+        let mut buf = p.to_array();
+        unsafe {
+            let v = v128_load(buf.as_ptr().cast::<v128>());
+            let wrapped = f32x4_sub(v, f32x4_floor(v));
+            v128_store(buf.as_mut_ptr().cast::<v128>(), wrapped);
+        }
+        Simd4::load(&buf)
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::{
+            _mm_and_ps, _mm_cmplt_ps, _mm_cvtepi32_ps, _mm_cvttps_epi32, _mm_loadu_ps, _mm_set1_ps,
+            _mm_storeu_ps, _mm_sub_ps,
+        };
+        let mut buf = p.to_array();
+        unsafe {
+            let v = _mm_loadu_ps(buf.as_ptr());
+            let trunc = _mm_cvtepi32_ps(_mm_cvttps_epi32(v));
+            let lt = _mm_cmplt_ps(v, trunc);
+            let flr = _mm_sub_ps(trunc, _mm_and_ps(lt, _mm_set1_ps(1.0)));
+            let wrapped = _mm_sub_ps(v, flr);
+            _mm_storeu_ps(buf.as_mut_ptr(), wrapped);
+        }
+        Simd4::load(&buf)
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    )))]
+    {
+        let a = p.to_array();
+        Simd4::new(
+            a[0] - a[0].floor(),
+            a[1] - a[1].floor(),
+            a[2] - a[2].floor(),
+            a[3] - a[3].floor(),
+        )
+    }
+}
+
+/// Convert 4 non-negative unit phases into `(masked_indices, frac)` in 4-wide SIMD.
+#[inline(always)]
+fn table_idx_frac_4(phases: Simd4) -> ([usize; 4], Simd4) {
+    let scaled = (phases * Simd4::splat(TABLE_SIZE as f32)).max(Simd4::zero());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            f32x4_convert_i32x4, f32x4_sub, i32x4_extract_lane, i32x4_splat, i32x4_trunc_sat_f32x4,
+            v128, v128_and, v128_load, v128_store,
+        };
+        let mut buf = scaled.to_array();
+        let idx = unsafe {
+            let v = v128_load(buf.as_ptr().cast::<v128>());
+            let iv = i32x4_trunc_sat_f32x4(v);
+            let frac = f32x4_sub(v, f32x4_convert_i32x4(iv));
+            v128_store(buf.as_mut_ptr().cast::<v128>(), frac);
+            let m = v128_and(iv, i32x4_splat(TABLE_MASK as i32));
+            [
+                i32x4_extract_lane::<0>(m) as usize,
+                i32x4_extract_lane::<1>(m) as usize,
+                i32x4_extract_lane::<2>(m) as usize,
+                i32x4_extract_lane::<3>(m) as usize,
+            ]
+        };
+        (idx, Simd4::load(&buf))
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::{
+            __m128i, _mm_and_si128, _mm_cvtepi32_ps, _mm_cvttps_epi32, _mm_loadu_ps,
+            _mm_set1_epi32, _mm_storeu_ps, _mm_storeu_si128, _mm_sub_ps,
+        };
+        let mut buf = scaled.to_array();
+        let mut raw_idx = [0u32; 4];
+        unsafe {
+            let v = _mm_loadu_ps(buf.as_ptr());
+            let iv = _mm_cvttps_epi32(v);
+            let frac = _mm_sub_ps(v, _mm_cvtepi32_ps(iv));
+            _mm_storeu_ps(buf.as_mut_ptr(), frac);
+            let m = _mm_and_si128(iv, _mm_set1_epi32(TABLE_MASK as i32));
+            _mm_storeu_si128(raw_idx.as_mut_ptr().cast::<__m128i>(), m);
+        }
+        (
+            [
+                raw_idx[0] as usize,
+                raw_idx[1] as usize,
+                raw_idx[2] as usize,
+                raw_idx[3] as usize,
+            ],
+            Simd4::load(&buf),
+        )
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    )))]
+    {
+        let a = scaled.to_array();
+        let u0 = a[0] as usize;
+        let u1 = a[1] as usize;
+        let u2 = a[2] as usize;
+        let u3 = a[3] as usize;
+        let frac = scaled - Simd4::new(u0 as f32, u1 as f32, u2 as f32, u3 as f32);
+        (
+            [
+                u0 & TABLE_MASK,
+                u1 & TABLE_MASK,
+                u2 & TABLE_MASK,
+                u3 & TABLE_MASK,
+            ],
+            frac,
+        )
+    }
+}
+
+#[inline(always)]
+fn sample_table_linear(table: &[f32; TABLE_SIZE + 1], phase: f32) -> f32 {
     let p = phase * TABLE_SIZE as f32;
     let idx = p as usize;
     let frac = p - (idx as f32);
     let i0 = idx & TABLE_MASK;
     let y0 = table[i0];
-    let y1 = table[(i0 + 1) & TABLE_MASK];
+    let y1 = table[i0 + 1];
     y0 + (y1 - y0) * frac
+}
+
+#[inline(always)]
+fn sample_table_linear_x4(table: &[f32; TABLE_SIZE + 1], idx: [usize; 4], frac: Simd4) -> Simd4 {
+    let y0 = Simd4::new(table[idx[0]], table[idx[1]], table[idx[2]], table[idx[3]]);
+    let y1 = Simd4::new(
+        table[idx[0] + 1],
+        table[idx[1] + 1],
+        table[idx[2] + 1],
+        table[idx[3] + 1],
+    );
+    (y1 - y0).mul_add(frac, y0)
 }
 
 /// Apply one of the 11 active spectral frame morphing modes (`1..=11`) from
@@ -1673,7 +1873,7 @@ fn apply_spectral_morph(
 
 /// Pre-allocated ping-pong spectral morph buffers (zero heap allocation in `process`).
 struct SpectralState {
-    tables: [[f32; TABLE_SIZE]; 2],
+    tables: [[f32; TABLE_SIZE + 1]; 2],
     active_buf: usize,
     xfade_rem: usize,
     xfade_total: usize,
@@ -1696,7 +1896,7 @@ struct SpectralState {
 impl SpectralState {
     fn new() -> Box<Self> {
         Box::new(Self {
-            tables: [[0.0; TABLE_SIZE]; 2],
+            tables: [[0.0; TABLE_SIZE + 1]; 2],
             active_buf: 0,
             xfade_rem: 0,
             xfade_total: 0,
@@ -1812,12 +2012,250 @@ pub struct WavetableOsc {
     cached_eco: bool,
 }
 
-/// Evaluate all `unison` voices for one (possibly oversampled) substep into `samples[..unison]`
-/// with `pm_active`, `warp_mode`, `use_spectral`, `f0 == f1`, and `uniform_mip` hoisted
-/// completely outside the voice loop.
+trait PhaseSource {
+    fn quad(&mut self, v: usize) -> Simd4;
+    fn scalar(&mut self, v: usize) -> f32;
+}
+
+struct AdvancePhases<'a> {
+    phases: &'a mut [f64; MAX_UNISON],
+    inc: &'a [f64; MAX_UNISON],
+}
+
+impl PhaseSource for AdvancePhases<'_> {
+    #[inline(always)]
+    fn quad(&mut self, v: usize) -> Simd4 {
+        advance_phases_4(&mut self.phases[v..], &self.inc[v..])
+    }
+
+    #[inline(always)]
+    fn scalar(&mut self, v: usize) -> f32 {
+        let ph = self.phases[v];
+        let next = ph + self.inc[v];
+        self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+        ph as f32
+    }
+}
+
+struct AdvancePhasesPm<'a> {
+    phases: &'a mut [f64; MAX_UNISON],
+    inc: &'a [f64; MAX_UNISON],
+    pm_sub: f32,
+    pm_v: Simd4,
+}
+
+impl PhaseSource for AdvancePhasesPm<'_> {
+    #[inline(always)]
+    fn quad(&mut self, v: usize) -> Simd4 {
+        simd4_wrap_unit(advance_phases_4(&mut self.phases[v..], &self.inc[v..]) + self.pm_v)
+    }
+
+    #[inline(always)]
+    fn scalar(&mut self, v: usize) -> f32 {
+        let ph = self.phases[v];
+        let next = ph + self.inc[v];
+        self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+        manifold_node::dsp_math::wrap_unit_f32(ph as f32 + self.pm_sub)
+    }
+}
+
+struct SlicePhases<'a>(&'a [f32; MAX_UNISON]);
+
+impl PhaseSource for SlicePhases<'_> {
+    #[inline(always)]
+    fn quad(&mut self, v: usize) -> Simd4 {
+        Simd4::load_slice(&self.0[v..])
+    }
+
+    #[inline(always)]
+    fn scalar(&mut self, v: usize) -> f32 {
+        self.0[v]
+    }
+}
+
+/// Accumulate `unison` voices in 4-wide `Simd4` quads (plus clean `unison % 4`
+/// scalar tail) directly into stereo `(sum_l, sum_r)` (or mono `(sum, 0.0)` when
+/// `SINGLE_CH` is true) with zero intermediate `samples` staging array.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn eval_substep_samples(
+fn accum_voices_from_phases<const SINGLE_CH: bool, P: PhaseSource>(
+    wt: &Wavetable,
+    spectral: &SpectralState,
+    use_spectral: bool,
+    spectral_mix: f32,
+    frame_count: usize,
+    frames_idx: (usize, usize, f32),
+    unison: usize,
+    voice_m0: &[usize; MAX_UNISON],
+    voice_m1: &[usize; MAX_UNISON],
+    voice_mfrac: &[f32; MAX_UNISON],
+    uniform_mip: bool,
+    gain_l: &[f32; MAX_UNISON],
+    gain_r: &[f32; MAX_UNISON],
+    win: Option<&[f32; MAX_UNISON]>,
+    mut phase_src: P,
+) -> (f32, f32) {
+    macro_rules! run_unison {
+        ($eval4:expr, $eval1:expr) => {{
+            let mut v = 0usize;
+            let mut sum_l = 0.0f32;
+            let mut sum_r = 0.0f32;
+            if unison >= 4 {
+                let mut acc_l = Simd4::zero();
+                let mut acc_r = Simd4::zero();
+                while v + 4 <= unison {
+                    let pf = phase_src.quad(v);
+                    let mut s: Simd4 = ($eval4)(v, pf);
+                    if let Some(w) = win {
+                        s = s * Simd4::load_slice(&w[v..]);
+                    }
+                    acc_l = s.mul_add(Simd4::load_slice(&gain_l[v..]), acc_l);
+                    if !SINGLE_CH {
+                        acc_r = s.mul_add(Simd4::load_slice(&gain_r[v..]), acc_r);
+                    }
+                    v += 4;
+                }
+                sum_l = acc_l.hsum();
+                if !SINGLE_CH {
+                    sum_r = acc_r.hsum();
+                }
+            }
+            while v < unison {
+                let pf = phase_src.scalar(v);
+                let mut s: f32 = ($eval1)(v, pf);
+                if let Some(w) = win {
+                    s *= w[v];
+                }
+                sum_l += s * gain_l[v];
+                if !SINGLE_CH {
+                    sum_r += s * gain_r[v];
+                }
+                v += 1;
+            }
+            (sum_l, sum_r)
+        }};
+    }
+
+    if use_spectral {
+        let cur = &spectral.tables[spectral.active_buf];
+        if spectral_mix >= 1.0 {
+            run_unison!(
+                |_v, pf| {
+                    let (idx, frac) = table_idx_frac_4(pf);
+                    sample_table_linear_x4(cur, idx, frac)
+                },
+                |_v, pf| sample_table_linear(cur, pf)
+            )
+        } else {
+            let prev = &spectral.tables[1 - spectral.active_buf];
+            let mix_v = Simd4::splat(spectral_mix);
+            run_unison!(
+                |_v, pf| {
+                    let (idx, frac) = table_idx_frac_4(pf);
+                    let s_cur = sample_table_linear_x4(cur, idx, frac);
+                    let s_prev = sample_table_linear_x4(prev, idx, frac);
+                    (s_cur - s_prev).mul_add(mix_v, s_prev)
+                },
+                |_v, pf| {
+                    let s_cur = sample_table_linear(cur, pf);
+                    let s_prev = sample_table_linear(prev, pf);
+                    s_prev + (s_cur - s_prev) * spectral_mix
+                }
+            )
+        }
+    } else if frame_count == 0 {
+        run_unison!(
+            |_v, pf: Simd4| {
+                let a = pf.to_array();
+                Simd4::new(
+                    (TAU * a[0]).sin(),
+                    (TAU * a[1]).sin(),
+                    (TAU * a[2]).sin(),
+                    (TAU * a[3]).sin(),
+                )
+            },
+            |_v, pf: f32| (TAU * pf).sin()
+        )
+    } else {
+        let (f0, f1, ffrac) = frames_idx;
+        if f0 == f1 {
+            let frame0 = &wt.frames[f0];
+            if uniform_mip {
+                let tbl = &frame0.mips[voice_m0[0]];
+                run_unison!(
+                    |_v, pf| {
+                        let (idx, frac) = table_idx_frac_4(pf);
+                        sample_table_linear_x4(tbl, idx, frac)
+                    },
+                    |_v, pf| sample_table_linear(tbl, pf)
+                )
+            } else {
+                run_unison!(
+                    |v, pf| {
+                        let (idx, frac) = table_idx_frac_4(pf);
+                        frame0.sample_precomputed_x4(
+                            idx,
+                            frac,
+                            &voice_m0[v..],
+                            &voice_m1[v..],
+                            &voice_mfrac[v..],
+                        )
+                    },
+                    |v, pf| frame0.sample_precomputed(pf, voice_m0[v], voice_m1[v], voice_mfrac[v])
+                )
+            }
+        } else {
+            let frame0 = &wt.frames[f0];
+            let frame1 = &wt.frames[f1];
+            let ffrac_v = Simd4::splat(ffrac);
+            if uniform_mip {
+                let m0 = voice_m0[0];
+                let tbl0 = &frame0.mips[m0];
+                let tbl1 = &frame1.mips[m0];
+                run_unison!(
+                    |_v, pf| {
+                        let (idx, frac) = table_idx_frac_4(pf);
+                        let s0 = sample_table_linear_x4(tbl0, idx, frac);
+                        let s1 = sample_table_linear_x4(tbl1, idx, frac);
+                        (s1 - s0).mul_add(ffrac_v, s0)
+                    },
+                    |_v, pf| {
+                        let s0 = sample_table_linear(tbl0, pf);
+                        let s1 = sample_table_linear(tbl1, pf);
+                        s0 + (s1 - s0) * ffrac
+                    }
+                )
+            } else {
+                run_unison!(
+                    |v, pf| {
+                        let (idx, frac) = table_idx_frac_4(pf);
+                        let m0 = &voice_m0[v..];
+                        let m1 = &voice_m1[v..];
+                        let mf = &voice_mfrac[v..];
+                        let s0 = frame0.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                        let s1 = frame1.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                        (s1 - s0).mul_add(ffrac_v, s0)
+                    },
+                    |v, pf| {
+                        let m0 = voice_m0[v];
+                        let m1 = voice_m1[v];
+                        let mf = voice_mfrac[v];
+                        let s0 = frame0.sample_precomputed(pf, m0, m1, mf);
+                        let s1 = frame1.sample_precomputed(pf, m0, m1, mf);
+                        s0 + (s1 - s0) * ffrac
+                    }
+                )
+            }
+        }
+    }
+}
+
+/// Evaluate and stereo/mono-accumulate all `unison` voices for one (possibly oversampled)
+/// substep using 4-wide `Simd4` across phase advance/wrap, table interpolation, dual-mip /
+/// dual-frame crossfade, windowing, and pan accumulation.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn eval_substep_accum<const SINGLE_CH: bool>(
     wt: &Wavetable,
     spectral: &SpectralState,
     use_spectral: bool,
@@ -1837,94 +2275,111 @@ fn eval_substep_samples(
     voice_m1: &[usize; MAX_UNISON],
     voice_mfrac: &[f32; MAX_UNISON],
     uniform_mip: bool,
-    samples: &mut [f32; MAX_UNISON],
-) {
-    let mut wp = [0.0f32; MAX_UNISON];
-    if pm_active {
-        for v in 0..unison {
-            let ph = phases[v];
-            wp[v] = manifold_node::dsp_math::wrap_unit_f32(ph as f32 + pm_sub);
-            let next = ph + voice_inc[v];
-            phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+    gain_l: &[f32; MAX_UNISON],
+    gain_r: &[f32; MAX_UNISON],
+) -> (f32, f32) {
+    let warp_active = warp_mode != 0 && warp_mode != WARP_MODE_AM && warp.abs() >= 1e-4;
+    if !warp_active {
+        if pm_active {
+            let phase_src = AdvancePhasesPm {
+                phases,
+                inc: voice_inc,
+                pm_sub,
+                pm_v: Simd4::splat(pm_sub),
+            };
+            accum_voices_from_phases::<SINGLE_CH, _>(
+                wt,
+                spectral,
+                use_spectral,
+                spectral_mix,
+                frame_count,
+                frames_idx,
+                unison,
+                voice_m0,
+                voice_m1,
+                voice_mfrac,
+                uniform_mip,
+                gain_l,
+                gain_r,
+                None,
+                phase_src,
+            )
+        } else {
+            let phase_src = AdvancePhases {
+                phases,
+                inc: voice_inc,
+            };
+            accum_voices_from_phases::<SINGLE_CH, _>(
+                wt,
+                spectral,
+                use_spectral,
+                spectral_mix,
+                frame_count,
+                frames_idx,
+                unison,
+                voice_m0,
+                voice_m1,
+                voice_mfrac,
+                uniform_mip,
+                gain_l,
+                gain_r,
+                None,
+                phase_src,
+            )
         }
     } else {
-        for v in 0..unison {
-            let ph = phases[v];
-            wp[v] = ph as f32;
-            let next = ph + voice_inc[v];
-            phases[v] = if next >= 1.0 { next - 1.0 } else { next };
-        }
-    }
-
-    let mut win = [1.0f32; MAX_UNISON];
-    let has_win = if warp_mode != 0 && warp_mode != WARP_MODE_AM && warp.abs() >= 1e-4 {
-        apply_warp_voices(warp_mode, warp, unison, voice_dt, eco, &mut wp, &mut win)
-    } else {
-        false
-    };
-
-    if use_spectral {
-        let cur = &spectral.tables[spectral.active_buf];
-        if spectral_mix >= 1.0 {
-            for v in 0..unison {
-                samples[v] = sample_table_linear(cur, wp[v]);
+        let mut wp = [0.0f32; MAX_UNISON];
+        let mut v = 0usize;
+        if pm_active {
+            let pm_v = Simd4::splat(pm_sub);
+            while v + 4 <= unison {
+                let pf =
+                    simd4_wrap_unit(advance_phases_4(&mut phases[v..], &voice_inc[v..]) + pm_v);
+                pf.store_slice(&mut wp[v..]);
+                v += 4;
+            }
+            while v < unison {
+                let ph = phases[v];
+                wp[v] = manifold_node::dsp_math::wrap_unit_f32(ph as f32 + pm_sub);
+                let next = ph + voice_inc[v];
+                phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                v += 1;
             }
         } else {
-            let prev = &spectral.tables[1 - spectral.active_buf];
-            for v in 0..unison {
-                let s_cur = sample_table_linear(cur, wp[v]);
-                let s_prev = sample_table_linear(prev, wp[v]);
-                samples[v] = s_prev + (s_cur - s_prev) * spectral_mix;
+            while v + 4 <= unison {
+                let pf = advance_phases_4(&mut phases[v..], &voice_inc[v..]);
+                pf.store_slice(&mut wp[v..]);
+                v += 4;
+            }
+            while v < unison {
+                let ph = phases[v];
+                wp[v] = ph as f32;
+                let next = ph + voice_inc[v];
+                phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                v += 1;
             }
         }
-    } else if frame_count == 0 {
-        for v in 0..unison {
-            samples[v] = (TAU * wp[v]).sin();
-        }
-    } else {
-        let (f0, f1, ffrac) = frames_idx;
-        if f0 == f1 {
-            let frame0 = &wt.frames[f0];
-            if uniform_mip {
-                let tbl = &frame0.mips[voice_m0[0]];
-                for v in 0..unison {
-                    samples[v] = sample_table_linear(tbl, wp[v]);
-                }
-            } else {
-                for v in 0..unison {
-                    samples[v] =
-                        frame0.sample_precomputed(wp[v], voice_m0[v], voice_m1[v], voice_mfrac[v]);
-                }
-            }
-        } else {
-            let frame0 = &wt.frames[f0];
-            let frame1 = &wt.frames[f1];
-            if uniform_mip {
-                let m0 = voice_m0[0];
-                let tbl0 = &frame0.mips[m0];
-                let tbl1 = &frame1.mips[m0];
-                for v in 0..unison {
-                    let s0 = sample_table_linear(tbl0, wp[v]);
-                    let s1 = sample_table_linear(tbl1, wp[v]);
-                    samples[v] = s0 + (s1 - s0) * ffrac;
-                }
-            } else {
-                for v in 0..unison {
-                    let m0 = voice_m0[v];
-                    let m1 = voice_m1[v];
-                    let mf = voice_mfrac[v];
-                    let s0 = frame0.sample_precomputed(wp[v], m0, m1, mf);
-                    let s1 = frame1.sample_precomputed(wp[v], m0, m1, mf);
-                    samples[v] = s0 + (s1 - s0) * ffrac;
-                }
-            }
-        }
-    }
 
-    if has_win {
-        for v in 0..unison {
-            samples[v] *= win[v];
-        }
+        let mut win = [1.0f32; MAX_UNISON];
+        let has_win = apply_warp_voices(warp_mode, warp, unison, voice_dt, eco, &mut wp, &mut win);
+        let win_opt = has_win.then_some(&win);
+        accum_voices_from_phases::<SINGLE_CH, _>(
+            wt,
+            spectral,
+            use_spectral,
+            spectral_mix,
+            frame_count,
+            frames_idx,
+            unison,
+            voice_m0,
+            voice_m1,
+            voice_mfrac,
+            uniform_mip,
+            gain_l,
+            gain_r,
+            win_opt,
+            SlicePhases(&wp),
+        )
     }
 }
 
@@ -2442,9 +2897,10 @@ impl WavetableOsc {
         };
 
         let dst = &mut sp.tables[next_buf];
-        for slot in dst.iter_mut() {
+        for slot in &mut dst[..TABLE_SIZE] {
             *slot = (*slot * scale).clamp(-2.5, 2.5);
         }
+        dst[TABLE_SIZE] = dst[0];
 
         if sp.valid {
             sp.active_buf = next_buf;
@@ -2559,8 +3015,6 @@ impl WavetableOsc {
         } else {
             1.0
         };
-        let mut samples = [0.0f32; MAX_UNISON];
-
         if new_os == 2 {
             // OscDecimator2x: 30 priming calls (60 2x-substeps) starting 31 substeps back
             // fill the full 59-tap half-band FIR and land phase at output_phase + 29*inc_2x
@@ -2573,7 +3027,7 @@ impl WavetableOsc {
             for _ in 0..30 {
                 let mut sub = [[0.0f32; 2]; 2];
                 for slot in &mut sub {
-                    eval_substep_samples(
+                    let (acc_l, acc_r) = eval_substep_accum::<false>(
                         wt,
                         &self.spectral,
                         use_spectral,
@@ -2593,10 +3047,9 @@ impl WavetableOsc {
                         &voice_m1,
                         &voice_mfrac,
                         uniform_mip,
-                        &mut samples,
+                        &self.voice_gain_l,
+                        &self.voice_gain_r,
                     );
-                    let (acc_l, acc_r) =
-                        dot_stereo(&samples, &self.voice_gain_l, &self.voice_gain_r, unison);
                     *slot = [acc_l * gain * am_l_gain, acc_r * gain * am_r_gain];
                 }
                 let _ = self.decimator2.process(sub);
@@ -2613,7 +3066,7 @@ impl WavetableOsc {
             for _ in 0..37 {
                 let mut sub = [[0.0f32; 2]; 4];
                 for slot in &mut sub {
-                    eval_substep_samples(
+                    let (acc_l, acc_r) = eval_substep_accum::<false>(
                         wt,
                         &self.spectral,
                         use_spectral,
@@ -2633,10 +3086,9 @@ impl WavetableOsc {
                         &voice_m1,
                         &voice_mfrac,
                         uniform_mip,
-                        &mut samples,
+                        &self.voice_gain_l,
+                        &self.voice_gain_r,
                     );
-                    let (acc_l, acc_r) =
-                        dot_stereo(&samples, &self.voice_gain_l, &self.voice_gain_r, unison);
                     *slot = [acc_l * gain * am_l_gain, acc_r * gain * am_r_gain];
                 }
                 let _ = self.decimator4.process(sub);
@@ -2971,104 +3423,359 @@ impl WavetableOsc {
         let mut frames_idx = resolve_frame_indices(frame_count, self.table_pos);
         let dc_r = self.dc_r;
 
-        // Eco (tier 2) hoisted 1x steady-state fast path: skips per-sample PM/AM/warp/spectral/ramp
-        // branches, avoids stack staging arrays, and reads a single bandlimited mip directly.
-        if eco
-            && os_factor == 1
+        // Hoisted 1x steady-state 4-wide SIMD fast path (applies to Studio, Live, and Eco):
+        // skips per-sample smoother/PM/AM/warp/spectral/ramp branches, eliminates staging
+        // arrays, and runs 4-wide Simd4 phase advance + table interp + dual-mip/frame xfade
+        // + stereo/mono pan accumulation directly into registers.
+        if os_factor == 1
             && !sample_smooth_needed
             && !use_spectral
             && self.ramp_rem == 0
             && frame_count > 0
-            && self.uniform_mip
         {
             self.prev_pm = 0.0;
             self.prev_am = [0.0, 0.0];
             let (f0, f1, ffrac) = frames_idx;
-            let m0 = self.voice_m0[0];
             let gain = self.level;
             let unison = eff_unison;
-            if f0 == f1 {
-                let tbl = &wt.frames[f0].mips[m0];
-                if SINGLE_CH {
-                    let gains = if ch == 0 {
-                        &self.voice_gain_l
+            let gains_ch = if SINGLE_CH && ch == 1 {
+                &self.voice_gain_r
+            } else {
+                &self.voice_gain_l
+            };
+
+            if self.uniform_mip {
+                let m0 = self.voice_m0[0];
+                if f0 == f1 {
+                    let tbl = &wt.frames[f0].mips[m0];
+                    if SINGLE_CH {
+                        let mut dc_x = self.dc_x[ch];
+                        let mut dc_y = self.dc_y[ch];
+                        if unison == 4 {
+                            let gv = Simd4::load_slice(&gains_ch[0..]);
+                            for slot in &mut out_l[..frames] {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[0..4], &self.voice_inc[0..4]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let s = sample_table_linear_x4(tbl, idx, frac);
+                                let d = (s * gv).hsum() * gain;
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
+                        } else {
+                            for slot in &mut out_l[..frames] {
+                                let mut v = 0usize;
+                                let mut acc = 0.0f32;
+                                if unison >= 4 {
+                                    let mut acc_v = Simd4::zero();
+                                    while v + 4 <= unison {
+                                        let pf = advance_phases_4(
+                                            &mut self.phases[v..],
+                                            &self.voice_inc[v..],
+                                        );
+                                        let (idx, frac) = table_idx_frac_4(pf);
+                                        let s = sample_table_linear_x4(tbl, idx, frac);
+                                        acc_v = s.mul_add(Simd4::load_slice(&gains_ch[v..]), acc_v);
+                                        v += 4;
+                                    }
+                                    acc = acc_v.hsum();
+                                }
+                                while v < unison {
+                                    let ph = self.phases[v];
+                                    let s = sample_table_linear(tbl, ph as f32);
+                                    let next = ph + self.voice_inc[v];
+                                    self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                                    acc += s * gains_ch[v];
+                                    v += 1;
+                                }
+                                let d = acc * gain;
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
+                        }
+                        self.dc_x[ch] = dc_x;
+                        self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(dc_y);
                     } else {
-                        &self.voice_gain_r
-                    };
-                    let mut dc_x = self.dc_x[ch];
-                    let mut dc_y = self.dc_y[ch];
-                    for slot in &mut out_l[..frames] {
-                        let mut acc = 0.0f32;
-                        for (v, &vg) in gains.iter().enumerate().take(unison) {
-                            let ph = self.phases[v];
-                            let s = sample_table_linear(tbl, ph as f32);
-                            let next = ph + self.voice_inc[v];
-                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
-                            acc += s * vg;
+                        let mut dc_xl = self.dc_x[0];
+                        let mut dc_xr = self.dc_x[1];
+                        let mut dc_yl = self.dc_y[0];
+                        let mut dc_yr = self.dc_y[1];
+                        if unison == 4 {
+                            let gl = Simd4::load_slice(&self.voice_gain_l[0..]);
+                            let gr = Simd4::load_slice(&self.voice_gain_r[0..]);
+                            for i in 0..frames {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[0..4], &self.voice_inc[0..4]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let s = sample_table_linear_x4(tbl, idx, frac);
+                                let dl = (s * gl).hsum() * gain;
+                                let dr = (s * gr).hsum() * gain;
+                                let yl = dl - dc_xl + dc_r * dc_yl;
+                                let yr = dr - dc_xr + dc_r * dc_yr;
+                                dc_xl = dl;
+                                dc_xr = dr;
+                                dc_yl = yl;
+                                dc_yr = yr;
+                                out_l[i] = yl;
+                                out_r[i] = yr;
+                            }
+                        } else {
+                            for i in 0..frames {
+                                let mut v = 0usize;
+                                let mut acc_l = 0.0f32;
+                                let mut acc_r = 0.0f32;
+                                if unison >= 4 {
+                                    let mut vl = Simd4::zero();
+                                    let mut vr = Simd4::zero();
+                                    while v + 4 <= unison {
+                                        let pf = advance_phases_4(
+                                            &mut self.phases[v..],
+                                            &self.voice_inc[v..],
+                                        );
+                                        let (idx, frac) = table_idx_frac_4(pf);
+                                        let s = sample_table_linear_x4(tbl, idx, frac);
+                                        vl = s.mul_add(
+                                            Simd4::load_slice(&self.voice_gain_l[v..]),
+                                            vl,
+                                        );
+                                        vr = s.mul_add(
+                                            Simd4::load_slice(&self.voice_gain_r[v..]),
+                                            vr,
+                                        );
+                                        v += 4;
+                                    }
+                                    acc_l = vl.hsum();
+                                    acc_r = vr.hsum();
+                                }
+                                while v < unison {
+                                    let ph = self.phases[v];
+                                    let s = sample_table_linear(tbl, ph as f32);
+                                    let next = ph + self.voice_inc[v];
+                                    self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                                    acc_l += s * self.voice_gain_l[v];
+                                    acc_r += s * self.voice_gain_r[v];
+                                    v += 1;
+                                }
+                                let dl = acc_l * gain;
+                                let dr = acc_r * gain;
+                                let yl = dl - dc_xl + dc_r * dc_yl;
+                                let yr = dr - dc_xr + dc_r * dc_yr;
+                                dc_xl = dl;
+                                dc_xr = dr;
+                                dc_yl = yl;
+                                dc_yr = yr;
+                                out_l[i] = yl;
+                                out_r[i] = yr;
+                            }
                         }
-                        let d = acc * gain;
-                        let y = d - dc_x + dc_r * dc_y;
-                        dc_x = d;
-                        dc_y = y;
-                        *slot = y;
+                        self.dc_x = [dc_xl, dc_xr];
+                        self.dc_y = [
+                            manifold_node::dsp_math::flush_denormal(dc_yl),
+                            manifold_node::dsp_math::flush_denormal(dc_yr),
+                        ];
                     }
-                    self.dc_x[ch] = dc_x;
-                    self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(dc_y);
                 } else {
-                    let mut dc_xl = self.dc_x[0];
-                    let mut dc_xr = self.dc_x[1];
-                    let mut dc_yl = self.dc_y[0];
-                    let mut dc_yr = self.dc_y[1];
-                    for i in 0..frames {
-                        let mut acc_l = 0.0f32;
-                        let mut acc_r = 0.0f32;
-                        for v in 0..unison {
-                            let ph = self.phases[v];
-                            let s = sample_table_linear(tbl, ph as f32);
-                            let next = ph + self.voice_inc[v];
-                            self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
-                            acc_l += s * self.voice_gain_l[v];
-                            acc_r += s * self.voice_gain_r[v];
+                    let tbl0 = &wt.frames[f0].mips[m0];
+                    let tbl1 = &wt.frames[f1].mips[m0];
+                    let ffrac_v = Simd4::splat(ffrac);
+                    if SINGLE_CH {
+                        let mut dc_x = self.dc_x[ch];
+                        let mut dc_y = self.dc_y[ch];
+                        if unison == 4 {
+                            let gv = Simd4::load_slice(&gains_ch[0..]);
+                            for slot in &mut out_l[..frames] {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[0..4], &self.voice_inc[0..4]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let s0 = sample_table_linear_x4(tbl0, idx, frac);
+                                let s1 = sample_table_linear_x4(tbl1, idx, frac);
+                                let s = (s1 - s0).mul_add(ffrac_v, s0);
+                                let d = (s * gv).hsum() * gain;
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
+                        } else {
+                            for slot in &mut out_l[..frames] {
+                                let mut v = 0usize;
+                                let mut acc = 0.0f32;
+                                if unison >= 4 {
+                                    let mut acc_v = Simd4::zero();
+                                    while v + 4 <= unison {
+                                        let pf = advance_phases_4(
+                                            &mut self.phases[v..],
+                                            &self.voice_inc[v..],
+                                        );
+                                        let (idx, frac) = table_idx_frac_4(pf);
+                                        let s0 = sample_table_linear_x4(tbl0, idx, frac);
+                                        let s1 = sample_table_linear_x4(tbl1, idx, frac);
+                                        let s = (s1 - s0).mul_add(ffrac_v, s0);
+                                        acc_v = s.mul_add(Simd4::load_slice(&gains_ch[v..]), acc_v);
+                                        v += 4;
+                                    }
+                                    acc = acc_v.hsum();
+                                }
+                                while v < unison {
+                                    let ph = self.phases[v];
+                                    let pf = ph as f32;
+                                    let s0 = sample_table_linear(tbl0, pf);
+                                    let s1 = sample_table_linear(tbl1, pf);
+                                    let s = s0 + (s1 - s0) * ffrac;
+                                    let next = ph + self.voice_inc[v];
+                                    self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                                    acc += s * gains_ch[v];
+                                    v += 1;
+                                }
+                                let d = acc * gain;
+                                let y = d - dc_x + dc_r * dc_y;
+                                dc_x = d;
+                                dc_y = y;
+                                *slot = y;
+                            }
                         }
-                        let dl = acc_l * gain;
-                        let dr = acc_r * gain;
-                        let yl = dl - dc_xl + dc_r * dc_yl;
-                        let yr = dr - dc_xr + dc_r * dc_yr;
-                        dc_xl = dl;
-                        dc_xr = dr;
-                        dc_yl = yl;
-                        dc_yr = yr;
-                        out_l[i] = yl;
-                        out_r[i] = yr;
+                        self.dc_x[ch] = dc_x;
+                        self.dc_y[ch] = manifold_node::dsp_math::flush_denormal(dc_y);
+                    } else {
+                        let mut dc_xl = self.dc_x[0];
+                        let mut dc_xr = self.dc_x[1];
+                        let mut dc_yl = self.dc_y[0];
+                        let mut dc_yr = self.dc_y[1];
+                        if unison == 4 {
+                            let gl = Simd4::load_slice(&self.voice_gain_l[0..]);
+                            let gr = Simd4::load_slice(&self.voice_gain_r[0..]);
+                            for i in 0..frames {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[0..4], &self.voice_inc[0..4]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let s0 = sample_table_linear_x4(tbl0, idx, frac);
+                                let s1 = sample_table_linear_x4(tbl1, idx, frac);
+                                let s = (s1 - s0).mul_add(ffrac_v, s0);
+                                let dl = (s * gl).hsum() * gain;
+                                let dr = (s * gr).hsum() * gain;
+                                let yl = dl - dc_xl + dc_r * dc_yl;
+                                let yr = dr - dc_xr + dc_r * dc_yr;
+                                dc_xl = dl;
+                                dc_xr = dr;
+                                dc_yl = yl;
+                                dc_yr = yr;
+                                out_l[i] = yl;
+                                out_r[i] = yr;
+                            }
+                        } else {
+                            for i in 0..frames {
+                                let mut v = 0usize;
+                                let mut acc_l = 0.0f32;
+                                let mut acc_r = 0.0f32;
+                                if unison >= 4 {
+                                    let mut vl = Simd4::zero();
+                                    let mut vr = Simd4::zero();
+                                    while v + 4 <= unison {
+                                        let pf = advance_phases_4(
+                                            &mut self.phases[v..],
+                                            &self.voice_inc[v..],
+                                        );
+                                        let (idx, frac) = table_idx_frac_4(pf);
+                                        let s0 = sample_table_linear_x4(tbl0, idx, frac);
+                                        let s1 = sample_table_linear_x4(tbl1, idx, frac);
+                                        let s = (s1 - s0).mul_add(ffrac_v, s0);
+                                        vl = s.mul_add(
+                                            Simd4::load_slice(&self.voice_gain_l[v..]),
+                                            vl,
+                                        );
+                                        vr = s.mul_add(
+                                            Simd4::load_slice(&self.voice_gain_r[v..]),
+                                            vr,
+                                        );
+                                        v += 4;
+                                    }
+                                    acc_l = vl.hsum();
+                                    acc_r = vr.hsum();
+                                }
+                                while v < unison {
+                                    let ph = self.phases[v];
+                                    let pf = ph as f32;
+                                    let s0 = sample_table_linear(tbl0, pf);
+                                    let s1 = sample_table_linear(tbl1, pf);
+                                    let s = s0 + (s1 - s0) * ffrac;
+                                    let next = ph + self.voice_inc[v];
+                                    self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+                                    acc_l += s * self.voice_gain_l[v];
+                                    acc_r += s * self.voice_gain_r[v];
+                                    v += 1;
+                                }
+                                let dl = acc_l * gain;
+                                let dr = acc_r * gain;
+                                let yl = dl - dc_xl + dc_r * dc_yl;
+                                let yr = dr - dc_xr + dc_r * dc_yr;
+                                dc_xl = dl;
+                                dc_xr = dr;
+                                dc_yl = yl;
+                                dc_yr = yr;
+                                out_l[i] = yl;
+                                out_r[i] = yr;
+                            }
+                        }
+                        self.dc_x = [dc_xl, dc_xr];
+                        self.dc_y = [
+                            manifold_node::dsp_math::flush_denormal(dc_yl),
+                            manifold_node::dsp_math::flush_denormal(dc_yr),
+                        ];
                     }
-                    self.dc_x = [dc_xl, dc_xr];
-                    self.dc_y = [
-                        manifold_node::dsp_math::flush_denormal(dc_yl),
-                        manifold_node::dsp_math::flush_denormal(dc_yr),
-                    ];
                 }
             } else {
-                let tbl0 = &wt.frames[f0].mips[m0];
-                let tbl1 = &wt.frames[f1].mips[m0];
+                // Non-uniform dual-mip 1x steady-state hoisted SIMD path (Studio/Live).
+                let frame0 = &wt.frames[f0];
+                let frame1 = &wt.frames[f1];
+                let ffrac_v = Simd4::splat(ffrac);
                 if SINGLE_CH {
-                    let gains = if ch == 0 {
-                        &self.voice_gain_l
-                    } else {
-                        &self.voice_gain_r
-                    };
                     let mut dc_x = self.dc_x[ch];
                     let mut dc_y = self.dc_y[ch];
                     for slot in &mut out_l[..frames] {
+                        let mut v = 0usize;
                         let mut acc = 0.0f32;
-                        for (v, &vg) in gains.iter().enumerate().take(unison) {
+                        if unison >= 4 {
+                            let mut acc_v = Simd4::zero();
+                            while v + 4 <= unison {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[v..], &self.voice_inc[v..]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let m0 = &self.voice_m0[v..];
+                                let m1 = &self.voice_m1[v..];
+                                let mf = &self.voice_mfrac[v..];
+                                let s = if f0 == f1 {
+                                    frame0.sample_precomputed_x4(idx, frac, m0, m1, mf)
+                                } else {
+                                    let s0 = frame0.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                                    let s1 = frame1.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                                    (s1 - s0).mul_add(ffrac_v, s0)
+                                };
+                                acc_v = s.mul_add(Simd4::load_slice(&gains_ch[v..]), acc_v);
+                                v += 4;
+                            }
+                            acc = acc_v.hsum();
+                        }
+                        while v < unison {
                             let ph = self.phases[v];
                             let pf = ph as f32;
-                            let s0 = sample_table_linear(tbl0, pf);
-                            let s1 = sample_table_linear(tbl1, pf);
-                            let s = s0 + (s1 - s0) * ffrac;
+                            let m0 = self.voice_m0[v];
+                            let m1 = self.voice_m1[v];
+                            let mf = self.voice_mfrac[v];
+                            let s = if f0 == f1 {
+                                frame0.sample_precomputed(pf, m0, m1, mf)
+                            } else {
+                                let s0 = frame0.sample_precomputed(pf, m0, m1, mf);
+                                let s1 = frame1.sample_precomputed(pf, m0, m1, mf);
+                                s0 + (s1 - s0) * ffrac
+                            };
                             let next = ph + self.voice_inc[v];
                             self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
-                            acc += s * vg;
+                            acc += s * gains_ch[v];
+                            v += 1;
                         }
                         let d = acc * gain;
                         let y = d - dc_x + dc_r * dc_y;
@@ -3084,18 +3791,51 @@ impl WavetableOsc {
                     let mut dc_yl = self.dc_y[0];
                     let mut dc_yr = self.dc_y[1];
                     for i in 0..frames {
+                        let mut v = 0usize;
                         let mut acc_l = 0.0f32;
                         let mut acc_r = 0.0f32;
-                        for v in 0..unison {
+                        if unison >= 4 {
+                            let mut vl = Simd4::zero();
+                            let mut vr = Simd4::zero();
+                            while v + 4 <= unison {
+                                let pf =
+                                    advance_phases_4(&mut self.phases[v..], &self.voice_inc[v..]);
+                                let (idx, frac) = table_idx_frac_4(pf);
+                                let m0 = &self.voice_m0[v..];
+                                let m1 = &self.voice_m1[v..];
+                                let mf = &self.voice_mfrac[v..];
+                                let s = if f0 == f1 {
+                                    frame0.sample_precomputed_x4(idx, frac, m0, m1, mf)
+                                } else {
+                                    let s0 = frame0.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                                    let s1 = frame1.sample_precomputed_x4(idx, frac, m0, m1, mf);
+                                    (s1 - s0).mul_add(ffrac_v, s0)
+                                };
+                                vl = s.mul_add(Simd4::load_slice(&self.voice_gain_l[v..]), vl);
+                                vr = s.mul_add(Simd4::load_slice(&self.voice_gain_r[v..]), vr);
+                                v += 4;
+                            }
+                            acc_l = vl.hsum();
+                            acc_r = vr.hsum();
+                        }
+                        while v < unison {
                             let ph = self.phases[v];
                             let pf = ph as f32;
-                            let s0 = sample_table_linear(tbl0, pf);
-                            let s1 = sample_table_linear(tbl1, pf);
-                            let s = s0 + (s1 - s0) * ffrac;
+                            let m0 = self.voice_m0[v];
+                            let m1 = self.voice_m1[v];
+                            let mf = self.voice_mfrac[v];
+                            let s = if f0 == f1 {
+                                frame0.sample_precomputed(pf, m0, m1, mf)
+                            } else {
+                                let s0 = frame0.sample_precomputed(pf, m0, m1, mf);
+                                let s1 = frame1.sample_precomputed(pf, m0, m1, mf);
+                                s0 + (s1 - s0) * ffrac
+                            };
                             let next = ph + self.voice_inc[v];
                             self.phases[v] = if next >= 1.0 { next - 1.0 } else { next };
                             acc_l += s * self.voice_gain_l[v];
                             acc_r += s * self.voice_gain_r[v];
+                            v += 1;
                         }
                         let dl = acc_l * gain;
                         let dr = acc_r * gain;
@@ -3117,8 +3857,6 @@ impl WavetableOsc {
             }
             return;
         }
-
-        let mut samples = [0.0f32; MAX_UNISON];
 
         for i in 0..frames {
             if sample_smooth_needed {
@@ -3224,28 +3962,6 @@ impl WavetableOsc {
 
             match os_factor {
                 1 => {
-                    eval_substep_samples(
-                        wt,
-                        &self.spectral,
-                        use_spectral,
-                        spectral_mix,
-                        frame_count,
-                        frames_idx,
-                        step_unison,
-                        0,
-                        0.0,
-                        false,
-                        0.0,
-                        eco,
-                        &mut self.phases,
-                        &self.voice_inc,
-                        &self.voice_dt,
-                        &self.voice_m0,
-                        &self.voice_m1,
-                        &self.voice_mfrac,
-                        self.uniform_mip,
-                        &mut samples,
-                    );
                     self.prev_pm = pm_mono;
                     self.prev_am = am_cur;
                     if SINGLE_CH {
@@ -3254,14 +3970,58 @@ impl WavetableOsc {
                         } else {
                             active_gain_r
                         };
-                        let d = dot_mono(&samples, gains, step_unison) * gain;
+                        let (acc, _) = eval_substep_accum::<true>(
+                            wt,
+                            &self.spectral,
+                            use_spectral,
+                            spectral_mix,
+                            frame_count,
+                            frames_idx,
+                            step_unison,
+                            0,
+                            0.0,
+                            false,
+                            0.0,
+                            eco,
+                            &mut self.phases,
+                            &self.voice_inc,
+                            &self.voice_dt,
+                            &self.voice_m0,
+                            &self.voice_m1,
+                            &self.voice_mfrac,
+                            self.uniform_mip,
+                            gains,
+                            gains,
+                        );
+                        let d = acc * gain;
                         let y = d - self.dc_x[ch] + dc_r * self.dc_y[ch];
                         self.dc_x[ch] = d;
                         self.dc_y[ch] = y;
                         out_l[i] = y;
                     } else {
-                        let (acc_l, acc_r) =
-                            dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
+                        let (acc_l, acc_r) = eval_substep_accum::<false>(
+                            wt,
+                            &self.spectral,
+                            use_spectral,
+                            spectral_mix,
+                            frame_count,
+                            frames_idx,
+                            step_unison,
+                            0,
+                            0.0,
+                            false,
+                            0.0,
+                            eco,
+                            &mut self.phases,
+                            &self.voice_inc,
+                            &self.voice_dt,
+                            &self.voice_m0,
+                            &self.voice_m1,
+                            &self.voice_mfrac,
+                            self.uniform_mip,
+                            active_gain_l,
+                            active_gain_r,
+                        );
                         let dl = acc_l * gain;
                         let dr = acc_r * gain;
                         let yl = dl - self.dc_x[0] + dc_r * self.dc_y[0];
@@ -3290,7 +4050,7 @@ impl WavetableOsc {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let frac = (step + 1) as f32 * 0.5;
                                 let pm_sub = pm_start + pm_delta * frac;
-                                eval_substep_samples(
+                                let (acc, _) = eval_substep_accum::<true>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3310,15 +4070,16 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    gains,
+                                    gains,
                                 );
                                 let m = am_mod_gain(self.warp, am_start[ch] + am_delta[ch] * frac);
-                                *slot = dot_mono(&samples, gains, step_unison) * gain * m;
+                                *slot = acc * gain * m;
                             }
                         } else {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.5);
-                                eval_substep_samples(
+                                let (acc, _) = eval_substep_accum::<true>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3338,9 +4099,10 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    gains,
+                                    gains,
                                 );
-                                *slot = dot_mono(&samples, gains, step_unison) * gain;
+                                *slot = acc * gain;
                             }
                         }
                         let d = if eco {
@@ -3358,7 +4120,7 @@ impl WavetableOsc {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let frac = (step + 1) as f32 * 0.5;
                                 let pm_sub = pm_start + pm_delta * frac;
-                                eval_substep_samples(
+                                let (acc_l, acc_r) = eval_substep_accum::<false>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3378,10 +4140,9 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    active_gain_l,
+                                    active_gain_r,
                                 );
-                                let (acc_l, acc_r) =
-                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 let ml = am_mod_gain(self.warp, am_start[0] + am_delta[0] * frac);
                                 let mr = am_mod_gain(self.warp, am_start[1] + am_delta[1] * frac);
                                 *slot = [acc_l * gain * ml, acc_r * gain * mr];
@@ -3389,7 +4150,7 @@ impl WavetableOsc {
                         } else {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.5);
-                                eval_substep_samples(
+                                let (acc_l, acc_r) = eval_substep_accum::<false>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3409,10 +4170,9 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    active_gain_l,
+                                    active_gain_r,
                                 );
-                                let (acc_l, acc_r) =
-                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 *slot = [acc_l * gain, acc_r * gain];
                             }
                         }
@@ -3447,7 +4207,7 @@ impl WavetableOsc {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let frac = (step + 1) as f32 * 0.25;
                                 let pm_sub = pm_start + pm_delta * frac;
-                                eval_substep_samples(
+                                let (acc, _) = eval_substep_accum::<true>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3467,15 +4227,16 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    gains,
+                                    gains,
                                 );
                                 let m = am_mod_gain(self.warp, am_start[ch] + am_delta[ch] * frac);
-                                *slot = dot_mono(&samples, gains, step_unison) * gain * m;
+                                *slot = acc * gain * m;
                             }
                         } else {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
-                                eval_substep_samples(
+                                let (acc, _) = eval_substep_accum::<true>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3495,9 +4256,10 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    gains,
+                                    gains,
                                 );
-                                *slot = dot_mono(&samples, gains, step_unison) * gain;
+                                *slot = acc * gain;
                             }
                         }
                         let d = if eco {
@@ -3515,7 +4277,7 @@ impl WavetableOsc {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let frac = (step + 1) as f32 * 0.25;
                                 let pm_sub = pm_start + pm_delta * frac;
-                                eval_substep_samples(
+                                let (acc_l, acc_r) = eval_substep_accum::<false>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3535,10 +4297,9 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    active_gain_l,
+                                    active_gain_r,
                                 );
-                                let (acc_l, acc_r) =
-                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 let ml = am_mod_gain(self.warp, am_start[0] + am_delta[0] * frac);
                                 let mr = am_mod_gain(self.warp, am_start[1] + am_delta[1] * frac);
                                 *slot = [acc_l * gain * ml, acc_r * gain * mr];
@@ -3546,7 +4307,7 @@ impl WavetableOsc {
                         } else {
                             for (step, slot) in sub.iter_mut().enumerate() {
                                 let pm_sub = pm_start + pm_delta * ((step + 1) as f32 * 0.25);
-                                eval_substep_samples(
+                                let (acc_l, acc_r) = eval_substep_accum::<false>(
                                     wt,
                                     &self.spectral,
                                     use_spectral,
@@ -3566,10 +4327,9 @@ impl WavetableOsc {
                                     &self.voice_m1,
                                     &self.voice_mfrac,
                                     self.uniform_mip,
-                                    &mut samples,
+                                    active_gain_l,
+                                    active_gain_r,
                                 );
-                                let (acc_l, acc_r) =
-                                    dot_stereo(&samples, active_gain_l, active_gain_r, step_unison);
                                 *slot = [acc_l * gain, acc_r * gain];
                             }
                         }
@@ -5341,5 +6101,376 @@ mod tests {
                 "{label}: click on Studio<->Eco switch (switch={switch_step:.4}, baseline={baseline_step:.4})"
             );
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scalar_reference_substep(
+        wt: &Wavetable,
+        frames_idx: (usize, usize, f32),
+        unison: usize,
+        warp_mode: usize,
+        warp: f32,
+        pm_active: bool,
+        pm_sub: f32,
+        eco: bool,
+        phases: &mut [f64; MAX_UNISON],
+        voice_inc: &[f64; MAX_UNISON],
+        voice_dt: &[f32; MAX_UNISON],
+        voice_m0: &[usize; MAX_UNISON],
+        voice_m1: &[usize; MAX_UNISON],
+        voice_mfrac: &[f32; MAX_UNISON],
+        gain_l: &[f32; MAX_UNISON],
+        gain_r: &[f32; MAX_UNISON],
+    ) -> (f32, f32) {
+        let mut wp = [0.0f32; MAX_UNISON];
+        for v in 0..unison {
+            let ph = phases[v];
+            wp[v] = if pm_active {
+                manifold_node::dsp_math::wrap_unit_f32(ph as f32 + pm_sub)
+            } else {
+                ph as f32
+            };
+            let next = ph + voice_inc[v];
+            phases[v] = if next >= 1.0 { next - 1.0 } else { next };
+        }
+        let mut win = [1.0f32; MAX_UNISON];
+        let has_win = if warp_mode != 0 && warp_mode != WARP_MODE_AM && warp.abs() >= 1e-4 {
+            apply_warp_voices(warp_mode, warp, unison, voice_dt, eco, &mut wp, &mut win)
+        } else {
+            false
+        };
+        let (f0, f1, ffrac) = frames_idx;
+        let frame0 = &wt.frames[f0];
+        let frame1 = &wt.frames[f1];
+        let mut sum_l = 0.0f32;
+        let mut sum_r = 0.0f32;
+        for v in 0..unison {
+            let mut s = if f0 == f1 {
+                frame0.sample_precomputed(wp[v], voice_m0[v], voice_m1[v], voice_mfrac[v])
+            } else {
+                let s0 = frame0.sample_precomputed(wp[v], voice_m0[v], voice_m1[v], voice_mfrac[v]);
+                let s1 = frame1.sample_precomputed(wp[v], voice_m0[v], voice_m1[v], voice_mfrac[v]);
+                s0 + (s1 - s0) * ffrac
+            };
+            if has_win {
+                s *= win[v];
+            }
+            sum_l += s * gain_l[v];
+            sum_r += s * gain_r[v];
+        }
+        (sum_l, sum_r)
+    }
+
+    #[test]
+    fn pc068_simd4_unison_parity_and_throughput() {
+        // 1. Branchless Simd4 wrap_unit matches scalar wrap_unit_f32 across negative & multi-wrap inputs.
+        for vals in [
+            [0.0f32, 0.25, 0.9999, 1.0],
+            [-0.25, -1.75, 1.35, 3.85],
+            [-3.0, -0.001, 2.5, 0.5],
+        ] {
+            let got = simd4_wrap_unit(Simd4::load(&vals)).to_array();
+            for k in 0..4 {
+                let exp = manifold_node::dsp_math::wrap_unit_f32(vals[k]);
+                assert!(
+                    (got[k] - exp).abs() < 1e-6,
+                    "simd4_wrap_unit({}) got {} expected {}",
+                    vals[k],
+                    got[k],
+                    exp
+                );
+            }
+        }
+
+        // 2. Exact scalar-vs-SIMD parity (< 1e-5) across 1, 3, 4, 7, 8, 12, 16 voices,
+        //    all 7 stack modes, all 11 warp modes, 1x/2x/4x OS, and Studio/Live/Eco.
+        let sr = 48_000.0f32;
+        let bank = builtin_bank();
+        let wt = &bank.tables[0];
+        let spectral = SpectralState::new();
+        let frames = 128usize;
+
+        for &unison in &[1usize, 3, 4, 7, 8, 12, 16] {
+            for stack in 0..NUM_UNISON_STACK_MODES {
+                for &tier in &[0u8, 1, 2] {
+                    let eff_u = match tier {
+                        1 => unison.min(8),
+                        2.. => unison.min(4),
+                        _ => unison,
+                    };
+                    let eco = tier >= 2;
+                    for &tpos in &[0.5f32, 0.37] {
+                        for &(warp_mode, warp, pm_idx) in &[
+                            (0usize, 0.0f32, 0.0f32),
+                            (1, 0.55, 0.0),
+                            (2, 0.5, 0.0),
+                            (3, 0.6, 0.0),
+                            (4, -0.45, 0.0),
+                            (5, 0.5, 0.0),
+                            (6, 0.5, 0.0),
+                            (7, 0.65, 0.0),
+                            (8, -0.5, 0.0),
+                            (9, 0.7, 0.0),
+                            (10, 0.6, 0.0),
+                            (0, 0.0, 0.6),
+                        ] {
+                            let mut init = DEFAULTS;
+                            init[0] = 0.0;
+                            init[1] = 330.0;
+                            init[2] = tpos;
+                            init[3] = warp_mode as f32;
+                            init[4] = warp;
+                            init[5] = unison as f32;
+                            init[6] = 32.0;
+                            init[7] = 0.85;
+                            init[8] = 0.6;
+                            init[9] = pm_idx;
+                            init[10] = 0.85;
+                            init[11] = 0.75;
+                            init[12] = stack as f32;
+
+                            let mut osc = WavetableOsc::new(sr, init);
+                            osc.set_quality_tier(tier);
+                            let expected_lat = match (warp_mode, warp.abs() > 1e-4, pm_idx > 0.25) {
+                                (2 | 6, true, _) | (_, _, true) => 18,
+                                (1 | 3 | 4 | 5 | 7 | 8 | 10, true, _) => 15,
+                                _ => 0,
+                            };
+
+                            // Run 1 block of WavetableOsc to populate caches & verify latency invariance.
+                            let pm_in = [0.25f32; 128];
+                            let pm_opt = (pm_idx > 0.0 || warp_mode == WARP_MODE_AM)
+                                .then_some([&pm_in[..], &pm_in[..]]);
+                            let (mut out_l, mut out_r) = ([0.0f32; 128], [0.0f32; 128]);
+                            osc.process_planar(pm_opt, [&mut out_l, &mut out_r]);
+                            if warp_mode != WARP_MODE_AM {
+                                assert_eq!(osc.latency_samples(), expected_lat);
+                            }
+                            assert!(out_l.iter().all(|x| x.is_finite()));
+                            assert!(out_r.iter().all(|x| x.is_finite()));
+
+                            // Compare scalar reference vs 4-wide SIMD substep & hoisted 1x path.
+                            let frames_idx = resolve_frame_indices(wt.frames.len(), tpos);
+                            let mut ph_scalar = osc.phases;
+                            let mut ph_simd = osc.phases;
+                            let mut max_diff = 0.0f32;
+                            let pm_active = pm_idx > 0.0 && warp_mode != WARP_MODE_AM;
+
+                            for s_idx in 0..frames {
+                                let pm_sub = if pm_active {
+                                    0.15 * (s_idx as f32 * 0.09).sin()
+                                } else {
+                                    0.0
+                                };
+                                let (sl, sr_v) = scalar_reference_substep(
+                                    wt,
+                                    frames_idx,
+                                    eff_u,
+                                    warp_mode,
+                                    warp,
+                                    pm_active,
+                                    pm_sub,
+                                    eco,
+                                    &mut ph_scalar,
+                                    &osc.voice_inc,
+                                    &osc.voice_dt,
+                                    &osc.voice_m0,
+                                    &osc.voice_m1,
+                                    &osc.voice_mfrac,
+                                    &osc.voice_gain_l,
+                                    &osc.voice_gain_r,
+                                );
+                                let (vl, vr) = eval_substep_accum::<false>(
+                                    wt,
+                                    &spectral,
+                                    false,
+                                    1.0,
+                                    wt.frames.len(),
+                                    frames_idx,
+                                    eff_u,
+                                    warp_mode,
+                                    warp,
+                                    pm_active,
+                                    pm_sub,
+                                    eco,
+                                    &mut ph_simd,
+                                    &osc.voice_inc,
+                                    &osc.voice_dt,
+                                    &osc.voice_m0,
+                                    &osc.voice_m1,
+                                    &osc.voice_mfrac,
+                                    osc.uniform_mip,
+                                    &osc.voice_gain_l,
+                                    &osc.voice_gain_r,
+                                );
+                                max_diff = max_diff.max((sl - vl).abs()).max((sr_v - vr).abs());
+                            }
+                            assert!(
+                                max_diff < 1e-5,
+                                "SIMD vs scalar mismatch (unison={unison}, stack={stack}, tier={tier}, tpos={tpos}, wm={warp_mode}, pm={pm_idx}): max_diff={max_diff}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Verify hoisted 1x fast path (Studio & Eco, uniform & non-uniform mip) matches scalar < 1e-5.
+        for &(tier, unison, tpos, freq) in &[
+            (0u8, 16usize, 0.37f32, 330.0f32),
+            (0, 7, 0.5, 440.0),
+            (1, 8, 0.37, 220.0),
+            (2, 4, 0.5, 330.0),
+            (2, 4, 0.37, 330.0),
+            (2, 3, 0.37, 330.0),
+        ] {
+            let mut init = DEFAULTS;
+            init[1] = freq;
+            init[2] = tpos;
+            init[5] = unison as f32;
+            init[6] = 35.0;
+            init[7] = 0.85;
+            init[8] = 0.5;
+            init[10] = 0.9;
+            let mut osc = WavetableOsc::new(sr, init);
+            osc.set_quality_tier(tier);
+            // Warm 1 sample so caches populate, then snapshot state and compare 256 frames.
+            let (mut w_l, mut w_r) = ([0.0f32; 1], [0.0f32; 1]);
+            osc.process_planar(None, [&mut w_l, &mut w_r]);
+
+            let mut ref_phases = osc.phases;
+            let mut ref_dc_x = osc.dc_x;
+            let mut ref_dc_y = osc.dc_y;
+            let dc_r = osc.dc_r;
+            let gain = osc.level;
+            let eff_u = osc.cached_unison;
+            let frames_idx = resolve_frame_indices(wt.frames.len(), tpos);
+            let mut ref_l = [0.0f32; 256];
+            let mut ref_r = [0.0f32; 256];
+            for i in 0..256 {
+                let (al, ar) = scalar_reference_substep(
+                    wt,
+                    frames_idx,
+                    eff_u,
+                    0,
+                    0.0,
+                    false,
+                    0.0,
+                    tier >= 2,
+                    &mut ref_phases,
+                    &osc.voice_inc,
+                    &osc.voice_dt,
+                    &osc.voice_m0,
+                    &osc.voice_m1,
+                    &osc.voice_mfrac,
+                    &osc.voice_gain_l,
+                    &osc.voice_gain_r,
+                );
+                let dl = al * gain;
+                let dr = ar * gain;
+                let yl = dl - ref_dc_x[0] + dc_r * ref_dc_y[0];
+                let yr = dr - ref_dc_x[1] + dc_r * ref_dc_y[1];
+                ref_dc_x = [dl, dr];
+                ref_dc_y = [yl, yr];
+                ref_l[i] = yl;
+                ref_r[i] = yr;
+            }
+            let (mut got_l, mut got_r) = ([0.0f32; 256], [0.0f32; 256]);
+            osc.process_planar(None, [&mut got_l, &mut got_r]);
+            let max_diff = ref_l
+                .iter()
+                .zip(got_l.iter())
+                .chain(ref_r.iter().zip(got_r.iter()))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff < 1e-5,
+                "Hoisted 1x path mismatch (tier={tier}, unison={unison}, tpos={tpos}): max_diff={max_diff}"
+            );
+        }
+
+        // 4. Measure and report scalar vs 4-wide SIMD ns/sample throughput for 16-voice Studio.
+        let mut init16 = DEFAULTS;
+        init16[1] = 220.0;
+        init16[2] = 0.37;
+        init16[5] = 16.0;
+        init16[6] = 30.0;
+        init16[7] = 0.85;
+        init16[10] = 0.9;
+        let mut osc_bench = WavetableOsc::new(sr, init16);
+        let (mut bl, mut br) = ([0.0f32; 128], [0.0f32; 128]);
+        osc_bench.process_planar(None, [&mut bl, &mut br]);
+        let frames_idx = resolve_frame_indices(wt.frames.len(), 0.37);
+        let iters = 32_768usize;
+
+        let mut ph_s = osc_bench.phases;
+        let t0 = std::time::Instant::now();
+        let mut sink_s = 0.0f32;
+        for _ in 0..iters {
+            let (l, r) = scalar_reference_substep(
+                wt,
+                frames_idx,
+                16,
+                0,
+                0.0,
+                false,
+                0.0,
+                false,
+                &mut ph_s,
+                &osc_bench.voice_inc,
+                &osc_bench.voice_dt,
+                &osc_bench.voice_m0,
+                &osc_bench.voice_m1,
+                &osc_bench.voice_mfrac,
+                &osc_bench.voice_gain_l,
+                &osc_bench.voice_gain_r,
+            );
+            sink_s += l + r;
+        }
+        let scalar_ns = t0.elapsed().as_nanos() as f64 / iters as f64;
+        std::hint::black_box(sink_s);
+
+        let mut ph_v = osc_bench.phases;
+        let t1 = std::time::Instant::now();
+        let mut sink_v = 0.0f32;
+        for _ in 0..iters {
+            let (l, r) = eval_substep_accum::<false>(
+                wt,
+                &spectral,
+                false,
+                1.0,
+                wt.frames.len(),
+                frames_idx,
+                16,
+                0,
+                0.0,
+                false,
+                0.0,
+                false,
+                &mut ph_v,
+                &osc_bench.voice_inc,
+                &osc_bench.voice_dt,
+                &osc_bench.voice_m0,
+                &osc_bench.voice_m1,
+                &osc_bench.voice_mfrac,
+                osc_bench.uniform_mip,
+                &osc_bench.voice_gain_l,
+                &osc_bench.voice_gain_r,
+            );
+            sink_v += l + r;
+        }
+        let simd_ns = t1.elapsed().as_nanos() as f64 / iters as f64;
+        std::hint::black_box(sink_v);
+
+        let t2 = std::time::Instant::now();
+        for _ in 0..(iters / 128) {
+            osc_bench.process_planar(None, [&mut bl, &mut br]);
+            std::hint::black_box(&bl);
+        }
+        let hoisted_ns = t2.elapsed().as_nanos() as f64 / iters as f64;
+        eprintln!(
+            "PC-068 wavetableOsc 16-voice dual-frame throughput: scalar={scalar_ns:.2} ns/sample, simd4_substep={simd_ns:.2} ns/sample, simd4_hoisted_1x={hoisted_ns:.2} ns/sample (speedup={:.2}x)",
+            scalar_ns / hoisted_ns.max(1e-9)
+        );
     }
 }

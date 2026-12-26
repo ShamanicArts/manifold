@@ -63,13 +63,99 @@ function createExternalNodeBridge() {
     }
   }
   function syncModF32(slot) {
-    const buf = slot.mod.memory.buffer;
+    const buf = slot.modMem.buffer;
     if (buf !== slot.modBuf) {
       slot.modBuf = buf;
       slot.modF32 = new Float32Array(buf);
       slot.modU32 = new Uint32Array(buf);
     }
     return slot.modF32;
+  }
+  function processSlot(slot, frames, inPtrsAddr, inPorts, outPtrsAddr, outPorts) {
+    const inBase = inPtrsAddr >>> 2;
+    const outBase = outPtrsAddr >>> 2;
+    const copier = slot.copier;
+    if (copier && slot.fastStereo && inPorts >= 1 && outPorts >= 1) {
+      const bytes = frames << 2;
+      const s0 = coreU32[inBase];
+      const s1 = coreU32[inBase + 1];
+      if (s0) copier.c01(slot.inB0, s0, bytes);
+      if (s1) copier.c01(slot.inB1, s1, bytes);
+      slot.fnProcess(slot.modHandle, frames);
+      syncCore();
+      const d0 = coreU32[outBase];
+      const d1 = coreU32[outBase + 1];
+      if (d0) copier.c10(d0, slot.outB0, bytes);
+      if (d1) copier.c10(d1, slot.outB1, bytes);
+      return;
+    }
+    const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
+    const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+    if (copier) {
+      for (let p = 0; p < inCount; p++) {
+        const kind = slot.inKind[p];
+        const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
+        const k0 = p * 2,
+          src0 = coreU32[inBase + k0],
+          dst0 = slot.inIdx[k0];
+        if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+        if (kind === 0) {
+          const k1 = k0 + 1,
+            src1 = coreU32[inBase + k1],
+            dst1 = slot.inIdx[k1];
+          if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+        }
+      }
+      slot.fnProcess(slot.modHandle, frames);
+      syncCore();
+      for (let p = 0; p < outCount; p++) {
+        const kind = slot.outKind[p];
+        const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
+        const k0 = p * 2,
+          dst0 = coreU32[outBase + k0],
+          src0 = slot.outIdx[k0];
+        if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
+        if (kind === 0) {
+          const k1 = k0 + 1,
+            dst1 = coreU32[outBase + k1],
+            src1 = slot.outIdx[k1];
+          if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
+        }
+      }
+      return;
+    }
+    const modF32 = syncModF32(slot);
+    for (let p = 0; p < inCount; p++) {
+      const kind = slot.inKind[p];
+      const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+      const k0 = p * 2,
+        src0 = coreU32[inBase + k0] >>> 2,
+        dst0 = slot.inIdx[k0];
+      if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
+      if (kind === 0) {
+        const k1 = k0 + 1,
+          src1 = coreU32[inBase + k1] >>> 2,
+          dst1 = slot.inIdx[k1];
+        if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+      }
+    }
+    slot.fnProcess(slot.modHandle, frames);
+    const modOutF32 = syncModF32(slot);
+    syncCore();
+    for (let p = 0; p < outCount; p++) {
+      const kind = slot.outKind[p];
+      const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+      const k0 = p * 2,
+        dst0 = coreU32[outBase + k0] >>> 2,
+        src0 = slot.outIdx[k0];
+      if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
+      if (kind === 0) {
+        const k1 = k0 + 1,
+          dst1 = coreU32[outBase + k1] >>> 2,
+          src1 = slot.outIdx[k1];
+        if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+      }
+    }
   }
   const imports = {
     manifold_ext: {
@@ -101,26 +187,72 @@ function createExternalNodeBridge() {
           outIdx = new Int32Array(outPorts * 2);
         const inKind = new Uint8Array(inPorts),
           outKind = new Uint8Array(outPorts);
+        const fnInPtr = mod.manifold_node_input_ptr;
+        const fnOutPtr = mod.manifold_node_output_ptr;
         for (let p = 0; p < inPorts; p++) {
           const sig = spec.inputs[p].signal;
           inKind[p] = sig === 'partials' ? 1 : sig === 'ambisonics' ? 2 : 0;
-          const p0 = mod.manifold_node_input_ptr(modHandle, p, 0);
+          const p0 = fnInPtr(modHandle, p, 0);
           inIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 = sig === 'audio' ? mod.manifold_node_input_ptr(modHandle, p, 1) : 0;
+          const p1 = sig === 'audio' ? fnInPtr(modHandle, p, 1) : 0;
           inIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
         for (let p = 0; p < outPorts; p++) {
           const sig = spec.outputs[p].signal;
           outKind[p] = sig === 'partials' ? 1 : sig === 'ambisonics' ? 2 : 0;
-          const p0 = mod.manifold_node_output_ptr(modHandle, p, 0);
+          const p0 = fnOutPtr(modHandle, p, 0);
           outIdx[p * 2] = p0 ? p0 >>> 2 : -1;
-          const p1 = sig === 'audio' ? mod.manifold_node_output_ptr(modHandle, p, 1) : 0;
+          const p1 = sig === 'audio' ? fnOutPtr(modHandle, p, 1) : 0;
           outIdx[p * 2 + 1] = p1 ? p1 >>> 2 : -1;
         }
+        const fastStereo =
+          inPorts === 1 &&
+          outPorts === 1 &&
+          inKind[0] === 0 &&
+          outKind[0] === 0 &&
+          inIdx[0] >= 0 &&
+          inIdx[1] >= 0 &&
+          outIdx[0] >= 0 &&
+          outIdx[1] >= 0;
         const slot = {
           mod,
+          modMem: mod.memory,
           modHandle,
           copier: makeMultiMemCopier(core?.memory, mod.memory),
+          fnProcess: mod.manifold_node_process,
+          fnSetParam: mod.manifold_node_set_parameter,
+          fnSetParamStereo:
+            typeof mod.manifold_node_set_parameter_stereo === 'function'
+              ? mod.manifold_node_set_parameter_stereo
+              : null,
+          fnParamTarget: mod.manifold_node_parameter_target,
+          fnSendEvent: mod.manifold_node_send_event,
+          fnDrainMidi:
+            typeof mod.manifold_node_drain_midi === 'function'
+              ? mod.manifold_node_drain_midi
+              : null,
+          fnMidiOutPtr:
+            typeof mod.manifold_node_midi_out_ptr === 'function'
+              ? mod.manifold_node_midi_out_ptr
+              : null,
+          fnMidiOutOffsetsPtr:
+            typeof mod.manifold_node_midi_out_offsets_ptr === 'function'
+              ? mod.manifold_node_midi_out_offsets_ptr
+              : null,
+          fnReset: mod.manifold_node_reset,
+          fnMeter: mod.manifold_node_meter,
+          fnLatency:
+            typeof mod.manifold_node_latency === 'function' ? mod.manifold_node_latency : null,
+          fnSetQualityTier:
+            typeof mod.manifold_node_set_quality_tier === 'function'
+              ? mod.manifold_node_set_quality_tier
+              : null,
+          fnSetTransport:
+            typeof mod.manifold_node_set_transport === 'function'
+              ? mod.manifold_node_set_transport
+              : null,
+          fnInPtr,
+          fnOutPtr,
           modBuf: mod.memory.buffer,
           modF32: new Float32Array(mod.memory.buffer),
           modU32: new Uint32Array(mod.memory.buffer),
@@ -130,6 +262,11 @@ function createExternalNodeBridge() {
           outKind,
           inPorts,
           outPorts,
+          fastStereo,
+          inB0: fastStereo ? inIdx[0] << 2 : 0,
+          inB1: fastStereo ? inIdx[1] << 2 : 0,
+          outB0: fastStereo ? outIdx[0] << 2 : 0,
+          outB1: fastStereo ? outIdx[1] << 2 : 0,
         };
         for (let i = 1; i < slots.length; i++) {
           if (slots[i] === null) {
@@ -150,111 +287,76 @@ function createExternalNodeBridge() {
         const slot = slots[handle];
         if (!slot || !core) return;
         syncCore();
-        const inBase = inPtrsAddr >>> 2;
-        const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
-        const outBase = outPtrsAddr >>> 2;
-        const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
-        const copier = slot.copier;
-        if (copier) {
-          for (let p = 0; p < inCount; p++) {
-            const kind = slot.inKind[p];
-            const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
-            const k0 = p * 2,
-              src0 = coreU32[inBase + k0],
-              dst0 = slot.inIdx[k0];
-            if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
-            if (kind === 0) {
-              const k1 = k0 + 1,
-                src1 = coreU32[inBase + k1],
-                dst1 = slot.inIdx[k1];
-              if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
-            }
-          }
-          slot.mod.manifold_node_process(slot.modHandle, frames);
-          syncCore();
-          for (let p = 0; p < outCount; p++) {
-            const kind = slot.outKind[p];
-            const bytes0 = (kind === 1 ? 131 : kind === 2 ? frames << 2 : frames) << 2;
-            const k0 = p * 2,
-              dst0 = coreU32[outBase + k0],
-              src0 = slot.outIdx[k0];
-            if (dst0 && src0 >= 0) copier.c10(dst0, src0 << 2, bytes0);
-            if (kind === 0) {
-              const k1 = k0 + 1,
-                dst1 = coreU32[outBase + k1],
-                src1 = slot.outIdx[k1];
-              if (dst1 && src1 >= 0) copier.c10(dst1, src1 << 2, frames << 2);
-            }
-          }
-          return;
-        }
-        const modF32 = syncModF32(slot);
-        for (let p = 0; p < inCount; p++) {
-          const kind = slot.inKind[p];
-          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-          const k0 = p * 2,
-            src0 = coreU32[inBase + k0] >>> 2,
-            dst0 = slot.inIdx[k0];
-          if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
-          if (kind === 0) {
-            const k1 = k0 + 1,
-              src1 = coreU32[inBase + k1] >>> 2,
-              dst1 = slot.inIdx[k1];
-            if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
-          }
-        }
-        slot.mod.manifold_node_process(slot.modHandle, frames);
-        const modOutF32 = syncModF32(slot);
+        processSlot(slot, frames, inPtrsAddr, inPorts, outPtrsAddr, outPorts);
+      },
+      ext_process_with_params(
+        handle,
+        frames,
+        inPtrsAddr,
+        inPorts,
+        outPtrsAddr,
+        outPorts,
+        paramBufPtr,
+        paramCount,
+      ) {
+        const slot = slots[handle];
+        if (!slot || !core) return;
         syncCore();
-        for (let p = 0; p < outCount; p++) {
-          const kind = slot.outKind[p];
-          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-          const k0 = p * 2,
-            dst0 = coreU32[outBase + k0] >>> 2,
-            src0 = slot.outIdx[k0];
-          if (dst0 && src0 >= 0) coreF32.set(modOutF32.subarray(src0, src0 + len), dst0);
-          if (kind === 0) {
-            const k1 = k0 + 1,
-              dst1 = coreU32[outBase + k1] >>> 2,
-              src1 = slot.outIdx[k1];
-            if (dst1 && src1 >= 0) coreF32.set(modOutF32.subarray(src1, src1 + frames), dst1);
+        if (paramCount > 0 && paramBufPtr) {
+          const base = paramBufPtr >>> 2;
+          const modHandle = slot.modHandle;
+          const fnMono = slot.fnSetParam;
+          const fnStereo = slot.fnSetParamStereo;
+          for (let i = 0; i < paramCount; i++) {
+            const off = base + (i << 2);
+            const id = coreU32[off];
+            const flags = coreU32[off + 1];
+            const left = coreF32[off + 2];
+            if (flags === 1) {
+              const right = coreF32[off + 3];
+              if (fnStereo) fnStereo(modHandle, id, left, right);
+              else fnMono(modHandle, id, 0.5 * (left + right));
+            } else {
+              fnMono(modHandle, id, left);
+            }
           }
         }
+        processSlot(slot, frames, inPtrsAddr, inPorts, outPtrsAddr, outPorts);
       },
       ext_set_parameter(handle, id, value) {
         const s = slots[handle];
-        return s ? s.mod.manifold_node_set_parameter(s.modHandle, id, value) : 0;
+        return s ? s.fnSetParam(s.modHandle, id, value) : 0;
       },
       ext_set_parameter_stereo(handle, id, left, right) {
         const s = slots[handle];
         if (!s) return 0;
-        if (typeof s.mod.manifold_node_set_parameter_stereo === 'function') {
-          return s.mod.manifold_node_set_parameter_stereo(s.modHandle, id, left, right);
+        if (s.fnSetParamStereo) {
+          return s.fnSetParamStereo(s.modHandle, id, left, right);
         }
-        return s.mod.manifold_node_set_parameter(s.modHandle, id, 0.5 * (left + right));
+        return s.fnSetParam(s.modHandle, id, 0.5 * (left + right));
       },
       ext_parameter_target(handle, id) {
         const s = slots[handle];
-        return s ? s.mod.manifold_node_parameter_target(s.modHandle, id) : Number.NaN;
+        return s ? s.fnParamTarget(s.modHandle, id) : Number.NaN;
       },
       ext_send_event(handle, kind, a, b, c, value) {
         const s = slots[handle];
-        if (s) s.mod.manifold_node_send_event(s.modHandle, kind, a, b, c, value);
+        if (s) s.fnSendEvent(s.modHandle, kind, a, b, c, value);
       },
       ext_drain_midi(handle, outPtr, maxEvents, offsetsPtr) {
         const s = slots[handle];
-        if (!s || !core || typeof s.mod.manifold_node_drain_midi !== 'function') return 0;
-        const count = s.mod.manifold_node_drain_midi(s.modHandle, maxEvents) >>> 0;
+        if (!s || !core || !s.fnDrainMidi) return 0;
+        const count = s.fnDrainMidi(s.modHandle, maxEvents) >>> 0;
         if (!count || count > maxEvents) return 0;
         syncCore();
         syncModF32(s);
         const modU32 = s.modU32;
-        const src = s.mod.manifold_node_midi_out_ptr() >>> 2;
+        const src = s.fnMidiOutPtr() >>> 2;
         const dst = outPtr >>> 2;
         const words = count * 6;
         for (let i = 0; i < words; i++) coreU32[dst + i] = modU32[src + i];
-        if (offsetsPtr && typeof s.mod.manifold_node_midi_out_offsets_ptr === 'function') {
-          const times = s.mod.manifold_node_midi_out_offsets_ptr() >>> 2;
+        if (offsetsPtr && s.fnMidiOutOffsetsPtr) {
+          const times = s.fnMidiOutOffsetsPtr() >>> 2;
           const offsets = offsetsPtr >>> 2;
           if (times && times + count <= modU32.length) {
             for (let i = 0; i < count; i++) coreU32[offsets + i] = modU32[times + i];
@@ -264,36 +366,26 @@ function createExternalNodeBridge() {
       },
       ext_reset(handle) {
         const s = slots[handle];
-        if (s) s.mod.manifold_node_reset(s.modHandle);
+        if (s) s.fnReset(s.modHandle);
       },
       ext_meter(handle, band) {
         const s = slots[handle];
-        return s ? s.mod.manifold_node_meter(s.modHandle, band) : Number.NaN;
+        return s ? s.fnMeter(s.modHandle, band) : Number.NaN;
       },
       ext_latency(handle) {
         const s = slots[handle];
-        return s && typeof s.mod.manifold_node_latency === 'function'
-          ? s.mod.manifold_node_latency(s.modHandle) >>> 0
-          : 0;
+        return s && s.fnLatency ? s.fnLatency(s.modHandle) >>> 0 : 0;
       },
       ext_set_quality_tier(handle, tier) {
         const s = slots[handle];
-        if (s && typeof s.mod.manifold_node_set_quality_tier === 'function') {
-          s.mod.manifold_node_set_quality_tier(tier >>> 0);
+        if (s && s.fnSetQualityTier) {
+          s.fnSetQualityTier(tier >>> 0);
         }
       },
       ext_set_transport(handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) {
         const s = slots[handle];
-        if (s && typeof s.mod.manifold_node_set_transport === 'function') {
-          s.mod.manifold_node_set_transport(
-            playing,
-            tempoBpm,
-            ppq,
-            barStart,
-            tsigNum,
-            tsigDen,
-            valid,
-          );
+        if (s && s.fnSetTransport) {
+          s.fnSetTransport(playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid);
         }
       },
       // Typed resource/command port: only reached between process blocks (sample uploads, commands).

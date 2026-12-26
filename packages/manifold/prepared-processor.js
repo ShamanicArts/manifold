@@ -144,7 +144,8 @@ class PreparedNodeModules {
     this.coreU32 = null;
     this.coreF32 = null;
     this.modules = [];
-    this.slots = new Map();
+    // Dense 1-based flat slot table (index 0 unused): zero Map hashing on hot audio path.
+    this.slotArray = [null];
   }
   bind(memory) {
     this.memory = memory;
@@ -164,7 +165,7 @@ class PreparedNodeModules {
     const exports = (inst.instance ?? inst).exports;
     if (exports.manifold_node_abi_version?.() !== 1)
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
-    this.modules[index] = { exports, buffer: null, f32: null, u8: null };
+    this.modules[index] = { exports, buffer: null, f32: null, u8: null, u32: null };
   }
   views(entry) {
     const buffer = entry.exports.memory.buffer;
@@ -178,8 +179,10 @@ class PreparedNodeModules {
   }
   /** Replay one compiler record into a fresh audio-owned node (off callback). */
   create(record) {
-    if (this.slots.has(record.handle))
-      throw new Error(`Duplicate node module handle ${record.handle}`);
+    const handle = record.handle >>> 0;
+    if (!handle) throw new Error(`Invalid node module handle ${record.handle}`);
+    if (handle < this.slotArray.length && this.slotArray[handle] !== null)
+      throw new Error(`Duplicate node module handle ${handle}`);
     const entry = this.modules[record.module];
     if (!entry) throw new Error(`Node module ${record.module} is not loaded on the audio owner`);
     // Bytes were encoded by the compiler: worklet scopes need not expose TextEncoder.
@@ -231,6 +234,8 @@ class PreparedNodeModules {
       }
     }
     // Audio ports stage two planes; control ports stage one (same as wasm-bridge.js).
+    const fnInPtr = mod.manifold_node_input_ptr;
+    const fnOutPtr = mod.manifold_node_output_ptr;
     const ports = (signals, pointer) => {
       const indices = new Int32Array(signals.length * 2);
       for (let port = 0; port < signals.length; port++)
@@ -243,8 +248,8 @@ class PreparedNodeModules {
     };
     const signalKind = (signals) =>
       Uint8Array.from(signals, (s) => (s === 'partials' ? 1 : s === 'ambisonics' ? 2 : 0));
-    const inIdx = ports(record.inputs, mod.manifold_node_input_ptr);
-    const outIdx = ports(record.outputs, mod.manifold_node_output_ptr);
+    const inIdx = ports(record.inputs, fnInPtr);
+    const outIdx = ports(record.outputs, fnOutPtr);
     const inKind = signalKind(record.inputs);
     const outKind = signalKind(record.outputs);
     const fastStereo =
@@ -256,11 +261,44 @@ class PreparedNodeModules {
       inIdx[1] >= 0 &&
       outIdx[0] >= 0 &&
       outIdx[1] >= 0;
-    this.slots.set(record.handle, {
+    while (this.slotArray.length <= handle) this.slotArray.push(null);
+    this.slotArray[handle] = {
       entry,
       mod,
+      modMem: mod.memory,
       local,
       copier: makeMultiMemCopier(this.memory, mod.memory),
+      fnProcess: mod.manifold_node_process,
+      fnSetParam: mod.manifold_node_set_parameter,
+      fnSetParamStereo:
+        typeof mod.manifold_node_set_parameter_stereo === 'function'
+          ? mod.manifold_node_set_parameter_stereo
+          : null,
+      fnParamTarget: mod.manifold_node_parameter_target,
+      fnSendEvent: mod.manifold_node_send_event,
+      fnDrainMidi:
+        typeof mod.manifold_node_drain_midi === 'function' ? mod.manifold_node_drain_midi : null,
+      fnMidiOutPtr:
+        typeof mod.manifold_node_midi_out_ptr === 'function'
+          ? mod.manifold_node_midi_out_ptr
+          : null,
+      fnMidiOutOffsetsPtr:
+        typeof mod.manifold_node_midi_out_offsets_ptr === 'function'
+          ? mod.manifold_node_midi_out_offsets_ptr
+          : null,
+      fnReset: mod.manifold_node_reset,
+      fnMeter: mod.manifold_node_meter,
+      fnLatency: typeof mod.manifold_node_latency === 'function' ? mod.manifold_node_latency : null,
+      fnSetQualityTier:
+        typeof mod.manifold_node_set_quality_tier === 'function'
+          ? mod.manifold_node_set_quality_tier
+          : null,
+      fnSetTransport:
+        typeof mod.manifold_node_set_transport === 'function'
+          ? mod.manifold_node_set_transport
+          : null,
+      fnInPtr,
+      fnOutPtr,
       inputs: record.inputs.length,
       outputs: record.outputs.length,
       inIdx,
@@ -272,118 +310,160 @@ class PreparedNodeModules {
       inB1: fastStereo ? inIdx[1] << 2 : 0,
       outB0: fastStereo ? outIdx[0] << 2 : 0,
       outB1: fastStereo ? outIdx[1] << 2 : 0,
-    });
+    };
   }
   release(handle) {
-    const slot = this.slots.get(handle);
+    const slot = this.slotArray[handle];
     if (!slot) return;
     slot.mod.manifold_node_destroy(slot.local);
-    this.slots.delete(handle);
+    this.slotArray[handle] = null;
+  }
+  processSlot(slot, frames, inPtrs, inPorts, outPtrs, outPorts) {
+    const addresses = this.coreU32;
+    const inBase = inPtrs >>> 2;
+    const outBase = outPtrs >>> 2;
+    const copier = slot.copier;
+    if (copier && slot.fastStereo && inPorts >= 1 && outPorts >= 1) {
+      const bytes = frames << 2;
+      const s0 = addresses[inBase];
+      const s1 = addresses[inBase + 1];
+      if (s0) copier.c01(slot.inB0, s0, bytes);
+      if (s1) copier.c01(slot.inB1, s1, bytes);
+      slot.fnProcess(slot.local, frames);
+      this.syncCore();
+      const outAddresses = this.coreU32;
+      const d0 = outAddresses[outBase];
+      const d1 = outAddresses[outBase + 1];
+      if (d0) copier.c10(d0, slot.outB0, bytes);
+      if (d1) copier.c10(d1, slot.outB1, bytes);
+      return;
+    }
+    const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
+    const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
+    if (copier) {
+      for (let index = 0; index < inCount * 2; index++) {
+        const source = addresses[inBase + index];
+        const target = slot.inIdx[index];
+        const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
+        const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+        if (source && target >= 0) copier.c01(target << 2, source, len << 2);
+      }
+      slot.fnProcess(slot.local, frames);
+      this.syncCore();
+      const outAddresses = this.coreU32;
+      for (let index = 0; index < outCount * 2; index++) {
+        const target = outAddresses[outBase + index];
+        const source = slot.outIdx[index];
+        const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
+        const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+        if (target && source >= 0) copier.c10(target, source << 2, len << 2);
+      }
+      return;
+    }
+    const entry = this.views(slot.entry);
+    const core = this.coreF32;
+    const local = entry.f32;
+    for (let index = 0; index < inCount * 2; index++) {
+      const source = addresses[inBase + index] >>> 2;
+      const target = slot.inIdx[index];
+      const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
+      const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+      if (source && target >= 0)
+        for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
+    }
+    slot.fnProcess(slot.local, frames);
+    this.syncCore();
+    const afterCore = this.coreF32;
+    const afterAddresses = this.coreU32;
+    const after = this.views(slot.entry).f32;
+    for (let index = 0; index < outCount * 2; index++) {
+      const target = afterAddresses[outBase + index] >>> 2;
+      const source = slot.outIdx[index];
+      const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
+      const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
+      if (target && source >= 0)
+        for (let frame = 0; frame < len; frame++) afterCore[target + frame] = after[source + frame];
+    }
   }
   imports() {
     return {
       ext_create: () => 0, // Graph construction belongs to the compiler Worker.
       ext_destroy: () => {}, // Retirement belongs to the compiler Worker.
       ext_process: (handle, frames, inPtrs, inPorts, outPtrs, outPorts) => {
-        const slot = this.slots.get(handle);
+        const slot = this.slotArray[handle];
         if (!slot) return;
         this.syncCore();
-        const addresses = this.coreU32;
-        const inBase = inPtrs >>> 2;
-        const outBase = outPtrs >>> 2;
-        const copier = slot.copier;
-        if (copier && slot.fastStereo && inPorts >= 1 && outPorts >= 1) {
-          const bytes = frames << 2;
-          const s0 = addresses[inBase];
-          const s1 = addresses[inBase + 1];
-          if (s0) copier.c01(slot.inB0, s0, bytes);
-          if (s1) copier.c01(slot.inB1, s1, bytes);
-          slot.mod.manifold_node_process(slot.local, frames);
-          this.syncCore();
-          const outAddresses = this.coreU32;
-          const d0 = outAddresses[outBase];
-          const d1 = outAddresses[outBase + 1];
-          if (d0) copier.c10(d0, slot.outB0, bytes);
-          if (d1) copier.c10(d1, slot.outB1, bytes);
-          return;
-        }
-        const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
-        const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
-        if (copier) {
-          for (let index = 0; index < inCount * 2; index++) {
-            const source = addresses[inBase + index];
-            const target = slot.inIdx[index];
-            const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
-            const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-            if (source && target >= 0) copier.c01(target << 2, source, len << 2);
+        this.processSlot(slot, frames, inPtrs, inPorts, outPtrs, outPorts);
+      },
+      ext_process_with_params: (
+        handle,
+        frames,
+        inPtrs,
+        inPorts,
+        outPtrs,
+        outPorts,
+        paramBufPtr,
+        paramCount,
+      ) => {
+        const slot = this.slotArray[handle];
+        if (!slot) return;
+        this.syncCore();
+        if (paramCount > 0 && paramBufPtr) {
+          const u32 = this.coreU32;
+          const f32 = this.coreF32;
+          const base = paramBufPtr >>> 2;
+          const local = slot.local;
+          const fnMono = slot.fnSetParam;
+          const fnStereo = slot.fnSetParamStereo;
+          for (let i = 0; i < paramCount; i++) {
+            const off = base + (i << 2);
+            const id = u32[off];
+            const flags = u32[off + 1];
+            const left = f32[off + 2];
+            if (flags === 1) {
+              const right = f32[off + 3];
+              if (fnStereo) fnStereo(local, id, left, right);
+              else fnMono(local, id, 0.5 * (left + right));
+            } else {
+              fnMono(local, id, left);
+            }
           }
-          slot.mod.manifold_node_process(slot.local, frames);
-          this.syncCore();
-          const outAddresses = this.coreU32;
-          for (let index = 0; index < outCount * 2; index++) {
-            const target = outAddresses[outBase + index];
-            const source = slot.outIdx[index];
-            const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
-            const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-            if (target && source >= 0) copier.c10(target, source << 2, len << 2);
-          }
-          return;
         }
-        const entry = this.views(slot.entry);
-        const core = this.coreF32;
-        const local = entry.f32;
-        for (let index = 0; index < inCount * 2; index++) {
-          const source = addresses[inBase + index] >>> 2;
-          const target = slot.inIdx[index];
-          const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
-          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-          if (source && target >= 0)
-            for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
-        }
-        slot.mod.manifold_node_process(slot.local, frames);
-        const after = this.views(slot.entry).f32;
-        for (let index = 0; index < outCount * 2; index++) {
-          const target = addresses[outBase + index] >>> 2;
-          const source = slot.outIdx[index];
-          const kind = (index & 1) === 0 ? slot.outKind[index >> 1] : 0;
-          const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-          if (target && source >= 0)
-            for (let frame = 0; frame < len; frame++) core[target + frame] = after[source + frame];
-        }
+        this.processSlot(slot, frames, inPtrs, inPorts, outPtrs, outPorts);
       },
       ext_set_parameter: (handle, id, value) => {
-        const slot = this.slots.get(handle);
-        return slot ? slot.mod.manifold_node_set_parameter(slot.local, id, value) : 0;
+        const slot = this.slotArray[handle];
+        return slot ? slot.fnSetParam(slot.local, id, value) : 0;
       },
       ext_set_parameter_stereo: (handle, id, left, right) => {
-        const slot = this.slots.get(handle);
+        const slot = this.slotArray[handle];
         if (!slot) return 0;
-        if (typeof slot.mod.manifold_node_set_parameter_stereo === 'function') {
-          return slot.mod.manifold_node_set_parameter_stereo(slot.local, id, left, right);
+        if (slot.fnSetParamStereo) {
+          return slot.fnSetParamStereo(slot.local, id, left, right);
         }
-        return slot.mod.manifold_node_set_parameter(slot.local, id, 0.5 * (left + right));
+        return slot.fnSetParam(slot.local, id, 0.5 * (left + right));
       },
       ext_parameter_target: (handle, id) => {
-        const slot = this.slots.get(handle);
-        return slot ? slot.mod.manifold_node_parameter_target(slot.local, id) : Number.NaN;
+        const slot = this.slotArray[handle];
+        return slot ? slot.fnParamTarget(slot.local, id) : Number.NaN;
       },
       ext_send_event: (handle, kind, a, b, c, value) => {
-        const slot = this.slots.get(handle);
-        if (slot) slot.mod.manifold_node_send_event(slot.local, kind, a, b, c, value);
+        const slot = this.slotArray[handle];
+        if (slot) slot.fnSendEvent(slot.local, kind, a, b, c, value);
       },
       ext_drain_midi: (handle, outPtr, maxEvents, offsetsPtr) => {
-        const slot = this.slots.get(handle);
-        if (!slot || typeof slot.mod.manifold_node_drain_midi !== 'function') return 0;
-        const count = slot.mod.manifold_node_drain_midi(slot.local, maxEvents) >>> 0;
+        const slot = this.slotArray[handle];
+        if (!slot || !slot.fnDrainMidi) return 0;
+        const count = slot.fnDrainMidi(slot.local, maxEvents) >>> 0;
         if (!count || count > maxEvents) return 0;
         this.syncCore();
         const modU32 = this.views(slot.entry).u32;
-        const src = slot.mod.manifold_node_midi_out_ptr() >>> 2;
+        const src = slot.fnMidiOutPtr() >>> 2;
         const dst = outPtr >>> 2;
         const words = count * 6;
         for (let i = 0; i < words; i++) this.coreU32[dst + i] = modU32[src + i];
-        if (offsetsPtr && typeof slot.mod.manifold_node_midi_out_offsets_ptr === 'function') {
-          const times = slot.mod.manifold_node_midi_out_offsets_ptr() >>> 2;
+        if (offsetsPtr && slot.fnMidiOutOffsetsPtr) {
+          const times = slot.fnMidiOutOffsetsPtr() >>> 2;
           const offsets = offsetsPtr >>> 2;
           if (times && times + count <= modU32.length) {
             for (let i = 0; i < count; i++) this.coreU32[offsets + i] = modU32[times + i];
@@ -392,47 +472,37 @@ class PreparedNodeModules {
         return count;
       },
       ext_reset: (handle) => {
-        const slot = this.slots.get(handle);
-        if (slot) slot.mod.manifold_node_reset(slot.local);
+        const slot = this.slotArray[handle];
+        if (slot) slot.fnReset(slot.local);
       },
       ext_meter: (handle, band) => {
-        const slot = this.slots.get(handle);
-        return slot ? slot.mod.manifold_node_meter(slot.local, band) : Number.NaN;
+        const slot = this.slotArray[handle];
+        return slot ? slot.fnMeter(slot.local, band) : Number.NaN;
       },
       ext_latency: (handle) => {
-        const slot = this.slots.get(handle);
-        return slot && typeof slot.mod.manifold_node_latency === 'function'
-          ? slot.mod.manifold_node_latency(slot.local) >>> 0
-          : 0;
+        const slot = this.slotArray[handle];
+        return slot && slot.fnLatency ? slot.fnLatency(slot.local) >>> 0 : 0;
       },
       ext_set_quality_tier: (handle, tier) => {
-        const slot = this.slots.get(handle);
-        if (slot && typeof slot.mod.manifold_node_set_quality_tier === 'function') {
-          slot.mod.manifold_node_set_quality_tier(tier >>> 0);
+        const slot = this.slotArray[handle];
+        if (slot && slot.fnSetQualityTier) {
+          slot.fnSetQualityTier(tier >>> 0);
         }
       },
       ext_set_transport: (handle, playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid) => {
-        const slot = this.slots.get(handle);
-        if (slot && typeof slot.mod.manifold_node_set_transport === 'function') {
-          slot.mod.manifold_node_set_transport(
-            playing,
-            tempoBpm,
-            ppq,
-            barStart,
-            tsigNum,
-            tsigDen,
-            valid,
-          );
+        const slot = this.slotArray[handle];
+        if (slot && slot.fnSetTransport) {
+          slot.fnSetTransport(playing, tempoBpm, ppq, barStart, tsigNum, tsigDen, valid);
         }
       },
       ext_receive_resource: (handle, slotId, kind, metaPtr, metaLen, dataPtr, dataLen) => {
-        const slot = this.slots.get(handle);
+        const slot = this.slotArray[handle];
         if (!slot || typeof slot.mod.manifold_node_receive_resource !== 'function') return 0;
         const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
         if (metaLen + dataLen && !dst) return 0;
         this.syncCore();
         if (metaLen + dataLen) {
-          const modF32 = new Float32Array(slot.mod.memory.buffer, dst, metaLen + dataLen);
+          const modF32 = new Float32Array(slot.modMem.buffer, dst, metaLen + dataLen);
           const mBase = metaPtr >>> 2;
           const dBase = dataPtr >>> 2;
           for (let i = 0; i < metaLen; i++) modF32[i] = this.coreF32[mBase + i];
@@ -441,13 +511,13 @@ class PreparedNodeModules {
         return slot.mod.manifold_node_receive_resource(slot.local, slotId, kind, metaLen, dataLen);
       },
       ext_apply_command: (handle, opcode, argsPtr, argsLen) => {
-        const slot = this.slots.get(handle);
+        const slot = this.slotArray[handle];
         if (!slot || typeof slot.mod.manifold_node_apply_command !== 'function') return 0;
         const dst = slot.mod.manifold_node_resource_buffer(argsLen);
         if (argsLen && !dst) return 0;
         this.syncCore();
         if (argsLen) {
-          const modF32 = new Float32Array(slot.mod.memory.buffer, dst, argsLen);
+          const modF32 = new Float32Array(slot.modMem.buffer, dst, argsLen);
           const aBase = argsPtr >>> 2;
           for (let i = 0; i < argsLen; i++) modF32[i] = this.coreF32[aBase + i];
         }
@@ -464,7 +534,7 @@ class PreparedNodeModules {
         dataCap,
         outLensPtr,
       ) => {
-        const slot = this.slots.get(handle);
+        const slot = this.slotArray[handle];
         if (!slot || typeof slot.mod.manifold_node_export_resource !== 'function') return 0;
         if (
           slot.mod.manifold_node_export_resource(
@@ -497,8 +567,8 @@ class PreparedNodeModules {
         return 1;
       },
       ext_transfer_state: (nextHandle, prevHandle, metaPtr, metaLen) => {
-        const nextSlot = this.slots.get(nextHandle);
-        const prevSlot = this.slots.get(prevHandle);
+        const nextSlot = this.slotArray[nextHandle];
+        const prevSlot = this.slotArray[prevHandle];
         if (
           !nextSlot ||
           !prevSlot ||
@@ -520,7 +590,10 @@ class PreparedNodeModules {
     };
   }
   close() {
-    for (const handle of [...this.slots.keys()]) this.release(handle);
+    for (let handle = 1; handle < this.slotArray.length; handle++) {
+      if (this.slotArray[handle]) this.release(handle);
+    }
+    this.slotArray.length = 1;
     this.modules = [];
   }
 }

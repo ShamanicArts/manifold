@@ -13,6 +13,40 @@ use manifold_core::events::EventKind;
 use manifold_core::graph::{GraphError, SignalKind};
 use manifold_core::node_abi::encode_event;
 use serde_json::Value;
+use std::cell::Cell;
+
+/// Maximum parameter updates buffered on a [`DynamicWasmNode`] before flushing
+/// in one batched `ext_process_with_params` FFI crossing (zero RT allocations).
+pub(crate) const MAX_BATCHED_PARAMS: usize = 32;
+
+/// Packed 16-byte parameter update record passed in core linear memory to
+/// `manifold_ext::ext_process_with_params`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct PendingParam {
+    pub(crate) id: u32,
+    /// `0` = mono (`left`), `1` = stereo (`left`, `right`).
+    pub(crate) flags: u32,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+}
+
+impl PendingParam {
+    const EMPTY: Self = Self {
+        id: 0,
+        flags: 0,
+        left: 0.0,
+        right: 0.0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct ParamSpecEntry {
+    id: u32,
+    min: f32,
+    max: f32,
+    discrete: bool,
+}
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "manifold_ext")]
@@ -33,6 +67,16 @@ unsafe extern "C" {
         in_ports: usize,
         out_ptrs: *const u32,
         out_ports: usize,
+    );
+    fn ext_process_with_params(
+        handle: u32,
+        frames: usize,
+        in_ptrs: *const u32,
+        in_ports: usize,
+        out_ptrs: *const u32,
+        out_ports: usize,
+        param_buf: *const PendingParam,
+        param_count: usize,
     );
     fn ext_set_parameter(handle: u32, id: u32, value: f32) -> u32;
     fn ext_set_parameter_stereo(handle: u32, id: u32, left: f32, right: f32) -> u32;
@@ -93,6 +137,7 @@ unsafe extern "C" {
 // and the AudioWorklet each provide their own bridge over the same handle space.
 #[cfg(not(target_arch = "wasm32"))]
 mod native_bridge {
+    use super::PendingParam;
     use manifold_core::node_abi::ModuleHost;
     #[cfg(test)]
     use std::cell::Cell;
@@ -102,6 +147,25 @@ mod native_bridge {
         pub(super) static NATIVE_HOST: RefCell<ModuleHost> = RefCell::new(ModuleHost::new());
         #[cfg(test)]
         pub(super) static QUALITY_TIER_CALLS: Cell<usize> = const { Cell::new(0) };
+        #[cfg(test)]
+        pub(super) static EXT_SET_PARAM_CALLS: Cell<usize> = const { Cell::new(0) };
+        #[cfg(test)]
+        pub(super) static EXT_SET_PARAM_STEREO_CALLS: Cell<usize> = const { Cell::new(0) };
+        #[cfg(test)]
+        pub(super) static EXT_PROCESS_CALLS: Cell<usize> = const { Cell::new(0) };
+        #[cfg(test)]
+        pub(super) static EXT_PROCESS_WITH_PARAMS_CALLS: Cell<usize> = const { Cell::new(0) };
+        #[cfg(test)]
+        pub(super) static EXT_BATCHED_PARAM_ITEMS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_ffi_counters() {
+        EXT_SET_PARAM_CALLS.set(0);
+        EXT_SET_PARAM_STEREO_CALLS.set(0);
+        EXT_PROCESS_CALLS.set(0);
+        EXT_PROCESS_WITH_PARAMS_CALLS.set(0);
+        EXT_BATCHED_PARAM_ITEMS.set(0);
     }
 
     pub(super) unsafe fn ext_create(
@@ -137,6 +201,88 @@ mod native_bridge {
         NATIVE_HOST.with_borrow_mut(|h| h.destroy(handle));
     }
 
+    unsafe fn process_native_locked(
+        h: &mut ModuleHost,
+        handle: u32,
+        frames: usize,
+        in_ptrs: *const usize,
+        in_ports: usize,
+        out_ptrs: *const usize,
+        out_ports: usize,
+    ) {
+        let Some(in_len) = in_ports.checked_mul(2) else {
+            return;
+        };
+        if in_len > 0 && in_ptrs.is_null() {
+            return;
+        }
+        let in_slice = if in_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(in_ptrs, in_len) }
+        };
+        for port in 0..in_ports {
+            let copy_len = match h.input_signal(handle, port) {
+                Some(manifold_core::graph::SignalKind::Partials) => {
+                    manifold_core::PARTIALS_BLOCK_FLOATS
+                }
+                Some(manifold_core::graph::SignalKind::Ambisonics) => {
+                    frames * manifold_core::FOA_CHANNELS
+                }
+                _ => frames,
+            };
+            for ch in 0..2 {
+                let src_addr = in_slice[port * 2 + ch];
+                if src_addr == 0 {
+                    continue;
+                }
+                let dst = h.input_ptr(handle, port, ch);
+                if !dst.is_null() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(src_addr as *const f32, dst, copy_len);
+                    }
+                }
+            }
+        }
+        if h.process(handle, frames) != 1 {
+            return;
+        }
+        let Some(out_len) = out_ports.checked_mul(2) else {
+            return;
+        };
+        if out_len > 0 && out_ptrs.is_null() {
+            return;
+        }
+        let out_slice = if out_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(out_ptrs, out_len) }
+        };
+        for port in 0..out_ports {
+            let copy_len = match h.output_signal(handle, port) {
+                Some(manifold_core::graph::SignalKind::Partials) => {
+                    manifold_core::PARTIALS_BLOCK_FLOATS
+                }
+                Some(manifold_core::graph::SignalKind::Ambisonics) => {
+                    frames * manifold_core::FOA_CHANNELS
+                }
+                _ => frames,
+            };
+            for ch in 0..2 {
+                let dst_addr = out_slice[port * 2 + ch];
+                if dst_addr == 0 {
+                    continue;
+                }
+                let src = h.output_ptr(handle, port, ch);
+                if !src.is_null() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(src, dst_addr as *mut f32, copy_len);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) unsafe fn ext_process(
         handle: u32,
         frames: usize,
@@ -145,82 +291,47 @@ mod native_bridge {
         out_ptrs: *const usize,
         out_ports: usize,
     ) {
-        NATIVE_HOST.with_borrow_mut(|h| {
-            let Some(in_len) = in_ports.checked_mul(2) else {
-                return;
-            };
-            if in_len > 0 && in_ptrs.is_null() {
-                return;
-            }
-            let in_slice = if in_len == 0 {
-                &[]
-            } else {
-                unsafe { std::slice::from_raw_parts(in_ptrs, in_len) }
-            };
-            for port in 0..in_ports {
-                let copy_len = match h.input_signal(handle, port) {
-                    Some(manifold_core::graph::SignalKind::Partials) => {
-                        manifold_core::PARTIALS_BLOCK_FLOATS
-                    }
-                    Some(manifold_core::graph::SignalKind::Ambisonics) => {
-                        frames * manifold_core::FOA_CHANNELS
-                    }
-                    _ => frames,
-                };
-                for ch in 0..2 {
-                    let src_addr = in_slice[port * 2 + ch];
-                    if src_addr == 0 {
-                        continue;
-                    }
-                    let dst = h.input_ptr(handle, port, ch);
-                    if !dst.is_null() {
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(src_addr as *const f32, dst, copy_len);
-                        }
-                    }
-                }
-            }
-            if h.process(handle, frames) != 1 {
-                return;
-            }
-            let Some(out_len) = out_ports.checked_mul(2) else {
-                return;
-            };
-            if out_len > 0 && out_ptrs.is_null() {
-                return;
-            }
-            let out_slice = if out_len == 0 {
-                &[]
-            } else {
-                unsafe { std::slice::from_raw_parts(out_ptrs, out_len) }
-            };
-            for port in 0..out_ports {
-                let copy_len = match h.output_signal(handle, port) {
-                    Some(manifold_core::graph::SignalKind::Partials) => {
-                        manifold_core::PARTIALS_BLOCK_FLOATS
-                    }
-                    Some(manifold_core::graph::SignalKind::Ambisonics) => {
-                        frames * manifold_core::FOA_CHANNELS
-                    }
-                    _ => frames,
-                };
-                for ch in 0..2 {
-                    let dst_addr = out_slice[port * 2 + ch];
-                    if dst_addr == 0 {
-                        continue;
-                    }
-                    let src = h.output_ptr(handle, port, ch);
-                    if !src.is_null() {
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(src, dst_addr as *mut f32, copy_len);
-                        }
+        #[cfg(test)]
+        EXT_PROCESS_CALLS.set(EXT_PROCESS_CALLS.get() + 1);
+        NATIVE_HOST.with_borrow_mut(|h| unsafe {
+            process_native_locked(h, handle, frames, in_ptrs, in_ports, out_ptrs, out_ports);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn ext_process_with_params(
+        handle: u32,
+        frames: usize,
+        in_ptrs: *const usize,
+        in_ports: usize,
+        out_ptrs: *const usize,
+        out_ports: usize,
+        param_buf: *const PendingParam,
+        param_count: usize,
+    ) {
+        #[cfg(test)]
+        {
+            EXT_PROCESS_WITH_PARAMS_CALLS.set(EXT_PROCESS_WITH_PARAMS_CALLS.get() + 1);
+            EXT_BATCHED_PARAM_ITEMS.set(EXT_BATCHED_PARAM_ITEMS.get() + param_count);
+        }
+        NATIVE_HOST.with_borrow_mut(|h| unsafe {
+            if param_count > 0 && !param_buf.is_null() {
+                let params = std::slice::from_raw_parts(param_buf, param_count);
+                for entry in params {
+                    if entry.flags == 1 {
+                        h.set_parameter_stereo(handle, entry.id, entry.left, entry.right);
+                    } else {
+                        h.set_parameter(handle, entry.id, entry.left);
                     }
                 }
             }
+            process_native_locked(h, handle, frames, in_ptrs, in_ports, out_ptrs, out_ports);
         });
     }
 
     pub(super) unsafe fn ext_set_parameter(handle: u32, id: u32, value: f32) -> u32 {
+        #[cfg(test)]
+        EXT_SET_PARAM_CALLS.set(EXT_SET_PARAM_CALLS.get() + 1);
         NATIVE_HOST.with_borrow_mut(|h| h.set_parameter(handle, id, value))
     }
 
@@ -230,6 +341,8 @@ mod native_bridge {
         left: f32,
         right: f32,
     ) -> u32 {
+        #[cfg(test)]
+        EXT_SET_PARAM_STEREO_CALLS.set(EXT_SET_PARAM_STEREO_CALLS.get() + 1);
         NATIVE_HOST.with_borrow_mut(|h| h.set_parameter_stereo(handle, id, left, right))
     }
 
@@ -414,19 +527,115 @@ mod native_bridge {
 #[cfg(not(target_arch = "wasm32"))]
 use native_bridge::{
     ext_apply_command, ext_create, ext_destroy, ext_drain_midi, ext_export_resource, ext_latency,
-    ext_meter, ext_parameter_target, ext_process, ext_receive_resource, ext_reset, ext_send_event,
-    ext_set_parameter, ext_set_parameter_stereo, ext_set_quality_tier, ext_set_transport,
-    ext_transfer_state,
+    ext_meter, ext_parameter_target, ext_process, ext_process_with_params, ext_receive_resource,
+    ext_reset, ext_send_event, ext_set_parameter, ext_set_parameter_stereo, ext_set_quality_tier,
+    ext_set_transport, ext_transfer_state,
 };
 
 struct DynamicWasmNode {
     handle: u32,
     last_quality_tier: u8,
+    param_specs: Box<[ParamSpecEntry]>,
+    cached_targets: Box<[Cell<f32>]>,
+    pending_params: [Cell<PendingParam>; MAX_BATCHED_PARAMS],
+    pending_len: Cell<usize>,
 }
 
 // Single-threaded Wasm audio engine / native test harness owns DynamicWasmNode inside ExecutionPlan.
 unsafe impl Send for DynamicWasmNode {}
 unsafe impl Sync for DynamicWasmNode {}
+
+impl DynamicWasmNode {
+    #[inline]
+    fn find_param_slot(&self, id: u32) -> Option<usize> {
+        let idx = id as usize;
+        if let Some(entry) = self.param_specs.get(idx)
+            && entry.id == id
+        {
+            return Some(idx);
+        }
+        self.param_specs.iter().position(|entry| entry.id == id)
+    }
+
+    #[inline]
+    fn invalidate_target_cache(&self) {
+        for slot in self.cached_targets.iter() {
+            slot.set(f32::NAN);
+        }
+    }
+
+    /// Flush any queued parameter writes via individual `ext_set_parameter*` calls
+    /// before out-of-band operations (`send_event`, `reset`, `parameter_target`,
+    /// `receive_resource`, `apply_command`, `export_resource`, `transfer_state_from`).
+    fn flush_pending(&self) {
+        let count = self.pending_len.get();
+        if count == 0 {
+            return;
+        }
+        self.pending_len.set(0);
+        for slot in &self.pending_params[..count] {
+            let p = slot.get();
+            let ok = if p.flags == 1 {
+                unsafe { ext_set_parameter_stereo(self.handle, p.id, p.left, p.right) }
+            } else {
+                unsafe { ext_set_parameter(self.handle, p.id, p.left) }
+            };
+            if (ok != 1 || p.flags == 1)
+                && let Some(idx) = self.find_param_slot(p.id)
+            {
+                self.cached_targets[idx].set(f32::NAN);
+            }
+        }
+    }
+
+    fn queue_or_send_param(&mut self, id: u32, left: f32, right: f32, is_stereo: bool) -> bool {
+        if !left.is_finite() || (is_stereo && !right.is_finite()) {
+            return false;
+        }
+        if let Some(slot) = self.find_param_slot(id) {
+            let spec = self.param_specs[slot];
+            let in_range = left >= spec.min
+                && left <= spec.max
+                && (!is_stereo || (right >= spec.min && right <= spec.max));
+            if in_range {
+                let mut len = self.pending_len.get();
+                if len >= MAX_BATCHED_PARAMS {
+                    self.flush_pending();
+                    len = 0;
+                }
+                self.pending_params[len].set(PendingParam {
+                    id,
+                    flags: u32::from(is_stereo),
+                    left,
+                    right,
+                });
+                self.pending_len.set(len + 1);
+                if is_stereo {
+                    self.cached_targets[slot].set(f32::NAN);
+                } else {
+                    let target = if spec.discrete { left.round() } else { left };
+                    self.cached_targets[slot].set(target);
+                }
+                return true;
+            }
+            // Out-of-range values cross synchronously so pack-specific clamping vs rejection
+            // stays 100% bit-identical to unbatched calls.
+            self.flush_pending();
+            self.cached_targets[slot].set(f32::NAN);
+            return if is_stereo {
+                unsafe { ext_set_parameter_stereo(self.handle, id, left, right) == 1 }
+            } else {
+                unsafe { ext_set_parameter(self.handle, id, left) == 1 }
+            };
+        }
+        self.flush_pending();
+        if is_stereo {
+            unsafe { ext_set_parameter_stereo(self.handle, id, left, right) == 1 }
+        } else {
+            unsafe { ext_set_parameter(self.handle, id, left) == 1 }
+        }
+    }
+}
 
 impl Drop for DynamicWasmNode {
     fn drop(&mut self) {
@@ -522,31 +731,60 @@ impl CustomNode for DynamicWasmNode {
                     1,
                 );
             }
-            ext_process(
-                self.handle,
-                frames,
-                in_ptrs.as_ptr(),
-                in_ports,
-                out_ptrs.as_ptr(),
-                out_ports,
-            );
+            let pending_count = self.pending_len.get();
+            if pending_count > 0 {
+                self.pending_len.set(0);
+                ext_process_with_params(
+                    self.handle,
+                    frames,
+                    in_ptrs.as_ptr(),
+                    in_ports,
+                    out_ptrs.as_ptr(),
+                    out_ports,
+                    self.pending_params.as_ptr().cast::<PendingParam>(),
+                    pending_count,
+                );
+            } else {
+                ext_process(
+                    self.handle,
+                    frames,
+                    in_ptrs.as_ptr(),
+                    in_ports,
+                    out_ptrs.as_ptr(),
+                    out_ports,
+                );
+            }
         }
     }
 
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        unsafe { ext_set_parameter(self.handle, id, value) == 1 }
+        self.queue_or_send_param(id, value, value, false)
     }
 
     fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
-        unsafe { ext_set_parameter_stereo(self.handle, id, left, right) == 1 }
+        self.queue_or_send_param(id, left, right, true)
     }
 
     fn parameter_target(&self, id: u32) -> Option<f32> {
+        self.flush_pending();
+        if let Some(slot) = self.find_param_slot(id) {
+            let cached = self.cached_targets[slot].get();
+            if cached.is_finite() {
+                return Some(cached);
+            }
+            let value = unsafe { ext_parameter_target(self.handle, id) };
+            if value.is_finite() {
+                self.cached_targets[slot].set(value);
+                return Some(value);
+            }
+            return None;
+        }
         let value = unsafe { ext_parameter_target(self.handle, id) };
         value.is_finite().then_some(value)
     }
 
     fn send_event(&mut self, event: EventKind) {
+        self.flush_pending();
         let (kind, a, b, c, value) = encode_event(event);
         unsafe { ext_send_event(self.handle, kind, a, b, c, value) };
     }
@@ -594,20 +832,25 @@ impl CustomNode for DynamicWasmNode {
     }
 
     fn meter(&self, band: usize) -> Option<f32> {
+        self.flush_pending();
         let value = unsafe { ext_meter(self.handle, band as u32) };
         value.is_finite().then_some(value)
     }
 
     fn reset(&mut self) {
+        self.flush_pending();
         unsafe { ext_reset(self.handle) };
+        self.invalidate_target_cache();
     }
 
     fn latency_samples(&self) -> usize {
+        self.flush_pending();
         unsafe { ext_latency(self.handle) as usize }
     }
 
     fn receive_resource(&mut self, slot: u32, kind: u32, meta: &[f32], data: &[f32]) -> bool {
-        unsafe {
+        self.flush_pending();
+        let ok = unsafe {
             ext_receive_resource(
                 self.handle,
                 slot,
@@ -617,11 +860,16 @@ impl CustomNode for DynamicWasmNode {
                 data.as_ptr(),
                 data.len(),
             ) == 1
-        }
+        };
+        self.invalidate_target_cache();
+        ok
     }
 
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
-        unsafe { ext_apply_command(self.handle, opcode, args.as_ptr(), args.len()) == 1 }
+        self.flush_pending();
+        let ok = unsafe { ext_apply_command(self.handle, opcode, args.as_ptr(), args.len()) == 1 };
+        self.invalidate_target_cache();
+        ok
     }
 
     fn export_resource(
@@ -632,6 +880,7 @@ impl CustomNode for DynamicWasmNode {
         meta_out: &mut [f32],
         data_out: &mut [f32],
     ) -> Option<(usize, usize)> {
+        self.flush_pending();
         let mut lens = [0u32; 2];
         let ok = unsafe {
             ext_export_resource(
@@ -656,7 +905,12 @@ impl CustomNode for DynamicWasmNode {
         else {
             return false;
         };
-        unsafe { ext_transfer_state(self.handle, prev.handle, meta.as_ptr(), meta.len()) == 1 }
+        prev.flush_pending();
+        self.flush_pending();
+        let ok =
+            unsafe { ext_transfer_state(self.handle, prev.handle, meta.as_ptr(), meta.len()) == 1 };
+        self.invalidate_target_cache();
+        ok
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -705,9 +959,27 @@ impl CustomNodeFactory for DynamicWasmFactory {
         if handle == 0 {
             return Err(GraphError::InvalidPreparation);
         }
+        let param_specs: Box<[ParamSpecEntry]> = self
+            .spec
+            .parameters
+            .iter()
+            .map(|p| ParamSpecEntry {
+                id: p.id,
+                min: p.min,
+                max: p.max,
+                discrete: p.discrete,
+            })
+            .collect();
+        let cached_targets: Box<[Cell<f32>]> = (0..param_specs.len())
+            .map(|_| Cell::new(f32::NAN))
+            .collect();
         Ok(Box::new(DynamicWasmNode {
             handle,
             last_quality_tier: u8::MAX,
+            param_specs,
+            cached_targets,
+            pending_params: [const { Cell::new(PendingParam::EMPTY) }; MAX_BATCHED_PARAMS],
+            pending_len: Cell::new(0),
         }))
     }
 }
@@ -1050,5 +1322,267 @@ mod tests {
                 manifold_prepared_release(handle);
             }
         }
+    }
+
+    #[test]
+    fn pc068_batched_param_dispatch_cuts_ffi_crossings_and_flushes_on_ordering_barriers() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, PartialEq)]
+        enum Op {
+            Mono(u32, f32),
+            Stereo(u32, f32, f32),
+            Event(u8),
+            Reset,
+            Cmd(u32),
+            Process,
+        }
+
+        struct BatchAuditNode {
+            gains_l: [f32; 12],
+            gains_r: [f32; 12],
+            log: Arc<Mutex<Vec<Op>>>,
+        }
+
+        impl CustomNode for BatchAuditNode {
+            fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+                self.log.lock().unwrap().push(Op::Process);
+                let frames = ctx.frames();
+                let [in_l, in_r] = ctx.input_audio(0).unwrap();
+                let [out_l, out_r] = ctx.output_audio(0).unwrap();
+                let sum_l: f32 = self.gains_l.iter().sum();
+                let sum_r: f32 = self.gains_r.iter().sum();
+                for i in 0..frames {
+                    out_l[i] = in_l[i] * sum_l;
+                    out_r[i] = in_r[i] * sum_r;
+                }
+            }
+            fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+                let idx = id as usize;
+                if idx < self.gains_l.len() && value.is_finite() && (0.0..=10.0).contains(&value) {
+                    self.gains_l[idx] = value;
+                    self.gains_r[idx] = value;
+                    self.log.lock().unwrap().push(Op::Mono(id, value));
+                    true
+                } else {
+                    false
+                }
+            }
+            fn set_parameter_stereo(&mut self, id: u32, left: f32, right: f32) -> bool {
+                let idx = id as usize;
+                if idx < self.gains_l.len()
+                    && left.is_finite()
+                    && right.is_finite()
+                    && (0.0..=10.0).contains(&left)
+                    && (0.0..=10.0).contains(&right)
+                {
+                    self.gains_l[idx] = left;
+                    self.gains_r[idx] = right;
+                    self.log.lock().unwrap().push(Op::Stereo(id, left, right));
+                    true
+                } else {
+                    false
+                }
+            }
+            fn parameter_target(&self, id: u32) -> Option<f32> {
+                self.gains_l.get(id as usize).copied()
+            }
+            fn send_event(&mut self, event: EventKind) {
+                if let EventKind::NoteOn { note, .. } = event {
+                    self.log.lock().unwrap().push(Op::Event(note));
+                }
+            }
+            fn reset(&mut self) {
+                self.log.lock().unwrap().push(Op::Reset);
+            }
+            fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
+                self.log.lock().unwrap().push(Op::Cmd(opcode));
+                true
+            }
+            fn meter(&self, _band: usize) -> Option<f32> {
+                None
+            }
+        }
+
+        struct BatchAuditFactory {
+            spec: CustomNodeSpec,
+            log: Arc<Mutex<Vec<Op>>>,
+        }
+        impl CustomNodeFactory for BatchAuditFactory {
+            fn spec(&self) -> &CustomNodeSpec {
+                &self.spec
+            }
+            fn prepare(
+                &self,
+                _config: &CustomNodeConfig,
+                _sr: f32,
+                _frames: usize,
+            ) -> Result<Box<dyn CustomNode>, GraphError> {
+                Ok(Box::new(BatchAuditNode {
+                    gains_l: [0.0; 12],
+                    gains_r: [0.0; 12],
+                    log: Arc::clone(&self.log),
+                }))
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let params: Vec<CustomParamSpec> = (0..12)
+            .map(|id| {
+                CustomParamSpec::float(id, format!("p{id}"), format!("P{id}"), 0.0, 10.0, 0.0, "")
+            })
+            .collect();
+        let factory = BatchAuditFactory {
+            spec: CustomNodeSpec {
+                type_id: "acme/ext-batch-audit".into(),
+                display_name: "Batch Audit".into(),
+                version: "0.1.0".into(),
+                inputs: vec![CustomPortSpec::audio("audio")],
+                outputs: vec![CustomPortSpec::audio("out")],
+                parameters: params,
+            },
+            log: Arc::clone(&log),
+        };
+        let manifest = native_bridge::NATIVE_HOST.with_borrow_mut(|host| {
+            let _ = host.register(factory);
+            host.manifest_json()
+        });
+        unsafe {
+            assert_eq!(
+                manifold_register_external_node(manifest.as_ptr(), manifest.len()),
+                1
+            );
+        }
+
+        // Build a direct DynamicWasmNode via the registered factory to verify mono, stereo,
+        // FFI crossing counts, and every ordering barrier directly.
+        let mut node = crate::with_custom_registry(|reg| {
+            reg.get("acme/ext-batch-audit")
+                .unwrap()
+                .prepare(&CustomNodeConfig::default(), 48_000.0, 64)
+                .unwrap()
+        });
+        log.lock().unwrap().clear();
+        native_bridge::reset_ffi_counters();
+
+        // 1. Queue 10 parameter writes (7 mono + 3 stereo) before one process() call:
+        //    must cross FFI ONCE via ext_process_with_params instead of 11 times!
+        for id in 0..7u32 {
+            assert!(node.set_parameter(id, (id + 1) as f32 * 0.5));
+        }
+        assert!(node.set_parameter_stereo(7, 1.0, 2.0));
+        assert!(node.set_parameter_stereo(8, 0.5, 1.5));
+        assert!(node.set_parameter_stereo(9, 2.0, 4.0));
+
+        // Zero FFI crossings before process!
+        assert_eq!(native_bridge::EXT_SET_PARAM_CALLS.get(), 0);
+        assert_eq!(native_bridge::EXT_SET_PARAM_STEREO_CALLS.get(), 0);
+
+        let in_l = [1.0f32; 16];
+        let in_r = [1.0f32; 16];
+        let mut out_l = [0.0f32; 16];
+        let mut out_r = [0.0f32; 16];
+        let mut extra_outputs: Vec<Vec<f32>> = Vec::new();
+        let run_block = |node: &mut Box<dyn CustomNode>,
+                         out_l: &mut [f32; 16],
+                         out_r: &mut [f32; 16],
+                         extra: &mut Vec<Vec<f32>>| {
+            let mut in_left: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+            let mut in_right: [&[f32]; MAX_CUSTOM_PORTS] = [&[]; MAX_CUSTOM_PORTS];
+            in_left[0] = &in_l[..];
+            in_right[0] = &in_r[..];
+            let mut ctx = CustomProcessCtx::new(
+                16,
+                48_000.0,
+                64,
+                1,
+                [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                in_left,
+                in_right,
+                1,
+                [SignalKind::Audio; MAX_CUSTOM_PORTS],
+                &mut out_l[..],
+                &mut out_r[..],
+                extra.as_mut_slice(),
+            );
+            node.process(&mut ctx);
+        };
+        run_block(&mut node, &mut out_l, &mut out_r, &mut extra_outputs);
+        assert_eq!(native_bridge::EXT_SET_PARAM_CALLS.get(), 0);
+        assert_eq!(native_bridge::EXT_SET_PARAM_STEREO_CALLS.get(), 0);
+        assert_eq!(native_bridge::EXT_PROCESS_CALLS.get(), 0);
+        assert_eq!(native_bridge::EXT_PROCESS_WITH_PARAMS_CALLS.get(), 1);
+        assert_eq!(native_bridge::EXT_BATCHED_PARAM_ITEMS.get(), 10);
+
+        // Expected sum_l = (0.5+1.0+1.5+2.0+2.5+3.0+3.5) + (1.0+0.5+2.0) = 14.0 + 3.5 = 17.5
+        // Expected sum_r = 14.0 + (2.0+1.5+4.0) = 21.5
+        assert!((out_l[0] - 17.5).abs() < 1e-5, "got out_l={}", out_l[0]);
+        assert!((out_r[0] - 21.5).abs() < 1e-5, "got out_r={}", out_r[0]);
+        {
+            let ops = log.lock().unwrap();
+            assert_eq!(ops.len(), 11);
+            assert_eq!(ops[0], Op::Mono(0, 0.5));
+            assert_eq!(ops[6], Op::Mono(6, 3.5));
+            assert_eq!(ops[7], Op::Stereo(7, 1.0, 2.0));
+            assert_eq!(ops[8], Op::Stereo(8, 0.5, 1.5));
+            assert_eq!(ops[9], Op::Stereo(9, 2.0, 4.0));
+            assert_eq!(ops[10], Op::Process);
+        }
+
+        // 2. Steady-state block with no parameter changes uses fast ext_process directly.
+        run_block(&mut node, &mut out_l, &mut out_r, &mut extra_outputs);
+        assert_eq!(native_bridge::EXT_PROCESS_CALLS.get(), 1);
+        assert_eq!(native_bridge::EXT_PROCESS_WITH_PARAMS_CALLS.get(), 1);
+
+        // 3. Ordering barriers: send_event, reset, apply_command, parameter_target all flush first.
+        log.lock().unwrap().clear();
+        assert!(node.set_parameter(0, 2.25));
+        node.send_event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        });
+        assert!(node.set_parameter(1, 3.25));
+        node.reset();
+        assert!(node.set_parameter(2, 4.25));
+        assert!(node.apply_command(7, &[1.0]));
+        assert!(node.set_parameter(3, 5.25));
+        assert_eq!(node.parameter_target(3), Some(5.25));
+        {
+            let ops = log.lock().unwrap();
+            assert_eq!(
+                *ops,
+                vec![
+                    Op::Mono(0, 2.25),
+                    Op::Event(60),
+                    Op::Mono(1, 3.25),
+                    Op::Reset,
+                    Op::Mono(2, 4.25),
+                    Op::Cmd(7),
+                    Op::Mono(3, 5.25),
+                ]
+            );
+        }
+
+        // 4. Out-of-range value is rejected synchronously without corrupting earlier queued params.
+        log.lock().unwrap().clear();
+        assert!(node.set_parameter(4, 6.0));
+        assert!(!node.set_parameter(4, 99.0));
+        assert_eq!(node.parameter_target(4), Some(6.0));
+        assert_eq!(*log.lock().unwrap(), vec![Op::Mono(4, 6.0)]);
+
+        // 5. Overflowing MAX_BATCHED_PARAMS (32) auto-flushes with zero dropped updates.
+        log.lock().unwrap().clear();
+        native_bridge::reset_ffi_counters();
+        for i in 0..(MAX_BATCHED_PARAMS + 5) {
+            let id = (i % 10) as u32;
+            let val = (i as f32 * 0.1).min(9.9);
+            assert!(node.set_parameter(id, val));
+        }
+        assert_eq!(native_bridge::EXT_SET_PARAM_CALLS.get(), MAX_BATCHED_PARAMS);
+        run_block(&mut node, &mut out_l, &mut out_r, &mut extra_outputs);
+        assert_eq!(native_bridge::EXT_PROCESS_WITH_PARAMS_CALLS.get(), 1);
+        assert_eq!(native_bridge::EXT_BATCHED_PARAM_ITEMS.get(), 5);
+        assert_eq!(log.lock().unwrap().len(), MAX_BATCHED_PARAMS + 5 + 1);
     }
 }

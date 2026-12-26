@@ -88,7 +88,42 @@ const extImports = {
     } else if (handedOff.delete(handle)) releasedNodes.push(handle);
   },
   // Preparation never renders audio; only the AudioWorklet instance processes.
+  // Any queued parameter writes flushed during warm-up still apply & record cleanly.
   ext_process() {},
+  ext_process_with_params(
+    handle,
+    _frames,
+    _inPtrs,
+    _inPorts,
+    _outPtrs,
+    _outPorts,
+    paramBufPtr,
+    paramCount,
+  ) {
+    if (!paramCount || !paramBufPtr || !wasm) return;
+    const entry = extRecords.get(handle);
+    if (!entry) return;
+    const u32 = new Uint32Array(wasm.memory.buffer);
+    const f32 = new Float32Array(wasm.memory.buffer);
+    const base = paramBufPtr >>> 2;
+    for (let i = 0; i < paramCount; i++) {
+      const off = base + (i << 2);
+      const id = u32[off];
+      const flags = u32[off + 1];
+      const left = f32[off + 2];
+      if (flags === 1) {
+        const right = f32[off + 3];
+        const accepted =
+          typeof entry.mod.manifold_node_set_parameter_stereo === 'function'
+            ? entry.mod.manifold_node_set_parameter_stereo(entry.local, id, left, right)
+            : entry.mod.manifold_node_set_parameter(entry.local, id, 0.5 * (left + right));
+        if (accepted === 1) entry.record.ops.push([5, id, left, right]);
+      } else {
+        const accepted = entry.mod.manifold_node_set_parameter(entry.local, id, left);
+        if (accepted === 1) entry.record.ops.push([0, id, left]);
+      }
+    }
+  },
   ext_set_parameter(handle, id, value) {
     const entry = extRecords.get(handle);
     if (!entry) return 0;
