@@ -7,7 +7,13 @@ import {
   normalizeQualityMode,
   observePreparedRuntimeCreation,
 } from './prepared-runtime.js';
-import { GRAPH_CMD, NODE_RESOURCE, encodeModRouteCommand } from './wasm-bridge.js';
+import {
+  GRAPH_CMD,
+  NODE_RESOURCE,
+  decodeMorphMeters,
+  encodeModRouteCommand,
+  encodeMorphBankPayload,
+} from './wasm-bridge.js';
 import {
   GraphContractError,
   LiveGraphSession,
@@ -188,6 +194,7 @@ export class BrowserDeviceHost {
   #networkBridgeUrl = '';
   #networkWs = null;
   #networkWsUrl = null;
+  #morphSiteIds = [];
   #networkControlUnsub = null;
   #suppressNetworkOut = false;
 
@@ -2053,6 +2060,212 @@ export class BrowserDeviceHost {
       this.#disconnectNetworkWs();
     }
     return status;
+  }
+
+  /**
+   * Compile and install a low-level RT `MorphBank` directly in Rust/Wasm (`NodeId(0)`,
+   * `NODE_RESOURCE.MORPH_BANK`). Once installed and bound to `axes` (e.g. `{ x: 'morphX', y: 'morphY' }`),
+   * moving those two controls (from UI or DAW automation) drives all morphed parameters +
+   * modulation route depths natively on the audio thread with silent pre-warm and lock skipping.
+   */
+  async setMorphBank(spec) {
+    this.#requireReady();
+    if (!spec || typeof spec !== 'object') {
+      fail('setMorphBank expects a morph bank specification object');
+    }
+    const sites = Array.isArray(spec.sites) ? spec.sites : [];
+    if (sites.length === 0 || sites.length > 16) {
+      fail('setMorphBank requires between 1 and 16 sites');
+    }
+    const mode = spec.mode ?? (sites.length === 2 ? '1d' : 'voronoi');
+
+    const resolveAxis = (axis) => {
+      if (axis == null) return null;
+      if (typeof axis === 'object' && Number.isInteger(axis.nodeId)) {
+        return {
+          nodeId: axis.nodeId,
+          paramId: axis.paramId ?? 0,
+          min: axis.min ?? 0,
+          max: axis.max ?? 1,
+        };
+      }
+      const entry = this.#entry(axis);
+      return {
+        nodeId: entry.endpoint.nodeId,
+        paramId: entry.endpoint.id,
+        min: entry.endpoint.min,
+        max: entry.endpoint.max,
+      };
+    };
+    const xAxis = resolveAxis(spec.axes?.x);
+    const yAxis = resolveAxis(spec.axes?.y);
+
+    const axisKeys = new Set();
+    if (xAxis) axisKeys.add(`${xAxis.nodeId}:${xAxis.paramId}`);
+    if (yAxis) axisKeys.add(`${yAxis.nodeId}:${yAxis.paramId}`);
+
+    const lockedKeys = new Set();
+    for (const sel of spec.locked ?? []) {
+      const entry = this.#entry(sel);
+      lockedKeys.add(`${entry.endpoint.nodeId}:${entry.endpoint.id}`);
+    }
+    const protectedKeys = new Set();
+    for (const sel of spec.protected ?? []) {
+      const entry = this.#entry(sel);
+      protectedKeys.add(`${entry.endpoint.nodeId}:${entry.endpoint.id}`);
+    }
+
+    let params;
+    if (Array.isArray(spec.params)) {
+      params = spec.params;
+    } else {
+      const controlNames = new Set();
+      for (const site of sites) {
+        const vals = site?.values ?? site?.preset?.values ?? {};
+        for (const key of Object.keys(vals)) controlNames.add(key);
+        const sw = site?.switches ?? site?.preset?.switches ?? {};
+        for (const key of Object.keys(sw)) controlNames.add(key);
+      }
+      params = [];
+      for (const controlKey of controlNames) {
+        const entry = this.#byName.get(controlKey) ?? this.#byPath.get(controlKey);
+        if (!entry) continue;
+        const targetKey = `${entry.endpoint.nodeId}:${entry.endpoint.id}`;
+        if (axisKeys.has(targetKey)) continue;
+        const initial = this.#values.get(entry.name) ?? entry.endpoint.default;
+        const siteValues = sites.map((site) => {
+          const vals = site?.values ?? site?.preset?.values ?? {};
+          const sw = site?.switches ?? site?.preset?.switches ?? {};
+          const raw = Object.hasOwn(sw, controlKey)
+            ? sw[controlKey]
+            : Object.hasOwn(sw, entry.meta.path)
+              ? sw[entry.meta.path]
+              : Object.hasOwn(vals, controlKey)
+                ? vals[controlKey]
+                : Object.hasOwn(vals, entry.meta.path)
+                  ? vals[entry.meta.path]
+                  : initial;
+          return this.#edit(entry.name, raw).value;
+        });
+        params.push({
+          nodeId: entry.endpoint.nodeId,
+          paramId: entry.endpoint.id,
+          discrete: entry.meta.discrete,
+          locked: lockedKeys.has(targetKey),
+          protected: protectedKeys.has(targetKey),
+          min: entry.endpoint.min,
+          max: entry.endpoint.max,
+          initial,
+          siteValues,
+        });
+      }
+    }
+
+    const encoded = encodeMorphBankPayload({
+      mode,
+      sites,
+      params,
+      modRoutes: spec.modRoutes ?? [],
+      smoothingMs: spec.smoothingMs,
+      prewarm: spec.prewarm,
+      axes: xAxis ? { x: xAxis, y: yAxis } : null,
+    });
+    const ok = await this.#host.uploadNodeResource(0, {
+      slot: 0,
+      kind: NODE_RESOURCE.MORPH_BANK,
+      meta: encoded.meta,
+      data: encoded.data,
+    });
+    if (ok) {
+      this.#morphSiteIds = sites.map((s, idx) =>
+        typeof s?.id === 'string' && s.id.length > 0 ? s.id : `site-${idx}`,
+      );
+    }
+    return ok;
+  }
+
+  /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
+  async moveMorphSite(idOrIndex, x, y) {
+    this.#requireReady();
+    const index =
+      typeof idOrIndex === 'number'
+        ? Math.round(idOrIndex)
+        : this.#morphSiteIds.indexOf(String(idOrIndex));
+    if (index < 0) return false;
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, [index, Number(x), Number(y)]);
+  }
+
+  /**
+   * Update per-parameter morph lock/protect flags live on the audio thread.
+   * Pass `{ clear: true }` to clear all locks, or `{ entries: [{ control, locked, protected }] }`.
+   */
+  async setMorphLocks(options = {}) {
+    this.#requireReady();
+    let ok = true;
+    if (options.clear) {
+      const clearLocked = options.clearLocked === false ? 0 : 1;
+      const clearProtected = options.clearProtected === false ? 0 : 1;
+      ok =
+        (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR_LOCKS, [
+          clearLocked,
+          clearProtected,
+        ])) && ok;
+    }
+    const entries = Array.isArray(options.entries) ? options.entries : [];
+    const flat = [];
+    for (const item of entries) {
+      let nodeId;
+      let paramId;
+      if (Number.isInteger(item?.nodeId) && Number.isInteger(item?.paramId)) {
+        nodeId = item.nodeId;
+        paramId = item.paramId;
+      } else if (item?.control !== undefined) {
+        const entry = this.#entry(item.control);
+        nodeId = entry.endpoint.nodeId;
+        paramId = entry.endpoint.id;
+      } else {
+        continue;
+      }
+      const flags = (item.locked ? 1 : 0) | (item.protected ? 2 : 0);
+      flat.push(nodeId, paramId, flags);
+    }
+    // Batch up to 20 entries (60 floats <= MAX_NODE_CMD_ARGS = 64) per command.
+    for (let i = 0; i < flat.length; i += 60) {
+      const chunk = flat.slice(i, i + 60);
+      ok = (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_LOCK, chunk)) && ok;
+    }
+    return ok;
+  }
+
+  /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
+  async setMorphQualityTier(tier) {
+    this.#requireReady();
+    let code = -1;
+    if (tier === 'studio' || tier === 0) code = 0;
+    else if (tier === 'live' || tier === 1) code = 1;
+    else if (tier === 'eco' || tier === 2) code = 2;
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_QUALITY_TIER, [code]);
+  }
+
+  /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
+  async setMorphSmoothing(ms, prewarm) {
+    this.#requireReady();
+    const args = prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0];
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args);
+  }
+
+  /** Clear the active RT morph bank and axis binding. */
+  async clearMorphBank() {
+    this.#requireReady();
+    this.#morphSiteIds = [];
+    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
+  }
+
+  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, and smoothed `(x, y)` cursor. */
+  async readMorphWeights() {
+    this.#requireReady();
+    const meters = await this.#host.readNodeMeters(0, 22);
+    return decodeMorphMeters(meters, this.#morphSiteIds);
   }
 
   /** Called with { name, path, control, value, values } after each accepted change. */

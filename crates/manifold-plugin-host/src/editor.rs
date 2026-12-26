@@ -595,14 +595,14 @@ impl NodeResourceUpload {
         }
         let mut node_ids = Vec::with_capacity(node_count);
         for _ in 0..node_count {
-            let id = read_u32(&mut cursor)?;
-            if id == 0 {
-                return None;
-            }
-            node_ids.push(id);
+            node_ids.push(read_u32(&mut cursor)?);
         }
         let slot = read_u32(&mut cursor)?;
         let kind = read_u32(&mut cursor)?;
+        let allows_graph_node = slot == 0 && kind == manifold_core::resource::MORPH_BANK;
+        if node_ids.iter().any(|&id| id == 0 && !allows_graph_node) {
+            return None;
+        }
         let meta_len = read_u32(&mut cursor)? as usize;
         if meta_len > MAX_RESOURCE_META_FLOATS {
             return None;
@@ -958,14 +958,6 @@ impl EditorInbox {
             "resource-start" => {
                 self.resource_assembly = None;
                 let parsed = (|| -> Option<ResourceAssembly> {
-                    let node_ids_arr = message["nodeIds"].as_array()?;
-                    if node_ids_arr.is_empty() || node_ids_arr.len() > MAX_RESOURCE_NODES {
-                        return None;
-                    }
-                    let mut node_ids = Vec::with_capacity(node_ids_arr.len());
-                    for item in node_ids_arr {
-                        node_ids.push(node_id(item)?);
-                    }
                     let slot = match message.get("slot") {
                         None | Some(Value::Null) => 0,
                         Some(v) => u32::try_from(v.as_u64()?).ok()?,
@@ -975,6 +967,20 @@ impl EditorInbox {
                         .or_else(|| message.get("dataKind"))
                         .and_then(Value::as_u64)
                         .and_then(|v| u32::try_from(v).ok())?;
+                    let allows_graph_node =
+                        slot == 0 && resource_kind == manifold_core::resource::MORPH_BANK;
+                    let node_ids_arr = message["nodeIds"].as_array()?;
+                    if node_ids_arr.is_empty() || node_ids_arr.len() > MAX_RESOURCE_NODES {
+                        return None;
+                    }
+                    let mut node_ids = Vec::with_capacity(node_ids_arr.len());
+                    for item in node_ids_arr {
+                        let id = item.as_u64().and_then(|v| u32::try_from(v).ok())?;
+                        if id == 0 && !allows_graph_node {
+                            return None;
+                        }
+                        node_ids.push(id);
+                    }
                     let meta = match message.get("meta") {
                         None | Some(Value::Null) => Vec::new(),
                         Some(v) => {
@@ -1059,15 +1065,25 @@ impl EditorInbox {
                 })))
             }
             "node-command" => {
+                let op = message["op"].as_u64().and_then(|v| u32::try_from(v).ok())?;
+                let allows_graph_node = (manifold_core::graph_cmd::MOD_REGISTER_SOURCE
+                    ..=manifold_core::graph_cmd::MOD_SET_TELEMETRY_ACTIVE)
+                    .contains(&op)
+                    || (manifold_core::graph_cmd::MORPH_BIND_AXES
+                        ..=manifold_core::graph_cmd::MORPH_CLEAR)
+                        .contains(&op);
                 let node_ids_arr = message["nodeIds"].as_array()?;
                 if node_ids_arr.is_empty() || node_ids_arr.len() > MAX_NODE_CMD_NODES {
                     return None;
                 }
                 let mut node_ids = Vec::with_capacity(node_ids_arr.len());
                 for item in node_ids_arr {
-                    node_ids.push(node_id(item)?);
+                    let id = item.as_u64().and_then(|v| u32::try_from(v).ok())?;
+                    if id == 0 && !allows_graph_node {
+                        return None;
+                    }
+                    node_ids.push(id);
                 }
-                let op = message["op"].as_u64().and_then(|v| u32::try_from(v).ok())?;
                 let args = match message.get("args") {
                     None | Some(Value::Null) => Vec::new(),
                     Some(v) => {

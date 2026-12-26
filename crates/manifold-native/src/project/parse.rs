@@ -1351,14 +1351,16 @@ impl NativeProject {
             for entry in entries {
                 let entry = object(entry, &["nodeId", "kind", "data"], &["slot", "meta"])?;
                 let node = uint(required(entry, "nodeId"), u64::from(u32::MAX))?;
-                if !kinds.contains_key(&node) {
-                    return Err(ProjectError::Invalid("nodeResource nodeId"));
-                }
                 let slot = match entry.get("slot") {
                     Some(v) => uint(v, u64::from(u32::MAX))?,
                     None => 0,
                 };
                 let kind = uint(required(entry, "kind"), u64::from(u32::MAX))?;
+                let graph_morph =
+                    node == 0 && slot == 0 && kind == manifold_node::resource::MORPH_BANK;
+                if !graph_morph && !kinds.contains_key(&node) {
+                    return Err(ProjectError::Invalid("nodeResource nodeId"));
+                }
                 let meta = match entry.get("meta") {
                     Some(v) => {
                         let arr = v

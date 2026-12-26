@@ -631,6 +631,10 @@ export const NODE_RESOURCE = Object.freeze({
   /** Flat modulation telemetry snapshot exported from graph-level `nodeId = 0`. */
   MOD_TELEMETRY: 11,
   VOICE_TELEMETRY: 12,
+  /** Compiled RT patch morph bank installed on graph-level `nodeId = 0, slot = 0`. */
+  MORPH_BANK: 13,
+  /** Solved RT morph telemetry snapshot exported from graph-level `nodeId = 0, slot = 0`. */
+  MORPH_TELEMETRY: 14,
 });
 
 /** Graph-level command opcodes addressed to `nodeId = 0` (`manifold_node::graph_cmd`). */
@@ -641,6 +645,31 @@ export const GRAPH_CMD = Object.freeze({
   MOD_CLEAR_ROUTES: 4,
   MOD_CLEAR_SOURCES: 5,
   MOD_SET_TELEMETRY_ACTIVE: 6,
+  MORPH_BIND_AXES: 10,
+  MORPH_MOVE_SITE: 11,
+  MORPH_SET_LOCK: 12,
+  MORPH_CLEAR_LOCKS: 13,
+  MORPH_SET_QUALITY_TIER: 14,
+  MORPH_SET_SMOOTHING: 15,
+  MORPH_CLEAR: 16,
+});
+
+export const MORPH_MODE = Object.freeze({
+  '1d': 0,
+  oned: 0,
+  '2d': 1,
+  twod: 1,
+  voronoi: 2,
+});
+
+export const MORPH_PARAM_FLAG = Object.freeze({
+  DISCRETE: 1 << 0,
+  LOCKED: 1 << 1,
+  PROTECTED: 1 << 2,
+  PREWARM_AUTO: 0,
+  PREWARM_NONE: 1 << 3,
+  PREWARM_GAIN: 2 << 3,
+  PREWARM_LINEAR_BLEND: 3 << 3,
 });
 
 export const MOD_FLAG = Object.freeze({
@@ -789,6 +818,132 @@ export function exportNodeResource(
   const meta = f32.slice(base, base + metaLen);
   const data = f32.slice(base + metaLen, base + metaLen + dataLen);
   return { meta, data, metaLen, dataLen };
+}
+
+/**
+ * Encode a compiled RT `MorphBank` descriptor into the flat `(meta, data)` `Float32Array`
+ * payload consumed by `ExecutionPlan::load_node_resource(0, 0, NODE_RESOURCE.MORPH_BANK, ...)`.
+ */
+export function encodeMorphBankPayload(spec) {
+  if (!spec || typeof spec !== 'object') {
+    throw new TypeError('encodeMorphBankPayload expects a morph bank descriptor');
+  }
+  const rawMode =
+    typeof spec.mode === 'string'
+      ? MORPH_MODE[spec.mode.trim().toLowerCase()]
+      : Number.isInteger(spec.mode)
+        ? spec.mode
+        : 2;
+  if (rawMode !== 0 && rawMode !== 1 && rawMode !== 2) {
+    throw new RangeError(`Invalid morph mode: ${spec.mode}`);
+  }
+  const sites = Array.isArray(spec.sites) ? spec.sites : [];
+  const siteCount = sites.length;
+  const expectedSites = rawMode === 0 ? 2 : rawMode === 1 ? 4 : siteCount;
+  if (expectedSites <= 0 || expectedSites > 16 || siteCount !== expectedSites) {
+    throw new RangeError(`Invalid morph site count ${siteCount} for mode ${rawMode}`);
+  }
+  const params = Array.isArray(spec.params) ? spec.params : [];
+  const modRoutes = Array.isArray(spec.modRoutes) ? spec.modRoutes : [];
+  const smoothingMs =
+    Number.isFinite(spec.smoothingMs) && spec.smoothingMs >= 0 ? Number(spec.smoothingMs) : 12;
+  const prewarm = spec.prewarm === false ? 0 : 1;
+  const xAxis = spec.axes?.x ?? null;
+  const yAxis = spec.axes?.y ?? null;
+
+  const meta = new Float32Array(14);
+  meta[0] = rawMode;
+  meta[1] = siteCount;
+  meta[2] = params.length;
+  meta[3] = modRoutes.length;
+  meta[4] = smoothingMs;
+  meta[5] = prewarm;
+  if (xAxis && Number.isInteger(xAxis.nodeId) && xAxis.nodeId > 0) {
+    meta[6] = xAxis.nodeId;
+    meta[7] = Number(xAxis.paramId ?? 0);
+    meta[8] = Number(xAxis.min ?? 0);
+    meta[9] = Number(xAxis.max ?? 1);
+  }
+  if (yAxis && Number.isInteger(yAxis.nodeId) && yAxis.nodeId > 0) {
+    meta[10] = yAxis.nodeId;
+    meta[11] = Number(yAxis.paramId ?? 0);
+    meta[12] = Number(yAxis.min ?? 0);
+    meta[13] = Number(yAxis.max ?? 1);
+  }
+
+  const paramStride = 6 + siteCount;
+  const routeStride = 13 + siteCount;
+  const data = new Float32Array(
+    siteCount * 2 + params.length * paramStride + modRoutes.length * routeStride,
+  );
+  let cursor = 0;
+  for (let i = 0; i < siteCount; i++) {
+    const s = sites[i] ?? {};
+    const x = Number.isFinite(s.x) ? Math.min(1, Math.max(0, Number(s.x))) : 0;
+    const y = Number.isFinite(s.y) ? Math.min(1, Math.max(0, Number(s.y))) : 0;
+    data[cursor++] = x;
+    data[cursor++] = y;
+  }
+  for (const p of params) {
+    let flags = 0;
+    if (p.discrete) flags |= MORPH_PARAM_FLAG.DISCRETE;
+    if (p.locked) flags |= MORPH_PARAM_FLAG.LOCKED;
+    if (p.protected) flags |= MORPH_PARAM_FLAG.PROTECTED;
+    if (p.prewarm === 'none' || p.prewarm === false) flags |= MORPH_PARAM_FLAG.PREWARM_NONE;
+    else if (p.prewarm === 'gain') flags |= MORPH_PARAM_FLAG.PREWARM_GAIN;
+    else if (p.prewarm === 'linearBlend' || p.prewarm === 'linear-blend') {
+      flags |= MORPH_PARAM_FLAG.PREWARM_LINEAR_BLEND;
+    }
+    const min = Number.isFinite(p.min) ? Number(p.min) : 0;
+    const max = Number.isFinite(p.max) ? Number(p.max) : 1;
+    const initial = Number.isFinite(p.initial) ? Number(p.initial) : min;
+    data[cursor++] = Number(p.nodeId);
+    data[cursor++] = Number(p.paramId ?? p.localId ?? 0);
+    data[cursor++] = flags;
+    data[cursor++] = min;
+    data[cursor++] = max;
+    data[cursor++] = initial;
+    const values = Array.isArray(p.siteValues) ? p.siteValues : [];
+    for (let s = 0; s < siteCount; s++) {
+      const v = Number(values[s]);
+      data[cursor++] = Number.isFinite(v) ? v : initial;
+    }
+  }
+  for (const r of modRoutes) {
+    const baseCmd = Array.isArray(r.baseCmd) ? r.baseCmd : encodeModRouteCommand(r, r.slot ?? 0);
+    data[cursor++] = Number(r.slot ?? baseCmd[0] ?? 0);
+    for (let k = 0; k < 12; k++) {
+      const v = Number(baseCmd[k] ?? 0);
+      data[cursor++] = Number.isFinite(v) ? v : 0;
+    }
+    const depths = Array.isArray(r.siteDepths) ? r.siteDepths : [];
+    for (let s = 0; s < siteCount; s++) {
+      const d = Number(depths[s] ?? 0);
+      data[cursor++] = Number.isFinite(d) ? d : 0;
+    }
+  }
+  return { meta, data };
+}
+
+/** Decode `node_meter(0, 0..22)` floats into a structured RT morph weights snapshot. */
+export function decodeMorphMeters(meters, siteIds = []) {
+  const arr = meters ?? [];
+  const siteCount = Math.min(16, Math.max(0, Math.round(Number(arr[16] ?? 0))));
+  const weights = new Float32Array(siteCount);
+  for (let i = 0; i < siteCount; i++) {
+    const w = Number(arr[i] ?? 0);
+    weights[i] = Number.isFinite(w) ? w : 0;
+  }
+  return {
+    active: Number(arr[21] ?? 0) >= 0.5,
+    siteCount,
+    activeMask: Math.round(Number(arr[17] ?? 0)) & 0xffff,
+    prunedMask: Math.round(Number(arr[18] ?? 0)) & 0xffff,
+    x: Number.isFinite(Number(arr[19])) ? Number(arr[19]) : 0,
+    y: Number.isFinite(Number(arr[20])) ? Number(arr[20]) : 0,
+    weights,
+    siteIds: Array.isArray(siteIds) ? siteIds.slice(0, siteCount) : [],
+  };
 }
 
 export async function instantiateManifoldEngine(wasmBytesOrModule, moduleSources = []) {

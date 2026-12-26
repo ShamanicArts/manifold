@@ -107,8 +107,8 @@ export interface NamedParameters {
   'allpass': 'delayMs' | 'feedback';
   /** shiftHz [-5000..5000, def 0], mix [0..1, def 1] */
   'frequency-shift': 'shiftHz' | 'mix';
-  /** bendRange [0..48, def 2], mpeMode [int 0..2, def 0], mpeBendRange [0..96, def 48] */
-  'voice-allocator': 'bendRange' | 'mpeMode' | 'mpeBendRange';
+  /** bendRange [0..48, def 2], mpeMode [int 0..2, def 0], mpeBendRange [0..96, def 48], voiceMode [int 0..2, def 0] */
+  'voice-allocator': 'bendRange' | 'mpeMode' | 'mpeBendRange' | 'voiceMode';
   'cv-feedback': never;
   'partial-set': never;
   /** stretch [0..1, def 0], tilt [int 0..2, def 0], normalize [int 0..1, def 0] */

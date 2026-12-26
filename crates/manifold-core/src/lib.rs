@@ -7,7 +7,7 @@ pub use graph::{QUALITY_FLAG_NODE_SCALING, QUALITY_FLAG_VOICE_CAP, QualityReport
 pub use manifold_node::{
     BarBeatPosition, FOA_CHANNELS, MeterPoint, PARTIALS_BLOCK_FLOATS, QualityMode, QualityTier,
     TempoCurve, TempoMap, TempoMapError, TempoPoint, TransportSpan, TransportState, custom_node,
-    events, export_node_module, node_abi, resource,
+    events, export_node_module, graph_cmd, node_abi, resource,
 };
 
 #[cfg(test)]
@@ -47,6 +47,7 @@ pub mod midi_split;
 pub mod midi_switch;
 pub mod midi_transpose;
 pub mod midi_velocity_mapper;
+pub mod morph;
 pub mod noise;
 pub mod oscillator;
 pub use manifold_node::oversample;
@@ -63,6 +64,7 @@ pub mod slew_limiter;
 pub use manifold_node::timeline;
 pub mod voice;
 pub mod voice_allocator;
+pub mod voronoi;
 pub mod wave_add_oscillator;
 
 use std::f32::consts::PI;

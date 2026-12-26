@@ -422,6 +422,19 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     &node_ref(nodes, source).additional_outputs[output_port - 1]
                 };
                 let mut value = buffer[src_offset];
+                // Detect 1-sample `Mono` retrigger pulse (`0.0` at sample 0, `> 0.5` at sample 1)
+                // emitted by `VoiceAllocator` so span-start parameter consumers (`AdsrEnvelope`
+                // gate, custom nodes, etc.) see a clean falling+rising edge on sample 0.
+                let mut retrigger_edge = false;
+                if value == 0.0
+                    && frames > 1
+                    && src_offset + 1 < buffer.len()
+                    && buffer[src_offset + 1] > 0.5
+                    && matches!(node_ref(nodes, source).kernel, Kernel::VoiceAllocator(_))
+                {
+                    value = buffer[src_offset + 1];
+                    retrigger_edge = true;
+                }
                 let id = current.parameter_ports[port_index].0;
                 let mut has_offset = false;
                 if span.param_offset_count > 0 && !span.param_offsets.is_null() {
@@ -462,11 +475,19 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let l_bits = eff_l.to_bits();
                 let r_bits = eff_r.to_bits();
                 let cache = &mut current.modulated_cache[slot];
-                if !cache.valid
+                if retrigger_edge
+                    || !cache.valid
                     || cache.was_stereo != is_stereo
                     || cache.eff_l_bits != l_bits
                     || cache.eff_r_bits != r_bits
                 {
+                    if retrigger_edge {
+                        if is_stereo {
+                            current.kernel.set_parameter_stereo(id, 0.0, 0.0);
+                        } else {
+                            current.kernel.set_parameter(id, 0.0);
+                        }
+                    }
                     if is_stereo {
                         current.kernel.set_parameter_stereo(id, eff_l, eff_r);
                     } else {
@@ -938,6 +959,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 }
                 let voice_count = node.voices();
                 for voice in 0..voice_count {
+                    let retrigger = node.take_retrigger(voice);
                     let values = node.outputs(voice);
                     for (lane, &value) in values.iter().enumerate().take(4) {
                         let port = voice * 4 + lane;
@@ -948,8 +970,17 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                                 current.additional_outputs[port - 1].split_at_mut(max_frames);
                             (&mut l[..frames], &mut r[..frames])
                         };
-                        lane_left.fill(value);
-                        lane_right.fill(value);
+                        if retrigger && lane == 0 && value > 0.5 && frames > 0 {
+                            lane_left[0] = 0.0;
+                            lane_right[0] = 0.0;
+                            if frames > 1 {
+                                lane_left[1..].fill(value);
+                                lane_right[1..].fill(value);
+                            }
+                        } else {
+                            lane_left.fill(value);
+                            lane_right.fill(value);
+                        }
                     }
                     let expr = node.expression_outputs(voice);
                     for (lane, &value) in expr.iter().enumerate() {
@@ -1952,7 +1983,8 @@ impl ExecutionPlan {
         }
     }
 
-    /// Deliver a typed resource to a custom/pack node between process calls.
+    /// Deliver a typed resource to a custom/pack node (or graph-level `NodeId(0)`
+    /// `resource::MORPH_BANK`) between process calls.
     pub fn load_node_resource(
         &mut self,
         node: NodeId,
@@ -1961,6 +1993,9 @@ impl ExecutionPlan {
         meta: &[f32],
         data: &[f32],
     ) -> bool {
+        if node == 0 && slot == 0 && kind == manifold_node::resource::MORPH_BANK {
+            return self.install_morph_resource(meta, data);
+        }
         let Some(index) = self.find_node(node) else {
             return false;
         };
@@ -1976,6 +2011,11 @@ impl ExecutionPlan {
     pub fn apply_node_command(&mut self, node: NodeId, opcode: u32, args: &[f32]) -> bool {
         self.demand_dirty.store(true, Ordering::Relaxed);
         if node == 0 {
+            if (manifold_node::graph_cmd::MORPH_BIND_AXES..=manifold_node::graph_cmd::MORPH_CLEAR)
+                .contains(&opcode)
+            {
+                return self.apply_morph_command(opcode, args);
+            }
             let ok = self
                 .modulation
                 .apply_graph_command(opcode, args, &mut self.nodes);
@@ -2036,6 +2076,26 @@ impl ExecutionPlan {
         if node == 0 && slot == 0 && kind == manifold_node::resource::MOD_TELEMETRY {
             return self.modulation.export_telemetry(offset, meta_out, data_out);
         }
+        if node == 0 && slot == 0 && kind == manifold_node::resource::MORPH_TELEMETRY {
+            if offset != 0 {
+                return None;
+            }
+            let active = self.morph_binding.is_some_and(|bind| bind.active);
+            if let Some(bank) = &self.morph_bank {
+                return Some(bank.export_telemetry(active, meta_out, data_out));
+            }
+            if meta_out.is_empty() && data_out.is_empty() {
+                return Some((
+                    crate::morph::MORPH_TELEMETRY_META_LEN,
+                    crate::morph::MORPH_TELEMETRY_DATA_LEN,
+                ));
+            }
+            let m_len = meta_out.len().min(crate::morph::MORPH_TELEMETRY_META_LEN);
+            meta_out[..m_len].fill(0.0);
+            let d_len = data_out.len().min(crate::morph::MORPH_TELEMETRY_DATA_LEN);
+            data_out[..d_len].fill(0.0);
+            return Some((m_len, d_len));
+        }
         let index = self.find_node(node)?;
         match &self.nodes[index].kernel {
             Kernel::VoiceAllocator(_)
@@ -2083,6 +2143,7 @@ impl ExecutionPlan {
         }
         self.validate_events(events, frames)?;
         self.midi_output_events.clear();
+        self.step_bound_morph(frames);
         if self.transport.valid {
             for node in &mut self.nodes {
                 if node.active
@@ -2228,6 +2289,7 @@ impl ExecutionPlan {
         }
         self.validate_events(events, frames)?;
         self.midi_output_events.clear();
+        self.step_bound_morph(frames);
         if self.transport.valid {
             for node in &mut self.nodes {
                 if node.active

@@ -29,14 +29,14 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-function normalizeNodeIds(command, operation) {
+function normalizeNodeIds(command, operation, allowGraphNode = false) {
   const raw = command.nodeIds ?? (command.nodeId != null ? [command.nodeId] : null);
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new TypeError(`${operation} requires a non-empty nodeIds array`);
   }
   const out = [];
   for (const id of raw) {
-    if (!Number.isInteger(id) || id <= 0) {
+    if (!Number.isInteger(id) || (allowGraphNode ? id < 0 : id <= 0)) {
       throw new RangeError(`${operation} invalid nodeId: ${id}`);
     }
     out.push(id);
@@ -123,6 +123,7 @@ export function pluginRuntime(device, send) {
   let latestAnalysis = null;
   let latestModulation = device.modulation ?? { sources: [], routes: [] };
   let latestModTelemetry = null;
+  let latestMorph = device.morph ?? null;
   let latestNodeMeters = {};
   let latestInstances = Array.isArray(device.instances) ? device.instances : [];
   let latestPresets = device.presets ?? [];
@@ -180,6 +181,7 @@ export function pluginRuntime(device, send) {
     if (document.analysis !== undefined) latestAnalysis = document.analysis;
     if (document.modulation !== undefined) latestModulation = document.modulation;
     if (document.modTelemetry !== undefined) latestModTelemetry = document.modTelemetry;
+    if (document.morph !== undefined) latestMorph = document.morph;
     if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
     if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
@@ -190,6 +192,7 @@ export function pluginRuntime(device, send) {
       presets: latestPresets,
       modulation: latestModulation,
       modTelemetry: latestModTelemetry,
+      morph: latestMorph,
       nodeMeters: latestNodeMeters,
       analysis: latestAnalysis,
       network: latestNetwork,
@@ -324,7 +327,6 @@ export function pluginRuntime(device, send) {
     }
 
     if (command.operation === 'resource.upload') {
-      const nodeIds = normalizeNodeIds(command, 'resource.upload');
       const slot = command.slot ?? 0;
       if (!Number.isInteger(slot) || slot < 0) {
         throw new RangeError('Invalid resource slot: ' + slot);
@@ -333,6 +335,8 @@ export function pluginRuntime(device, send) {
       if (!Number.isInteger(resourceKind) || resourceKind < 0) {
         throw new RangeError('Invalid resource kind: ' + resourceKind);
       }
+      const allowGraphNode = slot === 0 && resourceKind === 13;
+      const nodeIds = normalizeNodeIds(command, 'resource.upload', allowGraphNode);
       const meta = normalizeFiniteFloats(command.meta ?? [], 'resource.meta');
       const dataInput = command.data ?? [];
       if (!Array.isArray(dataInput) && !ArrayBuffer.isView(dataInput)) {
@@ -367,11 +371,12 @@ export function pluginRuntime(device, send) {
     }
 
     if (command.operation === 'node.command') {
-      const nodeIds = normalizeNodeIds(command, 'node.command');
       const op = command.op ?? command.opcode;
       if (!Number.isInteger(op) || op < 0) {
         throw new RangeError('Invalid node.command op: ' + op);
       }
+      const allowGraphNode = (op >= 1 && op <= 6) || (op >= 10 && op <= 16);
+      const nodeIds = normalizeNodeIds(command, 'node.command', allowGraphNode);
       const args = normalizeFiniteFloats(command.args ?? [], 'node.command.args');
       if (args.length > MAX_NODE_CMD_ARGS) {
         throw new RangeError(`node.command args length exceeds ${MAX_NODE_CMD_ARGS}`);
@@ -481,6 +486,24 @@ export function pluginRuntime(device, send) {
     configureNetwork: (config) => request({ operation: 'network.configure', config }),
     quality: () => state?.quality ?? latestQuality,
     setQualityMode: (mode) => request({ operation: 'quality.setMode', mode }),
+    morph: () => state?.morph ?? latestMorph,
+    moveMorphSite: (index, x, y) =>
+      request({ operation: 'node.command', nodeIds: [0], op: 11, args: [index, x, y] }),
+    setMorphQualityTier: (tier) => {
+      let code = -1;
+      if (tier === 'studio' || tier === 0) code = 0;
+      else if (tier === 'live' || tier === 1) code = 1;
+      else if (tier === 'eco' || tier === 2) code = 2;
+      return request({ operation: 'node.command', nodeIds: [0], op: 14, args: [code] });
+    },
+    setMorphSmoothing: (ms, prewarm) =>
+      request({
+        operation: 'node.command',
+        nodeIds: [0],
+        op: 15,
+        args: prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0],
+      }),
+    clearMorphBank: () => request({ operation: 'node.command', nodeIds: [0], op: 16, args: [] }),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

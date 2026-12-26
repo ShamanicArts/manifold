@@ -416,6 +416,7 @@ const NODE_PRESENTATION = {
       { id: 0, label: 'Bend range (semitones)' },
       { id: 1, label: 'MPE mode', choices: ['Off', 'Lower Zone', 'Upper Zone'] },
       { id: 2, label: 'MPE bend range (semitones)' },
+      { id: 3, label: 'Voice mode', choices: ['Poly', 'Mono', 'Legato'] },
     ],
   },
   'cv-feedback': { label: 'CV feedback' },

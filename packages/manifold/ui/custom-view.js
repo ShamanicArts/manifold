@@ -114,6 +114,27 @@ export async function mountCustomView(
     configureNetwork,
     quality,
     setQualityMode,
+    morph: () => runtime.morph?.() ?? runtime.snapshot?.()?.morph ?? null,
+    moveMorphSite: (index, x, y) =>
+      typeof runtime.moveMorphSite === 'function'
+        ? runtime.moveMorphSite(index, x, y)
+        : request({
+            operation: 'node.command',
+            nodeIds: [0],
+            op: 11,
+            args: [index, x, y],
+            origin: 'custom-view',
+          }),
+    clearMorphBank: () =>
+      typeof runtime.clearMorphBank === 'function'
+        ? runtime.clearMorphBank()
+        : request({
+            operation: 'node.command',
+            nodeIds: [0],
+            op: 16,
+            args: [],
+            origin: 'custom-view',
+          }),
     request: (command) => request({ ...command, origin: 'custom-view' }),
     assetUrl: async (path) =>
       projectFileDataUrl(await request({ operation: 'file.read', path, origin: 'custom-view' })),

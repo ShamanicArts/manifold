@@ -63,9 +63,10 @@ pub mod visual_analysis;
 pub mod voronoi;
 
 pub use morph::{
-    DEFAULT_MORPH_SMOOTHING_MS, MORPH_HYSTERESIS_HIGH, MORPH_HYSTERESIS_LOW, MorphBank,
-    MorphCorners, MorphModRouteEntry, MorphMode, MorphParamEntry, MorphSnapshot,
-    VoronoiSiteSnapshot, compile_morph_bank,
+    DEFAULT_MORPH_SMOOTHING_MS, MORPH_HYSTERESIS_HIGH, MORPH_HYSTERESIS_LOW, MorphAxisBinding,
+    MorphBank, MorphCorners, MorphModRouteEntry, MorphMode, MorphParamEntry, MorphPreWarmKind,
+    MorphSnapshot, MorphSnapshotProjectExt, MorphTelemetrySnapshot, VoronoiSiteSnapshot,
+    compile_morph_bank,
 };
 pub use offline_bounce::{
     OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer,
@@ -125,7 +126,6 @@ pub struct NativeProcessor {
     poly_params: poly_params::PolyParamTable,
     slot_bindings: std::collections::BTreeMap<u32, u64>,
     event_scratch: Vec<TimedEvent>,
-    morph_bank: Option<morph::MorphBank>,
 }
 
 impl NativeProcessor {
@@ -433,7 +433,6 @@ impl NativeProcessor {
             poly_params: poly_params::PolyParamTable::default(),
             slot_bindings: std::collections::BTreeMap::new(),
             event_scratch: Vec::with_capacity(MAX_SPLIT_MIDI_EVENTS),
-            morph_bank: None,
         }
     }
 
@@ -734,9 +733,6 @@ impl NativeProcessor {
         self.plan.clear_node_param_offsets();
         self.plan.reset_processing();
         self.event_scratch.clear();
-        if let Some(bank) = &mut self.morph_bank {
-            bank.reset();
-        }
     }
 
     /// Off-audio compilation of a Tier-1 1D (`A <-> B`) or 2D (`A/B/C/D`) patch
@@ -757,7 +753,40 @@ impl NativeProcessor {
 
     /// Install a pre-compiled [`morph::MorphBank`] on this processor (off-audio).
     pub fn set_morph_bank(&mut self, bank: Option<morph::MorphBank>) {
-        self.morph_bank = bank;
+        self.plan.set_morph_bank(bank);
+    }
+
+    /// Swap the active [`morph::MorphBank`] on the audio thread and return the previous bank
+    /// for off-audio retirement. Zero allocations.
+    #[inline]
+    pub fn replace_morph_bank(
+        &mut self,
+        bank: Option<morph::MorphBank>,
+    ) -> Option<morph::MorphBank> {
+        self.plan.replace_morph_bank(bank)
+    }
+
+    /// Resolve auto pre-warm classifications and initial stages on `bank` against this plan.
+    /// Zero allocations, audio-thread safe.
+    #[inline]
+    pub fn sync_morph_bank_prewarm(&self, bank: &mut morph::MorphBank) {
+        bank.sync_prewarm_with_plan(&self.plan);
+    }
+
+    /// Bind or clear `(morphX, morphY)` graph parameters for automatic per-block RT morphing.
+    #[inline]
+    pub fn set_morph_binding(&mut self, binding: Option<morph::MorphAxisBinding>) {
+        self.plan.set_morph_binding(binding);
+    }
+
+    #[inline]
+    pub fn morph_binding(&self) -> Option<morph::MorphAxisBinding> {
+        self.plan.morph_binding()
+    }
+
+    #[inline]
+    pub fn morph_telemetry(&self) -> morph::MorphTelemetrySnapshot {
+        self.plan.morph_telemetry()
     }
 
     /// Compile and install 1D or 2D patch morph corners off the audio thread.
@@ -767,7 +796,7 @@ impl NativeProcessor {
         endpoints: &[project::ParameterEndpoint],
     ) {
         let bank = self.compile_morph_bank(corners, endpoints);
-        self.morph_bank = Some(bank);
+        self.plan.set_morph_bank(Some(bank));
     }
 
     /// Compile and install a 1D `A <-> B` morph bank directly from two presets in `project`.
@@ -870,7 +899,7 @@ impl NativeProcessor {
         if site.id.trim().is_empty() {
             return false;
         }
-        let mut sites = match &self.morph_bank {
+        let mut sites = match self.plan.morph_bank() {
             Some(bank) if bank.mode() == morph::MorphMode::Voronoi => bank.export_voronoi_sites(),
             Some(_) => return false,
             None => Vec::new(),
@@ -883,17 +912,17 @@ impl NativeProcessor {
         sites.push(site);
         let corners = morph::MorphCorners::Voronoi(sites);
         let mut next_bank = self.compile_morph_bank(&corners, endpoints);
-        if let Some(prev) = &self.morph_bank {
+        if let Some(prev) = self.plan.morph_bank() {
             next_bank.carry_state_from(prev);
         }
-        self.morph_bank = Some(next_bank);
+        self.plan.set_morph_bank(Some(next_bank));
         true
     }
 
     /// Move an existing Voronoi site's coordinates in place without heap allocation.
     #[inline]
     pub fn move_morph_voronoi_site(&mut self, id: &str, x: f32, y: f32) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
+        let Some(bank) = self.plan.morph_bank_mut() else {
             return false;
         };
         bank.move_voronoi_site_in_place(id, x, y)
@@ -906,13 +935,15 @@ impl NativeProcessor {
         id: &str,
         endpoints: &[project::ParameterEndpoint],
     ) -> bool {
-        let Some(prev) = &self.morph_bank else {
+        let Some(prev_sites) = self
+            .plan
+            .morph_bank()
+            .filter(|bank| bank.mode() == morph::MorphMode::Voronoi)
+            .map(morph::MorphBank::export_voronoi_sites)
+        else {
             return false;
         };
-        if prev.mode() != morph::MorphMode::Voronoi {
-            return false;
-        }
-        let mut sites = prev.export_voronoi_sites();
+        let mut sites = prev_sites;
         let before = sites.len();
         sites.retain(|site| site.id != id);
         if sites.len() == before || sites.is_empty() {
@@ -920,15 +951,17 @@ impl NativeProcessor {
         }
         let corners = morph::MorphCorners::Voronoi(sites);
         let mut next_bank = self.compile_morph_bank(&corners, endpoints);
-        next_bank.carry_state_from(prev);
-        self.morph_bank = Some(next_bank);
+        if let Some(prev) = self.plan.morph_bank() {
+            next_bank.carry_state_from(prev);
+        }
+        self.plan.set_morph_bank(Some(next_bank));
         true
     }
 
     /// Current effective Voronoi / morph site weights and active/pruned masks (zero alloc).
     #[inline]
     pub fn morph_site_weights(&self) -> voronoi::VoronoiWeights {
-        self.morph_bank.as_ref().map_or_else(
+        self.plan.morph_bank().map_or_else(
             voronoi::VoronoiWeights::empty,
             morph::MorphBank::site_weights,
         )
@@ -946,50 +979,47 @@ impl NativeProcessor {
     /// Zero heap allocations, zero locks.
     #[inline]
     pub fn apply_morph_voronoi_for_frames(&mut self, x: f32, y: f32, frames: usize) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
-            return false;
-        };
-        let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (x, y),
-            frames,
-            sample_rate,
-            false,
-            &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+        self.apply_morph_inner((x, y), frames, false)
     }
 
     /// RT-safe immediate (unsmoothed) 2D Voronoi / Sibson morph snap. Zero allocations, zero locks.
     #[inline]
     pub fn snap_morph_voronoi(&mut self, x: f32, y: f32) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
+        self.apply_morph_inner((x, y), self.max_frames, true)
+    }
+
+    #[inline]
+    fn apply_morph_inner(&mut self, target: (f32, f32), frames: usize, snap: bool) -> bool {
+        let Some(mut bank) = self.plan.take_morph_bank() else {
             return false;
         };
         let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (x, y),
-            self.max_frames,
+        let ok = bank.evaluate_and_apply(
+            target,
+            frames,
             sample_rate,
-            true,
+            snap,
             &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+            Some(&mut self.current_parameter_values),
+        );
+        self.plan.set_morph_bank(Some(bank));
+        ok
     }
 
     pub fn morph_bank(&self) -> Option<&morph::MorphBank> {
-        self.morph_bank.as_ref()
+        self.plan.morph_bank()
     }
 
     pub fn clear_morph_bank(&mut self) {
-        self.morph_bank = None;
+        self.plan.set_morph_binding(None);
+        self.plan.set_morph_bank(None);
     }
 
     /// Set the exponential morph smoothing time constant in milliseconds (`0.0` = instant).
     /// Zero allocations, audio-thread safe.
     #[inline]
     pub fn set_morph_smoothing_ms(&mut self, ms: f32) {
-        if let Some(bank) = &mut self.morph_bank {
+        if let Some(bank) = self.plan.morph_bank_mut() {
             bank.set_smoothing_ms(ms);
         }
     }
@@ -997,7 +1027,7 @@ impl NativeProcessor {
     /// Current morph smoothing time constant in milliseconds.
     #[inline]
     pub fn morph_smoothing_ms(&self) -> f32 {
-        self.morph_bank.as_ref().map_or(
+        self.plan.morph_bank().map_or(
             morph::DEFAULT_MORPH_SMOOTHING_MS,
             morph::MorphBank::smoothing_ms,
         )
@@ -1006,8 +1036,8 @@ impl NativeProcessor {
     /// Current smoothed `(x, y)` morph position.
     #[inline]
     pub fn morph_position(&self) -> (f32, f32) {
-        self.morph_bank
-            .as_ref()
+        self.plan
+            .morph_bank()
             .map_or((0.0, 0.0), morph::MorphBank::position)
     }
 
@@ -1022,18 +1052,7 @@ impl NativeProcessor {
     /// Zero heap allocations, zero locks.
     #[inline]
     pub fn apply_morph_1d_for_frames(&mut self, morph: f32, frames: usize) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
-            return false;
-        };
-        let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (morph, 0.0),
-            frames,
-            sample_rate,
-            false,
-            &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+        self.apply_morph_inner((morph, 0.0), frames, false)
     }
 
     /// RT-safe per-block 2D XY (`A/B/C/D`) bilinear morph update (`x, y` in `0.0..=1.0`).
@@ -1047,52 +1066,19 @@ impl NativeProcessor {
     /// Zero heap allocations, zero locks.
     #[inline]
     pub fn apply_morph_2d_for_frames(&mut self, x: f32, y: f32, frames: usize) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
-            return false;
-        };
-        let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (x, y),
-            frames,
-            sample_rate,
-            false,
-            &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+        self.apply_morph_inner((x, y), frames, false)
     }
 
     /// RT-safe immediate (unsmoothed) 1D morph snap. Zero heap allocations, zero locks.
     #[inline]
     pub fn snap_morph_1d(&mut self, morph: f32) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
-            return false;
-        };
-        let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (morph, 0.0),
-            self.max_frames,
-            sample_rate,
-            true,
-            &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+        self.apply_morph_inner((morph, 0.0), self.max_frames, true)
     }
 
     /// RT-safe immediate (unsmoothed) 2D XY morph snap. Zero heap allocations, zero locks.
     #[inline]
     pub fn snap_morph_2d(&mut self, x: f32, y: f32) -> bool {
-        let Some(bank) = &mut self.morph_bank else {
-            return false;
-        };
-        let sample_rate = self.plan.sample_rate();
-        bank.evaluate_and_apply(
-            (x, y),
-            self.max_frames,
-            sample_rate,
-            true,
-            &mut self.plan,
-            &mut self.current_parameter_values,
-        )
+        self.apply_morph_inner((x, y), self.max_frames, true)
     }
 
     /// Fixed public host slots; a slot may be unbound in a given project.

@@ -1382,6 +1382,10 @@ pub struct ExecutionPlan {
     modulation: ModulationTable,
     /// Preallocated per-node additive parameter offsets (CLAP per-note modulation, zero RT allocs).
     param_offsets: NodeParamOffsetTable,
+    /// Optional RT-safe Tier-1 patch morph bank evaluated automatically when bound to graph axes.
+    morph_bank: Option<crate::morph::MorphBank>,
+    /// Optional `(morphX, morphY)` parameter binding driving `morph_bank` inside `process*()`.
+    morph_binding: Option<crate::morph::MorphAxisBinding>,
     #[cfg(test)]
     pub(crate) demand_recompute_count: usize,
     #[cfg(test)]
@@ -1983,6 +1987,295 @@ impl ExecutionPlan {
             return 0.0;
         };
         self.param_offsets.offset_for(node_idx, param_id)
+    }
+
+    /// Classify whether `(node_id, local_id)` directly or via a `ControlValue` fanout drives a
+    /// demand-gated gain or linear-blend parameter that benefits from silent pre-warm.
+    pub fn morph_prewarm_kind(
+        &self,
+        node_id: NodeId,
+        local_id: u32,
+    ) -> crate::morph::MorphPreWarmKind {
+        use crate::morph::MorphPreWarmKind;
+        let Some(idx) = self.find_node(node_id) else {
+            return MorphPreWarmKind::None;
+        };
+        let direct = Self::kernel_prewarm_kind(&self.nodes[idx].kernel, local_id);
+        if direct != MorphPreWarmKind::None {
+            return direct;
+        }
+        if matches!(self.nodes[idx].kernel, Kernel::ControlValue { .. }) && local_id == 0 {
+            let mut found = MorphPreWarmKind::None;
+            for dst in &self.nodes {
+                if !dst.active {
+                    continue;
+                }
+                for (slot, &(dst_param_id, _)) in dst.parameter_ports.iter().enumerate() {
+                    if dst
+                        .sources
+                        .get(dst.signal_inputs + slot)
+                        .is_some_and(|src| *src == Some((idx, 0)))
+                    {
+                        match Self::kernel_prewarm_kind(&dst.kernel, dst_param_id) {
+                            MorphPreWarmKind::LinearBlend => return MorphPreWarmKind::LinearBlend,
+                            MorphPreWarmKind::Gain => found = MorphPreWarmKind::Gain,
+                            MorphPreWarmKind::None => {}
+                        }
+                    }
+                }
+            }
+            return found;
+        }
+        MorphPreWarmKind::None
+    }
+
+    fn kernel_prewarm_kind(kernel: &Kernel, local_id: u32) -> crate::morph::MorphPreWarmKind {
+        use crate::morph::MorphPreWarmKind;
+        match kernel {
+            Kernel::Gain { .. } | Kernel::FixedGain { .. } if local_id == 0 => {
+                MorphPreWarmKind::Gain
+            }
+            Kernel::LinearBlend { .. } if local_id == 0 => MorphPreWarmKind::LinearBlend,
+            Kernel::Mixer(_)
+                if local_id == 0
+                    || matches!(
+                        crate::parameter_catalog::mixer_input_for_parameter(local_id),
+                        Some((_, false))
+                    ) =>
+            {
+                MorphPreWarmKind::Gain
+            }
+            _ => MorphPreWarmKind::None,
+        }
+    }
+
+    /// Borrow the active RT [`crate::morph::MorphBank`], if any.
+    #[inline]
+    pub fn morph_bank(&self) -> Option<&crate::morph::MorphBank> {
+        self.morph_bank.as_ref()
+    }
+
+    /// Mutably borrow the active RT [`crate::morph::MorphBank`], if any.
+    #[inline]
+    pub fn morph_bank_mut(&mut self) -> Option<&mut crate::morph::MorphBank> {
+        self.morph_bank.as_mut()
+    }
+
+    /// Install or replace the active RT [`crate::morph::MorphBank`] (returns the previous bank
+    /// so RT callers can retire it off the audio thread without dropping on the audio thread).
+    #[inline]
+    pub fn replace_morph_bank(
+        &mut self,
+        bank: Option<crate::morph::MorphBank>,
+    ) -> Option<crate::morph::MorphBank> {
+        self.demand_dirty.store(true, Ordering::Relaxed);
+        std::mem::replace(&mut self.morph_bank, bank)
+    }
+
+    /// Install or clear the active RT [`crate::morph::MorphBank`] (off-audio convenience).
+    #[inline]
+    pub fn set_morph_bank(&mut self, bank: Option<crate::morph::MorphBank>) {
+        self.morph_bank = bank;
+        self.demand_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Temporarily take the active [`crate::morph::MorphBank`] out of the plan.
+    #[inline]
+    pub fn take_morph_bank(&mut self) -> Option<crate::morph::MorphBank> {
+        self.morph_bank.take()
+    }
+
+    /// Read the active `(morphX, morphY)` axis binding, if any.
+    #[inline]
+    pub fn morph_binding(&self) -> Option<crate::morph::MorphAxisBinding> {
+        self.morph_binding
+    }
+
+    /// Bind or clear `(morphX, morphY)` graph parameters for automatic per-block RT morphing.
+    #[inline]
+    pub fn set_morph_binding(&mut self, binding: Option<crate::morph::MorphAxisBinding>) {
+        self.morph_binding = binding;
+        self.demand_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Snapshot current RT morph telemetry (zero allocations).
+    #[inline]
+    pub fn morph_telemetry(&self) -> crate::morph::MorphTelemetrySnapshot {
+        let active = self.morph_binding.is_some_and(|bind| bind.active);
+        self.morph_bank
+            .as_ref()
+            .map_or_else(crate::morph::MorphTelemetrySnapshot::default, |bank| {
+                bank.telemetry_snapshot(active)
+            })
+    }
+
+    /// Evaluate the active `MorphBank` against the bound `(morphX, morphY)` graph parameters
+    /// once per block. Zero heap allocations, zero locks.
+    #[inline]
+    pub(super) fn step_bound_morph(&mut self, frames: usize) -> bool {
+        let Some(binding) = self.morph_binding else {
+            return false;
+        };
+        if !binding.active || self.morph_bank.is_none() {
+            return false;
+        }
+        let Some(raw_x) = self.parameter_target(binding.x_node, binding.x_param) else {
+            return false;
+        };
+        let raw_y = if binding.y_node != 0 {
+            self.parameter_target(binding.y_node, binding.y_param)
+                .unwrap_or(binding.y_min)
+        } else {
+            0.0
+        };
+        let nx = binding.normalize_x(raw_x);
+        let ny = binding.normalize_y(raw_y);
+        let sample_rate = self.sample_rate;
+        let Some(mut bank) = self.morph_bank.take() else {
+            return false;
+        };
+        let applied = bank.evaluate_and_apply((nx, ny), frames, sample_rate, false, self, None);
+        self.morph_bank = Some(bank);
+        applied
+    }
+
+    /// Decode and install a `resource::MORPH_BANK` payload on this plan (off-audio / Wasm worklet).
+    pub(super) fn install_morph_resource(&mut self, meta: &[f32], data: &[f32]) -> bool {
+        let Some((mut next_bank, binding)) =
+            crate::morph::MorphBank::from_resource_payload(meta, data, self)
+        else {
+            return false;
+        };
+        if let Some(prev) = &self.morph_bank {
+            next_bank.carry_state_from(prev);
+        }
+        self.morph_bank = Some(next_bank);
+        if let Some(bind) = binding {
+            self.morph_binding = Some(bind);
+        }
+        self.demand_dirty.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// Handle RT-safe `graph_cmd::MORPH_*` commands dispatched to `NodeId(0)`.
+    pub(super) fn apply_morph_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        use manifold_node::graph_cmd;
+        match opcode {
+            graph_cmd::MORPH_BIND_AXES => {
+                if args.is_empty() || !args.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                let x_node = args[0].round().max(0.0) as u64;
+                if x_node == 0 {
+                    self.morph_binding = None;
+                    return true;
+                }
+                if args.len() < 8 {
+                    return false;
+                }
+                let x_param = args[1].round().max(0.0) as u32;
+                let x_min = args[2];
+                let x_max = args[3];
+                let y_node = args[4].round().max(0.0) as u64;
+                let y_param = args[5].round().max(0.0) as u32;
+                let y_min = args[6];
+                let y_max = args[7];
+                let Some(binding) = crate::morph::MorphAxisBinding::new_2d(
+                    x_node, x_param, x_min, x_max, y_node, y_param, y_min, y_max,
+                ) else {
+                    return false;
+                };
+                self.morph_binding = Some(binding);
+                if let Some(bank) = &mut self.morph_bank {
+                    if let Some(&ms) = args.get(8) {
+                        bank.set_smoothing_ms(ms);
+                    }
+                    if let Some(&prewarm) = args.get(9) {
+                        bank.set_prewarm_enabled(prewarm >= 0.5);
+                    }
+                }
+                true
+            }
+            graph_cmd::MORPH_MOVE_SITE => {
+                if args.len() < 3 || !args[..3].iter().all(|v| v.is_finite()) || args[0] < 0.0 {
+                    return false;
+                }
+                let index = args[0].round() as usize;
+                self.morph_bank
+                    .as_mut()
+                    .is_some_and(|bank| bank.move_voronoi_site_at(index, args[1], args[2]))
+            }
+            graph_cmd::MORPH_SET_LOCK => {
+                if args.len() < 3
+                    || !args.len().is_multiple_of(3)
+                    || !args.iter().all(|v| v.is_finite())
+                {
+                    return false;
+                }
+                let Some(bank) = &mut self.morph_bank else {
+                    return false;
+                };
+                let mut any = false;
+                for chunk in args.as_chunks::<3>().0 {
+                    if chunk[0] < 0.0 || chunk[1] < 0.0 || chunk[2] < 0.0 {
+                        continue;
+                    }
+                    let node = chunk[0].round() as u64;
+                    let param = chunk[1].round() as u32;
+                    let flags = chunk[2].round() as u32;
+                    let locked = (flags & 1) != 0;
+                    let protected = (flags & 2) != 0;
+                    any |= bank.set_param_locked(node, param, locked);
+                    any |= bank.set_param_protected(node, param, protected);
+                }
+                any
+            }
+            graph_cmd::MORPH_CLEAR_LOCKS => {
+                let Some(bank) = &mut self.morph_bank else {
+                    return false;
+                };
+                let clear_locked = args.first().is_none_or(|&v| v >= 0.5);
+                let clear_protected = args.get(1).is_none_or(|&v| v >= 0.5);
+                bank.clear_locks(clear_locked, clear_protected);
+                true
+            }
+            graph_cmd::MORPH_SET_QUALITY_TIER => {
+                if args.is_empty() || !args[0].is_finite() {
+                    return false;
+                }
+                let Some(bank) = &mut self.morph_bank else {
+                    return false;
+                };
+                let raw = args[0].round() as i32;
+                if raw < 0 {
+                    bank.set_quality_tier_override(None);
+                } else {
+                    bank.set_quality_tier_override(Some(QualityTier::from_u8(raw.min(2) as u8)));
+                }
+                true
+            }
+            graph_cmd::MORPH_SET_SMOOTHING => {
+                if args.is_empty() || !args[0].is_finite() {
+                    return false;
+                }
+                let Some(bank) = &mut self.morph_bank else {
+                    return false;
+                };
+                bank.set_smoothing_ms(args[0]);
+                if let Some(&prewarm) = args.get(1)
+                    && prewarm.is_finite()
+                {
+                    bank.set_prewarm_enabled(prewarm >= 0.5);
+                }
+                true
+            }
+            graph_cmd::MORPH_CLEAR => {
+                self.morph_binding = None;
+                self.morph_bank = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Count of compiled nodes currently sleeping at 0% CPU.

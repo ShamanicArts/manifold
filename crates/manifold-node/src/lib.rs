@@ -66,6 +66,17 @@ pub mod resource {
     /// Each active target is [lane, node (4 words), parameter (2 words), left, right].
     /// Words are low-to-high 16-bit integers encoded exactly as finite f32.
     pub const VOICE_TELEMETRY: u32 = 12;
+    /// Compiled real-time patch/Voronoi morph bank uploaded to graph-level `node_id = 0`:
+    /// - `meta = [mode (0=1D,1=2D,2=Voronoi), site_count (1..=16), param_count, mod_route_count,
+    ///            smoothing_ms, prewarm_enabled (0|1), x_node, x_param, x_min, x_max,
+    ///            y_node, y_param, y_min, y_max]` (14 floats)
+    /// - `data = [site_coords (2*N), param_entries (param_count * (6 + N)),
+    ///            mod_route_entries (mod_route_count * (13 + N))]`
+    pub const MORPH_BANK: u32 = 13;
+    /// Flat solved morph weight snapshot exported from graph-level `node_id = 0`:
+    /// - `meta = [active (0|1), mode, site_count, active_mask, pruned_mask, smoothed_x, smoothed_y]`
+    /// - `data = [weight_0, ..., weight_15]` (16 floats)
+    pub const MORPH_TELEMETRY: u32 = 14;
 
     /// Number of `f32` elements needed to pack `byte_len` bytes into [`OPAQUE_STATE`].
     #[inline]
@@ -163,6 +174,29 @@ pub mod graph_cmd {
     pub const MOD_CLEAR_SOURCES: u32 = 5;
     /// Enable/disable keeping registered modulation sources awake for UI telemetry (`args = [0|1]`).
     pub const MOD_SET_TELEMETRY_ACTIVE: u32 = 6;
+    /// Bind (or unbind when `x_node == 0`) two graph control parameters to automatic per-block RT
+    /// morph evaluation:
+    /// `args = [x_node, x_param, x_min, x_max, y_node, y_param, y_min, y_max, smoothing_ms]`
+    /// (optional 10th arg: `prewarm_enabled` `0|1`).
+    pub const MORPH_BIND_AXES: u32 = 10;
+    /// Move an existing Voronoi site in place with zero allocation:
+    /// `args = [site_index, x, y]`.
+    pub const MORPH_MOVE_SITE: u32 = 11;
+    /// Set per-parameter lock/protect flags in batches of 3 floats per entry:
+    /// `args = [node_id_0, param_id_0, flags_0, ...]`
+    /// (`flags`: bit 0 = `locked`, bit 1 = `protected`).
+    pub const MORPH_SET_LOCK: u32 = 12;
+    /// Clear lock/protect flags across all morph entries:
+    /// `args = [clear_locked (0|1), clear_protected (0|1)]` (empty args clears both).
+    pub const MORPH_CLEAR_LOCKS: u32 = 13;
+    /// Override Voronoi quality-pruning tier (`args = [tier]`: `-1` = follow engine `QualityTier`,
+    /// `0` = Studio, `1` = Live, `2` = Eco).
+    pub const MORPH_SET_QUALITY_TIER: u32 = 14;
+    /// Update morph smoothing time constant and optional pre-warm toggle:
+    /// `args = [smoothing_ms]` or `[smoothing_ms, prewarm_enabled (0|1)]`.
+    pub const MORPH_SET_SMOOTHING: u32 = 15;
+    /// Clear the active RT morph bank and axis binding (`args = []`).
+    pub const MORPH_CLEAR: u32 = 16;
 }
 
 pub type NodeId = u64;

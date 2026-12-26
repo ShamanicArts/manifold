@@ -357,7 +357,11 @@ impl GraphDescription {
         let mut old_to_new = vec![usize::MAX; self.nodes.len()];
         let order: Vec<usize> = order
             .into_iter()
-            .filter(|index| patchable || live[*index])
+            .filter(|index| {
+                patchable
+                    || live[*index]
+                    || matches!(self.nodes[*index].kind, NodeKind::ControlValue { .. })
+            })
             .collect();
         for (new, old) in order.iter().enumerate() {
             old_to_new[*old] = new;
@@ -794,6 +798,8 @@ impl GraphDescription {
             parallel_scratch,
             modulation: mod_table,
             param_offsets: NodeParamOffsetTable::new(),
+            morph_bank: None,
+            morph_binding: None,
             #[cfg(test)]
             demand_recompute_count: 0,
             #[cfg(test)]

@@ -385,6 +385,7 @@ export const PARAMETER_NAMES = {
     0: 'bendRange',
     1: 'mpeMode',
     2: 'mpeBendRange',
+    3: 'voiceMode',
   },
   'cv-feedback': {},
   'partial-set': {},

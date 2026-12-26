@@ -104,6 +104,7 @@ impl ExecutionPlan {
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
         self.midi_output_events.clear();
+        self.step_bound_morph(frames);
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
@@ -157,6 +158,7 @@ impl ExecutionPlan {
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
         self.midi_output_events.clear();
+        self.step_bound_morph(frames);
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
@@ -953,6 +955,9 @@ impl ExecutionPlan {
         self.param_offsets
             .clear_all(&mut self.nodes, &mut self.modulation);
         self.modulation.reset_processing(&mut self.nodes);
+        if let Some(bank) = &mut self.morph_bank {
+            bank.reset();
+        }
     }
 
     pub fn node_count(&self) -> usize {
@@ -1427,6 +1432,13 @@ impl ExecutionPlan {
 
     /// Snapshot one analyzer band after a completed block. No audio-thread allocation.
     pub fn node_meter(&self, node: NodeId, band: usize) -> Option<f32> {
+        if node == 0 {
+            let active = self.morph_binding.is_some_and(|bind| bind.active);
+            if let Some(bank) = &self.morph_bank {
+                return bank.meter(band, active);
+            }
+            return (band < crate::morph::MORPH_METER_COUNT).then_some(0.0);
+        }
         let entry = &self.nodes[self.find_node(node)?];
         match &entry.kernel {
             Kernel::AttenuverterBias(control) if band == 0 => Some(control.meter()),

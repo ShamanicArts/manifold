@@ -71,6 +71,7 @@ struct ControllerParameters {
 pub(crate) struct ProcessorTelemetry {
     pub analysis: Option<serde_json::Value>,
     pub mod_telemetry: Option<serde_json::Value>,
+    pub morph_telemetry: Option<serde_json::Value>,
     pub node_meters: Option<serde_json::Value>,
     pub network: Option<serde_json::Value>,
     pub quality: Option<serde_json::Value>,
@@ -741,6 +742,7 @@ impl GraphShared {
         ProcessorTelemetry {
             analysis: read_json(c"analysis"),
             mod_telemetry: read_json(c"modTelemetry"),
+            morph_telemetry: read_json(c"morph"),
             node_meters: read_json(c"nodeMeters"),
             network: read_json(c"network"),
             quality: read_json(c"quality"),
@@ -1019,6 +1021,9 @@ impl GraphShared {
         }
         if let Some(mod_telemetry) = telemetry.mod_telemetry {
             presentation["modTelemetry"] = mod_telemetry;
+        }
+        if let Some(morph_telemetry) = telemetry.morph_telemetry {
+            presentation["morph"] = morph_telemetry;
         }
         if let Some(node_meters) = telemetry.node_meters {
             presentation["nodeMeters"] = node_meters;

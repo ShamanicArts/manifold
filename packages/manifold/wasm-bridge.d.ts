@@ -47,6 +47,8 @@ export const NODE_RESOURCE: Readonly<{
   OPAQUE_STATE: 10;
   MOD_TELEMETRY: 11;
   VOICE_TELEMETRY: 12;
+  MORPH_BANK: 13;
+  MORPH_TELEMETRY: 14;
 }>;
 
 /** Graph-level command opcodes addressed to `nodeId = 0`. */
@@ -57,7 +59,51 @@ export const GRAPH_CMD: Readonly<{
   MOD_CLEAR_ROUTES: 4;
   MOD_CLEAR_SOURCES: 5;
   MOD_SET_TELEMETRY_ACTIVE: 6;
+  MORPH_BIND_AXES: 10;
+  MORPH_MOVE_SITE: 11;
+  MORPH_SET_LOCK: 12;
+  MORPH_CLEAR_LOCKS: 13;
+  MORPH_SET_QUALITY_TIER: 14;
+  MORPH_SET_SMOOTHING: 15;
+  MORPH_CLEAR: 16;
 }>;
+
+export const MORPH_MODE: Readonly<{
+  '1d': 0;
+  oned: 0;
+  '2d': 1;
+  twod: 1;
+  voronoi: 2;
+}>;
+
+export const MORPH_PARAM_FLAG: Readonly<{
+  DISCRETE: 1;
+  LOCKED: 2;
+  PROTECTED: 4;
+  PREWARM_AUTO: 0;
+  PREWARM_NONE: 8;
+  PREWARM_GAIN: 16;
+  PREWARM_LINEAR_BLEND: 24;
+}>;
+
+export function encodeMorphBankPayload(spec: Record<string, any>): {
+  readonly meta: Float32Array;
+  readonly data: Float32Array;
+};
+
+export function decodeMorphMeters(
+  meters: ArrayLike<number>,
+  siteIds?: readonly string[],
+): {
+  readonly active: boolean;
+  readonly siteCount: number;
+  readonly activeMask: number;
+  readonly prunedMask: number;
+  readonly x: number;
+  readonly y: number;
+  readonly weights: Float32Array;
+  readonly siteIds: readonly string[];
+};
 
 export const MOD_FLAG: Readonly<{
   ACTIVE: 1;

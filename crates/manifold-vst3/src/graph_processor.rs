@@ -304,6 +304,13 @@ impl GraphProcessor {
         &self,
         upload: &manifold_plugin_host::editor::NodeResourceUpload,
     ) -> bool {
+        if upload.slot == 0
+            && upload.kind == manifold_core::resource::MORPH_BANK
+            && upload.node_ids.len() == 1
+            && upload.node_ids[0] == 0
+        {
+            return self.core.install_morph_bank_from_resource(upload);
+        }
         let Ok(_control) = self.control.lock() else {
             return false;
         };
@@ -1036,6 +1043,17 @@ impl IConnectionPointTrait for GraphProcessor {
                     )
                 };
             }
+            if let Some(morph_tel) = self.core.morph_telemetry_json()
+                && let Ok(morph_bytes) = serde_json::to_vec(&morph_tel)
+            {
+                let _ = unsafe {
+                    attributes.setBinary(
+                        c"morph".as_ptr(),
+                        morph_bytes.as_ptr().cast(),
+                        morph_bytes.len() as u32,
+                    )
+                };
+            }
             if let Some(node_meters) = self.core.node_meters_json()
                 && let Ok(meter_bytes) = serde_json::to_vec(&node_meters)
             {
@@ -1250,7 +1268,7 @@ impl IConnectionPointTrait for GraphProcessor {
             }
             let mut node_ids = Vec::with_capacity(node_count);
             for _ in 0..node_count {
-                let Some(id) = read_u32(&mut cur).filter(|&id| id > 0) else {
+                let Some(id) = read_u32(&mut cur) else {
                     return kResultFalse;
                 };
                 node_ids.push(id);
@@ -1258,6 +1276,15 @@ impl IConnectionPointTrait for GraphProcessor {
             let Some(op) = read_u32(&mut cur) else {
                 return kResultFalse;
             };
+            let allows_graph_node = (manifold_core::graph_cmd::MOD_REGISTER_SOURCE
+                ..=manifold_core::graph_cmd::MOD_SET_TELEMETRY_ACTIVE)
+                .contains(&op)
+                || (manifold_core::graph_cmd::MORPH_BIND_AXES
+                    ..=manifold_core::graph_cmd::MORPH_CLEAR)
+                    .contains(&op);
+            if node_ids.iter().any(|&id| id == 0 && !allows_graph_node) {
+                return kResultFalse;
+            }
             let Some(arg_len) = read_u32(&mut cur).map(|n| n as usize) else {
                 return kResultFalse;
             };

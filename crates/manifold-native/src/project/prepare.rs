@@ -290,7 +290,9 @@ impl NativeProject {
             }
         }
         for res in self.node_resources {
-            if !processor.has_prepared_node(res.node.into()) {
+            let graph_morph =
+                res.node == 0 && res.slot == 0 && res.kind == manifold_node::resource::MORPH_BANK;
+            if !graph_morph && !processor.has_prepared_node(res.node.into()) {
                 continue;
             }
             if !processor.receive_resource(

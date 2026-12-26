@@ -597,6 +597,7 @@ export function addPoly(
     ...(options.bendRange !== undefined ? { bendRange: options.bendRange } : {}),
     ...(options.mpeMode !== undefined ? { mpeMode: options.mpeMode } : {}),
     ...(options.mpeBendRange !== undefined ? { mpeBendRange: options.mpeBendRange } : {}),
+    ...(options.voiceMode !== undefined ? { voiceMode: options.voiceMode } : {}),
   });
   poly.connect(poly.inputs.midi, alloc.inputs.midi);
 

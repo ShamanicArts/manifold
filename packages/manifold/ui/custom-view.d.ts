@@ -26,6 +26,9 @@ export interface CustomViewAPI {
   configureNetwork(config: Record<string, unknown>): Promise<unknown>;
   quality(): Record<string, unknown> | null;
   setQualityMode(mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3): Promise<unknown>;
+  morph(): Record<string, unknown> | null;
+  moveMorphSite(index: number, x: number, y: number): Promise<unknown>;
+  clearMorphBank(): Promise<unknown>;
   request(command: LiveRequest): Promise<unknown>;
   /** Resolve an embedded image or SVG to a URL in browser and native hosts. */
   assetUrl(path: string): Promise<string>;
@@ -55,6 +58,9 @@ export function mountCustomView(
       setQualityMode?: (
         mode: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | 3,
       ) => Promise<unknown>;
+      morph?: () => Record<string, unknown> | null;
+      moveMorphSite?: (index: number, x: number, y: number) => Promise<unknown>;
+      clearMorphBank?: () => Promise<unknown>;
     },
   options?: {
     modules?: Record<string, { version: string; load: () => Promise<Record<string, unknown>> }>;

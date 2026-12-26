@@ -304,6 +304,18 @@ impl Instance {
         &self,
         upload: &manifold_plugin_host::editor::NodeResourceUpload,
     ) -> bool {
+        if upload.slot == 0
+            && upload.kind == manifold_core::resource::MORPH_BANK
+            && upload.node_ids.len() == 1
+            && upload.node_ids[0] == 0
+        {
+            let ok = self.core.install_morph_bank_from_resource(upload);
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            if ok {
+                self.gui.request_refresh(self.host);
+            }
+            return ok;
+        }
         let Ok(_control) = self.control.lock() else {
             return false;
         };
@@ -358,6 +370,9 @@ impl Instance {
         document["analysis"] = self.core.analysis_json();
         if let Some(mod_telemetry) = self.core.mod_telemetry_json() {
             document["modTelemetry"] = mod_telemetry;
+        }
+        if let Some(morph_telemetry) = self.core.morph_telemetry_json() {
+            document["morph"] = morph_telemetry;
         }
         if let Some(node_meters) = self.core.node_meters_json() {
             document["nodeMeters"] = node_meters;

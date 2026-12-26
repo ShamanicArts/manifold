@@ -248,6 +248,22 @@ export class BrowserDeviceHost {
     pcm: readonly number[] | Float32Array,
     sourceRate?: number,
   ): Promise<boolean>;
+  /** Compile and install a low-level RT `MorphBank` on `NodeId(0)` for audio-thread Voronoi/1D/2D morphing. */
+  setMorphBank(spec: RtMorphBankSpec): Promise<boolean>;
+  /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
+  moveMorphSite(idOrIndex: string | number, x: number, y: number): Promise<boolean>;
+  /** Update per-parameter morph lock/protect flags live on the audio thread. */
+  setMorphLocks(options?: RtMorphLockOptions): Promise<boolean>;
+  /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
+  setMorphQualityTier(
+    tier: 'auto' | 'studio' | 'live' | 'eco' | 0 | 1 | 2 | null,
+  ): Promise<boolean>;
+  /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
+  setMorphSmoothing(ms: number, prewarm?: boolean): Promise<boolean>;
+  /** Clear the active RT morph bank and axis binding. */
+  clearMorphBank(): Promise<boolean>;
+  /** Read solved RT Voronoi/morph weights, active/pruned bitmasks, and smoothed `(x, y)` cursor. */
+  readMorphWeights(): Promise<RtMorphWeightsSnapshot>;
   /** Export a generic `manifold-node-v1` resource slice (`CustomNode::export_resource`) from a processor. */
   exportResource(
     processorOrKey: string | number | { readonly name: string },
@@ -422,4 +438,79 @@ export interface VoiceTelemetrySnapshot {
     readonly min: readonly [number, number];
     readonly max: readonly [number, number];
   } | null;
+}
+
+export interface RtMorphSiteSpec {
+  readonly id?: string;
+  readonly x?: number;
+  readonly y?: number;
+  readonly values?: Readonly<Record<string, ParameterInput>>;
+  readonly switches?: Readonly<Record<string, ParameterInput>>;
+  readonly preset?: {
+    readonly values?: Readonly<Record<string, ParameterInput>>;
+    readonly switches?: Readonly<Record<string, ParameterInput>>;
+  };
+}
+
+export interface RtMorphAxisRef {
+  readonly nodeId: number;
+  readonly paramId: number;
+  readonly min: number;
+  readonly max: number;
+}
+
+export interface RtMorphBankSpec {
+  readonly mode?: '1d' | '2d' | 'voronoi' | 0 | 1 | 2;
+  readonly sites: readonly RtMorphSiteSpec[];
+  readonly axes?: {
+    readonly x: ControlSelector | RtMorphAxisRef;
+    readonly y?: ControlSelector | RtMorphAxisRef | null;
+  } | null;
+  readonly smoothingMs?: number;
+  readonly prewarm?: boolean;
+  readonly locked?: readonly ControlSelector[];
+  readonly protected?: readonly ControlSelector[];
+  readonly params?: readonly {
+    readonly nodeId: number;
+    readonly paramId: number;
+    readonly discrete?: boolean;
+    readonly locked?: boolean;
+    readonly protected?: boolean;
+    readonly prewarm?: 'auto' | 'none' | 'gain' | 'linearBlend' | false;
+    readonly min: number;
+    readonly max: number;
+    readonly initial?: number;
+    readonly siteValues: readonly number[];
+  }[];
+  readonly modRoutes?: readonly {
+    readonly slot: number;
+    readonly baseCmd?: readonly number[];
+    readonly siteDepths: readonly number[];
+  }[];
+}
+
+export interface RtMorphLockOptions {
+  readonly clear?: boolean;
+  readonly clearLocked?: boolean;
+  readonly clearProtected?: boolean;
+  readonly entries?: readonly (
+    | { readonly control: ControlSelector; readonly locked?: boolean; readonly protected?: boolean }
+    | {
+        readonly nodeId: number;
+        readonly paramId: number;
+        readonly locked?: boolean;
+        readonly protected?: boolean;
+      }
+  )[];
+}
+
+export interface RtMorphWeightsSnapshot {
+  readonly active: boolean;
+  readonly siteCount: number;
+  readonly activeMask: number;
+  readonly prunedMask: number;
+  readonly x: number;
+  readonly y: number;
+  readonly weights: Float32Array;
+  readonly siteIds: readonly string[];
 }

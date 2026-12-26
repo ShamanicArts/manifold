@@ -6,12 +6,32 @@
 
 use crate::events::EventKind;
 
+/// Polyphonic allocation (default).
+pub const VOICE_MODE_POLY: u8 = 0;
+/// Monophonic last-note-priority allocation with envelope retrigger on every note change.
+pub const VOICE_MODE_MONO: u8 = 1;
+/// Monophonic last-note-priority allocation with legato pitch glide (no envelope retrigger while held).
+pub const VOICE_MODE_LEGATO: u8 = 2;
+
+const MONO_STACK_CAPACITY: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MonoStackEntry {
+    channel: u8,
+    note: u8,
+    velocity: f32,
+    note_id: Option<i32>,
+    sustained: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VoiceLane {
     pub active: bool,
     pub gate: bool,
     /// True when the key was released while CC 64 sustain pedal was held.
     pub sustained: bool,
+    /// One-shot 1-sample gate dip flag for `Mono` retrigger while `gate` is already high.
+    pub retrigger_pending: bool,
     pub channel: u8,
     pub note: u8,
     /// Optional occurrence ID from `EventKind::NoteOnId` for polyphonic
@@ -47,6 +67,11 @@ pub struct VoiceAllocator {
     mpe_mode: u8,
     /// Per-note member channel bend range in semitones when `mpe_mode != 0`.
     mpe_bend_range: f32,
+    /// Allocation mode: `0 = Poly`, `1 = Mono` (retrigger), `2 = Legato` (glide without retrigger).
+    voice_mode: u8,
+    /// Fixed-capacity zero-alloc last-note-priority held stack used in `Mono` / `Legato` modes.
+    mono_stack: [MonoStackEntry; MONO_STACK_CAPACITY],
+    mono_stack_len: usize,
     /// RT-safe overload degradation tier (`0` = normal, `1` = soft degrade, `2` = shedding).
     overload_tier: u8,
     stamp: u64,
@@ -63,9 +88,170 @@ impl VoiceAllocator {
             bend_range: 2.0,
             mpe_mode: 0,
             mpe_bend_range: 48.0,
+            voice_mode: VOICE_MODE_POLY,
+            mono_stack: [MonoStackEntry::default(); MONO_STACK_CAPACITY],
+            mono_stack_len: 0,
             overload_tier: 0,
             stamp: 0,
         }
+    }
+
+    /// Current voice allocation mode (`0 = Poly`, `1 = Mono`, `2 = Legato`).
+    #[inline]
+    pub fn voice_mode(&self) -> u8 {
+        self.voice_mode
+    }
+
+    /// Consume any pending 1-sample gate retrigger pulse on `voice`. Zero allocations.
+    #[inline]
+    pub fn take_retrigger(&mut self, voice: usize) -> bool {
+        let Some(lane) = self.lanes.get_mut(voice) else {
+            return false;
+        };
+        let pending = lane.retrigger_pending;
+        lane.retrigger_pending = false;
+        pending
+    }
+
+    fn push_mono_stack(&mut self, entry: MonoStackEntry) {
+        // Remove any existing occurrence of the same note (or note_id) so it moves to top.
+        let mut write = 0usize;
+        for read in 0..self.mono_stack_len {
+            let cur = self.mono_stack[read];
+            let dup = if entry.note_id.is_some() && cur.note_id.is_some() {
+                cur.channel == entry.channel && cur.note_id == entry.note_id
+            } else {
+                cur.channel == entry.channel && cur.note == entry.note
+            };
+            if !dup {
+                self.mono_stack[write] = cur;
+                write += 1;
+            }
+        }
+        self.mono_stack_len = write;
+        if self.mono_stack_len == MONO_STACK_CAPACITY {
+            self.mono_stack.copy_within(1..MONO_STACK_CAPACITY, 0);
+            self.mono_stack[MONO_STACK_CAPACITY - 1] = entry;
+        } else {
+            self.mono_stack[self.mono_stack_len] = entry;
+            self.mono_stack_len += 1;
+        }
+    }
+
+    fn mono_note_on(&mut self, ch: u8, note: u8, vel: f32, note_id: Option<i32>) -> Option<usize> {
+        if self.lanes.is_empty() {
+            return None;
+        }
+        let ch_idx = usize::from(ch);
+        let was_gated = self.lanes[0].active && self.lanes[0].gate;
+        self.push_mono_stack(MonoStackEntry {
+            channel: ch,
+            note,
+            velocity: vel,
+            note_id,
+            sustained: false,
+        });
+        self.stamp = self.stamp.wrapping_add(1);
+        let level = self.lanes[0].level;
+        let init_pressure = if self.mpe_mode != 0 {
+            self.channel_pressure[ch_idx]
+        } else {
+            0.0
+        };
+        let retrigger_pending = self.voice_mode == VOICE_MODE_MONO && was_gated;
+        let velocity = if self.voice_mode == VOICE_MODE_LEGATO && was_gated {
+            self.lanes[0].velocity
+        } else {
+            vel
+        };
+        self.lanes[0] = VoiceLane {
+            active: true,
+            gate: true,
+            sustained: false,
+            retrigger_pending,
+            channel: ch,
+            note,
+            note_id,
+            velocity,
+            note_tuning_semitones: 0.0,
+            note_pressure: init_pressure,
+            note_slide: self.channel_slide[ch_idx],
+            level,
+            stamp: self.stamp,
+        };
+        Some(0)
+    }
+
+    fn sync_mono_lane_from_stack(&mut self) {
+        if self.lanes.is_empty() {
+            return;
+        }
+        if self.mono_stack_len == 0 {
+            let lane = &mut self.lanes[0];
+            lane.gate = false;
+            lane.sustained = false;
+            lane.retrigger_pending = false;
+            if lane.level.is_none() {
+                lane.active = false;
+                lane.note_id = None;
+            }
+            return;
+        }
+        let top = self.mono_stack[self.mono_stack_len - 1];
+        let lane = &mut self.lanes[0];
+        let changed = !lane.active
+            || !lane.gate
+            || lane.channel != top.channel
+            || lane.note != top.note
+            || lane.note_id != top.note_id;
+        if changed {
+            let was_gated = lane.active && lane.gate;
+            self.stamp = self.stamp.wrapping_add(1);
+            lane.active = true;
+            lane.gate = true;
+            lane.sustained = top.sustained;
+            lane.retrigger_pending = self.voice_mode == VOICE_MODE_MONO && was_gated;
+            lane.channel = top.channel;
+            lane.note = top.note;
+            lane.note_id = top.note_id;
+            if self.voice_mode != VOICE_MODE_LEGATO || !was_gated {
+                lane.velocity = top.velocity;
+            }
+            lane.note_tuning_semitones = 0.0;
+            lane.stamp = self.stamp;
+        } else {
+            lane.sustained = top.sustained;
+        }
+    }
+
+    fn mono_note_off(&mut self, channel: u8, note: u8, note_id: i32) {
+        let ch_wildcard = channel == 255;
+        let note_wildcard = note == 255;
+        let ch = channel & 15;
+        let master_sustained = self
+            .master_channel()
+            .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
+        let sustain_pedal = self.sustain_pedal;
+
+        let mut write = 0usize;
+        for read in 0..self.mono_stack_len {
+            let mut entry = self.mono_stack[read];
+            let ch_ok = ch_wildcard || entry.channel == ch;
+            let note_ok = note_wildcard || entry.note == note;
+            let id_ok = note_id < 0 || entry.note_id == Some(note_id);
+            if ch_ok && note_ok && id_ok {
+                if master_sustained || sustain_pedal[usize::from(entry.channel & 15)] {
+                    entry.sustained = true;
+                    self.mono_stack[write] = entry;
+                    write += 1;
+                }
+            } else {
+                self.mono_stack[write] = entry;
+                write += 1;
+            }
+        }
+        self.mono_stack_len = write;
+        self.sync_mono_lane_from_stack();
     }
 
     #[inline]
@@ -237,6 +423,9 @@ impl VoiceAllocator {
         let ch = channel & 15;
         let ch_idx = usize::from(ch);
         let vel = velocity.clamp(0.0, 1.0);
+        if self.voice_mode != VOICE_MODE_POLY {
+            return self.mono_note_on(ch, note, vel, (note_id >= 0).then_some(note_id));
+        }
         let index = self
             .lanes
             .iter()
@@ -255,6 +444,7 @@ impl VoiceAllocator {
             active: true,
             gate: true,
             sustained: false,
+            retrigger_pending: false,
             channel: ch,
             note,
             note_id: (note_id >= 0).then_some(note_id),
@@ -343,6 +533,7 @@ impl VoiceAllocator {
             0 => Some(self.bend_range),
             1 => Some(f32::from(self.mpe_mode)),
             2 => Some(self.mpe_bend_range),
+            3 => Some(f32::from(self.voice_mode)),
             _ => None,
         }
     }
@@ -355,6 +546,42 @@ impl VoiceAllocator {
             0 => self.bend_range = value.clamp(0.0, 48.0),
             1 => self.mpe_mode = value.round().clamp(0.0, 2.0) as u8,
             2 => self.mpe_bend_range = value.clamp(0.0, 96.0),
+            3 => {
+                let next = value.round().clamp(0.0, 2.0) as u8;
+                if next != self.voice_mode {
+                    let prev = self.voice_mode;
+                    self.voice_mode = next;
+                    if next == VOICE_MODE_POLY {
+                        self.mono_stack_len = 0;
+                        if let Some(lane) = self.lanes.first_mut() {
+                            lane.retrigger_pending = false;
+                        }
+                    } else if prev == VOICE_MODE_POLY {
+                        self.mono_stack_len = 0;
+                        for lane in self.lanes.iter_mut().skip(1) {
+                            lane.gate = false;
+                            lane.sustained = false;
+                            lane.retrigger_pending = false;
+                            if lane.level.is_none() {
+                                lane.active = false;
+                                lane.note_id = None;
+                            }
+                        }
+                        if let Some(lane0) = self.lanes.first()
+                            && lane0.active
+                            && lane0.gate
+                        {
+                            self.push_mono_stack(MonoStackEntry {
+                                channel: lane0.channel,
+                                note: lane0.note,
+                                velocity: lane0.velocity,
+                                note_id: lane0.note_id,
+                                sustained: lane0.sustained,
+                            });
+                        }
+                    }
+                }
+            }
             _ => return false,
         }
         true
@@ -366,6 +593,7 @@ impl VoiceAllocator {
         self.channel_slide = [0.0; 16];
         self.channel_pressure = [0.0; 16];
         self.sustain_pedal = [false; 16];
+        self.mono_stack_len = 0;
         // Keep the monotonic onset counter. Reset clears every lane but a
         // later note must never revive a focus token issued before reset.
     }
@@ -441,9 +669,11 @@ impl VoiceAllocator {
             self.bend_ratio = [1.0; 16];
             self.channel_slide = [0.0; 16];
             self.channel_pressure = [0.0; 16];
+            self.mono_stack_len = 0;
             for lane in &mut self.lanes {
                 lane.gate = false;
                 lane.sustained = false;
+                lane.retrigger_pending = false;
                 lane.note_pressure = 0.0;
                 lane.note_slide = 0.0;
                 lane.note_tuning_semitones = 0.0;
@@ -474,6 +704,10 @@ impl VoiceAllocator {
                 note,
                 note_id,
             } => {
+                if self.voice_mode != VOICE_MODE_POLY {
+                    self.mono_note_off(channel, note, note_id);
+                    return;
+                }
                 let ch_wildcard = channel == 255;
                 let note_wildcard = note == 255;
                 let ch = channel & 15;
@@ -512,6 +746,11 @@ impl VoiceAllocator {
             } if velocity > 0 => {
                 let ch = channel & 15;
                 let ch_idx = usize::from(ch);
+                let vel = f32::from(velocity) / 127.0;
+                if self.voice_mode != VOICE_MODE_POLY {
+                    let _ = self.mono_note_on(ch, note, vel, None);
+                    return;
+                }
                 let index = self.choose();
                 self.stamp = self.stamp.wrapping_add(1);
                 let level = self.lanes[index].level;
@@ -524,10 +763,11 @@ impl VoiceAllocator {
                     active: true,
                     gate: true,
                     sustained: false,
+                    retrigger_pending: false,
                     channel: ch,
                     note,
                     note_id: None,
-                    velocity: f32::from(velocity) / 127.0,
+                    velocity: vel,
                     note_tuning_semitones: 0.0,
                     note_pressure: init_pressure,
                     note_slide: self.channel_slide[ch_idx],
@@ -536,6 +776,10 @@ impl VoiceAllocator {
                 };
             }
             EventKind::NoteOn { channel, note, .. } | EventKind::NoteOff { channel, note } => {
+                if self.voice_mode != VOICE_MODE_POLY {
+                    self.mono_note_off(channel & 15, note, -1);
+                    return;
+                }
                 let ch = channel & 15;
                 let pedal_down = self.is_sustained(ch);
                 for lane in &mut self.lanes {
@@ -566,6 +810,10 @@ impl VoiceAllocator {
                 self.bend_ratio[usize::from(ch)] = 2f64.powf(semitones / 12.0);
             }
             EventKind::AllNotesOff => {
+                if self.voice_mode != VOICE_MODE_POLY {
+                    self.mono_note_off(255, 255, -1);
+                    return;
+                }
                 let master_sustained = self
                     .master_channel()
                     .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
@@ -597,6 +845,24 @@ impl VoiceAllocator {
                     let master_sustained = self
                         .master_channel()
                         .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
+                    if self.voice_mode != VOICE_MODE_POLY {
+                        let mut write = 0usize;
+                        for read in 0..self.mono_stack_len {
+                            let entry = self.mono_stack[read];
+                            let entry_sustained = master_sustained
+                                || self.sustain_pedal[usize::from(entry.channel & 15)];
+                            let drop_entry = entry.sustained
+                                && (is_master || entry.channel == ch)
+                                && !entry_sustained;
+                            if !drop_entry {
+                                self.mono_stack[write] = entry;
+                                write += 1;
+                            }
+                        }
+                        self.mono_stack_len = write;
+                        self.sync_mono_lane_from_stack();
+                        return;
+                    }
                     for lane in &mut self.lanes {
                         let lane_sustained =
                             master_sustained || self.sustain_pedal[usize::from(lane.channel)];
@@ -635,10 +901,22 @@ impl VoiceAllocator {
                     self.channel_slide[ch_idx] = 0.0;
                     self.channel_pressure[ch_idx] = 0.0;
                 }
+                if self.voice_mode != VOICE_MODE_POLY {
+                    let mut write = 0usize;
+                    for read in 0..self.mono_stack_len {
+                        let entry = self.mono_stack[read];
+                        if !(is_master || entry.channel == ch) {
+                            self.mono_stack[write] = entry;
+                            write += 1;
+                        }
+                    }
+                    self.mono_stack_len = write;
+                }
                 for lane in &mut self.lanes {
                     if is_master || lane.channel == ch {
                         lane.gate = false;
                         lane.sustained = false;
+                        lane.retrigger_pending = false;
                         lane.note_pressure = 0.0;
                         lane.note_slide = 0.0;
                         lane.note_tuning_semitones = 0.0;
@@ -647,6 +925,9 @@ impl VoiceAllocator {
                             lane.note_id = None;
                         }
                     }
+                }
+                if self.voice_mode != VOICE_MODE_POLY && self.mono_stack_len > 0 {
+                    self.sync_mono_lane_from_stack();
                 }
             }
             EventKind::ControlChange {
@@ -658,6 +939,10 @@ impl VoiceAllocator {
                 // this channel (or all zone channels when sent on MPE Master).
                 let ch = channel & 15;
                 let is_master = self.master_channel() == Some(ch);
+                if self.voice_mode != VOICE_MODE_POLY {
+                    self.mono_note_off(if is_master { 255 } else { ch }, 255, -1);
+                    return;
+                }
                 let master_sustained = self
                     .master_channel()
                     .is_some_and(|m| self.sustain_pedal[usize::from(m)]);
@@ -1191,5 +1476,221 @@ mod tests {
         }
         assert_eq!(alloc.voice_for_note_id(1004), None);
         assert_eq!(alloc.voice_for_note_id(1005), None);
+    }
+
+    #[test]
+    fn mono_mode_retriggers_on_overlap_and_returns_to_held_stack() {
+        let mut alloc = VoiceAllocator::new(4);
+        assert!(alloc.set_parameter(3, f32::from(VOICE_MODE_MONO)));
+        assert_eq!(alloc.target_parameter(3), Some(1.0));
+
+        // First note on lane 0: gate high, no retrigger pulse needed on fresh attack.
+        alloc.event(on(60, 100));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 60.0);
+        assert!(!alloc.take_retrigger(0));
+        assert_eq!(alloc.outputs(1)[0], 0.0);
+
+        // Overlapping note 64 steals lane 0 with last-note priority and sets retrigger pulse.
+        alloc.event(on(64, 110));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 64.0);
+        assert!(alloc.take_retrigger(0), "Mono overlap must retrigger");
+        assert!(!alloc.take_retrigger(0), "retrigger pulse is one-shot");
+        assert_eq!(alloc.outputs(1)[0], 0.0);
+
+        // Releasing 64 while 60 is still held restores 60 and retriggers in Mono mode.
+        alloc.event(off(64));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 60.0);
+        assert!(alloc.take_retrigger(0), "Mono stack return must retrigger");
+
+        // Releasing 60 empties the stack and drops gate.
+        alloc.event(off(60));
+        assert_eq!(alloc.outputs(0)[0], 0.0);
+    }
+
+    #[test]
+    fn legato_mode_glides_without_retrigger_and_respects_sustain_pedal() {
+        let mut alloc = VoiceAllocator::new(4);
+        assert!(alloc.set_parameter(3, f32::from(VOICE_MODE_LEGATO)));
+        assert_eq!(alloc.target_parameter(3), Some(2.0));
+
+        alloc.event(on(60, 100));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 60.0);
+        assert!(!alloc.take_retrigger(0));
+
+        // Overlapping note 67 glides pitch without retriggering the envelope.
+        alloc.event(on(67, 120));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 67.0);
+        assert!(
+            !alloc.take_retrigger(0),
+            "Legato must glide without retriggering"
+        );
+
+        // Sustain down + release 67 keeps 67 sounding until pedal up.
+        alloc.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 127,
+        });
+        alloc.event(off(67));
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 67.0);
+
+        // Pedal up drops sustained 67 and glides smoothly back to held 60 without retrigger.
+        alloc.event(EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 0,
+        });
+        assert_eq!(alloc.outputs(0)[0], 1.0);
+        assert_eq!(alloc.outputs(0)[1], 60.0);
+        assert!(!alloc.take_retrigger(0));
+
+        // Release 60 drops gate.
+        alloc.event(off(60));
+        assert_eq!(alloc.outputs(0)[0], 0.0);
+    }
+
+    #[test]
+    fn mono_retrigger_restarts_adsr_attack_in_execution_plan() {
+        use crate::events::TimedEvent;
+        use crate::graph::{Connection, GraphDescription, NodeKind, NodeSpec};
+
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::MidiInput,
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::VoiceAllocator { voices: 4 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Constant { value: 1.0 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::AdsrEnvelope,
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 0,
+                },
+                // gate-1 (output 0) -> AdsrEnvelope gate parameter port (input 1 + 4 = 5)
+                Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 4,
+                    input_port: 5,
+                },
+                Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 128).expect("compile mono plan");
+        assert!(plan.set_parameter(2, 3, f32::from(VOICE_MODE_MONO)));
+        // Fast attack (5ms), fast decay (5ms), low sustain (0.2) so retrigger jump back toward 1.0 is unmistakable.
+        assert!(plan.set_parameter(4, 0, 0.005));
+        assert!(plan.set_parameter(4, 1, 0.005));
+        assert!(plan.set_parameter(4, 2, 0.2));
+
+        let in_l = [0.0f32; 128];
+        let in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+
+        // Strike note 60 and let envelope settle to sustain (0.2).
+        plan.process_with_events(
+            [&in_l, &in_r],
+            [&mut out_l, &mut out_r],
+            &[TimedEvent {
+                node: 1,
+                offset: 0,
+                kind: on(60, 100),
+            }],
+        )
+        .unwrap();
+        for _ in 0..10 {
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+        let sustain_level = out_l[127];
+        assert!(
+            (sustain_level - 0.2).abs() < 0.03,
+            "expected sustain ~0.2, got {sustain_level}"
+        );
+
+        // Strike overlapping note 64 in Mono mode -> must retrigger ADSR back up toward 1.0!
+        plan.process_with_events(
+            [&in_l, &in_r],
+            [&mut out_l, &mut out_r],
+            &[TimedEvent {
+                node: 1,
+                offset: 0,
+                kind: on(64, 100),
+            }],
+        )
+        .unwrap();
+        let mut peak = 0.0f32;
+        for _ in 0..4 {
+            for &s in &out_l {
+                peak = peak.max(s);
+            }
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+        assert!(
+            peak > 0.85,
+            "Mono overlap must retrigger ADSR attack toward 1.0, peak={peak}"
+        );
+
+        // Now switch to Legato mode, let sustain settle to 0.2, strike overlapping note 67 -> must NOT retrigger!
+        assert!(plan.set_parameter(2, 3, f32::from(VOICE_MODE_LEGATO)));
+        for _ in 0..12 {
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+        plan.process_with_events(
+            [&in_l, &in_r],
+            [&mut out_l, &mut out_r],
+            &[TimedEvent {
+                node: 1,
+                offset: 0,
+                kind: on(67, 100),
+            }],
+        )
+        .unwrap();
+        let mut legato_peak = 0.0f32;
+        for _ in 0..4 {
+            for &s in &out_l {
+                legato_peak = legato_peak.max(s);
+            }
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+        assert!(
+            (legato_peak - 0.2).abs() < 0.03,
+            "Legato overlap must stay at sustain ~0.2 without retrigger, peak={legato_peak}"
+        );
     }
 }

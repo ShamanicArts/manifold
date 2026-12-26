@@ -237,6 +237,186 @@ impl LiveNodeCommand {
     }
 }
 
+/// Lock-free seqlocked mailbox carrying solved RT `MorphBank` telemetry from
+/// the audio thread to the editor UI (zero RT locks/allocs).
+pub struct MorphTelemetryMailbox {
+    sequence: AtomicU32,
+    active: AtomicU32,
+    mode: AtomicU32,
+    site_count: AtomicU32,
+    active_mask: AtomicU32,
+    pruned_mask: AtomicU32,
+    smoothed_x: AtomicU32,
+    smoothed_y: AtomicU32,
+    weights: [AtomicU32; manifold_native::MAX_VORONOI_SITES],
+}
+
+impl MorphTelemetryMailbox {
+    pub fn new() -> Self {
+        Self {
+            sequence: AtomicU32::new(0),
+            active: AtomicU32::new(0),
+            mode: AtomicU32::new(0),
+            site_count: AtomicU32::new(0),
+            active_mask: AtomicU32::new(0),
+            pruned_mask: AtomicU32::new(0),
+            smoothed_x: AtomicU32::new(0),
+            smoothed_y: AtomicU32::new(0),
+            weights: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+
+    pub fn publish(&self, snap: manifold_native::MorphTelemetrySnapshot) {
+        self.sequence.fetch_add(1, Ordering::SeqCst);
+        self.active.store(u32::from(snap.active), Ordering::SeqCst);
+        self.mode.store(u32::from(snap.mode), Ordering::SeqCst);
+        self.site_count
+            .store(snap.site_count as u32, Ordering::SeqCst);
+        self.active_mask
+            .store(u32::from(snap.active_mask), Ordering::SeqCst);
+        self.pruned_mask
+            .store(u32::from(snap.pruned_mask), Ordering::SeqCst);
+        self.smoothed_x
+            .store(snap.smoothed_x.to_bits(), Ordering::SeqCst);
+        self.smoothed_y
+            .store(snap.smoothed_y.to_bits(), Ordering::SeqCst);
+        for (dst, &w) in self.weights.iter().zip(snap.weights.iter()) {
+            dst.store(w.to_bits(), Ordering::SeqCst);
+        }
+        self.sequence.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn snapshot(&self) -> Option<manifold_native::MorphTelemetrySnapshot> {
+        for _ in 0..3 {
+            let before = self.sequence.load(Ordering::SeqCst);
+            if before == 0 || !before.is_multiple_of(2) {
+                continue;
+            }
+            let active = self.active.load(Ordering::SeqCst) != 0;
+            let mode = self.mode.load(Ordering::SeqCst) as u8;
+            let site_count = (self.site_count.load(Ordering::SeqCst) as usize)
+                .min(manifold_native::MAX_VORONOI_SITES);
+            let active_mask = self.active_mask.load(Ordering::SeqCst) as u16;
+            let pruned_mask = self.pruned_mask.load(Ordering::SeqCst) as u16;
+            let smoothed_x = f32::from_bits(self.smoothed_x.load(Ordering::SeqCst));
+            let smoothed_y = f32::from_bits(self.smoothed_y.load(Ordering::SeqCst));
+            let mut weights = [0.0f32; manifold_native::MAX_VORONOI_SITES];
+            for (dst, src) in weights.iter_mut().zip(self.weights.iter()) {
+                *dst = f32::from_bits(src.load(Ordering::SeqCst));
+            }
+            let after = self.sequence.load(Ordering::SeqCst);
+            if before == after {
+                return Some(manifold_native::MorphTelemetrySnapshot {
+                    active,
+                    mode,
+                    site_count,
+                    active_mask,
+                    pruned_mask,
+                    smoothed_x,
+                    smoothed_y,
+                    weights,
+                });
+            }
+        }
+        None
+    }
+}
+
+impl Default for MorphTelemetryMailbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Off-audio compiled morph bank payload awaiting atomic audio-thread handoff.
+pub struct PendingMorphInstall {
+    pub bank: Option<manifold_native::MorphBank>,
+    pub binding: Option<manifold_native::MorphAxisBinding>,
+}
+
+/// Lock-free atomic pointer handoff + wait-free retirement ring for live `MorphBank`
+/// swaps with zero audio-thread allocation or deallocation.
+pub struct MorphSwapSlot {
+    pending: AtomicPtr<PendingMorphInstall>,
+    retired: WaitFreeRetirementRing<usize>,
+}
+
+impl MorphSwapSlot {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            pending: AtomicPtr::new(std::ptr::null_mut()),
+            retired: WaitFreeRetirementRing::new(capacity.max(4)),
+        }
+    }
+
+    /// Stage a compiled morph install off the audio thread, freeing any unconsumed or
+    /// previously retired banks safely off the audio thread.
+    pub fn stage(&self, install: PendingMorphInstall) {
+        self.reclaim();
+        let boxed = Box::into_raw(Box::new(install));
+        let prev = self.pending.swap(boxed, Ordering::AcqRel);
+        if !prev.is_null() {
+            // SAFETY: `prev` was created by `Box::into_raw` and never taken by the audio thread.
+            unsafe {
+                drop(Box::from_raw(prev));
+            }
+        }
+    }
+
+    /// Free retired `MorphBank` containers on the control thread.
+    pub fn reclaim(&self) {
+        while let Some(raw) = self.retired.pop() {
+            let ptr = raw as *mut PendingMorphInstall;
+            if !ptr.is_null() {
+                // SAFETY: `ptr` was retired from `Box::into_raw` after audio-thread swap.
+                unsafe {
+                    drop(Box::from_raw(ptr));
+                }
+            }
+        }
+    }
+
+    /// Audio-thread wait-free swap: installs any pending morph bank onto `processor` and
+    /// retires the previous bank without allocating or freeing heap memory on the audio thread.
+    pub fn drain_on_audio(&self, processor: &mut manifold_native::NativeProcessor) -> bool {
+        let ptr = self.pending.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `ptr` was produced by `Box::into_raw` and exclusively claimed by `swap`.
+        let mut install = unsafe { Box::from_raw(ptr) };
+        if let Some(mut next_bank) = install.bank.take() {
+            processor.sync_morph_bank_prewarm(&mut next_bank);
+            if let Some(prev) = processor.morph_bank() {
+                next_bank.carry_state_from(prev);
+            }
+            let old = processor.replace_morph_bank(Some(next_bank));
+            install.bank = old;
+        } else {
+            install.bank = processor.replace_morph_bank(None);
+        }
+        if let Some(binding) = install.binding.take() {
+            processor.set_morph_binding(Some(binding));
+        }
+        let retired_raw = Box::into_raw(install) as usize;
+        // If the retirement ring is unexpectedly full, intentionally avoid dropping on the RT thread.
+        let _ = self.retired.push(retired_raw);
+        true
+    }
+}
+
+impl Drop for MorphSwapSlot {
+    fn drop(&mut self) {
+        let pending = self.pending.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !pending.is_null() {
+            unsafe {
+                drop(Box::from_raw(pending));
+            }
+        }
+        self.reclaim();
+    }
+}
+
 const MOD_TELEMETRY_DATA_LEN: usize =
     manifold_core::graph::MAX_MOD_SOURCES + manifold_core::graph::MAX_MOD_TARGETS * 4;
 
@@ -862,6 +1042,8 @@ pub struct GraphHost<E> {
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub mod_telemetry: ModTelemetryMailbox,
+    pub morph_telemetry: MorphTelemetryMailbox,
+    pub morph_swap: MorphSwapSlot,
     pub node_meters: Arc<NodeMetersMailbox>,
     pub output_rms: AtomicU32,
     pub runtime_meta: PublishedRuntimeMeta,
@@ -966,6 +1148,8 @@ impl<E> GraphHost<E> {
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             mod_telemetry: ModTelemetryMailbox::new(),
+            morph_telemetry: MorphTelemetryMailbox::new(),
+            morph_swap: MorphSwapSlot::new(retire_capacity.max(8)),
             node_meters,
             output_rms: AtomicU32::new(0),
             runtime_meta: PublishedRuntimeMeta::new(),
@@ -1188,10 +1372,13 @@ impl<E> GraphHost<E> {
         self.live_node_commands.push(command).is_ok()
     }
 
-    /// Drain queued live node/modulation commands onto `runtime.prepared.processor`
-    /// on the audio thread with zero locks and zero heap allocations.
+    /// Drain queued live node/modulation commands (and any lock-free pending `MorphBank`
+    /// swap) onto `runtime.prepared.processor` on the audio thread with zero locks and zero
+    /// heap allocations or deallocations.
     pub fn drain_live_node_commands(&self, runtime: &mut GraphRuntime<E>) -> bool {
-        let mut applied = false;
+        let mut applied = self
+            .morph_swap
+            .drain_on_audio(&mut runtime.prepared.processor);
         while let Some(cmd) = self.live_node_commands.pop() {
             let len = (cmd.arg_len as usize).min(MAX_NODE_CMD_ARGS);
             applied |=
@@ -1201,6 +1388,45 @@ impl<E> GraphHost<E> {
                     .apply_command(cmd.node_id, cmd.opcode, &cmd.args[..len]);
         }
         applied
+    }
+
+    /// Compile and atomically install a `resource::MORPH_BANK` (`nodeId = 0, slot = 0`)
+    /// off the audio thread, persisting it in host state so DAW save/reopen restores the
+    /// morph bank even when the plugin editor is closed. Zero audio interruption.
+    pub fn install_morph_bank_from_resource(&self, upload: &editor::NodeResourceUpload) -> bool {
+        if upload.slot != 0
+            || upload.kind != manifold_core::resource::MORPH_BANK
+            || upload.node_ids.len() != 1
+            || upload.node_ids[0] != 0
+        {
+            return false;
+        }
+        let Some((bank, binding)) = manifold_native::MorphBank::from_resource_payload_with(
+            &upload.meta,
+            &upload.data,
+            |_, _| manifold_native::MorphPreWarmKind::None,
+            |_, _| None,
+        ) else {
+            return false;
+        };
+        if let Ok(mut state) = self.state.lock()
+            && let Some(updated) = Self::patch_node_resource_bytes(state.as_slice(), upload)
+        {
+            *state = Arc::new(updated);
+        } else {
+            return false;
+        }
+        if let Ok(mut publication) = self.publication.lock()
+            && let Some(updated) =
+                Self::patch_node_resource_bytes(publication.committed.bytes.as_slice(), upload)
+        {
+            publication.committed.bytes = Arc::new(updated);
+        }
+        self.morph_swap.stage(PendingMorphInstall {
+            bank: Some(bank),
+            binding,
+        });
+        true
     }
 
     /// Persist a live modulation route edit into `self.state` and the committed
@@ -1444,6 +1670,10 @@ impl<E> GraphHost<E> {
                     .publish(sc, tc, active_routes, &runtime.mod_telemetry_scratch);
             }
         }
+        if editor_open || runtime.prepared.processor.morph_bank().is_some() {
+            self.morph_telemetry
+                .publish(runtime.prepared.processor.morph_telemetry());
+        }
         if editor_open || remote_active {
             if !runtime.meter_targets.is_empty() {
                 self.node_meters
@@ -1480,6 +1710,22 @@ impl<E> GraphHost<E> {
             "activeRoutes": snap.active_routes,
             "sourceValues": snap.source_values,
             "targetData": snap.target_data,
+        }))
+    }
+
+    /// Snapshot live RT morph telemetry (`active`, `mode`, `siteCount`, `activeMask`,
+    /// `prunedMask`, `x`, `y`, `weights`) from the lock-free seqlocked mailbox.
+    pub fn morph_telemetry_json(&self) -> Option<serde_json::Value> {
+        let snap = self.morph_telemetry.snapshot()?;
+        Some(serde_json::json!({
+            "active": snap.active,
+            "mode": snap.mode,
+            "siteCount": snap.site_count,
+            "activeMask": snap.active_mask,
+            "prunedMask": snap.pruned_mask,
+            "x": snap.smoothed_x,
+            "y": snap.smoothed_y,
+            "weights": &snap.weights[..snap.site_count],
         }))
     }
 
@@ -2606,5 +2852,93 @@ mod tests {
         assert!(plain_runtime.meter_targets.is_empty());
         host.service_audio_telemetry(&mut plain_runtime, 128);
         assert_eq!(host.node_meters_json(), None);
+    }
+
+    #[test]
+    fn install_morph_bank_swaps_lock_free_persists_state_and_publishes_telemetry() {
+        let mut ws = manifold_native::author::GraphWorkspace::new();
+        ws.set_input_source(manifold_native::author::InputSource::External);
+        ws.add(4, "control-value").unwrap(); // morphX
+        ws.add(5, "control-value").unwrap(); // morphY
+        ws.add(6, "gain").unwrap();
+        ws.connect(1, "out", 6, "audio").unwrap();
+        ws.connect(6, "out", 3, "in").unwrap();
+        let bytes = ws.to_project_json().unwrap();
+
+        let (host, _, _, bank) = GraphHost::<()>::new(
+            &bytes,
+            ProductMeta {
+                name: "MorphHostTest",
+                id: "test.morph",
+                exported: true,
+            },
+            2,
+        );
+        let mut runtime = host
+            .prepare_runtime(&bytes, 48_000.0, 128, Arc::clone(&bank), (), |_| true)
+            .expect("prepare morph runtime");
+
+        let upload = editor::NodeResourceUpload {
+            node_ids: vec![0],
+            slot: 0,
+            kind: manifold_core::resource::MORPH_BANK,
+            meta: vec![
+                2.0, 2.0, 1.0, 0.0, 0.0,
+                0.0, // Voronoi, 2 sites, 1 param, no smoothing/prewarm
+                4.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0,
+            ],
+            data: vec![
+                0.0, 0.5, 1.0, 0.5, // site coords
+                6.0, 0.0, 0.0, 0.0, 2.0, 0.25, 0.25, 1.25, // node 6 gain
+            ],
+        };
+        assert!(host.install_morph_bank_from_resource(&upload));
+
+        // Persisted into state JSON so DAW save/reopen restores the morph bank automatically.
+        let saved = host.current_state_bytes().expect("saved state");
+        let reopened = NativeProject::parse_with_registry(&saved, host.registry())
+            .expect("reopen saved project with morph resource")
+            .prepare_with_registry(48_000.0, 128, host.registry())
+            .expect("prepare reopened project");
+        assert!(
+            reopened.morph_bank().is_some(),
+            "DAW reopen must restore RT MorphBank automatically"
+        );
+
+        // Lock-free audio-thread drain installs bank and morphs gain automatically on process().
+        assert!(host.drain_live_node_commands(&mut runtime));
+        assert!(runtime.prepared.processor.set_parameter(4, 0, 1.0));
+        assert!(runtime.prepared.processor.set_parameter(5, 0, 0.5));
+        let in_l = [0.5f32; 128];
+        let in_r = [0.5f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+        runtime
+            .prepared
+            .processor
+            .process(manifold_native::AudioBlock {
+                main: Some([&in_l, &in_r]),
+                sidechain: None,
+                output: [&mut out_l, &mut out_r],
+                events: &[],
+            })
+            .unwrap();
+        assert!(
+            (runtime
+                .prepared
+                .processor
+                .node_parameter_target(6, 0)
+                .unwrap()
+                - 1.25)
+                .abs()
+                < 1e-5
+        );
+
+        host.service_audio_telemetry(&mut runtime, 128);
+        let morph_json = host.morph_telemetry_json().expect("morph telemetry JSON");
+        assert_eq!(morph_json["active"], true);
+        assert_eq!(morph_json["siteCount"], 2);
+        let weights = morph_json["weights"].as_array().expect("weights array");
+        assert!((weights[1].as_f64().unwrap() - 1.0).abs() < 1e-4);
     }
 }
