@@ -3,6 +3,12 @@
 mod link;
 mod osc;
 mod query;
+pub mod remote_ui;
+mod remote_ui_page;
+
+pub use remote_ui::{
+    RemoteUiCommand, RemoteUiMeters, RemoteUiParam, RemoteUiServer, RemoteUiSnapshot,
+};
 
 use rosc::{OscMessage, OscPacket, OscType};
 use serde_json::{Value, json};

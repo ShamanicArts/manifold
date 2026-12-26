@@ -1,34 +1,47 @@
-//! Opt-in off-audio-thread OSC, OSCQuery, and Ableton Link bridge for [`crate::GraphHost`].
+//! Opt-in off-audio-thread OSC, OSCQuery, Ableton Link, and Remote Touch Surface
+//! bridge for [`crate::GraphHost`].
 //!
 //! # Security & Real-Time Invariants
 //! - Strictly **OFF by default**: constructing a [`NetworkBridge`] binds zero sockets,
-//!   spawns zero threads, and never instantiates `ServiceSession` or `ablink::Link`.
-//! - Zero locks, zero allocations, and zero I/O on the audio thread: inbound OSC edits
-//!   travel across a bounded lock-free [`ArrayQueue`], Link transport snapshots travel
-//!   across a wait-free double-buffered [`LinkTransportMailbox`], and live graph swaps
-//!   notify the worker via a single atomic epoch increment.
+//!   spawns zero threads, and never instantiates `ServiceSession`, `ablink::Link`, or
+//!   `RemoteUiServer`.
+//! - Zero locks, zero allocations, and zero I/O on the audio thread: inbound OSC and
+//!   WebSocket parameter/gesture edits travel across a bounded lock-free [`ArrayQueue`],
+//!   Link transport snapshots travel across a wait-free double-buffered
+//!   [`LinkTransportMailbox`], output meters travel across relaxed atomics + the
+//!   seqlocked [`NodeMetersMailbox`], and live graph swaps notify the worker via a single
+//!   atomic epoch increment.
 //! - Clean teardown: disabling the bridge or dropping [`crate::GraphHost`] signals the
-//!   worker thread, joins it synchronously, and drops its `ServiceSession` so every UDP,
-//!   TCP/HTTP/WebSocket, and Link resource is closed before returning.
+//!   worker thread, joins it synchronously, and drops its `ServiceSession` and
+//!   `RemoteUiServer` so every UDP, TCP/HTTP/WebSocket, and Link resource is closed
+//!   before returning.
 
-use std::collections::{BTreeSet, HashMap};
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_queue::ArrayQueue;
 use manifold_core::TransportState;
-use manifold_core::custom_node::NodeRegistry;
+use manifold_core::custom_node::{NodeRegistry, QualityMode, QualityTier};
 use manifold_native::host_values::ValueBank;
 use manifold_native::parameters::{HostSlots, host_parameter_displays};
 use manifold_native::project::NativeProject;
 use manifold_services::ServiceSession;
+use manifold_services::remote_ui::{
+    RemoteUiCommand, RemoteUiMeters, RemoteUiParam, RemoteUiServer, RemoteUiSnapshot,
+};
 use serde_json::{Value, json};
+
+use crate::NodeMetersMailbox;
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const FEEDBACK_THROTTLE: Duration = Duration::from_millis(20);
+const METERS_THROTTLE: Duration = Duration::from_millis(50);
 const LINK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_FEEDBACK_TARGET_LEN: usize = 128;
 const PARAM_QUEUE_CAPACITY: usize = 256;
@@ -48,12 +61,19 @@ pub struct NetworkConfig {
     pub osc_feedback_target: Option<String>,
     pub link_enabled: bool,
     pub link_tempo_sync: bool,
+    /// Opt-in HTTP + WebSocket Remote Touch Surface server (strictly OFF by default).
+    pub remote_ui_enabled: bool,
+    /// TCP port for the Remote Touch Surface HTTP server (`0` = OS ephemeral port).
+    pub remote_ui_port: u16,
+    /// Optional bind IP address for the Remote Touch Surface (defaults to `"127.0.0.1"`;
+    /// accepts `"0.0.0.0"` for LAN/Tailscale phones/tablets).
+    pub remote_bind_addr: Option<String>,
 }
 
 impl NetworkConfig {
     /// Returns `true` if any network service is requested.
     pub const fn any_enabled(&self) -> bool {
-        self.osc_enabled || self.osc_query_enabled || self.link_enabled
+        self.osc_enabled || self.osc_query_enabled || self.link_enabled || self.remote_ui_enabled
     }
 
     /// Decode and validate a `network.configure` IPC payload.
@@ -73,17 +93,19 @@ impl NetworkConfig {
                 Some(v) => u16::try_from(v.as_u64()?).ok(),
             }
         };
-        let osc_feedback_target = match value.get("oscFeedbackTarget") {
-            None | Some(Value::Null) => None,
-            Some(v) => {
-                let s = v.as_str()?;
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    None
-                } else if trimmed.len() <= MAX_FEEDBACK_TARGET_LEN {
-                    Some(trimmed.to_owned())
-                } else {
-                    return None;
+        let parse_opt_addr = |key: &str| -> Option<Option<String>> {
+            match value.get(key) {
+                None | Some(Value::Null) => Some(None),
+                Some(v) => {
+                    let s = v.as_str()?;
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        Some(None)
+                    } else if trimmed.len() <= MAX_FEEDBACK_TARGET_LEN {
+                        Some(Some(trimmed.to_owned()))
+                    } else {
+                        None
+                    }
                 }
             }
         };
@@ -92,9 +114,12 @@ impl NetworkConfig {
             osc_port: parse_port("oscPort")?,
             osc_query_enabled: parse_bool("oscQueryEnabled")?,
             osc_query_port: parse_port("oscQueryPort")?,
-            osc_feedback_target,
+            osc_feedback_target: parse_opt_addr("oscFeedbackTarget")?,
             link_enabled: parse_bool("linkEnabled")?,
             link_tempo_sync: parse_bool("linkTempoSync")?,
+            remote_ui_enabled: parse_bool("remoteUiEnabled")?,
+            remote_ui_port: parse_port("remoteUiPort")?,
+            remote_bind_addr: parse_opt_addr("remoteBindAddr")?,
         })
     }
 
@@ -107,6 +132,9 @@ impl NetworkConfig {
             "oscFeedbackTarget": self.osc_feedback_target,
             "linkEnabled": self.link_enabled,
             "linkTempoSync": self.link_tempo_sync,
+            "remoteUiEnabled": self.remote_ui_enabled,
+            "remoteUiPort": self.remote_ui_port,
+            "remoteBindAddr": self.remote_bind_addr,
         })
     }
 }
@@ -120,6 +148,10 @@ pub struct NetworkStatus {
     pub link_peers: usize,
     pub link_tempo: Option<f64>,
     pub param_count: usize,
+    pub remote_ui_enabled: bool,
+    pub remote_ui_url: Option<String>,
+    pub remote_ws_url: Option<String>,
+    pub remote_clients: usize,
     pub error: Option<String>,
 }
 
@@ -132,12 +164,46 @@ impl NetworkStatus {
             "linkPeers": self.link_peers,
             "linkTempo": self.link_tempo,
             "paramCount": self.param_count,
+            "remoteUiEnabled": self.remote_ui_enabled,
+            "remoteUiUrl": self.remote_ui_url,
+            "remoteWsUrl": self.remote_ws_url,
+            "remoteClients": self.remote_clients,
             "error": self.error,
+        })
+    }
+
+    /// Decode a serialized [`NetworkStatus`] JSON payload (used across VST3 controller/processor IPC).
+    pub fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            active: value["active"].as_bool()?,
+            osc_port: u16::try_from(value["oscPort"].as_u64()?).ok()?,
+            osc_query_url: value["oscQueryUrl"].as_str().map(str::to_owned),
+            link_peers: value["linkPeers"].as_u64()? as usize,
+            link_tempo: value["linkTempo"].as_f64(),
+            param_count: value["paramCount"].as_u64()? as usize,
+            remote_ui_enabled: value
+                .get("remoteUiEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            remote_ui_url: value
+                .get("remoteUiUrl")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            remote_ws_url: value
+                .get("remoteWsUrl")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            remote_clients: value
+                .get("remoteClients")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize,
+            error: value["error"].as_str().map(str::to_owned),
         })
     }
 }
 
-/// Lock-free inbound OSC parameter edit queued from the network worker to the audio thread.
+/// Lock-free inbound OSC or Remote Touch Surface parameter edit queued from the
+/// network worker to the audio thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetworkParamEdit {
     pub slot: Option<usize>,
@@ -145,6 +211,21 @@ pub struct NetworkParamEdit {
     pub local_id: u32,
     pub physical: f32,
     pub normalized: f32,
+}
+
+/// Lock-free ordered host automation event produced by OSC or Remote Touch Surface edits
+/// so CLAP/VST3 adapters can emit split `begin` / `value` / `end` DAW gestures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NetworkHostEvent {
+    GestureBegin { slot: usize },
+    Parameter { slot: usize, normalized: f32 },
+    GestureEnd { slot: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NetworkInbound {
+    Gesture { slot: usize, begin: bool },
+    Param(NetworkParamEdit),
 }
 
 struct TransportBank {
@@ -263,6 +344,7 @@ struct MappedParameter {
     path: String,
     label: String,
     unit: String,
+    group: String,
     slot: Option<usize>,
     node: u32,
     local_id: u32,
@@ -297,11 +379,11 @@ impl MappedParameter {
         ((f64::from(physical) - min) / (max - min)).clamp(0.0, 1.0) as f32
     }
 
-    /// Interpret an inbound OSC numeric argument as either physical (when inside
+    /// Interpret an inbound numeric argument as either physical (when inside
     /// `[min, max]`) or normalized `0..=1` (when `[0, 1]` falls outside `[min, max]`,
     /// e.g. `/filterCutoff 0.5` on a `20..20000` Hz cutoff). Out-of-range values
     /// clamp cleanly to `[min, max]`.
-    fn parse_osc_value(&self, raw: f64) -> Option<(f32, f32)> {
+    fn parse_inbound_value(&self, raw: f64) -> Option<(f32, f32)> {
         if !raw.is_finite() {
             return None;
         }
@@ -328,10 +410,46 @@ impl MappedParameter {
     }
 }
 
+fn derive_group(path: &str, view_item: Option<&Value>) -> String {
+    if let Some(group) = view_item
+        .and_then(|v| {
+            v.get("group")
+                .or_else(|| v.get("section"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return group.to_owned();
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 2 {
+        let raw = segments[0].replace(['-', '_'], " ");
+        let mut chars = raw.chars();
+        if let Some(first) = chars.next() {
+            return format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+        }
+    }
+    "Controls".to_owned()
+}
+
+fn extract_presentation(document: Option<&Value>) -> Option<Value> {
+    let doc = document?;
+    let authoring = doc.get("liveAuthoring").and_then(Value::as_object)?;
+    let mut obj = serde_json::Map::new();
+    for key in ["view", "layout", "theme", "title", "subtitle"] {
+        if let Some(val) = authoring.get(key) {
+            obj.insert(key.to_owned(), val.clone());
+        }
+    }
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
 pub(crate) struct ParamCatalog {
     params: Vec<MappedParameter>,
     by_path: HashMap<String, usize>,
     values: Arc<ValueBank>,
+    presentation: Option<Value>,
 }
 
 impl ParamCatalog {
@@ -346,9 +464,11 @@ impl ParamCatalog {
                 params: Vec::new(),
                 by_path: HashMap::new(),
                 values,
+                presentation: None,
             };
         };
         let document = serde_json::from_slice::<Value>(bytes).ok();
+        let presentation = extract_presentation(document.as_ref());
         let displays = host_parameter_displays(&project, descriptors);
         let endpoints = project.parameter_endpoints();
         let mut params = Vec::new();
@@ -391,21 +511,41 @@ impl ParamCatalog {
                 continue;
             }
             mapped_targets.insert((node, local_id));
+            let view_item = document
+                .as_ref()
+                .and_then(|doc| doc["liveAuthoring"]["view"].as_array())
+                .and_then(|view| view.iter().find(|item| item["path"] == path));
             let display = displays.get(&slot);
             let label = display
                 .map(|d| d.name.clone())
                 .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    view_item
+                        .and_then(|v| v["label"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_else(|| {
                     path.rsplit('/')
                         .next()
                         .unwrap_or(&path)
                         .replace(['-', '_'], " ")
                 });
-            let unit = display.map(|d| d.unit.clone()).unwrap_or_default();
+            let unit = display
+                .map(|d| d.unit.clone())
+                .filter(|u| !u.is_empty())
+                .or_else(|| {
+                    view_item
+                        .and_then(|v| v["unit"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let group = derive_group(&path, view_item);
             params.push(MappedParameter {
                 path,
                 label,
                 unit,
+                group,
                 slot: Some(slot),
                 node,
                 local_id,
@@ -447,10 +587,12 @@ impl ParamCatalog {
                 .and_then(|v| v["unit"].as_str())
                 .unwrap_or("")
                 .to_owned();
+            let group = derive_group(&endpoint.path, view_item);
             params.push(MappedParameter {
                 path: endpoint.path.clone(),
                 label,
                 unit,
+                group,
                 slot: None,
                 node: endpoint.node,
                 local_id: endpoint.id,
@@ -472,6 +614,7 @@ impl ParamCatalog {
             params,
             by_path,
             values,
+            presentation,
         }
     }
 
@@ -504,6 +647,42 @@ impl ParamCatalog {
             .collect();
         Value::Array(entries)
     }
+
+    fn remote_snapshot(
+        &self,
+        product_name: &str,
+        values: &[f32],
+        meters: Option<RemoteUiMeters>,
+        quality: Value,
+        network: Value,
+    ) -> RemoteUiSnapshot {
+        let parameters = self
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let value = values.get(index).copied().unwrap_or(param.initial);
+                RemoteUiParam {
+                    path: param.path.clone(),
+                    label: param.label.clone(),
+                    unit: param.unit.clone(),
+                    min: f64::from(param.min),
+                    max: f64::from(param.max),
+                    value: f64::from(value),
+                    discrete: param.discrete,
+                    group: param.group.clone(),
+                }
+            })
+            .collect();
+        RemoteUiSnapshot {
+            name: product_name.to_owned(),
+            parameters,
+            presentation: self.presentation.clone(),
+            meters,
+            quality: Some(quality),
+            network: Some(network),
+        }
+    }
 }
 
 enum WorkerCommand {
@@ -532,14 +711,118 @@ impl Drop for ActiveWorker {
 }
 
 struct NetworkShared {
-    pending_params: ArrayQueue<NetworkParamEdit>,
-    applied_host_edits: ArrayQueue<(usize, f32)>,
+    pending_inbound: ArrayQueue<NetworkInbound>,
+    applied_host_events: ArrayQueue<NetworkHostEvent>,
     audio_active: AtomicBool,
     graph_swap_epoch: AtomicU64,
+    remote_clients: Arc<AtomicUsize>,
+    remote_rms: AtomicU32,
+    remote_peak: AtomicU32,
+    node_meters: Arc<NodeMetersMailbox>,
+    quality_mode: Arc<AtomicU8>,
+    offline_rendering: Arc<AtomicBool>,
+    effective_quality_tier: Arc<AtomicU8>,
     staged_catalog: Mutex<Option<Arc<ParamCatalog>>>,
     active_catalog: Mutex<Arc<ParamCatalog>>,
     status: Mutex<NetworkStatus>,
     link_transport: LinkTransportMailbox,
+}
+
+impl NetworkShared {
+    fn set_quality_mode(&self, mode: QualityMode) {
+        self.quality_mode.store(mode.as_u8(), Ordering::Release);
+        match mode {
+            QualityMode::Studio => {
+                self.effective_quality_tier
+                    .store(QualityTier::Studio.as_u8(), Ordering::Release);
+            }
+            QualityMode::Live => {
+                self.effective_quality_tier
+                    .store(QualityTier::Live.as_u8(), Ordering::Release);
+            }
+            QualityMode::Eco => {
+                self.effective_quality_tier
+                    .store(QualityTier::Eco.as_u8(), Ordering::Release);
+            }
+            QualityMode::Auto => {
+                if self.offline_rendering.load(Ordering::Acquire) {
+                    self.effective_quality_tier
+                        .store(QualityTier::Studio.as_u8(), Ordering::Release);
+                }
+            }
+        }
+    }
+
+    fn quality_status_json(&self) -> Value {
+        let mode = QualityMode::from_u8(self.quality_mode.load(Ordering::Acquire));
+        let offline = self.offline_rendering.load(Ordering::Acquire);
+        let effective = match mode {
+            QualityMode::Studio => QualityTier::Studio,
+            QualityMode::Live => QualityTier::Live,
+            QualityMode::Eco => QualityTier::Eco,
+            QualityMode::Auto => {
+                if offline {
+                    QualityTier::Studio
+                } else {
+                    QualityTier::from_u8(self.effective_quality_tier.load(Ordering::Acquire))
+                }
+            }
+        };
+        json!({
+            "mode": mode.as_str(),
+            "effectiveTier": effective.as_str(),
+            "offline": offline,
+        })
+    }
+
+    fn snapshot_remote_meters(&self) -> RemoteUiMeters {
+        let rms = f32::from_bits(self.remote_rms.load(Ordering::Relaxed));
+        let peak = f32::from_bits(self.remote_peak.load(Ordering::Relaxed));
+        let node_meters = node_meters_to_json(&self.node_meters);
+        RemoteUiMeters {
+            rms,
+            peak,
+            node_meters,
+        }
+    }
+
+    fn status_with_live_clients(&self) -> NetworkStatus {
+        let mut status = self.status.lock().map(|st| st.clone()).unwrap_or_default();
+        if status.remote_ui_enabled {
+            status.remote_clients = self.remote_clients.load(Ordering::Acquire);
+        } else {
+            status.remote_clients = 0;
+        }
+        status
+    }
+}
+
+pub(crate) fn node_meters_to_json(mailbox: &NodeMetersMailbox) -> Option<Value> {
+    let entries = mailbox.snapshot()?;
+    if entries.is_empty() {
+        return None;
+    }
+    let mut by_node: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+    for (node_id, slot, value) in entries {
+        let slots = by_node.entry(node_id).or_default();
+        let idx = slot as usize;
+        if idx >= slots.len() {
+            slots.resize(idx + 1, 0.0);
+        }
+        slots[idx] = if value.is_finite() {
+            f64::from(value)
+        } else {
+            0.0
+        };
+    }
+    let mut map = serde_json::Map::with_capacity(by_node.len());
+    for (node_id, values) in by_node {
+        map.insert(
+            node_id.to_string(),
+            Value::Array(values.into_iter().map(Value::from).collect()),
+        );
+    }
+    Some(Value::Object(map))
 }
 
 /// Host-owned opt-in network bridge. Strictly inactive until [`Self::configure`]
@@ -551,14 +834,28 @@ pub struct NetworkBridge {
 }
 
 impl NetworkBridge {
-    pub(crate) fn new(product_name: &'static str, initial_catalog: ParamCatalog) -> Self {
+    pub(crate) fn new(
+        product_name: &'static str,
+        initial_catalog: ParamCatalog,
+        node_meters: Arc<NodeMetersMailbox>,
+        quality_mode: Arc<AtomicU8>,
+        offline_rendering: Arc<AtomicBool>,
+        effective_quality_tier: Arc<AtomicU8>,
+    ) -> Self {
         Self {
             product_name,
             shared: Arc::new(NetworkShared {
-                pending_params: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
-                applied_host_edits: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
+                pending_inbound: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
+                applied_host_events: ArrayQueue::new(PARAM_QUEUE_CAPACITY),
                 audio_active: AtomicBool::new(false),
                 graph_swap_epoch: AtomicU64::new(0),
+                remote_clients: Arc::new(AtomicUsize::new(0)),
+                remote_rms: AtomicU32::new(0),
+                remote_peak: AtomicU32::new(0),
+                node_meters,
+                quality_mode,
+                offline_rendering,
+                effective_quality_tier,
                 staged_catalog: Mutex::new(None),
                 active_catalog: Mutex::new(Arc::new(initial_catalog)),
                 status: Mutex::new(NetworkStatus::default()),
@@ -593,6 +890,7 @@ impl NetworkBridge {
             existing.stop();
         }
         self.shared.link_transport.clear();
+        self.shared.remote_clients.store(0, Ordering::Release);
 
         if !config.any_enabled() {
             let status = NetworkStatus::default();
@@ -602,7 +900,7 @@ impl NetworkBridge {
             return status;
         }
 
-        // Validate optional feedback target before binding any sockets.
+        // Validate optional OSC feedback target before binding any sockets.
         let feedback_target = match &config.osc_feedback_target {
             Some(raw) => match raw.parse::<SocketAddr>() {
                 Ok(addr) => Some(addr.to_string()),
@@ -620,6 +918,25 @@ impl NetworkBridge {
             None => None,
         };
 
+        // Validate optional Remote Touch Surface bind IP before binding any sockets.
+        let remote_bind_ip = if config.remote_ui_enabled {
+            match parse_bind_ip(config.remote_bind_addr.as_deref()) {
+                Ok(ip) => ip,
+                Err(err) => {
+                    let status = NetworkStatus {
+                        error: Some(err),
+                        ..NetworkStatus::default()
+                    };
+                    if let Ok(mut st) = self.shared.status.lock() {
+                        *st = status.clone();
+                    }
+                    return status;
+                }
+            }
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<NetworkStatus, String>>(1);
         let shared = Arc::clone(&self.shared);
@@ -632,6 +949,7 @@ impl NetworkBridge {
                 run_worker(
                     config,
                     feedback_target,
+                    remote_bind_ip,
                     product_name,
                     catalog,
                     initial_epoch,
@@ -691,15 +1009,34 @@ impl NetworkBridge {
     }
 
     pub fn status(&self) -> NetworkStatus {
-        self.shared
-            .status
-            .lock()
-            .map(|st| st.clone())
-            .unwrap_or_default()
+        self.shared.status_with_live_clients()
     }
 
     pub fn status_json(&self) -> Value {
         self.status().to_json()
+    }
+
+    /// Wait-free count of currently connected Remote Touch Surface WebSocket clients.
+    #[inline]
+    pub fn remote_client_count(&self) -> usize {
+        self.shared.remote_clients.load(Ordering::Relaxed)
+    }
+
+    /// Wait-free audio-thread check for whether any Remote Touch Surface client is connected.
+    #[inline]
+    pub fn has_remote_clients(&self) -> bool {
+        self.remote_client_count() > 0
+    }
+
+    /// Wait-free audio-thread publication of live stereo output RMS & peak for remote meters.
+    #[inline]
+    pub fn publish_meters(&self, rms: f32, peak: f32) {
+        self.shared
+            .remote_rms
+            .store(rms.to_bits(), Ordering::Relaxed);
+        self.shared
+            .remote_peak
+            .store(peak.to_bits(), Ordering::Relaxed);
     }
 
     /// Stage a freshly prepared runtime's parameter catalog off the audio thread.
@@ -736,23 +1073,59 @@ impl NetworkBridge {
         self.shared.audio_active.store(active, Ordering::Release);
     }
 
-    /// Wait-free audio-thread pop of one pending inbound OSC parameter edit.
+    /// Wait-free audio-thread pop of one ordered inbound network parameter or gesture event.
     #[inline]
-    pub fn pop_param_edit(&self) -> Option<NetworkParamEdit> {
-        self.shared.pending_params.pop()
+    pub(crate) fn pop_inbound(&self) -> Option<NetworkInbound> {
+        self.shared.pending_inbound.pop()
     }
 
-    /// Wait-free audio-thread record of a host slot edit applied from OSC so
+    /// Wait-free audio-thread pop of one pending inbound OSC/Remote parameter edit.
+    #[inline]
+    pub fn pop_param_edit(&self) -> Option<NetworkParamEdit> {
+        while let Some(item) = self.shared.pending_inbound.pop() {
+            match item {
+                NetworkInbound::Param(edit) => return Some(edit),
+                NetworkInbound::Gesture { slot, begin } => {
+                    let event = if begin {
+                        NetworkHostEvent::GestureBegin { slot }
+                    } else {
+                        NetworkHostEvent::GestureEnd { slot }
+                    };
+                    push_overwrite(&self.shared.applied_host_events, event);
+                }
+            }
+        }
+        None
+    }
+
+    /// Wait-free audio-thread record of an ordered host gesture or value edit.
+    #[inline]
+    pub fn record_applied_host_event(&self, event: NetworkHostEvent) {
+        push_overwrite(&self.shared.applied_host_events, event);
+    }
+
+    /// Wait-free pop of one ordered host gesture or parameter value edit.
+    #[inline]
+    pub fn pop_applied_host_event(&self) -> Option<NetworkHostEvent> {
+        self.shared.applied_host_events.pop()
+    }
+
+    /// Wait-free audio-thread record of a host slot edit applied from OSC/Remote so
     /// format adapters can optionally mirror it to DAW automation.
     #[inline]
     pub fn record_applied_host_edit(&self, slot: usize, normalized: f32) {
-        push_overwrite(&self.shared.applied_host_edits, (slot, normalized));
+        self.record_applied_host_event(NetworkHostEvent::Parameter { slot, normalized });
     }
 
-    /// Wait-free pop of one applied `(slot, normalized)` host edit triggered by OSC.
+    /// Wait-free pop of one applied `(slot, normalized)` host edit triggered by OSC/Remote.
     #[inline]
     pub fn pop_applied_host_edit(&self) -> Option<(usize, f32)> {
-        self.shared.applied_host_edits.pop()
+        while let Some(event) = self.shared.applied_host_events.pop() {
+            if let NetworkHostEvent::Parameter { slot, normalized } = event {
+                return Some((slot, normalized));
+            }
+        }
+        None
     }
 
     /// Wait-free audio-thread read of Link's latest [`TransportState`].
@@ -771,6 +1144,7 @@ impl Drop for NetworkBridge {
             worker.stop();
         }
         self.shared.link_transport.clear();
+        self.shared.remote_clients.store(0, Ordering::Release);
     }
 }
 
@@ -779,6 +1153,19 @@ fn push_overwrite<T>(queue: &ArrayQueue<T>, item: T) {
         let _ = queue.pop();
         let _ = queue.push(item);
     }
+}
+
+fn parse_bind_ip(raw: Option<&str>) -> Result<IpAddr, String> {
+    let Some(text) = raw else {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    trimmed
+        .parse::<IpAddr>()
+        .map_err(|_| format!("Invalid Remote UI bind address: {trimmed}"))
 }
 
 fn parse_bound_port(address: &str) -> Option<u16> {
@@ -791,6 +1178,16 @@ fn first_numeric_osc_arg(args: &Value) -> Option<f64> {
         Some(v)
     } else {
         first.as_bool().map(|b| if b { 1.0 } else { 0.0 })
+    }
+}
+
+fn parse_quality_mode_str(raw: &str) -> Option<QualityMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(QualityMode::Auto),
+        "studio" => Some(QualityMode::Studio),
+        "live" => Some(QualityMode::Live),
+        "eco" => Some(QualityMode::Eco),
+        _ => None,
     }
 }
 
@@ -825,10 +1222,56 @@ fn link_snapshot_to_transport(state: &Value) -> Option<TransportState> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_inbound_param(
+    path: &str,
+    raw: f64,
+    catalog: &ParamCatalog,
+    shared: &NetworkShared,
+    fallback_values: &mut [f32],
+    last_feedback_values: &mut [f32],
+    last_remote_values: &mut [f32],
+    echo_osc_suppress: bool,
+) -> Option<(usize, f32)> {
+    let &index = catalog.by_path.get(path)?;
+    let (physical, normalized) = catalog.params[index].parse_inbound_value(raw)?;
+    let param = &catalog.params[index];
+    push_overwrite(
+        &shared.pending_inbound,
+        NetworkInbound::Param(NetworkParamEdit {
+            slot: param.slot,
+            node: param.node,
+            local_id: param.local_id,
+            physical,
+            normalized,
+        }),
+    );
+    if let Some(slot) = param.slot {
+        if !shared.audio_active.load(Ordering::Acquire) {
+            catalog.values.write_slot(slot, normalized);
+            push_overwrite(
+                &shared.applied_host_events,
+                NetworkHostEvent::Parameter { slot, normalized },
+            );
+        }
+    } else if index < fallback_values.len() {
+        fallback_values[index] = physical;
+    }
+    if echo_osc_suppress && index < last_feedback_values.len() {
+        // Avoid echoing the exact inbound OSC value back to the OSC sender.
+        last_feedback_values[index] = physical;
+    }
+    if index < last_remote_values.len() {
+        last_remote_values[index] = physical;
+    }
+    Some((index, physical))
+}
+
 #[allow(clippy::too_many_arguments)] // Worker thread owns its session startup and loop state cleanly in one function.
 fn run_worker(
     config: NetworkConfig,
     feedback_target: Option<String>,
+    remote_bind_ip: IpAddr,
     product_name: &'static str,
     mut catalog: Arc<ParamCatalog>,
     mut seen_epoch: u64,
@@ -921,6 +1364,51 @@ fn run_worker(
         }
     }
 
+    // 4. Optional HTTP + WebSocket Remote Touch Surface server (strictly opt-in).
+    let mut remote_ui_url: Option<String> = None;
+    let mut remote_ws_url: Option<String> = None;
+    let mut remote_ui: Option<RemoteUiServer> = None;
+    let mut last_quality_json = shared.quality_status_json();
+
+    if config.remote_ui_enabled {
+        let prelim_status = NetworkStatus {
+            active: true,
+            osc_port,
+            osc_query_url: osc_query_url.clone(),
+            link_peers,
+            link_tempo,
+            param_count: catalog.params.len(),
+            remote_ui_enabled: true,
+            remote_ui_url: None,
+            remote_ws_url: None,
+            remote_clients: 0,
+            error: None,
+        };
+        let initial_snapshot = catalog.remote_snapshot(
+            product_name,
+            &current_values,
+            Some(shared.snapshot_remote_meters()),
+            last_quality_json.clone(),
+            prelim_status.to_json(),
+        );
+        match RemoteUiServer::start_with_counter(
+            remote_bind_ip,
+            config.remote_ui_port,
+            initial_snapshot,
+            Arc::clone(&shared.remote_clients),
+        ) {
+            Ok(server) => {
+                remote_ui_url = Some(server.http_url().to_owned());
+                remote_ws_url = Some(server.ws_url().to_owned());
+                remote_ui = Some(server);
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        }
+    }
+
     let initial_status = NetworkStatus {
         active: true,
         osc_port,
@@ -928,14 +1416,25 @@ fn run_worker(
         link_peers,
         link_tempo,
         param_count: catalog.params.len(),
+        remote_ui_enabled: config.remote_ui_enabled,
+        remote_ui_url: remote_ui_url.clone(),
+        remote_ws_url: remote_ws_url.clone(),
+        remote_clients: 0,
         error: None,
     };
+    if let Some(ref server) = remote_ui {
+        server.update_network(initial_status.to_json());
+    }
     let _ = ready_tx.send(Ok(initial_status));
 
     let mut last_published_values = current_values.clone();
-    let mut last_feedback_values = current_values;
+    let mut last_feedback_values = current_values.clone();
+    let mut last_remote_values = current_values;
     let mut last_feedback_at = Instant::now();
+    let mut last_meters_at = Instant::now();
+    let mut last_meters_nonzero = false;
     let mut last_link_poll = Instant::now();
+    let mut remote_cmds = Vec::with_capacity(32);
 
     loop {
         match cmd_rx.recv_timeout(WORKER_POLL_INTERVAL) {
@@ -943,6 +1442,8 @@ fn run_worker(
             Ok(WorkerCommand::SyncCatalog(next_catalog)) => {
                 adopt_catalog(
                     &mut session,
+                    remote_ui.as_ref(),
+                    product_name,
                     &config,
                     &shared,
                     next_catalog,
@@ -950,6 +1451,7 @@ fn run_worker(
                     &mut fallback_values,
                     &mut last_published_values,
                     &mut last_feedback_values,
+                    &mut last_remote_values,
                 );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -966,6 +1468,8 @@ fn run_worker(
                 WorkerCommand::SyncCatalog(next_catalog) => {
                     adopt_catalog(
                         &mut session,
+                        remote_ui.as_ref(),
+                        product_name,
                         &config,
                         &shared,
                         next_catalog,
@@ -973,6 +1477,7 @@ fn run_worker(
                         &mut fallback_values,
                         &mut last_published_values,
                         &mut last_feedback_values,
+                        &mut last_remote_values,
                     );
                 }
             }
@@ -1003,6 +1508,8 @@ fn run_worker(
                 }
                 adopt_catalog(
                     &mut session,
+                    remote_ui.as_ref(),
+                    product_name,
                     &config,
                     &shared,
                     next_catalog,
@@ -1010,6 +1517,7 @@ fn run_worker(
                     &mut fallback_values,
                     &mut last_published_values,
                     &mut last_feedback_values,
+                    &mut last_remote_values,
                 );
             }
         }
@@ -1023,33 +1531,23 @@ fn run_worker(
                 match event["type"].as_str() {
                     Some("osc") => {
                         if let Some(path) = event["path"].as_str()
-                            && let Some(&index) = catalog.by_path.get(path)
                             && let Some(raw) = first_numeric_osc_arg(&event["args"])
-                            && let Some((physical, normalized)) =
-                                catalog.params[index].parse_osc_value(raw)
+                            && let Some((index, physical)) = apply_inbound_param(
+                                path,
+                                raw,
+                                &catalog,
+                                &shared,
+                                &mut fallback_values,
+                                &mut last_feedback_values,
+                                &mut last_remote_values,
+                                true,
+                            )
                         {
-                            let param = &catalog.params[index];
-                            push_overwrite(
-                                &shared.pending_params,
-                                NetworkParamEdit {
-                                    slot: param.slot,
-                                    node: param.node,
-                                    local_id: param.local_id,
-                                    physical,
-                                    normalized,
-                                },
-                            );
-                            if let Some(slot) = param.slot {
-                                if !shared.audio_active.load(Ordering::Acquire) {
-                                    catalog.values.write_slot(slot, normalized);
-                                    push_overwrite(&shared.applied_host_edits, (slot, normalized));
-                                }
-                            } else if index < fallback_values.len() {
-                                fallback_values[index] = physical;
-                            }
-                            if index < last_feedback_values.len() {
-                                // Avoid echoing the exact inbound value back to the sender.
-                                last_feedback_values[index] = physical;
+                            if let Some(ref server) = remote_ui {
+                                server.broadcast_parameter(
+                                    &catalog.params[index].path,
+                                    f64::from(physical),
+                                );
                             }
                             inbound_dirty = true;
                         }
@@ -1069,6 +1567,99 @@ fn run_worker(
             }
         }
 
+        // Poll inbound Remote Touch Surface WebSocket commands.
+        if let Some(ref server) = remote_ui {
+            remote_cmds.clear();
+            server.poll_commands(&mut remote_cmds);
+            for cmd in remote_cmds.drain(..) {
+                match cmd {
+                    RemoteUiCommand::GestureBegin { path } => {
+                        if let Some(&index) = catalog.by_path.get(&path)
+                            && let Some(slot) = catalog.params[index].slot
+                        {
+                            push_overwrite(
+                                &shared.pending_inbound,
+                                NetworkInbound::Gesture { slot, begin: true },
+                            );
+                            if !shared.audio_active.load(Ordering::Acquire) {
+                                push_overwrite(
+                                    &shared.applied_host_events,
+                                    NetworkHostEvent::GestureBegin { slot },
+                                );
+                            }
+                        }
+                    }
+                    RemoteUiCommand::Parameter { path, value } => {
+                        if let Some((index, physical)) = apply_inbound_param(
+                            &path,
+                            value,
+                            &catalog,
+                            &shared,
+                            &mut fallback_values,
+                            &mut last_feedback_values,
+                            &mut last_remote_values,
+                            false,
+                        ) {
+                            server.broadcast_parameter(
+                                &catalog.params[index].path,
+                                f64::from(physical),
+                            );
+                            inbound_dirty = true;
+                        }
+                    }
+                    RemoteUiCommand::GestureEnd { path } => {
+                        if let Some(&index) = catalog.by_path.get(&path)
+                            && let Some(slot) = catalog.params[index].slot
+                        {
+                            push_overwrite(
+                                &shared.pending_inbound,
+                                NetworkInbound::Gesture { slot, begin: false },
+                            );
+                            if !shared.audio_active.load(Ordering::Acquire) {
+                                push_overwrite(
+                                    &shared.applied_host_events,
+                                    NetworkHostEvent::GestureEnd { slot },
+                                );
+                            }
+                        }
+                    }
+                    RemoteUiCommand::Xy {
+                        x_path,
+                        x_value,
+                        y_path,
+                        y_value,
+                    } => {
+                        for (path, val) in [(x_path, x_value), (y_path, y_value)] {
+                            if let Some((index, physical)) = apply_inbound_param(
+                                &path,
+                                val,
+                                &catalog,
+                                &shared,
+                                &mut fallback_values,
+                                &mut last_feedback_values,
+                                &mut last_remote_values,
+                                false,
+                            ) {
+                                server.broadcast_parameter(
+                                    &catalog.params[index].path,
+                                    f64::from(physical),
+                                );
+                                inbound_dirty = true;
+                            }
+                        }
+                    }
+                    RemoteUiCommand::QualitySetMode { mode } => {
+                        if let Some(parsed) = parse_quality_mode_str(&mode) {
+                            shared.set_quality_mode(parsed);
+                            let q = shared.quality_status_json();
+                            last_quality_json = q.clone();
+                            server.update_quality(q);
+                        }
+                    }
+                }
+            }
+        }
+
         // Refresh Link transport & peer count on a 50 ms cadence while enabled.
         if config.link_enabled && last_link_poll.elapsed() >= LINK_POLL_INTERVAL {
             last_link_poll = Instant::now();
@@ -1083,13 +1674,16 @@ fn run_worker(
             }
         }
 
-        // Sync live parameter values to OSCQuery and throttled outbound OSC feedback.
+        // Sync live parameter values to OSCQuery, throttled outbound OSC feedback, and Remote UI.
         let throttle_elapsed = last_feedback_at.elapsed() >= FEEDBACK_THROTTLE;
+        let has_remote_ui = remote_ui.is_some();
         if (config.osc_query_enabled && (inbound_dirty || throttle_elapsed))
             || (osc_socket_id.is_some() && feedback_target.is_some() && throttle_elapsed)
+            || (has_remote_ui && throttle_elapsed)
         {
             let mut query_changed = false;
             let mut feedback_batch = Vec::new();
+            let mut remote_batch = Vec::new();
             let mut latest_values = Vec::with_capacity(catalog.params.len());
 
             for index in 0..catalog.params.len() {
@@ -1100,6 +1694,12 @@ fn run_worker(
                 }
                 if throttle_elapsed && (phys - last_feedback_values[index]).abs() > 1e-6 {
                     feedback_batch.push((index, phys));
+                }
+                if throttle_elapsed
+                    && has_remote_ui
+                    && (phys - last_remote_values[index]).abs() > 1e-6
+                {
+                    remote_batch.push((index, phys));
                 }
             }
 
@@ -1125,20 +1725,51 @@ fn run_worker(
                         last_feedback_values[index] = phys;
                     }
                 }
+                if let Some(ref server) = remote_ui {
+                    for (index, phys) in remote_batch {
+                        server.broadcast_parameter(&catalog.params[index].path, f64::from(phys));
+                        last_remote_values[index] = phys;
+                    }
+                    let q = shared.quality_status_json();
+                    if q != last_quality_json {
+                        last_quality_json = q.clone();
+                        server.update_quality(q);
+                    }
+                }
                 last_feedback_at = Instant::now();
+            }
+        }
+
+        // Throttled live audio meter broadcasts to connected Remote Touch Surface clients.
+        if let Some(ref server) = remote_ui
+            && last_meters_at.elapsed() >= METERS_THROTTLE
+        {
+            last_meters_at = Instant::now();
+            if server.client_count() > 0 {
+                let meters = shared.snapshot_remote_meters();
+                let active_signal =
+                    meters.rms > 1e-6 || meters.peak > 1e-6 || meters.node_meters.is_some();
+                if active_signal || last_meters_nonzero {
+                    server.broadcast_meters(meters);
+                    last_meters_nonzero = active_signal;
+                }
             }
         }
     }
 
-    // Explicit teardown: dropping `session` closes all UDP sockets, stops OSCQuery,
-    // joins its HTTP/WS threads, and disables/drops Link.
+    // Explicit teardown: dropping `remote_ui` and `session` closes every HTTP,
+    // WebSocket, UDP, and OSCQuery socket, joins all threads, and disables Link.
+    drop(remote_ui);
     drop(session);
     shared.link_transport.clear();
+    shared.remote_clients.store(0, Ordering::Release);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn adopt_catalog(
     session: &mut ServiceSession,
+    remote_ui: Option<&RemoteUiServer>,
+    product_name: &'static str,
     config: &NetworkConfig,
     shared: &NetworkShared,
     next_catalog: Arc<ParamCatalog>,
@@ -1146,6 +1777,7 @@ fn adopt_catalog(
     fallback_values: &mut Vec<f32>,
     last_published_values: &mut Vec<f32>,
     last_feedback_values: &mut Vec<f32>,
+    last_remote_values: &mut Vec<f32>,
 ) {
     *catalog = next_catalog;
     *fallback_values = catalog.params.iter().map(|p| p.initial).collect();
@@ -1159,11 +1791,22 @@ fn adopt_catalog(
             "endpoints": endpoints,
         }));
     }
-    *last_published_values = current.clone();
-    *last_feedback_values = current;
     if let Ok(mut status) = shared.status.lock() {
         status.param_count = catalog.params.len();
     }
+    if let Some(server) = remote_ui {
+        let snap = catalog.remote_snapshot(
+            product_name,
+            &current,
+            Some(shared.snapshot_remote_meters()),
+            shared.quality_status_json(),
+            shared.status_with_live_clients().to_json(),
+        );
+        server.update_snapshot(snap);
+    }
+    *last_published_values = current.clone();
+    *last_feedback_values = current.clone();
+    *last_remote_values = current;
 }
 
 fn update_link_state(

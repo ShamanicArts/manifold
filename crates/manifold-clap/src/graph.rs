@@ -2352,34 +2352,59 @@ unsafe extern "C" fn process(
     let (route_changed, scripted_parameter_changed) = instance
         .core
         .apply_live_control(runtime, |rt| instance.snapshot(rt));
-    while let Some((slot, normalized)) = instance.core.pop_network_host_edit() {
+    while let Some(net_event) = instance.core.pop_network_host_event() {
         if !block.out_events.is_null()
             && let Some(push) = unsafe { (*block.out_events).try_push }
         {
-            let parameter = runtime
-                .slot_indices
-                .get(&slot)
-                .copied()
-                .flatten()
-                .map(|index| runtime.prepared.processor.host_parameters()[index])
-                .or_else(|| runtime.slot_descriptors.get(&slot).copied().flatten());
-            let event = clap_event_param_value {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_param_value>() as u32,
-                    time: 0,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    type_: CLAP_EVENT_PARAM_VALUE,
-                    flags: 0,
-                },
-                param_id: HOST_SLOT_BASE + slot as u32,
-                cookie: null_mut(),
-                note_id: -1,
-                port_index: -1,
-                channel: -1,
-                key: -1,
-                value: host_value(parameter, normalized),
-            };
-            unsafe { push(block.out_events, &event.header) };
+            match net_event {
+                manifold_plugin_host::NetworkHostEvent::GestureBegin { slot }
+                | manifold_plugin_host::NetworkHostEvent::GestureEnd { slot } => {
+                    let event = clap_event_param_gesture {
+                        header: clap_event_header {
+                            size: std::mem::size_of::<clap_event_param_gesture>() as u32,
+                            time: 0,
+                            space_id: CLAP_CORE_EVENT_SPACE_ID,
+                            type_: if matches!(
+                                net_event,
+                                manifold_plugin_host::NetworkHostEvent::GestureBegin { .. }
+                            ) {
+                                CLAP_EVENT_PARAM_GESTURE_BEGIN
+                            } else {
+                                CLAP_EVENT_PARAM_GESTURE_END
+                            },
+                            flags: 0,
+                        },
+                        param_id: HOST_SLOT_BASE + slot as u32,
+                    };
+                    unsafe { push(block.out_events, &event.header) };
+                }
+                manifold_plugin_host::NetworkHostEvent::Parameter { slot, normalized } => {
+                    let parameter = runtime
+                        .slot_indices
+                        .get(&slot)
+                        .copied()
+                        .flatten()
+                        .map(|index| runtime.prepared.processor.host_parameters()[index])
+                        .or_else(|| runtime.slot_descriptors.get(&slot).copied().flatten());
+                    let event = clap_event_param_value {
+                        header: clap_event_header {
+                            size: std::mem::size_of::<clap_event_param_value>() as u32,
+                            time: 0,
+                            space_id: CLAP_CORE_EVENT_SPACE_ID,
+                            type_: CLAP_EVENT_PARAM_VALUE,
+                            flags: 0,
+                        },
+                        param_id: HOST_SLOT_BASE + slot as u32,
+                        cookie: null_mut(),
+                        note_id: -1,
+                        port_index: -1,
+                        channel: -1,
+                        key: -1,
+                        value: host_value(parameter, normalized),
+                    };
+                    unsafe { push(block.out_events, &event.header) };
+                }
+            }
         }
     }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

@@ -15,7 +15,8 @@ pub mod script;
 
 pub use manifold_core::custom_node::{QualityMode, QualityTier};
 pub use network::{
-    LinkTransportMailbox, NetworkBridge, NetworkConfig, NetworkParamEdit, NetworkStatus,
+    LinkTransportMailbox, NetworkBridge, NetworkConfig, NetworkHostEvent, NetworkParamEdit,
+    NetworkStatus,
 };
 
 use std::collections::BTreeMap;
@@ -861,17 +862,17 @@ pub struct GraphHost<E> {
     pub bar_clock: HostBarClock,
     pub output_spectrum: SpectrumMailbox,
     pub mod_telemetry: ModTelemetryMailbox,
-    pub node_meters: NodeMetersMailbox,
+    pub node_meters: Arc<NodeMetersMailbox>,
     pub output_rms: AtomicU32,
     pub runtime_meta: PublishedRuntimeMeta,
     pub latency_changed: AtomicBool,
     /// User-selected performance mode (`QualityMode::as_u8()`); defaults to `Auto` (`0`).
-    pub quality_mode: AtomicU8,
+    pub quality_mode: Arc<AtomicU8>,
     /// Whether the DAW host is performing an offline bounce/freeze render.
-    pub offline_rendering: AtomicBool,
+    pub offline_rendering: Arc<AtomicBool>,
     /// Active per-block quality tier (`QualityTier::as_u8()`) published by runtime hysteresis.
-    pub effective_quality_tier: AtomicU8,
-    /// Opt-in off-audio-thread OSC, OSCQuery, and MIT Link bridge (strictly OFF by default).
+    pub effective_quality_tier: Arc<AtomicU8>,
+    /// Opt-in off-audio-thread OSC, OSCQuery, Link, and Remote Touch Surface bridge (strictly OFF by default).
     pub network: NetworkBridge,
     pub control: Mutex<()>,
     pub script: Mutex<Option<InstalledScript>>,
@@ -920,6 +921,18 @@ impl<E> GraphHost<E> {
             Arc::clone(&bank),
             &registry,
         );
+        let node_meters = Arc::new(NodeMetersMailbox::new());
+        let quality_mode = Arc::new(AtomicU8::new(QualityMode::Auto.as_u8()));
+        let offline_rendering = Arc::new(AtomicBool::new(false));
+        let effective_quality_tier = Arc::new(AtomicU8::new(QualityTier::Studio.as_u8()));
+        let network = NetworkBridge::new(
+            product.name,
+            initial_network_catalog,
+            Arc::clone(&node_meters),
+            Arc::clone(&quality_mode),
+            Arc::clone(&offline_rendering),
+            Arc::clone(&effective_quality_tier),
+        );
         let host = Self {
             product,
             current: AtomicPtr::new(null_mut()),
@@ -953,14 +966,14 @@ impl<E> GraphHost<E> {
             bar_clock: HostBarClock::new(),
             output_spectrum: SpectrumMailbox::new(),
             mod_telemetry: ModTelemetryMailbox::new(),
-            node_meters: NodeMetersMailbox::new(),
+            node_meters,
             output_rms: AtomicU32::new(0),
             runtime_meta: PublishedRuntimeMeta::new(),
             latency_changed: AtomicBool::new(false),
-            quality_mode: AtomicU8::new(QualityMode::Auto.as_u8()),
-            offline_rendering: AtomicBool::new(false),
-            effective_quality_tier: AtomicU8::new(QualityTier::Studio.as_u8()),
-            network: NetworkBridge::new(product.name, initial_network_catalog),
+            quality_mode,
+            offline_rendering,
+            effective_quality_tier,
+            network,
             control: Mutex::new(()),
             script: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -1031,37 +1044,56 @@ impl<E> GraphHost<E> {
         self.network.link_transport_state()
     }
 
-    /// Wait-free pop of one `(slot, normalized)` host parameter edit applied via OSC.
+    /// Wait-free pop of one ordered host automation gesture or parameter value edit
+    /// triggered by OSC or the Remote Touch Surface.
+    #[inline]
+    pub fn pop_network_host_event(&self) -> Option<NetworkHostEvent> {
+        self.network.pop_applied_host_event()
+    }
+
+    /// Wait-free pop of one `(slot, normalized)` host parameter edit applied via OSC/Remote.
     #[inline]
     pub fn pop_network_host_edit(&self) -> Option<(usize, f32)> {
         self.network.pop_applied_host_edit()
     }
 
-    /// Drain queued inbound OSC parameter edits onto `runtime.prepared.processor`
-    /// on the audio thread with zero locks and zero heap allocations.
+    /// Drain queued inbound OSC and Remote Touch Surface parameter/gesture edits onto
+    /// `runtime.prepared.processor` on the audio thread with zero locks and zero heap allocations.
     pub fn drain_network_parameters(&self, runtime: &mut GraphRuntime<E>) -> bool {
         let mut applied = false;
-        while let Some(edit) = self.network.pop_param_edit() {
-            if runtime.prepared.processor.set_parameter(
-                u64::from(edit.node),
-                edit.local_id,
-                edit.physical,
-            ) {
-                if let Some(slot) = edit.slot {
-                    if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten()
-                        && index < runtime.param_base.len()
-                    {
-                        runtime.param_base[index] = edit.normalized;
-                    }
-                    self.network.record_applied_host_edit(slot, edit.normalized);
+        while let Some(item) = self.network.pop_inbound() {
+            match item {
+                network::NetworkInbound::Gesture { slot, begin } => {
+                    let event = if begin {
+                        NetworkHostEvent::GestureBegin { slot }
+                    } else {
+                        NetworkHostEvent::GestureEnd { slot }
+                    };
+                    self.network.record_applied_host_event(event);
                 }
-                applied = true;
-            } else if let Some(slot) = edit.slot
-                && runtime.slot_descriptors.contains_key(&slot)
-            {
-                runtime.values.write_slot(slot, edit.normalized);
-                self.network.record_applied_host_edit(slot, edit.normalized);
-                applied = true;
+                network::NetworkInbound::Param(edit) => {
+                    if runtime.prepared.processor.set_parameter(
+                        u64::from(edit.node),
+                        edit.local_id,
+                        edit.physical,
+                    ) {
+                        if let Some(slot) = edit.slot {
+                            if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten()
+                                && index < runtime.param_base.len()
+                            {
+                                runtime.param_base[index] = edit.normalized;
+                            }
+                            self.network.record_applied_host_edit(slot, edit.normalized);
+                        }
+                        applied = true;
+                    } else if let Some(slot) = edit.slot
+                        && runtime.slot_descriptors.contains_key(&slot)
+                    {
+                        runtime.values.write_slot(slot, edit.normalized);
+                        self.network.record_applied_host_edit(slot, edit.normalized);
+                        applied = true;
+                    }
+                }
             }
         }
         applied
@@ -1381,6 +1413,19 @@ impl<E> GraphHost<E> {
         );
         runtime.spectrum.process(channels, &self.output_spectrum);
         let editor_open = self.editor_open.load(Ordering::Relaxed);
+        let remote_active = self.network.has_remote_clients();
+        if remote_active {
+            let mut peak = 0.0f32;
+            for ch in channels {
+                for &sample in ch {
+                    let abs = sample.abs();
+                    if abs > peak {
+                        peak = abs;
+                    }
+                }
+            }
+            self.network.publish_meters(rms, peak);
+        }
         if editor_open || runtime.prepared.processor.mod_route_count() > 0 {
             if editor_open {
                 runtime.prepared.processor.set_mod_telemetry_active(true);
@@ -1399,7 +1444,7 @@ impl<E> GraphHost<E> {
                     .publish(sc, tc, active_routes, &runtime.mod_telemetry_scratch);
             }
         }
-        if editor_open {
+        if editor_open || remote_active {
             if !runtime.meter_targets.is_empty() {
                 self.node_meters
                     .publish(&runtime.meter_targets, |node_id, slot| {
@@ -1421,31 +1466,7 @@ impl<E> GraphHost<E> {
     /// Snapshot live per-node meter values (`{ "<nodeId>": [slot0, slot1, ...] }`)
     /// from the lock-free seqlocked mailbox for editor meters & scopes.
     pub fn node_meters_json(&self) -> Option<serde_json::Value> {
-        let entries = self.node_meters.snapshot()?;
-        if entries.is_empty() {
-            return None;
-        }
-        let mut by_node: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
-        for (node_id, slot, value) in entries {
-            let slots = by_node.entry(node_id).or_default();
-            let idx = slot as usize;
-            if idx >= slots.len() {
-                slots.resize(idx + 1, 0.0);
-            }
-            slots[idx] = if value.is_finite() {
-                f64::from(value)
-            } else {
-                0.0
-            };
-        }
-        let mut map = serde_json::Map::with_capacity(by_node.len());
-        for (node_id, values) in by_node {
-            map.insert(
-                node_id.to_string(),
-                serde_json::Value::Array(values.into_iter().map(serde_json::Value::from).collect()),
-            );
-        }
-        Some(serde_json::Value::Object(map))
+        network::node_meters_to_json(&self.node_meters)
     }
 
     /// Snapshot live modulation telemetry (`sourceValues`, `targetData`, `activeRoutes`)

@@ -77,15 +77,7 @@ pub(crate) struct ProcessorTelemetry {
 }
 
 fn network_status_from_json(value: &serde_json::Value) -> Option<NetworkStatus> {
-    Some(NetworkStatus {
-        active: value["active"].as_bool()?,
-        osc_port: u16::try_from(value["oscPort"].as_u64()?).ok()?,
-        osc_query_url: value["oscQueryUrl"].as_str().map(str::to_owned),
-        link_peers: value["linkPeers"].as_u64()? as usize,
-        link_tempo: value["linkTempo"].as_f64(),
-        param_count: value["paramCount"].as_u64()? as usize,
-        error: value["error"].as_str().map(str::to_owned),
-    })
+    NetworkStatus::from_json(value)
 }
 
 impl GraphShared {

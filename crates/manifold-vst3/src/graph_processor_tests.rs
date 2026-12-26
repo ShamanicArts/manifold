@@ -3482,9 +3482,19 @@ fn vst3_offline_setup_forces_studio_and_network_quality_ipc_snapshots() {
     assert_eq!(unsafe { controller.connect(proc_cp.as_ptr()) }, kResultOk);
     assert_eq!(unsafe { processor.connect(ctrl_cp.as_ptr()) }, kResultOk);
 
-    // Default snapshot must include network (active: false) and quality (mode: "auto").
+    // Default snapshot must include network (active: false, remoteUiEnabled: false) and quality (mode: "auto").
     let default_snap = controller.shared.snapshot().expect("VST3 default snapshot");
     assert_eq!(default_snap["network"]["active"], false);
+    assert_eq!(default_snap["network"]["remoteUiEnabled"], false);
+    assert_eq!(
+        default_snap["network"]["remoteUiUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        default_snap["network"]["remoteWsUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(default_snap["network"]["remoteClients"], 0);
     assert_eq!(default_snap["quality"]["mode"], "auto");
     assert_eq!(default_snap["quality"]["offline"], false);
 
@@ -3553,27 +3563,64 @@ fn vst3_offline_setup_forces_studio_and_network_quality_ipc_snapshots() {
         .network_configure(&NetworkConfig {
             osc_enabled: true,
             osc_port: 0,
+            remote_ui_enabled: true,
+            remote_ui_port: 0,
             ..Default::default()
         })
         .expect("network_configure enable");
     assert!(enabled.active);
     assert!(enabled.osc_port > 0);
+    assert!(enabled.remote_ui_enabled);
+    assert!(
+        enabled
+            .remote_ui_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("http://127.0.0.1:"))
+    );
+    assert!(
+        enabled
+            .remote_ws_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("ws://127.0.0.1:"))
+    );
+    assert_eq!(enabled.remote_clients, 0);
     let polled = controller.shared.network_status().expect("network_status");
     assert!(polled.active);
     assert_eq!(polled.osc_port, enabled.osc_port);
+    assert!(polled.remote_ui_enabled);
+    assert_eq!(polled.remote_ui_url, enabled.remote_ui_url);
+    assert_eq!(polled.remote_ws_url, enabled.remote_ws_url);
+    assert_eq!(polled.remote_clients, 0);
     let net_snap = controller.shared.snapshot().expect("VST3 network snapshot");
     assert_eq!(net_snap["network"]["active"], true);
+    assert_eq!(net_snap["network"]["remoteUiEnabled"], true);
+    assert_eq!(
+        net_snap["network"]["remoteUiUrl"].as_str(),
+        enabled.remote_ui_url.as_deref()
+    );
+    assert_eq!(
+        net_snap["network"]["remoteWsUrl"].as_str(),
+        enabled.remote_ws_url.as_deref()
+    );
+    assert_eq!(net_snap["network"]["remoteClients"], 0);
+    // Audio callback remains strictly zero-allocation while Remote Touch Surface is active.
+    callback_heap::measure(|| render_package_block(&processor));
 
     let disabled = controller
         .shared
         .network_configure(&NetworkConfig::default())
         .expect("network_configure disable");
     assert!(!disabled.active);
+    assert!(!disabled.remote_ui_enabled);
+    assert_eq!(disabled.remote_ui_url, None);
+    assert_eq!(disabled.remote_ws_url, None);
+    assert_eq!(disabled.remote_clients, 0);
     let off_snap = controller
         .shared
         .snapshot()
         .expect("VST3 network-off snapshot");
     assert_eq!(off_snap["network"]["active"], false);
+    assert_eq!(off_snap["network"]["remoteUiEnabled"], false);
 
     assert_eq!(unsafe { processor.setActive(0) }, kResultOk);
     assert_eq!(unsafe { controller.terminate() }, kResultOk);

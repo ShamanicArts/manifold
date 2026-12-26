@@ -741,8 +741,7 @@ pub fn parse_quality_mode(value: &Value) -> Option<QualityMode> {
     }
 }
 
-/// Format a [`NetworkStatus`] for CLAP/VST3/editor state snapshots
-/// (`{ active, oscPort, oscQueryUrl, linkPeers, linkTempo, paramCount, error }`).
+/// Format a [`NetworkStatus`] for CLAP/VST3/editor state snapshots.
 pub fn network_status_json(status: &NetworkStatus) -> Value {
     status.to_json()
 }
@@ -2325,7 +2324,10 @@ mod tests {
                 "oscQueryPort": 9001,
                 "oscFeedbackTarget": "127.0.0.1:9002",
                 "linkEnabled": true,
-                "linkTempoSync": true
+                "linkTempoSync": true,
+                "remoteUiEnabled": true,
+                "remoteUiPort": 9003,
+                "remoteBindAddr": "0.0.0.0"
             }))),
             Some(EditorRequest::NetworkConfigure(NetworkConfig {
                 osc_enabled: true,
@@ -2335,14 +2337,19 @@ mod tests {
                 osc_feedback_target: Some("127.0.0.1:9002".into()),
                 link_enabled: true,
                 link_tempo_sync: true,
+                remote_ui_enabled: true,
+                remote_ui_port: 9003,
+                remote_bind_addr: Some("0.0.0.0".into()),
             }))
         );
 
         // Omitted fields default strictly to OFF and ephemeral port 0.
         assert_eq!(
-            inbox.decode(&line(
-                json!({"kind": "network.configure", "oscFeedbackTarget": ""})
-            )),
+            inbox.decode(&line(json!({
+                "kind": "network.configure",
+                "oscFeedbackTarget": "",
+                "remoteBindAddr": "  "
+            }))),
             Some(EditorRequest::NetworkConfigure(NetworkConfig::default()))
         );
 
@@ -2357,7 +2364,21 @@ mod tests {
         assert!(
             inbox
                 .decode(&line(
+                    json!({"kind": "network.configure", "remoteUiPort": 70000})
+                ))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(
                     json!({"kind": "network.configure", "oscEnabled": "yes"})
+                ))
+                .is_none()
+        );
+        assert!(
+            inbox
+                .decode(&line(
+                    json!({"kind": "network.configure", "remoteUiEnabled": "yes"})
                 ))
                 .is_none()
         );
@@ -2376,6 +2397,10 @@ mod tests {
                 "linkPeers": 0,
                 "linkTempo": null,
                 "paramCount": 0,
+                "remoteUiEnabled": false,
+                "remoteUiUrl": null,
+                "remoteWsUrl": null,
+                "remoteClients": 0,
                 "error": null
             })
         );

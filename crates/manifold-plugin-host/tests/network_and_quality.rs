@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use manifold_native::author::{GraphWorkspace, InputSource};
 use manifold_native::host_values::ValueBank;
 use manifold_native::parameters::{HostSurface, host_slots, normalized_host_values};
-use manifold_plugin_host::{GraphHost, NetworkConfig, ProductMeta, QualityMode, QualityTier};
+use manifold_plugin_host::{
+    GraphHost, NetworkConfig, NetworkHostEvent, ProductMeta, QualityMode, QualityTier,
+};
+use manifold_services::remote_ui::ws as tungstenite;
 use manifold_services::{decode_osc, encode_osc};
 use serde_json::{Value, json};
 
@@ -51,9 +54,12 @@ fn alternate_project_bytes() -> Vec<u8> {
     ws.to_project_json().unwrap()
 }
 
-fn http_get_json(url: &str, path: &str) -> (u16, Value) {
-    let authority = url.strip_prefix("http://").expect("http:// URL");
-    let mut stream = TcpStream::connect(authority).expect("connect to OSCQuery HTTP");
+fn http_get(url: &str, path: &str) -> (u16, String, String) {
+    let authority = url
+        .strip_prefix("http://")
+        .expect("http:// URL")
+        .trim_end_matches('/');
+    let mut stream = TcpStream::connect(authority).expect("connect to HTTP server");
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -70,7 +76,12 @@ fn http_get_json(url: &str, path: &str) -> (u16, Value) {
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(0);
-    let parsed = serde_json::from_str(body).unwrap_or(Value::Null);
+    (status, head.to_owned(), body.to_owned())
+}
+
+fn http_get_json(url: &str, path: &str) -> (u16, Value) {
+    let (status, _, body) = http_get(url, path);
+    let parsed = serde_json::from_str(&body).unwrap_or(Value::Null);
     (status, parsed)
 }
 
@@ -94,6 +105,10 @@ fn default_host_has_network_disabled_and_binds_zero_sockets() {
     assert_eq!(status.link_peers, 0);
     assert_eq!(status.link_tempo, None);
     assert_eq!(status.param_count, 0);
+    assert!(!status.remote_ui_enabled);
+    assert_eq!(status.remote_ui_url, None);
+    assert_eq!(status.remote_ws_url, None);
+    assert_eq!(status.remote_clients, 0);
     assert_eq!(status.error, None);
     assert_eq!(host.link_transport_state(), None);
     assert_eq!(
@@ -105,6 +120,10 @@ fn default_host_has_network_disabled_and_binds_zero_sockets() {
             "linkPeers": 0,
             "linkTempo": null,
             "paramCount": 0,
+            "remoteUiEnabled": false,
+            "remoteUiUrl": null,
+            "remoteWsUrl": null,
+            "remoteClients": 0,
             "error": null
         })
     );
@@ -124,9 +143,7 @@ fn opt_in_osc_and_oscquery_discover_update_resync_and_teardown_cleanly() {
         osc_port: 0,
         osc_query_enabled: true,
         osc_query_port: 0,
-        osc_feedback_target: None,
-        link_enabled: false,
-        link_tempo_sync: false,
+        ..Default::default()
     });
     assert!(status.active, "expected active network bridge: {status:?}");
     assert!(status.osc_port > 0, "expected ephemeral UDP OSC port");
@@ -303,9 +320,7 @@ fn drop_graph_host_tears_down_sockets_and_worker_cleanly() {
         osc_port: 0,
         osc_query_enabled: true,
         osc_query_port: 0,
-        osc_feedback_target: None,
-        link_enabled: false,
-        link_tempo_sync: false,
+        ..Default::default()
     });
     assert!(status.active);
     let query_url = status.osc_query_url.expect("query URL");
@@ -336,11 +351,8 @@ fn osc_feedback_sends_throttled_updates_and_inactive_osc_updates_value_bank() {
     let status = host.set_network_config(NetworkConfig {
         osc_enabled: true,
         osc_port: 0,
-        osc_query_enabled: false,
-        osc_query_port: 0,
         osc_feedback_target: Some(feedback_addr),
-        link_enabled: false,
-        link_tempo_sync: false,
+        ..Default::default()
     });
     assert!(status.active);
 
@@ -385,13 +397,9 @@ fn link_tempo_sync_publishes_lock_free_transport_state_and_clears_on_disable() {
     assert_eq!(host.link_transport_state(), None);
 
     let status = host.set_network_config(NetworkConfig {
-        osc_enabled: false,
-        osc_port: 0,
-        osc_query_enabled: false,
-        osc_query_port: 0,
-        osc_feedback_target: None,
         link_enabled: true,
         link_tempo_sync: true,
+        ..Default::default()
     });
     assert!(status.active);
     assert!(status.link_tempo.is_some_and(|bpm| bpm > 0.0));
@@ -464,4 +472,276 @@ fn quality_mode_and_offline_rendering_resolve_atomically() {
 
     host.set_quality_mode(QualityMode::Studio);
     assert_eq!(host.effective_quality_tier(), QualityTier::Studio);
+}
+
+#[test]
+fn opt_in_remote_touch_surface_serves_html_ws_edits_gestures_quality_resync_and_teardown() {
+    let bytes = filter_project_bytes();
+    let (host, project, _, bank) = GraphHost::<()>::new(&bytes, test_product(), 4);
+    let cutoff_slot = project
+        .endpoint_host_slot("/filterCutoff")
+        .expect("cutoff host slot") as usize;
+    let gain_slot = project
+        .endpoint_host_slot("/outputGain")
+        .expect("gain host slot") as usize;
+
+    // 1. Enable Remote Touch Surface on ephemeral port 0.
+    let status = host.set_network_config(NetworkConfig {
+        remote_ui_enabled: true,
+        remote_ui_port: 0,
+        ..Default::default()
+    });
+    assert!(status.active, "expected active remote UI: {status:?}");
+    assert!(status.remote_ui_enabled);
+    assert_eq!(status.remote_clients, 0);
+    assert_eq!(status.error, None);
+    let http_url = status.remote_ui_url.clone().expect("remoteUiUrl");
+    let ws_url = status.remote_ws_url.clone().expect("remoteWsUrl");
+    let http_authority = http_url
+        .strip_prefix("http://")
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    let ws_authority = ws_url
+        .strip_prefix("ws://")
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+
+    // 2. GET / serves self-contained mobile Touch UI HTML with zero external CDNs.
+    let (code, head, html) = http_get(&http_url, "/");
+    assert_eq!(code, 200);
+    assert!(head.to_ascii_lowercase().contains("text/html"));
+    assert!(html.contains("NetworkTestSynth"));
+    assert!(!html.contains("https://"));
+
+    // 3. GET /api/state serves live parameter catalog metadata and connect URLs.
+    let (code, api_state) = http_get_json(&http_url, "/api/state");
+    assert_eq!(code, 200);
+    assert_eq!(api_state["kind"], "snapshot");
+    assert_eq!(api_state["name"], "NetworkTestSynth");
+    let params = api_state["parameters"]
+        .as_array()
+        .expect("parameters array");
+    assert!(
+        params
+            .iter()
+            .any(|p| p["path"] == "/filterCutoff" && p["unit"] == "Hz")
+    );
+    assert!(
+        params
+            .iter()
+            .any(|p| p["path"] == "/outputGain" && p["unit"] == "x")
+    );
+    assert_eq!(api_state["connect"]["httpUrl"], http_url);
+    assert_eq!(api_state["connect"]["wsUrl"], ws_url);
+
+    // 4. Connect a real tungstenite WebSocket client -> remote_clients increments to 1
+    //    and initial snapshot arrives immediately.
+    let (mut ws, _) = tungstenite::connect(&ws_url).expect("connect remote UI WebSocket");
+    if let tungstenite::stream::MaybeTlsStream::Plain(stream) = ws.get_mut() {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+    }
+    let first_msg: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(first_msg["kind"], "snapshot");
+    assert_eq!(first_msg["name"], "NetworkTestSynth");
+    assert!(
+        first_msg["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == "/filterCutoff")
+    );
+    assert_eq!(host.network_status().remote_clients, 1);
+    assert_eq!(host.network_status_json()["remoteClients"], 1);
+
+    // 5. Prepare an active audio runtime and send gesture-begin + parameter + gesture-end
+    //    over WebSocket -> applies lock-free into processor + ValueBank + ordered host events.
+    let mut runtime = host
+        .prepare_runtime(&bytes, 48_000.0, 128, Arc::clone(&bank), (), |_| true)
+        .expect("prepare active runtime");
+    host.record_published_runtime_meta_control(&runtime);
+
+    for msg in [
+        json!({"kind": "gesture-begin", "path": "/filterCutoff"}),
+        json!({"kind": "parameter", "path": "/filterCutoff", "value": 1600.0}),
+        json!({"kind": "gesture-end", "path": "/filterCutoff"}),
+    ] {
+        ws.send(tungstenite::Message::Text(msg.to_string().into()))
+            .unwrap();
+    }
+
+    let start = Instant::now();
+    let mut host_events = Vec::new();
+    while host_events.len() < 3 && start.elapsed() < Duration::from_secs(2) {
+        let _ = host.apply_live_control(&mut runtime, |_| {});
+        while let Some(ev) = host.pop_network_host_event() {
+            host_events.push(ev);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        host_events.len(),
+        3,
+        "expected ordered begin/value/end: {host_events:?}"
+    );
+    assert_eq!(
+        host_events[0],
+        NetworkHostEvent::GestureBegin { slot: cutoff_slot }
+    );
+    match host_events[1] {
+        NetworkHostEvent::Parameter { slot, normalized } => {
+            assert_eq!(slot, cutoff_slot);
+            let expected_norm = ((1600.0_f64 - 20.0) / (20_000.0 - 20.0)) as f32;
+            assert!((normalized - expected_norm).abs() < 1e-4);
+        }
+        other => panic!("expected Parameter event, got {other:?}"),
+    }
+    assert_eq!(
+        host_events[2],
+        NetworkHostEvent::GestureEnd { slot: cutoff_slot }
+    );
+    let cutoff_target = runtime
+        .prepared
+        .processor
+        .node_parameter_target(4, 1)
+        .expect("cutoff target");
+    assert!(
+        (cutoff_target - 1600.0).abs() < 1e-2,
+        "expected live processor cutoff ~1600 Hz, got {cutoff_target}"
+    );
+
+    // 6. Send XY + quality.setMode over WebSocket and confirm both take effect.
+    ws.send(tungstenite::Message::Text(
+        json!({
+            "kind": "xy",
+            "xPath": "/filterCutoff",
+            "xValue": 2400.0,
+            "yPath": "/outputGain",
+            "yValue": 1.25
+        })
+        .to_string()
+        .into(),
+    ))
+    .unwrap();
+    ws.send(tungstenite::Message::Text(
+        json!({"kind": "quality.setMode", "mode": "eco"})
+            .to_string()
+            .into(),
+    ))
+    .unwrap();
+
+    let start = Instant::now();
+    let mut xy_applied = false;
+    while start.elapsed() < Duration::from_secs(2) {
+        let _ = host.apply_live_control(&mut runtime, |_| {});
+        while host.pop_network_host_event().is_some() {}
+        let c = runtime
+            .prepared
+            .processor
+            .node_parameter_target(4, 1)
+            .unwrap();
+        let g = runtime
+            .prepared
+            .processor
+            .node_parameter_target(5, 0)
+            .unwrap();
+        if (c - 2400.0).abs() < 1.0
+            && (g - 1.25).abs() < 1e-2
+            && host.quality_mode() == QualityMode::Eco
+        {
+            xy_applied = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        xy_applied,
+        "expected XY edit and quality.setMode Eco to apply"
+    );
+    assert!((bank.read_slot(gain_slot) - 0.625).abs() < 1e-3);
+
+    // 7. Live graph swap pushes a fresh snapshot to the connected WebSocket client.
+    let alt_bytes = alternate_project_bytes();
+    let alt_project = host.parse_project(&alt_bytes).unwrap();
+    let alt_slots = host_slots(&alt_project, HostSurface::Exported);
+    let alt_bank = Arc::new(ValueBank::from_slots(normalized_host_values(&alt_slots)));
+    let alt_runtime = host
+        .prepare_runtime(&alt_bytes, 48_000.0, 128, Arc::clone(&alt_bank), (), |_| {
+            true
+        })
+        .expect("prepare alternate runtime");
+    host.pending
+        .store(Box::into_raw(alt_runtime), Ordering::Release);
+    host.publish_pending(false, |_| {}, || {});
+
+    let start = Instant::now();
+    let mut saw_resync = false;
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Ok(tungstenite::Message::Text(text)) = ws.read()
+            && let Ok(msg) = serde_json::from_str::<Value>(&text)
+            && msg["kind"] == "snapshot"
+            && msg["parameters"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|p| p["path"] == "/filterResonance"))
+        {
+            saw_resync = true;
+            break;
+        }
+    }
+    assert!(saw_resync, "expected fresh WS snapshot on live graph swap");
+
+    // Clean up raw pointers installed in current/pending before disable/drop.
+    let _control = host.control.lock().unwrap();
+    host.deactivate_locked(|_| {});
+    drop(_control);
+
+    // 8. Disable shuts down HTTP + WebSocket listeners and resets remote_clients to 0.
+    let disabled = host.set_network_config(NetworkConfig::default());
+    assert!(!disabled.active);
+    assert!(!disabled.remote_ui_enabled);
+    assert_eq!(disabled.remote_ui_url, None);
+    assert_eq!(disabled.remote_ws_url, None);
+    assert_eq!(disabled.remote_clients, 0);
+    assert!(
+        TcpStream::connect(&http_authority).is_err(),
+        "expected remote UI HTTP socket closed immediately after disable"
+    );
+    assert!(
+        TcpStream::connect(&ws_authority).is_err(),
+        "expected remote UI WebSocket listener closed immediately after disable"
+    );
+
+    // 9. Re-enable and verify GraphHost Drop also closes both sockets cleanly.
+    let reenabled = host.set_network_config(NetworkConfig {
+        remote_ui_enabled: true,
+        remote_ui_port: 0,
+        ..Default::default()
+    });
+    assert!(reenabled.remote_ui_enabled);
+    let drop_http = reenabled
+        .remote_ui_url
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    let drop_ws = reenabled
+        .remote_ws_url
+        .unwrap()
+        .strip_prefix("ws://")
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    drop(host);
+    assert!(
+        TcpStream::connect(&drop_http).is_err(),
+        "expected remote UI HTTP socket closed on GraphHost Drop"
+    );
+    assert!(
+        TcpStream::connect(&drop_ws).is_err(),
+        "expected remote UI WebSocket listener closed on GraphHost Drop"
+    );
 }

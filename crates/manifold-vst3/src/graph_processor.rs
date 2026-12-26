@@ -1752,7 +1752,7 @@ impl IAudioProcessorTrait for GraphProcessor {
         let _ = self.core.apply_pending_mod_preset(runtime);
         let _ = self.core.drain_live_node_commands(runtime);
         let network_changed = self.core.drain_network_parameters(runtime);
-        while self.core.pop_network_host_edit().is_some() {}
+        while self.core.pop_network_host_event().is_some() {}
         if let Some((generation, accepted)) =
             self.live_routes.apply(&mut runtime.prepared.processor)
             && accepted

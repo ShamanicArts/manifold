@@ -4013,9 +4013,19 @@ fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality(
     let plugin = &instance.plugin as *const clap_plugin;
     assert!(instance.restore(poly_two_voice_project_bytes()));
 
-    // Default presentation snapshot exposes network (active: false) and quality (mode: "auto").
+    // Default presentation snapshot exposes network (active: false, remoteUiEnabled: false) and quality (mode: "auto").
     let initial_pres = instance.presentation().expect("initial CLAP presentation");
     assert_eq!(initial_pres["network"]["active"], false);
+    assert_eq!(initial_pres["network"]["remoteUiEnabled"], false);
+    assert_eq!(
+        initial_pres["network"]["remoteUiUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        initial_pres["network"]["remoteWsUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(initial_pres["network"]["remoteClients"], 0);
     assert_eq!(initial_pres["quality"]["mode"], "auto");
     assert_eq!(initial_pres["quality"]["offline"], false);
 
@@ -4095,12 +4105,14 @@ fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality(
     assert_eq!(live_pres["quality"]["mode"], "live");
     assert_eq!(live_pres["quality"]["effectiveTier"], "live");
 
-    // Editor IPC NetworkConfigure enables and cleanly disables the opt-in bridge.
+    // Editor IPC NetworkConfigure enables OSC + Remote Touch Surface and cleanly disables them.
     crate::graph_gui::handle(
         &instance,
         EditorRequest::NetworkConfigure(NetworkConfig {
             osc_enabled: true,
             osc_port: 0,
+            remote_ui_enabled: true,
+            remote_ui_port: 0,
             ..Default::default()
         }),
     );
@@ -4108,6 +4120,20 @@ fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality(
     let net_on_pres = instance.presentation().expect("network-on presentation");
     assert_eq!(net_on_pres["network"]["active"], true);
     assert!(net_on_pres["network"]["oscPort"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(net_on_pres["network"]["remoteUiEnabled"], true);
+    assert!(
+        net_on_pres["network"]["remoteUiUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("http://127.0.0.1:"))
+    );
+    assert!(
+        net_on_pres["network"]["remoteWsUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("ws://127.0.0.1:"))
+    );
+    assert_eq!(net_on_pres["network"]["remoteClients"], 0);
+    // Audio callback remains strictly zero-allocation while Remote Touch Surface is active.
+    callback_heap::measure(render_one);
 
     crate::graph_gui::handle(&instance, EditorRequest::NetworkStatus);
     crate::graph_gui::handle(
@@ -4117,6 +4143,16 @@ fn clap_render_offline_forces_studio_and_editor_ipc_updates_network_and_quality(
     unsafe { main_thread(plugin) };
     let net_off_pres = instance.presentation().expect("network-off presentation");
     assert_eq!(net_off_pres["network"]["active"], false);
+    assert_eq!(net_off_pres["network"]["remoteUiEnabled"], false);
+    assert_eq!(
+        net_off_pres["network"]["remoteUiUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        net_off_pres["network"]["remoteWsUrl"],
+        serde_json::Value::Null
+    );
+    assert_eq!(net_off_pres["network"]["remoteClients"], 0);
 
     unsafe {
         stop(plugin);
