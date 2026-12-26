@@ -64,6 +64,8 @@ export class GraphWorkspace {
   #parameters = new Map();
   #omittedParameters = new Set();
   #endpoints = new Map();
+  #endpointByTarget = new Map();
+  #nodeParamSpecs = new Map();
   #hostBindings = new Map();
   #hostAssignments = new Map();
   #explicitHostBindings = false;
@@ -557,6 +559,7 @@ export class GraphWorkspace {
     }
     for (const endpoint of validateParameterEndpoints(graph.snapshot(), project.endpoints ?? [])) {
       graph.#endpoints.set(endpoint.path, endpoint);
+      graph.#endpointByTarget.set(`${endpoint.nodeId}:${endpoint.id}`, endpoint);
     }
     graph.#explicitHostBindings =
       Object.hasOwn(project, 'hostBindings') || Object.hasOwn(project, 'hostAssignments');
@@ -605,6 +608,7 @@ export class GraphWorkspace {
     const generation = (this.#generations.get(id) ?? 0) + 1;
     this.#generations.set(id, generation);
     this.#nodes.set(id, node);
+    this.#nodeParamSpecs.delete(id);
     for (const parameter of nodeParameters(node)) {
       this.#parameters.set(`${id}:${parameter.id}`, {
         nodeId: id,
@@ -623,6 +627,8 @@ export class GraphWorkspace {
     next.#parameters = new Map(this.#parameters);
     next.#omittedParameters = new Set(this.#omittedParameters);
     next.#endpoints = new Map(this.#endpoints);
+    next.#endpointByTarget = new Map(this.#endpointByTarget);
+    next.#nodeParamSpecs = new Map(this.#nodeParamSpecs);
     next.#hostBindings = new Map(this.#hostBindings);
     next.#hostAssignments = new Map(this.#hostAssignments);
     next.#explicitHostBindings = this.#explicitHostBindings;
@@ -962,6 +968,7 @@ export class GraphWorkspace {
         }
       }
       this.#nodes.set(handle.id, next);
+      this.#nodeParamSpecs.delete(handle.id);
       this.#revision++;
     }
     return this;
@@ -1087,6 +1094,7 @@ export class GraphWorkspace {
           this.reserveHostSlots([{ slot, ...(endpoint ? { path: endpoint.path } : {}) }]);
       }
     this.#nodes.delete(handle.id);
+    this.#nodeParamSpecs.delete(handle.id);
     if (this.#captureSources.some((source) => source.nodeId === handle.id)) {
       this.#captureSources = this.#captureSources.filter((source) => source.nodeId !== handle.id);
       if (
@@ -1123,7 +1131,10 @@ export class GraphWorkspace {
       }
     }
     for (const [path, endpoint] of this.#endpoints) {
-      if (endpoint.nodeId === handle.id) this.#endpoints.delete(path);
+      if (endpoint.nodeId === handle.id) {
+        this.#endpoints.delete(path);
+        this.#endpointByTarget.delete(`${endpoint.nodeId}:${endpoint.id}`);
+      }
     }
     for (const [slot, binding] of this.#hostBindings) {
       if (binding.nodeId === handle.id) this.#hostBindings.delete(slot);
@@ -1143,18 +1154,39 @@ export class GraphWorkspace {
     return this.#parameters.get(key)?.value;
   }
 
+  #paramSpecFor(nodeId, id) {
+    let specs = this.#nodeParamSpecs.get(nodeId);
+    if (!specs) {
+      const node = this.#nodes.get(nodeId);
+      if (!node) return undefined;
+      specs = new Map();
+      for (const parameter of nodeParameters(node)) {
+        specs.set(
+          parameter.id,
+          parameter.choices
+            ? {
+                ...parameter,
+                choiceSet: new Set(
+                  parameter.choiceValues ?? parameter.choices.map((_, index) => index),
+                ),
+              }
+            : parameter,
+        );
+      }
+      this.#nodeParamSpecs.set(nodeId, specs);
+    }
+    return specs.get(id);
+  }
+
   setParameter(handle, id, value) {
     this.assertHandle(handle);
-    const spec = nodeParameters(this.#nodes.get(handle.id)).find(
-      (parameter) => parameter.id === id,
-    );
+    const spec = this.#paramSpecFor(handle.id, id);
     if (
       !spec ||
       !Number.isFinite(value) ||
       (spec.discrete && !Number.isInteger(value)) ||
       (spec.choices
-        ? !Number.isInteger(value) ||
-          !(spec.choiceValues ?? spec.choices.map((_, index) => index)).includes(value)
+        ? !Number.isInteger(value) || !spec.choiceSet.has(value)
         : value < spec.min || value > spec.max)
     ) {
       fail('invalid-parameter', `Invalid ${handle.type} parameter ${id}`, {
@@ -1164,9 +1196,7 @@ export class GraphWorkspace {
       });
     }
     const key = `${handle.id}:${id}`;
-    const endpoint = [...this.#endpoints.values()].find(
-      (entry) => entry.nodeId === handle.id && entry.id === id,
-    );
+    const endpoint = this.#endpointByTarget.get(key);
     if (endpoint && !spec.discrete && !spec.choices && Number.isFinite(value)) {
       const lowTol = Math.max(1e-6, Math.abs(endpoint.min) * 1e-6);
       const highTol = Math.max(1e-6, Math.abs(endpoint.max) * 1e-6);
@@ -1204,7 +1234,7 @@ export class GraphWorkspace {
     }
     const target = `${handle.id}:${id}`;
     const node = this.#nodes.get(handle.id);
-    const spec = node && nodeParameters(node).find((parameter) => parameter.id === id);
+    const spec = node && this.#paramSpecFor(handle.id, id);
     const param = this.#parameters.get(target);
     if (!spec || !param) {
       fail('invalid-endpoint-target', `Endpoint ${path} targets missing parameter ${target}`);
@@ -1230,13 +1260,8 @@ export class GraphWorkspace {
         `Endpoint ${path} targets discrete parameter ${node.type}.${spec.name ?? spec.id}; min, max, and default must be integers`,
       );
     }
-    if (this.#endpoints.has(path)) {
+    if (this.#endpoints.has(path) || this.#endpointByTarget.has(target)) {
       fail('duplicate-endpoint', 'Endpoint paths and parameter targets must be unique');
-    }
-    for (const existing of this.#endpoints.values()) {
-      if (existing.nodeId === handle.id && existing.id === id) {
-        fail('duplicate-endpoint', 'Endpoint paths and parameter targets must be unique');
-      }
     }
     const endpoint = stable({
       path,
@@ -1248,6 +1273,7 @@ export class GraphWorkspace {
       default: defaultValue,
     });
     this.#endpoints.set(path, endpoint);
+    this.#endpointByTarget.set(target, endpoint);
     this.#revision++;
     return this;
   }
@@ -1297,7 +1323,11 @@ export class GraphWorkspace {
   }
 
   unregisterParameter(path) {
-    if (this.#endpoints.delete(path)) this.#revision++;
+    const existing = this.#endpoints.get(path);
+    if (existing && this.#endpoints.delete(path)) {
+      this.#endpointByTarget.delete(`${existing.nodeId}:${existing.id}`);
+      this.#revision++;
+    }
     return this;
   }
 
