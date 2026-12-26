@@ -17,6 +17,14 @@ import {
 import { configuredWorkspaceType } from './workspace-types.js';
 import { lowerDevice, deviceControlPath } from './device.js';
 import { MAX_MOD_ROUTES, preflightModRouteSlots } from './device-modulation.js';
+import {
+  PRESET_SCHEMA_VERSION,
+  createPresetV2,
+  createResourcePool,
+  isResourcePool,
+  normalizeResourceEntry,
+  parseResourceTargetKey,
+} from './preset-v2.js';
 
 let voiceEpoch = 0;
 
@@ -112,6 +120,9 @@ export class BrowserDeviceHost {
   #snapshot = Object.freeze({});
   #controls = Object.freeze({});
   #presets = Object.freeze([]);
+  #resourcePool = createResourcePool();
+  #uploadedResources = new Map();
+  #nodeIdToKey = new Map();
   #instances = new Map();
   #listeners = new Set();
   #modListeners = new Set();
@@ -222,6 +233,10 @@ export class BrowserDeviceHost {
   get presets() {
     return this.#presets;
   }
+  /** Content-addressed deduplicated resource pool adopted from this Device. */
+  get resourcePool() {
+    return this.#resourcePool;
+  }
   /** Declared modulation sources (logical list; polyphonic sources include `voiceSlots`). */
   get modSources() {
     return this.#modSources;
@@ -236,6 +251,9 @@ export class BrowserDeviceHost {
     const { graph, project } = lowered;
     this.#device = device;
     this.#instances.clear();
+    this.#nodeIdToKey.clear();
+    this.#uploadedResources.clear();
+    this.#resourcePool = createResourcePool();
     this.#midi.clear();
     this.#byName.clear();
     this.#byPath.clear();
@@ -246,20 +264,53 @@ export class BrowserDeviceHost {
       const short = instance.path
         .replace(/^\/device\/[^/]+\/processors\//, '')
         .replace(/\/processors\//g, '/');
-      if (short !== instance.path) this.#instances.set(short, instance.nodeId);
+      if (short !== instance.path) {
+        this.#instances.set(short, instance.nodeId);
+        this.#nodeIdToKey.set(instance.nodeId, short);
+      } else if (!this.#nodeIdToKey.has(instance.nodeId)) {
+        this.#nodeIdToKey.set(instance.nodeId, instance.path);
+      }
       if (project.signal.nodes.some((n) => n.id === instance.nodeId && n.type === 'midi-input'))
         this.#midi.set(instance.path.split('/').at(-1), instance.nodeId);
     }
+    if (device.resourcePool && device.resourcePool.size > 0) {
+      this.#resourcePool.merge(device.resourcePool);
+    }
+    if (project.resourcePool) {
+      this.#resourcePool.merge(project.resourcePool);
+    }
+    for (const res of project.nodeResources ?? []) {
+      const key = this.#nodeIdToKey.get(res.nodeId);
+      if (key) {
+        const slot = res.slot ?? 0;
+        this.#uploadedResources.set(`${key}:${slot}`, {
+          processorKey: key,
+          slot,
+          kind: res.kind,
+          meta: new Float32Array(res.meta ?? []),
+          data: new Float32Array(res.data ?? []),
+        });
+      }
+    }
+    const devicePresetMeta = new Map((device.presets ?? []).map((p) => [p.name, p]));
     this.#presets = Object.freeze(
-      (project.presets ?? []).map((p) =>
-        Object.freeze({
+      (project.presets ?? []).map((p) => {
+        const extra = devicePresetMeta.get(p.name);
+        return Object.freeze({
+          ...(extra?.schemaVersion === PRESET_SCHEMA_VERSION
+            ? { schemaVersion: PRESET_SCHEMA_VERSION }
+            : {}),
           name: p.name,
+          ...(extra?.category !== undefined ? { category: extra.category } : {}),
+          ...(Array.isArray(extra?.tags) ? { tags: Object.freeze([...extra.tags]) } : {}),
           values: Object.freeze({ ...p.values }),
+          ...(extra?.switches ? { switches: Object.freeze({ ...extra.switches }) } : {}),
           ...(Array.isArray(p.modRoutes)
             ? { modRoutes: Object.freeze(p.modRoutes.map((r) => Object.freeze({ ...r }))) }
             : {}),
-        }),
-      ),
+          ...(extra?.resources ? { resources: Object.freeze({ ...extra.resources }) } : {}),
+        });
+      }),
     );
     for (const entry of controlTable(device, lowered)) {
       this.#byName.set(entry.name, entry);
@@ -593,23 +644,190 @@ export class BrowserDeviceHost {
     return this.#values.get(this.#entry(control).name);
   }
 
-  /** Apply a declared preset by name (exact or case-insensitive). */
-  async loadPreset(name) {
+  /**
+   * Apply a declared preset by name (exact or case-insensitive) or a PresetV2 object.
+   * Restores `values`, `switches`, `modRoutes`, and pooled `resources` automatically.
+   */
+  async loadPreset(nameOrV2, options = {}) {
     this.#requireReady();
-    if (typeof name !== 'string' || !name.trim()) fail('loadPreset expects a preset name');
-    const lower = name.trim().toLowerCase();
-    const preset =
-      this.#presets.find((p) => p.name === name) ??
-      this.#presets.find((p) => p.name.toLowerCase() === lower);
-    if (!preset) {
-      const available = this.#presets.map((p) => p.name).join(', ') || 'none';
-      fail(`Unknown preset ${JSON.stringify(name)}. Available presets: ${available}`);
+    let preset;
+    if (typeof nameOrV2 === 'string') {
+      if (!nameOrV2.trim()) fail('loadPreset expects a preset name or PresetV2 object');
+      const lower = nameOrV2.trim().toLowerCase();
+      preset =
+        this.#presets.find((p) => p.name === nameOrV2) ??
+        this.#presets.find((p) => p.name.toLowerCase() === lower);
+      if (!preset) {
+        const available = this.#presets.map((p) => p.name).join(', ') || 'none';
+        fail(`Unknown preset ${JSON.stringify(nameOrV2)}. Available presets: ${available}`);
+      }
+    } else if (nameOrV2 && typeof nameOrV2 === 'object' && !Array.isArray(nameOrV2)) {
+      preset = nameOrV2;
+    } else {
+      fail('loadPreset expects a preset name or PresetV2 object');
     }
-    const snapshot = await this.setControls(preset.values);
+
+    const mergedControls = {};
+    if (preset.values && typeof preset.values === 'object' && !Array.isArray(preset.values)) {
+      Object.assign(mergedControls, preset.values);
+    }
+    if (preset.switches && typeof preset.switches === 'object' && !Array.isArray(preset.switches)) {
+      Object.assign(mergedControls, preset.switches);
+    }
+
+    const snapshot =
+      Object.keys(mergedControls).length > 0
+        ? await this.setControls(mergedControls)
+        : this.#snapshot;
+
     if (Array.isArray(preset.modRoutes)) {
-      await this.#enqueueMod(() => this.#applyRawModRoutes(preset.modRoutes));
+      const isConcrete =
+        preset.modRoutes.length > 0 &&
+        preset.modRoutes.every(
+          (r) => r && Number.isInteger(r.dstNodeId) && Number.isInteger(r.srcSlot),
+        );
+      if (preset.modRoutes.length === 0) {
+        await this.clearModRoutes();
+      } else if (isConcrete) {
+        await this.#enqueueMod(() => this.#applyRawModRoutes(preset.modRoutes));
+      } else {
+        await this.#enqueueMod(async () => {
+          this.#modPreview = null;
+          this.#modRoutes.clear();
+          this.#modSlotOwners.fill(null);
+          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+          for (const route of preset.modRoutes) {
+            await this.#applyModRoute(route, { commit: true });
+          }
+          this.#syncSessionModulation();
+          this.#publishModRoutes();
+        });
+      }
     }
+
+    if (
+      preset.resources &&
+      typeof preset.resources === 'object' &&
+      !Array.isArray(preset.resources)
+    ) {
+      const optPool = options?.pool
+        ? isResourcePool(options.pool)
+          ? options.pool
+          : createResourcePool(options.pool)
+        : null;
+      const inlinePool = preset.resourcePool
+        ? isResourcePool(preset.resourcePool)
+          ? preset.resourcePool
+          : createResourcePool(preset.resourcePool)
+        : null;
+
+      for (const [targetKey, digestOrPayload] of Object.entries(preset.resources)) {
+        const { processorKey, slot: keySlot } = parseResourceTargetKey(targetKey);
+        let resolved;
+        if (typeof digestOrPayload === 'string') {
+          resolved =
+            optPool?.get(digestOrPayload) ??
+            inlinePool?.get(digestOrPayload) ??
+            this.#resourcePool.get(digestOrPayload) ??
+            null;
+          if (!resolved) {
+            fail(
+              `Missing pooled resource digest ${JSON.stringify(digestOrPayload)} for "${targetKey}"`,
+            );
+          }
+        } else if (digestOrPayload && typeof digestOrPayload === 'object') {
+          resolved = normalizeResourceEntry(digestOrPayload);
+        } else {
+          fail(`Invalid resource entry for "${targetKey}"`);
+        }
+        const slot = targetKey.includes(':') ? keySlot : (resolved.slot ?? 0);
+        await this.uploadResource(processorKey, {
+          slot,
+          kind: resolved.kind,
+          meta: resolved.meta,
+          data: resolved.data,
+        });
+      }
+    }
+
     return snapshot;
+  }
+
+  /**
+   * Snapshot the live host state (controls, switches, modulation routes, and uploaded
+   * node resources) as a `schemaVersion: 2` PresetV2 record.
+   */
+  exportPresetV2(name, options = {}) {
+    this.#requireReady();
+    if (typeof name !== 'string' || !name.trim()) {
+      fail('exportPresetV2 expects a non-empty preset name');
+    }
+    const splitSwitches = options.splitSwitches !== false;
+    const includeModRoutes = options.includeModRoutes !== false;
+    const includeResources = options.includeResources !== false;
+    const values = {};
+    const switches = {};
+    for (const [controlName, value] of this.#values.entries()) {
+      const entry = this.#byName.get(controlName);
+      if (splitSwitches && entry?.meta?.discrete) {
+        switches[controlName] = value;
+      } else {
+        values[controlName] = value;
+      }
+    }
+
+    const modRoutes = includeModRoutes
+      ? this.#modRoutesSnapshot.map((r) => ({
+          id: r.id,
+          src: r.src,
+          dst: r.dst,
+          amount: r.amount,
+          bipolar: r.bipolar,
+          stereo: r.stereo,
+          bypass: r.bypass,
+          power: r.power,
+          scale: r.scale,
+          min: r.min,
+          max: r.max,
+          ...(r.aux != null ? { aux: r.aux, auxAmount: r.auxAmount } : {}),
+        }))
+      : undefined;
+
+    const resources = {};
+    if (includeResources) {
+      const slotCounts = new Map();
+      for (const rec of this.#uploadedResources.values()) {
+        slotCounts.set(rec.processorKey, (slotCounts.get(rec.processorKey) ?? 0) + 1);
+      }
+      for (const rec of this.#uploadedResources.values()) {
+        const key =
+          rec.slot === 0 && (slotCounts.get(rec.processorKey) ?? 0) === 1
+            ? rec.processorKey
+            : `${rec.processorKey}:${rec.slot}`;
+        resources[key] = {
+          kind: rec.kind,
+          slot: rec.slot,
+          meta: rec.meta,
+          data: rec.data,
+        };
+      }
+    }
+    if (options.resources && typeof options.resources === 'object') {
+      Object.assign(resources, options.resources);
+    }
+
+    return createPresetV2(
+      {
+        name: name.trim(),
+        ...(options.category !== undefined ? { category: options.category } : {}),
+        ...(options.tags !== undefined ? { tags: options.tags } : {}),
+        values,
+        ...(Object.keys(switches).length > 0 ? { switches } : {}),
+        ...(modRoutes !== undefined ? { modRoutes } : {}),
+        ...(Object.keys(resources).length > 0 ? { resources } : {}),
+      },
+      options.pool ?? null,
+    );
   }
 
   #adoptModulation(project) {
@@ -1426,15 +1644,32 @@ export class BrowserDeviceHost {
   /** Upload a generic `manifold-node-v1` resource (`CustomNode::receive_resource`) into a running processor without rebuilding the graph. Pass an array (such as `voices.voiceKeys('oscA')`) to broadcast to all matching nodes. */
   async uploadResource(processorOrKey, { slot = 0, kind, meta = [], data = [] }) {
     this.#requireReady();
+    const recordUpload = (nodeId) => {
+      const processorKey = this.#nodeIdToKey.get(nodeId);
+      if (processorKey) {
+        this.#uploadedResources.set(`${processorKey}:${slot}`, {
+          processorKey,
+          slot,
+          kind,
+          meta: new Float32Array(meta ?? []),
+          data: new Float32Array(data ?? []),
+        });
+      }
+    };
     if (Array.isArray(processorOrKey)) {
       const nodeIds = processorOrKey.map((item) => this.#resolveNodeId(item, 'uploadResource'));
       const results = await Promise.all(
         nodeIds.map((nodeId) => this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data })),
       );
+      for (let i = 0; i < nodeIds.length; i++) {
+        if (results[i]) recordUpload(nodeIds[i]);
+      }
       return results.every(Boolean);
     }
     const nodeId = this.#resolveNodeId(processorOrKey, 'uploadResource');
-    return this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data });
+    const ok = await this.#host.uploadNodeResource(nodeId, { slot, kind, meta, data });
+    if (ok) recordUpload(nodeId);
+    return ok;
   }
 
   /** Hot-swap stereo interleaved Float32 PCM into a running sampler/slicer processor (`slot = 1`, `STEREO_PCM`) with zero graph rebuild. */

@@ -22,6 +22,13 @@ import type {
   QualityReport,
   QualityTierLevel,
 } from './prepared-runtime.js';
+import type {
+  PresetV2,
+  PresetV2Input,
+  ResourceEntryInput,
+  ResourcePool,
+  SerializedResourcePool,
+} from './preset-v2.js';
 
 export type { QualityModeInput, QualityModeName, QualityReport, QualityTierLevel };
 
@@ -88,6 +95,8 @@ export class BrowserDeviceHost {
   readonly controls: Readonly<Record<string, DeviceControlInfo>>;
   /** Declared factory presets. */
   readonly presets: readonly DevicePreset[];
+  /** Deduplicated content-addressed resource pool adopted from this Device. */
+  readonly resourcePool: ResourcePool;
   /** Declared modulation sources (logical list; polyphonic sources include `voiceSlots`). */
   readonly modSources: readonly LiveModSourceInfo[];
   /** Active additive modulation routes (identity-stable frozen snapshot). */
@@ -99,8 +108,24 @@ export class BrowserDeviceHost {
   setControls(
     values: Readonly<Record<string, ParameterInput>>,
   ): Promise<Readonly<Record<string, number>>>;
-  /** Apply a declared preset by name. Returns the updated values snapshot. */
-  loadPreset(name: string): Promise<Readonly<Record<string, number>>>;
+  /** Apply a declared preset by name or a PresetV2 record (restoring values, switches, modRoutes, and pooled resources). */
+  loadPreset(
+    nameOrV2: string | PresetV2 | PresetV2Input | DevicePreset,
+    options?: { readonly pool?: ResourcePool | SerializedResourcePool | null },
+  ): Promise<Readonly<Record<string, number>>>;
+  /** Snapshot current controls, switches, modRoutes, and uploaded resources as a PresetV2 record. */
+  exportPresetV2(
+    name: string,
+    options?: {
+      readonly category?: string;
+      readonly tags?: readonly string[];
+      readonly pool?: ResourcePool | null;
+      readonly resources?: Readonly<Record<string, ResourceEntryInput | string>>;
+      readonly splitSwitches?: boolean;
+      readonly includeModRoutes?: boolean;
+      readonly includeResources?: boolean;
+    },
+  ): PresetV2;
   /** The current accepted value. */
   getControl(control: ControlSelector): number;
   /** Called after each accepted change. Returns an unsubscribe function. */

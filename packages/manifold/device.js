@@ -32,6 +32,13 @@ import {
 } from './device-combinators.js';
 import { lowerDevice } from './device-lowering.js';
 import { declareModRoute, declareModSource } from './device-modulation.js';
+import { resolveParameterValue } from './graph-workspace.js';
+import {
+  PRESET_SCHEMA_VERSION,
+  createPresetV2,
+  createResourcePool,
+  isResourcePool,
+} from './preset-v2.js';
 
 // Control-side declarations only. A lowered graph is always a detached draft.
 export { audio, midi } from './device-ports.js';
@@ -70,6 +77,8 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
     outputs: new Map(),
     controls: new Map(),
     presets: [],
+    presetV2Meta: new Map(),
+    presetResourcePool: createResourcePool(),
     connections: [],
     modSources: new Map(),
     polyModSources: new Map(),
@@ -195,7 +204,26 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
       );
     },
     get presets() {
-      return Object.freeze([...state.presets]);
+      if (state.presetV2Meta.size === 0) return Object.freeze([...state.presets]);
+      return Object.freeze(
+        state.presets.map((preset) => {
+          const meta = state.presetV2Meta.get(preset.name);
+          if (!meta) return preset;
+          return Object.freeze({
+            schemaVersion: PRESET_SCHEMA_VERSION,
+            name: preset.name,
+            ...(meta.category !== undefined ? { category: meta.category } : {}),
+            ...(meta.tags !== undefined ? { tags: meta.tags } : {}),
+            values: preset.values,
+            ...(meta.switches !== undefined ? { switches: meta.switches } : {}),
+            ...(preset.modRoutes !== undefined ? { modRoutes: preset.modRoutes } : {}),
+            ...(meta.resources !== undefined ? { resources: meta.resources } : {}),
+          });
+        }),
+      );
+    },
+    get resourcePool() {
+      return state.presetResourcePool;
     },
     input: (key, kind, options) => boundary('inputs', key, kind, options),
     output: (key, kind, options) => boundary('outputs', key, kind, options),
@@ -207,8 +235,35 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
         ...(webView ? { webView } : {}),
       };
     },
+    toProject() {
+      const { project } = lowerDevice(device);
+      if (state.presetV2Meta.size === 0 && state.presetResourcePool.size === 0) {
+        return project;
+      }
+      const enrichedPresets = (project.presets ?? []).map((preset) => {
+        const meta = state.presetV2Meta.get(preset.name);
+        if (!meta) return preset;
+        return {
+          schemaVersion: PRESET_SCHEMA_VERSION,
+          name: preset.name,
+          ...(meta.category !== undefined ? { category: meta.category } : {}),
+          ...(meta.tags !== undefined ? { tags: meta.tags } : {}),
+          values: preset.values,
+          ...(meta.switches !== undefined ? { switches: meta.switches } : {}),
+          ...(preset.modRoutes !== undefined ? { modRoutes: preset.modRoutes } : {}),
+          ...(meta.resources !== undefined ? { resources: meta.resources } : {}),
+        };
+      });
+      return {
+        ...project,
+        ...(enrichedPresets.length ? { presets: enrichedPresets } : {}),
+        ...(state.presetResourcePool.size > 0
+          ? { resourcePool: state.presetResourcePool.toJSON() }
+          : {}),
+      };
+    },
     toProjectJson() {
-      return JSON.stringify(lowerDevice(device).project);
+      return JSON.stringify(device.toProject());
     },
     validate() {
       return validateDevice(device);
@@ -234,8 +289,184 @@ export function createDevice({ id, name, idleSleep = false } = {}) {
     macro(key, targets, options) {
       return declareMacro(device, state, key, targets, options);
     },
-    preset(name, values, options) {
-      return declarePreset(device, state, name, values, options);
+    preset(nameOrV2, valuesOrV2, options = {}) {
+      let presetName = nameOrV2;
+      let rawValues = valuesOrV2;
+      let opts = options ?? {};
+      let isV2 = false;
+      let category;
+      let tags;
+      let rawSwitches;
+      let rawResources;
+      let rawModRoutes = opts?.modRoutes;
+      let externalPool = opts?.pool ?? null;
+      let inlineResourcePool = null;
+
+      if (nameOrV2 && typeof nameOrV2 === 'object' && !Array.isArray(nameOrV2)) {
+        opts = valuesOrV2 && typeof valuesOrV2 === 'object' ? valuesOrV2 : {};
+        presetName = nameOrV2.name;
+        rawValues = nameOrV2.values ?? {};
+        rawModRoutes = nameOrV2.modRoutes ?? opts.modRoutes;
+        rawSwitches = nameOrV2.switches ?? opts.switches;
+        rawResources = nameOrV2.resources ?? opts.resources;
+        category = nameOrV2.category ?? opts.category;
+        tags = nameOrV2.tags ?? opts.tags;
+        externalPool = opts.pool ?? null;
+        inlineResourcePool = nameOrV2.resourcePool ?? null;
+        isV2 = true;
+      } else if (
+        valuesOrV2 &&
+        typeof valuesOrV2 === 'object' &&
+        !Array.isArray(valuesOrV2) &&
+        (valuesOrV2.schemaVersion === PRESET_SCHEMA_VERSION ||
+          (valuesOrV2.values &&
+            typeof valuesOrV2.values === 'object' &&
+            !Array.isArray(valuesOrV2.values) &&
+            !state.controls.has('values')))
+      ) {
+        rawValues = valuesOrV2.values ?? {};
+        rawModRoutes = valuesOrV2.modRoutes ?? opts.modRoutes;
+        rawSwitches = valuesOrV2.switches ?? opts.switches;
+        rawResources = valuesOrV2.resources ?? opts.resources;
+        category = valuesOrV2.category ?? opts.category;
+        tags = valuesOrV2.tags ?? opts.tags;
+        inlineResourcePool = valuesOrV2.resourcePool ?? null;
+        isV2 = true;
+      } else {
+        rawSwitches = opts?.switches;
+        rawResources = opts?.resources;
+        category = opts?.category;
+        tags = opts?.tags;
+        if (valuesOrV2 && typeof valuesOrV2 === 'object' && !Array.isArray(valuesOrV2)) {
+          const filtered = {};
+          for (const [k, v] of Object.entries(valuesOrV2)) {
+            if (k === 'switches' && !state.controls.has('switches')) {
+              rawSwitches = v;
+              continue;
+            }
+            if (k === 'resources' && !state.controls.has('resources')) {
+              rawResources = v;
+              continue;
+            }
+            if (k === 'category' && !state.controls.has('category')) {
+              category = v;
+              continue;
+            }
+            if (k === 'tags' && !state.controls.has('tags')) {
+              tags = v;
+              continue;
+            }
+            filtered[k] = v;
+          }
+          rawValues = filtered;
+        }
+      }
+
+      if (
+        rawSwitches !== undefined ||
+        rawResources !== undefined ||
+        category !== undefined ||
+        tags !== undefined ||
+        inlineResourcePool !== null
+      ) {
+        isV2 = true;
+      }
+
+      // Resolve declared controls for switches validation (root or nested device paths).
+      const findControl = (keyOrPath) => {
+        const clean = keyOrPath.startsWith('/') ? keyOrPath.slice(1) : keyOrPath;
+        const direct = state.controls.get(clean);
+        if (direct) return { path: direct.control.path, control: direct.control };
+        const parts = clean.split('/');
+        if (parts.length >= 2) {
+          let curState = state;
+          let prefix = '';
+          for (let i = 0; i < parts.length - 1; i++) {
+            const node = curState.nodes.get(parts[i]);
+            if (!node?.device) return null;
+            prefix += `/${parts[i]}`;
+            curState = devices.get(node.device);
+          }
+          const leaf = curState.controls.get(parts.at(-1));
+          if (leaf) return { path: `${prefix}/${parts.at(-1)}`, control: leaf.control };
+        }
+        return null;
+      };
+
+      let resolvedSwitches;
+      if (rawSwitches !== undefined) {
+        if (!rawSwitches || typeof rawSwitches !== 'object' || Array.isArray(rawSwitches)) {
+          fail(`Preset "${presetName}" switches must be an object`);
+        }
+        const out = {};
+        for (const [k, raw] of Object.entries(rawSwitches)) {
+          const found = findControl(k);
+          if (!found) {
+            fail(`Preset "${presetName}" switch references unknown control "${k}"`);
+          }
+          const num = resolveParameterValue(
+            found.control,
+            raw,
+            `Preset "${presetName}" switch "${k}"`,
+          );
+          if (!Number.isFinite(num) || num < found.control.min || num > found.control.max) {
+            fail(
+              `Preset "${presetName}" switch "${k}" value ${raw} must be within [${found.control.min}, ${found.control.max}]`,
+            );
+          }
+          out[found.path] = num;
+        }
+        resolvedSwitches = Object.freeze(out);
+      }
+
+      const priorCount = state.presets.length;
+      declarePreset(
+        device,
+        state,
+        presetName,
+        rawValues,
+        rawModRoutes !== undefined ? { modRoutes: rawModRoutes } : {},
+      );
+
+      if (isV2) {
+        const stored = state.presets[priorCount];
+        try {
+          if (externalPool) {
+            if (!isResourcePool(externalPool)) {
+              fail('Preset pool option must be created by createResourcePool()');
+            }
+            state.presetResourcePool.merge(externalPool);
+          }
+          if (inlineResourcePool) {
+            state.presetResourcePool.merge(inlineResourcePool);
+          }
+          const v2 = createPresetV2(
+            {
+              name: stored.name,
+              ...(category !== undefined ? { category } : {}),
+              ...(tags !== undefined ? { tags } : {}),
+              values: stored.values,
+              ...(resolvedSwitches !== undefined ? { switches: resolvedSwitches } : {}),
+              ...(rawResources !== undefined ? { resources: rawResources } : {}),
+            },
+            state.presetResourcePool,
+          );
+          state.presetV2Meta.set(
+            stored.name,
+            Object.freeze({
+              schemaVersion: PRESET_SCHEMA_VERSION,
+              ...(v2.category !== undefined ? { category: v2.category } : {}),
+              ...(v2.tags !== undefined ? { tags: v2.tags } : {}),
+              ...(v2.switches !== undefined ? { switches: v2.switches } : {}),
+              ...(v2.resources !== undefined ? { resources: v2.resources } : {}),
+            }),
+          );
+        } catch (error) {
+          state.presets.length = priorCount;
+          throw error;
+        }
+      }
+      return device;
     },
     modSource(key, outputPort, options) {
       return declareModSource(device, state, key, outputPort, options);

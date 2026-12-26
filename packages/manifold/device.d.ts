@@ -9,6 +9,13 @@ import type {
 } from './graph-workspace.js';
 import type { PORT_CATALOG, PrimitiveType, SignalType } from './catalog.generated.js';
 import type { NamedParameters } from './parameter-names.generated.js';
+import type {
+  PresetSwitchValue,
+  PresetV2Input,
+  ResourceEntryInput,
+  ResourcePool,
+  SerializedResourcePool,
+} from './preset-v2.js';
 
 /** Type definition for Manifold device identity. */
 export interface DeviceIdentity {
@@ -374,12 +381,30 @@ export interface PresetModRoute extends ModRouteOptions {
   readonly src: string | ModSourceDescriptor;
   readonly dst: DeviceParameter | DeviceControl | string;
 }
-/** Type definition for Manifold device preset. */
+/** Type definition for Manifold device preset (v1 or PresetV2). */
 export interface DevicePreset {
+  readonly schemaVersion?: 2;
   readonly name: string;
+  readonly category?: string;
+  readonly tags?: readonly string[];
   readonly values: Readonly<Record<string, number>>;
+  readonly switches?: Readonly<Record<string, number | string>>;
   readonly modRoutes?: readonly Record<string, unknown>[];
+  readonly resources?: Readonly<Record<string, string>>;
 }
+/** Options for `device.preset(...)` (supports v1 modRoutes and PresetV2 fields). */
+export interface DevicePresetOptions {
+  readonly category?: string;
+  readonly tags?: readonly string[];
+  readonly modRoutes?: readonly PresetModRoute[];
+  readonly switches?: Readonly<Record<string, PresetSwitchValue>>;
+  readonly resources?: Readonly<Record<string, ResourceEntryInput | string>>;
+  readonly pool?: ResourcePool | null;
+}
+/** Project JSON object returned by `device.toProject()` (includes `resourcePool` when PresetV2 resources exist). */
+export type DeviceProject = GraphWorkspaceProject & {
+  readonly resourcePool?: SerializedResourcePool;
+};
 /** Type definition for Manifold device validation warning. */
 export interface DeviceValidationWarning {
   readonly code: 'disconnected-node' | 'disconnected-control';
@@ -505,6 +530,8 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   readonly outputs: Readonly<O>;
   readonly controls: Readonly<Record<string, DeviceControl>>;
   readonly presets: readonly DevicePreset[];
+  /** Deduplicated content-addressed resource pool populated by PresetV2 declarations. */
+  readonly resourcePool: ResourcePool;
   input(
     name: string,
     kind: AudioBus,
@@ -512,7 +539,9 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
   ): DevicePort<'audio', 'outputs'>;
   input(name: string, kind: Boundary<'midi'>): DevicePort<'midi', 'outputs'>;
   output(name: string, kind: AudioBus, options?: { name?: string }): DevicePort<'audio', 'inputs'>;
-  /** Serialize the detached, portable graph, including inline custom specs. */
+  /** Lower to a detached, portable project object (embedding deduplicated `resourcePool` when PresetV2 resources exist). */
+  toProject(): DeviceProject;
+  /** Serialize the detached, portable graph, including inline custom specs and any PresetV2 resource pool. */
   toProjectJson(): string;
   /** Serializable face for a package, separate from graph/preset state. */
   toPresentation(): Pick<ReturnType<typeof lowerDevice>, 'view' | 'webView'>;
@@ -583,12 +612,15 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
     targets: readonly MacroTarget[],
     options?: DeviceControlOptions,
   ): DeviceControl;
-  /** Declare a validated factory preset stored in Device.presets and project.json (with optional `modRoutes`). */
+  /** Declare a validated factory preset (v1 or PresetV2) stored in Device.presets and project JSON. */
   preset(
     name: string,
-    values: Readonly<Record<string, ParameterInput | readonly PresetModRoute[]>>,
-    options?: { readonly modRoutes?: readonly PresetModRoute[] },
+    valuesOrV2:
+      | Readonly<Record<string, ParameterInput | readonly PresetModRoute[]>>
+      | Omit<PresetV2Input, 'name'>,
+    options?: DevicePresetOptions,
   ): this;
+  preset(preset: PresetV2Input, options?: Pick<DevicePresetOptions, 'pool'>): this;
   /** Register a named modulation source in the core ModulationTable (keeps source live against dead-node pruning). */
   modSource(
     key: string,

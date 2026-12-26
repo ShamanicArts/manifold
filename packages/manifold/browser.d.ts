@@ -69,6 +69,7 @@ export interface StartedDevice
     | 'setControl'
     | 'setControls'
     | 'loadPreset'
+    | 'exportPresetV2'
     | 'getControl'
     | 'onControl'
     | 'onModulation'
