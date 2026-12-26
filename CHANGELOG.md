@@ -3,6 +3,16 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.67] - 2026-12-26
+
+> JS/JSR: `0.2.67` · Rust crates: `0.2.66` (JS/CLI release)
+
+### Fixed
+
+- **ui:** responsive narrow mountLoudnessMeter and split-contrast compact-slider ink ([`6d0105f7`](https://github.com/ShamanicArts/manifold/commit/6d0105f74c9f601408beda8185e52c5c4091d24a))
+
+**Full Changelog:** [`v0.2.66...v0.2.67`](https://github.com/ShamanicArts/manifold/compare/v0.2.66...v0.2.67)
+
 ## [v0.2.66] - 2026-12-26
 
 > JS/JSR: `0.2.66` · Rust crates: `0.2.66` (lockstep Rust crates + JSR)
