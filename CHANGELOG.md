@@ -3,6 +3,30 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.65] - 2026-12-26
+
+> JS/JSR: `0.2.65` · Rust crates: `0.2.65` (lockstep Rust crates + JSR)
+
+### Added
+
+- **preview:** add opt-in local OSC, OSCQuery, and Remote Touch WS bridge (PC-067b) ([`078f55d9`](https://github.com/ShamanicArts/manifold/commit/078f55d9704aed7a952f5afde8e89147d2ab22fa))
+
+### Fixed
+
+- **prepared:** keep zero-overhead slots compatibility view over dense slotArray (PC-068) ([`6855dfe4`](https://github.com/ShamanicArts/manifold/commit/6855dfe4e0bd93e55acf755e9126db4033b2d197))
+
+### Changed
+
+- 4-wide SIMD wavetableOsc unison & batched Wasm pack dispatch ([`f69e2efc`](https://github.com/ShamanicArts/manifold/commit/f69e2efcfff8ce96401280ceb1e967628f5b57de))
+- opt-in native DAW Remote Touch Surface HTTP/WebSocket server ([`fc393901`](https://github.com/ShamanicArts/manifold/commit/fc39390193506771a29c3db99dca48ae8f08f947))
+- add N-site Voronoi/Sibson patch morphing and morph-aware Eco pruning ([`42fc4443`](https://github.com/ShamanicArts/manifold/commit/42fc44436364a93c1d803cf840f764865fd182d2))
+
+### Documentation
+
+- **skill, confined:** update SKILL.md for Batch 3 and regenerate confined bundle ([`194ebc94`](https://github.com/ShamanicArts/manifold/commit/194ebc94a98dfd56f26a646f939c31876c6ca978))
+
+**Full Changelog:** [`v0.2.64...v0.2.65`](https://github.com/ShamanicArts/manifold/compare/v0.2.64...v0.2.65)
+
 ## [v0.2.64] - 2026-12-26
 
 > JS/JSR: `0.2.64` · Rust crates: `0.2.64` (lockstep Rust crates + JSR)
