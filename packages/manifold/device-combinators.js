@@ -775,6 +775,10 @@ export function addPoly(
     }
   }
 
+  if (options.voiceMode !== undefined && !voiceControls.has('voiceMode')) {
+    poly.control('voiceMode', alloc.parameters.voiceMode, { label: 'Voice Mode' });
+  }
+
   const instance = device.add(key, poly);
   for (const [srcPort, inputName] of autoConnectInputs) {
     device.connect(srcPort, instance.inputs[inputName]);

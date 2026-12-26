@@ -37,6 +37,9 @@ test('device.poly forwards voiceMode ("Poly" | "Mono" | "Legato") to voice-alloc
   synth.connect(synth.inputs.midi, voices.inputs.midi);
   synth.connect(voices.outputs.audio, synth.outputs.audio);
 
+  assert.ok(voices.controls.voiceMode, 'expected voices.controls.voiceMode to be exposed');
+  synth.control('voiceMode', voices.controls.voiceMode);
+
   const lowered = lowerDevice(synth);
   const allocNode = lowered.project.signal.nodes.find((n) => n.type === 'voice-allocator');
   assert.ok(allocNode, 'expected voice-allocator node');
@@ -45,6 +48,10 @@ test('device.poly forwards voiceMode ("Poly" | "Mono" | "Legato") to voice-alloc
   );
   assert.ok(voiceModeParam, 'expected voiceMode parameter id 3');
   assert.equal(voiceModeParam.value, 2, 'Legato maps to voiceMode = 2');
+  const voiceModeEndpoint = lowered.project.endpoints.find((ep) => ep.path === '/voiceMode');
+  assert.ok(voiceModeEndpoint, 'expected /voiceMode host endpoint');
+  assert.equal(voiceModeEndpoint.nodeId, allocNode.id);
+  assert.equal(voiceModeEndpoint.id, 3);
 });
 
 test('RT MorphBank in manifold.wasm morphs via 2 bound floats with silent pre-warm and locks', async () => {
