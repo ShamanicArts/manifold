@@ -94,6 +94,9 @@ export interface StartedDevice
     | 'getTransport'
     | 'setIdleSleep'
     | 'readCpuTelemetry'
+    | 'resetCpuTelemetry'
+    | 'setQualityMode'
+    | 'getQualityReport'
     | 'dispose'
     | 'close'
   > {

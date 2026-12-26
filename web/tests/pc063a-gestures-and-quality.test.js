@@ -9,7 +9,13 @@ import { mountProjectView } from '../../packages/manifold/ui/project-view.js';
 import { mountValueCell, mountReadoutField } from '../../packages/manifold/ui/value-controls.js';
 import { PreparedGraphRuntime } from '../../packages/manifold/prepared-runtime.js';
 import { BrowserDeviceHost } from '../../packages/manifold/device-browser.js';
-import { createEffect, gain } from '../../packages/manifold/index.js';
+import {
+  createEffect,
+  createInstrument,
+  gain,
+  sineOscillator,
+} from '../../packages/manifold/index.js';
+import { startEffect, startInstrument } from '../../packages/manifold/browser.js';
 
 const PROCESSOR_SOURCE = fs.readFileSync(
   new URL('../../packages/manifold/prepared-processor.js', import.meta.url),
@@ -1010,6 +1016,7 @@ describe('PC-064: Browser QualityMode wiring across processor, PreparedGraphRunt
       constructor() {
         this.port = {
           onmessage: null,
+          close() {},
           postMessage: (msg) => {
             if (msg.type === 'init') {
               queueMicrotask(() => this.port.onmessage?.({ data: { type: 'ready' } }));
@@ -1074,6 +1081,117 @@ describe('PC-064: Browser QualityMode wiring across processor, PreparedGraphRunt
 
       await assert.rejects(host.setQualityMode('invalid'));
       await host.close();
+    } finally {
+      globalThis.AudioWorkletNode = prevNode;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('PC-064b: startInstrument and startEffect forward setQualityMode, getQualityReport, and resetCpuTelemetry', async () => {
+    const prevNode = globalThis.AudioWorkletNode;
+    const prevFetch = globalThis.fetch;
+    const sent = [];
+
+    globalThis.AudioWorkletNode = class FakeWorkletNode {
+      constructor() {
+        this.port = {
+          onmessage: null,
+          close() {},
+          postMessage: (msg) => {
+            sent.push(msg);
+            if (msg?.type === 'init') {
+              queueMicrotask(() => this.port.onmessage?.({ data: { type: 'ready' } }));
+            } else if (msg?.type === 'set-quality-mode') {
+              queueMicrotask(() =>
+                this.port.onmessage?.({
+                  data: {
+                    type: 'quality-mode',
+                    id: msg.id,
+                    mode: msg.mode,
+                    effectiveTier: msg.mode === 3 ? 2 : msg.mode === 2 ? 1 : 0,
+                  },
+                }),
+              );
+            } else if (msg?.id != null) {
+              queueMicrotask(() =>
+                this.port.onmessage?.({ data: { type: 'ok', id: msg.id, result: {} } }),
+              );
+            }
+          },
+        };
+      }
+      connect() {}
+      disconnect() {}
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    });
+
+    const makeCtx = () => {
+      const ctx = {
+        state: 'running',
+        sampleRate: 48000,
+        currentTime: 0,
+        destination: {},
+        resume: async () => {},
+        close: async () => {},
+        audioWorklet: { addModule: async () => {} },
+        createConstantSource: () => ({
+          offset: { value: 0 },
+          connect() {},
+          disconnect() {},
+          start() {},
+          stop() {},
+        }),
+        createGain: () => ({
+          connect() {},
+          disconnect() {},
+        }),
+      };
+      ctx.destination = { context: ctx };
+      return ctx;
+    };
+
+    try {
+      const synth = createInstrument({ id: 'pc064b-synth', name: 'PC064b Synth' });
+      const osc = synth.add('osc', sineOscillator, { frequency: 220, level: 0.2 });
+      synth.chain(osc, synth.outputs.audio);
+
+      const instPlayer = await startInstrument(synth, {
+        context: makeCtx(),
+        execution: 'worklet',
+      });
+      assert.equal(typeof instPlayer.setQualityMode, 'function');
+      assert.equal(typeof instPlayer.getQualityReport, 'function');
+      assert.equal(typeof instPlayer.resetCpuTelemetry, 'function');
+      const instEco = await instPlayer.setQualityMode('eco');
+      assert.equal(instEco.mode, 'eco');
+      assert.equal(instEco.effectiveTier, 2);
+      assert.equal(instPlayer.getQualityReport().effectiveTier, 2);
+      instPlayer.resetCpuTelemetry();
+      await instPlayer.close();
+
+      const fx = createEffect({ id: 'pc064b-fx', name: 'PC064b FX' });
+      const g = fx.add('gain', gain, { level: 1 });
+      fx.chain(fx.inputs.audio, g, fx.outputs.audio);
+      const fxCtx = makeCtx();
+      const inputNode = { context: fxCtx, connect() {}, disconnect() {} };
+
+      const fxPlayer = await startEffect(fx, {
+        context: fxCtx,
+        input: inputNode,
+        execution: 'worklet',
+      });
+      assert.equal(typeof fxPlayer.setQualityMode, 'function');
+      assert.equal(typeof fxPlayer.getQualityReport, 'function');
+      assert.equal(typeof fxPlayer.resetCpuTelemetry, 'function');
+      const fxEco = await fxPlayer.setQualityMode('eco');
+      assert.equal(fxEco.mode, 'eco');
+      assert.equal(fxEco.effectiveTier, 2);
+      assert.equal(fxPlayer.getQualityReport().effectiveTier, 2);
+      fxPlayer.resetCpuTelemetry();
+      await fxPlayer.close();
     } finally {
       globalThis.AudioWorkletNode = prevNode;
       globalThis.fetch = prevFetch;
