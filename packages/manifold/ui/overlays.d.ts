@@ -143,6 +143,12 @@ export interface PageOverlayOptions {
   readonly backdrop?: boolean | string;
   readonly dismiss?: PageOverlayDismissOptions | false;
   readonly inertBackground?: boolean;
+  /**
+   * Scope of background `inert` isolation when `inertBackground` is true.
+   * Defaults to `'root'` when `rootEl` is a sub-container (keeping outer headers,
+   * keyboards, and `trigger` clickable) and `'document'` when `rootEl` is `document.body`.
+   */
+  readonly inertScope?: 'root' | 'document';
   readonly zIndex?: number;
   readonly label?: string;
   readonly ariaLabel?: string;

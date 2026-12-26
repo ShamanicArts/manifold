@@ -1039,11 +1039,15 @@ function nodeContainsAny(parent, targets) {
   return false;
 }
 
-function applyInertBackground(rootEl, overlay, keptElements, doc) {
+function applyInertBackground(rootEl, overlay, keptElements, doc, opts = {}) {
   const saved = [];
   const visited = new Set();
-  const protectedNodes = [overlay, ...keptElements];
-  const keptSet = new Set(keptElements);
+  const triggerEl = isElementLike(opts.trigger) ? opts.trigger : null;
+  const protectedNodes = triggerEl
+    ? [overlay, ...keptElements, triggerEl]
+    : [overlay, ...keptElements];
+  const keptSet = new Set(triggerEl ? [...keptElements, triggerEl] : keptElements);
+  const walkDocument = opts.scope === 'document';
 
   function markSiblings(container) {
     const children = Array.from(container?.children ?? []);
@@ -1069,7 +1073,7 @@ function applyInertBackground(rootEl, overlay, keptElements, doc) {
   let ancestor = rootEl;
   while (ancestor) {
     markSiblings(ancestor);
-    if (ancestor === doc.body || ancestor === doc.documentElement) break;
+    if (!walkDocument || ancestor === doc.body || ancestor === doc.documentElement) break;
     const parent = ancestor.parentElement ?? null;
     if (!parent || parent === doc.documentElement) break;
     ancestor = parent;
@@ -1119,9 +1123,15 @@ export function openPageOverlay(rootEl, content, options = {}) {
           backdrop: Boolean(options.dismiss?.backdrop),
         };
   const inertBackground = options.inertBackground !== false;
+  const isViewportRoot = rootEl === doc.body || rootEl === doc.documentElement;
+  const inertScope =
+    options.inertScope === 'document' || options.inertScope === 'root'
+      ? options.inertScope
+      : isViewportRoot
+        ? 'document'
+        : 'root';
   const previousFocus = options.trigger ?? doc.activeElement ?? null;
 
-  const isViewportRoot = rootEl === doc.body || rootEl === doc.documentElement;
   const prevRootPosition = rootEl.style?.position ?? '';
   let setRootRelative = false;
   if (!isViewportRoot && rootEl.style) {
@@ -1232,7 +1242,10 @@ export function openPageOverlay(rootEl, content, options = {}) {
   mountContentSlot(surface, content, handle);
   rootEl.appendChild(overlay);
   if (inertBackground) {
-    savedInert = applyInertBackground(rootEl, overlay, keptElements, doc);
+    savedInert = applyInertBackground(rootEl, overlay, keptElements, doc, {
+      scope: inertScope,
+      trigger: options.trigger,
+    });
   }
 
   backdropEl.addEventListener?.('click', onBackdropClick);

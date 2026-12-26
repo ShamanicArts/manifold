@@ -689,12 +689,18 @@ test('PC-062b layout-primitives: disabled spine sections & tab-rail items use de
   }
 });
 
-test('PC-062d openPageOverlay: marks non-kept siblings inert & aria-hidden, guards keep & ancestors, restores exact previous state on close/destroy', () => {
+test('PC-062d/e openPageOverlay: scopes default inert to rootEl, protects options.trigger & keep, supports inertScope: document, restores exact previous state', () => {
   const env = createTestDom();
   try {
     const topNav = env.doc.createElement('nav');
     topNav.id = 'global-nav';
     topNav.setAttribute('aria-hidden', 'false');
+    const presetTrigger = env.doc.createElement('button');
+    presetTrigger.id = 'preset-trigger';
+    topNav.append(presetTrigger);
+
+    const keyboardFooter = env.doc.createElement('footer');
+    keyboardFooter.id = 'bottom-keyboard';
 
     const alreadyInertPanel = env.doc.createElement('aside');
     alreadyInertPanel.inert = true;
@@ -716,39 +722,65 @@ test('PC-062d openPageOverlay: marks non-kept siblings inert & aria-hidden, guar
     underlyingTabs.id = 'underlying-tabs';
 
     workspace.append(header, dockWrapper, underlyingTabs);
-    env.doc.body.append(topNav, alreadyInertPanel, workspace);
+    env.doc.body.append(topNav, alreadyInertPanel, workspace, keyboardFooter);
 
-    const overlay = openPageOverlay(workspace, 'Modal Content', {
+    // 1. Default scoped overlay on sub-container (rootEl !== document.body):
+    //    siblings INSIDE workspace become inert, while outer header/trigger & keyboard stay live!
+    const scopedOverlay = openPageOverlay(workspace, 'Preset Browser', {
       keep: [header, '#transport-dock'],
-      label: 'Settings',
+      trigger: presetTrigger,
+      label: 'Presets',
     });
 
-    // Non-kept siblings inside workspace & body are inert + aria-hidden="true"
     assert.equal(underlyingTabs.inert, true);
     assert.equal(underlyingTabs.getAttribute('aria-hidden'), 'true');
     assert.equal(dockSibling.inert, true);
     assert.equal(dockSibling.getAttribute('aria-hidden'), 'true');
-    assert.equal(topNav.inert, true);
-    assert.equal(topNav.getAttribute('aria-hidden'), 'true');
+    assert.equal(topNav.inert, false, 'outer header stays live for root-scoped overlay');
+    assert.equal(topNav.getAttribute('aria-hidden'), 'false');
+    assert.equal(presetTrigger.inert, false, 'options.trigger must never be marked inert');
+    assert.equal(keyboardFooter.inert, false, 'outer keyboard stays live for root-scoped overlay');
     assert.equal(alreadyInertPanel.inert, true);
-    assert.equal(alreadyInertPanel.getAttribute('aria-hidden'), 'true');
 
-    // Overlay itself, kept elements, and ancestors of kept elements stay interactive
-    assert.equal(overlay.element.inert, false);
-    assert.equal(overlay.element.getAttribute('aria-hidden'), null);
+    assert.equal(scopedOverlay.element.inert, false);
     assert.equal(header.inert, false);
-    assert.equal(header.getAttribute('aria-hidden'), null);
     assert.equal(transport.inert, false);
-    assert.equal(transport.getAttribute('aria-hidden'), null);
     assert.equal(dockWrapper.inert, false, 'ancestor of kept element must NOT be inert');
-    assert.equal(dockWrapper.getAttribute('aria-hidden'), null);
 
-    // Close restores EXACT previous inert boolean & aria-hidden attribute values
-    overlay.close();
+    scopedOverlay.close();
     assert.equal(underlyingTabs.inert, false);
     assert.equal(underlyingTabs.getAttribute('aria-hidden'), null);
     assert.equal(dockSibling.inert, false);
     assert.equal(dockSibling.getAttribute('aria-hidden'), null);
+
+    // 2. Explicit inertScope: 'document' marks outer siblings inert EXCEPT options.trigger & its ancestors
+    const docOverlay = openPageOverlay(workspace, 'Modal Content', {
+      keep: [header, '#transport-dock'],
+      trigger: presetTrigger,
+      inertScope: 'document',
+      label: 'Settings',
+    });
+
+    assert.equal(underlyingTabs.inert, true);
+    assert.equal(dockSibling.inert, true);
+    assert.equal(keyboardFooter.inert, true);
+    assert.equal(keyboardFooter.getAttribute('aria-hidden'), 'true');
+    assert.equal(
+      topNav.inert,
+      false,
+      'ancestor of options.trigger stays live even in document scope',
+    );
+    assert.equal(presetTrigger.inert, false, 'options.trigger stays live even in document scope');
+    assert.equal(alreadyInertPanel.inert, true);
+
+    // Close restores EXACT previous inert boolean & aria-hidden attribute values
+    docOverlay.close();
+    assert.equal(underlyingTabs.inert, false);
+    assert.equal(underlyingTabs.getAttribute('aria-hidden'), null);
+    assert.equal(dockSibling.inert, false);
+    assert.equal(dockSibling.getAttribute('aria-hidden'), null);
+    assert.equal(keyboardFooter.inert, false);
+    assert.equal(keyboardFooter.getAttribute('aria-hidden'), null);
     assert.equal(topNav.inert, false);
     assert.equal(topNav.getAttribute('aria-hidden'), 'false', 'restores prior aria-hidden="false"');
     assert.equal(alreadyInertPanel.inert, true, 'restores prior inert=true');
@@ -758,7 +790,7 @@ test('PC-062d openPageOverlay: marks non-kept siblings inert & aria-hidden, guar
       'restores prior aria-hidden="true"',
     );
 
-    // Also verify destroy() alias restores cleanly
+    // 3. Also verify destroy() alias restores cleanly
     const overlay2 = openPageOverlay(workspace, 'Second Overlay', { keep: [header] });
     assert.equal(underlyingTabs.inert, true);
     overlay2.destroy();
