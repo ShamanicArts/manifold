@@ -436,9 +436,18 @@ impl RemoteUiServer {
         if let Some(handle) = self.http_thread.take() {
             let _ = handle.join();
         }
-        // Dropping our Arc after the HTTP worker exits guarantees the tiny_http
-        // listening socket is closed before `stop()` returns.
+        // Dropping our Arc after the HTTP worker exits releases tiny_http::Server.
+        // tiny_http's internal acceptor thread closes its TcpListener asynchronously
+        // without joining in Server::drop, so wait briefly until the listening port
+        // is actually closed by the OS before returning from stop()/Drop.
         self.http_server = None;
+        let close_deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < close_deadline {
+            if TcpStream::connect_timeout(&self.http_addr, Duration::from_millis(10)).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if let Some(handle) = self.ws_thread.take() {
             let _ = handle.join();
         }
