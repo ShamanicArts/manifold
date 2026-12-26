@@ -147,7 +147,7 @@ Use `createDevicePackage(player)` to carry accepted browser edits and the author
 | `@shamanicarts/manifold/package` | `createDevicePackage`, `readProjectPackage`, `saveProjectPackage`, `createPluginExportManifest` — portable device packages and plug-in export manifests |
 | `@shamanicarts/manifold/catalog` | `PORT_CATALOG` — the generated port/parameter catalog of every Rust primitive |
 | `@shamanicarts/manifold/presentation` | Project, file and view helpers a UI host needs (`evaluateProjectModules`, `projectFileDataUrl`, `validateWebView`, `WORKSPACE_TYPES`, …) |
-| `@shamanicarts/manifold/ui` | Built-in zero-dependency 28-theme House UI kit (`mountDeviceView`, `mountProjectView`, `injectManifoldStyles`, `applyTheme`, `mountRack`, `mountGridSurface`, `createBindings`, `mountCompactSlider`, `mountKnob`, `mountKeyboard`, plus subpaths `/ui/styles`, `/ui/theme`, `/ui/widgets`, `/ui/a11y`, `/ui/icons`, `/ui/touch-drag`, `/ui/dsp-widgets`, `/ui/daw-widgets`, `/ui/audition-bar`, etc.) |
+| `@shamanicarts/manifold/ui` | Built-in zero-dependency 28-theme House UI kit (`mountDeviceView`, `mountProjectView`, `injectManifoldStyles`, `applyTheme`, `mountRack`, `mountGridSurface`, `createBindings`, `mountCompactSlider`, `mountKnob`, `mountKeyboard`, plus subpaths `/ui/styles`, `/ui/theme`, `/ui/widgets`, `/ui/a11y`, `/ui/icons`, `/ui/touch-drag`, `/ui/dsp-widgets`, `/ui/daw-widgets`, `/ui/looper`, `/ui/audition-bar`, etc.) |
 
 Only these subpaths (plus `./SKILL.md`) are exported; every other module in the package is internal.
 

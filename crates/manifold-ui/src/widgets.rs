@@ -101,7 +101,7 @@ pub fn quantize_a11y_value(value: f64, parameter: &Parameter) -> f64 {
 /// Apply keyboard navigation, AccessKit action handling (`Focus`, `Increment`, `Decrement`,
 /// `SetValue`), and semantic screen-reader metadata (`Role::Slider`, label, formatted value,
 /// description, numeric bounds) to any custom Manifold numeric parameter widget
-/// (`knob`, `slider`, `numberbox`, `fader`, `donut`).
+/// (`knob`, `slider`, `numberbox`, `fader`).
 pub fn apply_slider_accessibility(
     ui: &egui::Ui,
     response: &egui::Response,

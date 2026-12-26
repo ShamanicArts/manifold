@@ -18,7 +18,6 @@ import {
   MANIFOLD_PALETTE,
   mountButton,
   mountCompactSlider,
-  mountDonut,
   mountDropdown,
   mountKnob,
   mountMeter,
@@ -37,8 +36,8 @@ import {
   mountLfo,
   mountPadGrid,
   mountStepGrid,
-  mountWaveform,
 } from '../../packages/manifold/ui/dsp-widgets.js';
+import { mountDonut, mountWaveform } from '../../packages/manifold/ui/looper-widgets.js';
 import {
   mountDynamicsHistory,
   mountSpectrum,
@@ -451,10 +450,43 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
     radio.destroy();
 
     const donutSlot = dom.createElement('div');
-    const donut = mountDonut(donutSlot, { playhead: 0.25 });
+    const donut = mountDonut(donutSlot, { playhead: 0.25, state: 'recording' });
     donut.setPlayhead(0.75);
     assert.equal(donut.getPlayhead(), 0.75);
+    assert.equal(donut.getState(), 'recording');
+    donut.setState('overdubbing');
+    assert.equal(donut.getState(), 'overdubbing');
+    donut.setPeaks([0.2, 0.8, 0.5, 0.9]);
     donut.destroy();
+
+    // Looper widgets must not be exported from core ui/index.js or ui/widgets.js,
+    // and widget: 'donut' must be rejected on core parameter controls.
+    const coreUiIndex = await import('../../packages/manifold/ui/index.js');
+    const coreWidgets = await import('../../packages/manifold/ui/widgets.js');
+    assert.equal('mountDonut' in coreUiIndex, false, 'mountDonut must not be in core ui/index.js');
+    assert.equal(
+      'mountDonut' in coreWidgets,
+      false,
+      'mountDonut must not be in core ui/widgets.js',
+    );
+    assert.equal(
+      'mountWaveform' in coreUiIndex,
+      false,
+      'mountWaveform must live in ui/looper-widgets.js, not core ui/index.js',
+    );
+    const { createEffect: createEffectForDonut, gain: gainForDonut } = await import(
+      '../../packages/manifold/index.js'
+    );
+    const donutCheckFx = createEffectForDonut({ id: 'bad-donut', name: 'Bad Donut' });
+    const donutCheckGain = donutCheckFx.add('g', gainForDonut);
+    assert.throws(
+      () =>
+        donutCheckFx.control('level', donutCheckGain.parameters.level, {
+          label: 'Level',
+          widget: 'donut',
+        }),
+      /looper/i,
+    );
 
     const tabSlot = dom.createElement('div');
     const tabEvents = [];

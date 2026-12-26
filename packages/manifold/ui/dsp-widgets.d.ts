@@ -93,29 +93,6 @@ export interface LfoHandle {
 /** Mount a Manifold Lfo widget into a DOM container. */
 export function mountLfo(element: HTMLElement, spec?: LfoSpec): LfoHandle;
 
-/** Contract specification for Waveform. */
-export interface WaveformSpec {
-  readonly title?: string;
-  readonly samples?: ArrayLike<number>;
-  readonly playhead?: number;
-  readonly palette?: string;
-  readonly height?: number;
-  readonly onSeek?: (playhead: number) => void;
-}
-
-/** Live control handle for Waveform. */
-export interface WaveformHandle {
-  readonly element: HTMLElement;
-  paint(): void;
-  setSamples(samples: ArrayLike<number>): void;
-  setPlayhead(playhead: number): void;
-  onSeek(cb: (playhead: number) => void): void;
-  destroy(): void;
-}
-
-/** Mount a Manifold Waveform widget into a DOM container. */
-export function mountWaveform(element: HTMLElement, spec?: WaveformSpec): WaveformHandle;
-
 /** Contract specification for Curve. */
 export interface CurveSpec {
   readonly title?: string;

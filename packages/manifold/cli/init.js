@@ -193,6 +193,8 @@ export default fx;
     "@shamanicarts/manifold/ui/theme": "/node_modules/@shamanicarts/manifold/ui/theme.js",
     "@shamanicarts/manifold/ui/widgets": "/node_modules/@shamanicarts/manifold/ui/widgets.js",
     "@shamanicarts/manifold/ui/daw-widgets": "/node_modules/@shamanicarts/manifold/ui/daw-widgets.js",
+    "@shamanicarts/manifold/ui/looper": "/node_modules/@shamanicarts/manifold/ui/looper-widgets.js",
+    "@shamanicarts/manifold/ui/looper-widgets": "/node_modules/@shamanicarts/manifold/ui/looper-widgets.js",
     "@shamanicarts/manifold/ui/bind": "/node_modules/@shamanicarts/manifold/ui/bind.js",
     "@shamanicarts/manifold/ui/grid": "/node_modules/@shamanicarts/manifold/ui/grid.js",
     "@shamanicarts/manifold/ui/rack": "/node_modules/@shamanicarts/manifold/ui/rack.js",

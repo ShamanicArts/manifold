@@ -88,14 +88,18 @@ export function declareControl(device, state, key, parameter, options) {
     fail('Control units must be text');
   if (merged.group !== undefined && (typeof merged.group !== 'string' || !merged.group.trim()))
     fail('Control groups must be non-empty text');
+  if (merged.widget === 'donut')
+    fail(
+      'Control widget cannot be "donut" — donut is a circular looper playhead ring in @shamanicarts/manifold/ui/looper, not a parameter control. Use "knob" (or mode: "encoder" for 360° rotary encoders).',
+    );
   if (
     merged.widget !== undefined &&
-    !['slider', 'knob', 'fader', 'donut', 'toggle', 'segmented', 'numberbox', 'dropdown'].includes(
+    !['slider', 'knob', 'fader', 'toggle', 'segmented', 'numberbox', 'dropdown'].includes(
       merged.widget,
     )
   )
     fail(
-      'Control widget must be "slider", "knob", "fader", "donut", "toggle", "segmented", "numberbox" or "dropdown"',
+      'Control widget must be "slider", "knob", "fader", "toggle", "segmented", "numberbox" or "dropdown"',
     );
   if (
     merged.palette !== undefined &&

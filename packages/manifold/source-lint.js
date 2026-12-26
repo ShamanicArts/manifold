@@ -26,7 +26,6 @@ const LEAF_WIDGETS = new Set([
   'knob',
   'encoder',
   'fader',
-  'donut',
   'toggle',
   'segmented',
   'numberbox',
@@ -435,7 +434,7 @@ export function inspectDeviceSource(source, options = {}) {
       callee?.type === 'MemberExpression' &&
       !callee.computed &&
       callee.property?.type === 'Identifier' &&
-      ['label', 'control', 'slider', 'knob', 'fader', 'donut', 'toggle', 'keyboard'].includes(
+      ['label', 'control', 'slider', 'knob', 'encoder', 'fader', 'toggle', 'keyboard'].includes(
         callee.property.name,
       )
     ) {
@@ -501,7 +500,7 @@ export function inspectDeviceSource(source, options = {}) {
       }
     }
 
-    // Rule I: donut() misused as a rotary parameter knob (donut is a circular looper playhead ring!)
+    // Rule I: donut() or widget: 'donut' misused on core controls (donut lives in @shamanicarts/manifold/ui/looper, never on parameter controls!)
     if (
       node.callee?.type === 'MemberExpression' &&
       !node.callee.computed &&
@@ -516,20 +515,32 @@ export function inspectDeviceSource(source, options = {}) {
           : arg0?.type === 'MemberExpression' && arg0.property?.type === 'Identifier'
             ? arg0.property.name
             : '';
-      const isLoopLike = /loop|playhead|progress|pos|phase|transport|capture|record/i.test(
-        ctrlName,
-      );
-      if (!isLoopLike) {
-        const { line, column } = locOf(node);
-        issues.push({
-          code: 'donut-as-knob',
-          severity: 'error',
-          line,
-          column,
-          message: `donut(${ctrlName || 'control'}) is a circular looper playhead ring, NOT a rotary knob or encoder`,
-          suggestion: `Use .knob(${ctrlName || 'control'}) (270° pot) or .encoder(${ctrlName || 'control'}) / .knob(${ctrlName || 'control'}, { mode: 'encoder' }) (360° rotary encoder) — reserve donut() strictly for looper playhead rings.`,
-        });
-      }
+      const { line, column } = locOf(node);
+      issues.push({
+        code: 'donut-as-knob',
+        severity: 'error',
+        line,
+        column,
+        message: `donut(${ctrlName || 'control'}) is not a core parameter widget — loop donuts live in @shamanicarts/manifold/ui/looper`,
+        suggestion: `Use .knob(${ctrlName || 'control'}) (270° pot) or .encoder(${ctrlName || 'control'}) / .knob(${ctrlName || 'control'}, { mode: 'encoder' }) (360° rotary encoder). Import mountDonut from '@shamanicarts/manifold/ui/looper' for looper playhead rings.`,
+      });
+    }
+    if (
+      node.type === 'Property' &&
+      ((node.key?.type === 'Identifier' && node.key.name === 'widget') ||
+        (node.key?.type === 'Literal' && node.key.value === 'widget')) &&
+      node.value?.type === 'Literal' &&
+      node.value.value === 'donut'
+    ) {
+      const { line, column } = locOf(node);
+      issues.push({
+        code: 'donut-as-knob',
+        severity: 'error',
+        line,
+        column,
+        message: `widget: 'donut' is not a valid core parameter control widget`,
+        suggestion: `Use widget: 'knob' (or { widget: 'knob', mode: 'encoder' } for 360° rotary encoders). Import mountDonut from '@shamanicarts/manifold/ui/looper' for looper playhead rings.`,
+      });
     }
   });
 

@@ -194,6 +194,14 @@
       "types": "./ui/daw-widgets.d.ts",
       "default": "./ui/daw-widgets.js"
     },
+    "./ui/looper": {
+      "types": "./ui/looper-widgets.d.ts",
+      "default": "./ui/looper-widgets.js"
+    },
+    "./ui/looper-widgets": {
+      "types": "./ui/looper-widgets.d.ts",
+      "default": "./ui/looper-widgets.js"
+    },
     "./ui/chord-pads": {
       "types": "./ui/chord-pads.d.ts",
       "default": "./ui/chord-pads.js"

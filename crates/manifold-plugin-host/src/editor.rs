@@ -123,8 +123,7 @@ fn estimate_node_height(item: &Value) -> u32 {
         "meter" => item["height"].as_u64().unwrap_or(22) as u32,
         "label" => 22,
         _ if w == "fader" => item["height"].as_u64().unwrap_or(148) as u32 + 6,
-        _ if w == "donut" => 78,
-        _ if w == "knob" => 78,
+        _ if w == "knob" || w == "encoder" => 78,
         _ if w == "numberbox" => 40,
         _ => 30,
     }

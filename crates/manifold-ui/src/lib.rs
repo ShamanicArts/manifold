@@ -10,6 +10,7 @@ pub mod spec_generated;
 pub mod theme;
 pub mod widgets;
 pub mod widgets_extended;
+pub mod widgets_looper;
 pub mod widgets_modern;
 pub mod widgets_pro;
 pub mod widgets_rich;
@@ -1411,7 +1412,7 @@ impl ProjectView {
                                 }
                             });
                         } else if component.children.iter().all(|c| {
-                            matches!(c.widget.as_str(), "fader" | "knob" | "donut")
+                            matches!(c.widget.as_str(), "fader" | "knob" | "encoder")
                                 || (c.kind == "meter" && c.orientation == "vertical")
                         }) {
                             ui.horizontal(|ui| {
@@ -1971,7 +1972,7 @@ impl ProjectView {
                 } else {
                     0.0
                 };
-                let (rect, updated) = widgets_extended::draw_waveform(
+                let (rect, updated) = widgets_looper::draw_waveform(
                     ui,
                     component,
                     ph,
@@ -2522,21 +2523,6 @@ impl ProjectView {
                     self.control_geometry.push(serde_json::json!({
                         "path": component.path,
                         "kind": "fader",
-                        "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
-                        "value": value
-                    }));
-                } else if effective_widget == "donut" {
-                    let rect = widgets_pro::draw_donut_themed(
-                        ui,
-                        component,
-                        &parameter,
-                        &mut value,
-                        &self.theme,
-                        group_pair,
-                    );
-                    self.control_geometry.push(serde_json::json!({
-                        "path": component.path,
-                        "kind": "donut",
                         "rect": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                         "value": value
                     }));
@@ -3169,7 +3155,7 @@ mod interaction_tests {
                             "type": "row",
                             "children": [
                                 { "id": "f1", "type": "parameter", "path": "/gain", "widget": "fader", "label": "OUT" },
-                                { "id": "d1", "type": "parameter", "path": "/gain", "widget": "donut", "label": "MACRO" },
+                                { "id": "e1", "type": "parameter", "path": "/gain", "widget": "knob", "mode": "encoder", "label": "ROTARY" },
                                 { "id": "sp1", "type": "spatial-panner", "label": "FOA", "azimuthPath": "/az", "distancePath": "/dist" },
                                 { "id": "vs1", "type": "vectorscope", "label": "STEREO" }
                             ]
@@ -3213,7 +3199,7 @@ mod interaction_tests {
         );
         output.textures_delta.clear();
         assert!(view.control_geometry.iter().any(|g| g["kind"] == "fader"));
-        assert!(view.control_geometry.iter().any(|g| g["kind"] == "donut"));
+        assert!(view.control_geometry.iter().any(|g| g["kind"] == "encoder"));
         assert!(
             view.control_geometry
                 .iter()
@@ -4033,5 +4019,88 @@ mod interaction_tests {
         assert_eq!(view.web_slots()[0].id, "viz-slot");
         assert_eq!(view.web_slots()[0].url, "https://manifold.local/visualizer");
         assert!((view.web_slots()[0].rect[3] - 180.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn looper_widgets_donut_renders_and_scrubs_playhead() {
+        let context = egui::Context::default();
+        let theme = theme::Theme::from_name("manifold-slate");
+        let peaks = [0.2, 0.7, 0.5, 0.9, 0.4, 0.8, 0.3, 0.6];
+        let mut drawn_rect = egui::Rect::NOTHING;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let spec = widgets_looper::LoopDonutSpec {
+                        label: "LOOP 1",
+                        playhead: 0.25,
+                        peaks: &peaks,
+                        state: widgets_looper::LoopDonutState::Recording,
+                        size: 88.0,
+                        accent: None,
+                    };
+                    let (rect, seek) = widgets_looper::draw_loop_donut(ui, &spec, &theme);
+                    drawn_rect = rect;
+                    assert!(seek.is_none());
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!((drawn_rect.width() - 88.0).abs() < 1.0);
+        assert!((drawn_rect.height() - 88.0).abs() < 1.0);
+
+        // Click at 3 o'clock on the ring (east of center) -> playhead ~ 0.25
+        let east_pt = Pos2::new(drawn_rect.center().x + 30.0, drawn_rect.center().y);
+        let mut scrubbed = None;
+        let mut output2 = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(200.0, 200.0),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(east_pt),
+                    egui::Event::PointerButton {
+                        pos: east_pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: east_pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let spec = widgets_looper::LoopDonutSpec {
+                        label: "LOOP 1",
+                        playhead: 0.0,
+                        peaks: &peaks,
+                        state: widgets_looper::LoopDonutState::Playing,
+                        size: 88.0,
+                        accent: None,
+                    };
+                    let (_rect, seek) = widgets_looper::draw_loop_donut(ui, &spec, &theme);
+                    scrubbed = seek;
+                });
+            },
+        );
+        output2.textures_delta.clear();
+        let ph = scrubbed.expect("clicking loop donut ring should emit scrubbed playhead");
+        assert!(
+            (ph - 0.25).abs() < 0.05,
+            "expected ~0.25 at 3 o'clock, got {ph}"
+        );
     }
 }

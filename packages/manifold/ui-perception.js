@@ -244,9 +244,8 @@ function measureLeafHeight(node, width, metrics) {
     case 'parameter':
     case 'control': {
       const w = node.widget ?? 'slider';
-      if (w === 'knob') return metrics.knobSize + 24;
+      if (w === 'knob' || w === 'encoder') return metrics.knobSize + 24;
       if (w === 'fader') return metrics.faderHeight + 24;
-      if (w === 'donut') return metrics.donutSize + 20;
       return metrics.controlHeight;
     }
     case 'button':

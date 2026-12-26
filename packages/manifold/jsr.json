@@ -43,6 +43,8 @@
     "./ui/scope-widgets": "./ui/scope-widgets.js",
     "./ui/generative-widgets": "./ui/generative-widgets.js",
     "./ui/daw-widgets": "./ui/daw-widgets.js",
+    "./ui/looper": "./ui/looper-widgets.js",
+    "./ui/looper-widgets": "./ui/looper-widgets.js",
     "./ui/chord-pads": "./ui/chord-pads.js",
     "./ui/audition-bar": "./ui/audition-bar.js",
     "./ui/touch-drag": "./ui/touch-drag.js",
@@ -217,6 +219,8 @@
       "package.json",
       "ui/manifold-canvas.js",
       "ui/manifold-canvas.d.ts",
+      "ui/looper-widgets.js",
+      "ui/looper-widgets.d.ts",
       "ui"
     ]
   }

@@ -18,6 +18,8 @@ import path from "node:path";
 const root = process.argv[1];
 const spec = JSON.parse(fs.readFileSync(path.join(root, "packages/manifold/ui-spec.json"), "utf8"));
 const indexDts = fs.readFileSync(path.join(root, "packages/manifold/ui/index.d.ts"), "utf8");
+const widgetsDts = fs.readFileSync(path.join(root, "packages/manifold/ui/widgets.d.ts"), "utf8");
+const looperDts = fs.readFileSync(path.join(root, "packages/manifold/ui/looper-widgets.d.ts"), "utf8");
 const projectView = fs.readFileSync(path.join(root, "packages/manifold/ui/project-view.js"), "utf8");
 const deviceLive = fs.readFileSync(path.join(root, "packages/manifold/device-live.js"), "utf8");
 const nativeUi = fs.readFileSync(path.join(root, "crates/manifold-ui/src/lib.rs"), "utf8");
@@ -28,13 +30,22 @@ for (const m of indexDts.matchAll(/export\s*\{([^}]+)\}\s*from/g)) {
     if (sym.startsWith("mount")) exportedMounts.add(sym);
   }
 }
+const looperMounts = new Set();
+for (const m of looperDts.matchAll(/export\s+(?:function|const)\s+(mount\w+)/g)) {
+  if (m[1] !== "mountLoopDonut") looperMounts.add(m[1]);
+}
 
 const byMount = new Map((spec.widgets ?? []).map((w) => [w.mount, w]));
 const errors = [];
 
-for (const mount of exportedMounts) {
+// Regression guard: looper widgets (especially mountDonut) must never creep back into core UI barrels.
+if (/\bmountDonut\b/.test(indexDts) || /\bmountDonut\b/.test(widgetsDts)) {
+  errors.push("mountDonut must live exclusively in packages/manifold/ui/looper-widgets.{js,d.ts}, never in core ui/index.d.ts or ui/widgets.d.ts");
+}
+
+for (const mount of new Set([...exportedMounts, ...looperMounts])) {
   if (!byMount.has(mount)) {
-    errors.push(`Unregistered UI Kit export in ui/index.d.ts: ${mount} (add to packages/manifold/ui-spec.json)`);
+    errors.push(`Unregistered UI Kit export: ${mount} (add to packages/manifold/ui-spec.json)`);
   }
 }
 

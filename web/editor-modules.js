@@ -19,6 +19,7 @@ const samplerWidgets = mod(() => import('@shamanicarts/manifold/ui/sampler-widge
 const scopeWidgets = mod(() => import('@shamanicarts/manifold/ui/scope-widgets'));
 const generativeWidgets = mod(() => import('@shamanicarts/manifold/ui/generative-widgets'));
 const dawWidgets = mod(() => import('@shamanicarts/manifold/ui/daw-widgets'));
+const looperWidgets = mod(() => import('@shamanicarts/manifold/ui/looper-widgets'));
 const chordPads = mod(() => import('@shamanicarts/manifold/ui/chord-pads'));
 const grid = mod(() => import('@shamanicarts/manifold/ui/grid'));
 const rack = mod(() => import('@shamanicarts/manifold/ui/rack'));
@@ -53,6 +54,8 @@ export const editorModules = {
   '@shamanicarts/manifold/ui/scope-widgets': scopeWidgets,
   '@shamanicarts/manifold/ui/generative-widgets': generativeWidgets,
   '@shamanicarts/manifold/ui/daw-widgets': dawWidgets,
+  '@shamanicarts/manifold/ui/looper': looperWidgets,
+  '@shamanicarts/manifold/ui/looper-widgets': looperWidgets,
   '@shamanicarts/manifold/ui/chord-pads': chordPads,
   '@shamanicarts/manifold/ui/grid': grid,
   '@shamanicarts/manifold/ui/rack': rack,

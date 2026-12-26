@@ -2,7 +2,7 @@
 //! metering, sequencer, and MIDI-pad primitives — matching `@shamanicarts/manifold-ui-web`
 //! 1:1 using generated tokens from `spec_generated.rs`.
 
-use std::f32::consts::{FRAC_1_SQRT_2, PI};
+use std::f32::consts::FRAC_1_SQRT_2;
 
 use egui::{Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
@@ -191,103 +191,6 @@ pub fn draw_fader_themed(
         draw_focus_ring(ui.painter(), rect, r, theme);
     }
 
-    rect
-}
-
-/// Macro ring / donut dial (`widget: "donut"`).
-pub fn draw_donut_themed(
-    ui: &mut egui::Ui,
-    component: &Component,
-    parameter: &Parameter,
-    value: &mut f64,
-    theme: &Theme,
-    group_pair: Option<PalettePair>,
-) -> Rect {
-    let size = metrics::DONUT_SIZE;
-    let total_h = size + 20.0;
-    let avail_w = ui.available_width().clamp(size + 8.0, 110.0);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(avail_w, total_h), Sense::click_and_drag());
-    let pair = resolve_palette(component, theme, group_pair);
-
-    if response.clicked() {
-        response.request_focus();
-    }
-    if response.dragged() {
-        response.request_focus();
-        let fine = if ui.input(|i| i.modifiers.shift) {
-            0.2
-        } else {
-            1.0
-        };
-        let delta_norm = (-response.drag_delta().y / 120.0) * fine;
-        let cur_norm = value_to_norm(*value, parameter.min, parameter.max, &component.scale);
-        let next_norm = (cur_norm + f64::from(delta_norm)).clamp(0.0, 1.0);
-        let next = norm_to_value(next_norm, parameter.min, parameter.max, &component.scale);
-        *value = if parameter.discrete {
-            next.round()
-        } else {
-            next
-        }
-        .clamp(parameter.min, parameter.max);
-    }
-    if response.double_clicked() {
-        *value = parameter.default.clamp(parameter.min, parameter.max);
-    }
-    apply_slider_accessibility(
-        ui,
-        &response,
-        component,
-        parameter,
-        value,
-        egui::accesskit::Orientation::Horizontal,
-    );
-
-    let painter = ui.painter_at(rect);
-    let cx = rect.center().x;
-    let cy = rect.top() + size * 0.5 + 2.0;
-    let r = size * 0.41;
-    let norm = value_to_norm(*value, parameter.min, parameter.max, &component.scale) as f32;
-
-    let start = -PI * 0.5;
-    let segments = 40usize;
-    let bg_pts: Vec<Pos2> = (0..=segments)
-        .map(|i| {
-            let a = start + (i as f32 / segments as f32) * PI * 2.0;
-            Pos2::new(cx + a.cos() * r, cy + a.sin() * r)
-        })
-        .collect();
-    painter.add(Shape::line(bg_pts, Stroke::new(5.5, theme.control)));
-
-    let active_segs = ((norm * segments as f32).round() as usize).max(1);
-    if norm > 0.005 {
-        let fg_pts: Vec<Pos2> = (0..=active_segs)
-            .map(|i| {
-                let a = start + (i as f32 / segments as f32) * PI * 2.0;
-                Pos2::new(cx + a.cos() * r, cy + a.sin() * r)
-            })
-            .collect();
-        painter.add(Shape::line(fg_pts, Stroke::new(5.5, pair.colour)));
-    }
-
-    let formatted = format_value(*value, parameter, &component.unit);
-    painter.text(
-        Pos2::new(cx, cy),
-        egui::Align2::CENTER_CENTER,
-        formatted,
-        FontId::monospace(9.5),
-        parse_hex(&component.style.text, theme.text),
-    );
-    painter.text(
-        Pos2::new(cx, rect.bottom() - 8.0),
-        egui::Align2::CENTER_CENTER,
-        &component.label,
-        FontId::proportional(9.5),
-        theme.text_muted,
-    );
-    if response.has_focus() {
-        draw_focus_ring(ui.painter(), rect, theme.control_radius, theme);
-    }
     rect
 }
 

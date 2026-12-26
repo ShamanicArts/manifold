@@ -229,7 +229,6 @@ pub mod metrics {
     pub const KNOB_CELL_WIDTH: f32 = ${Number(metrics.knobCellWidth).toFixed(1)};
     pub const FADER_WIDTH: f32 = ${Number(metrics.faderWidth).toFixed(1)};
     pub const FADER_HEIGHT: f32 = ${Number(metrics.faderHeight).toFixed(1)};
-    pub const DONUT_SIZE: f32 = ${Number(metrics.donutSize).toFixed(1)};
     pub const SCOPE_HEIGHT: f32 = ${Number(metrics.scopeHeight).toFixed(1)};
     pub const SPECTRUM_HEIGHT: f32 = ${Number(metrics.spectrumHeight).toFixed(1)};
     pub const VECTORSCOPE_HEIGHT: f32 = ${Number(metrics.vectorscopeHeight).toFixed(1)};

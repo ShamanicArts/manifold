@@ -365,13 +365,6 @@
   flex: 0 0 auto !important;
 }
 
-.manifold-donut {
-  width: 66px;
-  min-width: 62px;
-  height: 76px;
-  margin: 0 auto;
-}
-
 .manifold-label {
   display: block;
   font-size: 12px;

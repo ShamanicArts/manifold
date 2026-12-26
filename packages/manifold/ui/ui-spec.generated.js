@@ -30,7 +30,6 @@ export const UI_METRICS = Object.freeze({
   "knobCellWidth": 72,
   "faderWidth": 54,
   "faderHeight": 148,
-  "donutSize": 56,
   "scopeHeight": 124,
   "spectrumHeight": 124,
   "vectorscopeHeight": 136,
@@ -156,10 +155,10 @@ export const WIDGET_CATALOG = Object.freeze([
   {
     "id": "donut",
     "mount": "mountDonut",
-    "kind": "parameter",
+    "kind": "browser-canvas",
     "category": "looper",
-    "surfaceMethod": "donut",
-    "description": "Circular looper playhead and waveform ring (looper-only — never use as a rotary knob or encoder; use knob with mode: 'encoder' for 360° rotary encoders)"
+    "surfaceMethod": null,
+    "description": "Circular looper playhead and waveform ring in @shamanicarts/manifold/ui/looper (looper-only — never a core parameter widget; use knob with mode: 'encoder' for 360° rotary encoders)"
   },
   {
     "id": "button",
@@ -293,7 +292,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "id": "timeline",
     "mount": "mountTimeline",
     "kind": "leaf",
-    "category": "looper",
+    "category": "daw",
     "surfaceMethod": "timeline",
     "description": "Multi-track arrangement loop bar with bar ruler, loop brace, clips, playhead, and M/S/R"
   },
@@ -303,7 +302,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "kind": "leaf",
     "category": "looper",
     "surfaceMethod": "waveform",
-    "description": "Audio buffer and loop capture waveform display with playhead and seek"
+    "description": "Audio buffer and loop capture waveform display with playhead and seek (@shamanicarts/manifold/ui/looper)"
   },
   {
     "id": "euclidean",
@@ -413,7 +412,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "id": "transport-bar",
     "mount": "mountTransportBar",
     "kind": "composed",
-    "category": "looper",
+    "category": "daw",
     "surfaceMethod": "transportBar",
     "description": "Transport play/stop/record/loop bar with BPM and bar readout"
   },
@@ -461,7 +460,7 @@ export const WIDGET_CATALOG = Object.freeze([
     "id": "clip-launcher",
     "mount": "mountClipLauncher",
     "kind": "composed",
-    "category": "looper",
+    "category": "daw",
     "surfaceMethod": "clipLauncher",
     "description": "Track-by-scene clip and loop launcher grid"
   },

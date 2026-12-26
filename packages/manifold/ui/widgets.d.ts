@@ -1,5 +1,5 @@
 /**
- * Core accessible studio widgets: knobs (270° pots & 360° rotary encoders), looper playhead donuts, toggles, segmented buttons, radios, number boxes, XY pads, meters, tabs, and settings panels.
+ * Core accessible studio widgets: knobs (270° pots & 360° rotary encoders), toggles, segmented buttons, radios, number boxes, XY pads, meters, tabs, and settings panels.
  * @module
  */
 
@@ -241,37 +241,6 @@ export interface KnobHandle {
 
 /** Mount a Manifold Knob widget into a DOM container. */
 export function mountKnob(element: HTMLElement, spec?: KnobSpec): KnobHandle;
-
-/**
- * Contract specification for Donut — strictly a circular looper playhead & waveform ring.
- * Never use `mountDonut` as a rotary knob or encoder; use `mountKnob(..., { mode: 'encoder' })` instead.
- */
-export interface DonutSpec {
-  readonly label?: string;
-  readonly playhead?: number;
-  readonly peaks?: readonly number[];
-  readonly palette?: string;
-  readonly ringColour?: string;
-  readonly colour?: string;
-  readonly onSeek?: (playhead: number) => void;
-}
-
-/** Live control handle for Donut. */
-export interface DonutHandle {
-  readonly element: HTMLElement;
-  paint(): void;
-  getPlayhead(): number;
-  setPlayhead(next: number): void;
-  setPeaks(next: readonly number[]): void;
-  onSeek(cb: (playhead: number) => void): void;
-  destroy(): void;
-}
-
-/**
- * Mount a circular looper playhead Donut widget into a DOM container.
- * Strictly for looper/transport rings — never a rotary knob or encoder.
- */
-export function mountDonut(element: HTMLElement, spec?: DonutSpec): DonutHandle;
 
 /** Contract specification for XY Pad. */
 export interface XYPadSpec {

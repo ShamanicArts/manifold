@@ -2,7 +2,8 @@
 import { mountKeyboard } from './keyboard.js';
 import { mountCompactSlider } from './compact-slider.js';
 import { mountFilterResponse } from './filter.js';
-import { mountAdsr, mountEq, mountStepGrid, mountWaveform } from './dsp-widgets.js';
+import { mountAdsr, mountEq, mountStepGrid } from './dsp-widgets.js';
+import { mountWaveform } from './looper-widgets.js';
 import { mountSpectrum, mountVectorscope, mountDynamicsHistory } from './analysis-widgets.js';
 import { mountFader, mountSpatialPanner } from './mixing-widgets.js';
 import { mountOscilloscope, mountLoudnessMeter } from './scope-widgets.js';
@@ -25,7 +26,6 @@ import { GROUP_PALETTES, UI_METRICS } from './ui-spec.generated.js';
 import {
   formatControlValue,
   mountButton,
-  mountDonut,
   mountDropdown,
   mountKnob,
   mountMeter,
@@ -951,52 +951,6 @@ export function mountProjectView(
             fader.setValue(Number(value(st, component.path)), false);
             const rms = st.analysis?.rms;
             if (Number.isFinite(rms)) fader.setLevel(rms, rms);
-          },
-        });
-        return row;
-      }
-
-      if (component.widget === 'donut') {
-        const row = document.createElement('div');
-        row.className = 'manifold-donut';
-        row.dataset.parameterPath = component.path;
-        applyPortableStyle(row, component.style);
-        const isLog = component.scale === 'log' && endpoint.min > 0 && endpoint.max > endpoint.min;
-        const toUnit = (v) =>
-          isLog
-            ? Math.log(Math.max(endpoint.min, v) / endpoint.min) /
-              Math.log(endpoint.max / endpoint.min)
-            : (v - endpoint.min) / Math.max(1e-6, endpoint.max - endpoint.min);
-        const fromUnit = (u) =>
-          isLog
-            ? endpoint.min * Math.pow(endpoint.max / endpoint.min, u)
-            : endpoint.min + u * (endpoint.max - endpoint.min);
-        const fmt = (v) =>
-          formatControlValue(v, {
-            min: endpoint.min,
-            max: endpoint.max,
-            discrete: isDiscrete,
-            unit: component.unit ?? '',
-          });
-        const donutGesture = bindElementGesture(row, component.path);
-        const donut = mountDonut(row, {
-          label: component.label ?? component.path.slice(1),
-          playhead: toUnit(endpoint.default),
-          valueText: fmt(endpoint.default),
-          palette: component.style?.accent ? undefined : palKey,
-          ...(component.style?.accent ? { ringColour: component.style.accent } : {}),
-          onSeek: (unit) => emitValue(fromUnit(unit)),
-        });
-        donutGesture.afterMount();
-        outBindings.push({
-          paint: donut.paint,
-          destroy: () => {
-            donutGesture.detach();
-            donut.destroy();
-          },
-          sync: (st) => {
-            const curVal = Number(value(st, component.path));
-            donut.setPlayhead(toUnit(curVal), fmt(curVal));
           },
         });
         return row;
@@ -2256,7 +2210,7 @@ export function mountProjectView(
                 groupMembers.every(
                   (c) =>
                     ['parameter', 'control'].includes(c.type) &&
-                    ['knob', 'donut'].includes(c.widget),
+                    ['knob', 'encoder'].includes(c.widget),
                 ),
             );
             groups.set(component.group, group);

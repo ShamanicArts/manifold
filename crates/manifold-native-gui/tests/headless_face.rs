@@ -276,7 +276,7 @@ fn accesskit_exposes_full_widget_tree_landmarks_and_keyboard_navigation() {
                             {"id": "gain", "type": "parameter", "label": "Output", "path": "/out/gain",
                              "widget": "fader", "unit": "dB"},
                             {"id": "macro", "type": "parameter", "label": "Macro", "path": "/out/macro",
-                             "widget": "donut"},
+                             "widget": "knob", "mode": "encoder"},
                             {"id": "topo", "type": "parameter", "label": "Topology", "path": "/flt/mode",
                              "widget": "segmented", "choices": ["Ladder", "Diode", "SEM"]},
                             {"id": "sync", "type": "parameter", "label": "Host Sync", "path": "/lfo/sync",
@@ -319,7 +319,7 @@ fn accesskit_exposes_full_widget_tree_landmarks_and_keyboard_navigation() {
         .expect("root window node");
     assert_eq!(root.label(), Some("Manifold Accessibility Bench"));
 
-    // Group landmark, TabList + Tabs, RadioGroup + RadioButtons, Sliders (including fader & donut),
+    // Group landmark, TabList + Tabs, RadioGroup + RadioButtons, Sliders (including fader & encoder),
     // CheckBox, ComboBox (choices + Factory Preset + Theme) are all present AND properly nested
     // as parent -> child in the AccessKit tree (not orphaned siblings).
     let nodes_by_id: std::collections::HashMap<egui::accesskit::NodeId, &egui::accesskit::Node> =
@@ -412,7 +412,7 @@ fn accesskit_exposes_full_widget_tree_landmarks_and_keyboard_navigation() {
         cutoff_node.numeric_value_step()
     );
 
-    // Fader and Donut both expose Role::Slider with formatted values.
+    // Fader and 360° Encoder both expose Role::Slider with formatted values.
     assert!(
         update
             .nodes
@@ -425,7 +425,7 @@ fn accesskit_exposes_full_widget_tree_landmarks_and_keyboard_navigation() {
             .nodes
             .iter()
             .any(|(_, n)| n.role() == Role::Slider && n.label() == Some("Macro")),
-        "donut must expose Role::Slider"
+        "360° encoder must expose Role::Slider"
     );
 
     // Clicking CheckBox via AccessKit Action::Click toggles it and emits a real host gesture.

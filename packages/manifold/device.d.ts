@@ -284,15 +284,7 @@ export interface DeviceControlOptions {
   readonly unit?: string;
   readonly group?: string;
   readonly scale?: ControlScale;
-  readonly widget?:
-    | 'slider'
-    | 'knob'
-    | 'fader'
-    | 'donut'
-    | 'toggle'
-    | 'segmented'
-    | 'numberbox'
-    | 'dropdown';
+  readonly widget?: 'slider' | 'knob' | 'fader' | 'toggle' | 'segmented' | 'numberbox' | 'dropdown';
   readonly palette?: string;
   readonly style?: PortableStyle;
 }
@@ -834,8 +826,6 @@ export interface DeviceSurface {
   /** 360° continuous rotary encoder knob (shorthand for `knob(control, { mode: 'encoder', ...options })`). */
   encoder(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   fader(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
-  /** Circular looper playhead ring — strictly for looper/transport rings, NEVER for rotary knobs or encoders. */
-  donut(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   toggle(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   segmented(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;
   numberbox(control: DeviceControl, options?: Readonly<Record<string, unknown>>): void;

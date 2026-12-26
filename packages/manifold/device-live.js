@@ -110,7 +110,6 @@ function buildSurface(device, view, ui, drawn) {
     encoder: (control, options = {}) =>
       emitControl(control, { ...options, widget: 'knob', mode: 'encoder' }),
     fader: (control, options = {}) => emitControl(control, { ...options, widget: 'fader' }),
-    donut: (control, options = {}) => emitControl(control, { ...options, widget: 'donut' }),
     toggle: (control, options = {}) => emitControl(control, { ...options, widget: 'toggle' }),
     segmented: (control, options = {}) => emitControl(control, { ...options, widget: 'segmented' }),
     numberbox: (control, options = {}) => emitControl(control, { ...options, widget: 'numberbox' }),

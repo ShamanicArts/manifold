@@ -1,7 +1,7 @@
 //! Extended rich `egui` leaf widgets matching `@shamanicarts/manifold/ui` 1:1:
-//! `wavetable`, `timeline`, `waveform`, `euclidean`, `granular`, `mseg`,
+//! `wavetable`, `timeline`, `euclidean`, `granular`, `mseg`,
 //! `harmonic-editor`, `dynamics-history`, `sample-slicer`, `keyzone-map`,
-//! `piano-roll`, and `patchbay`.
+//! `piano-roll`, and `patchbay`. (Looper widgets live in `widgets_looper.rs`.)
 
 use std::f32::consts::{PI, TAU};
 
@@ -440,83 +440,6 @@ pub fn draw_timeline(
         Stroke::new(1.5, pair.colour),
     );
     (rect, seek_out, track_edits)
-}
-
-/// Audio buffer / loop capture waveform (`type: "waveform"`).
-pub fn draw_waveform(
-    ui: &mut egui::Ui,
-    component: &Component,
-    playhead_norm: f32,
-    analysis: &ViewAnalysis,
-    theme: &Theme,
-    group_pair: Option<PalettePair>,
-) -> (Rect, Option<f64>) {
-    let height = component
-        .height
-        .unwrap_or(metrics::WAVEFORM_HEIGHT)
-        .clamp(56.0, 220.0);
-    let (rect, response, painter) = well_frame(ui, height, Sense::click_and_drag(), theme);
-    let pair = resolve_palette(component, theme, group_pair);
-    let accent = pair.colour;
-
-    let mut seek_out = None;
-    if (response.clicked() || response.dragged())
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let u = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        seek_out = Some(f64::from(u));
-    }
-
-    let title = if component.label.is_empty() {
-        "WAVEFORM"
-    } else {
-        component.label.as_str()
-    };
-    draw_header_label(&painter, rect, title, "", theme, accent);
-
-    let mid_y = rect.center().y + 5.0;
-    let amp = (rect.height() - 28.0).max(16.0) * 0.44;
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + 6.0, mid_y),
-            Pos2::new(rect.right() - 6.0, mid_y),
-        ],
-        Stroke::new(1.0, theme.grid),
-    );
-
-    if analysis.waveform.len() >= 2 {
-        let n = analysis.waveform.len().min(128);
-        let mut pts = Vec::with_capacity(n);
-        for (i, &sample) in analysis.waveform.iter().enumerate().take(n) {
-            let u = i as f32 / (n - 1).max(1) as f32;
-            let v = sample.clamp(-1.0, 1.0);
-            pts.push(Pos2::new(
-                rect.left() + 6.0 + u * (rect.width() - 12.0),
-                mid_y - v * amp,
-            ));
-        }
-        painter.add(Shape::line(pts, Stroke::new(1.6, accent)));
-    } else {
-        // Honest flat baseline when no live audio buffer is active
-        painter.line_segment(
-            [
-                Pos2::new(rect.left() + 6.0, mid_y),
-                Pos2::new(rect.right() - 6.0, mid_y),
-            ],
-            Stroke::new(1.4, with_alpha(accent, 150)),
-        );
-    }
-
-    let ph = seek_out.map_or(playhead_norm, |v| v as f32).clamp(0.0, 1.0);
-    let ph_x = rect.left() + 6.0 + ph * (rect.width() - 12.0);
-    painter.line_segment(
-        [
-            Pos2::new(ph_x, rect.top() + 18.0),
-            Pos2::new(ph_x, rect.bottom() - 4.0),
-        ],
-        Stroke::new(1.25, amber_color(theme)),
-    );
-    (rect, seek_out)
 }
 
 /// Interactive concentric polar Euclidean rhythm ring (`type: "euclidean"`).

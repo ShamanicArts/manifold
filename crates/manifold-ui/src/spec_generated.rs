@@ -212,7 +212,6 @@ pub mod metrics {
     pub const KNOB_CELL_WIDTH: f32 = 72.0;
     pub const FADER_WIDTH: f32 = 54.0;
     pub const FADER_HEIGHT: f32 = 148.0;
-    pub const DONUT_SIZE: f32 = 56.0;
     pub const SCOPE_HEIGHT: f32 = 124.0;
     pub const SPECTRUM_HEIGHT: f32 = 124.0;
     pub const VECTORSCOPE_HEIGHT: f32 = 136.0;
@@ -345,9 +344,9 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
     WidgetCatalogEntry {
         id: "donut",
         mount: "mountDonut",
-        kind: "parameter",
+        kind: "browser-canvas",
         category: "looper",
-        description: "Circular looper playhead and waveform ring (looper-only — never use as a rotary knob or encoder; use knob with mode: 'encoder' for 360° rotary encoders)",
+        description: "Circular looper playhead and waveform ring in @shamanicarts/manifold/ui/looper (looper-only — never a core parameter widget; use knob with mode: 'encoder' for 360° rotary encoders)",
     },
     WidgetCatalogEntry {
         id: "button",
@@ -465,7 +464,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         id: "timeline",
         mount: "mountTimeline",
         kind: "leaf",
-        category: "looper",
+        category: "daw",
         description: "Multi-track arrangement loop bar with bar ruler, loop brace, clips, playhead, and M/S/R",
     },
     WidgetCatalogEntry {
@@ -473,7 +472,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         mount: "mountWaveform",
         kind: "leaf",
         category: "looper",
-        description: "Audio buffer and loop capture waveform display with playhead and seek",
+        description: "Audio buffer and loop capture waveform display with playhead and seek (@shamanicarts/manifold/ui/looper)",
     },
     WidgetCatalogEntry {
         id: "euclidean",
@@ -570,7 +569,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         id: "transport-bar",
         mount: "mountTransportBar",
         kind: "composed",
-        category: "looper",
+        category: "daw",
         description: "Transport play/stop/record/loop bar with BPM and bar readout",
     },
     WidgetCatalogEntry {
@@ -612,7 +611,7 @@ pub const WIDGET_CATALOG: &[WidgetCatalogEntry] = &[
         id: "clip-launcher",
         mount: "mountClipLauncher",
         kind: "composed",
-        category: "looper",
+        category: "daw",
         description: "Track-by-scene clip and loop launcher grid",
     },
     WidgetCatalogEntry {
