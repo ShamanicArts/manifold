@@ -1,0 +1,86 @@
+{
+  node: 'v24.24.0',
+  spectral: 'afe21c993bed5bcf7e5311b687bf311e8b7783e3deb22cd9283a79a43c9b9450',
+  core: '856e5cffa76ad1241bd1d324b3722bd2d42218de19827105148799da0b8575a5'
+}
+defaults [
+  0,    8,  45,
+  1, 0.25, 2.2,
+  1
+] latency 0 tail 35773
+route carrier only L R RMS, peak L-R [ 0, 0, 0 ]
+route same L R RMS, peak L-R [ 0.05969226, 0.05969226, 0 ]
+route left mod L R RMS, peak L-R [ 0.02988166, 0.02988166, 0 ]
+route anti mod L R RMS, peak L-R [ 0, 0, 0 ]
+route left carrier L R RMS, peak L-R [ 0.05969226, 0, 0.08434618 ]
+route anti carrier L R RMS, peak L-R [ 0.05969226, 0.05969226, 0.1686924 ]
+route no carrier 1k L R RMS, peak L-R [ 0.001304021, 0.001304021, 0 ]
+route no carrier 8k L R RMS, peak L-R [ 0.03306488, 0.03306488, 0 ]
+route muted level 8k L R RMS, peak L-R [ 0, 0, 0 ]
+route muted all 8k L R RMS, peak L-R [ 0, 0, 0 ]
+route dry L R RMS, peak L-R [ 0.1414214, 0.1414214, 0 ]
+centres [
+        90, 115.3225, 147.7697,
+  189.3463, 242.6209,  310.885,
+  398.3558, 510.4376, 654.0547,
+  838.0801, 1073.883, 1376.032,
+  1763.193, 2259.287, 2894.961,
+   3709.49, 4753.195, 6090.558,
+  7804.203,    10000
+]
+grid 0.3 min/max diagonal, k9 diagonal, midpoint relative dB [ 0.05367479, 0.0619879, 0.06197396, -42.74467 ] next dB min/max/k9 [ -53.56409, -40.43265, -47.42271 ]
+grid 1 min/max diagonal, k9 diagonal, midpoint relative dB [ 0.0347699, 0.03580938, 0.03483261, -23.82452 ] next dB min/max/k9 [ -23.29709, -18.12066, -18.16596 ]
+grid 2.5 min/max diagonal, k9 diagonal, midpoint relative dB [ 0.02169395, 0.02422502, 0.02259565, -1.96168 ] next dB min/max/k9 [ -4.508615, -2.772859, -2.793488 ]
+shift, carrier ratio, RMS -12 0.5 0.0347587
+shift, carrier ratio, RMS -12 1 0.0009700092
+shift, carrier ratio, RMS -12 2 0.000238197
+shift, carrier ratio, RMS 0 0.5 0.0009668749
+shift, carrier ratio, RMS 0 1 0.03483261
+shift, carrier ratio, RMS 0 2 0.0009627958
+shift, carrier ratio, RMS 12 0.5 0.0002387367
+shift, carrier ratio, RMS 12 1 0.000961579
+shift, carrier ratio, RMS 12 2 0.03481761
+predicted midpoint dB with / without phase 0.3 [ -42.75021, -41.58517 ]
+predicted midpoint dB with / without phase 1 [ -23.81942, -8.715867 ]
+predicted midpoint dB with / without phase 2.5 [ -1.9522, -0.2889701 ]
+wet { hz: 1000, attack: 8, release: 45, binMs: 1, t63ms: 14, t37ms: 47 }
+wet { hz: 1000, attack: 1, release: 5, binMs: 1, t63ms: 5, t37ms: 8 }
+wet {
+  hz: 1000,
+  attack: 80,
+  release: 400,
+  binMs: 1,
+  t63ms: 118,
+  t37ms: 402
+}
+wet { hz: 200, attack: 8, release: 45, binMs: 5, t63ms: 25, t37ms: 60 }
+block 128 vs 127 steady peak difference 0
+block 128 vs 127 silent wet-to-dry peak difference 0
+transition from 0 to 0.0003439549182076007 carrier 0.19828897227476128
+block 128 vs 127 moving shift peak difference 0.0004057103069499135
+block 128 vs 127 release under dry peak difference 0
+return from dry / continuously wet RMS [ 0.0001877782, 0.0001869281, 0.03941169 ]
+unwired mod 0
+explicit self 0.05969226
+profile single [ 500, 2300 ] output rms, window levels dB re total [ 0.03241837, -0.00003018483, -61.418, -69.25973, -78.82479 ]
+profile single [ 800, 1200 ] output rms, window levels dB re total [ 0.003923399, -0.0003593943, -42.06404, -56.8978, -63.59997 ]
+profile flat [ 500, 2300 ] output rms, window levels dB re total [ 0.01538756, -8.33081, -17.29958, -24.98216, -2.651284 ]
+profile flat [ 800, 1200 ] output rms, window levels dB re total [ 0.00978349, -13.18833, -4.805612, -5.852422, -24.72437 ]
+profile tilted [ 500, 2300 ] output rms, window levels dB re total [ 0.007260781, -1.335875, -13.98564, -26.26893, -9.355046 ]
+profile tilted [ 800, 1200 ] output rms, window levels dB re total [ 0.004933062, -8.63945, -3.238578, -7.092792, -32.03566 ]
+noise-only burst 0 [ 0 ]
+noise-only burst 0.25 [ 0.01985128 ]
+noise-only burst 1 [ 0.07908577 ]
+ceiling 32000 18 7804.203 0.03805909
+ceiling 32000 19 10000 0.03814989
+ceiling 48000 18 7804.203 0.007223685
+ceiling 48000 19 10000 0.001001415
+graph history control 0.0001321781
+graph history dry-return 0.0001327792
+graph sample 4812..4814, always dry vs switched [
+  [ 0.1414214, 0.1402115, 0.1366026 ],
+  [ 0, 0.0002432129, 0.0004734984 ]
+]
+both off 90 0.3 rms first 10 ms 0.2491816 last tail offsets above 1e-4, 1e-6 [ 16710, 23886 ]
+both off 90 1 rms first 10 ms 0.1364858 last tail offsets above 1e-4, 1e-6 [ 6040, 8762 ]
+both off 1000 1 rms first 10 ms 0.02946583 last tail offsets above 1e-4, 1e-6 [ 750, 3294 ]

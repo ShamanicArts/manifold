@@ -1,0 +1,34 @@
+v24.24.0 856e5cffa76ad1241bd1d324b3722bd2d42218de19827105148799da0b8575a5
+level coarse {"cut":1414.213562373095,"res":0.65,"absoluteLevelErrorDb":0.012026559469659668,"alignedESR":0.003470446177333087,"shiftedESR":0.3794444289424102,"heldOutAlignedESR":0.003910044437507093,"heldOutDeltaDb":-0.028259388275761674}
+level refined (113 points) {"cut":1425.7477441054941,"res":0.6470703125,"absoluteLevelErrorDb":0.00029992884485126705,"alignedESR":0.0021597215331673435,"shiftedESR":0.3930412356459037,"heldOutAlignedESR":0.0024340161572685946,"heldOutDeltaDb":-0.01215255663144742}
+misaligned coarse {"cut":1000,"res":0.65,"absoluteLevelErrorDb":1.3681991128154785,"alignedESR":0.2892038334762951,"shiftedESR":0.17674702671168313,"heldOutAlignedESR":0.316966328565834,"heldOutDeltaDb":-1.7543790617589612}
+misaligned refined (113 points) {"cut":1084.6183622133092,"res":0.714453125,"absoluteLevelErrorDb":0.5334142300617352,"alignedESR":0.20629735992434706,"shiftedESR":0.152625664399969,"heldOutAlignedESR":0.23012441559429045,"heldOutDeltaDb":-0.773169353429603}
+esr coarse {"cut":1414.213562373095,"res":0.65,"absoluteLevelErrorDb":0.012026559469659668,"alignedESR":0.003470446177333087,"shiftedESR":0.3794444289424102,"heldOutAlignedESR":0.003910044437507093,"heldOutDeltaDb":-0.028259388275761674}
+esr refined (113 points) {"cut":1470.8403142375553,"res":0.6294921875,"absoluteLevelErrorDb":0.0012891007297866745,"alignedESR":8.40892352332722e-7,"shiftedESR":0.44449211241740627,"heldOutAlignedESR":9.492496727298351e-7,"heldOutDeltaDb":-0.0011725778579724767}
+{
+  candidateCount: 213,
+  renders: 222,
+  targetControls: { cut: 1470, res: 0.63 }
+}
+synth a886a45979d025cc0eca255c141f3bfd961447b676a90a5db293907699535022
+resources [ [ 10, 5, 76 ], [ 10, 5, 70 ] ]
+device {
+  samples: 1048,
+  values: [ 0, 1, 1, 0, 0.3799999952316284, 0.5010000467300415, 0, 0 ],
+  worst: 4.673004150301807e-8
+}
+project {
+  samples: 1048,
+  values: [ 0, 1, 1, 0, 0.3799999952316284, 0.5010000467300415, 0, 0 ],
+  worst: 4.673004150301807e-8
+}
+binary, B=1 {
+  expected: [
+    0, 0, 1, 1,
+    0, 1, 1, 1
+  ],
+  observed: [
+    0, 0, 1, 1,
+    0, 1, 1, 1
+  ]
+}

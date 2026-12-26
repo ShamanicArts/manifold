@@ -1,0 +1,21 @@
+rate=96000, callback=128, maximum actual IR frames=65536
+two maximum true stereo nodes, stagger=false, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=123.547 p95=438.113 p99=8685.083 max=16244.023 above_128_frame_budget=38 checksum=0.4248315
+even, n=512, microseconds p50=116.697 p95=438.113 p99=8328.904 max=15630.305 above_128_frame_budget=18 checksum=0.4248315
+odd, n=512, microseconds p50=125.880 p95=443.611 p99=8826.767 max=16244.023 above_128_frame_budget=20 checksum=0.4248315
+two maximum true stereo nodes, stagger=true, additional live heap bytes=19082576, allocation or free events in audio=0
+pair, n=1024, microseconds p50=122.034 p95=212.872 p99=3004.803 max=8322.404 above_128_frame_budget=13 checksum=0.4252200
+even, n=512, microseconds p50=122.165 p95=204.629 p99=352.113 max=8322.404 above_128_frame_budget=4 checksum=0.4252200
+odd, n=512, microseconds p50=121.964 p95=225.020 p99=3945.366 max=4205.008 above_128_frame_budget=9 checksum=0.4252200
+active swap on FFT boundary, n=128, microseconds p50=106.191 p95=279.804 p99=5105.049 max=7951.814 above_128_frame_budget=5 checksum=0.1568442
+steady FFT boundary, n=128, microseconds p50=62.364 p95=107.652 p99=168.685 max=228.976 above_128_frame_budget=0 checksum=0.1568442
+old echo frame 4072, oracle=0.12981604, drained=0.12981604, hard replacement=0.00000000, maximum overlap error=0.000000005
+Analytical only. Four routes, 576000 frames, direct head 256, host callback 128.
+offsets [0, 0, 0] spread False collisions {3: 1, 0: 16, 1: 12, 2: 3} peak FFT butterflies 133632 peak complex products 2309824 total complex products 2885524 immutable tail bytes 18478592
+offsets [0, 128, 384] spread False collisions {1: 21, 0: 11} peak FFT butterflies 106496 peak complex products 2179604 total complex products 2885524 immutable tail bytes 18478592
+offsets [0, 128, 384] spread True collisions {1: 21, 0: 11} peak FFT butterflies 106496 peak complex products 112732 total complex products 2885524 immutable tail bytes 18478592
+{"ir":[0,1],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,1,0,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,0,1,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[0,0],"frames":1,"diff":4.76837158203125e-7,"error":0}
+{"ir":[1,1],"frames":1,"diff":4.76837158203125e-7,"error":0}
