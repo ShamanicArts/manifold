@@ -254,6 +254,7 @@ impl Chorus {
                         *total += sample;
                     }
                 }
+                #[allow(clippy::needless_range_loop)] // Blood-lowered phase-advance loop
                 for voice in 2..voices {
                     let phase = self.phase[channel][voice];
                     self.phase[channel][voice] = wrap_unit_f32(phase + advance);
@@ -277,6 +278,7 @@ impl Chorus {
                     }
                 }
                 let mut extra_sum = [0.0; CHUNK];
+                #[allow(clippy::needless_range_loop)] // Blood-lowered phase-advance loop
                 for voice in 2..voices {
                     let phase = self.phase[channel][voice];
                     let next = wrap_unit_f32(phase + advance);
