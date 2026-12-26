@@ -3,6 +3,16 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.63] - 2026-12-26
+
+> JS/JSR: `0.2.63` · Rust crates: `0.2.62` (JS/CLI release)
+
+### Fixed
+
+- **browser:** forward setQualityMode, getQualityReport, and resetCpuTelemetry on startInstrument/startEffect (PC-064b) ([`98949dcd`](https://github.com/ShamanicArts/manifold/commit/98949dcd7d564c9bdd87f590f2ad334c6abc8de7))
+
+**Full Changelog:** [`v0.2.62...v0.2.63`](https://github.com/ShamanicArts/manifold/compare/v0.2.62...v0.2.63)
+
 ## [v0.2.62] - 2026-12-25
 
 > JS/JSR: `0.2.62` · Rust crates: `0.2.62` (lockstep Rust crates + JSR)
