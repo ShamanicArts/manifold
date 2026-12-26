@@ -185,8 +185,13 @@ impl NativeProject {
                 "resourcePool",
                 "resource_pool",
                 "modulation",
+                "morphSites",
             ],
         )?;
+        let morph_sites = match doc.get("morphSites") {
+            Some(raw_sites) => parse_morph_sites(raw_sites)?,
+            None => Vec::new(),
+        };
         if let Some(sv) = doc.get("stateVersion") {
             let version = sv.as_u64().ok_or(ProjectError::Invalid("stateVersion"))?;
             if version == 0 || version > 1 {
@@ -217,6 +222,8 @@ impl NativeProject {
                         "schema_version",
                         "switches",
                         "resources",
+                        "morphSites",
+                        "sites",
                     ],
                 )?;
                 let name = required(entry, "name")
@@ -298,7 +305,18 @@ impl NativeProject {
                 } else {
                     false
                 };
-                let has_v2_fields = has_mod_routes || !switches.is_empty() || !resources.is_empty();
+                if entry.contains_key("morphSites") && entry.contains_key("sites") {
+                    return Err(ProjectError::Invalid("preset morphSites"));
+                }
+                let preset_morph_sites =
+                    match entry.get("morphSites").or_else(|| entry.get("sites")) {
+                        Some(raw_sites) => parse_morph_sites(raw_sites)?,
+                        None => Vec::new(),
+                    };
+                let has_v2_fields = has_mod_routes
+                    || !switches.is_empty()
+                    || !resources.is_empty()
+                    || !preset_morph_sites.is_empty();
                 let schema_version = explicit_version.unwrap_or(if has_v2_fields {
                     super::PRESET_SCHEMA_VERSION_V2
                 } else {
@@ -311,6 +329,7 @@ impl NativeProject {
                     mod_routes: Vec::new(),
                     switches,
                     resources,
+                    morph_sites: preset_morph_sites,
                 });
             }
         }
@@ -1538,8 +1557,40 @@ impl NativeProject {
             preset_mod_routes,
             preset_mod_route_specs,
             resource_pool,
+            morph_sites,
         })
     }
+}
+
+pub(super) fn parse_morph_sites(raw: &Value) -> Result<Vec<super::MorphSiteLayout>, ProjectError> {
+    let entries = raw.as_array().ok_or(ProjectError::Invalid("morphSites"))?;
+    if entries.len() > crate::voronoi::MAX_VORONOI_SITES {
+        return Err(ProjectError::Invalid("morphSites count"));
+    }
+    let mut sites = Vec::with_capacity(entries.len());
+    for item in entries {
+        let map = object(item, &["id", "x", "y", "presetName"], &[])?;
+        let id = required(map, "id")
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(ProjectError::Invalid("morphSite id"))?;
+        let x = float(required(map, "x"), 0.0, 1.0)?;
+        let y = float(required(map, "y"), 0.0, 1.0)?;
+        let preset_name = required(map, "presetName")
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(ProjectError::Invalid("morphSite presetName"))?;
+        sites.push(super::MorphSiteLayout {
+            id: id.to_owned(),
+            x,
+            y,
+            preset_name: preset_name.to_owned(),
+        });
+    }
+    super::validate_morph_site_layouts(&sites)?;
+    Ok(sites)
 }
 
 fn parse_mod_route_spec(

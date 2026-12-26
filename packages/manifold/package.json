@@ -113,6 +113,10 @@
       "types": "./patch-morph.d.ts",
       "default": "./patch-morph.js"
     },
+    "./voronoi-morph": {
+      "types": "./voronoi-morph.d.ts",
+      "default": "./voronoi-morph.js"
+    },
     "./ui-perception": {
       "types": "./ui-perception.d.ts",
       "default": "./ui-perception.js"
@@ -298,6 +302,8 @@
     "preset-v2.d.ts",
     "patch-morph.js",
     "patch-morph.d.ts",
+    "voronoi-morph.js",
+    "voronoi-morph.d.ts",
     "primitives.js",
     "primitives.d.ts",
     "project-source.js",

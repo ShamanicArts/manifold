@@ -8,6 +8,12 @@ import {
   sineBank,
   temporalResynth,
 } from './primitives.js';
+import {
+  createVoronoiField,
+  MAX_VORONOI_SITES,
+  normalizeQualityTier,
+  QUALITY_TIER,
+} from './voronoi-morph.js';
 
 const DEFAULT_HYSTERESIS_LOW = 0.45;
 const DEFAULT_HYSTERESIS_HIGH = 0.55;
@@ -141,7 +147,16 @@ function computeCornerWeights(mode, x, y) {
   return [ix * iy, x * iy, ix * y, x * y];
 }
 
-function resolveDiscreteSwitch(key, cornerList, weights, latchedState, hystLow, hystHigh, commit) {
+function resolveDiscreteSwitch(
+  key,
+  cornerList,
+  weights,
+  latchedState,
+  hystLow,
+  hystHigh,
+  commit,
+  mode,
+) {
   const weightByVal = new Map();
   for (let i = 0; i < cornerList.length; i++) {
     const corner = cornerList[i];
@@ -166,7 +181,7 @@ function resolveDiscreteSwitch(key, cornerList, weights, latchedState, hystLow, 
   let current = latchedState.has(key) ? latchedState.get(key) : undefined;
 
   if (current === undefined || !weightByVal.has(current)) {
-    // Initialize latch to the highest-weight value (breaking ties in corner order).
+    // Initialize latch to the highest-weight value (breaking ties in corner/site order).
     let bestVal = distinct[0];
     let bestW = -1;
     for (const [val, w] of weightByVal.entries()) {
@@ -177,6 +192,21 @@ function resolveDiscreteSwitch(key, cornerList, weights, latchedState, hystLow, 
     }
     if (commit) latchedState.set(key, bestVal);
     return bestVal;
+  }
+
+  // N-site Voronoi mode: switch dominant winner only when weight >= hystHigh (default 0.55).
+  if (mode === 'voronoi') {
+    let bestVal = current;
+    let bestW = weightByVal.get(current) ?? 0;
+    for (const [val, w] of weightByVal.entries()) {
+      if (w > bestW) {
+        bestW = w;
+        bestVal = val;
+      }
+    }
+    const next = bestVal !== current && bestW >= hystHigh ? bestVal : current;
+    if (commit) latchedState.set(key, next);
+    return next;
   }
 
   // Binary 2-value switch: exact low/high deadband hysteresis (default 0.45 / 0.55).
@@ -218,7 +248,8 @@ function resolveDiscreteSwitch(key, cornerList, weights, latchedState, hystLow, 
  *
  * Smoothly interpolates continuous controls (respecting `scale: 'log'`),
  * matched & unmatched `modRoutes`, and applies deadband hysteresis (`0.45 / 0.55`)
- * to discrete switches across 1D (`{ a, b }`) or 2D XY (`{ a, b, c, d }`) corners.
+ * to discrete switches across 1D (`{ a, b }`), 2D XY (`{ a, b, c, d }`), or
+ * N-site (`2..16`) Voronoi / Sibson natural neighbor morph layouts (`sites`).
  */
 export function createPatchMorpher(targetOrOptions, maybeOptions) {
   let target = targetOrOptions;
@@ -229,7 +260,9 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
     typeof targetOrOptions.setControls !== 'function' &&
     typeof targetOrOptions.setControl !== 'function' &&
     ('corners' in targetOrOptions ||
+      'sites' in targetOrOptions ||
       'a' in targetOrOptions ||
+      'qualityTier' in targetOrOptions ||
       'smoothingMs' in targetOrOptions ||
       'hysteresisLow' in targetOrOptions)
   ) {
@@ -267,6 +300,15 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
 
   let mode = '1d';
   let cornerList = [];
+  let voronoiSites = [];
+  const voronoiField = createVoronoiField();
+  let explicitQualityTier =
+    options.qualityTier !== undefined && options.qualityTier !== null
+      ? normalizeQualityTier(options.qualityTier)
+      : null;
+  let smoothedWeights = [];
+  let smoothedActiveMask = 0;
+  let smoothedPrunedMask = 0;
   let continuousKeys = [];
   let switchKeys = [];
   let routeKeys = [];
@@ -279,6 +321,95 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
   let lastRafMs = null;
   const latchedSwitches = new Map();
   const activeRouteIds = new Set();
+
+  function is2DMode() {
+    return mode === '2d' || mode === 'voronoi';
+  }
+
+  function resolveEffectiveQualityTier() {
+    if (explicitQualityTier !== null) {
+      return explicitQualityTier;
+    }
+    const reported =
+      typeof target?.getQualityReport === 'function'
+        ? target.getQualityReport()?.effectiveTier
+        : typeof target?.getQualityTier === 'function'
+          ? target.getQualityTier()
+          : QUALITY_TIER.STUDIO;
+    return normalizeQualityTier(reported);
+  }
+
+  function snapVoronoiWeights(x, y) {
+    const tier = resolveEffectiveQualityTier();
+    const { pruned } = voronoiField.evaluateWithRaw(x, y, tier);
+    smoothedWeights = Array.from(pruned.weights);
+    smoothedActiveMask = pruned.activeMask;
+    smoothedPrunedMask = pruned.prunedMask;
+  }
+
+  function advanceVoronoiWeights(x, y, dtMs) {
+    const tier = resolveEffectiveQualityTier();
+    const { raw, pruned } = voronoiField.evaluateWithRaw(x, y, tier);
+    const n = pruned.weights.length;
+    if (smoothingMs <= 0 || smoothedWeights.length !== n) {
+      smoothedWeights = Array.from(pruned.weights);
+      smoothedActiveMask = pruned.activeMask;
+      smoothedPrunedMask = pruned.prunedMask;
+      return;
+    }
+    if (dtMs <= 0) {
+      return;
+    }
+    const alpha = 1 - Math.exp(-dtMs / smoothingMs);
+    let sum = 0;
+    const next = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const tw = pruned.weights[i];
+      let sw = smoothedWeights[i] + (tw - smoothedWeights[i]) * alpha;
+      if (Math.abs(tw - sw) <= SETTLE_EPSILON) {
+        sw = tw;
+      }
+      if (sw < 0) sw = 0;
+      next[i] = sw;
+      sum += sw;
+    }
+    let activeMask = 0;
+    let prunedMask = 0;
+    if (sum > 1e-12) {
+      const invSum = 1 / sum;
+      for (let i = 0; i < n; i++) {
+        const w = next[i] > 0 ? next[i] * invSum : 0;
+        next[i] = w;
+        if (w > 0) {
+          activeMask |= 1 << i;
+        } else if (raw.weights[i] > 0) {
+          prunedMask |= 1 << i;
+        }
+      }
+    }
+    smoothedWeights = next;
+    smoothedActiveMask = activeMask >>> 0;
+    smoothedPrunedMask = prunedMask >>> 0;
+  }
+
+  function isVoronoiSettled() {
+    if (mode !== 'voronoi') return true;
+    const tier = resolveEffectiveQualityTier();
+    const targetRes = voronoiField.evaluate(targetX, targetY, tier);
+    if (smoothedWeights.length !== targetRes.weights.length) return false;
+    for (let i = 0; i < targetRes.weights.length; i++) {
+      if (Math.abs(targetRes.weights[i] - smoothedWeights[i]) > SETTLE_EPSILON) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isSettled() {
+    const effTargetY = is2DMode() ? targetY : 0;
+    const posSettled = Math.hypot(targetX - currentX, effTargetY - currentY) <= SETTLE_EPSILON;
+    return posSettled && isVoronoiSettled();
+  }
 
   function rebuildSchema() {
     const contSet = new Set();
@@ -310,6 +441,229 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
     }
   }
 
+  function resolveSiteEntry(site, index, list) {
+    if (!isPlainObject(site)) {
+      throw new TypeError(`Voronoi site[${index}] must be an object { id, x, y, preset }`);
+    }
+    const id = typeof site.id === 'string' && site.id.trim() ? site.id.trim() : '';
+    if (!id) {
+      throw new TypeError(`Voronoi site[${index}] requires a non-empty string id`);
+    }
+    const x = Number(site.x);
+    const y = Number(site.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new RangeError(`Voronoi site "${id}" requires finite coordinates`);
+    }
+    const presetInput = site.preset ?? site.presetName;
+    const resolvedPreset = resolveCornerPreset(presetInput, list, controlsMeta);
+    if (!resolvedPreset) {
+      throw new TypeError(`Voronoi site "${id}" requires a preset`);
+    }
+    return {
+      id,
+      x: clamp01(x),
+      y: clamp01(y),
+      preset: resolvedPreset,
+    };
+  }
+
+  function syncVoronoiFromEntries(entries, preserveSmoothedIds) {
+    mode = 'voronoi';
+    voronoiSites = entries;
+    cornerList = entries.map((e) => e.preset);
+    voronoiField.setSites(entries.map((e) => ({ id: e.id, x: e.x, y: e.y })));
+    rebuildSchema();
+
+    if (preserveSmoothedIds && smoothingMs > 0) {
+      const prevMap = preserveSmoothedIds;
+      const next = entries.map((e) => prevMap.get(e.id) ?? 0);
+      let sum = 0;
+      for (const w of next) sum += w;
+      if (sum > 1e-9) {
+        const inv = 1 / sum;
+        const { raw } = voronoiField.evaluateWithRaw(
+          currentX,
+          currentY,
+          resolveEffectiveQualityTier(),
+        );
+        let activeMask = 0;
+        let prunedMask = 0;
+        for (let i = 0; i < next.length; i++) {
+          next[i] *= inv;
+          if (next[i] > 0) activeMask |= 1 << i;
+          else if (raw.weights[i] > 0) prunedMask |= 1 << i;
+        }
+        smoothedWeights = next;
+        smoothedActiveMask = activeMask >>> 0;
+        smoothedPrunedMask = prunedMask >>> 0;
+      } else {
+        snapVoronoiWeights(currentX, currentY);
+      }
+      scheduleRaf();
+    } else {
+      snapVoronoiWeights(currentX, currentY);
+    }
+  }
+
+  function setSites(sites) {
+    if (!Array.isArray(sites) || sites.length < 1 || sites.length > MAX_VORONOI_SITES) {
+      throw new RangeError(
+        `setSites expects 1..${MAX_VORONOI_SITES} sites (got ${Array.isArray(sites) ? sites.length : typeof sites})`,
+      );
+    }
+    const list = presetsSource();
+    const seen = new Set();
+    const entries = [];
+    for (let i = 0; i < sites.length; i++) {
+      const entry = resolveSiteEntry(sites[i], i, list);
+      if (seen.has(entry.id)) {
+        throw new RangeError(`Duplicate Voronoi site id "${entry.id}"`);
+      }
+      seen.add(entry.id);
+      entries.push(entry);
+    }
+    latchedSwitches.clear();
+    syncVoronoiFromEntries(entries, null);
+    computeSnapshot(currentX, currentY, true, false);
+    return morpher;
+  }
+
+  function addSite(site) {
+    if (mode !== 'voronoi' && cornerList.length > 0) {
+      throw new Error(
+        'addSite requires Voronoi mode (initialize with sites or call setSites first)',
+      );
+    }
+    if (voronoiSites.length >= MAX_VORONOI_SITES) {
+      throw new RangeError(`Cannot add more than ${MAX_VORONOI_SITES} Voronoi sites`);
+    }
+    const list = presetsSource();
+    const entry = resolveSiteEntry(site, voronoiSites.length, list);
+    if (voronoiSites.some((s) => s.id === entry.id)) {
+      throw new RangeError(`Duplicate Voronoi site id "${entry.id}"`);
+    }
+    const prevMap = new Map();
+    for (let i = 0; i < voronoiSites.length; i++) {
+      prevMap.set(voronoiSites[i].id, smoothedWeights[i] ?? 0);
+    }
+    syncVoronoiFromEntries([...voronoiSites, entry], prevMap);
+    const snap = computeSnapshot(currentX, currentY, true, false);
+    if (smoothingMs <= 0 && autoApply && isLiveTargetReady()) {
+      void applySnapshot(snap);
+    }
+    return morpher;
+  }
+
+  function moveSite(id, x, y) {
+    if (mode !== 'voronoi') {
+      throw new Error('moveSite requires Voronoi mode');
+    }
+    const idx = voronoiSites.findIndex((s) => s.id === id);
+    if (idx < 0) {
+      throw new RangeError(`Unknown Voronoi site id "${id}"`);
+    }
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+      throw new RangeError(`moveSite("${id}") requires finite coordinates`);
+    }
+    voronoiSites = voronoiSites.map((s, i) =>
+      i === idx ? { ...s, x: clamp01(nx), y: clamp01(ny) } : s,
+    );
+    voronoiField.moveSite(id, nx, ny);
+    if (smoothingMs <= 0) {
+      snapVoronoiWeights(currentX, currentY);
+      const snap = computeSnapshot(currentX, currentY, true, false);
+      if (autoApply && isLiveTargetReady()) {
+        void applySnapshot(snap);
+      }
+    } else {
+      scheduleRaf();
+    }
+    return morpher;
+  }
+
+  function removeSite(id) {
+    if (mode !== 'voronoi') {
+      throw new Error('removeSite requires Voronoi mode');
+    }
+    const idx = voronoiSites.findIndex((s) => s.id === id);
+    if (idx < 0) {
+      throw new RangeError(`Unknown Voronoi site id "${id}"`);
+    }
+    if (voronoiSites.length <= 1) {
+      throw new RangeError('Cannot remove the last remaining Voronoi site');
+    }
+    const prevMap = new Map();
+    for (let i = 0; i < voronoiSites.length; i++) {
+      prevMap.set(voronoiSites[i].id, smoothedWeights[i] ?? 0);
+    }
+    const remaining = voronoiSites.filter((_, i) => i !== idx);
+    syncVoronoiFromEntries(remaining, prevMap);
+    const snap = computeSnapshot(currentX, currentY, true, false);
+    if (smoothingMs <= 0 && autoApply && isLiveTargetReady()) {
+      void applySnapshot(snap);
+    }
+    return morpher;
+  }
+
+  function getSites() {
+    if (mode !== 'voronoi') return Object.freeze([]);
+    return Object.freeze(
+      voronoiSites.map((s) =>
+        Object.freeze({
+          id: s.id,
+          x: s.x,
+          y: s.y,
+          presetName: s.preset.name,
+        }),
+      ),
+    );
+  }
+
+  function getSiteWeights() {
+    if (mode === 'voronoi') {
+      return Object.freeze({
+        weights: Object.freeze(Array.from(smoothedWeights)),
+        siteIds: Object.freeze(voronoiSites.map((s) => s.id)),
+        activeMask: smoothedActiveMask,
+        prunedMask: smoothedPrunedMask,
+      });
+    }
+    const weights = computeCornerWeights(mode, currentX, mode === '2d' ? currentY : 0);
+    const ids = mode === '2d' ? ['a', 'b', 'c', 'd'] : ['a', 'b'];
+    let activeMask = 0;
+    for (let i = 0; i < weights.length; i++) {
+      if (weights[i] > 0) activeMask |= 1 << i;
+    }
+    return Object.freeze({
+      weights: Object.freeze(weights),
+      siteIds: Object.freeze(ids),
+      activeMask: activeMask >>> 0,
+      prunedMask: 0,
+    });
+  }
+
+  function setQualityTier(tier) {
+    if (tier === null || tier === undefined) {
+      explicitQualityTier = null;
+    } else {
+      explicitQualityTier = normalizeQualityTier(tier);
+    }
+    if (mode === 'voronoi') {
+      if (smoothingMs <= 0) {
+        snapVoronoiWeights(currentX, currentY);
+        const snap = computeSnapshot(currentX, currentY, true, false);
+        if (autoApply && isLiveTargetReady()) {
+          void applySnapshot(snap);
+        }
+      } else {
+        scheduleRaf();
+      }
+    }
+    return morpher;
+  }
+
   function setCorners(corners) {
     if (!isPlainObject(corners)) {
       throw new TypeError('setCorners expects { a, b } or { a, b, c, d }');
@@ -325,6 +679,10 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
     if (hasC !== hasD) {
       throw new TypeError('2D XY morphing requires all four corners { a, b, c, d }');
     }
+    voronoiSites = [];
+    smoothedWeights = [];
+    smoothedActiveMask = 0;
+    smoothedPrunedMask = 0;
     if (hasC && hasD) {
       const c = resolveCornerPreset(corners.c, list, controlsMeta);
       const d = resolveCornerPreset(corners.d, list, controlsMeta);
@@ -337,14 +695,36 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
     latchedSwitches.clear();
     rebuildSchema();
     // Seed initial latches at current position without firing host I/O yet.
-    computeSnapshot(currentX, currentY, true);
+    computeSnapshot(currentX, currentY, true, false);
     return morpher;
   }
 
-  function computeSnapshot(x, y, commitHysteresis) {
+  function computeSnapshot(x, y, commitHysteresis, explicitCoords) {
     const cx = clamp01(x);
-    const cy = mode === '2d' ? clamp01(y) : 0;
-    const weights = computeCornerWeights(mode, cx, cy);
+    const cy = is2DMode() ? clamp01(y) : 0;
+    let weights;
+    let activeMask = 0;
+    let prunedMask = 0;
+    const qualityTier = resolveEffectiveQualityTier();
+
+    if (mode === 'voronoi') {
+      if (explicitCoords) {
+        const res = voronoiField.evaluate(cx, cy, qualityTier);
+        weights = res.weights;
+        activeMask = res.activeMask;
+        prunedMask = res.prunedMask;
+      } else {
+        weights = smoothedWeights;
+        activeMask = smoothedActiveMask;
+        prunedMask = smoothedPrunedMask;
+      }
+    } else {
+      weights = computeCornerWeights(mode, cx, cy);
+      for (let i = 0; i < weights.length; i++) {
+        if (weights[i] > 0) activeMask |= 1 << i;
+      }
+    }
+
     const values = {};
     const switches = {};
     const modRoutes = [];
@@ -392,6 +772,7 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
         hysteresisLow,
         hysteresisHigh,
         commitHysteresis,
+        mode,
       );
       if (resolved !== undefined) {
         switches[key] = resolved;
@@ -448,17 +829,23 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
       );
     }
 
-    const settled =
-      Math.hypot(targetX - currentX, (mode === '2d' ? targetY : 0) - currentY) <= SETTLE_EPSILON;
-
     return Object.freeze({
       x: cx,
       y: cy,
       mode,
-      settled,
+      settled: isSettled(),
       values: Object.freeze(values),
       switches: Object.freeze(switches),
       modRoutes: Object.freeze(modRoutes),
+      ...(mode === 'voronoi'
+        ? {
+            weights: Object.freeze(Array.from(weights)),
+            siteIds: Object.freeze(voronoiSites.map((s) => s.id)),
+            activeMask: activeMask >>> 0,
+            prunedMask: prunedMask >>> 0,
+            qualityTier,
+          }
+        : {}),
     });
   }
 
@@ -519,12 +906,12 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
   }
 
   function step(dtMs) {
-    if (disposed) return computeSnapshot(currentX, currentY, false);
+    if (disposed) return computeSnapshot(currentX, currentY, false, false);
     const dt = Number(dtMs);
     if (!Number.isFinite(dt) || dt < 0) {
       throw new RangeError(`step(dtMs) expects a finite non-negative number (got ${dtMs})`);
     }
-    const effTargetY = mode === '2d' ? targetY : 0;
+    const effTargetY = is2DMode() ? targetY : 0;
     if (smoothingMs <= 0) {
       currentX = targetX;
       currentY = effTargetY;
@@ -537,7 +924,10 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
         currentY = effTargetY;
       }
     }
-    const snap = computeSnapshot(currentX, currentY, true);
+    if (mode === 'voronoi') {
+      advanceVoronoiWeights(currentX, currentY, dt);
+    }
+    const snap = computeSnapshot(currentX, currentY, true, false);
     if (autoApply && isLiveTargetReady()) {
       void applySnapshot(snap);
     }
@@ -545,48 +935,57 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
   }
 
   function setMorphXY(x, y = 0) {
-    if (disposed) return computeSnapshot(currentX, currentY, false);
+    if (disposed) return computeSnapshot(currentX, currentY, false, false);
     targetX = clamp01(x);
-    targetY = mode === '2d' ? clamp01(y) : 0;
+    targetY = is2DMode() ? clamp01(y) : 0;
     if (smoothingMs <= 0) {
       currentX = targetX;
       currentY = targetY;
-      const snap = computeSnapshot(currentX, currentY, true);
+      if (mode === 'voronoi') {
+        snapVoronoiWeights(currentX, currentY);
+      }
+      const snap = computeSnapshot(currentX, currentY, true, false);
       if (autoApply && isLiveTargetReady()) {
         void applySnapshot(snap);
       }
       return snap;
     }
     scheduleRaf();
-    return computeSnapshot(currentX, currentY, false);
+    return computeSnapshot(currentX, currentY, false, false);
   }
 
   function setMorph(t) {
-    return setMorphXY(t, mode === '2d' ? targetY : 0);
+    return setMorphXY(t, is2DMode() ? targetY : 0);
   }
 
   function getPosition() {
-    const effTargetY = mode === '2d' ? targetY : 0;
+    const effTargetY = is2DMode() ? targetY : 0;
     return Object.freeze({
       x: currentX,
       y: currentY,
       targetX,
       targetY: effTargetY,
       mode,
-      settled: Math.hypot(targetX - currentX, effTargetY - currentY) <= SETTLE_EPSILON,
+      settled: isSettled(),
     });
   }
 
   function evaluate(x, y) {
     if (x === undefined && y === undefined) {
-      return computeSnapshot(currentX, currentY, false);
+      if (mode === 'voronoi' && smoothingMs <= 0) {
+        snapVoronoiWeights(currentX, currentY);
+      }
+      return computeSnapshot(currentX, currentY, false, false);
     }
-    return computeSnapshot(x ?? currentX, y ?? (mode === '2d' ? currentY : 0), false);
+    return computeSnapshot(x ?? currentX, y ?? (is2DMode() ? currentY : 0), false, true);
   }
 
   async function apply() {
-    if (disposed) return computeSnapshot(currentX, currentY, false);
-    const snap = computeSnapshot(currentX, currentY, true);
+    if (disposed) return computeSnapshot(currentX, currentY, false, false);
+    if (mode === 'voronoi' && smoothingMs <= 0) {
+      snapVoronoiWeights(currentX, currentY);
+    }
+    const snap = computeSnapshot(currentX, currentY, true, false);
     return applySnapshot(snap);
   }
 
@@ -598,6 +997,13 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
 
   const morpher = Object.freeze({
     setCorners,
+    setSites,
+    addSite,
+    moveSite,
+    removeSite,
+    getSites,
+    getSiteWeights,
+    setQualityTier,
     setMorph,
     setMorphXY,
     step,
@@ -607,7 +1013,9 @@ export function createPatchMorpher(targetOrOptions, maybeOptions) {
     dispose,
   });
 
-  if (options.corners) {
+  if (options.sites) {
+    setSites(options.sites);
+  } else if (options.corners) {
     setCorners(options.corners);
   } else if (options.a !== undefined && options.b !== undefined) {
     setCorners({

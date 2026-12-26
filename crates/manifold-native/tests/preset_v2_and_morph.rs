@@ -656,3 +656,510 @@ fn tier1_morph_2d_bilinear_xy_params_mod_routes_hysteresis_and_zero_rt_allocs() 
         }
     });
 }
+
+fn halton_sites(n: usize) -> Vec<(f32, f32)> {
+    // Deterministic Halton(2, 3) layout in [0.05, 0.95]^2 (shared 1:1 with JS parity test).
+    fn radical_inverse(mut idx: usize, base: usize) -> f64 {
+        let mut f = 1.0;
+        let mut r = 0.0;
+        let b = base as f64;
+        while idx > 0 {
+            f /= b;
+            r += f * (idx % base) as f64;
+            idx /= base;
+        }
+        r
+    }
+    (1..=n)
+        .map(|k| {
+            let x = (0.05 + 0.90 * radical_inverse(k, 2)) as f32;
+            let y = (0.05 + 0.90 * radical_inverse(k, 3)) as f32;
+            (x, y)
+        })
+        .collect()
+}
+
+#[test]
+fn pc065b_voronoi_sibson_exactness_sparsity_c1_smoothness_and_eco_pruning() {
+    use manifold_native::{QualityTier, VoronoiField, solve_sibson_weights};
+
+    // 1. N == 1 graceful fallback returns [1.0].
+    let single = solve_sibson_weights(&[(0.3, 0.7)], 0.9, 0.1, QualityTier::Studio);
+    assert_eq!(single.count, 1);
+    assert_eq!(single.weights[0], 1.0);
+    assert_eq!(single.active_mask, 1);
+    assert_eq!(single.pruned_mask, 0);
+
+    // 2. Across N = 2..=16: exact 1.0 at every site center, sum == 1.0 everywhere.
+    for n in [2usize, 3, 5, 8, 12, 16] {
+        let coords = halton_sites(n);
+        let field = VoronoiField::from_coords(&coords);
+        assert_eq!(field.count(), n);
+
+        // Exact 1.0 at every site center.
+        for (i, &(sx, sy)) in coords.iter().enumerate() {
+            let w = field.evaluate(sx, sy, QualityTier::Studio);
+            assert_eq!(w.count, n);
+            assert_eq!(w.active_mask, 1u16 << i);
+            assert_eq!(w.pruned_mask, 0);
+            for (j, &val) in w.as_slice().iter().enumerate() {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!(
+                    (val - expected).abs() < 1e-6,
+                    "N={n} center {i} weight[{j}]={val}, expected {expected}"
+                );
+            }
+        }
+
+        // Partition of unity across interior and boundary grid points.
+        for gx in 0..=8 {
+            for gy in 0..=8 {
+                let qx = gx as f32 / 8.0;
+                let qy = gy as f32 / 8.0;
+                for tier in [QualityTier::Studio, QualityTier::Live, QualityTier::Eco] {
+                    let w = field.evaluate(qx, qy, tier);
+                    let sum: f32 = w.as_slice().iter().sum();
+                    assert!(
+                        (sum - 1.0).abs() < 1e-5,
+                        "N={n} tier={tier:?} ({qx},{qy}) sum={sum}"
+                    );
+                    assert_eq!(w.active_mask & w.pruned_mask, 0);
+                    if tier == QualityTier::Eco {
+                        assert!(
+                            w.active_count() <= 2,
+                            "Eco must clamp active sites <= 2, got {}",
+                            w.active_count()
+                        );
+                        for &val in w.as_slice() {
+                            assert!(val == 0.0 || val >= 0.08 - 1e-6);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Sparsity on a 4x4 regular grid (16 sites): query in bottom-left quad ONLY touches
+    //    local Voronoi neighbors; far top-right sites must have strictly 0.0 weight.
+    let mut grid = Vec::with_capacity(16);
+    for row in 0..4 {
+        for col in 0..4 {
+            grid.push((0.125 + col as f32 * 0.25, 0.125 + row as f32 * 0.25));
+        }
+    }
+    let grid_field = VoronoiField::from_coords(&grid);
+    let corner_q = grid_field.evaluate(0.25, 0.25, QualityTier::Studio);
+    // Immediate 4 neighbors around (0.25, 0.25) are (0,0)=0, (1,0)=1, (0,1)=4, (1,1)=5.
+    for (idx, &w) in corner_q.as_slice().iter().enumerate() {
+        if matches!(idx, 0 | 1 | 4 | 5) {
+            assert!(
+                (w - 0.25).abs() < 1e-5,
+                "expected 0.25 at neighbor {idx}, got {w}"
+            );
+        } else {
+            assert_eq!(w, 0.0, "non-neighbor site {idx} must be strictly 0.0");
+        }
+    }
+    assert_eq!(
+        corner_q.active_mask,
+        (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5)
+    );
+
+    // 4. C1 smoothness across a Voronoi cell edge (no jumps, continuous first derivative).
+    //    Trajectory y = 0.37, x sweeps across bisector x = 0.50 between sites at (0.25,0.37) and (0.75,0.37)
+    //    with two flanking sites at (0.5, 0.1) and (0.5, 0.9).
+    let edge_field =
+        VoronoiField::from_coords(&[(0.25, 0.37), (0.75, 0.37), (0.50, 0.10), (0.50, 0.90)]);
+    let steps = 200usize;
+    let dx = 0.30 / steps as f32;
+    let mut w0_samples = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let qx = 0.35 + k as f32 * dx;
+        let w = edge_field.evaluate(qx, 0.37, QualityTier::Studio);
+        w0_samples.push(w.weights[0]);
+    }
+    let mut max_first_diff = 0.0f32;
+    let mut max_second_diff = 0.0f32;
+    for k in 1..w0_samples.len() {
+        max_first_diff = max_first_diff.max((w0_samples[k] - w0_samples[k - 1]).abs());
+    }
+    for k in 1..(w0_samples.len() - 1) {
+        let d2 = (w0_samples[k + 1] - 2.0 * w0_samples[k] + w0_samples[k - 1]).abs();
+        max_second_diff = max_second_diff.max(d2);
+    }
+    assert!(
+        max_first_diff < 0.01,
+        "expected no jump across Voronoi edge, max_first_diff={max_first_diff}"
+    );
+    assert!(
+        max_second_diff < 1e-4,
+        "expected C1 continuous derivative across Voronoi edge, max_second_diff={max_second_diff}"
+    );
+
+    // 5. Explicit Live (< 0.02) and Eco (top-2 & < 0.08) pruning checks.
+    //    Place 5 sites so query has one small tail weight in (0.001, 0.02) and one medium in (0.02, 0.08).
+    let prune_field = VoronoiField::from_coords(&[
+        (0.20, 0.50), // dominant left
+        (0.80, 0.50), // secondary right
+        (0.50, 0.10), // medium bottom
+        (0.50, 0.90), // medium top
+        (0.95, 0.95), // tiny far corner neighbor
+    ]);
+    // Query near (0.48, 0.52): 4 inner sites active (~0.25..0.30 each) + check far-tail site.
+    let q_studio = prune_field.evaluate(0.48, 0.52, QualityTier::Studio);
+    let q_eco = prune_field.evaluate(0.48, 0.52, QualityTier::Eco);
+    assert!(q_studio.active_count() >= 4);
+    assert_eq!(q_eco.active_count(), 2);
+    assert_eq!(
+        q_eco.pruned_count(),
+        q_studio.active_count() - q_eco.active_count()
+    );
+    let eco_sum: f32 = q_eco.as_slice().iter().sum();
+    assert!((eco_sum - 1.0).abs() < 1e-5);
+
+    // Query near (0.28, 0.50) where sites 2 & 3 have tiny tail weights < 0.02 -> Live prunes them!
+    let mut found_live_prune = false;
+    for step in 0..40 {
+        let qx = 0.21 + step as f32 * 0.01;
+        let s = prune_field.evaluate(qx, 0.50, QualityTier::Studio);
+        let l = prune_field.evaluate(qx, 0.50, QualityTier::Live);
+        if s.as_slice().iter().any(|&w| w > 0.0 && w < 0.02) {
+            found_live_prune = true;
+            assert!(l.pruned_mask != 0, "Live must record pruned_mask");
+            for &w in l.as_slice() {
+                assert!(w == 0.0 || w >= 0.02 - 1e-6);
+            }
+            let l_sum: f32 = l.as_slice().iter().sum();
+            assert!((l_sum - 1.0).abs() < 1e-5);
+            break;
+        }
+    }
+    assert!(
+        found_live_prune,
+        "expected a query point with tail weight in (0, 0.02) for Live pruning"
+    );
+
+    // 6. Cross-language 1:1 parity fixture (exact values matched in web/tests/pc065b-voronoi-morph.test.js).
+    let golden: &[(usize, QualityTier, u16, u16, &[f32])] = &[
+        (2, QualityTier::Studio, 3, 0, &[0.3540151, 0.6459849]),
+        (
+            3,
+            QualityTier::Studio,
+            7,
+            0,
+            &[0.2327495, 0.6862399, 0.0810106],
+        ),
+        (3, QualityTier::Eco, 3, 4, &[0.2532668, 0.7467332, 0.0]),
+        (
+            5,
+            QualityTier::Studio,
+            27,
+            0,
+            &[0.2207105, 0.4805142, 0.0, 0.0122145, 0.2865608],
+        ),
+        (
+            5,
+            QualityTier::Live,
+            19,
+            8,
+            &[0.2234397, 0.4864561, 0.0, 0.0, 0.2901043],
+        ),
+        (
+            5,
+            QualityTier::Eco,
+            18,
+            9,
+            &[0.0, 0.626424, 0.0, 0.0, 0.373576],
+        ),
+        (
+            8,
+            QualityTier::Studio,
+            91,
+            0,
+            &[
+                0.2206617, 0.4805726, 0.0, 0.012216, 0.2864835, 0.0, 0.0000661, 0.0,
+            ],
+        ),
+        (
+            8,
+            QualityTier::Live,
+            19,
+            72,
+            &[0.2234056, 0.4865485, 0.0, 0.0, 0.2900459, 0.0, 0.0, 0.0],
+        ),
+        (
+            8,
+            QualityTier::Eco,
+            18,
+            73,
+            &[0.0, 0.6265155, 0.0, 0.0, 0.3734845, 0.0, 0.0, 0.0],
+        ),
+        (
+            12,
+            QualityTier::Studio,
+            595,
+            0,
+            &[
+                0.1592306, 0.4451077, 0.0, 0.0, 0.3089103, 0.0, 0.0000713, 0.0, 0.0, 0.08668, 0.0,
+                0.0,
+            ],
+        ),
+        (
+            12,
+            QualityTier::Live,
+            531,
+            64,
+            &[
+                0.159242, 0.4451395, 0.0, 0.0, 0.3089323, 0.0, 0.0, 0.0, 0.0, 0.0866862, 0.0, 0.0,
+            ],
+        ),
+        (
+            12,
+            QualityTier::Eco,
+            18,
+            577,
+            &[
+                0.0, 0.5903145, 0.0, 0.0, 0.4096855, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ],
+        ),
+        (
+            16,
+            QualityTier::Studio,
+            12819,
+            0,
+            &[
+                0.0928165, 0.3504044, 0.0, 0.0, 0.0928852, 0.0, 0.0, 0.0, 0.0, 0.1163312, 0.0, 0.0,
+                0.1225452, 0.2250174, 0.0, 0.0,
+            ],
+        ),
+        (
+            16,
+            QualityTier::Eco,
+            8194,
+            4625,
+            &[
+                0.0, 0.6089523, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3910477,
+                0.0, 0.0,
+            ],
+        ),
+    ];
+    for &(n, tier, exp_active, exp_pruned, exp_weights) in golden {
+        let sites = halton_sites(n);
+        let got = solve_sibson_weights(&sites, 0.42, 0.61, tier);
+        assert_eq!(got.count, n);
+        assert_eq!(
+            got.active_mask, exp_active,
+            "N={n} tier={tier:?} active_mask mismatch"
+        );
+        assert_eq!(
+            got.pruned_mask, exp_pruned,
+            "N={n} tier={tier:?} pruned_mask mismatch"
+        );
+        for (i, (&actual, &expected)) in got.as_slice().iter().zip(exp_weights.iter()).enumerate() {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "N={n} tier={tier:?} w[{i}]={actual}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pc065b_native_processor_voronoi_morph_live_sites_eco_smoothing_hysteresis_and_zero_rt_allocs() {
+    use manifold_native::project::MorphSiteLayout;
+    use manifold_native::{MorphMode, MorphSnapshot, QualityMode, VoronoiSiteSnapshot};
+
+    let registry = official_registry();
+    let bytes = serde_json::to_vec(&synth_project_json()).expect("serialize base");
+    let mut project = NativeProject::parse_with_registry(&bytes, &registry).expect("parse base");
+
+    let mk_route = |slot: usize, amount: f32| ModRouteSpec {
+        slot,
+        active: true,
+        bypass: false,
+        bipolar: true,
+        stereo: false,
+        src_slot: 0,
+        dst_node: 6,
+        dst_param: 1,
+        amount,
+        power: 0.0,
+        scale: ModScale::Linear,
+        min: 20.0,
+        max: 20000.0,
+        aux_src_slot: None,
+        aux_amount: 1.0,
+    };
+
+    let site_specs = [
+        ("warm", 0.20f32, 0.20f32, 300.0, 0.20, 0.0, 0.10),
+        ("bright", 0.80, 0.20, 3300.0, 0.40, 1.0, 0.50),
+        ("glass", 0.20, 0.80, 1300.0, 0.70, 2.0, 0.30),
+        ("acid", 0.80, 0.80, 5300.0, 0.90, 3.0, 0.90),
+    ];
+
+    let mut layout = Vec::new();
+    for &(name, x, y, cutoff, gain, mode, mod_amt) in &site_specs {
+        let preset = ProjectPreset::new_v2(
+            name,
+            BTreeMap::from([
+                ("/filter/cutoff".to_owned(), cutoff),
+                ("/out/gain".to_owned(), gain),
+            ]),
+            BTreeMap::from([("/filter/mode".to_owned(), mode)]),
+            vec![mk_route(0, mod_amt)],
+            BTreeMap::new(),
+        );
+        project.add_preset(preset).unwrap();
+        layout.push(MorphSiteLayout::new(name, x, y, name));
+    }
+
+    // Persist document-level morphSites AND preset-level morphSites and verify JSON round-trip.
+    project.set_morph_sites(layout.clone()).unwrap();
+    let layout_preset = ProjectPreset::new_v2(
+        "Voronoi Scene",
+        BTreeMap::from([("/filter/cutoff".to_owned(), 1000.0)]),
+        BTreeMap::new(),
+        Vec::new(),
+        BTreeMap::new(),
+    )
+    .with_morph_sites(layout.clone());
+    project.add_preset(layout_preset).unwrap();
+
+    let serialized = project
+        .to_project_json()
+        .expect("serialize morphSites project");
+    let raw_json: serde_json::Value = serde_json::from_slice(&serialized).unwrap();
+    assert_eq!(raw_json["morphSites"].as_array().unwrap().len(), 4);
+    assert_eq!(raw_json["morphSites"][0]["presetName"], "warm");
+
+    let reloaded =
+        NativeProject::parse_with_registry(&serialized, &registry).expect("reparse morphSites");
+    assert_eq!(reloaded.morph_sites(), layout.as_slice());
+    assert_eq!(reloaded.presets()[4].morph_sites, layout);
+
+    let mut prepared = reloaded
+        .prepare_with_state_and_registry(48_000.0, 128, &registry)
+        .expect("prepare");
+    assert_eq!(prepared.morph_sites(), layout);
+
+    let reloaded =
+        NativeProject::parse_with_registry(&serialized, &registry).expect("reparse for morph");
+    let proc = &mut prepared.processor;
+    assert!(proc.set_morph_voronoi_from_project(&reloaded));
+    assert_eq!(proc.morph_bank().unwrap().mode(), MorphMode::Voronoi);
+    assert_eq!(proc.morph_bank().unwrap().site_count(), 4);
+
+    // 1. Exact site centers and midpoint interpolation (Studio tier, unsmoothed).
+    proc.set_quality_mode(QualityMode::Studio);
+    proc.set_morph_smoothing_ms(0.0);
+    assert!(proc.apply_morph_voronoi(0.20, 0.20));
+    assert!((proc.node_parameter_target(6, 1).unwrap() - 300.0).abs() < 1e-2);
+    assert_eq!(proc.node_parameter_target(6, 0), Some(0.0));
+    assert_eq!(proc.morph_site_weights().active_mask, 1 << 0);
+
+    // Center (0.5, 0.5) has equal 0.25 weights across all 4 symmetric sites.
+    assert!(proc.apply_morph_voronoi(0.50, 0.50));
+    let center_w = proc.morph_site_weights();
+    assert_eq!(center_w.active_count(), 4);
+    assert_eq!(center_w.pruned_mask, 0);
+    let expected_cutoff = 0.25 * (300.0 + 3300.0 + 1300.0 + 5300.0); // 2550.0
+    assert!((proc.node_parameter_target(6, 1).unwrap() - expected_cutoff).abs() < 1e-1);
+    let expected_mod = 0.25 * (0.10 + 0.50 + 0.30 + 0.90); // 0.45
+    assert!(
+        (proc.morph_bank().unwrap().mod_routes()[0].last_applied_depth - expected_mod).abs() < 1e-4
+    );
+
+    // 2. Discrete hysteresis: latched at 0.0 from (0.2, 0.2); at (0.5, 0.5) max weight is 0.25 < 0.55 so stays 0.0!
+    assert_eq!(proc.node_parameter_target(6, 0), Some(0.0));
+    // Move to site "acid" (0.8, 0.8) -> weight 1.0 >= 0.55 -> switches to 3.0!
+    assert!(proc.apply_morph_voronoi(0.80, 0.80));
+    assert_eq!(proc.node_parameter_target(6, 0), Some(3.0));
+    // Move back to center (0.5, 0.5) -> stays latched at 3.0!
+    assert!(proc.apply_morph_voronoi(0.50, 0.50));
+    assert_eq!(proc.node_parameter_target(6, 0), Some(3.0));
+
+    // 3. Morph-Aware Eco pruning with smooth weight transition on Studio -> Eco switch!
+    //    Start settled in Studio at (0.48, 0.49) where all 4 sites are active.
+    assert!(proc.snap_morph_voronoi(0.48, 0.49));
+    let studio_w = proc.morph_site_weights();
+    assert_eq!(studio_w.active_count(), 4);
+
+    proc.set_morph_smoothing_ms(20.0);
+    proc.set_quality_mode(QualityMode::Eco);
+    assert!(proc.apply_morph_voronoi(0.48, 0.49));
+    let after_one_block = proc.morph_site_weights();
+    // Pruned sites must ramp smoothly (NOT jump straight to 0 in 1 block)!
+    assert!(
+        after_one_block.active_count() > 2,
+        "expected smooth weight ramp on Studio -> Eco switch, got active_count={}",
+        after_one_block.active_count()
+    );
+    // Run enough blocks for exponential decay to converge cleanly to exact 0.0.
+    for _ in 0..120 {
+        assert!(proc.apply_morph_voronoi(0.48, 0.49));
+    }
+    let settled_eco = proc.morph_site_weights();
+    assert_eq!(settled_eco.active_count(), 2);
+    assert_eq!(settled_eco.pruned_count(), 2);
+    let eco_sum: f32 = settled_eco.as_slice().iter().sum();
+    assert!((eco_sum - 1.0).abs() < 1e-5);
+
+    // 4. Live addSite, in-place moveSite, and removeSite.
+    proc.set_quality_mode(QualityMode::Studio);
+    proc.set_morph_smoothing_ms(0.0);
+    let center_snap = MorphSnapshot::from_control_values(
+        BTreeMap::from([("/filter/cutoff".to_owned(), 7777.0)]),
+        vec![mk_route(0, 0.75)],
+    );
+    assert!(proc.add_morph_voronoi_site(
+        VoronoiSiteSnapshot::new("center", 0.50, 0.50, center_snap),
+        reloaded.parameter_endpoints(),
+    ));
+    assert_eq!(proc.morph_bank().unwrap().site_count(), 5);
+    assert!(proc.apply_morph_voronoi(0.50, 0.50));
+    assert!((proc.node_parameter_target(6, 1).unwrap() - 7777.0).abs() < 1e-1);
+
+    // Move "center" in place to (0.35, 0.35) -> (0.35, 0.35) now snaps to 7777 Hz!
+    assert!(proc.move_morph_voronoi_site("center", 0.35, 0.35));
+    assert!(proc.apply_morph_voronoi(0.35, 0.35));
+    assert!((proc.node_parameter_target(6, 1).unwrap() - 7777.0).abs() < 1e-1);
+
+    // Remove "center" -> back to 4 sites and (0.5, 0.5) returns to 2550 Hz.
+    assert!(proc.remove_morph_voronoi_site("center", reloaded.parameter_endpoints()));
+    assert_eq!(proc.morph_bank().unwrap().site_count(), 4);
+    assert!(proc.apply_morph_voronoi(0.50, 0.50));
+    assert!((proc.node_parameter_target(6, 1).unwrap() - expected_cutoff).abs() < 1e-1);
+
+    // 5. Prove ZERO heap allocations and ZERO deallocations during RT Voronoi morph,
+    //    in-place site move, quality-tier switching, and audio processing!
+    proc.set_morph_smoothing_ms(12.0);
+    let mut out_l = [0.0f32; 128];
+    let mut out_r = [0.0f32; 128];
+    callback_heap::measure(|| {
+        for step in 0..96 {
+            let mode = match step % 3 {
+                0 => QualityMode::Studio,
+                1 => QualityMode::Live,
+                _ => QualityMode::Eco,
+            };
+            proc.set_quality_mode(mode);
+            if step == 32 {
+                assert!(proc.move_morph_voronoi_site("bright", 0.75, 0.25));
+            }
+            let angle = step as f32 * 0.17;
+            let x = 0.5 + 0.45 * angle.cos();
+            let y = 0.5 + 0.45 * (angle * 1.3).sin();
+            assert!(proc.apply_morph_voronoi(x, y));
+            let w = proc.morph_site_weights();
+            assert_eq!(w.count, 4);
+            proc.process(AudioBlock {
+                main: None,
+                sidechain: None,
+                output: [&mut out_l, &mut out_r],
+                events: &[],
+            })
+            .unwrap();
+        }
+    });
+}

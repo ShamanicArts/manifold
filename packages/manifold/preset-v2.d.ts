@@ -61,6 +61,14 @@ export interface ResourcePool extends Iterable<readonly [string, ResourceEntry]>
   }): Record<string, SerializedResourceEntry>;
 }
 
+/** Persisted 2D Voronoi morph site layout entry (`{ id, x, y, presetName }`). */
+export interface MorphSiteLayout {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly presetName: string;
+}
+
 /** Discrete switch value accepted in `PresetV2.switches`. */
 export type PresetSwitchValue = number | boolean | string;
 
@@ -75,9 +83,11 @@ export interface PresetV2Input {
   readonly switches?: Readonly<Record<string, PresetSwitchValue>>;
   readonly resources?: Readonly<Record<string, ResourceEntryInput | string>>;
   readonly resourcePool?: ResourcePool | Readonly<Record<string, ResourceEntryInput>> | null;
+  readonly sites?: readonly MorphSiteLayout[];
+  readonly morphSites?: readonly MorphSiteLayout[];
 }
 
-/** Schema-version-2 preset record with optional switches, modRoutes, and digest-addressed resources. */
+/** Schema-version-2 preset record with optional switches, modRoutes, digest-addressed resources, and Voronoi morph sites. */
 export interface PresetV2 {
   readonly schemaVersion: 2;
   readonly name: string;
@@ -87,6 +97,7 @@ export interface PresetV2 {
   readonly switches?: Readonly<Record<string, number | string>>;
   readonly modRoutes?: readonly Readonly<Record<string, unknown>>[];
   readonly resources?: Readonly<Record<string, string>>;
+  readonly sites?: readonly MorphSiteLayout[];
   readonly resourcePool?: SerializedResourcePool;
 }
 
@@ -96,6 +107,7 @@ export interface ParsedPresetBank {
   readonly pool: ResourcePool;
   readonly resourcePool: SerializedResourcePool;
   readonly presets: readonly PresetV2[];
+  readonly sites?: readonly MorphSiteLayout[];
 }
 
 /** Legacy v1 preset record shape accepted by `serializePresetBank` / `parsePresetBank`. */
@@ -156,6 +168,7 @@ export function serializePresetBank(
   options?: {
     readonly pretty?: boolean;
     readonly encoding?: 'base64' | 'array';
+    readonly sites?: readonly MorphSiteLayout[];
   },
 ): string;
 

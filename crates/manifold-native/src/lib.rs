@@ -60,11 +60,12 @@ pub mod resource_budget;
 pub mod retirement_ring;
 pub mod track_freeze;
 pub mod visual_analysis;
+pub mod voronoi;
 
 pub use morph::{
     DEFAULT_MORPH_SMOOTHING_MS, MORPH_HYSTERESIS_HIGH, MORPH_HYSTERESIS_LOW, MorphBank,
     MorphCorners, MorphModRouteEntry, MorphMode, MorphParamEntry, MorphSnapshot,
-    compile_morph_bank,
+    VoronoiSiteSnapshot, compile_morph_bank,
 };
 pub use offline_bounce::{
     OfflineBounceConfig, OfflineBounceError, OfflineBounceReport, OfflineRenderer,
@@ -76,6 +77,11 @@ pub use retirement_ring::WaitFreeRetirementRing;
 pub use track_freeze::{
     FreezableTrack, FreezeCleanupPolicy, FreezeProvenance, FrozenProcessor, FrozenTrack,
     FrozenTrackArtifact, TrackFreezeError, TrackFreezeState, freeze_track,
+};
+pub use voronoi::{
+    MAX_VORONOI_SITES, VORONOI_DOMAIN_MAX, VORONOI_DOMAIN_MIN, VORONOI_ECO_MAX_ACTIVE,
+    VORONOI_ECO_PRUNE_THRESHOLD, VORONOI_LIVE_PRUNE_THRESHOLD, VORONOI_SITE_EPSILON, VoronoiField,
+    VoronoiSiteCoord, VoronoiWeights, apply_quality_pruning, solve_sibson_weights,
 };
 pub mod project;
 
@@ -802,6 +808,173 @@ impl NativeProcessor {
         let corners = morph::MorphCorners::Quad { a, b, c, d };
         self.set_morph_corners(&corners, project.parameter_endpoints());
         true
+    }
+
+    /// Compile and install an N-site (`1..=16`, typically `2..=16`) Voronoi / Sibson morph bank
+    /// off the audio thread.
+    pub fn set_morph_voronoi_sites(
+        &mut self,
+        sites: Vec<morph::VoronoiSiteSnapshot>,
+        endpoints: &[project::ParameterEndpoint],
+    ) -> bool {
+        if sites.is_empty() || sites.len() > voronoi::MAX_VORONOI_SITES {
+            return false;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for site in &sites {
+            if site.id.trim().is_empty() || !seen.insert(site.id.as_str()) {
+                return false;
+            }
+        }
+        let corners = morph::MorphCorners::Voronoi(sites);
+        self.set_morph_corners(&corners, endpoints);
+        true
+    }
+
+    /// Compile and install a Voronoi morph bank from a project's persisted `morph_sites()` layout.
+    pub fn set_morph_voronoi_from_project(&mut self, project: &project::NativeProject) -> bool {
+        let layout = project.morph_sites();
+        if layout.is_empty() || layout.len() > voronoi::MAX_VORONOI_SITES {
+            return false;
+        }
+        let mut sites = Vec::with_capacity(layout.len());
+        for entry in layout {
+            let Some(preset_idx) = project
+                .presets()
+                .iter()
+                .position(|preset| preset.name == entry.preset_name)
+            else {
+                return false;
+            };
+            let Some(snapshot) = morph::MorphSnapshot::from_project_preset(project, preset_idx)
+            else {
+                return false;
+            };
+            sites.push(morph::VoronoiSiteSnapshot::new(
+                entry.id.clone(),
+                entry.x,
+                entry.y,
+                snapshot,
+            ));
+        }
+        self.set_morph_voronoi_sites(sites, project.parameter_endpoints())
+    }
+
+    /// Add a site to the active Voronoi morph bank off the audio thread, preserving
+    /// smoothing settings, position, and quality-tier state.
+    pub fn add_morph_voronoi_site(
+        &mut self,
+        site: morph::VoronoiSiteSnapshot,
+        endpoints: &[project::ParameterEndpoint],
+    ) -> bool {
+        if site.id.trim().is_empty() {
+            return false;
+        }
+        let mut sites = match &self.morph_bank {
+            Some(bank) if bank.mode() == morph::MorphMode::Voronoi => bank.export_voronoi_sites(),
+            Some(_) => return false,
+            None => Vec::new(),
+        };
+        if sites.len() >= voronoi::MAX_VORONOI_SITES
+            || sites.iter().any(|existing| existing.id == site.id)
+        {
+            return false;
+        }
+        sites.push(site);
+        let corners = morph::MorphCorners::Voronoi(sites);
+        let mut next_bank = self.compile_morph_bank(&corners, endpoints);
+        if let Some(prev) = &self.morph_bank {
+            next_bank.carry_state_from(prev);
+        }
+        self.morph_bank = Some(next_bank);
+        true
+    }
+
+    /// Move an existing Voronoi site's coordinates in place without heap allocation.
+    #[inline]
+    pub fn move_morph_voronoi_site(&mut self, id: &str, x: f32, y: f32) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        bank.move_voronoi_site_in_place(id, x, y)
+    }
+
+    /// Remove a site by `id` from the active Voronoi morph bank off the audio thread.
+    /// Returns `false` if the site does not exist or removing it would leave zero sites.
+    pub fn remove_morph_voronoi_site(
+        &mut self,
+        id: &str,
+        endpoints: &[project::ParameterEndpoint],
+    ) -> bool {
+        let Some(prev) = &self.morph_bank else {
+            return false;
+        };
+        if prev.mode() != morph::MorphMode::Voronoi {
+            return false;
+        }
+        let mut sites = prev.export_voronoi_sites();
+        let before = sites.len();
+        sites.retain(|site| site.id != id);
+        if sites.len() == before || sites.is_empty() {
+            return false;
+        }
+        let corners = morph::MorphCorners::Voronoi(sites);
+        let mut next_bank = self.compile_morph_bank(&corners, endpoints);
+        next_bank.carry_state_from(prev);
+        self.morph_bank = Some(next_bank);
+        true
+    }
+
+    /// Current effective Voronoi / morph site weights and active/pruned masks (zero alloc).
+    #[inline]
+    pub fn morph_site_weights(&self) -> voronoi::VoronoiWeights {
+        self.morph_bank.as_ref().map_or_else(
+            voronoi::VoronoiWeights::empty,
+            morph::MorphBank::site_weights,
+        )
+    }
+
+    /// RT-safe per-block 2D Voronoi / Sibson morph update (`x, y` in `0.0..=1.0`),
+    /// automatically reading `plan.effective_quality_tier()` for Morph-Aware Eco pruning.
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_voronoi(&mut self, x: f32, y: f32) -> bool {
+        self.apply_morph_voronoi_for_frames(x, y, self.max_frames)
+    }
+
+    /// RT-safe 2D Voronoi / Sibson morph update with an explicit block frame count.
+    /// Zero heap allocations, zero locks.
+    #[inline]
+    pub fn apply_morph_voronoi_for_frames(&mut self, x: f32, y: f32, frames: usize) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (x, y),
+            frames,
+            sample_rate,
+            false,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
+    }
+
+    /// RT-safe immediate (unsmoothed) 2D Voronoi / Sibson morph snap. Zero allocations, zero locks.
+    #[inline]
+    pub fn snap_morph_voronoi(&mut self, x: f32, y: f32) -> bool {
+        let Some(bank) = &mut self.morph_bank else {
+            return false;
+        };
+        let sample_rate = self.plan.sample_rate();
+        bank.evaluate_and_apply(
+            (x, y),
+            self.max_frames,
+            sample_rate,
+            true,
+            &mut self.plan,
+            &mut self.current_parameter_values,
+        )
     }
 
     pub fn morph_bank(&self) -> Option<&morph::MorphBank> {

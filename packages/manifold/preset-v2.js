@@ -433,6 +433,53 @@ function cloneModRoutes(modRoutes) {
   );
 }
 
+const MAX_PERSISTED_VORONOI_SITES = 16;
+
+function normalizeMorphSites(sites, label = 'PresetV2 sites') {
+  if (sites === undefined || sites === null) return undefined;
+  if (!Array.isArray(sites)) {
+    throw new TypeError(`${label} must be an array of { id, x, y, presetName }`);
+  }
+  if (sites.length === 0) return undefined;
+  if (sites.length > MAX_PERSISTED_VORONOI_SITES) {
+    throw new RangeError(`${label} supports at most ${MAX_PERSISTED_VORONOI_SITES} sites`);
+  }
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < sites.length; i++) {
+    const raw = sites[i];
+    if (!isPlainObject(raw)) {
+      throw new TypeError(`${label}[${i}] must be an object { id, x, y, presetName }`);
+    }
+    if (typeof raw.id !== 'string' || !raw.id.trim()) {
+      throw new TypeError(`${label}[${i}].id must be a non-empty string`);
+    }
+    const id = raw.id.trim();
+    if (seen.has(id)) {
+      throw new RangeError(`Duplicate site id "${id}" in ${label}`);
+    }
+    seen.add(id);
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    if (!Number.isFinite(x) || x < 0 || x > 1 || !Number.isFinite(y) || y < 0 || y > 1) {
+      throw new RangeError(`${label}[${i}] coordinates must be finite numbers in [0, 1]`);
+    }
+    const rawPresetName = raw.presetName ?? raw.preset_name;
+    if (typeof rawPresetName !== 'string' || !rawPresetName.trim()) {
+      throw new TypeError(`${label}[${i}].presetName must be a non-empty string`);
+    }
+    out.push(
+      Object.freeze({
+        id,
+        x,
+        y,
+        presetName: rawPresetName.trim(),
+      }),
+    );
+  }
+  return Object.freeze(out);
+}
+
 /** True when `value` is a `schemaVersion: 2` PresetV2 record. */
 export function isPresetV2(value) {
   return (
@@ -473,6 +520,7 @@ export function createPresetV2(input, pool = null) {
   const values = normalizeValuesMap(input.values ?? {}, `Preset "${name}" values`);
   const switches = normalizeSwitchesMap(input.switches);
   const modRoutes = cloneModRoutes(input.modRoutes);
+  const sites = normalizeMorphSites(input.sites ?? input.morphSites, `Preset "${name}" sites`);
 
   let localPool = null;
   const targetPool =
@@ -531,6 +579,7 @@ export function createPresetV2(input, pool = null) {
     ...(switches !== undefined ? { switches } : {}),
     ...(modRoutes !== undefined ? { modRoutes } : {}),
     ...(resources !== undefined ? { resources } : {}),
+    ...(sites !== undefined ? { sites } : {}),
     ...(!pool && localPool && localPool.size > 0
       ? { resourcePool: Object.freeze(localPool.toJSON()) }
       : {}),
@@ -575,23 +624,25 @@ export function serializePresetBank(presets, pool = null, options = {}) {
     const { resourcePool: _drop, ...clean } = preset;
     return clean;
   });
+  const bankSites = normalizeMorphSites(options.sites ?? options.morphSites, 'Preset bank sites');
   const bank = {
     schemaVersion: PRESET_SCHEMA_VERSION,
     resourcePool: mergedPool.toJSON({ encoding: options.encoding ?? 'base64' }),
     presets: normalizedPresets,
+    ...(bankSites !== undefined ? { sites: bankSites } : {}),
   };
   return options.pretty ? JSON.stringify(bank, null, 2) : JSON.stringify(bank);
 }
 
 /**
  * Parse a PresetV2 bank (JSON string or object), a legacy v1 preset array,
- * or a legacy v1 `{ [name]: values }` map into `{ schemaVersion: 2, pool, resourcePool, presets }`.
+ * or a legacy v1 `{ [name]: values }` map into `{ schemaVersion: 2, pool, resourcePool, presets, sites? }`.
  */
 export function parsePresetBank(jsonOrObject) {
   const parsed = typeof jsonOrObject === 'string' ? JSON.parse(jsonOrObject) : jsonOrObject;
   const pool = createResourcePool();
 
-  // Case 1: PresetV2 bank `{ schemaVersion: 2, resourcePool?, presets: [...] }`
+  // Case 1: PresetV2 bank `{ schemaVersion: 2, resourcePool?, presets: [...], sites? }`
   if (isPlainObject(parsed) && parsed.schemaVersion === PRESET_SCHEMA_VERSION) {
     if (parsed.resourcePool !== undefined && parsed.resourcePool !== null) {
       pool.merge(parsed.resourcePool);
@@ -607,11 +658,15 @@ export function parsePresetBank(jsonOrObject) {
       throw new TypeError('PresetV2 bank must include a presets array or map');
     }
     const presets = Object.freeze(rawList.map((entry) => createPresetV2(entry, pool)));
+    const sites = !isPresetV2(parsed)
+      ? normalizeMorphSites(parsed.sites ?? parsed.morphSites, 'Preset bank sites')
+      : undefined;
     return Object.freeze({
       schemaVersion: PRESET_SCHEMA_VERSION,
       pool,
       resourcePool: Object.freeze(pool.toJSON()),
       presets,
+      ...(sites !== undefined ? { sites } : {}),
     });
   }
 
@@ -626,11 +681,13 @@ export function parsePresetBank(jsonOrObject) {
       pool.merge(parsed.resourcePool);
     }
     const presets = Object.freeze(parsed.presets.map((entry) => createPresetV2(entry, pool)));
+    const sites = normalizeMorphSites(parsed.sites ?? parsed.morphSites, 'Preset bank sites');
     return Object.freeze({
       schemaVersion: PRESET_SCHEMA_VERSION,
       pool,
       resourcePool: Object.freeze(pool.toJSON()),
       presets,
+      ...(sites !== undefined ? { sites } : {}),
     });
   }
 

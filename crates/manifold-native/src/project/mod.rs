@@ -78,6 +78,39 @@ pub struct NamedInstance {
     pub node: u32,
 }
 
+/// Persisted 2D Voronoi morph site layout entry (`{ id, x, y, presetName }`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphSiteLayout {
+    pub id: String,
+    pub x: f32,
+    pub y: f32,
+    pub preset_name: String,
+}
+
+impl MorphSiteLayout {
+    pub fn new(id: impl Into<String>, x: f32, y: f32, preset_name: impl Into<String>) -> Self {
+        let coord = crate::voronoi::VoronoiSiteCoord::new(x, y);
+        Self {
+            id: id.into(),
+            x: coord.x,
+            y: coord.y,
+            preset_name: preset_name.into(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".to_owned(), Value::String(self.id.clone()));
+        obj.insert("x".to_owned(), Value::from(self.x));
+        obj.insert("y".to_owned(), Value::from(self.y));
+        obj.insert(
+            "presetName".to_owned(),
+            Value::String(self.preset_name.clone()),
+        );
+        Value::Object(obj)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectPreset {
     pub name: String,
@@ -90,6 +123,8 @@ pub struct ProjectPreset {
     pub switches: BTreeMap<String, f32>,
     /// Maps `"processorKey"` or `"processorKey#slot"` to a content digest in `resource_pool`.
     pub resources: BTreeMap<String, String>,
+    /// Optional 2D Voronoi morph site layout persisted alongside this preset.
+    pub morph_sites: Vec<MorphSiteLayout>,
 }
 
 impl ProjectPreset {
@@ -102,6 +137,7 @@ impl ProjectPreset {
             mod_routes: Vec::new(),
             switches: BTreeMap::new(),
             resources: BTreeMap::new(),
+            morph_sites: Vec::new(),
         }
     }
 
@@ -121,7 +157,17 @@ impl ProjectPreset {
             mod_routes,
             switches,
             resources,
+            morph_sites: Vec::new(),
         }
+    }
+
+    /// Attach a persisted 2D Voronoi morph site layout to this preset (promoting to v2).
+    pub fn with_morph_sites(mut self, morph_sites: Vec<MorphSiteLayout>) -> Self {
+        if !morph_sites.is_empty() {
+            self.schema_version = self.schema_version.max(PRESET_SCHEMA_VERSION_V2);
+        }
+        self.morph_sites = morph_sites;
+        self
     }
 
     pub fn is_v2(&self) -> bool {
@@ -142,7 +188,8 @@ impl ProjectPreset {
         let has_v2 = self.schema_version >= PRESET_SCHEMA_VERSION_V2
             || !self.mod_routes.is_empty()
             || !self.switches.is_empty()
-            || !self.resources.is_empty();
+            || !self.resources.is_empty()
+            || !self.morph_sites.is_empty();
         if has_v2 {
             obj.insert(
                 "schemaVersion".to_owned(),
@@ -170,6 +217,17 @@ impl ProjectPreset {
                 .map(|(k, v)| (k.clone(), Value::String(v.clone())))
                 .collect();
             obj.insert("resources".to_owned(), Value::Object(res_map));
+        }
+        if !self.morph_sites.is_empty() {
+            obj.insert(
+                "morphSites".to_owned(),
+                Value::Array(
+                    self.morph_sites
+                        .iter()
+                        .map(MorphSiteLayout::to_json)
+                        .collect(),
+                ),
+            );
         }
         Value::Object(obj)
     }
@@ -256,6 +314,7 @@ pub struct NativeProject {
     preset_mod_routes: BTreeMap<String, Vec<Value>>,
     preset_mod_route_specs: Vec<Option<Vec<ModRouteSpec>>>,
     resource_pool: ResourcePool,
+    morph_sites: Vec<MorphSiteLayout>,
 }
 
 /// Keep the portable project beside its prepared processor for host state saves.
@@ -459,6 +518,28 @@ impl NativeProject {
         &self.presets
     }
 
+    /// Optional document-level 2D Voronoi morph site layout (`"morphSites"`).
+    pub fn morph_sites(&self) -> &[MorphSiteLayout] {
+        &self.morph_sites
+    }
+
+    /// Set or clear the document-level 2D Voronoi morph site layout and sync `document["morphSites"]`.
+    pub fn set_morph_sites(&mut self, sites: Vec<MorphSiteLayout>) -> Result<(), ProjectError> {
+        validate_morph_site_layouts(&sites)?;
+        if let Some(root) = self.document.as_object_mut() {
+            if sites.is_empty() {
+                root.remove("morphSites");
+            } else {
+                root.insert(
+                    "morphSites".to_owned(),
+                    Value::Array(sites.iter().map(MorphSiteLayout::to_json).collect()),
+                );
+            }
+        }
+        self.morph_sites = sites;
+        Ok(())
+    }
+
     /// Content-addressed deduplicated resource pool attached to this project.
     pub fn resource_pool(&self) -> &ResourcePool {
         &self.resource_pool
@@ -501,6 +582,7 @@ impl NativeProject {
         {
             return Err(ProjectError::Invalid("duplicate preset"));
         }
+        validate_morph_site_layouts(&preset.morph_sites)?;
         for (binding_key, digest) in &preset.resources {
             if resource_pool::parse_resource_binding_key(binding_key, 0).is_none() {
                 return Err(ProjectError::Invalid("preset resource key"));
@@ -663,6 +745,14 @@ impl PreparedNativeProject {
 
     pub fn resource_pool(&self) -> &ResourcePool {
         &self.resource_pool
+    }
+
+    /// Document-level 2D Voronoi morph site layout persisted in this prepared project.
+    pub fn morph_sites(&self) -> Vec<MorphSiteLayout> {
+        self.document
+            .get("morphSites")
+            .and_then(|raw| parse::parse_morph_sites(raw).ok())
+            .unwrap_or_default()
     }
 
     pub fn resolve_preset_resources(&self, preset_index: usize) -> Vec<ResolvedPresetResource> {
@@ -865,6 +955,29 @@ fn patch_document_with_preset_inner(
         }
     }
     true
+}
+
+pub(crate) fn validate_morph_site_layouts(sites: &[MorphSiteLayout]) -> Result<(), ProjectError> {
+    if sites.len() > crate::voronoi::MAX_VORONOI_SITES {
+        return Err(ProjectError::Invalid("morphSites count"));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for site in sites {
+        if site.id.trim().is_empty() || !ids.insert(site.id.as_str()) {
+            return Err(ProjectError::Invalid("morphSite id"));
+        }
+        if !site.x.is_finite()
+            || !site.y.is_finite()
+            || !(0.0..=1.0).contains(&site.x)
+            || !(0.0..=1.0).contains(&site.y)
+        {
+            return Err(ProjectError::Invalid("morphSite coord"));
+        }
+        if site.preset_name.trim().is_empty() {
+            return Err(ProjectError::Invalid("morphSite presetName"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

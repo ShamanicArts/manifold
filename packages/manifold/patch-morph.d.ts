@@ -17,6 +17,11 @@ import type {
   PartialSetData,
 } from './device.js';
 import type { PresetV2, PresetV2Input } from './preset-v2.js';
+import type {
+  VoronoiQualityTier,
+  VoronoiQualityTierInput,
+  VoronoiWeightResult,
+} from './voronoi-morph.js';
 
 /** Minimal control metadata read by `createPatchMorpher`. */
 export interface MorphControlMeta {
@@ -67,15 +72,37 @@ export interface MorphedModRoute {
   readonly auxAmount?: number;
 }
 
+/** A positioned Voronoi morph site binding a 2D coordinate in `[0, 1]^2` to a patch preset. */
+export interface PatchMorphSiteInput {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly preset?: MorphCornerInput;
+  readonly presetName?: string;
+}
+
+/** Read-only site metadata returned by `PatchMorpher.getSites()`. */
+export interface PatchMorphSiteInfo {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly presetName: string | null;
+}
+
 /** Evaluated morph snapshot returned by `evaluate()`, `step()`, `setMorph()`, and `apply()`. */
 export interface PatchMorphSnapshot {
   readonly x: number;
   readonly y: number;
-  readonly mode: '1d' | '2d';
+  readonly mode: '1d' | '2d' | 'voronoi';
   readonly settled: boolean;
   readonly values: Readonly<Record<string, number>>;
   readonly switches: Readonly<Record<string, number | string>>;
   readonly modRoutes: readonly MorphedModRoute[];
+  readonly weights?: readonly number[];
+  readonly siteIds?: readonly string[];
+  readonly activeMask?: number;
+  readonly prunedMask?: number;
+  readonly qualityTier?: VoronoiQualityTier;
 }
 
 /** Current position and target state of a `PatchMorpher`. */
@@ -84,7 +111,7 @@ export interface PatchMorphPosition {
   readonly y: number;
   readonly targetX: number;
   readonly targetY: number;
-  readonly mode: '1d' | '2d';
+  readonly mode: '1d' | '2d' | 'voronoi';
   readonly settled: boolean;
 }
 
@@ -99,17 +126,22 @@ export interface PatchMorphTarget {
   ): Promise<unknown> | unknown;
   setModRoute?(route: MorphedModRoute): Promise<unknown> | unknown;
   removeModRoute?(id: string): Promise<unknown> | unknown;
+  getQualityReport?(): { readonly effectiveTier?: VoronoiQualityTierInput } | null | undefined;
+  getQualityTier?(): VoronoiQualityTierInput | null | undefined;
 }
 
 /** Configuration options for `createPatchMorpher()`. */
 export interface PatchMorphOptions {
   readonly corners?: PatchMorphCorners;
+  readonly sites?: readonly PatchMorphSiteInput[];
   readonly a?: MorphCornerInput;
   readonly b?: MorphCornerInput;
   readonly c?: MorphCornerInput;
   readonly d?: MorphCornerInput;
   readonly controls?: Readonly<Record<string, MorphControlMeta>>;
   readonly presets?: readonly (DevicePreset | PresetV2)[];
+  /** Explicit quality tier override (`0 = Studio`, `1 = Live`, `2 = Eco`); omits to auto-read `target.getQualityReport()`. */
+  readonly qualityTier?: VoronoiQualityTierInput | null;
   /** Exponential smoothing time constant in milliseconds (0 = immediate). */
   readonly smoothingMs?: number;
   /** Lower deadband threshold for discrete switch hysteresis (default 0.45). */
@@ -130,6 +162,13 @@ export interface PatchMorphOptions {
 /** Live or offline Tier 1 patch-to-patch morpher handle. */
 export interface PatchMorpher {
   setCorners(corners: PatchMorphCorners): PatchMorpher;
+  setSites(sites: readonly PatchMorphSiteInput[]): PatchMorpher;
+  addSite(site: PatchMorphSiteInput): PatchMorpher;
+  moveSite(id: string, x: number, y: number): PatchMorpher;
+  removeSite(id: string): PatchMorpher;
+  getSites(): readonly PatchMorphSiteInfo[];
+  getSiteWeights(): VoronoiWeightResult;
+  setQualityTier(tier: VoronoiQualityTierInput | null | undefined): PatchMorpher;
   setMorph(t: number): PatchMorphSnapshot;
   setMorphXY(x: number, y: number): PatchMorphSnapshot;
   step(dtMs: number): PatchMorphSnapshot;
