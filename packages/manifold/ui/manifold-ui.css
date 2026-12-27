@@ -17,7 +17,7 @@
   --mf-control-active: #2c3b56;
   --mf-border: #253247;
   --mf-border-subtle: #1d2839;
-  --mf-border-strong: #364866;
+  --mf-border-strong: #586882;
   --mf-grid: #1c2638;
   --mf-raise-hi: #3f4550;
   --mf-raise-lo: #0c1017;
@@ -27,20 +27,20 @@
   --mf-safe-gutter: 8px;
   --mf-text: #e6edf6;
   --mf-text-muted: #8ea0b8;
-  --mf-text-dim: #5e7089;
+  --mf-text-dim: #74859b;
   --mf-ink: #e6edf6;
   --mf-ink-muted: #8ea0b8;
-  --mf-ink-dim: #5e7089;
+  --mf-ink-dim: #74859b;
   --mf-ink-disabled: #676b70;
   --mf-panel-text: #e6edf6;
   --mf-panel-muted: #8ea0b8;
-  --mf-panel-dim: #5e7089;
+  --mf-panel-dim: #74859b;
   --mf-panel-disabled: #676b70;
   --mf-panel-control: #1c2536;
   --mf-panel-border: #253247;
   --mf-well-text: #e6edf6;
   --mf-well-text-muted: #8ea0b8;
-  --mf-well-dim: #5e6c7e;
+  --mf-well-dim: #6f7d8d;
   --mf-well-ink-disabled: #616468;
   --mf-ink-inverse: #ffffff;
   --mf-accent: #38bdf8;
@@ -60,7 +60,10 @@
   --mf-accent-glow: rgba(56, 189, 248, 0.22);
   --mf-selection: rgba(56, 189, 248, 0.2);
   --mf-selection-border: rgba(56, 189, 248, 0.45);
-  --mf-focus: rgba(56, 189, 248, 0.62);
+  --mf-focus: #38bdf8;
+  --mf-live-ink: #0b1017;
+  --mf-warn-ink: #0b1017;
+  --mf-err-ink: #0b1017;
   --mf-shadow: rgba(0, 0, 0, 0.42);
   --mf-shadow-lg: rgba(0, 0, 0, 0.58);
   --mf-green: #4ade80;
@@ -1337,19 +1340,19 @@ body.mf-app {
 .mf-daw-sbtn.is-mute.is-on {
   background: var(--mf-red);
   border-color: var(--mf-red);
-  color: var(--mf-accent-ink);
+  color: var(--mf-err-ink, var(--mf-accent-ink));
 }
 
 .mf-daw-sbtn.is-solo.is-on {
   background: var(--mf-amber);
   border-color: var(--mf-amber);
-  color: var(--mf-accent-ink);
+  color: var(--mf-warn-ink, var(--mf-accent-ink));
 }
 
 .mf-daw-sbtn.is-arm.is-on {
   background: var(--mf-red);
   border-color: var(--mf-red);
-  color: var(--mf-accent-ink);
+  color: var(--mf-err-ink, var(--mf-accent-ink));
 }
 
 .mf-daw-sbtn.is-phi.is-on {
@@ -2430,4 +2433,52 @@ body.mf-app {
 :root[data-mf-focus-modality='keyboard'] .mf-preset-option:focus-visible {
   outline: 2px solid var(--mf-accent);
   outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mf-app,
+  .mf-ui,
+  .mf-overlay,
+  .mf-modal,
+  .mf-drawer,
+  .mf-context-menu,
+  .mf-widget,
+  .mf-app *,
+  .mf-app *::before,
+  .mf-app *::after,
+  .mf-ui *,
+  .mf-ui *::before,
+  .mf-ui *::after,
+  .mf-overlay *,
+  .mf-overlay *::before,
+  .mf-overlay *::after,
+  .mf-modal *,
+  .mf-modal *::before,
+  .mf-modal *::after,
+  .mf-drawer *,
+  .mf-drawer *::before,
+  .mf-drawer *::after,
+  .mf-context-menu *,
+  .mf-context-menu *::before,
+  .mf-context-menu *::after,
+  .mf-widget *,
+  .mf-widget *::before,
+  .mf-widget *::after,
+  .mf-mod-pie-layer,
+  .mf-mod-pie-layer *,
+  .mf-mod-pie-layer *::before,
+  .mf-mod-pie-layer *::after,
+  .mf-mod-cursor-ring,
+  .mf-mod-cursor-ring *,
+  .mf-mod-cursor-ring *::before,
+  .mf-mod-cursor-ring *::after,
+  .mf-mod-scrub-hud,
+  .mf-mod-scrub-hud *,
+  .mf-mod-scrub-hud *::before,
+  .mf-mod-scrub-hud *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

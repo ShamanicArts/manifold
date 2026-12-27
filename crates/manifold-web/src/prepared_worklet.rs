@@ -593,7 +593,7 @@ pub unsafe extern "C" fn manifold_prepared_resource_begin(
     data_len: u32,
 ) -> *mut f32 {
     ffi_guard(std::ptr::null_mut(), || {
-        const MAX_RESOURCE_FLOATS: usize = 48_000 * 600 * 2;
+        const MAX_RESOURCE_FLOATS: usize = manifold_core::node_abi::MAX_RESOURCE_STAGING_FLOATS;
         let Some(total) = (meta_len as usize).checked_add(data_len as usize) else {
             return std::ptr::null_mut();
         };

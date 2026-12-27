@@ -23,6 +23,62 @@ const KEYBOARD_NAV_KEYS = new Set([
 const trackedModalityDocs = new WeakMap();
 
 /**
+ * Return whether `win` currently prefers reduced motion. Safe in Node/SSR
+ * environments where `window` or `matchMedia` is unavailable.
+ */
+export function prefersReducedMotion(win = globalThis.window) {
+  try {
+    return (
+      typeof win?.matchMedia === 'function' &&
+      Boolean(win.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Subscribe to `prefers-reduced-motion: reduce` media-query changes on `win`.
+ * Returns an idempotent unsubscribe function. Supports both modern
+ * `addEventListener('change', ...)` and legacy `addListener(...)` APIs.
+ */
+export function onReducedMotionChange(listener, win = globalThis.window) {
+  if (typeof listener !== 'function') return () => {};
+  let mql = null;
+  try {
+    if (typeof win?.matchMedia !== 'function') return () => {};
+    mql = win.matchMedia('(prefers-reduced-motion: reduce)');
+  } catch {
+    return () => {};
+  }
+  if (!mql) return () => {};
+
+  const handler = (event) => {
+    listener(Boolean(event?.matches ?? mql.matches));
+  };
+
+  const useEventListener = typeof mql.addEventListener === 'function';
+  if (useEventListener) {
+    mql.addEventListener('change', handler);
+  } else if (typeof mql.addListener === 'function') {
+    mql.addListener(handler);
+  } else {
+    return () => {};
+  }
+
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (useEventListener) {
+      mql.removeEventListener?.('change', handler);
+    } else {
+      mql.removeListener?.(handler);
+    }
+  };
+}
+
+/**
  * Install an idempotent capture-phase input modality tracker on `doc`.
  * Sets `data-mf-focus-modality="pointer"` on mouse/touch/pen input and
  * `data-mf-focus-modality="keyboard"` on keyboard navigation keys so focus

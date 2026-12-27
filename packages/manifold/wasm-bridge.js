@@ -201,6 +201,7 @@ export function createExternalNodeBridge() {
         const cfgBytes = coreU8.subarray(cfgPtr, cfgPtr + cfgLen);
         const total = typeBytes.length + cfgBytes.length;
         const modBufPtr = mod.manifold_node_buffer(total);
+        if (!modBufPtr) return 0;
         const modU8 = new Uint8Array(mod.memory.buffer);
         modU8.set(typeBytes, modBufPtr);
         modU8.set(cfgBytes, modBufPtr + typeBytes.length);
@@ -570,6 +571,7 @@ export function createExternalNodeBridge() {
     const len = mod.manifold_node_manifest_len();
     if (!len) throw new Error('Node module exported an empty manifest');
     const modPtr = mod.manifold_node_buffer(len);
+    if (!modPtr) throw new Error('Node module manifest exceeds staging limit');
     const copied = mod.manifold_node_manifest_copy(modPtr, len);
     if (copied !== len) throw new Error('Failed to read node module manifest');
     const manifestBytes = new Uint8Array(mod.memory.buffer, modPtr, len).slice();

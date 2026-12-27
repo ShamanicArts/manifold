@@ -3,6 +3,21 @@
  * @module
  */
 
+/**
+ * Return whether `win` currently prefers reduced motion
+ * (`prefers-reduced-motion: reduce`). Safe in Node/SSR environments.
+ */
+export declare function prefersReducedMotion(win?: Window | null): boolean;
+
+/**
+ * Subscribe to `prefers-reduced-motion: reduce` changes on `win`.
+ * Returns an idempotent unsubscribe function.
+ */
+export declare function onReducedMotionChange(
+  listener: (reducedMotion: boolean) => void,
+  win?: Window | null,
+): () => void;
+
 /** Live control handle for Announcer. */
 export interface AnnouncerHandle {
   announce(message: string, options?: { priority?: 'polite' | 'assertive' }): void;

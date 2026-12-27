@@ -246,6 +246,126 @@ pub fn solve_disabled_ink(ink: Color32, bg: Color32) -> Color32 {
     solved
 }
 
+fn best_pure_pole(bgs: &[Color32]) -> Color32 {
+    if bgs.is_empty() {
+        return Color32::WHITE;
+    }
+    let black_min = bgs
+        .iter()
+        .map(|&bg| contrast_ratio(Color32::BLACK, bg))
+        .fold(f32::INFINITY, f32::min);
+    let white_min = bgs
+        .iter()
+        .map(|&bg| contrast_ratio(Color32::WHITE, bg))
+        .fold(f32::INFINITY, f32::min);
+    if black_min >= white_min {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Solve tertiary dim ink to accessible body-text contrast (`>= 4.5:1`, target `4.55:1`),
+/// mirroring `solveDimInk()` in `packages/manifold/ui/theme.js`.
+pub fn solve_dim_ink(ink: Color32, text: Color32, bg: Color32) -> Color32 {
+    if contrast_ratio(ink, bg) >= 4.5 {
+        return ink;
+    }
+    let fallback = if is_light_color(bg) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let mut solved = solve_contrast_color(ink, text, &[bg], 4.55);
+    if contrast_ratio(solved, bg) >= 4.5 {
+        return solved;
+    }
+    solved = solve_contrast_color(ink, fallback, &[bg], 4.55);
+    if contrast_ratio(solved, bg) >= 4.5 {
+        return solved;
+    }
+    let pole = best_pure_pole(&[bg]);
+    solved = solve_contrast_color(ink, pole, &[bg], 4.55);
+    if contrast_ratio(solved, bg) >= 4.5 {
+        return solved;
+    }
+    solve_contrast_color(ink, pole, &[bg], 4.6)
+}
+
+/// Solve non-text UI border ink to WCAG 1.4.11 contrast (`>= 3.0:1`, target `3.05:1`),
+/// mirroring `solveBorderStrong()` in `packages/manifold/ui/theme.js`.
+pub fn solve_border_strong(border: Color32, text: Color32, bg: Color32) -> Color32 {
+    if contrast_ratio(border, bg) >= 3.0 {
+        return border;
+    }
+    let fallback = if is_light_color(bg) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let mut solved = solve_contrast_color(border, text, &[bg], 3.05);
+    if contrast_ratio(solved, bg) >= 3.0 {
+        return solved;
+    }
+    solved = solve_contrast_color(border, fallback, &[bg], 3.05);
+    if contrast_ratio(solved, bg) >= 3.0 {
+        return solved;
+    }
+    let pole = best_pure_pole(&[bg]);
+    solved = solve_contrast_color(border, pole, &[bg], 3.05);
+    if contrast_ratio(solved, bg) >= 3.0 {
+        return solved;
+    }
+    solve_contrast_color(border, pole, &[bg], 3.1)
+}
+
+/// Solve accent fill/border ink against a surface (`>= 3.0:1`, target `3.05:1`),
+/// mirroring `solveSurfaceAccent()` in `packages/manifold/ui/theme.js`.
+pub fn solve_surface_accent(accent: Color32, bg: Color32, light_mode: bool) -> Color32 {
+    if contrast_ratio(accent, bg) >= 3.0 {
+        return accent;
+    }
+    let preferred = if light_mode || is_light_color(bg) {
+        Color32::from_rgb(11, 16, 23)
+    } else {
+        Color32::WHITE
+    };
+    let mut solved = solve_contrast_color(accent, preferred, &[bg], 3.05);
+    if contrast_ratio(solved, bg) >= 3.0 {
+        return solved;
+    }
+    let pole = best_pure_pole(&[bg]);
+    solved = solve_contrast_color(accent, pole, &[bg], 3.05);
+    if contrast_ratio(solved, bg) >= 3.0 {
+        return solved;
+    }
+    solve_contrast_color(accent, pole, &[bg], 3.3)
+}
+
+/// Solve ink drawn on top of an accent fill (`>= 4.5:1`, target `4.55:1`).
+/// Keeps the supplied ink when it already clears 4.5:1; otherwise moves it to
+/// whichever of `#0b1017` or `#ffffff` has the higher contrast against `accent`.
+pub fn solve_accent_ink(ink: Color32, accent: Color32) -> Color32 {
+    if contrast_ratio(ink, accent) >= 4.5 {
+        return ink;
+    }
+    let dark = Color32::from_rgb(11, 16, 23);
+    let light = Color32::WHITE;
+    let mut pole = if contrast_ratio(dark, accent) >= contrast_ratio(light, accent) {
+        dark
+    } else {
+        light
+    };
+    if contrast_ratio(pole, accent) < 4.5 {
+        pole = best_pure_pole(&[accent]);
+    }
+    let solved = solve_contrast_color(ink, pole, &[accent], 4.55);
+    if contrast_ratio(solved, accent) >= 4.5 {
+        return solved;
+    }
+    pole
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::preset(ThemeId::ManifoldSlate)
@@ -289,7 +409,32 @@ pub fn parse_hex_color(value: &str) -> Option<Color32> {
 
 impl Theme {
     pub fn preset(id: ThemeId) -> Self {
-        theme_preset(id)
+        theme_preset(id).with_wcag_floors()
+    }
+
+    /// Enforce the theme WCAG contrast floors on derived ink/border/accent tokens.
+    pub fn with_wcag_floors(mut self) -> Self {
+        self.text_dim = solve_dim_ink(self.text_dim, self.text, self.panel);
+        self.border_strong = solve_border_strong(self.border_strong, self.text, self.panel);
+        let previous_accent = self.accent;
+        self.accent = solve_surface_accent(self.accent, self.panel, self.light);
+        let accent_moved = self.accent != previous_accent;
+        if accent_moved {
+            self.accent_text = self.palette_text(self.accent, SurfaceContext::Panel);
+        }
+        let accent_text_min = contrast_ratio(self.accent_text, self.panel)
+            .min(contrast_ratio(self.accent_text, self.panel_alt));
+        if accent_text_min < 4.5 {
+            self.accent_text = self.palette_text(self.accent_text, SurfaceContext::Panel);
+        }
+        if contrast_ratio(self.well_accent, self.well) < 3.0 {
+            self.well_accent = self.palette_text(self.well_accent, SurfaceContext::Well);
+            if contrast_ratio(self.well_accent, self.well) < 3.0 {
+                self.well_accent = solve_surface_accent(self.well_accent, self.well, self.light);
+            }
+        }
+        self.accent_ink = solve_accent_ink(self.accent_ink, self.accent);
+        self
     }
 
     pub fn palette_pair(&self, key: &str) -> Option<PalettePair> {
@@ -372,9 +517,10 @@ impl Theme {
         )
     }
 
-    /// Tertiary dim ink inside a well (`--mf-well-dim`).
+    /// Tertiary dim ink inside a well (`--mf-well-dim`), contrast-solved (`>= 4.5:1`).
     pub fn well_dim(&self) -> Color32 {
-        mix_color(self.well_text_muted, self.well, 0.36)
+        let base = mix_color(self.well_text_muted, self.well, 0.36);
+        solve_dim_ink(base, self.well_text, self.well)
     }
 
     /// Disabled control fill on panel surfaces (`--mf-surface-disabled`).
@@ -431,6 +577,9 @@ impl Theme {
         let mut solved = solve_contrast_color(hue, primary_pole, bgs, 4.55);
         if min_cr(solved) < 4.5 {
             solved = solve_contrast_color(hue, fallback_pole, bgs, 4.55);
+        }
+        if min_cr(solved) < 4.5 {
+            solved = solve_contrast_color(hue, best_pure_pole(bgs), bgs, 4.55);
         }
         solved
     }
@@ -593,11 +742,23 @@ impl Theme {
             .and_then(|v| v.as_str())
             .unwrap_or("manifold-slate");
         let mut t = Self::from_name(base_name);
+        let mut mode_changed = false;
+        let mut panel_changed = false;
+        let mut panel_alt_changed = false;
+        let mut text_changed = false;
+        let mut border_strong_overridden = false;
+        let mut text_dim_overridden = false;
+        let mut accent_changed = false;
+        let mut accent_ink_overridden = false;
+        let mut accent_text_overridden = false;
+        let mut well_accent_overridden = false;
 
         if let Some(mode) = obj.get("mode").and_then(|v| v.as_str()) {
             t.light = mode.eq_ignore_ascii_case("light");
+            mode_changed = true;
         } else if let Some(light) = obj.get("light").and_then(|v| v.as_bool()) {
             t.light = light;
+            mode_changed = true;
         }
 
         let pick_color = |root: &serde_json::Map<String, serde_json::Value>,
@@ -622,9 +783,11 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "panel") {
             t.panel = c;
+            panel_changed = true;
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "panelAlt") {
             t.panel_alt = c;
+            panel_alt_changed = true;
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "elevated") {
             t.elevated = c;
@@ -651,12 +814,14 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "borderStrong") {
             t.border_strong = c;
+            border_strong_overridden = true;
         }
         if let Some(c) = pick_color(obj, Some("surfaces"), "grid") {
             t.grid = c;
         }
         if let Some(c) = pick_color(obj, Some("ink"), "text") {
             t.text = c;
+            text_changed = true;
         }
         if let Some(c) =
             pick_color(obj, Some("ink"), "muted").or_else(|| pick_color(obj, None, "textMuted"))
@@ -667,6 +832,7 @@ impl Theme {
             pick_color(obj, Some("ink"), "dim").or_else(|| pick_color(obj, None, "textDim"))
         {
             t.text_dim = c;
+            text_dim_overridden = true;
         }
         if let Some(c) = pick_color(obj, Some("ink"), "wellText") {
             t.well_text = c;
@@ -701,15 +867,19 @@ impl Theme {
         }
         if let Some(c) = pick_color(obj, Some("ink"), "accentInk") {
             t.accent_ink = c;
+            accent_ink_overridden = true;
         }
         if let Some(c) = pick_color(obj, Some("ink"), "accentText") {
             t.accent_text = c;
+            accent_text_overridden = true;
         }
         if let Some(c) = pick_color(obj, Some("ink"), "wellAccent") {
             t.well_accent = c;
+            well_accent_overridden = true;
         }
         if let Some(c) = pick_color(obj, None, "accent") {
             t.accent = c;
+            accent_changed = true;
         }
         if let Some(c) = pick_color(obj, None, "accentAlt") {
             t.accent_alt = c;
@@ -829,6 +999,55 @@ impl Theme {
             apply_pair(&mut t.palette.green, "green", well);
             apply_pair(&mut t.palette.red, "red", well);
         }
+
+        let panel_or_mode_changed =
+            mode_changed || panel_changed || panel_alt_changed || text_changed;
+        if !text_dim_overridden && (panel_changed || text_changed) {
+            t.text_dim = solve_dim_ink(t.text_dim, t.text, t.panel);
+        }
+        if !border_strong_overridden && (panel_changed || text_changed) {
+            t.border_strong = solve_border_strong(t.border_strong, t.text, t.panel);
+        }
+        let previous_accent = t.accent;
+        if (panel_changed || mode_changed) && !accent_changed {
+            t.accent = solve_surface_accent(t.accent, t.panel, t.light);
+        }
+        let accent_moved = t.accent != previous_accent;
+        if !accent_text_overridden && (accent_moved || accent_changed || panel_or_mode_changed) {
+            let start = if accent_moved || accent_changed {
+                t.accent
+            } else {
+                t.accent_text
+            };
+            t.accent_text = t.palette_text(start, SurfaceContext::Panel);
+        }
+        if !well_accent_overridden
+            && (accent_moved
+                || accent_changed
+                || well_overridden
+                || mode_changed
+                || contrast_ratio(t.well_accent, t.well) < 3.0)
+        {
+            let start = if accent_moved || accent_changed {
+                t.accent
+            } else {
+                t.well_accent
+            };
+            if contrast_ratio(start, t.well) < 3.0 {
+                let mut solved = t.palette_text(start, SurfaceContext::Well);
+                if contrast_ratio(solved, t.well) < 3.0 {
+                    solved = solve_surface_accent(solved, t.well, t.light);
+                }
+                t.well_accent = solved;
+            } else {
+                t.well_accent = start;
+            }
+        }
+        if !accent_ink_overridden
+            && (accent_moved || accent_changed || panel_changed || mode_changed)
+        {
+            t.accent_ink = solve_accent_ink(t.accent_ink, t.accent);
+        }
         t
     }
 
@@ -854,5 +1073,75 @@ impl Theme {
         visuals.selection.bg_fill = self.accent;
         visuals.selection.stroke = egui::Stroke::new(1.0, self.accent_ink);
         ctx.set_visuals(visuals);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_presets_meet_wcag_contrast_floors() {
+        for id in ThemeId::ALL {
+            let theme = Theme::preset(id);
+            let name = id.id_str();
+            let floor = |label: &str, fg: Color32, bg: Color32, min: f32| {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= min,
+                    "{name}: {label} contrast {ratio:.3} is below {min:.1}"
+                );
+            };
+            floor("text/panel", theme.text, theme.panel, 4.5);
+            floor("text_muted/panel", theme.text_muted, theme.panel, 4.5);
+            floor("text_dim/panel", theme.text_dim, theme.panel, 4.5);
+            floor("well_text/well", theme.well_text, theme.well, 4.5);
+            floor(
+                "well_text_muted/well",
+                theme.well_text_muted,
+                theme.well,
+                4.5,
+            );
+            floor("well_dim/well", theme.well_dim(), theme.well, 4.5);
+            floor("ink_disabled/panel", theme.ink_disabled(), theme.panel, 3.1);
+            floor(
+                "well_ink_disabled/well",
+                theme.well_ink_disabled(),
+                theme.well,
+                3.1,
+            );
+            floor("border_strong/panel", theme.border_strong, theme.panel, 3.0);
+            floor("accent/panel", theme.accent, theme.panel, 3.0);
+            floor("accent_ink/accent", theme.accent_ink, theme.accent, 4.5);
+            floor("accent_text/panel", theme.accent_text, theme.panel, 4.5);
+            floor(
+                "accent_text/panel_alt",
+                theme.accent_text,
+                theme.panel_alt,
+                4.5,
+            );
+            floor("well_accent/well", theme.well_accent, theme.well, 3.0);
+        }
+    }
+
+    #[test]
+    fn preset_override_preserves_designed_accent_text_and_handles_mid_gray() {
+        // Stilltent-night keeps its designed gold accent_text, even when grid is overridden.
+        let stilltent = Theme::preset(ThemeId::StilltentNight);
+        assert_eq!(stilltent.accent_text, Color32::from_rgb(0xe6, 0xb9, 0x58));
+        let grid_override = Theme::from_json(&serde_json::json!({
+            "base": "stilltent-night",
+            "surfaces": { "grid": "#202020" }
+        }));
+        assert_eq!(grid_override.accent_text, stilltent.accent_text);
+
+        // Mid-luminance gray panel (#808080 / #888888) reaches >= 4.5:1 via best pure pole.
+        let mid_gray = Theme::from_json(&serde_json::json!({
+            "base": "manifold-slate",
+            "surfaces": { "panel": "#888888", "panelAlt": "#888888" }
+        }));
+        assert!(contrast_ratio(mid_gray.text_dim, mid_gray.panel) >= 4.5);
+        assert!(contrast_ratio(mid_gray.accent_text, mid_gray.panel) >= 4.5);
+        assert!(contrast_ratio(mid_gray.accent, mid_gray.panel) >= 3.0);
     }
 }

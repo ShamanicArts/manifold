@@ -109,6 +109,8 @@ export {
   installFocusModalityTracker,
   getFocusModality,
   focusWithoutRing,
+  prefersReducedMotion,
+  onReducedMotionChange,
 } from './a11y.js';
 export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
 export { mountPieDial } from './pie-dial.js';

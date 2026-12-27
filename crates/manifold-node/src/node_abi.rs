@@ -49,6 +49,14 @@ pub const MAX_TRANSFER_META: usize = 16;
 pub const MAX_MIDI_OUT_EVENTS: usize = 32;
 pub const MIDI_OUT_WORDS_PER_EVENT: usize = 6;
 
+/// Hostile `manifold_node_buffer(len)` requests above this cap are rejected.
+pub const MAX_STAGING_BYTES: usize = 16 * 1024 * 1024;
+
+/// Hostile `manifold_node_resource_buffer(len)` requests above this cap
+/// (10 minutes of 48 kHz stereo + 1024 floats metadata headroom) are rejected.
+/// Shared across `manifold-node` dynamic packs and `manifold-web` core staging.
+pub const MAX_RESOURCE_STAGING_FLOATS: usize = 48_000 * 600 * 2 + 1024;
+
 /// Thread-local runtime backing a dynamically loaded `manifold-node-v1` module.
 pub struct ModuleHost {
     registry: NodeRegistry,
@@ -119,15 +127,37 @@ impl ModuleHost {
     }
 
     /// Reusable byte buffer for host->module string transfers off the audio thread.
+    /// Oversized or OOM requests return null instead of panicking or aborting.
     pub fn buffer_ptr(&mut self, len: usize) -> *mut u8 {
+        if len > MAX_STAGING_BYTES {
+            return std::ptr::null_mut();
+        }
+        if len > self.staging.len() {
+            let additional = len - self.staging.len();
+            if self.staging.try_reserve_exact(additional).is_err() {
+                return std::ptr::null_mut();
+            }
+        }
         self.staging.resize(len, 0);
         self.staging.as_mut_ptr()
     }
 
     /// Reusable f32 staging for resource/command payloads (`meta` then `data`).
     /// Control-path only: may allocate, never called from `process`.
+    /// Oversized or OOM requests return null; zero-length requests return an
+    /// aligned dangling pointer without allocating.
     pub fn resource_buffer(&mut self, len: usize) -> *mut f32 {
+        if len > MAX_RESOURCE_STAGING_FLOATS {
+            return std::ptr::null_mut();
+        }
+        if len == 0 {
+            return std::ptr::NonNull::<f32>::dangling().as_ptr();
+        }
         if self.resource_staging.len() < len {
+            let additional = len - self.resource_staging.len();
+            if self.resource_staging.try_reserve_exact(additional).is_err() {
+                return std::ptr::null_mut();
+            }
             self.resource_staging.resize(len, 0.0);
         }
         self.resource_staging.as_mut_ptr()
@@ -1428,5 +1458,47 @@ mod tests {
 
         host.destroy(handle);
         assert_eq!(host.process(handle, 8), 0);
+    }
+
+    #[test]
+    fn staging_buffers_reject_oversized_requests_without_growing() {
+        let mut host = ModuleHost::new();
+
+        let byte_ptr = host.buffer_ptr(16);
+        assert!(!byte_ptr.is_null());
+        unsafe { std::slice::from_raw_parts_mut(byte_ptr, 16).fill(0x5a) };
+        assert!(host.staging[..16].iter().all(|&b| b == 0x5a));
+        let byte_cap = host.staging.capacity();
+        assert!(host.buffer_ptr(MAX_STAGING_BYTES + 1).is_null());
+        assert!(host.buffer_ptr(usize::MAX).is_null());
+        assert_eq!(host.staging.len(), 16);
+        assert_eq!(host.staging.capacity(), byte_cap);
+
+        let float_ptr = host.resource_buffer(8);
+        assert!(!float_ptr.is_null());
+        unsafe { std::slice::from_raw_parts_mut(float_ptr, 8).fill(1.25) };
+        assert!(host.resource_staging[..8].iter().all(|&f| f == 1.25));
+        let float_cap = host.resource_staging.capacity();
+        assert!(
+            host.resource_buffer(MAX_RESOURCE_STAGING_FLOATS + 1)
+                .is_null()
+        );
+        assert!(host.resource_buffer(usize::MAX).is_null());
+        // Documented 10-minute 48 kHz stereo PCM + metadata stays within the shared cap.
+        const {
+            assert!(48_000 * 600 * 2 + 16 <= MAX_RESOURCE_STAGING_FLOATS);
+        }
+        assert_eq!(host.resource_staging.len(), 8);
+        assert_eq!(host.resource_staging.capacity(), float_cap);
+    }
+
+    #[test]
+    fn zero_length_resource_buffer_is_aligned_non_null_without_allocating() {
+        let mut host = ModuleHost::new();
+        let ptr = host.resource_buffer(0);
+        assert!(!ptr.is_null());
+        assert!(ptr.is_aligned());
+        assert_eq!(host.resource_staging.len(), 0);
+        assert_eq!(host.resource_staging.capacity(), 0);
     }
 }

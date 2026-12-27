@@ -21,8 +21,38 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::view::{Inbound, PluginView};
 
-/// Idle wake-up while waiting on X events and host lines.
-const IDLE: Duration = Duration::from_millis(8);
+/// Idle wake-up while visible and recently active (within [`ACTIVITY_WINDOW`]).
+const ACTIVE_IDLE: Duration = Duration::from_millis(8);
+/// Idle wake-up while visible but quiet (~60 Hz responsive input).
+const QUIET_IDLE: Duration = Duration::from_millis(16);
+/// Idle wake-up while hidden (host `Show`/`HostLine` messages still wake immediately).
+const HIDDEN_IDLE: Duration = Duration::from_millis(100);
+/// Window after the last activity during which a visible editor stays on the active cadence.
+const ACTIVITY_WINDOW: Duration = Duration::from_millis(250);
+
+fn idle_wait_duration(
+    visible: bool,
+    needs_frame: bool,
+    next_frame: Option<Instant>,
+    last_activity: Instant,
+    now: Instant,
+) -> Duration {
+    if !visible {
+        return HIDDEN_IDLE;
+    }
+    if needs_frame {
+        return Duration::ZERO;
+    }
+    let idle = if now.saturating_duration_since(last_activity) < ACTIVITY_WINDOW {
+        ACTIVE_IDLE
+    } else {
+        QUIET_IDLE
+    };
+    match next_frame {
+        Some(at) => idle.min(at.saturating_duration_since(now)),
+        None => idle,
+    }
+}
 
 enum UiMessage {
     HostLine(String),
@@ -538,12 +568,14 @@ fn run(
         a.set_root_window_bounds(bounds, bounds);
     }
     let started = Instant::now();
+    let mut last_activity = started;
     let mut visible = true;
     let mut next_frame: Option<Instant> = None;
     'ui: while running.load(Ordering::Acquire) {
         loop {
             match surface.connection.poll_for_event() {
                 Ok(Some(event)) => {
+                    last_activity = Instant::now();
                     if !translate(&surface, event, &mut view, &mut adapter) {
                         break 'ui;
                     }
@@ -552,14 +584,14 @@ fn run(
                 Err(_) => break 'ui,
             }
         }
-        let wait = next_frame
-            .map(|at| at.saturating_duration_since(Instant::now()).min(IDLE))
-            .unwrap_or(IDLE);
-        let mut pending = match lines.recv_timeout(if view.needs_frame() {
-            Duration::ZERO
-        } else {
-            wait
-        }) {
+        let wait = idle_wait_duration(
+            visible,
+            view.needs_frame(),
+            next_frame,
+            last_activity,
+            Instant::now(),
+        );
+        let mut pending = match lines.recv_timeout(wait) {
             Ok(msg) => vec![msg],
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => break,
@@ -568,6 +600,7 @@ fn run(
         for msg in pending {
             match msg {
                 UiMessage::AccessKitActivate => {
+                    last_activity = Instant::now();
                     view.enable_accesskit();
                     view.mark_dirty();
                 }
@@ -575,6 +608,7 @@ fn run(
                     view.disable_accesskit();
                 }
                 UiMessage::AccessKitAction(request) => {
+                    last_activity = Instant::now();
                     view.enable_accesskit();
                     view.handle_accesskit_action(request);
                 }
@@ -582,6 +616,7 @@ fn run(
                     Inbound::Quit => break 'ui,
                     Inbound::Show => {
                         visible = true;
+                        last_activity = Instant::now();
                         let _ = surface.connection.map_window(surface.window);
                         let _ = surface.connection.flush();
                         if let (Some(a), Some(bounds)) = (adapter.as_mut(), surface.screen_bounds())
@@ -595,6 +630,7 @@ fn run(
                         let _ = surface.connection.flush();
                     }
                     Inbound::Resize { width, height } => {
+                        last_activity = Instant::now();
                         let w = (width as u32).max(1);
                         let h = (height as u32).max(1);
                         let _ = surface.connection.configure_window(
@@ -633,4 +669,70 @@ fn run(
     }
     drop(adapter);
     surface.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_wait_is_immediate_when_a_frame_is_needed() {
+        let now = Instant::now();
+        assert_eq!(
+            idle_wait_duration(true, true, None, now, now),
+            Duration::ZERO
+        );
+        let pending = now + Duration::from_millis(50);
+        assert_eq!(
+            idle_wait_duration(true, true, Some(pending), now, now),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn idle_wait_backs_off_from_active_to_quiet_to_hidden() {
+        let now = Instant::now();
+        let active = now - Duration::from_millis(100);
+        assert_eq!(
+            idle_wait_duration(true, false, None, active, now),
+            ACTIVE_IDLE
+        );
+        let quiet = now - ACTIVITY_WINDOW;
+        assert_eq!(
+            idle_wait_duration(true, false, None, quiet, now),
+            QUIET_IDLE
+        );
+        assert_eq!(
+            idle_wait_duration(false, false, None, active, now),
+            HIDDEN_IDLE
+        );
+        // A stale repaint deadline while hidden must not defeat the hidden backoff.
+        let stale = now - Duration::from_millis(10);
+        assert_eq!(
+            idle_wait_duration(false, false, Some(stale), active, now),
+            HIDDEN_IDLE
+        );
+    }
+
+    #[test]
+    fn idle_wait_clamps_to_an_earlier_frame_deadline() {
+        let now = Instant::now();
+        let active = now - Duration::from_millis(50);
+        let due = now + Duration::from_millis(4);
+        assert_eq!(
+            idle_wait_duration(true, false, Some(due), active, now),
+            Duration::from_millis(4)
+        );
+        let quiet_due = now + Duration::from_millis(12);
+        let quiet = now - Duration::from_millis(500);
+        assert_eq!(
+            idle_wait_duration(true, false, Some(quiet_due), quiet, now),
+            Duration::from_millis(12)
+        );
+        let far = now + Duration::from_millis(80);
+        assert_eq!(
+            idle_wait_duration(true, false, Some(far), active, now),
+            ACTIVE_IDLE
+        );
+    }
 }

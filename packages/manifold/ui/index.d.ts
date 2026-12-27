@@ -318,6 +318,8 @@ export {
   installFocusModalityTracker,
   getFocusModality,
   focusWithoutRing,
+  prefersReducedMotion,
+  onReducedMotionChange,
 } from './a11y.js';
 export type { AnnouncerHandle, FocusModality } from './a11y.js';
 export { openContextMenu, attachContextMenu, closeContextMenu } from './context-menu.js';
