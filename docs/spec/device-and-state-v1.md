@@ -1,7 +1,7 @@
 # RFC: Manifold Device Container, State Snapshot & Asset Contract (`device-and-state-v1`)
 
-> **Status:** Draft RFC — **Awaiting Lucas's review and explicit sign-off.**  
-> **Scope:** Layer 1 (Core Engine & Persistence Contract). Do **not** adopt downstream or ship as a stable wire contract until signed off and backed by passing cross-runtime JS ↔ Rust conformance fixtures.  
+> **Status:** Accepted — **Signed off by Lucas (2026-12-27).**  
+> **Scope:** Layer 1 (Core Engine & Persistence Contract). Do **not** adopt downstream or ship as a stable wire contract until implementation and cross-runtime JS ↔ Rust conformance fixtures (§7) are landed and green in a stable `v0.2.x` release.  
 > **Supersedes:** Experimental `PresetV2` / `resourcePool` prototypes (`@experimental` in `v0.2.64`–`v0.2.68-nightly.*`).
 
 ---
@@ -38,7 +38,7 @@ To ensure downstream consumers and AI agents cannot accidentally import unsettle
 ## 2. Container Format — Option A: Store-Only Canonical ZIP (`method 0`)
 
 ### Pick: Store-Only Canonical ZIP (`compression_method = 0`)
-A portable **Manifold Device Container** (`.mfdevice` or `.manifold.zip`) and an optional bundled **State Archive** (`.mfstate`) use standard ZIP archives with the following canonical rules:
+A portable **Manifold Device Container** (`.mfdevice`) and an optional bundled **State Archive** (`.mfstate`) use standard ZIP archives with the following canonical rules:
 
 1. **Store-only (`method 0`):** Every entry MUST use `compression_method = 0` (uncompressed).
    - **Zero zip-bomb risk:** Decompressed size always equals compressed size; readers verify bounds in O(1) from the Central Directory before reading a single payload byte.
@@ -297,10 +297,12 @@ Downstream adoption is gated on **all five** conditions being met:
 
 ---
 
-## 8. Open Questions for Lucas Sign-Off
+## 8. Sign-Off Decisions (Approved by Lucas, 2026-12-27)
 
-1. **Container format:** Confirm **Option A (Store-only Canonical ZIP, `method 0`)** vs allowing optional `zstd` for audio PCM assets inside a `method 0` envelope.
-2. **State binding strictness:** For standalone exported plugins, confirm strict rejection of mismatched `deviceId` while generic Studio shells continue to allow cross-device inspection.
-3. **Missing-pack placeholders:** Confirm `OpenPolicy::Recoverable` pass-through `PlaceholderNode` behavior for DAW sessions opened on machines missing an optional pack.
-4. **File extensions:** Confirm `.mfdevice` (container) and `.mfstate` / `.mfstate.json` (state snapshot) — or prefer `.manifold` + `.mfpreset`?
-5. **Package-root export cleanup (§1.1):** Confirm moving experimental exports (`preset-v2`, etc.) out of root `@shamanicarts/manifold` into `@shamanicarts/manifold/experimental/*` (and keeping Layer 2/3 helpers on explicit subpaths) as a documented breaking change + upgrade note on the next minor/stabilization release.
+1. **Container format:** **Approved — Option A (Store-only Canonical ZIP, `method 0`).** Zero compression dependencies, zero zip-bomb surface, direct `mmap`/byte-offset streaming for PCM assets.
+2. **State binding strictness:** **Approved — strict `deviceId` rejection** for standalone exported plugins; generic Studio shells continue to allow cross-device inspection.
+3. **Missing-pack placeholders:** **Approved — `OpenPolicy::Recoverable` pass-through `PlaceholderNode`** preserving original node JSON, parameters, and edges losslessly when a session opens on a machine missing an optional pack (`OpenPolicy::Strict` continues to refuse).
+4. **File extensions:** **Approved — `.mfdevice`** (device container) and **`.mfstate` / `.mfstate.json`** (bundled/JSON state snapshot).
+5. **Package-root export layering (§1.1):** **Approved** — root `@shamanicarts/manifold` exposes Layer 1 Core DSL/contract only; Layer 2/3 happy defaults live on explicit subpaths (`/browser`, `/ui`, `/morph`, `/analysis`, etc.); unsettled prototypes live under `@shamanicarts/manifold/experimental/*`.
+
+Downstream host integrators (including RizzDAW on `mojomast/rizzdaw#14`) are invited to flag any integration pain points before the §7 conformance fixtures and implementation freeze.
