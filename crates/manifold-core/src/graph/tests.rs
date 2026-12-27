@@ -776,9 +776,20 @@ fn branch_sum_and_linear_blend_route_explicit_sources() {
         [vec![0.875; 4], vec![0.125; 4]]
     );
     assert!(plan.set_parameter(5, 0, 1.0));
-    assert_eq!(
-        process(&mut plan, &[1.0; 4], &[0.0; 4]),
-        [vec![1.0; 4], vec![0.0; 4]]
+    let [mut out_l, mut out_r] = process(&mut plan, &[1.0; 4], &[0.0; 4]);
+    assert!(
+        out_l[0] > 0.875 && out_l[0] < 0.9,
+        "LinearBlend mix should glide smoothly from 0.875, got {}",
+        out_l[0]
+    );
+    for _ in 0..2500 {
+        [out_l, out_r] = process(&mut plan, &[1.0; 4], &[0.0; 4]);
+    }
+    assert!(
+        out_l.iter().all(|&v| (v - 1.0).abs() < 1e-5) && out_r.iter().all(|&v| v.abs() < 1e-5),
+        "LinearBlend should settle to [1.0, 0.0], got [{:?}, {:?}]",
+        out_l,
+        out_r
     );
 }
 
@@ -2151,11 +2162,14 @@ fn universal_idle_sleep_skips_dry_fx_branch_and_wakes_on_mix() {
         assert!((a - b).abs() < 1e-6);
     }
 
-    // Raise blend mix > 0: SVF wakes immediately on the same block and filters audio.
+    // Raise blend mix > 0: SVF wakes immediately on the same block and glides into filtered audio.
     assert!(plan.set_parameter(2, 0, 200.0)); // low cutoff so filtered != dry
     assert!(plan.set_parameter(3, 0, 1.0));
-    let [wet, _] = process(&mut plan, &tone, &tone);
+    let [mut wet, _] = process(&mut plan, &tone, &tone);
     assert_eq!(plan.sleeping_node_count(), 0);
+    for _ in 0..20 {
+        [wet, _] = process(&mut plan, &tone, &tone);
+    }
     let diff: f32 = wet
         .iter()
         .zip(tone.iter())
@@ -3057,9 +3071,12 @@ fn pc058ab_deduplicates_static_params_and_syncs_changes_stereo_and_wake() {
     assert!((f32::from_bits(cv_l.load(Ordering::Relaxed)) - 0.75).abs() < 1e-5);
     assert!((f32::from_bits(cv_r.load(Ordering::Relaxed)) - 0.75).abs() < 1e-5);
 
-    // Sleep SpyMod (LinearBlend mix = 0.0 -> port 1 bypassed) and change mod source while asleep.
+    // Sleep SpyMod (LinearBlend mix = 0.0 -> port 1 bypassed once smoothing settles)
+    // and change mod source while asleep.
     assert!(plan.set_parameter(6, 0, 0.0));
-    process(&mut plan, &inp, &inp);
+    for _ in 0..80 {
+        process(&mut plan, &inp, &inp);
+    }
     let mod_calls_at_sleep = mod_mono.load(Ordering::Relaxed);
     assert!(plan.set_parameter(3, 0, 1.0)); // would push eff = 0.5 + 0.4 = 0.9 if awake
     for _ in 0..4 {
@@ -3071,15 +3088,90 @@ fn pc058ab_deduplicates_static_params_and_syncs_changes_stereo_and_wake() {
         "sleeping ModTable target must skip set_parameter dispatches while asleep"
     );
 
-    // Wake SpyMod (mix = 1.0): must immediately receive the latest modulated value (0.9)!
+    // Wake SpyMod (mix = 1.0): must immediately receive the latest modulated value (0.9),
+    // while LinearBlend glides smoothly into port 1 without a single-sample pop!
     assert!(plan.set_parameter(6, 0, 1.0));
-    let [out_l, out_r] = process(&mut plan, &inp, &inp);
+    let [mut out_l, mut out_r] = process(&mut plan, &inp, &inp);
     assert_eq!(mod_mono.load(Ordering::Relaxed), mod_calls_at_sleep + 1);
     assert!((f32::from_bits(mod_l.load(Ordering::Relaxed)) - 0.9).abs() < 1e-5);
     assert!((f32::from_bits(mod_r.load(Ordering::Relaxed)) - 0.9).abs() < 1e-5);
-    assert!((out_l[0] - 0.9).abs() < 1e-5, "wake sample 0={}", out_l[0]);
-    assert!((out_r[0] - 0.9).abs() < 1e-5, "wake sample 0={}", out_r[0]);
+    assert!(
+        (out_l[0] - 0.75).abs() < 0.02,
+        "LinearBlend wake should glide smoothly from dry (0.75), got {}",
+        out_l[0]
+    );
+    for _ in 0..80 {
+        [out_l, out_r] = process(&mut plan, &inp, &inp);
+    }
+    assert!(
+        (out_l[127] - 0.9).abs() < 1e-4,
+        "settled out_l={}",
+        out_l[127]
+    );
+    assert!(
+        (out_r[127] - 0.9).abs() < 1e-4,
+        "settled out_r={}",
+        out_r[127]
+    );
     assert_eq!(mod_stereo.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn linear_blend_mix_step_glides_click_free_and_sleeps_after_settle() {
+    use std::f32::consts::TAU;
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(2, NodeKind::FixedGain { gain: -1.0 }),
+            node(3, NodeKind::LinearBlend { mix: 0.0 }),
+            node(4, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 2, 0), edge(1, 3, 0), edge(2, 3, 1), edge(3, 4, 0)],
+    };
+    let mut plan = graph.compile(48_000.0, 128).unwrap();
+    plan.set_idle_sleep(true);
+
+    let mut sample_idx = 0usize;
+    let mut make_block = || {
+        let mut buf = [0.0_f32; 128];
+        for s in &mut buf {
+            *s = 0.8 * (TAU * 220.0 * sample_idx as f32 / 48_000.0).sin();
+            sample_idx += 1;
+        }
+        buf
+    };
+
+    // Warm up at mix = 0.0
+    let inp = make_block();
+    let [out_l, _] = process(&mut plan, &inp, &inp);
+    let mut prev = out_l[127];
+    let mut max_d1 = 0.0_f32;
+
+    // Step mix 0.0 -> 0.8 -> 0.0 and measure single-sample discontinuity.
+    assert!(plan.set_parameter(3, 0, 0.8));
+    for _ in 0..30 {
+        let b = make_block();
+        let [ol, _] = process(&mut plan, &b, &b);
+        for &s in &ol {
+            max_d1 = max_d1.max((s - prev).abs());
+            prev = s;
+        }
+    }
+    assert!(plan.set_parameter(3, 0, 0.0));
+    for _ in 0..80 {
+        let b = make_block();
+        let [ol, _] = process(&mut plan, &b, &b);
+        for &s in &ol {
+            max_d1 = max_d1.max((s - prev).abs());
+            prev = s;
+        }
+    }
+    // Unsmoothed 220 Hz sine (0.8 amp) inverted by mix 0->0.8 jumps d1 > 0.40;
+    // with 10 ms smoothing, d1 stays near the sine's natural slope (~0.023).
+    assert!(
+        max_d1 < 0.05,
+        "LinearBlend mix step clicked instead of smoothing (max_d1={max_d1:.4})"
+    );
 }
 
 #[test]

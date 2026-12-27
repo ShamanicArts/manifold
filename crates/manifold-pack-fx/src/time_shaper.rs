@@ -41,6 +41,12 @@ pub struct TimeShaper {
 
     // HalfTime / Reverse dual-head phase (0..1 within window)
     window_phase: f64,
+    // Click-free dual-state crossfade when `window_beats` / tempo changes live
+    active_window: f64,
+    xfade_old_window: f64,
+    xfade_old_phase: f64,
+    xfade_pos: f64,
+    xfade_inc: f64,
     // Smoothed wet mix to prevent zipper clicks on mix automation
     cur_mix: f32,
     mix_smooth: f32,
@@ -70,6 +76,11 @@ impl TimeShaper {
             tape_speed: 1.0,
             tape_lag: 0.0,
             window_phase: 0.0,
+            active_window: 0.0,
+            xfade_old_window: 0.0,
+            xfade_old_phase: 0.0,
+            xfade_pos: 1.0,
+            xfade_inc: 1.0 / (0.012 * sr).max(16.0),
             cur_mix: 1.0,
             mix_smooth: glide_coefficient(sr as f32, 0.008),
             gate: SleepGate::new(),
@@ -140,6 +151,10 @@ impl TimeShaper {
         self.tape_speed = 1.0;
         self.tape_lag = 0.0;
         self.window_phase = 0.0;
+        self.active_window = 0.0;
+        self.xfade_old_window = 0.0;
+        self.xfade_old_phase = 0.0;
+        self.xfade_pos = 1.0;
         self.cur_mix = self.mix as f32;
         self.gate.reset();
     }
@@ -217,6 +232,19 @@ impl TimeShaper {
         (l, r)
     }
 
+    #[inline]
+    fn read_dual_head(&self, phase: f64, window_samples: f64, rate_scale: f64) -> (f32, f32) {
+        let p0 = phase;
+        let p1 = (p0 + 0.5).fract();
+        let w0 = (0.5 - 0.5 * (2.0 * PI * p0).cos()) as f32;
+        let w1 = (0.5 - 0.5 * (2.0 * PI * p1).cos()) as f32;
+        let d0 = p0 * rate_scale * window_samples + 4.0;
+        let d1 = p1 * rate_scale * window_samples + 4.0;
+        let (l0, r0) = self.read_cubic(d0);
+        let (l1, r1) = self.read_cubic(d1);
+        (l0 * w0 + l1 * w1, r0 * w0 + r1 * w1)
+    }
+
     pub fn process_planar(
         &mut self,
         input: &[&[f32]],
@@ -253,7 +281,11 @@ impl TimeShaper {
         let beat_samples = (60.0 / self.effective_tempo()) * self.sample_rate;
         let max_buf = (self.mask - 8) as f64;
         let window_samples = (beat_samples * self.window_beats).clamp(256.0, max_buf * 0.48);
-        let phase_inc = 1.0 / window_samples;
+        if self.active_window <= 0.0 {
+            self.active_window = window_samples;
+            self.xfade_old_window = window_samples;
+            self.xfade_pos = 1.0;
+        }
         let brake_rate = 1.0 / (self.brake_ms * 0.001 * self.sample_rate).max(16.0);
         let spinup_rate = brake_rate * 2.5;
         let curve_slew = 1.0 - (-1.0 / (0.004 * self.sample_rate)).exp();
@@ -275,6 +307,9 @@ impl TimeShaper {
                 self.cur_mix = 0.0;
                 self.tape_speed = 1.0;
                 self.tape_lag = 0.0;
+                self.active_window = window_samples;
+                self.xfade_old_window = window_samples;
+                self.xfade_pos = 1.0;
                 out_l[i] = xl;
                 if let Some(ref mut r) = out_r {
                     r[i] = xr;
@@ -289,11 +324,13 @@ impl TimeShaper {
             let (wl, wr) = match self.mode {
                 0 => {
                     // TimeCurve: external CV adds onto `time_offset` so unconnected zero CV
-                    // still honors parameter-only scrubbing.
+                    // still honors parameter-only scrubbing. Bound per-sample slew rate so
+                    // abrupt `window_beats` or offset jumps glide like tape without clicks.
                     let offset_norm = (self.time_offset + time_cv.map_or(0.0, |b| f64::from(b[i])))
                         .clamp(0.0, 1.0);
                     let target_delay = offset_norm * window_samples;
-                    self.smoothed_delay += curve_slew * (target_delay - self.smoothed_delay);
+                    let step = ((target_delay - self.smoothed_delay) * curve_slew).clamp(-1.5, 1.5);
+                    self.smoothed_delay += step;
                     self.read_cubic(self.smoothed_delay)
                 }
                 1 => {
@@ -320,31 +357,51 @@ impl TimeShaper {
                     (tl * gain, tr * gain)
                 }
                 2 => {
-                    // HalfTime: dual-head 0.5x playback with click-free Hann crossfade
-                    let p0 = self.window_phase;
-                    let p1 = (p0 + 0.5).fract();
-                    let w0 = (0.5 - 0.5 * (2.0 * PI * p0).cos()) as f32;
-                    let w1 = (0.5 - 0.5 * (2.0 * PI * p1).cos()) as f32;
-                    let d0 = p0 * 0.5 * window_samples + 4.0;
-                    let d1 = p1 * 0.5 * window_samples + 4.0;
-                    let (l0, r0) = self.read_cubic(d0);
-                    let (l1, r1) = self.read_cubic(d1);
-                    self.window_phase = (self.window_phase + phase_inc).fract();
-                    (l0 * w0 + l1 * w1, r0 * w0 + r1 * w1)
+                    // HalfTime: dual-head 0.5x playback with click-free Hann crossfade and
+                    // dual-state crossfade when `window_beats` changes live.
+                    if self.xfade_pos >= 1.0 && (window_samples - self.active_window).abs() > 1.0 {
+                        self.xfade_old_window = self.active_window;
+                        self.xfade_old_phase = self.window_phase;
+                        self.active_window = window_samples;
+                        self.xfade_pos = 0.0;
+                    }
+                    let (nl, nr) = self.read_dual_head(self.window_phase, self.active_window, 0.5);
+                    self.window_phase = (self.window_phase + 1.0 / self.active_window).fract();
+                    if self.xfade_pos < 1.0 {
+                        let (ol, or) =
+                            self.read_dual_head(self.xfade_old_phase, self.xfade_old_window, 0.5);
+                        self.xfade_old_phase =
+                            (self.xfade_old_phase + 1.0 / self.xfade_old_window).fract();
+                        let t = self.xfade_pos as f32;
+                        let w = t * t * (3.0 - 2.0 * t);
+                        self.xfade_pos = (self.xfade_pos + self.xfade_inc).min(1.0);
+                        (ol * (1.0 - w) + nl * w, or * (1.0 - w) + nr * w)
+                    } else {
+                        (nl, nr)
+                    }
                 }
                 _ => {
                     // Reverse: dual-head -1.0x reverse playback (delay sweeps 2 -> 2*window)
-                    let p0 = self.window_phase;
-                    let p1 = (p0 + 0.5).fract();
-                    let w0 = (0.5 - 0.5 * (2.0 * PI * p0).cos()) as f32;
-                    let w1 = (0.5 - 0.5 * (2.0 * PI * p1).cos()) as f32;
-                    // Moving delay forward by 2*sample per sample plays audio backwards at -1x
-                    let d0 = p0 * 2.0 * window_samples + 4.0;
-                    let d1 = p1 * 2.0 * window_samples + 4.0;
-                    let (l0, r0) = self.read_cubic(d0);
-                    let (l1, r1) = self.read_cubic(d1);
-                    self.window_phase = (self.window_phase + phase_inc).fract();
-                    (l0 * w0 + l1 * w1, r0 * w0 + r1 * w1)
+                    if self.xfade_pos >= 1.0 && (window_samples - self.active_window).abs() > 1.0 {
+                        self.xfade_old_window = self.active_window;
+                        self.xfade_old_phase = self.window_phase;
+                        self.active_window = window_samples;
+                        self.xfade_pos = 0.0;
+                    }
+                    let (nl, nr) = self.read_dual_head(self.window_phase, self.active_window, 2.0);
+                    self.window_phase = (self.window_phase + 1.0 / self.active_window).fract();
+                    if self.xfade_pos < 1.0 {
+                        let (ol, or) =
+                            self.read_dual_head(self.xfade_old_phase, self.xfade_old_window, 2.0);
+                        self.xfade_old_phase =
+                            (self.xfade_old_phase + 1.0 / self.xfade_old_window).fract();
+                        let t = self.xfade_pos as f32;
+                        let w = t * t * (3.0 - 2.0 * t);
+                        self.xfade_pos = (self.xfade_pos + self.xfade_inc).min(1.0);
+                        (ol * (1.0 - w) + nl * w, or * (1.0 - w) + nr * w)
+                    } else {
+                        (nl, nr)
+                    }
                 }
             };
 

@@ -42,6 +42,8 @@ pub(super) enum Kernel {
     },
     LinearBlend {
         mix: f32,
+        current: f32,
+        smoothing: f32,
     },
     Crossfader(CrossfaderState),
     Mixer(MixerState),
@@ -180,8 +182,10 @@ impl Kernel {
             | Self::InputMonitor { .. }
             | Self::Constant { .. }
             | Self::Sum2 { .. }
-            | Self::LinearBlend { .. }
             | Self::Output => {}
+            Self::LinearBlend { mix, current, .. } => {
+                *current = *mix;
+            }
             Self::MidiArpeggiator(node) => node.reset(),
             Self::MidiMerge(node) => node.reset(),
             Self::MidiChannelSplit(node) => node.reset(),
@@ -405,7 +409,15 @@ impl Kernel {
                 gain_a: *gain_a,
                 gain_b: *gain_b,
             },
-            NodeKind::LinearBlend { mix } => Self::LinearBlend { mix: *mix },
+            NodeKind::LinearBlend { mix } => {
+                let clamped = mix.clamp(0.0, 1.0);
+                Self::LinearBlend {
+                    mix: clamped,
+                    current: clamped,
+                    smoothing: ((1.0 - (-1.0 / (0.010 * sample_rate as f64)).exp()) as f32)
+                        .clamp(0.0001, 1.0),
+                }
+            }
             NodeKind::Crossfader {
                 position,
                 curve,
@@ -596,7 +608,9 @@ impl Kernel {
                 Self::DcBlocker(DcBlocker::new(sample_rate, *cutoff_hz))
             }
             NodeKind::AudioTap => Self::AudioTap(Box::new(AudioTap::new(sample_rate))),
-            NodeKind::Panner { pan, law } => Self::Panner(Panner::new(*pan, *law)),
+            NodeKind::Panner { pan, law } => {
+                Self::Panner(Panner::new_with_sample_rate(*pan, *law, sample_rate))
+            }
             NodeKind::Delay { max_delay_ms } => {
                 Self::Delay(Box::new(ShortDelay::new(sample_rate, *max_delay_ms)))
             }
@@ -628,7 +642,7 @@ impl Kernel {
             (Self::Constant { value: current }, 0) => *current = value,
             (Self::Sum2 { gain_a, .. }, 0) => *gain_a = value,
             (Self::Sum2 { gain_b, .. }, 1) => *gain_b = value,
-            (Self::LinearBlend { mix }, 0) => *mix = value.clamp(0.0, 1.0),
+            (Self::LinearBlend { mix, .. }, 0) => *mix = value.clamp(0.0, 1.0),
             (Self::Crossfader(state), id @ 0..=2) => {
                 state.target[id as usize] = if id == 0 {
                     value.clamp(-1.0, 1.0)
@@ -850,7 +864,7 @@ impl Kernel {
             (Kernel::Sum2 { gain_b, .. }, 1) => Some(*gain_b),
             (Kernel::InputMonitor { gain }, 0) => Some(*gain),
             (Kernel::Constant { value }, 0) => Some(*value),
-            (Kernel::LinearBlend { mix }, 0) => Some(*mix),
+            (Kernel::LinearBlend { mix, .. }, 0) => Some(*mix),
             (Kernel::Crossfader(state), id @ 0..=2) => Some(state.target[id as usize]),
             (Kernel::Svf(filter), 0) => Some(filter.mode() as u32 as f32),
             (Kernel::Svf(filter), 1) => Some(filter.cutoff()),

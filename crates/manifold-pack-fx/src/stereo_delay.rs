@@ -50,6 +50,9 @@ pub struct StereoDelay {
     /// Smoothed copies of `target[2..12]`; times glide separately, in samples.
     current: [f32; 12],
     times: [f32; 2],
+    fade_from: [f32; 2],
+    fade_pos: [f32; 2],
+    fade_inc: f32,
     target: [f32; 16],
     time_smoothing: f32,
     other_smoothing: f32,
@@ -73,6 +76,9 @@ impl StereoDelay {
             clock: Clock::default(),
             current: initial[..12].try_into().unwrap(),
             times: [0.0; 2],
+            fade_from: [0.0; 2],
+            fade_pos: [1.0; 2],
+            fade_inc: 1.0 / (0.015 * sample_rate).max(16.0),
             target: initial,
             time_smoothing: glide_coefficient(sample_rate, 0.020),
             other_smoothing: glide_coefficient(sample_rate, 0.010),
@@ -83,6 +89,7 @@ impl StereoDelay {
             gate: SleepGate::new(),
         };
         node.times = node.desired_times();
+        node.fade_from = node.times;
         node
     }
 
@@ -110,6 +117,8 @@ impl StereoDelay {
     fn land_controls(&mut self) {
         self.current.copy_from_slice(&self.target[..12]);
         self.times = self.desired_times();
+        self.fade_from = self.times;
+        self.fade_pos = [1.0; 2];
     }
 
     /// Left and right delay in samples, after tempo sync and the ping-pong swap.
@@ -163,6 +172,7 @@ impl StereoDelay {
             self.current[id] = self.target[id];
         }
         let ping_pong = self.target[8] >= 0.5;
+        let sync_on = self.target[12] >= 0.5;
         let filter_on = self.target[4] >= 0.5;
         let gliding = self.current[..] != self.target[..12];
         let mut filter_gain = self.filter_gain();
@@ -182,13 +192,33 @@ impl StereoDelay {
                     filter_gain = self.filter_gain();
                 }
             }
-            for (time, goal) in self.times.iter_mut().zip(desired) {
-                glide(time, goal, self.time_smoothing, 0.01);
+            let mut echo = [0.0_f32; 2];
+            #[allow(clippy::needless_range_loop)] // Blood-lowered stereo tap crossfade loop
+            for ch in 0..2 {
+                if self.fade_pos[ch] >= 1.0 {
+                    let diff = desired[ch] - self.times[ch];
+                    if (sync_on && diff.abs() > 0.5) || diff.abs() > 256.0 {
+                        self.fade_from[ch] = self.times[ch];
+                        self.times[ch] = desired[ch];
+                        self.fade_pos[ch] = 0.0;
+                    } else if diff.abs() > 0.01 {
+                        let step = (diff * self.time_smoothing).clamp(-2.0, 2.0);
+                        self.times[ch] += step;
+                    } else {
+                        self.times[ch] = desired[ch];
+                    }
+                }
+                if self.fade_pos[ch] < 1.0 {
+                    let old = self.lines[ch].read(self.clock, self.fade_from[ch]);
+                    let cur = self.lines[ch].read(self.clock, self.times[ch]);
+                    let t = self.fade_pos[ch];
+                    let w = t * t * (3.0 - 2.0 * t);
+                    echo[ch] = old * (1.0 - w) + cur * w;
+                    self.fade_pos[ch] = (t + self.fade_inc).min(1.0);
+                } else {
+                    echo[ch] = self.lines[ch].read(self.clock, self.times[ch]);
+                }
             }
-            let mut echo = [
-                self.lines[0].read(self.clock, self.times[0]),
-                self.lines[1].read(self.clock, self.times[1]),
-            ];
             let dry = [in_l[frame], in_r[frame]];
             let ducking = self.current[11];
             if ducking > 0.0 {
@@ -242,6 +272,8 @@ impl StereoDelay {
         }
         let longest = self.times[0]
             .max(self.times[1])
+            .max(self.fade_from[0])
+            .max(self.fade_from[1])
             .max(desired[0])
             .max(desired[1]);
         let hidden = self.dc[0].level().max(self.dc[1].level());

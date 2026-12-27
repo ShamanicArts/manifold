@@ -1,8 +1,10 @@
 use manifold_pack_fx::compressor::{Compressor, DEFAULTS as COMP_DEFAULTS};
 use manifold_pack_fx::multiband_dynamics::{
-    MultibandDynamics, PARAM_ATTACK_MS, PARAM_MIX, PARAM_RELEASE_MS, PARAM_THRESHOLD_DB,
-    PARAM_UP_DEPTH,
+    MultibandDynamics, PARAM_ATTACK_MS, PARAM_MID_GAIN_DB, PARAM_MIX, PARAM_RELEASE_MS,
+    PARAM_THRESHOLD_DB, PARAM_UP_DEPTH,
 };
+use manifold_pack_fx::stereo_delay::{StereoDelay, defaults as delay_defaults};
+use manifold_pack_fx::time_shaper::TimeShaper;
 use std::f32::consts::TAU;
 
 #[test]
@@ -100,5 +102,173 @@ fn wave5_compressor_makeup_jump_glides_without_click() {
         out_l[511] > 0.55,
         "Compressor makeup glide too slow: reached {} after 10.7 ms (target ~0.794)",
         out_l[511]
+    );
+}
+
+#[test]
+fn time_shaper_window_beats_sweep_has_no_splice_clicks() {
+    let sr = 48_000.0_f32;
+    let block = 1440usize; // ~33 Hz parameter update rate
+    for mode in [0.0_f32, 2.0_f32, 3.0_f32] {
+        let mut ts = TimeShaper::new(sr, [mode, 120.0, 1.0, 0.5, 0.0, 450.0, 1.0]);
+        let mut sample_idx = 0usize;
+        let mut prev = 0.0_f32;
+        let mut max_d1 = 0.0_f32;
+        let beat_steps = [0.25_f32, 0.5, 1.0, 2.0, 0.5, 1.5, 0.25, 1.0];
+
+        // Warm up ring buffer for 1 second first so delayed taps read live 220 Hz sine.
+        for _ in 0..34 {
+            let mut inp = vec![0.0_f32; block];
+            for s in &mut inp {
+                *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+                sample_idx += 1;
+            }
+            let mut ol = vec![0.0_f32; block];
+            let mut or = vec![0.0_f32; block];
+            let mut outs = [&mut ol[..], &mut or[..]];
+            ts.process_planar(&[&inp, &inp], None, None, &mut outs);
+            prev = ol[block - 1];
+        }
+
+        // Sweep window_beats at 33 Hz and assert zero single-sample splice clicks.
+        for &wb in &beat_steps {
+            assert!(ts.set_parameter(2, wb));
+            let mut inp = vec![0.0_f32; block];
+            for s in &mut inp {
+                *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+                sample_idx += 1;
+            }
+            let mut ol = vec![0.0_f32; block];
+            let mut or = vec![0.0_f32; block];
+            let mut outs = [&mut ol[..], &mut or[..]];
+            ts.process_planar(&[&inp, &inp], None, None, &mut outs);
+            for &s in &ol {
+                max_d1 = max_d1.max((s - prev).abs());
+                prev = s;
+            }
+        }
+        assert!(
+            max_d1 < 0.08,
+            "TimeShaper mode={mode} window_beats sweep clicked (max_d1={max_d1:.4})"
+        );
+    }
+}
+
+#[test]
+fn multiband_dynamics_threshold_and_gain_jumps_glide_click_free() {
+    let sr = 48_000.0_f32;
+    let block = 128usize;
+    for tier in [0u8, 2u8] {
+        let mut mb = MultibandDynamics::new(sr);
+        mb.set_quality_tier(tier);
+        assert!(mb.set_parameter(PARAM_THRESHOLD_DB, -12.0));
+        assert!(mb.set_parameter(PARAM_MIX, 1.0));
+        let mut sample_idx = 0usize;
+        let mut prev2 = 0.0_f32;
+        let mut prev1 = 0.0_f32;
+        let mut max_d2 = 0.0_f32;
+
+        // Warm up on a steady 500 Hz mid-band sine (amp 0.25 -> ~1.0 at +12 dB, natural d2 ~0.0043).
+        for _ in 0..40 {
+            let mut inp = [0.0_f32; 128];
+            for s in &mut inp {
+                *s = 0.25 * (TAU * 500.0 * sample_idx as f32 / sr).sin();
+                sample_idx += 1;
+            }
+            let mut ol = [0.0_f32; 128];
+            let mut or = [0.0_f32; 128];
+            mb.process_planar([&inp, &inp], [&mut ol, &mut or]);
+            prev2 = ol[block - 2];
+            prev1 = ol[block - 1];
+        }
+
+        // Abruptly step threshold (-12 -> -36 dB) and mid band gain (0 -> +12 dB -> -12 dB).
+        let steps: [(u32, f32); 4] = [
+            (PARAM_THRESHOLD_DB, -36.0),
+            (PARAM_MID_GAIN_DB, 12.0),
+            (PARAM_THRESHOLD_DB, -6.0),
+            (PARAM_MID_GAIN_DB, -12.0),
+        ];
+        for (param, val) in steps {
+            assert!(mb.set_parameter(param, val));
+            for _ in 0..8 {
+                let mut inp = [0.0_f32; 128];
+                for s in &mut inp {
+                    *s = 0.25 * (TAU * 500.0 * sample_idx as f32 / sr).sin();
+                    sample_idx += 1;
+                }
+                let mut ol = [0.0_f32; 128];
+                let mut or = [0.0_f32; 128];
+                mb.process_planar([&inp, &inp], [&mut ol, &mut or]);
+                for &s in &ol {
+                    let d2 = (s - 2.0 * prev1 + prev2).abs();
+                    max_d2 = max_d2.max(d2);
+                    prev2 = prev1;
+                    prev1 = s;
+                }
+            }
+        }
+        assert!(
+            max_d2 < 0.02,
+            "MultibandDynamics tier={tier} threshold/gain jump clicked (max_d2={max_d2:.5})"
+        );
+    }
+}
+
+#[test]
+fn stereo_delay_sync_division_switches_crossfade_click_free() {
+    let sr = 48_000.0_f32;
+    let block = 1440usize; // ~33 Hz switch cadence
+    let mut params = delay_defaults();
+    params[2] = 0.45; // feedback
+    params[7] = 1.0; // 100% wet so we inspect the delay tap directly
+    params[12] = 1.0; // tempo sync ON
+    params[13] = 1.0; // 1/16
+    params[14] = 2.0; // 1/8
+    params[15] = 120.0;
+    let mut delay = StereoDelay::new(sr, params);
+
+    let mut sample_idx = 0usize;
+    let mut prev_l = 0.0_f32;
+    let mut prev_r = 0.0_f32;
+    let mut max_d1 = 0.0_f32;
+
+    // Warm up delay lines with 220 Hz sine for 1.5 seconds.
+    for _ in 0..50 {
+        let mut inp = vec![0.0_f32; block];
+        for s in &mut inp {
+            *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+            sample_idx += 1;
+        }
+        let mut ol = vec![0.0_f32; block];
+        let mut or = vec![0.0_f32; block];
+        delay.process_planar([&inp, &inp], [&mut ol, &mut or]);
+        prev_l = ol[block - 1];
+        prev_r = or[block - 1];
+    }
+
+    // Switch divL / divR across wide tempo divisions at 33 Hz.
+    for &(dl, dr) in &[(4.0_f32, 0.0_f32), (0.0, 5.0), (6.0, 1.0), (2.0, 4.0)] {
+        assert!(delay.set_parameter(13, dl));
+        assert!(delay.set_parameter(14, dr));
+        let mut inp = vec![0.0_f32; block];
+        for s in &mut inp {
+            *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+            sample_idx += 1;
+        }
+        let mut ol = vec![0.0_f32; block];
+        let mut or = vec![0.0_f32; block];
+        delay.process_planar([&inp, &inp], [&mut ol, &mut or]);
+        for i in 0..block {
+            max_d1 = max_d1
+                .max((ol[i] - prev_l).abs())
+                .max((or[i] - prev_r).abs());
+            prev_l = ol[i];
+            prev_r = or[i];
+        }
+    }
+    assert!(
+        max_d1 < 0.05,
+        "StereoDelay sync division switch clicked (max_d1={max_d1:.4})"
     );
 }

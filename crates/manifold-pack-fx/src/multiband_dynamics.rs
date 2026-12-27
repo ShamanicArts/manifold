@@ -204,6 +204,14 @@ pub struct MultibandDynamics {
     atk_coeff: f32,
     rel_coeff: f32,
     band_lin: [f32; 3],
+    // Smoothed parameter state to eliminate block-edge clicks on threshold/band-gain/mix moves
+    cur_threshold_db: f32,
+    cur_down_ratio: f32,
+    cur_up_depth: f32,
+    cur_band_lin: [f32; 3],
+    cur_mix: f32,
+    param_smooth: f32,
+    primed: bool,
     quality_tier: u8,
     eco_gain: [f32; 3],
 }
@@ -213,6 +221,7 @@ impl MultibandDynamics {
         let sr = sample_rate.max(8_000.0);
         let atk_coeff = 1.0 - (-1.0 / ((8.0 * 0.001) * sr).max(1.0)).exp();
         let rel_coeff = 1.0 - (-1.0 / ((90.0 * 0.001) * sr).max(1.0)).exp();
+        let param_smooth = 1.0 - (-1.0 / ((6.0 * 0.001) * sr).max(1.0)).exp();
         let mut low_phase = Biquad2::new();
         low_phase.set_crossover_phase(sr, 2_500.0);
         Self {
@@ -234,6 +243,13 @@ impl MultibandDynamics {
             atk_coeff,
             rel_coeff,
             band_lin: [1.0; 3],
+            cur_threshold_db: -18.0,
+            cur_down_ratio: 4.0,
+            cur_up_depth: 0.35,
+            cur_band_lin: [1.0; 3],
+            cur_mix: 1.0,
+            param_smooth,
+            primed: false,
             quality_tier: 0,
             eco_gain: [1.0; 3],
         }
@@ -316,6 +332,12 @@ impl MultibandDynamics {
         self.low_phase.reset();
         self.env = [1e-5; 3];
         self.gr_db = [0.0; 3];
+        self.cur_threshold_db = self.threshold_db;
+        self.cur_down_ratio = self.down_ratio;
+        self.cur_up_depth = self.up_depth;
+        self.cur_band_lin = self.band_lin;
+        self.cur_mix = self.mix;
+        self.primed = false;
         self.eco_gain = [1.0; 3];
     }
 
@@ -332,11 +354,27 @@ impl MultibandDynamics {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
 
-        // Fast dry bypass when wet mix is 0.
-        if self.mix <= 1e-5 {
+        // Snap smoothed state on the very first block after new()/reset() so
+        // pre-playback parameter configuration starts cleanly with zero startup ramp.
+        if !self.primed {
+            self.cur_threshold_db = self.threshold_db;
+            self.cur_down_ratio = self.down_ratio;
+            self.cur_up_depth = self.up_depth;
+            self.cur_band_lin = self.band_lin;
+            self.cur_mix = self.mix;
+            self.primed = true;
+        }
+
+        // Fast dry bypass when wet mix is 0 (and smoothed mix has settled).
+        if self.mix <= 1e-5 && self.cur_mix <= 1e-5 {
             out_l[..frames].copy_from_slice(&in_l[..frames]);
             out_r[..frames].copy_from_slice(&in_r[..frames]);
             self.gr_db = [0.0; 3];
+            self.cur_threshold_db = self.threshold_db;
+            self.cur_down_ratio = self.down_ratio;
+            self.cur_up_depth = self.up_depth;
+            self.cur_band_lin = self.band_lin;
+            self.cur_mix = 0.0;
             self.eco_gain = [1.0; 3];
             return;
         }
@@ -358,6 +396,11 @@ impl MultibandDynamics {
                 out_l[..frames].fill(0.0);
                 out_r[..frames].fill(0.0);
                 self.gr_db = [0.0; 3];
+                self.cur_threshold_db = self.threshold_db;
+                self.cur_down_ratio = self.down_ratio;
+                self.cur_up_depth = self.up_depth;
+                self.cur_band_lin = self.band_lin;
+                self.cur_mix = self.mix;
                 self.eco_gain = [1.0; 3];
                 return;
             }
@@ -365,13 +408,26 @@ impl MultibandDynamics {
 
         let atk = self.atk_coeff;
         let rel = self.rel_coeff;
-        let thresh = self.threshold_db;
-        let up_thresh = thresh - 14.0; // OTT upward band sits 14 dB below downward threshold
-        let slope_down = 1.0 - 1.0 / self.down_ratio.max(1.0);
-        let up_slope = 0.65 * self.up_depth;
-        let band_lin = self.band_lin;
-        let wet = self.mix;
-        let dry = 1.0 - wet;
+        let ps = self.param_smooth;
+        let tgt_thresh = self.threshold_db;
+        let tgt_ratio = self.down_ratio;
+        let tgt_up = self.up_depth;
+        let tgt_band_lin = self.band_lin;
+        let tgt_mix = self.mix;
+        let mut gliding = (tgt_thresh - self.cur_threshold_db).abs() > 1e-4
+            || (tgt_ratio - self.cur_down_ratio).abs() > 1e-4
+            || (tgt_up - self.cur_up_depth).abs() > 1e-5
+            || (tgt_mix - self.cur_mix).abs() > 1e-5
+            || (tgt_band_lin[0] - self.cur_band_lin[0]).abs() > 1e-5
+            || (tgt_band_lin[1] - self.cur_band_lin[1]).abs() > 1e-5
+            || (tgt_band_lin[2] - self.cur_band_lin[2]).abs() > 1e-5;
+        if !gliding {
+            self.cur_threshold_db = tgt_thresh;
+            self.cur_down_ratio = tgt_ratio;
+            self.cur_up_depth = tgt_up;
+            self.cur_band_lin = tgt_band_lin;
+            self.cur_mix = tgt_mix;
+        }
 
         if self.quality_tier >= 2 {
             // Eco (tier 2): keep LR4 crossovers 100% phase-coherent and zero-latency,
@@ -379,6 +435,7 @@ impl MultibandDynamics {
             // (~0.17 ms at 48 kHz) and linearly ramp each band's linear gain across the chunk.
             let atk_full = 1.0 - (1.0 - atk).powi(8);
             let rel_full = 1.0 - (1.0 - rel).powi(8);
+            let ps_full = 1.0 - (1.0 - ps).powi(8);
             let mut start = 0usize;
             while start < frames {
                 let chunk_len = (frames - start).min(8);
@@ -407,12 +464,33 @@ impl MultibandDynamics {
                     peak[2] = peak[2].max(high.0.abs().max(high.1.abs()));
                 }
 
-                let (atk_c, rel_c) = if chunk_len == 8 {
-                    (atk_full, rel_full)
+                let (atk_c, rel_c, ps_c) = if chunk_len == 8 {
+                    (atk_full, rel_full, ps_full)
                 } else {
                     let k = chunk_len as i32;
-                    (1.0 - (1.0 - atk).powi(k), 1.0 - (1.0 - rel).powi(k))
+                    (
+                        1.0 - (1.0 - atk).powi(k),
+                        1.0 - (1.0 - rel).powi(k),
+                        1.0 - (1.0 - ps).powi(k),
+                    )
                 };
+                if gliding {
+                    self.cur_threshold_db += (tgt_thresh - self.cur_threshold_db) * ps_c;
+                    self.cur_down_ratio += (tgt_ratio - self.cur_down_ratio) * ps_c;
+                    self.cur_up_depth += (tgt_up - self.cur_up_depth) * ps_c;
+                    self.cur_mix += (tgt_mix - self.cur_mix) * ps_c;
+                    #[allow(clippy::needless_range_loop)]
+                    for b in 0..3 {
+                        self.cur_band_lin[b] += (tgt_band_lin[b] - self.cur_band_lin[b]) * ps_c;
+                    }
+                }
+                let thresh = self.cur_threshold_db;
+                let up_thresh = thresh - 14.0;
+                let slope_down = 1.0 - 1.0 / self.cur_down_ratio.max(1.0);
+                let up_slope = 0.65 * self.cur_up_depth;
+                let wet = self.cur_mix;
+                let dry = 1.0 - wet;
+
                 let inv_n = 1.0 / chunk_len as f32;
                 let mut g_cur = self.eco_gain;
                 let mut g_step = [0.0f32; 3];
@@ -432,8 +510,8 @@ impl MultibandDynamics {
                         0.0
                     };
                     self.gr_db[b] = gr;
-                    let target_g =
-                        dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
+                    let target_g = dry
+                        + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * self.cur_band_lin[b];
                     g_step[b] = (target_g - g_cur[b]) * inv_n;
                     self.eco_gain[b] = target_g;
                 }
@@ -451,6 +529,38 @@ impl MultibandDynamics {
             }
         } else {
             for i in 0..frames {
+                if gliding {
+                    self.cur_threshold_db += (tgt_thresh - self.cur_threshold_db) * ps;
+                    self.cur_down_ratio += (tgt_ratio - self.cur_down_ratio) * ps;
+                    self.cur_up_depth += (tgt_up - self.cur_up_depth) * ps;
+                    self.cur_mix += (tgt_mix - self.cur_mix) * ps;
+                    #[allow(clippy::needless_range_loop)]
+                    for b in 0..3 {
+                        self.cur_band_lin[b] += (tgt_band_lin[b] - self.cur_band_lin[b]) * ps;
+                    }
+                    if (tgt_thresh - self.cur_threshold_db).abs() <= 1e-4
+                        && (tgt_ratio - self.cur_down_ratio).abs() <= 1e-4
+                        && (tgt_up - self.cur_up_depth).abs() <= 1e-5
+                        && (tgt_mix - self.cur_mix).abs() <= 1e-5
+                        && (tgt_band_lin[0] - self.cur_band_lin[0]).abs() <= 1e-5
+                        && (tgt_band_lin[1] - self.cur_band_lin[1]).abs() <= 1e-5
+                        && (tgt_band_lin[2] - self.cur_band_lin[2]).abs() <= 1e-5
+                    {
+                        self.cur_threshold_db = tgt_thresh;
+                        self.cur_down_ratio = tgt_ratio;
+                        self.cur_up_depth = tgt_up;
+                        self.cur_band_lin = tgt_band_lin;
+                        self.cur_mix = tgt_mix;
+                        gliding = false;
+                    }
+                }
+                let thresh = self.cur_threshold_db;
+                let up_thresh = thresh - 14.0;
+                let slope_down = 1.0 - 1.0 / self.cur_down_ratio.max(1.0);
+                let up_slope = 0.65 * self.cur_up_depth;
+                let wet = self.cur_mix;
+                let dry = 1.0 - wet;
+
                 let il = in_l[i];
                 let ir = in_r[i];
 
@@ -479,7 +589,8 @@ impl MultibandDynamics {
                     self.gr_db[b] = gr;
                     // Blend per band, not against the raw input: the crossovers turn the
                     // phase, and a raw dry path would notch around each one.
-                    let g = dry + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * band_lin[b];
+                    let g = dry
+                        + wet * manifold_node::dsp_math::fast_db_to_lin(gr) * self.cur_band_lin[b];
                     sum_l += bl * g;
                     sum_r += br * g;
                 }
@@ -487,10 +598,14 @@ impl MultibandDynamics {
                 out_l[i] = sum_l;
                 out_r[i] = sum_r;
             }
+            let wet = self.cur_mix;
+            let dry = 1.0 - wet;
             #[allow(clippy::needless_range_loop)] // Blood-lowered 3-band Eco gain sync
             for b in 0..3 {
                 self.eco_gain[b] = dry
-                    + wet * manifold_node::dsp_math::fast_db_to_lin(self.gr_db[b]) * band_lin[b];
+                    + wet
+                        * manifold_node::dsp_math::fast_db_to_lin(self.gr_db[b])
+                        * self.cur_band_lin[b];
             }
         }
         self.xover_lo.flush_denormals();

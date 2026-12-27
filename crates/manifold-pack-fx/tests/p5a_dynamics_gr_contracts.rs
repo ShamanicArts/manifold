@@ -147,9 +147,11 @@ fn all_five_dynamics_processors_match_documented_gr_signs_reset_and_band_availab
         "multiband downward compression on loud mid tone must be NEGATIVE dB, got {mid_down_gr}"
     );
 
-    // Dry bypass zeroes all 3 GR bands.
+    // Dry bypass zeroes all 3 GR bands once the smoothed mix settles to 0.
     assert!(mb.set_parameter(10, 0.0)); // mix = 0
-    run_stereo(mb.as_mut(), &loud_1k, &loud_1k, &mut out_l, &mut out_r);
+    for _ in 0..16 {
+        run_stereo(mb.as_mut(), &loud_1k, &loud_1k, &mut out_l, &mut out_r);
+    }
     for band in 0..3 {
         assert_eq!(mb.meter(band), Some(0.0));
     }

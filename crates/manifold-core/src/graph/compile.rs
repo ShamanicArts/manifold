@@ -732,7 +732,7 @@ impl GraphDescription {
         for route in &modulation.routes {
             let _ = mod_table.set_route(route, &mut nodes);
         }
-        Ok(ExecutionPlan {
+        let mut plan = ExecutionPlan {
             resource_match_scratch: vec![false; node_count],
             resource_history_evaluated: false,
             live_continuity_scratch: vec![false; node_count],
@@ -804,7 +804,9 @@ impl GraphDescription {
             demand_recompute_count: 0,
             #[cfg(test)]
             scratch_zero_count: AtomicUsize::new(0),
-        })
+        };
+        plan.seed_initial_static_control_currents();
+        Ok(plan)
     }
 }
 

@@ -764,17 +764,40 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     }
                 }
             }
-            Kernel::LinearBlend { mix } => {
-                for channel in 0..2 {
-                    let a = source(0, channel);
-                    let b = source(1, channel);
-                    let to = if channel == 0 {
-                        &mut *left
-                    } else {
-                        &mut *right
-                    };
+            Kernel::LinearBlend {
+                mix,
+                current,
+                smoothing,
+            } => {
+                let a_left = source(0, 0);
+                let a_right = source(0, 1);
+                let b_left = source(1, 0);
+                let b_right = source(1, 1);
+                let target = *mix;
+                if (target - *current).abs() <= 1e-6 {
+                    *current = target;
+                    let dry = 1.0 - target;
                     for frame in 0..frames {
-                        to[frame] = a[frame] * (1.0 - *mix) + b[frame] * *mix;
+                        left[frame] = a_left[frame] * dry + b_left[frame] * target;
+                        right[frame] = a_right[frame] * dry + b_right[frame] * target;
+                    }
+                } else {
+                    let was_zero = *current <= 1e-6;
+                    let was_full = *current >= 1.0 - 1e-6;
+                    for frame in 0..frames {
+                        let next = *current + (target - *current) * *smoothing;
+                        *current = if next == *current { target } else { next };
+                        let wet = *current;
+                        let dry = 1.0 - wet;
+                        left[frame] = a_left[frame] * dry + b_left[frame] * wet;
+                        right[frame] = a_right[frame] * dry + b_right[frame] * wet;
+                    }
+                    if span.idle_sleep {
+                        let crossed = (!was_zero && *current <= 1e-6)
+                            || (!was_full && *current >= 1.0 - 1e-6);
+                        if crossed {
+                            (*span.demand_dirty).store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -2746,6 +2769,23 @@ impl ExecutionPlan {
         }
     }
 
+    pub(super) fn seed_initial_static_control_currents(&mut self) {
+        let count = self.nodes.len();
+        for index in 0..count {
+            let static_mix = match &self.nodes[index].kernel {
+                Kernel::LinearBlend { mix, .. } => self.resolve_static_param(index, 0, *mix),
+                _ => None,
+            };
+            if let Some(v) = static_mix
+                && let Kernel::LinearBlend { mix, current, .. } = &mut self.nodes[index].kernel
+            {
+                let clamped = v.clamp(0.0, 1.0);
+                *mix = clamped;
+                *current = clamped;
+            }
+        }
+    }
+
     fn input_port_demanded(&self, index: usize, port: usize) -> bool {
         let node_ref = &self.nodes[index];
         let is_audio_sig = port < node_ref.signal_inputs
@@ -2757,12 +2797,13 @@ impl ExecutionPlan {
             return true;
         }
         match &node_ref.kernel {
-            Kernel::LinearBlend { mix } => {
+            Kernel::LinearBlend { mix, current, .. } => {
                 if let Some(m) = self.resolve_static_param(index, 0, *mix) {
                     let m = m.clamp(0.0, 1.0);
+                    let cur = current.clamp(0.0, 1.0);
                     match port {
-                        0 => m < 1.0 - 1e-7,
-                        1 => m > 1e-7,
+                        0 => m < 1.0 - 1e-6 || cur < 1.0 - 1e-6,
+                        1 => m > 1e-6 || cur > 1e-6,
                         _ => true,
                     }
                 } else {
