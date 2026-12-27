@@ -1388,6 +1388,7 @@ export const PARAMETER_NAMES = {
     1: 'ratio',
     2: 'fmDepth',
     3: 'mix',
+    4: 'shiftMode',
   },
   'spectral-smear': {
     0: 'smear',

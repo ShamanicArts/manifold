@@ -1491,10 +1491,11 @@ impl CustomNode for PitchSyncManglerNode {
         let midi_lock = ctx.input_control(5);
         let alt = ctx.input_control(6);
         let smear = ctx.input_control(7);
+        let alt_rate = ctx.connected_input_control(8);
         let Some(mut output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(
+        self.0.process_planar_ext(
             &input,
             det,
             pitch,
@@ -1503,6 +1504,7 @@ impl CustomNode for PitchSyncManglerNode {
             midi_lock,
             alt,
             smear,
+            alt_rate,
             &mut output,
         );
     }
@@ -1551,11 +1553,12 @@ pub fn pitch_sync_mangler_factory() -> PitchSyncManglerFactory {
             CustomPortSpec::control("midiLockCv"),
             CustomPortSpec::control("altCv"),
             CustomPortSpec::control("smearCv"),
+            CustomPortSpec::control("altRateCv"),
         ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "pitchSemitones", -24.0_f32, 24.0_f32, 0.0_f32, false),
-            param(1, "formantShift", -12.0_f32, 12.0_f32, 0.0_f32, false),
+            param(1, "formantShift", -24.0_f32, 24.0_f32, 0.0_f32, false),
             param(2, "smoothGrains", 0.0_f32, 1.0_f32, 0.25_f32, false),
             param(
                 3,
@@ -1639,6 +1642,7 @@ pub fn harmonic_fm_shifter_factory() -> HarmonicFmShifterFactory {
             param(1, "ratio", 0.25_f32, 4.0_f32, 1.0_f32, false),
             param(2, "fmDepth", 0.0_f32, 1.0_f32, 0.0_f32, false),
             param(3, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(4, "shiftMode", 0.0_f32, 1.0_f32, 0.0_f32, true),
         ],
     })
 }

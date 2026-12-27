@@ -6,6 +6,7 @@
 //! thickens instead of whistling, even near full feedback.
 
 use crate::tail::{DcBlocker, SleepGate, block_peak, glide_coefficient};
+use manifold_node::TransportState;
 use manifold_node::dsp_math::{fast_exp2, fast_sin_unit, fast_tan, fast_tanh, wrap_unit_f32};
 
 const DEFAULTS: [f32; 5] = [0.4, 0.7, 6.0, 0.2, 90.0];
@@ -174,7 +175,7 @@ impl Phaser {
         }
     }
 
-    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+    pub fn apply_host_transport(&mut self, transport: TransportState) {
         if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0 {
             self.host_bpm = Some((transport.tempo_bpm as f32).clamp(20.0, 300.0));
         } else {
@@ -184,10 +185,12 @@ impl Phaser {
 
     #[inline]
     fn effective_rate_hz(&self, base_rate: f32) -> f32 {
-        if self.tempo_sync
-            && let Some(bpm) = self.host_bpm
-        {
-            return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.1, 10.0);
+        // Nested if required: manifold-blood does not lower let-chains.
+        #[allow(clippy::collapsible_if)]
+        if self.tempo_sync {
+            if let Some(bpm) = self.host_bpm {
+                return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.1, 10.0);
+            }
         }
         base_rate
     }
@@ -230,7 +233,56 @@ impl Phaser {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        self.process_planar_with_cv(input, None, output);
+        let [mut out_l, mut out_r] = output;
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(out_l.len())
+            .min(out_r.len());
+        let input = [&input[0][..frames], &input[1][..frames]];
+        out_l = &mut out_l[..frames];
+        out_r = &mut out_r[..frames];
+        let input_peak = block_peak(input);
+        if self.gate.skip(input_peak) {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            self.current = self.target;
+            let turn = self.effective_rate_hz(self.current[0]) / self.sample_rate * frames as f32;
+            self.phase = wrap_unit_f32(self.phase + turn);
+            return;
+        }
+        self.current[2] = self.target[2];
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CONTROL_INTERVAL).min(frames);
+            let count = end - start;
+            let amount = 1.0 - (1.0 - self.smooth).powi(count as i32);
+            for id in [0, 1, 3, 4] {
+                self.current[id] += (self.target[id] - self.current[id]) * amount;
+            }
+            let turn = self.effective_rate_hz(self.current[0]) / self.sample_rate * count as f32;
+            self.phase = wrap_unit_f32(self.phase + turn);
+            let spread = self.current[4] * (1.0 / 360.0);
+            let feedback = self.current[3];
+            for (channel, output) in [&mut *out_l, &mut *out_r].into_iter().enumerate() {
+                let coefficient = self.coefficient(self.phase + spread * channel as f32);
+                let input = &input[channel][start..end];
+                let output = &mut output[start..end];
+                let chain = &mut self.chains[channel];
+                if self.target[2] >= 9.0 {
+                    chain.process::<12>(input, output, coefficient, feedback);
+                } else {
+                    chain.process::<6>(input, output, coefficient, feedback);
+                }
+            }
+            start = end;
+        }
+        let activity = input_peak
+            .max(self.chains[0].level())
+            .max(self.chains[1].level());
+        if self.gate.settle(activity, frames, 0) {
+            self.chains.iter_mut().for_each(Chain::clear);
+        }
     }
 
     pub fn process_planar_with_cv(
@@ -239,6 +291,10 @@ impl Phaser {
         mod_cv: Option<&[f32]>,
         output: [&mut [f32]; 2],
     ) {
+        if mod_cv.is_none() {
+            self.process_planar(input, output);
+            return;
+        }
         let [mut out_l, mut out_r] = output;
         let frames = input[0]
             .len()

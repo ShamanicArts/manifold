@@ -1410,6 +1410,7 @@ export const ADDITIONAL_NODES = {
       { id: 1, label: 'Ratio' },
       { id: 2, label: 'FM depth' },
       { id: 3, label: 'Mix' },
+      { id: 4, label: 'Shift mode', choices: ['Semitone', 'Harmonic'], discrete: true },
     ],
   },
   'spectral-smear': {

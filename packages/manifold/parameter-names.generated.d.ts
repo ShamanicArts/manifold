@@ -313,10 +313,10 @@ export interface NamedParameters {
   'cv-quantizer': 'scale' | 'root' | 'mode' | 'scaleMask' | 'enabled';
   /** minHz [40..300, def 65], maxHz [200..2000, def 1000], threshold [0.05..0.5, def 0.18], glideMs [0..500, def 12] */
   'pitch-detector': 'minHz' | 'maxHz' | 'threshold' | 'glideMs';
-  /** pitchSemitones [-24..24, def 0], formantShift [-12..12, def 0], smoothGrains [0..1, def 0.25], alternatorSemitones [-24..24, def 0], alternatorRate [int 1..8, def 1], smear [0..1, def 0], targetMidi [24..108, def 60], midiLockMix [0..1, def 0], mix [0..1, def 1] */
+  /** pitchSemitones [-24..24, def 0], formantShift [-24..24, def 0], smoothGrains [0..1, def 0.25], alternatorSemitones [-24..24, def 0], alternatorRate [int 1..8, def 1], smear [0..1, def 0], targetMidi [24..108, def 60], midiLockMix [0..1, def 0], mix [0..1, def 1] */
   'pitch-sync-mangler': 'pitchSemitones' | 'formantShift' | 'smoothGrains' | 'alternatorSemitones' | 'alternatorRate' | 'smear' | 'targetMidi' | 'midiLockMix' | 'mix';
-  /** harmonics [-12..12, def 0], ratio [0.25..4, def 1], fmDepth [0..1, def 0], mix [0..1, def 1] */
-  'harmonic-fm-shifter': 'harmonics' | 'ratio' | 'fmDepth' | 'mix';
+  /** harmonics [-12..12, def 0], ratio [0.25..4, def 1], fmDepth [0..1, def 0], mix [0..1, def 1], shiftMode [int 0..1, def 0] */
+  'harmonic-fm-shifter': 'harmonics' | 'ratio' | 'fmDepth' | 'mix' | 'shiftMode';
   /** smear [0..1, def 0], morph [0..1, def 0], loopMs [8..250, def 45], decay [0.05..0.99, def 0.85], mix [0..1, def 1], freeze [int 0..1, def 0] */
   'spectral-smear': 'smear' | 'morph' | 'loopMs' | 'decay' | 'mix' | 'freeze';
   /** smoothMs [0..50, def 3], base1 [-1000000..1000000, def 0], base2 [-1000000..1000000, def 0], base3 [-1000000..1000000, def 0], base4 [-1000000..1000000, def 0], base5 [-1000000..1000000, def 0], base6 [-1000000..1000000, def 0], base7 [-1000000..1000000, def 0], base8 [-1000000..1000000, def 0], base9 [-1000000..1000000, def 0], base10 [-1000000..1000000, def 0], base11 [-1000000..1000000, def 0], base12 [-1000000..1000000, def 0], base13 [-1000000..1000000, def 0], base14 [-1000000..1000000, def 0], base15 [-1000000..1000000, def 0], base16 [-1000000..1000000, def 0] */

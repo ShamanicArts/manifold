@@ -835,6 +835,24 @@ impl PortPlan {
             array_shape: Option<(usize, usize)>,
             is_optional: bool,
             is_bundled_optional: bool,
+            is_mut_output: bool,
+        }
+        fn is_mut_output_type(ty: &Type) -> bool {
+            match ty {
+                Type::Reference(tr) => tr.mutability.is_some(),
+                Type::Array(ta) => is_mut_output_type(&ta.elem),
+                Type::Path(tp) => {
+                    if let Some(seg) = tp.path.segments.last()
+                        && seg.ident == "Option"
+                        && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+                        && let Some(syn::GenericArgument::Type(inner)) = ab.args.first()
+                    {
+                        return is_mut_output_type(inner);
+                    }
+                    false
+                }
+                _ => false,
+            }
         }
         let mut rust_params: Vec<RustPortParam> = Vec::new();
         let mut transport_param: Option<String> = None;
@@ -877,6 +895,7 @@ impl PortPlan {
                     array_shape: rust_input_port_array_shape(&pt.ty, int_consts),
                     is_optional: is_option_type(&pt.ty),
                     is_bundled_optional: is_bundled_option_array(&pt.ty),
+                    is_mut_output: is_mut_output_type(&pt.ty),
                 });
             }
         }
@@ -894,18 +913,42 @@ impl PortPlan {
                 .filter(|p| p.signal != SignalKind::Midi)
                 .count()
         };
+        let first_in_chans = spec
+            .inputs
+            .first()
+            .map(|p| match p.signal {
+                SignalKind::Audio => 2,
+                SignalKind::Ambisonics => 4,
+                _ => 1,
+            })
+            .unwrap_or(1);
         let bundled_inputs = non_midi_inputs > 0
             && non_midi_inputs == spec.inputs.len()
             && rust_params.len() == 1 + non_midi_outputs
             && rust_params[0]
                 .array_shape
-                .is_some_and(|(k, _)| k == non_midi_inputs);
+                .is_some_and(|(k, n)| k == non_midi_inputs && n == first_in_chans);
         let expected_params = if bundled_inputs {
             1 + non_midi_outputs
         } else {
             non_midi_inputs + non_midi_outputs
         };
-        if rust_params.len() != expected_params {
+        let actual_in = if bundled_inputs {
+            non_midi_inputs
+        } else {
+            rust_params.iter().take_while(|p| !p.is_mut_output).count()
+        };
+        let actual_out = if bundled_inputs {
+            non_midi_outputs
+        } else {
+            rust_params.len().saturating_sub(actual_in)
+        };
+        let valid_prefix = !bundled_inputs
+            && rust_params.len() <= expected_params
+            && actual_in <= non_midi_inputs
+            && actual_out <= non_midi_outputs
+            && rust_params[actual_in..].iter().all(|p| p.is_mut_output);
+        if rust_params.len() != expected_params && !valid_prefix {
             return Err(LowerError::UnsupportedConstruct(format!(
                 "`{struct_name}::{planar_method_name}` has {} non-self parameters, expected {expected_params} for spec ({} in, {} out)",
                 rust_params.len(),
@@ -985,6 +1028,18 @@ impl PortPlan {
                     )));
                 }
             };
+            if !bundled_inputs && rust_in_idx >= actual_in {
+                inputs.push(PortSlot {
+                    signal: port.signal,
+                    slot_offset: next_slot,
+                    chan_count,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                next_slot += chan_count;
+                continue;
+            }
             if bundled_inputs {
                 let (k, n) = rust_params[0].array_shape.unwrap();
                 if n != chan_count {
@@ -1038,7 +1093,7 @@ impl PortPlan {
                 "lowerer requires at least 1 output port for `{struct_name}`"
             )));
         }
-        let out_param_base = if bundled_inputs { 1 } else { non_midi_inputs };
+        let out_param_base = if bundled_inputs { 1 } else { actual_in };
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         let mut rust_out_idx = 0usize;
         for (pidx, port) in spec.outputs.iter().enumerate() {
@@ -1112,6 +1167,18 @@ impl PortPlan {
                     )));
                 }
             };
+            if !bundled_inputs && rust_out_idx >= actual_out {
+                outputs.push(PortSlot {
+                    signal: port.signal,
+                    slot_offset: next_slot,
+                    chan_count,
+                    rust_param: String::new(),
+                    blood_ptrs: Vec::new(),
+                    is_optional: true,
+                });
+                next_slot += chan_count;
+                continue;
+            }
             let param_idx = out_param_base + rust_out_idx;
             rust_out_idx += 1;
             if rust_params[param_idx].chan_count != Some(chan_count) {

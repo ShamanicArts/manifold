@@ -2,7 +2,7 @@
 //! (`manifold/pitch-sync-mangler`).
 //!
 //! Core pitch-synchronous vocal and formant transformation engine:
-//! - True independent Pitch shifting (`-24..+24` st) & Formant shifting (`-12..+12` st)
+//! - True independent Pitch shifting (`-24..+24` st) & Formant shifting (`-24..+24` st)
 //!   by decoupling synthesis grain spawn rate (pitch) from intra-grain read rate (formant)
 //! - `smoothGrains` (`0..1`): widens pitch-synchronous grain overlap window
 //! - `alternatorSemitones` + `alternatorRate`: alternates odd/even pitch-cycle grain blocks
@@ -204,7 +204,7 @@ impl PitchSyncMangler {
         }
         match id {
             0 => self.pitch_semitones = value.clamp(-24.0, 24.0),
-            1 => self.formant_shift = value.clamp(-12.0, 12.0),
+            1 => self.formant_shift = value.clamp(-24.0, 24.0),
             2 => self.smooth_grains = value.clamp(0.0, 1.0),
             3 => self.alt_semitones = value.clamp(-24.0, 24.0),
             4 => self.alt_rate = value.round().clamp(1.0, 8.0) as usize,
@@ -337,6 +337,34 @@ impl PitchSyncMangler {
         smear_cv: Option<&[f32]>,
         output: &mut [&mut [f32]],
     ) {
+        self.process_planar_ext(
+            input,
+            detected_hz_cv,
+            pitch_cv,
+            formant_cv,
+            target_midi_cv,
+            midi_lock_cv,
+            alt_cv,
+            smear_cv,
+            None,
+            output,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_planar_ext(
+        &mut self,
+        input: &[&[f32]],
+        detected_hz_cv: Option<&[f32]>,
+        pitch_cv: Option<&[f32]>,
+        formant_cv: Option<&[f32]>,
+        target_midi_cv: Option<&[f32]>,
+        midi_lock_cv: Option<&[f32]>,
+        alt_cv: Option<&[f32]>,
+        smear_cv: Option<&[f32]>,
+        alt_rate_cv: Option<&[f32]>,
+        output: &mut [&mut [f32]],
+    ) {
         let frames = output.first().map_or(0, |c| c.len());
         if frames == 0 || input.is_empty() {
             return;
@@ -454,7 +482,7 @@ impl PitchSyncMangler {
                 (self.pitch_semitones + pitch_cv.map_or(0.0, |b| b[i])).clamp(-24.0, 24.0),
             );
             let target_formant_st = f64::from(
-                (self.formant_shift + formant_cv.map_or(0.0, |b| b[i])).clamp(-12.0, 12.0),
+                (self.formant_shift + formant_cv.map_or(0.0, |b| b[i])).clamp(-24.0, 24.0),
             );
             let raw_midi = target_midi_cv.map_or(0.0, |b| b[i]);
             let tgt_midi = if raw_midi > 1.0 {
@@ -469,6 +497,17 @@ impl PitchSyncMangler {
                 f64::from((self.alt_semitones + alt_cv.map_or(0.0, |b| b[i])).clamp(-24.0, 24.0));
             let target_smear =
                 f64::from((self.smear + smear_cv.map_or(0.0, |b| b[i])).clamp(0.0, 1.0));
+            let alt_rate_now = match alt_rate_cv {
+                Some(b) => {
+                    let v = b.get(i).copied().unwrap_or(0.0);
+                    if v.is_finite() && v > 0.0 {
+                        v.round().clamp(1.0, 8.0) as usize
+                    } else {
+                        self.alt_rate
+                    }
+                }
+                None => self.alt_rate,
+            };
 
             // Smooth fast CV / stepped sequencer edges (3 ms) to eliminate control clicks
             let ps = self.param_smooth;
@@ -516,14 +555,23 @@ impl PitchSyncMangler {
             // stay crisp instead of comb-canceling). Extra epoch_margin guarantees
             // ±0.5 * T_0 pitch-epoch search NEVER clamps against max_start!
             let src_period_now = (self.sample_rate / src_hz).clamp(32.0, 1200.0);
-            let formant_rate_now = 2.0_f64.powf(formant_st / 12.0).clamp(0.4, 2.5);
-            let overlap_now = 2.0 + f64::from(self.smooth_grains) * 0.35 + smear * 1.2;
-            let max_grain_dur = (src_period_now * overlap_now).clamp(64.0, self.sample_rate * 0.12);
-            let safety_lag = (max_grain_dur * formant_rate_now).max(src_period_now * 2.0) + 24.0;
+            let formant_rate_now = 2.0_f64.powf(formant_st / 12.0).clamp(0.25, 4.0);
+            let mut overlap_now = 2.0 + f64::from(self.smooth_grains) * 0.35 + smear * 1.2;
+            if alt_st.abs() > 0.1 && smear < 0.05 {
+                // Keep alternating odd/even pitch-cycle blocks distinct: narrow the Hann
+                // overlap toward 1.45..1.65 as alternator depth increases.
+                let alt_amount = (alt_st.abs() / 12.0).clamp(0.0, 1.0);
+                let alt_target = 1.65 - 0.20 * alt_amount;
+                overlap_now += (alt_target - overlap_now) * alt_amount;
+            }
+            let max_grain_dur = (src_period_now * overlap_now / formant_rate_now.max(1.0))
+                .clamp(32.0, self.sample_rate * 0.12);
             let epoch_margin = 0.85 * src_period_now;
+            let max_lag = (self.mask - 64) as f64;
+            let safety_lag = ((max_grain_dur * formant_rate_now).max(src_period_now * 2.0) + 24.0)
+                .min(max_lag - epoch_margin);
             let write_f = self.write_abs as f64;
             let live_cursor = write_f - safety_lag - epoch_margin;
-            let max_lag = (self.mask - 64) as f64;
             if !self.smear_initialized || smear <= 1e-3 {
                 self.smear_read_pos = live_cursor;
                 self.smear_initialized = true;
@@ -545,7 +593,7 @@ impl PitchSyncMangler {
             self.spawn_countdown -= 1.0;
             if self.spawn_countdown <= 0.0 {
                 // Alternate odd/even pitch-cycle blocks for pitch-cycle alternation
-                let block_parity = (self.cycle_counter / self.alt_rate.max(1)) & 1;
+                let block_parity = (self.cycle_counter / alt_rate_now.max(1)) & 1;
                 let alt_offset = if block_parity == 1 { alt_st } else { 0.0 };
                 self.cycle_counter = self.cycle_counter.wrapping_add(1);
 
@@ -570,7 +618,8 @@ impl PitchSyncMangler {
                 let formant_rate = formant_rate_now;
                 let src_period = src_period_now;
                 let base_period = src_period.min(synth_period);
-                let grain_dur = (base_period * overlap_now).clamp(40.0, self.sample_rate * 0.12);
+                let grain_dur = (base_period * overlap_now / formant_rate.max(1.0))
+                    .clamp(32.0, self.sample_rate * 0.12);
 
                 // Pitch-epoch anchor the grain center so overlapping Hann windows sum in phase
                 let desired_center = self.smear_read_pos + 0.5 * grain_dur * formant_rate;
@@ -974,5 +1023,221 @@ mod tests {
         assert_eq!(m.dc_y1_l, 0.0);
         assert_eq!(m.dc_x1_r, 0.0);
         assert_eq!(m.dc_y1_r, 0.0);
+    }
+    fn harmonic_input(frames: usize, sr: f32) -> Vec<f32> {
+        (0..frames)
+            .map(|i| {
+                let t = i as f64 / f64::from(sr);
+                let mut s = 0.0f64;
+                for (k, amp) in [
+                    (1.0, 0.45),
+                    (2.0, 0.25),
+                    (3.0, 0.16),
+                    (4.0, 0.10),
+                    (5.0, 0.06),
+                ] {
+                    s += amp * (2.0 * PI * 220.0 * k * t).sin();
+                }
+                s as f32
+            })
+            .collect()
+    }
+
+    fn mean_adjacent_cycle_diff(samples: &[f32], period: usize) -> f32 {
+        let cycles: Vec<&[f32]> = samples.chunks_exact(period).collect();
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        for pair in cycles.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            let d = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| {
+                    let d = f64::from(*x) - f64::from(*y);
+                    d * d
+                })
+                .sum::<f64>()
+                / period as f64;
+            sum += d.sqrt();
+            count += 1;
+        }
+        (sum / count.max(1) as f64) as f32
+    }
+
+    fn render_pitch_sync(
+        sr: f32,
+        input: &[f32],
+        det: &[f32],
+        params: [f32; 9],
+        alt_rate_cv: Option<&[f32]>,
+    ) -> Vec<f32> {
+        let frames = input.len();
+        let mut m = PitchSyncMangler::new(sr, params);
+        let mut out = vec![0.0f32; frames];
+        {
+            let mut outs = [&mut out[..]];
+            m.process_planar_ext(
+                &[input],
+                Some(det),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                alt_rate_cv,
+                &mut outs,
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn pitch_sync_mangler_formant_range_extremes_stay_active_without_comb_collapse() {
+        let sr = 48_000.0f32;
+        let frames = 24_000;
+        let input = harmonic_input(frames, sr);
+        let det = vec![220.0f32; frames];
+
+        // Range is now ±24 st; out-of-range values clamp cleanly to the new bounds.
+        let mut clamped = PitchSyncMangler::new(sr, DEFAULTS);
+        assert!(clamped.set_parameter(1, 40.0));
+        assert_eq!(clamped.target_parameter(1), Some(24.0));
+        assert!(clamped.set_parameter(1, -40.0));
+        assert_eq!(clamped.target_parameter(1), Some(-24.0));
+
+        for formant in [-24.0f32, -12.0, 12.0, 24.0] {
+            let out = render_pitch_sync(
+                sr,
+                &input,
+                &det,
+                [0.0, formant, 0.25, 0.0, 1.0, 0.0, 60.0, 0.0, 1.0],
+                None,
+            );
+            assert!(
+                out.iter().all(|v| v.is_finite()),
+                "formant {formant}st produced non-finite samples"
+            );
+            let steady = &out[8192..];
+            let rms = (steady.iter().map(|v| v * v).sum::<f32>() / steady.len() as f32).sqrt();
+            assert!(
+                rms > 0.1,
+                "formant {formant}st collapsed to near-silence, rms={rms:.4}"
+            );
+            let hnr = compute_hnr_db(steady, 220.0, f64::from(sr));
+            assert!(
+                hnr > 20.0,
+                "formant {formant}st comb-filtered harmonic structure, HNR={hnr:.2} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn pitch_sync_mangler_alternator_creates_odd_even_cycle_contrast() {
+        let sr = 48_000.0f32;
+        let frames = 24_000;
+        let input = harmonic_input(frames, sr);
+        let det = vec![220.0f32; frames];
+        let period = (48_000.0f64 / 220.0).round() as usize;
+
+        let dry_alt = render_pitch_sync(
+            sr,
+            &input,
+            &det,
+            [0.0, 0.0, 0.25, 0.0, 1.0, 0.0, 60.0, 0.0, 1.0],
+            None,
+        );
+        let wet_alt = render_pitch_sync(
+            sr,
+            &input,
+            &det,
+            [0.0, 0.0, 0.25, 12.0, 1.0, 0.0, 60.0, 0.0, 1.0],
+            None,
+        );
+        assert!(wet_alt.iter().all(|v| v.is_finite()));
+        let contrast_zero = mean_adjacent_cycle_diff(&dry_alt[8192..], period);
+        let contrast_alt = mean_adjacent_cycle_diff(&wet_alt[8192..], period);
+        assert!(
+            contrast_zero < 0.02,
+            "alt=0 should be pitch-cycle periodic, got diff={contrast_zero:.4}"
+        );
+        assert!(
+            contrast_alt > 0.2 && contrast_alt > contrast_zero * 10.0,
+            "alt=+12st should create clear odd/even cycle contrast, got diff={contrast_alt:.4} vs alt0={contrast_zero:.4}"
+        );
+        // Zero-crossing / spectral slope alternates between cycles for +12st alternator.
+        let cycles: Vec<&[f32]> = wet_alt[8192..].chunks_exact(period).collect();
+        let zc: Vec<usize> = cycles
+            .iter()
+            .take(24)
+            .map(|c| c.windows(2).filter(|w| w[0] * w[1] < 0.0).count())
+            .collect();
+        let min_zc = *zc.iter().min().unwrap();
+        let max_zc = *zc.iter().max().unwrap();
+        assert!(
+            max_zc > min_zc,
+            "alternator cycles should vary in spectral content: zc={zc:?}"
+        );
+    }
+
+    #[test]
+    fn pitch_sync_mangler_alt_rate_cv_overrides_alternation_period() {
+        let sr = 48_000.0f32;
+        let frames = 24_000;
+        let input = harmonic_input(frames, sr);
+        let det = vec![220.0f32; frames];
+        let base = [0.0, 0.0, 0.25, 12.0, 1.0, 0.0, 60.0, 0.0, 1.0];
+
+        let rate1 = render_pitch_sync(sr, &input, &det, base, None);
+        let mut rate4_params = base;
+        rate4_params[4] = 4.0;
+        let rate4 = render_pitch_sync(sr, &input, &det, rate4_params, None);
+
+        // Constant CV override matches the corresponding parameter value.
+        let cv4 = vec![4.0f32; frames];
+        let override4 = render_pitch_sync(sr, &input, &det, base, Some(&cv4));
+        let max_err4 = rate4
+            .iter()
+            .zip(override4.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err4 < 1e-6,
+            "altRateCv=4 should override altRate=1 to rate 4, max_err={max_err4}"
+        );
+
+        // A mid-stream CV change switches alternation period sample-synchronously.
+        let split = 12_000usize;
+        let mut dynamic_cv = vec![1.0f32; frames];
+        dynamic_cv[split..].fill(4.0);
+        let dynamic = render_pitch_sync(sr, &input, &det, base, Some(&dynamic_cv));
+        let pre_err = dynamic[8192..split]
+            .iter()
+            .zip(rate1[8192..split].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            pre_err < 1e-6,
+            "CV=1 segment should match rate=1 behavior, max_err={pre_err}"
+        );
+        let post_diff = dynamic[split + 1024..]
+            .iter()
+            .zip(rate1[split + 1024..].iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / (frames - split - 1024) as f32;
+        assert!(
+            post_diff > 0.02,
+            "mid-stream altRateCv change should alter output, diff={post_diff:.4}"
+        );
+
+        let period = (48_000.0f64 / 220.0).round() as usize;
+        let contrast1 = mean_adjacent_cycle_diff(&rate1[8192..], period);
+        let contrast4 = mean_adjacent_cycle_diff(&rate4[8192..], period);
+        assert!(
+            (contrast1 - contrast4).abs() > 0.05,
+            "altRate should change cycle alternation period: rate1={contrast1:.4} rate4={contrast4:.4}"
+        );
     }
 }

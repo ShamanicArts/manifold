@@ -1921,6 +1921,20 @@ fn lower_rust_dsp_to_blood_inner(
         }
     } else if methods.contains_key("process_planar_with_sidechain") {
         Some("process_planar_with_sidechain")
+    } else if methods.get("process_planar_ext").is_some_and(|f| {
+        !f.sig.inputs.iter().any(|arg| {
+            matches!(
+                arg,
+                FnArg::Typed(pt)
+                    if matches!(
+                        &*pt.ty,
+                        Type::Path(tp)
+                            if tp.path.segments.last().is_some_and(|s| s.ident == "TransportSpan")
+                    )
+            )
+        })
+    }) {
+        Some("process_planar_ext")
     } else if methods.contains_key("process_planar") {
         Some("process_planar")
     } else if methods.contains_key("process_block_with_phase") {
@@ -2090,6 +2104,10 @@ fn lower_rust_dsp_to_blood_inner(
                     if matches!(
                         ValueType::from_syn(&pt.ty, &int_consts, &helper_map, &type_aliases),
                         Some(ValueType::Elem(ElemType::TransportState))
+                    ) || matches!(
+                        &*pt.ty,
+                        Type::Path(tp) if tp.qself.is_none()
+                            && tp.path.segments.last().is_some_and(|s| s.ident == "TransportState")
                     )
             )
             && matches!(ht_fn.sig.output, ReturnType::Default);
@@ -3027,7 +3045,12 @@ fn lower_rust_dsp_to_blood_inner(
     // `process_planar_with_sidechain` is the canonical implementation, and skipping
     // Rust-only cross-runtime snapshot methods not exposed by `manifold-node-v1`).
     for name in &method_order {
-        if name == "process_planar" && planar_method_name == "process_planar_with_sidechain" {
+        if name == "process_planar"
+            && matches!(
+                planar_method_name,
+                "process_planar_with_sidechain" | "process_planar_ext"
+            )
+        {
             continue;
         }
         if name == "process_block" && planar_method_name == "process_block_with_phase" {
@@ -3039,7 +3062,13 @@ fn lower_rust_dsp_to_blood_inner(
                 | "restore_processing_state"
                 | "drain_midi_output_with_offsets"
                 | "process_mono_channel_planar"
-        ) {
+                | "process_block_ext"
+                | "process_control_ext"
+                | "process_planar_with_mod"
+                | "process_planar_with_cv"
+                | "tick_active_notes_at"
+        ) || (name == "process_planar_ext" && planar_method_name != "process_planar_ext")
+        {
             continue;
         }
         if methods[name].sig.inputs.iter().any(|arg| {

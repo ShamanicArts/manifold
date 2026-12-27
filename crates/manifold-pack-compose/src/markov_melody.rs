@@ -388,11 +388,22 @@ impl MarkovMelody {
     fn trigger_step_at(&mut self, offset: usize, step_beats: f64, select: Option<f32>) {
         let phrase = self.phrase_len.max(1);
         self.cur_step_norm = (self.step_in_phrase % phrase) as f32 / phrase as f32;
-        let forced_state = select
-            .filter(|v| v.is_finite())
-            .map(|v| (v.clamp(0.0, 0.999_999) * STATES as f32).floor() as usize);
-        if forced_state.is_some() || self.rand01() >= self.rest_prob {
-            self.cur_state = forced_state.unwrap_or_else(|| self.pick_next_state());
+        let mut has_forced = false;
+        let mut forced_state = 0usize;
+        // Nested if required: manifold-blood does not lower let-chains.
+        #[allow(clippy::collapsible_if)]
+        if let Some(v) = select {
+            if v.is_finite() {
+                has_forced = true;
+                forced_state = (v.clamp(0.0, 0.999_999) * STATES as f32).floor() as usize;
+            }
+        }
+        if has_forced || self.rand01() >= self.rest_prob {
+            self.cur_state = if has_forced {
+                forced_state
+            } else {
+                self.pick_next_state()
+            };
             let note = degree_to_midi_with_mask(
                 self.root,
                 self.scale,

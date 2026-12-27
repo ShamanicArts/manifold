@@ -853,6 +853,7 @@ impl NativeProject {
                     && !(kind == "stutter" && (8..=9).contains(&id))
                     && !(kind == "chorus" && (7..=8).contains(&id))
                     && !(kind == "phaser" && (5..=6).contains(&id))
+                    && !(kind == "harmonic-fm-shifter" && id == 4)
                     && !(kind == "phase-vocoder" && id == 5)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));

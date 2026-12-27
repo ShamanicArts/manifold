@@ -696,13 +696,15 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly gain?: number;
       readonly inputs?:
         | readonly string[]
-        | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
+        | Readonly<
+            Record<string, 'control' | AudioBus | DevicePort<'control' | 'audio', 'outputs'>>
+          >;
       readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
-      readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<'midi' | 'control' | 'audio', 'outputs'>;
     },
     {
       readonly audio: DevicePort<'audio', 'inputs'>;
@@ -725,13 +727,15 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly gain?: number;
       readonly inputs?:
         | readonly string[]
-        | Readonly<Record<string, 'control' | DevicePort<'control', 'outputs'>>>;
+        | Readonly<
+            Record<string, 'control' | AudioBus | DevicePort<'control' | 'audio', 'outputs'>>
+          >;
       readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
-      readonly [extraInput: string]: DevicePort<'midi' | 'control', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<'midi' | 'control' | 'audio', 'outputs'>;
     },
     {
       readonly audio: DevicePort<'audio', 'inputs'>;

@@ -7243,6 +7243,11 @@ export const PORT_CATALOG = {
         "name": "parameter:3",
         "parameter": 3,
         "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -7277,6 +7282,13 @@ export const PORT_CATALOG = {
         "default": 1.0,
         "discrete": false,
         "id": 3,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 4,
         "max": 1.0,
         "min": 0.0
       }
@@ -13168,6 +13180,10 @@ export const PORT_CATALOG = {
         "signal": "control"
       },
       {
+        "name": "altRateCv",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -13231,8 +13247,8 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": false,
         "id": 1,
-        "max": 12.0,
-        "min": -12.0
+        "max": 24.0,
+        "min": -24.0
       },
       {
         "default": 0.25,

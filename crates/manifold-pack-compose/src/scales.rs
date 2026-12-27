@@ -39,7 +39,10 @@ pub fn scale_degrees_or_mask(scale_idx: u32, scale_mask: u16, out: &mut [u8; 12]
     }
     let degs = scale_degrees(scale_idx);
     let len = degs.len().min(12);
-    out[..len].copy_from_slice(&degs[..len]);
+    #[allow(clippy::manual_memcpy)]
+    for i in 0..len {
+        out[i] = degs[i];
+    }
     len
 }
 

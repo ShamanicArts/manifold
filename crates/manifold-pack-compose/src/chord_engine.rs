@@ -130,11 +130,18 @@ impl ChordEngine {
             self.custom_interval_count = 0;
             return true;
         }
-        if args.len() > MAX_CHORD_VOICES || !args.iter().all(|v| v.is_finite()) {
+        if args.len() > MAX_CHORD_VOICES {
             return false;
         }
-        for (i, &semi) in args.iter().enumerate() {
-            self.custom_intervals[i] = semi.round().clamp(-36.0, 36.0) as i32;
+        #[allow(clippy::needless_range_loop)] // Blood-lowered loop
+        for i in 0..args.len() {
+            if !args[i].is_finite() {
+                return false;
+            }
+        }
+        #[allow(clippy::needless_range_loop)] // Blood-lowered loop
+        for i in 0..args.len() {
+            self.custom_intervals[i] = args[i].round().clamp(-36.0, 36.0) as i32;
         }
         self.custom_interval_count = args.len();
         true
@@ -175,16 +182,22 @@ impl ChordEngine {
             PARAM_VOICE_LEAD => f32::from(self.voice_lead),
             PARAM_SPREAD_OCT => self.spread_oct as f32,
             PARAM_VEL_SPREAD => self.vel_spread,
-            PARAM_ENABLED => f32::from(self.enabled),
-            PARAM_SCALE_MASK => f32::from(self.scale_mask),
+            PARAM_ENABLED => {
+                if self.enabled {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            PARAM_SCALE_MASK => self.scale_mask as f32,
             PARAM_STRUM_MS => self.strum_ms,
             _ => return None,
         })
     }
 
     fn release_all_held(&mut self) {
-        for p in &mut self.pending_strum {
-            p.active = false;
+        for i in 0..self.pending_strum.len() {
+            self.pending_strum[i].active = false;
         }
         for slot in &mut self.held {
             if slot.active {
@@ -210,16 +223,15 @@ impl ChordEngine {
 
     fn build_chord(&mut self, trigger_note: u8) -> ([u8; MAX_CHORD_VOICES], usize) {
         let mut notes = [0i32; MAX_CHORD_VOICES];
-        let count;
-        if self.custom_interval_count > 0 {
-            count = self.custom_interval_count.min(MAX_CHORD_VOICES);
-            for k in 0..count {
-                notes[k] = i32::from(trigger_note) + self.custom_intervals[k];
+        let count = if self.custom_interval_count > 0 {
+            let c = self.custom_interval_count.min(MAX_CHORD_VOICES);
+            for k in 0..c {
+                notes[k] = trigger_note as i32 + self.custom_intervals[k];
             }
+            c
         } else {
             let mut deg_buf = [0u8; 12];
             let dlen = scale_degrees_or_mask(self.scale, self.scale_mask, &mut deg_buf);
-            let degs = &deg_buf[..dlen];
             let rel = (trigger_note as i32 - self.root as i32).rem_euclid(12) as u8;
             let oct_base = trigger_note as i32 - rel as i32;
 
@@ -229,7 +241,9 @@ impl ChordEngine {
             let mut best_oct_shift = 0i32;
             let mut best_dist = i32::MAX;
             for oct_shift in -1..=1 {
-                for (i, &d) in degs.iter().enumerate() {
+                #[allow(clippy::needless_range_loop)] // Blood-lowered loop
+                for i in 0..dlen {
+                    let d = deg_buf[i];
                     let candidate = oct_base + oct_shift * 12 + d as i32;
                     if !(0..=127).contains(&candidate) {
                         continue;
@@ -255,14 +269,15 @@ impl ChordEngine {
                 _ => &[0, 4, 7],       // Power + Octave
             };
 
-            count = offsets.len().min(MAX_CHORD_VOICES);
-            for (k, &off) in offsets.iter().take(count).enumerate() {
+            let c = offsets.len().min(MAX_CHORD_VOICES);
+            for (k, &off) in offsets.iter().take(c).enumerate() {
                 let deg_idx = best_deg + off;
                 let extra_oct = (deg_idx / dlen) as i32;
-                let semi = degs[deg_idx % dlen] as i32;
+                let semi = deg_buf[deg_idx % dlen] as i32;
                 notes[k] = snapped_oct_base + extra_oct * 12 + semi;
             }
-        }
+            c
+        };
 
         // Apply inversion
         for _ in 0..(self.inversion as usize).min(count) {
@@ -385,10 +400,12 @@ impl ChordEngine {
                 } else {
                     0
                 };
-                for (k, &cn) in chord[..count].iter().enumerate() {
+                #[allow(clippy::needless_range_loop)] // Blood-lowered loop
+                for k in 0..count {
+                    let cn = chord[k];
                     let v_scale = 1.0 - (k as f32 / count.max(1) as f32) * self.vel_spread * 0.35;
                     let vel = ((velocity as f32) * v_scale).round().clamp(1.0, 127.0) as u8;
-                    let delay = k.saturating_mul(strum_step);
+                    let delay = k * strum_step;
                     if delay == 0 {
                         self.push(EventKind::NoteOn {
                             channel,
@@ -397,9 +414,9 @@ impl ChordEngine {
                         });
                     } else {
                         let mut queued = false;
-                        for slot in &mut self.pending_strum {
-                            if !slot.active {
-                                *slot = PendingStrum {
+                        for pi in 0..self.pending_strum.len() {
+                            if !self.pending_strum[pi].active {
+                                self.pending_strum[pi] = PendingStrum {
                                     active: true,
                                     samples_left: delay,
                                     channel,
@@ -447,9 +464,12 @@ impl ChordEngine {
     }
 
     fn release_trigger(&mut self, channel: u8, note: u8) {
-        for p in &mut self.pending_strum {
-            if p.active && p.channel == channel && p.trigger_note == note {
-                p.active = false;
+        for pi in 0..self.pending_strum.len() {
+            if self.pending_strum[pi].active
+                && self.pending_strum[pi].channel == channel
+                && self.pending_strum[pi].trigger_note == note
+            {
+                self.pending_strum[pi].active = false;
             }
         }
         for slot in &mut self.held {
@@ -470,25 +490,25 @@ impl ChordEngine {
         if frames == 0 {
             return;
         }
-        for p in &mut self.pending_strum {
-            if !p.active {
+        for pi in 0..self.pending_strum.len() {
+            if !self.pending_strum[pi].active {
                 continue;
             }
-            if p.samples_left < frames {
-                let offset = p.samples_left;
+            if self.pending_strum[pi].samples_left < frames {
+                let offset = self.pending_strum[pi].samples_left;
                 let ev = EventKind::NoteOn {
-                    channel: p.channel,
-                    note: p.note,
-                    velocity: p.velocity,
+                    channel: self.pending_strum[pi].channel,
+                    note: self.pending_strum[pi].note,
+                    velocity: self.pending_strum[pi].velocity,
                 };
-                p.active = false;
+                self.pending_strum[pi].active = false;
                 if self.q_len < self.queue.len() {
                     self.queue[self.q_len] = ev;
                     self.q_offsets[self.q_len] = offset;
                     self.q_len += 1;
                 }
             } else {
-                p.samples_left -= frames;
+                self.pending_strum[pi].samples_left -= frames;
             }
         }
     }

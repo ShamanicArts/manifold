@@ -2573,8 +2573,14 @@ impl ExecutionPlan {
         for &slot in &node_ref.modulated {
             if node_ref.parameter_ports[slot].0 == param_id {
                 let (src, out_port) = node_ref.sources[node_ref.signal_inputs + slot]?;
-                let out_port = u8::try_from(out_port).ok()?;
-                return self.const_control_value(src, out_port, 4);
+                let out_port_u8 = u8::try_from(out_port).ok()?;
+                if let Some(val) = self.const_control_value(src, out_port_u8, 4) {
+                    return Some(val);
+                }
+                if self.control_source_provably_silent(src, out_port, 4) {
+                    return Some(0.0);
+                }
+                return None;
             }
         }
         Some(fallback)
@@ -2657,6 +2663,31 @@ impl ExecutionPlan {
                     };
                 }
                 false
+            }
+            Kernel::Slew(slew) => {
+                slew.is_silent()
+                    && node
+                        .sources
+                        .first()
+                        .copied()
+                        .flatten()
+                        .is_none_or(|(s, p)| self.control_source_provably_silent(s, p, depth - 1))
+            }
+            Kernel::AttenuverterBias(ab) => {
+                let bias_zero = !self.is_param_modulated(index, 1)
+                    && ab.target_parameter(1).is_some_and(|b| b.abs() <= 1e-7);
+                let amount_zero = !self.is_param_modulated(index, 0)
+                    && ab.target_parameter(0).is_some_and(|a| a.abs() <= 1e-7);
+                bias_zero
+                    && (amount_zero
+                        || node
+                            .sources
+                            .first()
+                            .copied()
+                            .flatten()
+                            .is_none_or(|(s, p)| {
+                                self.control_source_provably_silent(s, p, depth - 1)
+                            }))
             }
             Kernel::FixedGain { gain } => {
                 gain.abs() <= 1e-7

@@ -88,6 +88,8 @@ pub struct HarmonicFmShifter {
     ratio: f32,     // 0.25..4.0 harmonic FM / overtone ratio
     fm_depth: f32,  // 0..1 pitch-tracked phase/FM index
     mix: f32,       // 0..1
+    /// 0 = legacy semitone formula, 1 = linear harmonic-multiple shift.
+    shift_mode: f32,
 
     hilbert: [HilbertChannel; 2],
     shift_phase: f64,
@@ -107,6 +109,7 @@ impl HarmonicFmShifter {
             ratio: 1.0,
             fm_depth: 0.0,
             mix: 1.0,
+            shift_mode: 0.0,
             hilbert: [HilbertChannel::default(); 2],
             shift_phase: 0.0,
             fm_phase: 0.0,
@@ -133,6 +136,7 @@ impl HarmonicFmShifter {
             1 => self.ratio = value.clamp(0.25, 4.0),
             2 => self.fm_depth = value.clamp(0.0, 1.0),
             3 => self.mix = value.clamp(0.0, 1.0),
+            4 => self.shift_mode = value.round().clamp(0.0, 1.0),
             _ => return false,
         }
         true
@@ -144,6 +148,7 @@ impl HarmonicFmShifter {
             1 => Some(self.ratio),
             2 => Some(self.fm_depth),
             3 => Some(self.mix),
+            4 => Some(self.shift_mode),
             _ => None,
         }
     }
@@ -209,6 +214,7 @@ impl HarmonicFmShifter {
         }
 
         let ps = self.param_smooth;
+        let harmonic_mode = self.shift_mode >= 0.5;
         for i in 0..frames {
             let xl = in_l[i];
             let xr = in_r[i];
@@ -253,8 +259,14 @@ impl HarmonicFmShifter {
                 continue;
             }
 
-            // Pitch-locked SSB harmonic shift: deltaHz = f0 * (2^(harm_st/12) - 1) * ratio
-            let shift_hz = f0 * (2.0_f64.powf(harm_st / 12.0) - 1.0) * ratio;
+            // Pitch-locked SSB harmonic shift.
+            // Legacy (mode 0): deltaHz = f0 * (2^(harm_st/12) - 1) * ratio
+            // Harmonic (mode 1): deltaHz = f0 * harm_st * ratio (exact integer multiples)
+            let shift_hz = if harmonic_mode {
+                f0 * harm_st * ratio
+            } else {
+                f0 * (2.0_f64.powf(harm_st / 12.0) - 1.0) * ratio
+            };
             let fm_hz = (f0 * ratio).clamp(20.0, self.sample_rate * 0.42);
 
             self.shift_phase =
@@ -358,6 +370,85 @@ mod tests {
         assert!(
             lower < 0.01,
             "unwanted lower sideband leaked (Hilbert quadrature broken): {lower}"
+        );
+    }
+    fn dominant_peak_hz(samples: &[f32], sr: f64, lo_hz: f64, hi_hz: f64) -> (f64, f64) {
+        let mut best_hz = lo_hz;
+        let mut best_amp = -1.0f64;
+        let mut hz = lo_hz;
+        while hz <= hi_hz {
+            let w = TAU * hz / sr;
+            let (sin_w, cos_w) = w.sin_cos();
+            let (mut c, mut s) = (1.0f64, 0.0f64);
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for &x in samples {
+                re += f64::from(x) * c;
+                im += f64::from(x) * s;
+                let nc = c * cos_w - s * sin_w;
+                let ns = s * cos_w + c * sin_w;
+                c = nc;
+                s = ns;
+            }
+            let amp = 2.0 * re.hypot(im) / samples.len() as f64;
+            if amp > best_amp {
+                best_amp = amp;
+                best_hz = hz;
+            }
+            hz += 0.5;
+        }
+        (best_hz, best_amp)
+    }
+
+    #[test]
+    fn harmonic_shift_mode_produces_exact_harmonic_multiple() {
+        let sr = 48_000.0;
+        let frames = 24_000;
+        let f0 = 220.0f64;
+        let input: Vec<f32> = (0..frames)
+            .map(|i| (TAU * f0 * i as f64 / sr as f64).sin() as f32 * 0.5)
+            .collect();
+        let det = vec![f0 as f32; frames];
+
+        // Harmonic mode: harmonics=2 -> +2*f0 -> 3*f0 = 660 Hz.
+        let mut harmonic = HarmonicFmShifter::new(sr, [2.0, 1.0, 0.0, 1.0]);
+        assert!(harmonic.set_parameter(4, 1.0));
+        assert_eq!(harmonic.target_parameter(4), Some(1.0));
+        let mut out_h = vec![0.0f32; frames];
+        {
+            let mut outs = [&mut out_h[..]];
+            harmonic.process_planar(&[&input], Some(&det), None, None, None, &mut outs);
+        }
+        assert!(out_h.iter().all(|v| v.is_finite()));
+        let steady = &out_h[8192..];
+        let (peak_hz, peak_amp) = dominant_peak_hz(steady, f64::from(sr), 100.0, 1200.0);
+        assert!(
+            (peak_hz - 660.0).abs() < 5.0,
+            "harmonic mode peak drifted from 660 Hz: {peak_hz:.2} Hz (amp {peak_amp:.3})"
+        );
+        assert!(
+            peak_amp > 0.35,
+            "harmonic mode expected strong 660 Hz energy, amp={peak_amp:.3}"
+        );
+
+        // Legacy default mode (shiftMode=0) keeps the semitone formula:
+        // 220 * 2^(2/12) = 246.94 Hz, not 660 Hz.
+        let mut legacy = HarmonicFmShifter::new(sr, [2.0, 1.0, 0.0, 1.0]);
+        assert_eq!(legacy.target_parameter(4), Some(0.0));
+        let mut out_l = vec![0.0f32; frames];
+        {
+            let mut outs = [&mut out_l[..]];
+            legacy.process_planar(&[&input], Some(&det), None, None, None, &mut outs);
+        }
+        let steady_l = &out_l[8192..];
+        let (legacy_hz, legacy_amp) = dominant_peak_hz(steady_l, f64::from(sr), 100.0, 1200.0);
+        let expected_legacy = f0 * 2.0_f64.powf(2.0 / 12.0);
+        assert!(
+            (legacy_hz - expected_legacy).abs() < 5.0,
+            "legacy mode peak drifted from {expected_legacy:.2} Hz: {legacy_hz:.2} Hz"
+        );
+        assert!(
+            legacy_amp > 0.35,
+            "legacy mode tone too weak: {legacy_amp:.3}"
         );
     }
 }

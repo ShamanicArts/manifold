@@ -146,12 +146,14 @@ impl TuringMachine {
         let mask = if len == 16 { 0xFFFF } else { (1u16 << len) - 1 };
         self.reg = ((self.reg << 1) | lsb) & mask;
 
-        let active_reg = if let Some(sel) = select
-            && sel.is_finite()
-        {
-            let shift = (sel.clamp(0.0, 0.999_999) * len as f32).floor() as u32;
-            let s = shift % (len as u32);
-            ((self.reg >> s) | (self.reg << ((len as u32 - s) % (len as u32)))) & mask
+        let active_reg = if let Some(sel) = select {
+            if sel.is_finite() {
+                let shift = (sel.clamp(0.0, 0.999_999) * len as f32).floor() as u32;
+                let s = shift % (len as u32);
+                ((self.reg >> s) | (self.reg << ((len as u32 - s) % (len as u32)))) & mask
+            } else {
+                self.reg
+            }
         } else {
             self.reg
         };

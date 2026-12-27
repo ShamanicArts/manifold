@@ -568,14 +568,46 @@ export function addPoly(
       if (RESERVED_VOICE_INPUTS.has(inputName) || polyState.inputs.has(inputName)) {
         fail(`poly("${key}") external input "${inputName}" collides with a built-in voice input`);
       }
+      const isAudioBus =
+        !references.has(spec) &&
+        spec &&
+        typeof spec === 'object' &&
+        spec.signal === 'audio' &&
+        Number.isInteger(spec.channels) &&
+        spec.channels >= 1;
+      if (isAudioBus) {
+        const boundaryRef = poly.input(inputName, spec);
+        extraInputs[inputName] = boundaryRef;
+        continue;
+      }
+      let signal = 'control';
+      let audioBusSpec = null;
       if (spec !== 'control') {
         const refData = references.get(spec);
-        if (!refData || refData.signal !== 'control' || refData.direction !== 'outputs') {
+        if (
+          !refData ||
+          (refData.signal !== 'control' && refData.signal !== 'audio') ||
+          refData.direction !== 'outputs'
+        ) {
           fail(
-            `poly("${key}") external input "${inputName}" must be 'control' or a control output port`,
+            `poly("${key}") external input "${inputName}" must be 'control', audio.stereo/audio.mono, or a control/audio output port`,
           );
         }
+        signal = refData.signal;
+        if (signal === 'audio') {
+          audioBusSpec =
+            refData.channels === 1
+              ? audio.mono
+              : Number.isInteger(refData.channels) && refData.channels > 2
+                ? audio.channels(refData.channels)
+                : audio.stereo;
+        }
         autoConnectInputs.push([spec, inputName]);
+      }
+      if (signal === 'audio') {
+        const boundaryRef = poly.input(inputName, audioBusSpec);
+        extraInputs[inputName] = boundaryRef;
+        continue;
       }
       const boundaryRef = reference(
         {

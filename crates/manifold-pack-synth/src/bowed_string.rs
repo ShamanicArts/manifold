@@ -364,11 +364,16 @@ impl BowedString {
         let mut block_peak = 0.0f32;
         let mut max_target_gate = midi_target_gate;
         for i in 0..frames {
-            let cv_gate = gate_cv
-                .and_then(|g| g.get(i).copied())
-                .filter(|v| v.is_finite())
-                .map(|v| v.clamp(0.0, 1.0))
-                .unwrap_or(0.0);
+            let cv_gate = if let Some(g) = gate_cv {
+                let v = if i < g.len() { g[i] } else { 0.0 };
+                if v.is_finite() {
+                    v.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             let target_gate = midi_target_gate.max(cv_gate);
             max_target_gate = max_target_gate.max(target_gate);
             let env_c = if target_gate > self.gate_env {
@@ -378,32 +383,42 @@ impl BowedString {
             };
             self.gate_env += (target_gate - self.gate_env) * env_c;
 
-            let ext_in = exciter
-                .map(|[el, er]| {
-                    let l = el.get(i).copied().unwrap_or(0.0);
-                    let r = er.get(i).copied().unwrap_or(0.0);
-                    let m = 0.5 * (l + r);
-                    if m.is_finite() {
-                        m.clamp(-2.0, 2.0)
-                    } else {
-                        0.0
-                    }
-                })
-                .unwrap_or(0.0);
+            let ext_in = if let Some([el, er]) = exciter {
+                let l = if i < el.len() { el[i] } else { 0.0 };
+                let r = if i < er.len() { er[i] } else { 0.0 };
+                let m = 0.5 * (l + r);
+                if m.is_finite() {
+                    m.clamp(-2.0, 2.0)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             if ext_in.abs() > 1e-5 {
                 self.quiet_samples = 0;
             }
 
-            let base_freq = pitch_hz_cv
-                .and_then(|p| p.get(i).copied())
-                .filter(|v| v.is_finite() && *v > 20.0)
-                .map(|v| v.clamp(32.0, 4_200.0))
-                .unwrap_or(self.freq_hz);
-            let bow_force = pressure_cv
-                .and_then(|p| p.get(i).copied())
-                .filter(|v| v.is_finite())
-                .map(|v| (self.bow_force * (0.25 + v.clamp(0.0, 2.0))).clamp(0.5, 8.0))
-                .unwrap_or(self.bow_force);
+            let base_freq = if let Some(p) = pitch_hz_cv {
+                let v = if i < p.len() { p[i] } else { 0.0 };
+                if v.is_finite() && v > 20.0 {
+                    v.clamp(32.0, 4_200.0)
+                } else {
+                    self.freq_hz
+                }
+            } else {
+                self.freq_hz
+            };
+            let bow_force = if let Some(p) = pressure_cv {
+                let v = if i < p.len() { p[i] } else { 0.0 };
+                if v.is_finite() {
+                    (self.bow_force * (0.25 + v.clamp(0.0, 2.0))).clamp(0.5, 8.0)
+                } else {
+                    self.bow_force
+                }
+            } else {
+                self.bow_force
+            };
 
             self.vib_phase += vib_inc;
             if self.vib_phase >= 2.0 * PI {

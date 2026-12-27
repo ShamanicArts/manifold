@@ -27,6 +27,10 @@ impl SlewLimiter {
         self.last = old.last;
     }
 
+    pub fn is_silent(&self) -> bool {
+        self.last[0].abs() <= 1e-7 && self.last[1].abs() <= 1e-7
+    }
+
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         match id {
             0 => Some(self.target_up),

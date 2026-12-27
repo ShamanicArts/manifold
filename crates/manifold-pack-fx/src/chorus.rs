@@ -6,6 +6,7 @@
 
 use crate::ring::{Clock, MAX_CHUNK as CHUNK, Ring};
 use crate::tail::{SILENCE, SleepGate, block_peak, glide, glide_coefficient};
+use manifold_node::TransportState;
 use manifold_node::dsp_math::{fast_sin_unit, fast_tanh, wrap_unit_f32};
 
 pub const PARAM_COUNT: usize = 7;
@@ -99,6 +100,9 @@ pub struct Chorus {
     tempo_sync: bool,
     division: usize,
     host_bpm: Option<f32>,
+    ext_mod_active: bool,
+    ext_mod_a: f32,
+    ext_mod_b: f32,
 }
 
 impl Chorus {
@@ -125,6 +129,9 @@ impl Chorus {
             tempo_sync: false,
             division: 4,
             host_bpm: None,
+            ext_mod_active: false,
+            ext_mod_a: 0.0,
+            ext_mod_b: 0.0,
         }
     }
 
@@ -185,7 +192,7 @@ impl Chorus {
         }
     }
 
-    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+    pub fn apply_host_transport(&mut self, transport: TransportState) {
         if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0 {
             self.host_bpm = Some((transport.tempo_bpm as f32).clamp(20.0, 300.0));
         } else {
@@ -195,10 +202,12 @@ impl Chorus {
 
     #[inline]
     fn effective_rate_hz(&self, base_rate: f32) -> f32 {
-        if self.tempo_sync
-            && let Some(bpm) = self.host_bpm
-        {
-            return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.05, 10.0);
+        // Nested if required: manifold-blood does not lower let-chains.
+        #[allow(clippy::collapsible_if)]
+        if self.tempo_sync {
+            if let Some(bpm) = self.host_bpm {
+                return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.05, 10.0);
+            }
         }
         base_rate
     }
@@ -239,12 +248,7 @@ impl Chorus {
     /// Every voice is far longer than a chunk, so a chunk of voices can be read
     /// before its own feedback is written. Returns the chunk's wet peak.
     #[inline]
-    fn process_chunk(
-        &mut self,
-        dry: [&[f32]; 2],
-        mod_cv: Option<&[f32]>,
-        out: [&mut [f32]; 2],
-    ) -> f32 {
+    fn process_chunk(&mut self, dry: [&[f32]; 2], out: [&mut [f32]; 2]) -> f32 {
         let frames = dry[0].len();
         let per_frame = 1.0 / frames as f32;
         let voices = self.target[2] as usize;
@@ -260,25 +264,16 @@ impl Chorus {
             }
         }
         let advance = self.effective_rate_hz(self.current[0]) / self.sample_rate * frames as f32;
-        let ext_mod = mod_cv.and_then(|c| {
-            if c.is_empty() {
-                None
-            } else {
-                let first = c[0];
-                let last = c[c.len() - 1];
-                let a = if first.is_finite() {
-                    first.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                let b = if last.is_finite() {
-                    last.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                Some((a, b))
-            }
-        });
+        let ext_a = if self.ext_mod_active {
+            Some(self.ext_mod_a)
+        } else {
+            None
+        };
+        let ext_b = if self.ext_mod_active {
+            Some(self.ext_mod_b)
+        } else {
+            None
+        };
         let feedback = self.current[4];
         let mix_step = (self.current[6] - before[6]) * per_frame;
         let eco_target = if self.quality_tier >= 2 { 1.0 } else { 0.0 };
@@ -302,22 +297,8 @@ impl Chorus {
                     let phase = self.phase[channel][voice];
                     let next = wrap_unit_f32(phase + advance);
                     self.phase[channel][voice] = next;
-                    let from = self.voice_delay(
-                        &before,
-                        channel,
-                        voice,
-                        voices,
-                        phase,
-                        ext_mod.map(|m| m.0),
-                    );
-                    let to = self.voice_delay(
-                        &self.current,
-                        channel,
-                        voice,
-                        voices,
-                        next,
-                        ext_mod.map(|m| m.1),
-                    );
+                    let from = self.voice_delay(&before, channel, voice, voices, phase, ext_a);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next, ext_b);
                     let mut row = [0.0; CHUNK];
                     let step = (to - from) * per_frame;
                     self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
@@ -331,22 +312,8 @@ impl Chorus {
                     let phase = self.phase[channel][voice];
                     let next = wrap_unit_f32(phase + advance);
                     self.phase[channel][voice] = next;
-                    let from = self.voice_delay(
-                        &before,
-                        channel,
-                        voice,
-                        voices,
-                        phase,
-                        ext_mod.map(|m| m.0),
-                    );
-                    let to = self.voice_delay(
-                        &self.current,
-                        channel,
-                        voice,
-                        voices,
-                        next,
-                        ext_mod.map(|m| m.1),
-                    );
+                    let from = self.voice_delay(&before, channel, voice, voices, phase, ext_a);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next, ext_b);
                     let mut row = [0.0; CHUNK];
                     let step = (to - from) * per_frame;
                     self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
@@ -368,22 +335,8 @@ impl Chorus {
                     let phase = self.phase[channel][voice];
                     let next = wrap_unit_f32(phase + advance);
                     self.phase[channel][voice] = next;
-                    let from = self.voice_delay(
-                        &before,
-                        channel,
-                        voice,
-                        voices,
-                        phase,
-                        ext_mod.map(|m| m.0),
-                    );
-                    let to = self.voice_delay(
-                        &self.current,
-                        channel,
-                        voice,
-                        voices,
-                        next,
-                        ext_mod.map(|m| m.1),
-                    );
+                    let from = self.voice_delay(&before, channel, voice, voices, phase, ext_a);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next, ext_b);
                     let mut row = [0.0; CHUNK];
                     let step = (to - from) * per_frame;
                     self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
@@ -397,22 +350,8 @@ impl Chorus {
                     let phase = self.phase[channel][voice];
                     let next = wrap_unit_f32(phase + advance);
                     self.phase[channel][voice] = next;
-                    let from = self.voice_delay(
-                        &before,
-                        channel,
-                        voice,
-                        voices,
-                        phase,
-                        ext_mod.map(|m| m.0),
-                    );
-                    let to = self.voice_delay(
-                        &self.current,
-                        channel,
-                        voice,
-                        voices,
-                        next,
-                        ext_mod.map(|m| m.1),
-                    );
+                    let from = self.voice_delay(&before, channel, voice, voices, phase, ext_a);
+                    let to = self.voice_delay(&self.current, channel, voice, voices, next, ext_b);
                     let mut row = [0.0; CHUNK];
                     let step = (to - from) * per_frame;
                     self.lines[channel].read_glide(self.clock, from, step, &mut row[..frames]);
@@ -484,15 +423,7 @@ impl Chorus {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        self.process_planar_with_cv(input, None, output);
-    }
-
-    pub fn process_planar_with_cv(
-        &mut self,
-        input: [&[f32]; 2],
-        mod_cv: Option<&[f32]>,
-        output: [&mut [f32]; 2],
-    ) {
+        self.ext_mod_active = false;
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
@@ -517,11 +448,74 @@ impl Chorus {
         while start < frames {
             let end = (start + CHUNK).min(frames);
             let dry = [&in_l[start..end], &in_r[start..end]];
-            let sub_cv = mod_cv.and_then(|c| c.get(start..end));
             let wet = [&mut out_l[start..end], &mut out_r[start..end]];
-            activity = activity.max(self.process_chunk(dry, sub_cv, wet));
+            activity = activity.max(self.process_chunk(dry, wet));
             start = end;
         }
+        let memory = self.lines[0].max_delay() as usize;
+        if input_peak <= SILENCE && self.gate.settle(activity, frames, memory) {
+            self.rest();
+        }
+    }
+
+    pub fn process_planar_with_cv(
+        &mut self,
+        input: [&[f32]; 2],
+        mod_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
+        let Some(cv) = mod_cv else {
+            self.process_planar(input, output);
+            return;
+        };
+        let [in_l, in_r] = input;
+        let [out_l, out_r] = output;
+        let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        if self.target[6] <= 1e-5 && self.current[6] <= 1e-5 {
+            out_l[..frames].copy_from_slice(&in_l[..frames]);
+            out_r[..frames].copy_from_slice(&in_r[..frames]);
+            self.advance_phases(frames);
+            self.rest();
+            return;
+        }
+        let input_peak = block_peak([&in_l[..frames], &in_r[..frames]]);
+        if self.gate.skip(input_peak) {
+            out_l[..frames].fill(0.0);
+            out_r[..frames].fill(0.0);
+            self.current = self.target;
+            self.advance_phases(frames);
+            return;
+        }
+
+        let mut activity = input_peak;
+        let mut start = 0;
+        while start < frames {
+            let end = (start + CHUNK).min(frames);
+            let dry = [&in_l[start..end], &in_r[start..end]];
+            if let Some(sub) = cv.get(start..end)
+                && !sub.is_empty()
+            {
+                let first = sub[0];
+                let last = sub[sub.len() - 1];
+                self.ext_mod_active = true;
+                self.ext_mod_a = if first.is_finite() {
+                    first.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                self.ext_mod_b = if last.is_finite() {
+                    last.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+            } else {
+                self.ext_mod_active = false;
+            }
+            let wet = [&mut out_l[start..end], &mut out_r[start..end]];
+            activity = activity.max(self.process_chunk(dry, wet));
+            start = end;
+        }
+        self.ext_mod_active = false;
         let memory = self.lines[0].max_delay() as usize;
         if input_peak <= SILENCE && self.gate.settle(activity, frames, memory) {
             self.rest();

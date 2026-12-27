@@ -252,12 +252,15 @@ impl MembraneDrum {
             or[..frames].fill(0.0);
             return;
         }
-        if let Some(p_cv) = pitch_hz_cv
-            && let Some(&v) = p_cv.first()
-            && v.is_finite()
-            && v > 20.0
-        {
-            self.pitch_hz = v.clamp(30.0, 800.0);
+        // Nested if required: manifold-blood does not lower let-chains.
+        #[allow(clippy::collapsible_if)]
+        if let Some(p_cv) = pitch_hz_cv {
+            if !p_cv.is_empty() {
+                let v = p_cv[0];
+                if v.is_finite() && v > 20.0 {
+                    self.pitch_hz = v.clamp(30.0, 800.0);
+                }
+            }
         }
 
         let exc_decay = (-1.0 / ((0.001 + (1.0 - self.hardness) * 0.009) * sr)).exp();
@@ -310,27 +313,29 @@ impl MembraneDrum {
         let pitch_drop_oct = self.pitch_drop / 12.0;
 
         for i in 0..frames {
-            if let Some(trig) = trigger
-                && i < trig.len()
-            {
-                let t = if trig[i].is_finite() { trig[i] } else { 0.0 };
-                if t > 0.5 && self.prev_cv_trig <= 0.5 {
-                    self.strike(1.0);
-                }
-                self.prev_cv_trig = t;
-            }
-            let ext_exc = exciter
-                .map(|[el, er]| {
-                    let a = el.get(i).copied().unwrap_or(0.0);
-                    let b = er.get(i).copied().unwrap_or(0.0);
-                    let m = 0.5 * (a + b);
-                    if m.is_finite() {
-                        f64::from(m.clamp(-2.0, 2.0)) * 0.35
-                    } else {
-                        0.0
+            // Nested if required: manifold-blood does not lower let-chains.
+            #[allow(clippy::collapsible_if)]
+            if let Some(trig) = trigger {
+                if i < trig.len() {
+                    let t = if trig[i].is_finite() { trig[i] } else { 0.0 };
+                    if t > 0.5 && self.prev_cv_trig <= 0.5 {
+                        self.strike(1.0);
                     }
-                })
-                .unwrap_or(0.0);
+                    self.prev_cv_trig = t;
+                }
+            }
+            let ext_exc = if let Some([el, er]) = exciter {
+                let a = if i < el.len() { el[i] } else { 0.0 };
+                let b = if i < er.len() { er[i] } else { 0.0 };
+                let m = 0.5 * (a + b);
+                if m.is_finite() {
+                    f64::from(m.clamp(-2.0, 2.0)) * 0.35
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             if ext_exc.abs() > 1e-6 {
                 self.quiet_samples = 0;
             }

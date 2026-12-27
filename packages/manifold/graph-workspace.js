@@ -559,6 +559,7 @@ export class GraphWorkspace {
         (nodeType === 'stutter' && id >= 8 && id <= 9) ||
         (nodeType === 'chorus' && id >= 7 && id <= 8) ||
         (nodeType === 'phaser' && id >= 5 && id <= 6) ||
+        (nodeType === 'harmonic-fm-shifter' && id === 4) ||
         (nodeType === 'compressor' && (id === 2 || id === 3 || id === 11))
       ) {
         graph.#omittedParameters.add(key);
