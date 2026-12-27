@@ -833,6 +833,72 @@ impl ClipPlayer {
         }
         self.meter_peak = pk;
     }
+
+    /// Composable block processor supporting optional external `phase` scrub
+    /// (`0..1` over the active clip region) and a live `phase_out` playhead CV.
+    pub fn process_planar_ext(
+        &mut self,
+        gate: Option<&[f32]>,
+        phase_in: Option<&[f32]>,
+        span: TransportSpan,
+        output: [&mut [f32]; 2],
+        mut phase_out: Option<&mut [f32]>,
+    ) {
+        let frames = output[0].len().min(output[1].len());
+        if let Some(ph_in) = phase_in {
+            let [out_l, out_r] = output;
+            if self.pcm_l.is_empty() {
+                out_l[..frames].fill(0.0);
+                out_r[..frames].fill(0.0);
+                if let Some(p) = phase_out.as_deref_mut() {
+                    let n = frames.min(p.len());
+                    p[..n].fill(0.0);
+                }
+                self.meter_peak = 0.0;
+                return;
+            }
+            let start = self.start_frame();
+            let end = self.end_frame();
+            let region_len = (end - start).max(1.0);
+            let gain = 10.0_f32.powf(self.gain_db / 20.0);
+            let wrap = self.loop_mode != 1;
+            let mut pk = 0.0f32;
+            for i in 0..frames {
+                let raw = ph_in
+                    .get(i)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let norm = if wrap {
+                    raw.rem_euclid(1.0)
+                } else {
+                    raw.clamp(0.0, 1.0)
+                };
+                let pos = start + f64::from(norm) * (region_len - 1.0).max(0.0);
+                self.playhead = pos;
+                self.is_playing = true;
+                let (mut l, mut r) = self.read_region_cubic(pos, wrap);
+                l *= gain;
+                r *= gain;
+                out_l[i] = l;
+                out_r[i] = r;
+                pk = pk.max(l.abs()).max(r.abs());
+                if let Some(p) = phase_out.as_deref_mut()
+                    && i < p.len()
+                {
+                    p[i] = norm;
+                }
+            }
+            self.meter_peak = pk;
+            return;
+        }
+        self.process_planar_with_span(gate, span, output);
+        if let Some(p) = phase_out {
+            let norm = self.meter(0).unwrap_or(0.0);
+            let n = frames.min(p.len());
+            p[..n].fill(norm);
+        }
+    }
 }
 
 #[cfg(test)]

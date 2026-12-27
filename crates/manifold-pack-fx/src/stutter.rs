@@ -39,6 +39,10 @@ pub struct Stutter {
     step_counter: i32,
     lowpass: [f32; 2],
     random_seed: u64,
+    tempo_sync: bool,
+    host_bpm: Option<f32>,
+    trigger_mode: u8, // 0=Auto (external if trigger/gate patched), 1=Internal, 2=External
+    prev_trigger: f32,
 }
 
 impl Stutter {
@@ -72,6 +76,10 @@ impl Stutter {
             step_counter: 0,
             lowpass: [0.0; 2],
             random_seed: 12345,
+            tempo_sync: false,
+            host_bpm: None,
+            trigger_mode: 0,
+            prev_trigger: 0.0,
         }
     }
 
@@ -90,6 +98,7 @@ impl Stutter {
         self.read_phase = 0.0;
         self.step_counter = 0;
         self.lowpass = [0.0; 2];
+        self.prev_trigger = 0.0;
         // Preserve deterministic PRNG stream across reset().
     }
 
@@ -108,11 +117,36 @@ impl Stutter {
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
-        self.target.get(id as usize).copied()
+        match id {
+            8 => Some(f32::from(self.tempo_sync)),
+            9 => Some(f32::from(self.trigger_mode)),
+            _ => self.target.get(id as usize).copied(),
+        }
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        set_value(&mut self.target, id, value)
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            8 => {
+                self.tempo_sync = value >= 0.5;
+                true
+            }
+            9 => {
+                self.trigger_mode = value.round().clamp(0.0, 2.0) as u8;
+                true
+            }
+            _ => set_value(&mut self.target, id, value),
+        }
+    }
+
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0 {
+            self.host_bpm = Some((transport.tempo_bpm as f32).clamp(20.0, 300.0));
+        } else {
+            self.host_bpm = None;
+        }
     }
 
     fn next_random_float(&mut self) -> f32 {
@@ -144,14 +178,34 @@ impl Stutter {
 
     #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        self.process_planar_with_cv(input, None, None, output);
+    }
+
+    #[allow(clippy::needless_range_loop)] // `channel` addresses parallel per-channel DSP state
+    pub fn process_planar_with_cv(
+        &mut self,
+        input: [&[f32]; 2],
+        trigger: Option<&[f32]>,
+        gate_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         let size = self.stamps.len();
         let pattern = self.target[5] as i32;
-        let bpm = self.target[6];
+        let bpm = if self.tempo_sync {
+            self.host_bpm.unwrap_or(self.target[6])
+        } else {
+            self.target[6]
+        };
         let beat_sec = 60.0 / bpm.max(20.0);
         let max_fade = ((0.003 * self.sample_rate).round() as usize).clamp(32, 192);
+        let use_external = match self.trigger_mode {
+            1 => false,
+            2 => true,
+            _ => trigger.is_some() || gate_cv.is_some(),
+        };
 
         // Fast dry pass when mix has settled at 0: still records the rolling ring so
         // engaging stutter later catches live history with zero gap, while skipping
@@ -209,7 +263,54 @@ impl Stutter {
             self.ring[1][self.write_index] = dry[1];
             self.stamps[self.write_index] = self.generation;
 
-            if self.elapsed >= self.active_seg_len {
+            if use_external {
+                let next_seg = ((beat_sec * self.current[0] * self.sample_rate).round() as usize)
+                    .clamp(64, size - 2);
+                let mut fired_trigger = false;
+                if let Some(trig) = trigger
+                    && frame < trig.len()
+                {
+                    let t = if trig[frame].is_finite() {
+                        trig[frame]
+                    } else {
+                        0.0
+                    };
+                    if t > 0.5 && self.prev_trigger <= 0.5 {
+                        fired_trigger = true;
+                    }
+                    self.prev_trigger = t;
+                }
+                let gate_high = gate_cv
+                    .and_then(|g| g.get(frame).copied())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v > 0.5);
+                if fired_trigger {
+                    self.read_start = (self.write_index + size - next_seg) % size;
+                    self.active = true;
+                    self.active_seg_len = next_seg;
+                    self.elapsed = 0;
+                    self.read_phase = 0.0;
+                    self.step_counter += 1;
+                } else if let Some(high) = gate_high {
+                    if high {
+                        if !self.active || self.elapsed >= self.active_seg_len {
+                            let read_stamped = self.stamps[self.read_start] == self.generation;
+                            if !self.active || !read_stamped || next_seg != self.active_seg_len {
+                                self.read_start = (self.write_index + size - next_seg) % size;
+                            }
+                            self.active = true;
+                            self.active_seg_len = next_seg;
+                            self.elapsed = 0;
+                            self.read_phase = 0.0;
+                            self.step_counter += 1;
+                        }
+                    } else {
+                        self.active = false;
+                    }
+                } else if self.active && self.elapsed >= self.active_seg_len {
+                    self.active = false;
+                }
+            } else if self.elapsed >= self.active_seg_len {
                 let next_seg = ((beat_sec * self.current[0] * self.sample_rate).round() as usize)
                     .clamp(64, size - 2);
                 let pattern_on = ((pattern >> (self.step_counter & 7)) & 1) != 0;

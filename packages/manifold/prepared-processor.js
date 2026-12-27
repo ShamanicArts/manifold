@@ -326,6 +326,11 @@ class PreparedNodeModules {
       local,
       copier: makeMultiMemCopier(this.memory, mod.memory),
       fnProcess: mod.manifold_node_process,
+      fnSetInputMask:
+        typeof mod.manifold_node_set_input_mask === 'function'
+          ? mod.manifold_node_set_input_mask
+          : null,
+      lastInMask: -1,
       fnSetParam: mod.manifold_node_set_parameter,
       fnSetParamStereo:
         typeof mod.manifold_node_set_parameter_stereo === 'function'
@@ -386,6 +391,11 @@ class PreparedNodeModules {
       const bytes = frames << 2;
       const s0 = addresses[inBase];
       const s1 = addresses[inBase + 1];
+      const inMask = s0 || s1 ? 1 : 0;
+      if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+        slot.fnSetInputMask(slot.local, inMask);
+        slot.lastInMask = inMask;
+      }
       if (s0) copier.c01(slot.inB0, s0, bytes);
       if (s1) copier.c01(slot.inB1, s1, bytes);
       slot.fnProcess(slot.local, frames);
@@ -399,13 +409,21 @@ class PreparedNodeModules {
     }
     const inCount = inPorts < slot.inputs ? inPorts : slot.inputs;
     const outCount = outPorts < slot.outputs ? outPorts : slot.outputs;
+    let inMask = 0;
     if (copier) {
       for (let index = 0; index < inCount * 2; index++) {
         const source = addresses[inBase + index];
         const target = slot.inIdx[index];
         const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
         const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-        if (source && target >= 0) copier.c01(target << 2, source, len << 2);
+        if (source) {
+          inMask |= 1 << (index >> 1);
+          if (target >= 0) copier.c01(target << 2, source, len << 2);
+        }
+      }
+      if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+        slot.fnSetInputMask(slot.local, inMask);
+        slot.lastInMask = inMask;
       }
       slot.fnProcess(slot.local, frames);
       this.syncCore();
@@ -427,8 +445,15 @@ class PreparedNodeModules {
       const target = slot.inIdx[index];
       const kind = (index & 1) === 0 ? slot.inKind[index >> 1] : 0;
       const len = kind === 1 ? 131 : kind === 2 ? frames << 2 : frames;
-      if (source && target >= 0)
-        for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
+      if (source) {
+        inMask |= 1 << (index >> 1);
+        if (target >= 0)
+          for (let frame = 0; frame < len; frame++) local[target + frame] = core[source + frame];
+      }
+    }
+    if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+      slot.fnSetInputMask(slot.local, inMask);
+      slot.lastInMask = inMask;
     }
     slot.fnProcess(slot.local, frames);
     this.syncCore();

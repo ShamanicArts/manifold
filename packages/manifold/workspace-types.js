@@ -602,7 +602,12 @@ const NODE_PRESENTATION = {
   lfo: {
     label: 'LFO',
     parameters: [
-      { id: 0, name: 'waveform', label: 'Waveform', choices: ['Sine', 'Triangle', 'Square'] },
+      {
+        id: 0,
+        name: 'waveform',
+        label: 'Waveform',
+        choices: ['Sine', 'Triangle', 'Square', 'Saw Up', 'Saw Down', 'S&H'],
+      },
       { id: 1, name: 'rate', label: 'Rate', unit: 'Hz' },
       { id: 2, name: 'sync', label: 'Tempo sync', choices: ['Free', 'Sync'] },
       {
@@ -613,6 +618,7 @@ const NODE_PRESENTATION = {
       },
       { id: 4, name: 'tempo', label: 'Tempo', unit: 'BPM' },
       { id: 5, name: 'reset', label: 'Reset', choices: ['Off', 'On'] },
+      { id: 6, name: 'phaseOffset', label: 'Phase offset' },
     ],
   },
   'modulated-gain': {
@@ -762,6 +768,7 @@ const NODE_PRESENTATION = {
       { id: 8, label: 'Enabled', choices: ['Off', 'On'] },
       { id: 9, label: 'Region start' },
       { id: 10, label: 'Region end' },
+      { id: 11, label: 'Trigger mode', choices: ['Auto', 'Density', 'External', 'Both'] },
     ],
   },
   'main-voice-bank': {

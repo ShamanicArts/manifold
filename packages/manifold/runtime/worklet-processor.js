@@ -86,6 +86,11 @@ function createExternalNodeBridge() {
       const bytes = frames << 2;
       const s0 = coreU32[inBase];
       const s1 = coreU32[inBase + 1];
+      const inMask = s0 || s1 ? 1 : 0;
+      if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+        slot.fnSetInputMask(slot.modHandle, inMask);
+        slot.lastInMask = inMask;
+      }
       if (s0) copier.c01(slot.inB0, s0, bytes);
       if (s1) copier.c01(slot.inB1, s1, bytes);
       slot.fnProcess(slot.modHandle, frames);
@@ -98,6 +103,7 @@ function createExternalNodeBridge() {
     }
     const inCount = inPorts < slot.inPorts ? inPorts : slot.inPorts;
     const outCount = outPorts < slot.outPorts ? outPorts : slot.outPorts;
+    let inMask = 0;
     if (copier) {
       for (let p = 0; p < inCount; p++) {
         const kind = slot.inKind[p];
@@ -105,13 +111,23 @@ function createExternalNodeBridge() {
         const k0 = p * 2,
           src0 = coreU32[inBase + k0],
           dst0 = slot.inIdx[k0];
-        if (src0 && dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+        if (src0) {
+          inMask |= 1 << p;
+          if (dst0 >= 0) copier.c01(dst0 << 2, src0, bytes0);
+        }
         if (kind === 0) {
           const k1 = k0 + 1,
             src1 = coreU32[inBase + k1],
             dst1 = slot.inIdx[k1];
-          if (src1 && dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+          if (src1) {
+            inMask |= 1 << p;
+            if (dst1 >= 0) copier.c01(dst1 << 2, src1, frames << 2);
+          }
         }
+      }
+      if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+        slot.fnSetInputMask(slot.modHandle, inMask);
+        slot.lastInMask = inMask;
       }
       slot.fnProcess(slot.modHandle, frames);
       syncCore();
@@ -138,13 +154,23 @@ function createExternalNodeBridge() {
       const k0 = p * 2,
         src0 = coreU32[inBase + k0] >>> 2,
         dst0 = slot.inIdx[k0];
-      if (src0 && dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
+      if (src0) {
+        inMask |= 1 << p;
+        if (dst0 >= 0) modF32.set(coreF32.subarray(src0, src0 + len), dst0);
+      }
       if (kind === 0) {
         const k1 = k0 + 1,
           src1 = coreU32[inBase + k1] >>> 2,
           dst1 = slot.inIdx[k1];
-        if (src1 && dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+        if (src1) {
+          inMask |= 1 << p;
+          if (dst1 >= 0) modF32.set(coreF32.subarray(src1, src1 + frames), dst1);
+        }
       }
+    }
+    if (slot.fnSetInputMask && inMask !== slot.lastInMask) {
+      slot.fnSetInputMask(slot.modHandle, inMask);
+      slot.lastInMask = inMask;
     }
     slot.fnProcess(slot.modHandle, frames);
     const modOutF32 = syncModF32(slot);
@@ -228,6 +254,11 @@ function createExternalNodeBridge() {
           modHandle,
           copier: makeMultiMemCopier(core?.memory, mod.memory),
           fnProcess: mod.manifold_node_process,
+          fnSetInputMask:
+            typeof mod.manifold_node_set_input_mask === 'function'
+              ? mod.manifold_node_set_input_mask
+              : null,
+          lastInMask: -1,
           fnSetParam: mod.manifold_node_set_parameter,
           fnSetParamStereo:
             typeof mod.manifold_node_set_parameter_stereo === 'function'

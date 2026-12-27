@@ -288,15 +288,16 @@ pub fn stereo_delay_factory() -> StereoDelayFactory {
 struct StutterNode(crate::stutter::Stutter, u32);
 impl CustomNode for StutterNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
-        let frames = ctx.frames();
+        self.0.apply_host_transport(ctx.transport());
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
+        let trigger = ctx.connected_input_control(1);
+        let gate = ctx.connected_input_control(2);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        let _ = frames;
-        self.0.process_planar(input, output);
+        self.0.process_planar_with_cv(input, trigger, gate, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -336,7 +337,11 @@ pub fn stutter_factory() -> StutterFactory {
         type_id: "manifold/stutter".into(),
         display_name: "Stutter".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("gate"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "lengthBeats", 0.0625_f32, 8.0_f32, 0.5_f32, false),
@@ -347,6 +352,8 @@ pub fn stutter_factory() -> StutterFactory {
             param(5, "pattern", 0.0_f32, 255.0_f32, 255.0_f32, true),
             param(6, "tempoBpm", 20.0_f32, 300.0_f32, 120.0_f32, false),
             param(7, "mix", 0.0_f32, 1.0_f32, 1.0_f32, false),
+            param(8, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(9, "triggerMode", 0.0_f32, 2.0_f32, 0.0_f32, true),
         ],
     })
 }

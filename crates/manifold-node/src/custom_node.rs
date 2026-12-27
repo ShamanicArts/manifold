@@ -768,6 +768,7 @@ pub struct CustomProcessCtx<'a> {
     sample_rate: f32,
     max_frames: usize,
     input_count: usize,
+    input_connected_mask: u32,
     input_signals: [SignalKind; MAX_CUSTOM_PORTS],
     input_left: [&'a [f32]; MAX_CUSTOM_PORTS],
     input_right: [&'a [f32]; MAX_CUSTOM_PORTS],
@@ -805,6 +806,7 @@ impl<'a> CustomProcessCtx<'a> {
             sample_rate,
             max_frames,
             input_count,
+            input_connected_mask: u32::MAX,
             input_signals,
             input_left,
             input_right,
@@ -819,6 +821,48 @@ impl<'a> CustomProcessCtx<'a> {
             param_audio_bufs: [&[]; MAX_CUSTOM_PORTS],
             param_audio_count: 0,
             quality_tier: QualityTier::Studio.as_u8(),
+        }
+    }
+
+    /// Attach the per-port connection bitmask (bit `p` = input port `p` is
+    /// wired in the active graph). Defaults to `u32::MAX` for standalone callers.
+    #[inline]
+    pub fn with_input_connected_mask(mut self, mask: u32) -> Self {
+        self.input_connected_mask = mask;
+        self
+    }
+
+    /// Raw per-port connection bitmask (bit `p` = input port `p` is connected).
+    #[inline]
+    pub fn input_connected_mask(&self) -> u32 {
+        self.input_connected_mask
+    }
+
+    /// True when input port `port` exists and is wired in the active graph.
+    #[inline]
+    pub fn is_input_connected(&self, port: usize) -> bool {
+        port < self.input_count && (self.input_connected_mask & (1u32 << port)) != 0
+    }
+
+    /// Stereo planar slices `[left, right]` for an audio input port, or `None`
+    /// when the port is absent, not audio, or unconnected in the graph.
+    #[inline]
+    pub fn connected_input_audio(&self, port: usize) -> Option<[&'a [f32]; 2]> {
+        if self.is_input_connected(port) {
+            self.input_audio(port)
+        } else {
+            None
+        }
+    }
+
+    /// Mono sample-rate control slice for a control input port, or `None` when
+    /// the port is absent, not control, or unconnected in the graph.
+    #[inline]
+    pub fn connected_input_control(&self, port: usize) -> Option<&'a [f32]> {
+        if self.is_input_connected(port) {
+            self.input_control(port)
+        } else {
+            None
         }
     }
 

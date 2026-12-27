@@ -21,16 +21,20 @@ struct ChorusNode {
 }
 impl CustomNode for ChorusNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tr = ctx.transport();
+        self.inner.apply_host_transport(tr);
+        self.inner_r.apply_host_transport(tr);
         let tier = ctx.quality_tier();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
+        let mod_cv = ctx.connected_input_control(1);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
         self.inner.set_quality_tier(tier);
         if !self.stereo_split_active {
-            self.inner.process_planar(input, output);
+            self.inner.process_planar_with_cv(input, mod_cv, output);
             return;
         }
         self.inner_r.set_quality_tier(tier);
@@ -47,14 +51,24 @@ impl CustomNode for ChorusNode {
         while off < frames {
             let n = (frames - off).min(cap);
             let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            let sub_cv = mod_cv.and_then(|c| c.get(off..off + n));
             if !self.stereo_split_active {
-                self.inner
-                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+                self.inner.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut out_l[off..off + n], &mut out_r[off..off + n]],
+                );
             } else {
-                self.inner
-                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
-                self.inner_r
-                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                self.inner.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut out_l[off..off + n], &mut self.scratch_r[..n]],
+                );
+                self.inner_r.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut self.scratch_l[..n], &mut out_r[off..off + n]],
+                );
                 if self.reconverge_rem > 0 {
                     let xfade = n.min(self.reconverge_rem);
                     if blend_stereo_reconverge(
@@ -162,7 +176,10 @@ pub fn chorus_factory() -> ChorusFactory {
         type_id: "manifold/chorus".into(),
         display_name: "Chorus".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("modCv"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "rateHz", 0.05_f32, 10.0_f32, 0.6_f32, false),
@@ -172,6 +189,8 @@ pub fn chorus_factory() -> ChorusFactory {
             param(4, "feedback", 0.0_f32, 0.95_f32, 0.1_f32, false),
             param(5, "waveform", 0.0_f32, 1.0_f32, 0.0_f32, true),
             param(6, "mix", 0.0_f32, 1.0_f32, 0.5_f32, false),
+            param(7, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(8, "division", 0.0_f32, 8.0_f32, 4.0_f32, true),
         ],
     })
 }
@@ -248,14 +267,18 @@ struct PhaserNode {
 }
 impl CustomNode for PhaserNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let tr = ctx.transport();
+        self.inner.apply_host_transport(tr);
+        self.inner_r.apply_host_transport(tr);
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
+        let mod_cv = ctx.connected_input_control(1);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
         if !self.stereo_split_active {
-            self.inner.process_planar(input, output);
+            self.inner.process_planar_with_cv(input, mod_cv, output);
             return;
         }
         self.split_processed = true;
@@ -271,14 +294,24 @@ impl CustomNode for PhaserNode {
         while off < frames {
             let n = (frames - off).min(cap);
             let sub_in = [&in_l[off..off + n], &in_r[off..off + n]];
+            let sub_cv = mod_cv.and_then(|c| c.get(off..off + n));
             if !self.stereo_split_active {
-                self.inner
-                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut out_r[off..off + n]]);
+                self.inner.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut out_l[off..off + n], &mut out_r[off..off + n]],
+                );
             } else {
-                self.inner
-                    .process_planar(sub_in, [&mut out_l[off..off + n], &mut self.scratch_r[..n]]);
-                self.inner_r
-                    .process_planar(sub_in, [&mut self.scratch_l[..n], &mut out_r[off..off + n]]);
+                self.inner.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut out_l[off..off + n], &mut self.scratch_r[..n]],
+                );
+                self.inner_r.process_planar_with_cv(
+                    sub_in,
+                    sub_cv,
+                    [&mut self.scratch_l[..n], &mut out_r[off..off + n]],
+                );
                 if self.reconverge_rem > 0 {
                     let xfade = n.min(self.reconverge_rem);
                     if blend_stereo_reconverge(
@@ -386,7 +419,10 @@ pub fn phaser_factory() -> PhaserFactory {
         type_id: "manifold/phaser".into(),
         display_name: "Phaser".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::audio("audio")],
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("modCv"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "rateHz", 0.1_f32, 10.0_f32, 0.4_f32, false),
@@ -394,6 +430,8 @@ pub fn phaser_factory() -> PhaserFactory {
             param(2, "stages", 6.0_f32, 12.0_f32, 6.0_f32, true),
             param(3, "feedback", -0.95_f32, 0.95_f32, 0.2_f32, false),
             param(4, "spreadDegrees", 0.0_f32, 180.0_f32, 90.0_f32, false),
+            param(5, "tempoSync", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param(6, "division", 0.0_f32, 8.0_f32, 4.0_f32, true),
         ],
     })
 }

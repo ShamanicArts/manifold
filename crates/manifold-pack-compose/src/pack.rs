@@ -34,51 +34,69 @@ fn param(
 // ---------------------------------------------------------------------------
 // manifold/euclidean-seq
 // ---------------------------------------------------------------------------
-struct EuclideanSeqNode(crate::euclidean_seq::EuclideanSeq);
+struct EuclideanSeqNode {
+    seq: crate::euclidean_seq::EuclideanSeq,
+    gate: Vec<f32>,
+    vel: Vec<f32>,
+    phase: Vec<f32>,
+    step: Vec<f32>,
+}
 impl CustomNode for EuclideanSeqNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
         let span = ctx.transport_span();
-        let mut g_buf = [0.0f32; 2048];
-        let mut v_buf = [0.0f32; 2048];
-        let use_cv = frames <= 2048;
-        if use_cv {
-            self.0.process_block_with_span(
-                frames,
-                span,
-                Some(&mut g_buf[..frames]),
-                Some(&mut v_buf[..frames]),
-            );
-            if let Some(g) = ctx.output_control(1) {
-                g.copy_from_slice(&g_buf[..frames]);
-            }
-            if let Some(v) = ctx.output_control(2) {
-                v.copy_from_slice(&v_buf[..frames]);
-            }
+        let trigger = ctx.connected_input_control(0);
+        let reset = ctx.connected_input_control(1);
+        let select = ctx.connected_input_control(2);
+        let need_phase = ctx.output_count() > 3;
+        let need_step = ctx.output_count() > 4;
+        let g = self.gate.get_mut(..frames);
+        let v = self.vel.get_mut(..frames);
+        let ph = if need_phase {
+            self.phase.get_mut(..frames)
         } else {
-            self.0.process_block_with_span(frames, span, None, None);
+            None
+        };
+        let st = if need_step {
+            self.step.get_mut(..frames)
+        } else {
+            None
+        };
+        self.seq
+            .process_block_ext(frames, span, trigger, reset, select, g, v, ph, st);
+        if let (Some(dst), Some(src)) = (ctx.output_control(1), self.gate.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(2), self.vel.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(3), self.phase.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(4), self.step.get(..frames)) {
+            dst.copy_from_slice(src);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.seq.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.seq.target_parameter(id)
     }
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
-        self.0.drain_midi_output(out)
+        self.seq.drain_midi_output(out)
     }
     fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
         let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
         let limit = out.len().min(tmp.len());
-        let count = self.0.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        let count = self.seq.drain_midi_output_with_offsets(&mut tmp[..limit]);
         for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
             *dst = (0, offset, ev);
         }
         count
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.seq.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -92,11 +110,17 @@ pub fn euclidean_seq_factory() -> EuclideanSeqFactory {
         type_id: "manifold/euclidean-seq".into(),
         display_name: "Euclidean Sequencer".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("reset"),
+            CustomPortSpec::control("select"),
+        ],
         outputs: vec![
             CustomPortSpec::midi("midi"),
             CustomPortSpec::control("gate"),
             CustomPortSpec::control("velocity"),
+            CustomPortSpec::control("phase"),
+            CustomPortSpec::control("step"),
         ],
         parameters: vec![
             param(PARAM_PLAY, "play", "Play", 0.0, 1.0, 1.0, "", true),
@@ -157,6 +181,16 @@ pub fn euclidean_seq_factory() -> EuclideanSeqFactory {
                 false,
             ),
             param(PARAM_SEED, "seed", "Seed", 0.0, 65535.0, 0.0, "", true),
+            param(
+                PARAM_CLOCK_SOURCE,
+                "clockSource",
+                "Clock",
+                0.0,
+                2.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
@@ -168,11 +202,15 @@ impl CustomNodeFactory for EuclideanSeqFactory {
         &self,
         _config: &CustomNodeConfig,
         sr: f32,
-        _mf: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(EuclideanSeqNode(
-            crate::euclidean_seq::EuclideanSeq::new(sr),
-        )))
+        Ok(Box::new(EuclideanSeqNode {
+            seq: crate::euclidean_seq::EuclideanSeq::new(sr),
+            gate: vec![0.0; max_frames],
+            vel: vec![0.0; max_frames],
+            phase: vec![0.0; max_frames],
+            step: vec![0.0; max_frames],
+        }))
     }
 }
 
@@ -183,30 +221,61 @@ struct StepSequencerNode {
     seq: crate::step_sequencer::StepSequencer,
     pitch: Vec<f32>,
     gate: Vec<f32>,
+    phase: Vec<f32>,
+    step: Vec<f32>,
     trigger_port: Option<usize>,
+    phase_port: Option<usize>,
+    step_port: Option<usize>,
     midi_port: usize,
 }
 impl CustomNode for StepSequencerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
         let span = ctx.transport_span();
+        let trigger_in = ctx.connected_input_control(0);
+        let reset_in = ctx.connected_input_control(1);
+        let select_in = ctx.connected_input_control(2);
         let pitch = self.pitch.get_mut(..frames);
         let gate = self.gate.get_mut(..frames);
-        if let Some(port) = self.trigger_port {
-            self.seq.process_block_with_triggers(
-                frames,
-                span,
-                pitch,
-                gate,
-                ctx.output_control(port),
-            );
+        let phase = if self.phase_port.is_some_and(|p| p < ctx.output_count()) {
+            self.phase.get_mut(..frames)
         } else {
-            self.seq.process_block_with_span(frames, span, pitch, gate);
-        }
+            None
+        };
+        let step = if self.step_port.is_some_and(|p| p < ctx.output_count()) {
+            self.step.get_mut(..frames)
+        } else {
+            None
+        };
+        let v2 = self.trigger_port.is_some();
+        let trigger_out = self.trigger_port.and_then(|port| ctx.output_control(port));
+        self.seq.process_block_ext(
+            frames,
+            span,
+            trigger_in,
+            reset_in,
+            select_in,
+            pitch,
+            gate,
+            trigger_out,
+            phase,
+            step,
+            v2,
+        );
         if let (Some(dst), Some(src)) = (ctx.output_control(1), self.pitch.get(..frames)) {
             dst.copy_from_slice(src);
         }
         if let (Some(dst), Some(src)) = (ctx.output_control(2), self.gate.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let Some(port) = self.phase_port
+            && let (Some(dst), Some(src)) = (ctx.output_control(port), self.phase.get(..frames))
+        {
+            dst.copy_from_slice(src);
+        }
+        if let Some(port) = self.step_port
+            && let (Some(dst), Some(src)) = (ctx.output_control(port), self.step.get(..frames))
+        {
             dst.copy_from_slice(src);
         }
     }
@@ -270,7 +339,11 @@ pub fn step_sequencer_factory() -> StepSequencerFactory {
         type_id: "manifold/step-sequencer".into(),
         display_name: "Step Sequencer".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("reset"),
+            CustomPortSpec::control("select"),
+        ],
         outputs: vec![
             CustomPortSpec::midi("midi"),
             CustomPortSpec::control("pitchCv"),
@@ -321,6 +394,16 @@ pub fn step_sequencer_factory() -> StepSequencerFactory {
                 true,
             ),
             param(PARAM_PRESET, "preset", "Pattern", 0.0, 4.0, 1.0, "", true),
+            param(
+                PARAM_CLOCK_SOURCE,
+                "clockSource",
+                "Clock",
+                0.0,
+                2.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
@@ -331,6 +414,8 @@ pub fn step_sequencer_v2_factory() -> StepSequencerFactory {
     spec.display_name = "Step Sequencer with Trigger".into();
     spec.version = "2.0.0".into();
     spec.outputs.push(CustomPortSpec::control("trigger"));
+    spec.outputs.push(CustomPortSpec::control("phase"));
+    spec.outputs.push(CustomPortSpec::control("step"));
     StepSequencerFactory(spec)
 }
 
@@ -353,11 +438,21 @@ impl CustomNodeFactory for StepSequencerFactory {
         let trigger_port = self.0.outputs.iter().position(|port| {
             port.signal == manifold_node::SignalKind::Control && port.name == "trigger"
         });
+        let phase_port = self.0.outputs.iter().position(|port| {
+            port.signal == manifold_node::SignalKind::Control && port.name == "phase"
+        });
+        let step_port = self.0.outputs.iter().position(|port| {
+            port.signal == manifold_node::SignalKind::Control && port.name == "step"
+        });
         Ok(Box::new(StepSequencerNode {
             seq: crate::step_sequencer::StepSequencer::new(sr),
             pitch: vec![0.0; max_frames],
             gate: vec![0.0; max_frames],
+            phase: vec![0.0; max_frames],
+            step: vec![0.0; max_frames],
             trigger_port,
+            phase_port,
+            step_port,
             midi_port,
         }))
     }
@@ -366,50 +461,69 @@ impl CustomNodeFactory for StepSequencerFactory {
 // ---------------------------------------------------------------------------
 // manifold/turing-machine
 // ---------------------------------------------------------------------------
-struct TuringMachineNode(crate::turing_machine::TuringMachine);
+struct TuringMachineNode {
+    tm: crate::turing_machine::TuringMachine,
+    pitch: Vec<f32>,
+    gate: Vec<f32>,
+    phase: Vec<f32>,
+    step: Vec<f32>,
+}
 impl CustomNode for TuringMachineNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
         let span = ctx.transport_span();
-        let mut p_buf = [0.0f32; 2048];
-        let mut g_buf = [0.0f32; 2048];
-        if frames <= 2048 {
-            self.0.process_block_with_span(
-                frames,
-                span,
-                Some(&mut p_buf[..frames]),
-                Some(&mut g_buf[..frames]),
-            );
-            if let Some(p) = ctx.output_control(1) {
-                p.copy_from_slice(&p_buf[..frames]);
-            }
-            if let Some(g) = ctx.output_control(2) {
-                g.copy_from_slice(&g_buf[..frames]);
-            }
+        let trigger = ctx.connected_input_control(0);
+        let reset = ctx.connected_input_control(1);
+        let select = ctx.connected_input_control(2);
+        let need_phase = ctx.output_count() > 3;
+        let need_step = ctx.output_count() > 4;
+        let p = self.pitch.get_mut(..frames);
+        let g = self.gate.get_mut(..frames);
+        let ph = if need_phase {
+            self.phase.get_mut(..frames)
         } else {
-            self.0.process_block_with_span(frames, span, None, None);
+            None
+        };
+        let st = if need_step {
+            self.step.get_mut(..frames)
+        } else {
+            None
+        };
+        self.tm
+            .process_block_ext(frames, span, trigger, reset, select, p, g, ph, st);
+        if let (Some(dst), Some(src)) = (ctx.output_control(1), self.pitch.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(2), self.gate.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(3), self.phase.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(4), self.step.get(..frames)) {
+            dst.copy_from_slice(src);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.tm.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.tm.target_parameter(id)
     }
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
-        self.0.drain_midi_output(out)
+        self.tm.drain_midi_output(out)
     }
     fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
         let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
         let limit = out.len().min(tmp.len());
-        let count = self.0.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        let count = self.tm.drain_midi_output_with_offsets(&mut tmp[..limit]);
         for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
             *dst = (0, offset, ev);
         }
         count
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.tm.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -423,11 +537,17 @@ pub fn turing_machine_factory() -> TuringMachineFactory {
         type_id: "manifold/turing-machine".into(),
         display_name: "Turing Machine".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("reset"),
+            CustomPortSpec::control("select"),
+        ],
         outputs: vec![
             CustomPortSpec::midi("midi"),
             CustomPortSpec::control("pitchCv"),
             CustomPortSpec::control("gate"),
+            CustomPortSpec::control("phase"),
+            CustomPortSpec::control("step"),
         ],
         parameters: vec![
             param(PARAM_PLAY, "play", "Play", 0.0, 1.0, 1.0, "", true),
@@ -486,6 +606,26 @@ pub fn turing_machine_factory() -> TuringMachineFactory {
                 "",
                 true,
             ),
+            param(
+                PARAM_CLOCK_SOURCE,
+                "clockSource",
+                "Clock",
+                0.0,
+                2.0,
+                0.0,
+                "",
+                true,
+            ),
+            param(
+                PARAM_SCALE_MASK,
+                "scaleMask",
+                "Scale Mask",
+                0.0,
+                4095.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
@@ -497,11 +637,15 @@ impl CustomNodeFactory for TuringMachineFactory {
         &self,
         _config: &CustomNodeConfig,
         sr: f32,
-        _mf: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(TuringMachineNode(
-            crate::turing_machine::TuringMachine::new(sr),
-        )))
+        Ok(Box::new(TuringMachineNode {
+            tm: crate::turing_machine::TuringMachine::new(sr),
+            pitch: vec![0.0; max_frames],
+            gate: vec![0.0; max_frames],
+            phase: vec![0.0; max_frames],
+            step: vec![0.0; max_frames],
+        }))
     }
 }
 
@@ -510,7 +654,9 @@ impl CustomNodeFactory for TuringMachineFactory {
 // ---------------------------------------------------------------------------
 struct ChordEngineNode(crate::chord_engine::ChordEngine);
 impl CustomNode for ChordEngineNode {
-    fn process(&mut self, _ctx: &mut CustomProcessCtx<'_>) {}
+    fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        self.0.process_block(ctx.frames());
+    }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
     }
@@ -522,6 +668,18 @@ impl CustomNode for ChordEngineNode {
     }
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
         self.0.drain_midi_output(out)
+    }
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
+        let limit = out.len().min(tmp.len());
+        let count = self.0.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
+            *dst = (0, offset, ev);
+        }
+        count
+    }
+    fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        self.0.apply_command(opcode, args)
     }
     fn reset(&mut self) {
         self.0.reset();
@@ -581,6 +739,27 @@ pub fn chord_engine_factory() -> ChordEngineFactory {
                 "",
                 false,
             ),
+            param(PARAM_ENABLED, "enabled", "Enabled", 0.0, 1.0, 1.0, "", true),
+            param(
+                PARAM_SCALE_MASK,
+                "scaleMask",
+                "Scale Mask",
+                0.0,
+                4095.0,
+                0.0,
+                "",
+                true,
+            ),
+            param(
+                PARAM_STRUM_MS,
+                "strumMs",
+                "Strum",
+                0.0,
+                250.0,
+                0.0,
+                "ms",
+                false,
+            ),
         ],
     })
 }
@@ -591,11 +770,11 @@ impl CustomNodeFactory for ChordEngineFactory {
     fn prepare(
         &self,
         _config: &CustomNodeConfig,
-        _sr: f32,
+        sr: f32,
         _mf: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
         Ok(Box::new(ChordEngineNode(
-            crate::chord_engine::ChordEngine::new(),
+            crate::chord_engine::ChordEngine::with_sample_rate(sr),
         )))
     }
 }
@@ -603,44 +782,72 @@ impl CustomNodeFactory for ChordEngineFactory {
 // ---------------------------------------------------------------------------
 // manifold/markov-melody
 // ---------------------------------------------------------------------------
-struct MarkovMelodyNode(crate::markov_melody::MarkovMelody);
+struct MarkovMelodyNode {
+    mm: crate::markov_melody::MarkovMelody,
+    pitch: Vec<f32>,
+    gate: Vec<f32>,
+    phase: Vec<f32>,
+    step: Vec<f32>,
+}
 impl CustomNode for MarkovMelodyNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let tr = ctx.transport();
-        let mut p_buf = [0.0f32; 2048];
-        let mut g_buf = [0.0f32; 2048];
-        if frames <= 2048 {
-            self.0.process_block(
-                frames,
-                tr,
-                Some(&mut p_buf[..frames]),
-                Some(&mut g_buf[..frames]),
-            );
-            if let Some(p) = ctx.output_control(1) {
-                p.copy_from_slice(&p_buf[..frames]);
-            }
-            if let Some(g) = ctx.output_control(2) {
-                g.copy_from_slice(&g_buf[..frames]);
-            }
+        let span = ctx.transport_span();
+        let trigger = ctx.connected_input_control(0);
+        let reset = ctx.connected_input_control(1);
+        let select = ctx.connected_input_control(2);
+        let need_phase = ctx.output_count() > 3;
+        let need_step = ctx.output_count() > 4;
+        let p = self.pitch.get_mut(..frames);
+        let g = self.gate.get_mut(..frames);
+        let ph = if need_phase {
+            self.phase.get_mut(..frames)
         } else {
-            self.0.process_block(frames, tr, None, None);
+            None
+        };
+        let st = if need_step {
+            self.step.get_mut(..frames)
+        } else {
+            None
+        };
+        self.mm
+            .process_block_ext(frames, span, trigger, reset, select, p, g, ph, st);
+        if let (Some(dst), Some(src)) = (ctx.output_control(1), self.pitch.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(2), self.gate.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(3), self.phase.get(..frames)) {
+            dst.copy_from_slice(src);
+        }
+        if let (Some(dst), Some(src)) = (ctx.output_control(4), self.step.get(..frames)) {
+            dst.copy_from_slice(src);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.mm.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.mm.target_parameter(id)
     }
     fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
-        self.0.drain_midi_output(out)
+        self.mm.drain_midi_output(out)
+    }
+    fn drain_midi_output_timed(&mut self, out: &mut [(usize, usize, EventKind)]) -> usize {
+        let mut tmp = [(0usize, EventKind::AllNotesOff); 64];
+        let limit = out.len().min(tmp.len());
+        let count = self.mm.drain_midi_output_with_offsets(&mut tmp[..limit]);
+        for (dst, &(offset, ev)) in out[..count].iter_mut().zip(&tmp[..count]) {
+            *dst = (0, offset, ev);
+        }
+        count
     }
     fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
-        self.0.apply_command(opcode, args)
+        self.mm.apply_command(opcode, args)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.mm.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -654,11 +861,17 @@ pub fn markov_melody_factory() -> MarkovMelodyFactory {
         type_id: "manifold/markov-melody".into(),
         display_name: "Markov Melody".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("reset"),
+            CustomPortSpec::control("select"),
+        ],
         outputs: vec![
             CustomPortSpec::midi("midi"),
             CustomPortSpec::control("pitchCv"),
             CustomPortSpec::control("gate"),
+            CustomPortSpec::control("phase"),
+            CustomPortSpec::control("step"),
         ],
         parameters: vec![
             param(PARAM_PLAY, "play", "Play", 0.0, 1.0, 1.0, "", true),
@@ -734,6 +947,26 @@ pub fn markov_melody_factory() -> MarkovMelodyFactory {
                 "BPM",
                 false,
             ),
+            param(
+                PARAM_CLOCK_SOURCE,
+                "clockSource",
+                "Clock",
+                0.0,
+                2.0,
+                0.0,
+                "",
+                true,
+            ),
+            param(
+                PARAM_SCALE_MASK,
+                "scaleMask",
+                "Scale Mask",
+                0.0,
+                4095.0,
+                0.0,
+                "",
+                true,
+            ),
         ],
     })
 }
@@ -745,11 +978,15 @@ impl CustomNodeFactory for MarkovMelodyFactory {
         &self,
         _config: &CustomNodeConfig,
         sr: f32,
-        _mf: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(MarkovMelodyNode(
-            crate::markov_melody::MarkovMelody::new(sr),
-        )))
+        Ok(Box::new(MarkovMelodyNode {
+            mm: crate::markov_melody::MarkovMelody::new(sr),
+            pitch: vec![0.0; max_frames],
+            gate: vec![0.0; max_frames],
+            phase: vec![0.0; max_frames],
+            step: vec![0.0; max_frames],
+        }))
     }
 }
 

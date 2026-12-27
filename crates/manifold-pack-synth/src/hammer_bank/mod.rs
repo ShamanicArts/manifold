@@ -86,6 +86,8 @@ pub struct HammerBank {
     params: [f32; PARAMETERS.len()],
     bodies: Vec<Body>,
     action: Action,
+    prev_cv_trig: f32,
+    cv_held_note: Option<u8>,
 }
 
 impl HammerBank {
@@ -98,6 +100,8 @@ impl HammerBank {
                 .map(|i| Body::new(usize::from(LOW) + i, dt))
                 .collect(),
             action: Action::new(),
+            prev_cv_trig: 0.0,
+            cv_held_note: None,
         }
     }
 
@@ -121,6 +125,8 @@ impl HammerBank {
         for body in &mut self.bodies {
             body.clear();
         }
+        self.prev_cv_trig = 0.0;
+        self.cv_held_note = None;
     }
 
     pub fn transfer_state_from(&mut self, previous: &Self) -> bool {
@@ -221,8 +227,89 @@ impl HammerBank {
     }
 
     pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        self.process_planar_ext(None, None, None, output);
+    }
+
+    pub fn process_planar_ext(
+        &mut self,
+        exciter: Option<[&[f32]; 2]>,
+        trigger: Option<&[f32]>,
+        pitch_note: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
+        if exciter.is_none() && trigger.is_none() {
+            let [left, right] = output;
+            if !self.bodies.iter().any(|b| b.awake) {
+                left.fill(0.0);
+                right.fill(0.0);
+                return;
+            }
+            self.render_span(None, left, right);
+            return;
+        }
         let [left, right] = output;
-        if !self.bodies.iter().any(|b| b.awake) {
+        let frames = left.len().min(right.len());
+        if let Some(trig) = trigger {
+            let mut seg_start = 0usize;
+            for i in 0..frames {
+                let t = trig
+                    .get(i)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let rising = t > 0.5 && self.prev_cv_trig <= 0.5;
+                let falling = t <= 0.5 && self.prev_cv_trig > 0.5;
+                self.prev_cv_trig = t;
+                if rising || falling {
+                    if i > seg_start {
+                        let sub_exc =
+                            exciter.map(|[el, er]| [&el[seg_start..i], &er[seg_start..i]]);
+                        self.render_span(
+                            sub_exc,
+                            &mut left[seg_start..i],
+                            &mut right[seg_start..i],
+                        );
+                        seg_start = i;
+                    }
+                    if let Some(prev) = self.cv_held_note.take() {
+                        self.key(0, prev, Some(-99), None);
+                    }
+                    if rising {
+                        let note = pitch_note
+                            .and_then(|p| p.get(i).copied())
+                            .filter(|v| v.is_finite())
+                            .map(|v| {
+                                v.round()
+                                    .clamp(f32::from(LOW), f32::from(LOW + KEYS as u8 - 1))
+                                    as u8
+                            })
+                            .unwrap_or(60);
+                        self.key(0, note, Some(-99), Some(0.85));
+                        self.cv_held_note = Some(note);
+                    }
+                }
+            }
+            if seg_start < frames {
+                let sub_exc =
+                    exciter.map(|[el, er]| [&el[seg_start..frames], &er[seg_start..frames]]);
+                self.render_span(
+                    sub_exc,
+                    &mut left[seg_start..frames],
+                    &mut right[seg_start..frames],
+                );
+            }
+        } else {
+            self.render_span(exciter, &mut left[..frames], &mut right[..frames]);
+        }
+    }
+
+    fn render_span(&mut self, exciter: Option<[&[f32]; 2]>, left: &mut [f32], right: &mut [f32]) {
+        let has_exc = exciter.is_some_and(|[el, er]| {
+            el.iter()
+                .zip(er)
+                .any(|(&a, &b)| a.abs() > 1e-6 || b.abs() > 1e-6)
+        });
+        if !has_exc && !self.bodies.iter().any(|b| b.awake) {
             left.fill(0.0);
             right.fill(0.0);
             return;
@@ -241,7 +328,7 @@ impl HammerBank {
         for (key, body) in self.bodies.iter().enumerate() {
             let open = self.action.held[key] > 0 || self.action.captured[key] != 0;
             let amount = if open { 1.0 } else { lift };
-            if !body.available() || !(body.awake || (amount > 0.0 && coupling > 0.0)) {
+            if !body.available() || !(body.awake || (amount > 0.0 && (coupling > 0.0 || has_exc))) {
                 continue;
             }
             participating[count] = key;
@@ -251,7 +338,19 @@ impl HammerBank {
             losses[key] = if open { open_loss } else { felt_loss };
         }
         let active = &participating[..count];
-        for (l, r) in left.iter_mut().zip(right) {
+        for (idx, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            let ext_drive = exciter
+                .map(|[el, er]| {
+                    let a = el.get(idx).copied().unwrap_or(0.0);
+                    let b = er.get(idx).copied().unwrap_or(0.0);
+                    let m = 0.5 * (a + b);
+                    if m.is_finite() {
+                        f64::from(m.clamp(-2.0, 2.0)) * 0.04
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap_or(0.0);
             let mut sum = 0.0;
             for &key in active {
                 let body = &mut self.bodies[key];
@@ -267,7 +366,9 @@ impl HammerBank {
             let mut stereo = [0.0; 2];
             for &key in active {
                 let body = &mut self.bodies[key];
-                body.scatter(coupling * weight[key] * (mean - body.bridge_speed));
+                body.scatter(
+                    coupling * weight[key] * (mean - body.bridge_speed) + ext_drive * weight[key],
+                );
                 stereo[0] += body.bridge_speed * body.pan[0];
                 stereo[1] += body.bridge_speed * body.pan[1];
             }

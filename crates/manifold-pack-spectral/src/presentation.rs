@@ -108,6 +108,25 @@ const REGION_BOUND_MODE_ROLES: &[ParamModeRole] = &[ParamModeRole {
     reason: "defines the active half-open crop [start, end) in full supplied-buffer coordinates",
 }];
 
+const TRIGGER_MODE_CHOICES: &[ChoiceLabel] = &[
+    ChoiceLabel {
+        value: 0,
+        label: "Auto",
+    },
+    ChoiceLabel {
+        value: 1,
+        label: "Density",
+    },
+    ChoiceLabel {
+        value: 2,
+        label: "External",
+    },
+    ChoiceLabel {
+        value: 3,
+        label: "Both",
+    },
+];
+
 const GRANULATOR_PARAMS: &[ParamPresentationSpec] = &[
     ParamPresentationSpec {
         param_id: 0,
@@ -273,6 +292,21 @@ const GRANULATOR_PARAMS: &[ParamPresentationSpec] = &[
         widget: WidgetHint::RegionBound,
         role: ParamRole::UnsupportedInMode,
         mode_roles: REGION_BOUND_MODE_ROLES,
+    },
+    ParamPresentationSpec {
+        param_id: 11,
+        group_id: "cloud",
+        tier: PresentationTier::Advanced,
+        label: "Trigger Mode",
+        help: "Grain scheduling source: Auto (external trigger CV when patched, else density), Density, External, or Both.",
+        unit: "",
+        display_scale: 1.0,
+        scale: ParamScale::Linear,
+        step: ParamStepHint::NONE,
+        choices: TRIGGER_MODE_CHOICES,
+        widget: WidgetHint::SegmentedChoice,
+        role: ParamRole::User,
+        mode_roles: &[],
     },
 ];
 

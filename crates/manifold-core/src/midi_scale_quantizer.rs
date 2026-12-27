@@ -13,6 +13,8 @@ pub struct MidiScaleQuantizer {
     root: u8,
     scale: u8,
     direction: u8,
+    scale_mask: u16,
+    enabled: bool,
     pub(crate) router: MidiNoteRouter,
 }
 
@@ -25,6 +27,8 @@ impl MidiScaleQuantizer {
             root: rounded(root, 0.0, 11.0),
             scale: rounded(scale, 1.0, 6.0),
             direction: rounded(direction, 1.0, 3.0),
+            scale_mask: 0,
+            enabled: true,
             router: MidiNoteRouter::new(),
         }
     }
@@ -34,6 +38,8 @@ impl MidiScaleQuantizer {
             0 => Some(f32::from(self.root)),
             1 => Some(f32::from(self.scale)),
             2 => Some(f32::from(self.direction)),
+            3 => Some(f32::from(self.scale_mask)),
+            4 => Some(f32::from(self.enabled)),
             _ => None,
         }
     }
@@ -51,20 +57,46 @@ impl MidiScaleQuantizer {
             0 => self.root = rounded(value, 0.0, 11.0),
             1 => self.scale = rounded(value, 1.0, 6.0),
             2 => self.direction = rounded(value, 1.0, 3.0),
+            3 => self.scale_mask = value.round().clamp(0.0, 4095.0) as u16,
+            4 => self.enabled = value >= 0.5,
             _ => return None,
         }
-        let (root, scale, direction) = (self.root, self.scale, self.direction);
-        Some(
-            self.router
-                .remap(|note| Some(quantize(note, root, scale, direction)), out),
-        )
+        let (root, scale, direction, scale_mask, enabled) = (
+            self.root,
+            self.scale,
+            self.direction,
+            self.scale_mask,
+            self.enabled,
+        );
+        Some(self.router.remap(
+            |note| {
+                Some(if enabled {
+                    quantize_with_mask(note, root, scale, direction, scale_mask)
+                } else {
+                    note
+                })
+            },
+            out,
+        ))
     }
 
     pub fn handle(&mut self, event: EventKind, out: &mut [EventKind; MAX_OUTPUT_EVENTS]) -> usize {
-        let (root, scale, direction) = (self.root, self.scale, self.direction);
+        let (root, scale, direction, scale_mask, enabled) = (
+            self.root,
+            self.scale,
+            self.direction,
+            self.scale_mask,
+            self.enabled,
+        );
         self.router.handle(
             event,
-            |note| Some(quantize(note, root, scale, direction)),
+            |note| {
+                Some(if enabled {
+                    quantize_with_mask(note, root, scale, direction, scale_mask)
+                } else {
+                    note
+                })
+            },
             out,
         )
     }
@@ -75,13 +107,29 @@ fn rounded(value: f32, lo: f32, hi: f32) -> u8 {
 }
 
 pub fn quantize(note: u8, root: u8, scale: u8, direction: u8) -> u8 {
-    let intervals = match scale {
-        1 => MAJOR,
-        2 => MINOR,
-        3 => DORIAN,
-        4 => MIXOLYDIAN,
-        5 => PENTATONIC,
-        _ => return note,
+    quantize_with_mask(note, root, scale, direction, 0)
+}
+
+pub fn quantize_with_mask(note: u8, root: u8, scale: u8, direction: u8, scale_mask: u16) -> u8 {
+    let mut custom = [0i16; 12];
+    let intervals: &[i16] = if (scale_mask & 0x0FFF) != 0 {
+        let mut count = 0usize;
+        for pc in 0..12i16 {
+            if (scale_mask & (1u16 << pc)) != 0 {
+                custom[count] = pc;
+                count += 1;
+            }
+        }
+        &custom[..count]
+    } else {
+        match scale {
+            1 => MAJOR,
+            2 => MINOR,
+            3 => DORIAN,
+            4 => MIXOLYDIAN,
+            5 => PENTATONIC,
+            _ => return note,
+        }
     };
     let normalized = i16::from(note) - i16::from(root);
     let octave = normalized.div_euclid(12);

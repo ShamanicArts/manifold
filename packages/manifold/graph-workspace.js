@@ -547,9 +547,18 @@ export class GraphWorkspace {
         (nodeType === 'midi-clip' && id === 8) ||
         (nodeType === 'svf' && id === 3) ||
         (nodeType === 'modulated-svf' && id === 4) ||
-        (nodeType === 'lfo' && id >= 2 && id <= 5) ||
-        (nodeType === 'euclidean-seq' && id === 12) ||
-        (nodeType === 'turing-machine' && id === 10) ||
+        (nodeType === 'lfo' && id >= 2 && id <= 6) ||
+        (nodeType === 'euclidean-seq' && id >= 12 && id <= 13) ||
+        ((nodeType === 'step-sequencer' || nodeType === 'step-sequencer-v2') && id === 8) ||
+        (nodeType === 'turing-machine' && id >= 10 && id <= 12) ||
+        (nodeType === 'markov-melody' && id >= 10 && id <= 11) ||
+        (nodeType === 'chord-engine' && id >= 7 && id <= 9) ||
+        (nodeType === 'midi-scale-quantizer' && id >= 3 && id <= 4) ||
+        (nodeType === 'cv-quantizer' && id >= 3 && id <= 4) ||
+        (nodeType === 'granulator' && id === 11) ||
+        (nodeType === 'stutter' && id >= 8 && id <= 9) ||
+        (nodeType === 'chorus' && id >= 7 && id <= 8) ||
+        (nodeType === 'phaser' && id >= 5 && id <= 6) ||
         (nodeType === 'compressor' && (id === 2 || id === 3 || id === 11))
       ) {
         graph.#omittedParameters.add(key);

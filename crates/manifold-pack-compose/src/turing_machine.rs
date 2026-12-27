@@ -7,7 +7,9 @@
 
 use manifold_node::{EventKind, TransportSpan, TransportState};
 
-use crate::scales::{degree_to_midi, division_beats, midi_to_cv_1voct, scale_degrees};
+use crate::scales::{
+    degree_to_midi_with_mask, division_beats, midi_to_cv_1voct, scale_degrees_or_mask,
+};
 
 pub const PARAM_PLAY: u32 = 0;
 pub const PARAM_LOCK: u32 = 1; // 0=random .. 1=locked loop
@@ -20,6 +22,8 @@ pub const PARAM_DIVISION: u32 = 7; // 0..5
 pub const PARAM_TEMPO: u32 = 8; // 40..240 BPM
 pub const PARAM_GATE: u32 = 9; // 0.1..0.95
 pub const PARAM_PITCH_TAP: u32 = 10; // 0=fixed byte, 1=active width, 2=endpoints
+pub const PARAM_CLOCK_SOURCE: u32 = 11; // 0=Auto, 1=Internal, 2=External
+pub const PARAM_SCALE_MASK: u32 = 12; // 0=use named scale, 1..4095=12-bit custom scale mask
 
 const INITIAL_REG: u16 = 0b1011_0100_1101_0010;
 const INITIAL_RNG: u32 = 0xFACE_B00C;
@@ -72,6 +76,13 @@ pub struct TuringMachine {
     span_last_ppq: f64,
     span_has_last: bool,
     rng: u32,
+    clock_source: u8,
+    scale_mask: u16,
+    prev_trigger: f32,
+    prev_reset: f32,
+    ext_phase_beats: f64,
+    step_counter: usize,
+    cur_step_norm: f32,
 }
 
 impl TuringMachine {
@@ -101,6 +112,13 @@ impl TuringMachine {
             span_last_ppq: 0.0,
             span_has_last: false,
             rng: INITIAL_RNG,
+            clock_source: 0,
+            scale_mask: 0,
+            prev_trigger: 0.0,
+            prev_reset: 0.0,
+            ext_phase_beats: 0.0,
+            step_counter: 0,
+            cur_step_norm: 0.0,
         }
     }
 
@@ -115,6 +133,10 @@ impl TuringMachine {
     }
 
     fn advance_register(&mut self) -> (u8, u8) {
+        self.advance_register_with_select(None)
+    }
+
+    fn advance_register_with_select(&mut self, select: Option<f32>) -> (u8, u8) {
         let len = self.length.clamp(2, 16);
         let mut lsb = (self.reg >> (len - 1)) & 1;
         let flip_prob = (1.0 - self.lock) * 0.5;
@@ -124,10 +146,28 @@ impl TuringMachine {
         let mask = if len == 16 { 0xFFFF } else { (1u16 << len) - 1 };
         self.reg = ((self.reg << 1) | lsb) & mask;
 
-        let deg_count = (scale_degrees(self.scale).len() * self.range_oct as usize).max(1);
-        let deg = pitch_degree(self.pitch_tap, self.reg, len, deg_count);
-        let note = degree_to_midi(self.root, self.scale, self.base_octave, deg as i32);
-        let vel = 76 + ((self.reg >> 3) & 0x1F) as u8;
+        let active_reg = if let Some(sel) = select
+            && sel.is_finite()
+        {
+            let shift = (sel.clamp(0.0, 0.999_999) * len as f32).floor() as u32;
+            let s = shift % (len as u32);
+            ((self.reg >> s) | (self.reg << ((len as u32 - s) % (len as u32)))) & mask
+        } else {
+            self.reg
+        };
+
+        let mut scale_buf = [0u8; 12];
+        let scale_len = scale_degrees_or_mask(self.scale, self.scale_mask, &mut scale_buf);
+        let deg_count = (scale_len * self.range_oct as usize).max(1);
+        let deg = pitch_degree(self.pitch_tap, active_reg, len, deg_count);
+        let note = degree_to_midi_with_mask(
+            self.root,
+            self.scale,
+            self.scale_mask,
+            self.base_octave,
+            deg as i32,
+        );
+        let vel = 76 + ((active_reg >> 3) & 0x1F) as u8;
 
         (note, vel)
     }
@@ -168,6 +208,8 @@ impl TuringMachine {
                     _ => PitchTap::Endpoints,
                 }
             }
+            PARAM_CLOCK_SOURCE => self.clock_source = value.round().clamp(0.0, 2.0) as u8,
+            PARAM_SCALE_MASK => self.scale_mask = value.round().clamp(0.0, 4095.0) as u16,
             _ => return false,
         }
         true
@@ -186,6 +228,8 @@ impl TuringMachine {
             PARAM_TEMPO => self.tempo_bpm,
             PARAM_GATE => self.gate,
             PARAM_PITCH_TAP => self.pitch_tap as u8 as f32,
+            PARAM_CLOCK_SOURCE => f32::from(self.clock_source),
+            PARAM_SCALE_MASK => f32::from(self.scale_mask),
             _ => return None,
         })
     }
@@ -203,6 +247,11 @@ impl TuringMachine {
         self.span_last_ppq = 0.0;
         self.span_has_last = false;
         self.rng = INITIAL_RNG;
+        self.prev_trigger = 0.0;
+        self.prev_reset = 0.0;
+        self.ext_phase_beats = 0.0;
+        self.step_counter = 0;
+        self.cur_step_norm = 0.0;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -447,6 +496,383 @@ impl TuringMachine {
         self.span_has_last = true;
     }
 
+    /// Composable block processor supporting optional external `trigger`,
+    /// `reset`, and `select` CV inputs plus `phase` and `step` CV outputs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_block_ext(
+        &mut self,
+        frames: usize,
+        span: TransportSpan,
+        trigger: Option<&[f32]>,
+        reset: Option<&[f32]>,
+        select: Option<&[f32]>,
+        mut pitch_cv: Option<&mut [f32]>,
+        mut gate_cv: Option<&mut [f32]>,
+        mut phase_cv: Option<&mut [f32]>,
+        mut step_cv: Option<&mut [f32]>,
+    ) {
+        let use_external = match self.clock_source {
+            1 => false,
+            2 => true,
+            _ => trigger.is_some(),
+        };
+        if !use_external
+            && reset.is_none()
+            && select.is_none()
+            && phase_cv.is_none()
+            && step_cv.is_none()
+        {
+            self.process_block_with_span(frames, span, pitch_cv, gate_cv);
+            return;
+        }
+        if frames == 0 {
+            return;
+        }
+        let step_beats = division_beats(self.division).max(1e-9);
+        let bpm = if span.valid && span.start_bpm.is_finite() && span.start_bpm > 1.0 {
+            span.start_bpm
+        } else {
+            f64::from(self.tempo_bpm)
+        };
+        let beats_per_sample = bpm / (60.0 * f64::from(self.sample_rate));
+
+        if !self.play {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            self.gate_rem = 0.0;
+            self.span_has_last = false;
+            if let Some(p) = pitch_cv.as_deref_mut() {
+                let n = frames.min(p.len());
+                p[..n].fill(self.cur_pitch_cv);
+            }
+            if let Some(g) = gate_cv.as_deref_mut() {
+                let n = frames.min(g.len());
+                g[..n].fill(0.0);
+            }
+            if let Some(ph) = phase_cv.as_deref_mut() {
+                let n = frames.min(ph.len());
+                ph[..n].fill(0.0);
+            }
+            if let Some(s) = step_cv.as_deref_mut() {
+                let n = frames.min(s.len());
+                s[..n].fill(self.cur_step_norm);
+            }
+            return;
+        }
+
+        let len = self.length.clamp(2, 16);
+        if use_external {
+            self.span_has_last = false;
+            for i in 0..frames {
+                if let Some(rst) = reset
+                    && i < rst.len()
+                {
+                    let r = rst[i];
+                    if r.is_finite() && r > 0.5 && self.prev_reset <= 0.5 {
+                        if let Some(n) = self.sounding_note.take() {
+                            self.push_at(
+                                i,
+                                EventKind::NoteOff {
+                                    channel: 0,
+                                    note: n,
+                                },
+                            );
+                        }
+                        self.reg = INITIAL_REG;
+                        self.gate_rem = 0.0;
+                        self.step_counter = 0;
+                        self.ext_phase_beats = 0.0;
+                        self.cur_step_norm = 0.0;
+                    }
+                    self.prev_reset = if r.is_finite() { r } else { 0.0 };
+                }
+                if self.sounding_note.is_some() {
+                    self.gate_rem -= beats_per_sample;
+                    if self.gate_rem <= 0.0
+                        && let Some(n) = self.sounding_note.take()
+                    {
+                        self.push_at(
+                            i,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: n,
+                            },
+                        );
+                    }
+                }
+                if let Some(trig) = trigger
+                    && i < trig.len()
+                {
+                    let t = trig[i];
+                    if t.is_finite() && t > 0.5 && self.prev_trigger <= 0.5 {
+                        let sel_val = select.and_then(|s| s.get(i).copied());
+                        let (note, vel) = self.advance_register_with_select(sel_val);
+                        if let Some(prev) = self.sounding_note.take() {
+                            self.push_at(
+                                i,
+                                EventKind::NoteOff {
+                                    channel: 0,
+                                    note: prev,
+                                },
+                            );
+                        }
+                        self.cur_step_norm = (self.step_counter % len) as f32 / len as f32;
+                        self.step_counter = self.step_counter.wrapping_add(1);
+                        self.ext_phase_beats = 0.0;
+                        self.cur_pitch_cv = midi_to_cv_1voct(note);
+                        self.sounding_note = Some(note);
+                        self.gate_rem = step_beats * f64::from(self.gate);
+                        self.push_at(
+                            i,
+                            EventKind::NoteOn {
+                                channel: 0,
+                                note,
+                                velocity: vel.min(127),
+                            },
+                        );
+                    }
+                    self.prev_trigger = if t.is_finite() { t } else { 0.0 };
+                }
+                let g = if self.sounding_note.is_some() {
+                    1.0
+                } else {
+                    0.0
+                };
+                if let Some(p) = pitch_cv.as_deref_mut()
+                    && i < p.len()
+                {
+                    p[i] = self.cur_pitch_cv;
+                }
+                if let Some(gv) = gate_cv.as_deref_mut()
+                    && i < gv.len()
+                {
+                    gv[i] = g;
+                }
+                if let Some(ph) = phase_cv.as_deref_mut()
+                    && i < ph.len()
+                {
+                    ph[i] = (self.ext_phase_beats / step_beats).clamp(0.0, 0.999_999) as f32;
+                }
+                if let Some(s) = step_cv.as_deref_mut()
+                    && i < s.len()
+                {
+                    s[i] = self.cur_step_norm;
+                }
+                self.ext_phase_beats += beats_per_sample;
+            }
+            return;
+        }
+
+        let free = !span.valid;
+        if !free && !Self::span_is_playing(span) {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            self.gate_rem = 0.0;
+            self.span_has_last = false;
+            if span.start_ppq.is_finite() {
+                self.beat_phase = span.start_ppq;
+            }
+            if let Some(p) = pitch_cv.as_deref_mut() {
+                let n = frames.min(p.len());
+                p[..n].fill(self.cur_pitch_cv);
+            }
+            if let Some(g) = gate_cv.as_deref_mut() {
+                let n = frames.min(g.len());
+                g[..n].fill(0.0);
+            }
+            if let Some(ph) = phase_cv.as_deref_mut() {
+                let n = frames.min(ph.len());
+                ph[..n].fill(0.0);
+            }
+            if let Some(s) = step_cv.as_deref_mut() {
+                let n = frames.min(s.len());
+                s[..n].fill(self.cur_step_norm);
+            }
+            return;
+        }
+
+        let wrap = if !free && span.loop_wrap_sample >= 0 {
+            (span.loop_wrap_sample as usize).min(frames)
+        } else {
+            usize::MAX
+        };
+        let start_ppq = if free {
+            self.beat_phase
+        } else if span.start_ppq.is_finite() {
+            span.start_ppq
+        } else {
+            0.0
+        };
+        let mut has_prev = self.span_has_last;
+        let mut prev_ppq = if has_prev {
+            self.span_last_ppq
+        } else {
+            start_ppq
+        };
+        if !free && has_prev && start_ppq + 1e-9 < prev_ppq {
+            if let Some(n) = self.sounding_note.take() {
+                self.push_at(
+                    0,
+                    EventKind::NoteOff {
+                        channel: 0,
+                        note: n,
+                    },
+                );
+            }
+            self.last_step = i64::MIN;
+            self.gate_rem = 0.0;
+            has_prev = false;
+            prev_ppq = start_ppq;
+        }
+        for i in 0..frames {
+            let is_wrap = wrap != usize::MAX && i == wrap;
+            let ppq = if free {
+                self.beat_phase + i as f64 * beats_per_sample
+            } else {
+                let v = span.ppq_at_frame(i, frames);
+                if v.is_finite() { v } else { prev_ppq }
+            };
+            let dppq = if is_wrap {
+                if let Some(n) = self.sounding_note.take() {
+                    self.push_at(
+                        i,
+                        EventKind::NoteOff {
+                            channel: 0,
+                            note: n,
+                        },
+                    );
+                }
+                self.last_step = i64::MIN;
+                self.gate_rem = 0.0;
+                has_prev = true;
+                0.0
+            } else if !has_prev {
+                has_prev = true;
+                0.0
+            } else {
+                (ppq - prev_ppq).max(0.0)
+            };
+
+            if let Some(rst) = reset
+                && i < rst.len()
+            {
+                let r = rst[i];
+                if r.is_finite() && r > 0.5 && self.prev_reset <= 0.5 {
+                    if let Some(n) = self.sounding_note.take() {
+                        self.push_at(
+                            i,
+                            EventKind::NoteOff {
+                                channel: 0,
+                                note: n,
+                            },
+                        );
+                    }
+                    self.reg = INITIAL_REG;
+                    self.gate_rem = 0.0;
+                    self.step_counter = 0;
+                    self.last_step = i64::MIN;
+                    self.cur_step_norm = 0.0;
+                }
+                self.prev_reset = if r.is_finite() { r } else { 0.0 };
+            }
+
+            if dppq > 0.0 && self.sounding_note.is_some() {
+                self.gate_rem -= dppq;
+                if self.gate_rem <= 0.0
+                    && let Some(n) = self.sounding_note.take()
+                {
+                    self.push_at(
+                        i,
+                        EventKind::NoteOff {
+                            channel: 0,
+                            note: n,
+                        },
+                    );
+                }
+            }
+
+            let pos = ppq / step_beats;
+            let step = pos.floor() as i64;
+            if step != self.last_step && step >= 0 {
+                self.last_step = step;
+                let sel_val = select.and_then(|s| s.get(i).copied());
+                let (note, vel) = self.advance_register_with_select(sel_val);
+                if let Some(prev) = self.sounding_note.take() {
+                    self.push_at(
+                        i,
+                        EventKind::NoteOff {
+                            channel: 0,
+                            note: prev,
+                        },
+                    );
+                }
+                self.cur_step_norm = (self.step_counter % len) as f32 / len as f32;
+                self.step_counter = self.step_counter.wrapping_add(1);
+                self.cur_pitch_cv = midi_to_cv_1voct(note);
+                self.sounding_note = Some(note);
+                self.gate_rem = step_beats * f64::from(self.gate);
+                self.push_at(
+                    i,
+                    EventKind::NoteOn {
+                        channel: 0,
+                        note,
+                        velocity: vel.min(127),
+                    },
+                );
+            }
+
+            let g = if self.sounding_note.is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            if let Some(p) = pitch_cv.as_deref_mut()
+                && i < p.len()
+            {
+                p[i] = self.cur_pitch_cv;
+            }
+            if let Some(gv) = gate_cv.as_deref_mut()
+                && i < gv.len()
+            {
+                gv[i] = g;
+            }
+            if let Some(ph) = phase_cv.as_deref_mut()
+                && i < ph.len()
+            {
+                ph[i] = pos.rem_euclid(1.0) as f32;
+            }
+            if let Some(s) = step_cv.as_deref_mut()
+                && i < s.len()
+            {
+                s[i] = self.cur_step_norm;
+            }
+            prev_ppq = ppq;
+        }
+        self.beat_phase = if free {
+            self.beat_phase + frames as f64 * beats_per_sample
+        } else if span.end_ppq.is_finite() {
+            span.end_ppq
+        } else {
+            prev_ppq
+        };
+        self.span_last_ppq = prev_ppq;
+        self.span_has_last = !free;
+    }
+
     pub fn process_block(
         &mut self,
         frames: usize,
@@ -534,6 +960,7 @@ impl TuringMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scales::scale_degrees;
     use manifold_node::TempoMap;
 
     #[test]

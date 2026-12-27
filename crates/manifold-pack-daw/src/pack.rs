@@ -326,27 +326,47 @@ impl CustomNodeFactory for BusMixerFactory {
 // ---------------------------------------------------------------------------
 // manifold/clip-player
 // ---------------------------------------------------------------------------
-struct ClipPlayerNode(crate::clip_player::ClipPlayer);
+struct ClipPlayerNode {
+    player: crate::clip_player::ClipPlayer,
+    phase_buf: Vec<f32>,
+}
 impl CustomNode for ClipPlayerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
         let gate = ctx.input_control(0);
+        let phase_in = ctx.connected_input_control(1);
         let span = ctx.transport_span();
-        let Some(output) = ctx.output_audio(0) else {
-            return;
+        let need_phase = ctx.output_count() > 1;
+        let phase_out = if need_phase {
+            self.phase_buf.get_mut(..frames)
+        } else {
+            None
         };
-        self.0.process_planar_with_span(gate, span, output);
+        {
+            let Some(output) = ctx.output_audio(0) else {
+                return;
+            };
+            self.player
+                .process_planar_ext(gate, phase_in, span, output, phase_out);
+        }
+        if need_phase
+            && let (Some(dst), Some(src)) = (ctx.output_control(1), self.phase_buf.get(..frames))
+        {
+            let n = dst.len().min(src.len());
+            dst[..n].copy_from_slice(&src[..n]);
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.player.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.player.target_parameter(id)
     }
     fn meter(&self, band: usize) -> Option<f32> {
-        self.0.meter(band)
+        self.player.meter(band)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.player.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -355,7 +375,7 @@ impl CustomNode for ClipPlayerNode {
         if (slot != 0 && slot != 1) || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
-        self.0.load_stereo_interleaved(data, meta[0])
+        self.player.load_stereo_interleaved(data, meta[0])
     }
 }
 
@@ -366,8 +386,14 @@ pub fn clip_player_factory() -> ClipPlayerFactory {
         type_id: "manifold/clip-player".into(),
         display_name: "Clip Player".into(),
         version: "1.0.0".into(),
-        inputs: vec![CustomPortSpec::control("gate")],
-        outputs: vec![CustomPortSpec::audio("audio")],
+        inputs: vec![
+            CustomPortSpec::control("gate"),
+            CustomPortSpec::control("phase"),
+        ],
+        outputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("phase"),
+        ],
         parameters: vec![
             param(PARAM_PLAY, "play", "Play", 0.0, 1.0, 0.0, "", true),
             param(PARAM_LOOP_MODE, "loopMode", "Mode", 0.0, 2.0, 0.0, "", true),
@@ -460,11 +486,12 @@ impl CustomNodeFactory for ClipPlayerFactory {
         &self,
         _config: &CustomNodeConfig,
         sample_rate: f32,
-        _max_frames: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(ClipPlayerNode(
-            crate::clip_player::ClipPlayer::new(sample_rate),
-        )))
+        Ok(Box::new(ClipPlayerNode {
+            player: crate::clip_player::ClipPlayer::new(sample_rate),
+            phase_buf: vec![0.0; max_frames],
+        }))
     }
 }
 
@@ -476,8 +503,11 @@ impl CustomNode for MidiClipNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
         let span = ctx.transport_span();
+        let phase_in = ctx.connected_input_control(0);
+        let trigger_in = ctx.connected_input_control(1);
         let phase = ctx.output_control(1);
-        self.0.process_block_with_span(frames, span, phase);
+        self.0
+            .process_block_ext(frames, span, phase_in, trigger_in, phase);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -542,7 +572,10 @@ pub fn midi_clip_factory() -> MidiClipFactory {
         type_id: "manifold/midi-clip".into(),
         display_name: "MIDI Clip".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("phase"),
+            CustomPortSpec::control("trigger"),
+        ],
         outputs: vec![
             CustomPortSpec::midi("midi"),
             CustomPortSpec::control("phase"),
@@ -637,10 +670,12 @@ struct AutomationLaneNode(crate::automation_lane::AutomationLane);
 impl CustomNode for AutomationLaneNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let span = ctx.transport_span();
+        let phase_in = ctx.connected_input_control(0);
+        let trigger_in = ctx.connected_input_control(1);
         let Some(out) = ctx.output_control(0) else {
             return;
         };
-        self.0.process_control_with_span(span, out);
+        self.0.process_control_ext(span, phase_in, trigger_in, out);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -666,7 +701,10 @@ pub fn automation_lane_factory() -> AutomationLaneFactory {
         type_id: "manifold/automation-lane".into(),
         display_name: "Automation Lane".into(),
         version: "1.0.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("phase"),
+            CustomPortSpec::control("trigger"),
+        ],
         outputs: vec![CustomPortSpec::control("cv")],
         parameters: vec![
             param(

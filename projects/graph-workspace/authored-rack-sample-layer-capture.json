@@ -1214,6 +1214,16 @@
         "value": 0.5
       },
       {
+        "nodeId": 7,
+        "id": 7,
+        "value": 0
+      },
+      {
+        "nodeId": 7,
+        "id": 8,
+        "value": 4
+      },
+      {
         "nodeId": 8,
         "id": 0,
         "value": 0.65

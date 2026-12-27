@@ -40,6 +40,7 @@ pub struct AutomationLane {
     beat_phase: f64,
     cur_val: f32,
     smooth_coeff: f32,
+    prev_trigger: f32,
 }
 
 impl AutomationLane {
@@ -59,6 +60,7 @@ impl AutomationLane {
             beat_phase: 0.0,
             cur_val: 0.0,
             smooth_coeff: 1.0,
+            prev_trigger: 0.0,
         };
         s.update_smoothing();
         s.load_preset(3);
@@ -204,6 +206,7 @@ impl AutomationLane {
     pub fn reset(&mut self) {
         self.beat_phase = 0.0;
         self.cur_val = self.eval_at(0.0);
+        self.prev_trigger = 0.0;
     }
 
     fn eval_norm(&self, beat: f32) -> f32 {
@@ -350,6 +353,95 @@ impl AutomationLane {
             end_b.rem_euclid(len)
         } else {
             end_b.clamp(0.0, len)
+        };
+    }
+
+    /// Composable block processor supporting optional external `phase` scrub
+    /// (`0..1`) and `trigger` reset CV inputs.
+    pub fn process_control_ext(
+        &mut self,
+        span: TransportSpan,
+        phase_in: Option<&[f32]>,
+        trigger_in: Option<&[f32]>,
+        out: &mut [f32],
+    ) {
+        if phase_in.is_none() && trigger_in.is_none() {
+            self.process_control_with_span(span, out);
+            return;
+        }
+        let frames = out.len();
+        if frames == 0 {
+            return;
+        }
+        let len = (self.length_beats as f64).max(0.5);
+        let c = self.smooth_coeff;
+        if let Some(ph) = phase_in {
+            for (i, sample) in out.iter_mut().enumerate().take(frames) {
+                let raw = ph.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+                let norm = if self.loop_enabled {
+                    raw.rem_euclid(1.0)
+                } else {
+                    raw.clamp(0.0, 1.0)
+                };
+                let b = (f64::from(norm) * len) as f32;
+                let target = self.eval_at(b);
+                let target = if target.is_finite() { target } else { 0.0 };
+                self.cur_val += (target - self.cur_val) * c;
+                if !self.cur_val.is_finite() {
+                    self.cur_val = 0.0;
+                }
+                *sample = self.cur_val;
+            }
+            if let Some(&last) = ph.get(frames - 1)
+                && last.is_finite()
+            {
+                let norm = if self.loop_enabled {
+                    last.rem_euclid(1.0)
+                } else {
+                    last.clamp(0.0, 1.0)
+                };
+                self.beat_phase = f64::from(norm) * len;
+            }
+            return;
+        }
+
+        // Trigger-resettable free/span playback
+        let bpm = if span.valid && span.start_bpm.is_finite() && span.start_bpm > 1.0 {
+            span.start_bpm
+        } else {
+            f64::from(self.tempo_bpm)
+        };
+        let beats_per_sample = (bpm / 60.0) / f64::from(self.sample_rate);
+        let mut prev_t = self.prev_trigger;
+        for (i, sample) in out.iter_mut().enumerate().take(frames) {
+            if let Some(trig) = trigger_in
+                && i < trig.len()
+            {
+                let t = if trig[i].is_finite() { trig[i] } else { 0.0 };
+                if t > 0.5 && prev_t <= 0.5 {
+                    self.beat_phase = 0.0;
+                }
+                prev_t = t;
+            }
+            let b = if self.loop_enabled {
+                self.beat_phase.rem_euclid(len)
+            } else {
+                self.beat_phase.clamp(0.0, len)
+            };
+            let target = self.eval_at(b as f32);
+            let target = if target.is_finite() { target } else { 0.0 };
+            self.cur_val += (target - self.cur_val) * c;
+            if !self.cur_val.is_finite() {
+                self.cur_val = 0.0;
+            }
+            *sample = self.cur_val;
+            self.beat_phase += beats_per_sample;
+        }
+        self.prev_trigger = prev_t;
+        self.beat_phase = if self.loop_enabled {
+            self.beat_phase.rem_euclid(len)
+        } else {
+            self.beat_phase.clamp(0.0, len)
         };
     }
 }

@@ -128,7 +128,7 @@ fn golden_fixture_matches_live_provider_and_factory_descriptor() {
     assert_eq!(parsed.schema_version, PRESENTATION_SCHEMA_VERSION_V1);
     assert_eq!(parsed.device_type_id, "manifold/granulator");
     assert_eq!(parsed.device_version, "0.1.0");
-    assert_eq!(parsed.widget_hints.len(), 11);
+    assert_eq!(parsed.widget_hints.len(), 12);
     assert_eq!(
         parsed.visual_hints,
         vec![ParsedVisualHint::GranularCloud {

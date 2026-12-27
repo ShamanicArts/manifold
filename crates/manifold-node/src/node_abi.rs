@@ -40,10 +40,13 @@ struct NodeSlot {
     out0_right: Vec<f32>,
     extra_outputs: Vec<Vec<f32>>,
     silence: Vec<f32>,
+    input_connected_mask: u32,
 }
 
 /// Fixed inline staging for zero-alloc audio-thread `transfer_state_from` metadata.
 pub const MAX_TRANSFER_META: usize = 16;
+
+const EMPTY_PARTIALS_SLICE: [f32; PARTIALS_BLOCK_FLOATS] = [0.0; PARTIALS_BLOCK_FLOATS];
 
 /// Max MIDI output events drained per `manifold_node_drain_midi` call (6 u32 words each).
 pub const MAX_MIDI_OUT_EVENTS: usize = 32;
@@ -428,6 +431,7 @@ impl ModuleHost {
             out0_right,
             extra_outputs,
             silence,
+            input_connected_mask: 0,
         };
         for (index, entry) in self.slots.iter_mut().enumerate() {
             if entry.is_none() {
@@ -464,7 +468,7 @@ impl ModuleHost {
         if port >= slot.spec.inputs.len() {
             return std::ptr::null_mut();
         }
-        match (slot.spec.inputs[port].signal, channel) {
+        let ptr = match (slot.spec.inputs[port].signal, channel) {
             (
                 SignalKind::Audio
                 | SignalKind::Control
@@ -474,7 +478,11 @@ impl ModuleHost {
             ) => slot.in_left[port].as_mut_ptr(),
             (SignalKind::Audio, 1) => slot.in_right[port].as_mut_ptr(),
             _ => std::ptr::null_mut(),
+        };
+        if !ptr.is_null() && port < MAX_CUSTOM_PORTS {
+            slot.input_connected_mask |= 1u32 << port;
         }
+        ptr
     }
 
     pub fn input_signal(&self, handle: u32, port: usize) -> Option<SignalKind> {
@@ -521,6 +529,14 @@ impl ModuleHost {
         }
     }
 
+    pub fn set_input_mask(&mut self, handle: u32, mask: u32) -> u32 {
+        let Some(slot) = self.slot_mut(handle) else {
+            return 0;
+        };
+        slot.input_connected_mask = mask;
+        1
+    }
+
     pub fn process(&mut self, handle: u32, frames: usize) -> u32 {
         let transport = self.transport;
         let quality_tier = self.quality_tier;
@@ -535,9 +551,20 @@ impl ModuleHost {
         let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
         let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
         let in_count = slot.spec.inputs.len().min(MAX_CUSTOM_PORTS);
+        let in_mask = slot.input_connected_mask;
         for port in 0..in_count {
             let sig = slot.spec.inputs[port].signal;
             input_signals[port] = sig;
+            let connected = (in_mask & (1u32 << port)) != 0;
+            if !connected {
+                input_left[port] = match sig {
+                    SignalKind::Partials => &EMPTY_PARTIALS_SLICE,
+                    SignalKind::Ambisonics => &slot.silence[..frames * FOA_CHANNELS],
+                    _ => silence_slice,
+                };
+                input_right[port] = silence_slice;
+                continue;
+            }
             input_left[port] = match sig {
                 SignalKind::Partials => &slot.in_left[port][..PARTIALS_BLOCK_FLOATS],
                 SignalKind::Ambisonics => &slot.in_left[port][..frames * FOA_CHANNELS],
@@ -593,6 +620,7 @@ impl ModuleHost {
             &mut slot.out0_right[..frames],
             &mut slot.extra_outputs,
         )
+        .with_input_connected_mask(in_mask)
         .with_transport(transport)
         .with_quality_tier(quality_tier);
         slot.node.process(&mut ctx);
@@ -1006,6 +1034,11 @@ macro_rules! export_node_module {
             #[unsafe(no_mangle)]
             pub extern "C" fn manifold_node_output_ptr(handle: u32, port: usize, channel: usize) -> *const f32 {
                 with_host(&HOST, init, |host| host.output_ptr(handle, port, channel))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn manifold_node_set_input_mask(handle: u32, mask: u32) -> u32 {
+                with_host(&HOST, init, |host| host.set_input_mask(handle, mask))
             }
 
             #[unsafe(no_mangle)]

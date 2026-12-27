@@ -5,12 +5,20 @@
       {
         "name": "audio",
         "signal": "audio"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
       }
     ],
     "outputs": [
       {
         "name": "out",
         "signal": "audio"
+      },
+      {
+        "name": "cloudActivity",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -123,6 +131,16 @@
         "min": 0.0,
         "name": "regionEnd",
         "unit": ""
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
+        "label": "triggerMode",
+        "max": 3.0,
+        "min": 0.0,
+        "name": "triggerMode",
+        "unit": ""
       }
     ],
     "schemaVersion": 1,
@@ -162,6 +180,12 @@
         "name": "regionEnd",
         "reason": null,
         "role": "unsupported_in_mode"
+      },
+      "11": {
+        "matched_mode": false,
+        "name": "triggerMode",
+        "reason": null,
+        "role": "user"
       },
       "2": {
         "matched_mode": false,
@@ -231,6 +255,12 @@
         "reason": "defines the active half-open crop [start, end) in full supplied-buffer coordinates",
         "role": "user"
       },
+      "11": {
+        "matched_mode": false,
+        "name": "triggerMode",
+        "reason": null,
+        "role": "user"
+      },
       "2": {
         "matched_mode": false,
         "name": "position",
@@ -298,6 +328,12 @@
         "name": "regionEnd",
         "reason": null,
         "role": "unsupported_in_mode"
+      },
+      "11": {
+        "matched_mode": false,
+        "name": "triggerMode",
+        "reason": null,
+        "role": "user"
       },
       "2": {
         "matched_mode": false,
@@ -679,6 +715,44 @@
         "tier": "primary",
         "unit": "%",
         "widget": "region_bound"
+      },
+      {
+        "choices": [
+          {
+            "label": "Auto",
+            "value": 0
+          },
+          {
+            "label": "Density",
+            "value": 1
+          },
+          {
+            "label": "External",
+            "value": 2
+          },
+          {
+            "label": "Both",
+            "value": 3
+          }
+        ],
+        "display_scale": 1.0,
+        "group_id": "cloud",
+        "help": "Grain scheduling source: Auto (external trigger CV when patched, else density), Density, External, or Both.",
+        "label": "Trigger Mode",
+        "mode_roles": [],
+        "param_id": 11,
+        "role": "user",
+        "scale": {
+          "kind": "linear"
+        },
+        "step": {
+          "coarse": null,
+          "fine": null,
+          "units": "raw_factory"
+        },
+        "tier": "advanced",
+        "unit": "",
+        "widget": "segmented_choice"
       }
     ],
     "schema_version": 1,

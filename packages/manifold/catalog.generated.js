@@ -43,6 +43,14 @@ export const PORT_CATALOG = {
       {
         "name": "level",
         "signal": "control"
+      },
+      {
+        "name": "endOfAttack",
+        "signal": "control"
+      },
+      {
+        "name": "endOfCycle",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -123,6 +131,14 @@ export const PORT_CATALOG = {
       },
       {
         "name": "level",
+        "signal": "control"
+      },
+      {
+        "name": "endOfAttack",
+        "signal": "control"
+      },
+      {
+        "name": "endOfCycle",
         "signal": "control"
       }
     ],
@@ -567,6 +583,14 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -840,6 +864,22 @@ export const PORT_CATALOG = {
       {
         "name": "midi",
         "signal": "midi"
+      },
+      {
+        "name": "exciter",
+        "signal": "audio"
+      },
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "pitchHz",
+        "signal": "control"
+      },
+      {
+        "name": "pressure",
+        "signal": "control"
       },
       {
         "name": "parameter:0",
@@ -1591,6 +1631,14 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "sync",
+        "signal": "control"
+      },
+      {
+        "name": "excite",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -1707,6 +1755,21 @@ export const PORT_CATALOG = {
         "name": "parameter:6",
         "parameter": 6,
         "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -1764,6 +1827,27 @@ export const PORT_CATALOG = {
         "id": 6,
         "max": 1.0,
         "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
+        "max": 4095.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 9,
+        "max": 250.0,
+        "min": 0.0
       }
     ]
   },
@@ -1781,6 +1865,10 @@ export const PORT_CATALOG = {
       {
         "name": "audio",
         "signal": "audio"
+      },
+      {
+        "name": "modCv",
+        "signal": "control"
       },
       {
         "name": "parameter:0",
@@ -1815,6 +1903,16 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:6",
         "parameter": 6,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:7",
+        "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
         "signal": "control"
       }
     ],
@@ -1873,6 +1971,20 @@ export const PORT_CATALOG = {
         "id": 6,
         "max": 1.0,
         "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 7,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": true,
+        "id": 8,
+        "max": 8.0,
+        "min": 0.0
       }
     ]
   },
@@ -1886,6 +1998,10 @@ export const PORT_CATALOG = {
     "inputs": [
       {
         "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "phase",
         "signal": "control"
       },
       {
@@ -1948,6 +2064,10 @@ export const PORT_CATALOG = {
       {
         "name": "audio",
         "signal": "audio"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -3029,6 +3149,10 @@ export const PORT_CATALOG = {
         "signal": "control"
       },
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -3042,11 +3166,25 @@ export const PORT_CATALOG = {
         "name": "parameter:2",
         "parameter": 2,
         "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
       }
     ],
     "outputs": [
       {
         "name": "out",
+        "signal": "control"
+      },
+      {
+        "name": "changed",
         "signal": "control"
       }
     ],
@@ -3069,6 +3207,20 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 2,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 3,
+        "max": 4095.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 4,
         "max": 1.0,
         "min": 0.0
       }
@@ -4678,6 +4830,18 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "reset",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -4741,6 +4905,11 @@ export const PORT_CATALOG = {
         "name": "parameter:12",
         "parameter": 12,
         "signal": "control"
+      },
+      {
+        "name": "parameter:13",
+        "parameter": 13,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -4754,6 +4923,14 @@ export const PORT_CATALOG = {
       },
       {
         "name": "velocity",
+        "signal": "control"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "step",
         "signal": "control"
       }
     ],
@@ -4847,6 +5024,13 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 12,
         "max": 65535.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 13,
+        "max": 2.0,
         "min": 0.0
       }
     ]
@@ -6722,6 +6906,10 @@ export const PORT_CATALOG = {
         "signal": "audio"
       },
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -6775,12 +6963,21 @@ export const PORT_CATALOG = {
         "name": "parameter:10",
         "parameter": 10,
         "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
       }
     ],
     "outputs": [
       {
         "name": "out",
         "signal": "audio"
+      },
+      {
+        "name": "cloudActivity",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -6860,6 +7057,13 @@ export const PORT_CATALOG = {
         "id": 10,
         "max": 1.0,
         "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
+        "max": 3.0,
+        "min": 0.0
       }
     ]
   },
@@ -6876,6 +7080,18 @@ export const PORT_CATALOG = {
       {
         "name": "midi",
         "signal": "midi"
+      },
+      {
+        "name": "exciter",
+        "signal": "audio"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "pitchNote",
+        "signal": "control"
       },
       {
         "name": "parameter:0",
@@ -7230,6 +7446,11 @@ export const PORT_CATALOG = {
         "name": "parameter:5",
         "parameter": 5,
         "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -7244,6 +7465,10 @@ export const PORT_CATALOG = {
       {
         "name": "uni",
         "signal": "control"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -7251,7 +7476,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 0,
-        "max": 2.0,
+        "max": 5.0,
         "min": 0.0
       },
       {
@@ -7286,6 +7511,13 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": false,
+        "id": 6,
         "max": 1.0,
         "min": 0.0
       }
@@ -8059,6 +8291,18 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "reset",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -8107,6 +8351,16 @@ export const PORT_CATALOG = {
         "name": "parameter:9",
         "parameter": 9,
         "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -8120,6 +8374,14 @@ export const PORT_CATALOG = {
       },
       {
         "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "step",
         "signal": "control"
       }
     ],
@@ -8193,6 +8455,20 @@ export const PORT_CATALOG = {
         "id": 9,
         "max": 240.0,
         "min": 40.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 10,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
+        "max": 4095.0,
+        "min": 0.0
       }
     ]
   },
@@ -8204,6 +8480,18 @@ export const PORT_CATALOG = {
       {
         "name": "midi",
         "signal": "midi"
+      },
+      {
+        "name": "exciter",
+        "signal": "audio"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "pitchHz",
+        "signal": "control"
       },
       {
         "name": "parameter:0",
@@ -8906,6 +9194,14 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -9211,6 +9507,16 @@ export const PORT_CATALOG = {
         "name": "parameter:2",
         "parameter": 2,
         "signal": "control"
+      },
+      {
+        "name": "parameter:3",
+        "parameter": 3,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:4",
+        "parameter": 4,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -9240,6 +9546,20 @@ export const PORT_CATALOG = {
         "id": 2,
         "max": 3.0,
         "min": 1.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 3,
+        "max": 4095.0,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 4,
+        "max": 1.0,
+        "min": 0.0
       }
     ]
   },
@@ -12398,6 +12718,10 @@ export const PORT_CATALOG = {
         "signal": "audio"
       },
       {
+        "name": "modCv",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -12420,6 +12744,16 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:4",
         "parameter": 4,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:5",
+        "parameter": 5,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:6",
+        "parameter": 6,
         "signal": "control"
       }
     ],
@@ -12463,6 +12797,20 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 4,
         "max": 180.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 5,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 4.0,
+        "discrete": true,
+        "id": 6,
+        "max": 8.0,
         "min": 0.0
       }
     ]
@@ -16266,6 +16614,18 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "reset",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -16303,6 +16663,11 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:7",
         "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
         "signal": "control"
       }
     ],
@@ -16376,6 +16741,13 @@ export const PORT_CATALOG = {
         "id": 7,
         "max": 4.0,
         "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
+        "max": 2.0,
+        "min": 0.0
       }
     ]
   },
@@ -16384,6 +16756,18 @@ export const PORT_CATALOG = {
     "code": 174,
     "configuration": {},
     "inputs": [
+      {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "reset",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
       {
         "name": "parameter:0",
         "parameter": 0,
@@ -16422,6 +16806,11 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:7",
         "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
         "signal": "control"
       }
     ],
@@ -16441,6 +16830,14 @@ export const PORT_CATALOG = {
       {
         "name": "trigger",
         "signal": "control"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "step",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -16498,6 +16895,13 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 7,
         "max": 4.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
+        "max": 2.0,
         "min": 0.0
       }
     ]
@@ -16850,6 +17254,14 @@ export const PORT_CATALOG = {
         "signal": "audio"
       },
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "gate",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -16887,6 +17299,16 @@ export const PORT_CATALOG = {
       {
         "name": "parameter:7",
         "parameter": 7,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:8",
+        "parameter": 8,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
         "signal": "control"
       }
     ],
@@ -16951,6 +17373,20 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 7,
         "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 8,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 9,
+        "max": 2.0,
         "min": 0.0
       }
     ]
@@ -17609,6 +18045,18 @@ export const PORT_CATALOG = {
     "configuration": {},
     "inputs": [
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "reset",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -17662,6 +18110,16 @@ export const PORT_CATALOG = {
         "name": "parameter:10",
         "parameter": 10,
         "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -17675,6 +18133,14 @@ export const PORT_CATALOG = {
       },
       {
         "name": "gate",
+        "signal": "control"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "step",
         "signal": "control"
       }
     ],
@@ -17754,6 +18220,20 @@ export const PORT_CATALOG = {
         "discrete": true,
         "id": 10,
         "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 12,
+        "max": 4095.0,
         "min": 0.0
       }
     ]

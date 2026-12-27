@@ -243,6 +243,7 @@ export const PARAMETER_NAMES = {
     3: 'division',
     4: 'tempo',
     5: 'reset',
+    6: 'phaseOffset',
   },
   'modulated-gain': {
     0: 'base',
@@ -541,6 +542,7 @@ export const PARAMETER_NAMES = {
     8: 'enabled',
     9: 'regionStart',
     10: 'regionEnd',
+    11: 'triggerMode',
   },
   'main-voice-bank': {
     0: 'waveShape',
@@ -603,6 +605,8 @@ export const PARAMETER_NAMES = {
     2: 'stages',
     3: 'feedback',
     4: 'spreadDegrees',
+    5: 'tempoSync',
+    6: 'division',
   },
   chorus: {
     0: 'rateHz',
@@ -612,6 +616,8 @@ export const PARAMETER_NAMES = {
     4: 'feedback',
     5: 'waveform',
     6: 'mix',
+    7: 'tempoSync',
+    8: 'division',
   },
   reverb: {
     0: 'roomSize',
@@ -700,6 +706,8 @@ export const PARAMETER_NAMES = {
     5: 'pattern',
     6: 'tempoBpm',
     7: 'mix',
+    8: 'tempoSync',
+    9: 'triggerMode',
   },
   'pitch-shifter': {
     0: 'pitchSemitones',
@@ -747,6 +755,8 @@ export const PARAMETER_NAMES = {
     0: 'root',
     1: 'scale',
     2: 'direction',
+    3: 'scaleMask',
+    4: 'enabled',
   },
   'midi-velocity-mapper': {
     0: 'amount',
@@ -1202,6 +1212,7 @@ export const PARAMETER_NAMES = {
     10: 'division',
     11: 'tempo',
     12: 'seed',
+    13: 'clockSource',
   },
   'step-sequencer': {
     0: 'play',
@@ -1212,6 +1223,7 @@ export const PARAMETER_NAMES = {
     5: 'swing',
     6: 'transpose',
     7: 'preset',
+    8: 'clockSource',
   },
   'step-sequencer-v2': {
     0: 'play',
@@ -1222,6 +1234,7 @@ export const PARAMETER_NAMES = {
     5: 'swing',
     6: 'transpose',
     7: 'preset',
+    8: 'clockSource',
   },
   'event-counter': { 0: 'length', 1: 'step' },
   'region-selector': {
@@ -1297,6 +1310,8 @@ export const PARAMETER_NAMES = {
     8: 'tempo',
     9: 'gate',
     10: 'pitchTap',
+    11: 'clockSource',
+    12: 'scaleMask',
   },
   'chord-engine': {
     0: 'root',
@@ -1306,6 +1321,9 @@ export const PARAMETER_NAMES = {
     4: 'voiceLead',
     5: 'spreadOct',
     6: 'velSpread',
+    7: 'enabled',
+    8: 'scaleMask',
+    9: 'strumMs',
   },
   'markov-melody': {
     0: 'play',
@@ -1318,6 +1336,8 @@ export const PARAMETER_NAMES = {
     7: 'phraseLen',
     8: 'division',
     9: 'tempo',
+    10: 'clockSource',
+    11: 'scaleMask',
   },
   'microtonal-mapper': {
     0: 'tuning',
@@ -1343,6 +1363,8 @@ export const PARAMETER_NAMES = {
     0: 'scale',
     1: 'root',
     2: 'mode',
+    3: 'scaleMask',
+    4: 'enabled',
   },
   'pitch-detector': {
     0: 'minHz',

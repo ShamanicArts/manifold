@@ -7,7 +7,7 @@
 
 use manifold_node::EventKind;
 
-use crate::scales::scale_degrees;
+use crate::scales::scale_degrees_or_mask;
 
 pub const PARAM_ROOT: u32 = 0; // 0..11
 pub const PARAM_SCALE: u32 = 1; // 0..7
@@ -16,10 +16,27 @@ pub const PARAM_INVERSION: u32 = 3; // 0..3
 pub const PARAM_VOICE_LEAD: u32 = 4; // 0/1
 pub const PARAM_SPREAD_OCT: u32 = 5; // 0..2
 pub const PARAM_VEL_SPREAD: u32 = 6; // 0..1
+pub const PARAM_ENABLED: u32 = 7; // 0=bypass passthrough, 1=active
+pub const PARAM_SCALE_MASK: u32 = 8; // 0=use named scale, 1..4095=12-bit custom scale mask
+pub const PARAM_STRUM_MS: u32 = 9; // 0..250 ms strum spread between chord voices
+
+/// Upload 1..=5 signed semitone offsets relative to trigger note (`[]` clears custom chord).
+pub const CMD_SET_CUSTOM_INTERVALS: u32 = 1;
 
 const MAX_CHORD_VOICES: usize = 5;
 const MAX_HELD_KEYS: usize = 16;
 const MAX_QUEUE: usize = 512;
+const MAX_PENDING_STRUM: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+struct PendingStrum {
+    active: bool,
+    samples_left: usize,
+    channel: u8,
+    note: u8,
+    velocity: u8,
+    trigger_note: u8,
+}
 
 #[derive(Clone, Copy, Default)]
 struct HeldChord {
@@ -32,6 +49,7 @@ struct HeldChord {
 }
 
 pub struct ChordEngine {
+    sample_rate: f32,
     root: u8,
     scale: u32,
     voicing: u32,
@@ -39,11 +57,18 @@ pub struct ChordEngine {
     voice_lead: bool,
     spread_oct: u32,
     vel_spread: f32,
+    enabled: bool,
+    scale_mask: u16,
+    strum_ms: f32,
+    custom_intervals: [i32; MAX_CHORD_VOICES],
+    custom_interval_count: usize,
 
     last_center: f32,
     held: [HeldChord; MAX_HELD_KEYS],
+    pending_strum: [PendingStrum; MAX_PENDING_STRUM],
     next_seq: u64,
     queue: [EventKind; MAX_QUEUE],
+    q_offsets: [usize; MAX_QUEUE],
     q_len: usize,
 }
 
@@ -55,7 +80,12 @@ impl Default for ChordEngine {
 
 impl ChordEngine {
     pub fn new() -> Self {
+        Self::with_sample_rate(48_000.0)
+    }
+
+    pub fn with_sample_rate(sample_rate: f32) -> Self {
         Self {
+            sample_rate: sample_rate.max(8_000.0),
             root: 0,
             scale: 2,   // Natural Minor
             voicing: 1, // Seventh
@@ -63,20 +93,51 @@ impl ChordEngine {
             voice_lead: true,
             spread_oct: 0,
             vel_spread: 0.18,
+            enabled: true,
+            scale_mask: 0,
+            strum_ms: 0.0,
+            custom_intervals: [0; MAX_CHORD_VOICES],
+            custom_interval_count: 0,
             last_center: 64.0,
             held: [HeldChord::default(); MAX_HELD_KEYS],
+            pending_strum: [PendingStrum::default(); MAX_PENDING_STRUM],
             next_seq: 0,
             queue: [EventKind::AllNotesOff; MAX_QUEUE],
+            q_offsets: [0; MAX_QUEUE],
             q_len: 0,
         }
     }
 
     #[inline]
-    fn push(&mut self, ev: EventKind) {
+    fn push_at(&mut self, offset: usize, ev: EventKind) {
         if self.q_len < self.queue.len() {
             self.queue[self.q_len] = ev;
+            self.q_offsets[self.q_len] = offset;
             self.q_len += 1;
         }
+    }
+
+    #[inline]
+    fn push(&mut self, ev: EventKind) {
+        self.push_at(0, ev);
+    }
+
+    pub fn apply_command(&mut self, opcode: u32, args: &[f32]) -> bool {
+        if opcode != CMD_SET_CUSTOM_INTERVALS {
+            return false;
+        }
+        if args.is_empty() {
+            self.custom_interval_count = 0;
+            return true;
+        }
+        if args.len() > MAX_CHORD_VOICES || !args.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        for (i, &semi) in args.iter().enumerate() {
+            self.custom_intervals[i] = semi.round().clamp(-36.0, 36.0) as i32;
+        }
+        self.custom_interval_count = args.len();
+        true
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -91,6 +152,15 @@ impl ChordEngine {
             PARAM_VOICE_LEAD => self.voice_lead = value >= 0.5,
             PARAM_SPREAD_OCT => self.spread_oct = value.round().clamp(0.0, 2.0) as u32,
             PARAM_VEL_SPREAD => self.vel_spread = value.clamp(0.0, 1.0),
+            PARAM_ENABLED => {
+                let next = value >= 0.5;
+                if self.enabled && !next {
+                    self.release_all_held();
+                }
+                self.enabled = next;
+            }
+            PARAM_SCALE_MASK => self.scale_mask = value.round().clamp(0.0, 4095.0) as u16,
+            PARAM_STRUM_MS => self.strum_ms = value.clamp(0.0, 250.0),
             _ => return false,
         }
         true
@@ -105,11 +175,17 @@ impl ChordEngine {
             PARAM_VOICE_LEAD => f32::from(self.voice_lead),
             PARAM_SPREAD_OCT => self.spread_oct as f32,
             PARAM_VEL_SPREAD => self.vel_spread,
+            PARAM_ENABLED => f32::from(self.enabled),
+            PARAM_SCALE_MASK => f32::from(self.scale_mask),
+            PARAM_STRUM_MS => self.strum_ms,
             _ => return None,
         })
     }
 
-    pub fn reset(&mut self) {
+    fn release_all_held(&mut self) {
+        for p in &mut self.pending_strum {
+            p.active = false;
+        }
         for slot in &mut self.held {
             if slot.active {
                 for &n in &slot.notes[..slot.count] {
@@ -118,60 +194,74 @@ impl ChordEngine {
                             channel: slot.channel,
                             note: n,
                         };
+                        self.q_offsets[self.q_len] = 0;
                         self.q_len += 1;
                     }
                 }
                 slot.active = false;
             }
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.release_all_held();
         self.next_seq = 0;
     }
 
     fn build_chord(&mut self, trigger_note: u8) -> ([u8; MAX_CHORD_VOICES], usize) {
-        let degs = scale_degrees(self.scale);
-        let dlen = degs.len();
-        let rel = (trigger_note as i32 - self.root as i32).rem_euclid(12) as u8;
-        let oct_base = trigger_note as i32 - rel as i32;
+        let mut notes = [0i32; MAX_CHORD_VOICES];
+        let count;
+        if self.custom_interval_count > 0 {
+            count = self.custom_interval_count.min(MAX_CHORD_VOICES);
+            for k in 0..count {
+                notes[k] = i32::from(trigger_note) + self.custom_intervals[k];
+            }
+        } else {
+            let mut deg_buf = [0u8; 12];
+            let dlen = scale_degrees_or_mask(self.scale, self.scale_mask, &mut deg_buf);
+            let degs = &deg_buf[..dlen];
+            let rel = (trigger_note as i32 - self.root as i32).rem_euclid(12) as u8;
+            let oct_base = trigger_note as i32 - rel as i32;
 
-        // Snap trigger pitch to nearest scale degree across adjacent octave periods.
-        let trigger_i32 = trigger_note as i32;
-        let mut best_deg = 0usize;
-        let mut best_oct_shift = 0i32;
-        let mut best_dist = i32::MAX;
-        for oct_shift in -1..=1 {
-            for (i, &d) in degs.iter().enumerate() {
-                let candidate = oct_base + oct_shift * 12 + d as i32;
-                if !(0..=127).contains(&candidate) {
-                    continue;
-                }
-                let dist = (candidate - trigger_i32).abs();
-                if dist < best_dist {
-                    best_dist = dist;
-                    best_deg = i;
-                    best_oct_shift = oct_shift;
+            // Snap trigger pitch to nearest scale degree across adjacent octave periods.
+            let trigger_i32 = trigger_note as i32;
+            let mut best_deg = 0usize;
+            let mut best_oct_shift = 0i32;
+            let mut best_dist = i32::MAX;
+            for oct_shift in -1..=1 {
+                for (i, &d) in degs.iter().enumerate() {
+                    let candidate = oct_base + oct_shift * 12 + d as i32;
+                    if !(0..=127).contains(&candidate) {
+                        continue;
+                    }
+                    let dist = (candidate - trigger_i32).abs();
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best_deg = i;
+                        best_oct_shift = oct_shift;
+                    }
                 }
             }
-        }
-        let snapped_oct_base = oct_base + best_oct_shift * 12;
+            let snapped_oct_base = oct_base + best_oct_shift * 12;
 
-        // Stack scale-degree offsets for the requested voicing
-        let offsets: &[usize] = match self.voicing {
-            0 => &[0, 2, 4],       // Triad
-            1 => &[0, 2, 4, 6],    // Seventh
-            2 => &[0, 2, 4, 6, 8], // Ninth
-            3 => &[0, 3, 4],       // Sus4
-            4 => &[0, 3, 6, 9],    // Quartal
-            5 => &[0, 2, 4, 6],    // Drop-2 (applied below)
-            _ => &[0, 4, 7],       // Power + Octave
-        };
+            // Stack scale-degree offsets for the requested voicing
+            let offsets: &[usize] = match self.voicing {
+                0 => &[0, 2, 4],       // Triad
+                1 => &[0, 2, 4, 6],    // Seventh
+                2 => &[0, 2, 4, 6, 8], // Ninth
+                3 => &[0, 3, 4],       // Sus4
+                4 => &[0, 3, 6, 9],    // Quartal
+                5 => &[0, 2, 4, 6],    // Drop-2 (applied below)
+                _ => &[0, 4, 7],       // Power + Octave
+            };
 
-        let mut notes = [0i32; MAX_CHORD_VOICES];
-        let count = offsets.len().min(MAX_CHORD_VOICES);
-        for (k, &off) in offsets.iter().take(count).enumerate() {
-            let deg_idx = best_deg + off;
-            let extra_oct = (deg_idx / dlen) as i32;
-            let semi = degs[deg_idx % dlen] as i32;
-            notes[k] = snapped_oct_base + extra_oct * 12 + semi;
+            count = offsets.len().min(MAX_CHORD_VOICES);
+            for (k, &off) in offsets.iter().take(count).enumerate() {
+                let deg_idx = best_deg + off;
+                let extra_oct = (deg_idx / dlen) as i32;
+                let semi = degs[deg_idx % dlen] as i32;
+                notes[k] = snapped_oct_base + extra_oct * 12 + semi;
+            }
         }
 
         // Apply inversion
@@ -223,6 +313,20 @@ impl ChordEngine {
     }
 
     pub fn send_event(&mut self, event: EventKind) {
+        if !self.enabled {
+            match event {
+                EventKind::AllNotesOff => {
+                    self.reset();
+                    self.push(EventKind::AllNotesOff);
+                }
+                EventKind::Panic => {
+                    self.reset();
+                    self.push(EventKind::Panic);
+                }
+                other => self.push(other),
+            }
+            return;
+        }
         match event {
             EventKind::NoteOn {
                 channel,
@@ -276,14 +380,45 @@ impl ChordEngine {
                 if self.q_len + count > self.queue.len() {
                     return;
                 }
+                let strum_step = if self.strum_ms > 0.01 {
+                    ((self.strum_ms * 0.001) * self.sample_rate).round() as usize
+                } else {
+                    0
+                };
                 for (k, &cn) in chord[..count].iter().enumerate() {
                     let v_scale = 1.0 - (k as f32 / count.max(1) as f32) * self.vel_spread * 0.35;
                     let vel = ((velocity as f32) * v_scale).round().clamp(1.0, 127.0) as u8;
-                    self.push(EventKind::NoteOn {
-                        channel,
-                        note: cn,
-                        velocity: vel,
-                    });
+                    let delay = k.saturating_mul(strum_step);
+                    if delay == 0 {
+                        self.push(EventKind::NoteOn {
+                            channel,
+                            note: cn,
+                            velocity: vel,
+                        });
+                    } else {
+                        let mut queued = false;
+                        for slot in &mut self.pending_strum {
+                            if !slot.active {
+                                *slot = PendingStrum {
+                                    active: true,
+                                    samples_left: delay,
+                                    channel,
+                                    note: cn,
+                                    velocity: vel,
+                                    trigger_note: note,
+                                };
+                                queued = true;
+                                break;
+                            }
+                        }
+                        if !queued {
+                            self.push(EventKind::NoteOn {
+                                channel,
+                                note: cn,
+                                velocity: vel,
+                            });
+                        }
+                    }
                 }
                 let seq = self.next_seq;
                 self.next_seq = self.next_seq.wrapping_add(1);
@@ -312,17 +447,68 @@ impl ChordEngine {
     }
 
     fn release_trigger(&mut self, channel: u8, note: u8) {
+        for p in &mut self.pending_strum {
+            if p.active && p.channel == channel && p.trigger_note == note {
+                p.active = false;
+            }
+        }
         for slot in &mut self.held {
             if slot.active && slot.trigger_note == note && slot.channel == channel {
                 for &cn in &slot.notes[..slot.count] {
                     if self.q_len < self.queue.len() {
                         self.queue[self.q_len] = EventKind::NoteOff { channel, note: cn };
+                        self.q_offsets[self.q_len] = 0;
                         self.q_len += 1;
                     }
                 }
                 slot.active = false;
             }
         }
+    }
+
+    pub fn process_block(&mut self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        for p in &mut self.pending_strum {
+            if !p.active {
+                continue;
+            }
+            if p.samples_left < frames {
+                let offset = p.samples_left;
+                let ev = EventKind::NoteOn {
+                    channel: p.channel,
+                    note: p.note,
+                    velocity: p.velocity,
+                };
+                p.active = false;
+                if self.q_len < self.queue.len() {
+                    self.queue[self.q_len] = ev;
+                    self.q_offsets[self.q_len] = offset;
+                    self.q_len += 1;
+                }
+            } else {
+                p.samples_left -= frames;
+            }
+        }
+    }
+
+    pub fn drain_midi_output_with_offsets(&mut self, out: &mut [(usize, EventKind)]) -> usize {
+        let n = self.q_len.min(out.len());
+        for (dst, (&ev, &offset)) in out
+            .iter_mut()
+            .zip(self.queue[..n].iter().zip(&self.q_offsets[..n]))
+        {
+            *dst = (offset, ev);
+        }
+        if n < self.q_len {
+            self.queue.copy_within(n..self.q_len, 0);
+            self.q_offsets.copy_within(n..self.q_len, 0);
+            self.q_len -= n;
+        } else {
+            self.q_len = 0;
+        }
+        n
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -332,6 +518,7 @@ impl ChordEngine {
         }
         if n < self.q_len {
             self.queue.copy_within(n..self.q_len, 0);
+            self.q_offsets.copy_within(n..self.q_len, 0);
             self.q_len -= n;
         } else {
             self.q_len = 0;

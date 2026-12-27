@@ -19,6 +19,7 @@ pub const PARAM_TEMPO: u32 = 4; // 40..240 BPM
 pub const PARAM_SWING: u32 = 5; // 0..0.75
 pub const PARAM_TRANSPOSE: u32 = 6; // -24..24
 pub const PARAM_PRESET: u32 = 7; // 0=Custom, 1=BerlinSeq, 2=Polyrhythm5, 3=TechnoStab, 4=AmbientPluck
+pub const PARAM_CLOCK_SOURCE: u32 = 8; // 0=Auto, 1=Internal, 2=External
 
 pub const CMD_SET_STEPS: u32 = 1;
 pub(crate) const MAX_STEPS: usize = 16;
@@ -79,6 +80,13 @@ pub struct StepSequencer {
     span_last_ppq: f64,
     span_has_last: bool,
     rng: u32,
+    pub(crate) clock_source: u8,
+    pub(crate) prev_trigger: f32,
+    pub(crate) prev_reset: f32,
+    pub(crate) ext_step_index: usize,
+    pub(crate) ext_phase_beats: f64,
+    pub(crate) step_offset: i64,
+    pub(crate) cur_step_norm: f32,
 }
 
 impl StepSequencer {
@@ -113,6 +121,13 @@ impl StepSequencer {
             span_last_ppq: 0.0,
             span_has_last: false,
             rng: 0xC0DE_CAFE,
+            clock_source: 0,
+            prev_trigger: 0.0,
+            prev_reset: 0.0,
+            ext_step_index: 0,
+            ext_phase_beats: 0.0,
+            step_offset: 0,
+            cur_step_norm: 0.0,
         };
         s.load_preset(1);
         s
@@ -258,6 +273,7 @@ impl StepSequencer {
                     }
                 }
             }
+            PARAM_CLOCK_SOURCE => self.clock_source = value.round().clamp(0.0, 2.0) as u8,
             _ => return false,
         }
         true
@@ -273,6 +289,7 @@ impl StepSequencer {
             PARAM_SWING => self.swing,
             PARAM_TRANSPOSE => self.transpose as f32,
             PARAM_PRESET => self.preset as f32,
+            PARAM_CLOCK_SOURCE => f32::from(self.clock_source),
             _ => return None,
         })
     }
@@ -291,6 +308,12 @@ impl StepSequencer {
         self.gate_rem = 0.0;
         self.span_last_ppq = 0.0;
         self.span_has_last = false;
+        self.prev_trigger = 0.0;
+        self.prev_reset = 0.0;
+        self.ext_step_index = 0;
+        self.ext_phase_beats = 0.0;
+        self.step_offset = 0;
+        self.cur_step_norm = 0.0;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {

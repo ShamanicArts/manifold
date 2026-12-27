@@ -151,13 +151,14 @@ const PULSE_OSCILLATOR: [ParameterSpec; 3] = [
 ];
 
 const NOISE: [ParameterSpec; 2] = [p(0, 0.0, 1.0, 0.08, false), p(1, 0.0, 1.0, 0.5, false)];
-const LFO: [ParameterSpec; 6] = [
-    p(0, 0.0, 2.0, 0.0, true),
+const LFO: [ParameterSpec; 7] = [
+    p(0, 0.0, 5.0, 0.0, true),
     p(1, 0.05, 20.0, 2.0, false),
     p(2, 0.0, 1.0, 0.0, true),
     p(3, 0.0, 8.0, 4.0, true),
     p(4, 20.0, 300.0, 120.0, false),
     p(5, 0.0, 1.0, 0.0, true),
+    p(6, 0.0, 1.0, 0.0, false),
 ];
 const MODULATED_GAIN: [ParameterSpec; 2] =
     [p(0, 0.0, 2.0, 0.5, false), p(1, -2.0, 2.0, 0.4, false)];
@@ -295,10 +296,12 @@ const MIDI_NOTE_FILTER: [ParameterSpec; 3] = [
     p(1, 0.0, 127.0, 96.0, true),
     p(2, 0.0, 1.0, 0.0, true),
 ];
-const MIDI_SCALE_QUANTIZER: [ParameterSpec; 3] = [
+const MIDI_SCALE_QUANTIZER: [ParameterSpec; 5] = [
     p(0, 0.0, 11.0, 0.0, true),
     p(1, 1.0, 6.0, 1.0, true),
     p(2, 1.0, 3.0, 1.0, true),
+    p(3, 0.0, 4095.0, 0.0, true),
+    p(4, 0.0, 1.0, 1.0, true),
 ];
 const MIDI_VELOCITY_MAPPER: [ParameterSpec; 3] = [
     p(0, 0.0, 1.0, 1.0, false),

@@ -399,25 +399,45 @@ pub fn fft_spectrum_factory() -> FftSpectrumFactory {
 
 /// Granulator: stateful — its source PCM arrives through the typed resource
 /// port (`resource::STEREO_PCM`, slot 0) instead of a dedicated host ABI.
-struct GranulatorNode(Granulator);
+struct GranulatorNode {
+    gran: Granulator,
+    activity_buf: Vec<f32>,
+}
 impl CustomNode for GranulatorNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
         let Some(input) = ctx.input_audio(0) else {
             return;
         };
-        let Some(output) = ctx.output_audio(0) else {
-            return;
+        let trigger = ctx.connected_input_control(1);
+        let need_activity = ctx.output_count() > 1;
+        let act = if need_activity {
+            self.activity_buf.get_mut(..frames)
+        } else {
+            None
         };
-        self.0.process_planar(input, output);
+        {
+            let Some(output) = ctx.output_audio(0) else {
+                return;
+            };
+            self.gran
+                .process_planar_with_trigger(input, trigger, output, act);
+        }
+        if need_activity
+            && let (Some(dst), Some(src)) = (ctx.output_control(1), self.activity_buf.get(..frames))
+        {
+            let n = dst.len().min(src.len());
+            dst[..n].copy_from_slice(&src[..n]);
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.gran.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.gran.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.gran.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -426,7 +446,7 @@ impl CustomNode for GranulatorNode {
         if slot != 0 || kind != resource::STEREO_PCM || meta.len() != 1 {
             return false;
         }
-        self.0.load_stereo(data.to_vec(), meta[0])
+        self.gran.load_stereo(data.to_vec(), meta[0])
     }
     fn export_resource(
         &self,
@@ -439,7 +459,7 @@ impl CustomNode for GranulatorNode {
         if slot != 0 || kind != resource::STEREO_PCM {
             return None;
         }
-        let source = self.0.shared_source()?;
+        let source = self.gran.shared_source()?;
         let samples = source.as_interleaved();
         if meta_out.is_empty() && data_out.is_empty() {
             return Some((1, samples.len()));
@@ -459,7 +479,7 @@ impl CustomNode for GranulatorNode {
         let Some(prev) = previous.as_any_mut().and_then(|a| a.downcast_mut::<Self>()) else {
             return false;
         };
-        self.0.transfer_owned_history(&mut prev.0)
+        self.gran.transfer_owned_history(&mut prev.gran)
     }
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
@@ -493,17 +513,27 @@ impl CustomNodeFactory for GranulatorFactory {
                 .then_some(seed as u64),
             immediate_first_grain: immediate == 1.0,
         };
-        Ok(Box::new(GranulatorNode(
-            Granulator::new(sr, max_frames, granulator::DEFAULTS).with_behavior(behavior),
-        )))
+        Ok(Box::new(GranulatorNode {
+            gran: Granulator::new(sr, max_frames, granulator::DEFAULTS).with_behavior(behavior),
+            activity_buf: vec![0.0; max_frames],
+        }))
     }
 }
 
 pub fn granulator_factory() -> GranulatorFactory {
-    GranulatorFactory(stereo_spec(
-        "manifold/granulator",
-        "Granulator",
-        vec![
+    GranulatorFactory(CustomNodeSpec {
+        type_id: "manifold/granulator".into(),
+        display_name: "Granulator".into(),
+        version: "0.1.0".into(),
+        inputs: vec![
+            CustomPortSpec::audio("audio"),
+            CustomPortSpec::control("trigger"),
+        ],
+        outputs: vec![
+            CustomPortSpec::audio("out"),
+            CustomPortSpec::control("cloudActivity"),
+        ],
+        parameters: vec![
             param(0, "grainSize", 1.0, 500.0, 80.0, false),
             param(1, "density", 1.0, 100.0, 20.0, false),
             param(2, "position", 0.0, 1.0, 0.5, false),
@@ -515,8 +545,9 @@ pub fn granulator_factory() -> GranulatorFactory {
             param(8, "enabled", 0.0, 1.0, 1.0, true),
             param(9, "regionStart", 0.0, 1.0, 0.0, false),
             param(10, "regionEnd", 0.0, 1.0, 1.0, false),
+            param(11, "triggerMode", 0.0, 3.0, 0.0, true),
         ],
-    ))
+    })
 }
 
 // The revision occupies one f32. Skip zero at the 24-bit boundary rather

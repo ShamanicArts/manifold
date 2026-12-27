@@ -452,8 +452,10 @@ impl NodeKind {
     pub fn output_port_name(&self, port: usize) -> Option<&'static str> {
         self.output_port_signal(port)?;
         match self {
-            Self::Lfo { .. } => Some(["out", "inv", "uni"][port]),
-            Self::AdsrEnvelope | Self::AdEnvelope => Some(["out", "level"][port]),
+            Self::Lfo { .. } => Some(["out", "inv", "uni", "phase"][port]),
+            Self::AdsrEnvelope | Self::AdEnvelope => {
+                Some(["out", "level", "endOfAttack", "endOfCycle"][port])
+            }
             Self::VoiceAllocator { voices } => {
                 // Base 4 lanes per voice occupy `0..4*voices`; MPE expression
                 // lanes (`pressure`, `slide`) occupy `4*voices..6*voices`.
@@ -629,8 +631,8 @@ impl NodeKind {
         match self {
             Self::Output | Self::MidiOutput => 0,
             Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => 2,
-            Self::Lfo { .. } => 3,                      // OUT, INV, UNI
-            Self::AdsrEnvelope | Self::AdEnvelope => 2, // audio out, envelope level
+            Self::Lfo { .. } => 4,                      // OUT, INV, UNI, PHASE
+            Self::AdsrEnvelope | Self::AdEnvelope => 4, // audio out, level, endOfAttack, endOfCycle
             Self::VoiceAllocator { voices } => 6 * *voices,
             Self::CvCompare => 2,
             // audio, playhead position, playing gate
@@ -694,7 +696,7 @@ impl NodeKind {
                 | Self::MidiBend { .. }
                 | Self::ControlInput { .. }
                 | Self::LinkClock { .. }
-        ) || matches!(self, Self::AdsrEnvelope | Self::AdEnvelope) && port == 1
+        ) || matches!(self, Self::AdsrEnvelope | Self::AdEnvelope) && port >= 1
             || matches!(self, Self::MidiArpeggiator { .. }) && port >= 1
         {
             return Some(SignalKind::Control);
@@ -838,7 +840,7 @@ impl NodeKind {
                     && (0.01..=0.99).contains(width)
             }
             Self::NoiseGenerator { level, color } => level.is_finite() && color.is_finite(),
-            Self::Lfo { waveform, rate } => *waveform <= 2 && rate.is_finite(),
+            Self::Lfo { waveform, rate } => *waveform <= 5 && rate.is_finite(),
             Self::ModulatedGain { base, depth } => base.is_finite() && depth.is_finite(),
             Self::PhraseGain { amount, reference } => amount.is_finite() && reference.is_finite(),
             Self::DcBlocker { cutoff_hz } => {

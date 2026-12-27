@@ -41,8 +41,8 @@ export interface NamedParameters {
   'pulse-oscillator': 'frequency' | 'level' | 'pulseWidth';
   /** level [0..1, def 0.08], color [0..1, def 0.5] */
   'noise': 'level' | 'color';
-  /** waveform [int 0..2, def 0], rate [0.05..20, def 2], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], reset [int 0..1, def 0] */
-  'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset';
+  /** waveform [int 0..5, def 0], rate [0.05..20, def 2], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], reset [int 0..1, def 0], phaseOffset [0..1, def 0] */
+  'lfo': 'waveform' | 'rate' | 'sync' | 'division' | 'tempo' | 'reset' | 'phaseOffset';
   /** base [0..2, def 0.5], depth [-2..2, def 0.4] */
   'modulated-gain': 'base' | 'depth';
   /** riseSamples [1..96000, def 16], fallSamples [1..96000, def 16] */
@@ -147,8 +147,8 @@ export interface NamedParameters {
   'sample-region': 'speed' | 'reverse' | 'oneShot' | 'playStart' | 'loopStart' | 'loopEnd' | 'crossfade' | 'unison' | 'detune' | 'spread' | 'pingPong';
   /** speed [0.125..4, def 1], pitchSemitones [-24..24, def 0], reverse [int 0..1, def 0], choke [int 0..1, def 1], oneShot [int 0..1, def 1], sliceCount [int 1..32, def 16], baseNote [int 0..96, def 60], attackMs [0.2..150, def 1.5], releaseMs [1..400, def 6], gain [0..2, def 1], loopSlice [int 0..1, def 0], playStart [0..0.95, def 0], scratchVelocity [-3..3, def 1], scratchEngage [int 0..1, def 0], stretch [0.25..2, def 1], stretchMode [int 0..4, def 0] */
   'sample-slicer': 'speed' | 'pitchSemitones' | 'reverse' | 'choke' | 'oneShot' | 'sliceCount' | 'baseNote' | 'attackMs' | 'releaseMs' | 'gain' | 'loopSlice' | 'playStart' | 'scratchVelocity' | 'scratchEngage' | 'stretch' | 'stretchMode';
-  /** grainSize [1..500, def 80], density [1..100, def 20], position [0..1, def 0.5], pitch [-24..24, def 0], spray [0..1, def 0.2], wetMix [0..1, def 1], freeze [int 0..1, def 0], envelope [int 0..4, def 0], enabled [int 0..1, def 1], regionStart [0..1, def 0], regionEnd [0..1, def 1] */
-  'granulator': 'grainSize' | 'density' | 'position' | 'pitch' | 'spray' | 'wetMix' | 'freeze' | 'envelope' | 'enabled' | 'regionStart' | 'regionEnd';
+  /** grainSize [1..500, def 80], density [1..100, def 20], position [0..1, def 0.5], pitch [-24..24, def 0], spray [0..1, def 0.2], wetMix [0..1, def 1], freeze [int 0..1, def 0], envelope [int 0..4, def 0], enabled [int 0..1, def 1], regionStart [0..1, def 0], regionEnd [0..1, def 1], triggerMode [int 0..3, def 0] */
+  'granulator': 'grainSize' | 'density' | 'position' | 'pitch' | 'spray' | 'wetMix' | 'freeze' | 'envelope' | 'enabled' | 'regionStart' | 'regionEnd' | 'triggerMode';
   /** waveShape [int 0..4, def 0], waveSample [-1..1, def 0], sampleRoot [36..84, def 60], keytrack [int 0..2, def 2], samplePitch [-24..24, def 0], pitchEngine [int 0..2, def 0], blendMode [int 0..5, def 0], directionDepth [0..1, def 0.5], waveToSample [0..1, def 0.5], sampleToWave [0..1, def 0], syncRetrigger [int 0..1, def 1], attack [0.001..0.5, def 0.005], decay [0.001..1, def 0.08], sustain [0..1, def 0.8], release [0.001..2, def 0.16], output [0..2, def 1], vocoderTime [0.25..4, def 1], phraseContour [0..1, def 0], phraseReference [0.05..0.6, def 0.2], addWaveSource [int 0..1, def 0] */
   'main-voice-bank': 'waveShape' | 'waveSample' | 'sampleRoot' | 'keytrack' | 'samplePitch' | 'pitchEngine' | 'blendMode' | 'directionDepth' | 'waveToSample' | 'sampleToWave' | 'syncRetrigger' | 'attack' | 'decay' | 'sustain' | 'release' | 'output' | 'vocoderTime' | 'phraseContour' | 'phraseReference' | 'addWaveSource';
   /** thresholdDb [-60..0, def -12], ratio [1..100, def 4], attackMs [0.01..500, def 10], releaseMs [1..5000, def 100], makeupDb [0..40, def 0], mix [0..1, def 1], sidechain [int 0..1, def 0] */
@@ -157,10 +157,10 @@ export interface NamedParameters {
   'limiter': 'thresholdDb' | 'releaseMs' | 'makeupDb' | 'softClip' | 'mix';
   /** leftTimeMs [1..5000, def 250], rightTimeMs [1..5000, def 375], feedback [0..1.2, def 0.3], crossfeed [0..1, def 0], lowpassEnabled [int 0..1, def 0], cutoffHz [20..20000, def 4000], mix [0..1, def 0.5], pingPong [int 0..1, def 0], width [0..1, def 1], freeze [int 0..1, def 0], ducking [0..1, def 0], tempoSync [int 0..1, def 0], leftDivision [int 0..10, def 3], rightDivision [int 0..10, def 6], tempoBpm [20..300, def 120] */
   'stereo-delay': 'leftTimeMs' | 'rightTimeMs' | 'feedback' | 'crossfeed' | 'lowpassEnabled' | 'cutoffHz' | 'mix' | 'pingPong' | 'width' | 'freeze' | 'ducking' | 'tempoSync' | 'leftDivision' | 'rightDivision' | 'tempoBpm';
-  /** rateHz [0.1..10, def 0.4], depth [0..1, def 0.7], stages [int 6..12, def 6], feedback [-0.95..0.95, def 0.2], spreadDegrees [0..180, def 90] */
-  'phaser': 'rateHz' | 'depth' | 'stages' | 'feedback' | 'spreadDegrees';
-  /** rateHz [0.05..10, def 0.6], depth [0..1, def 0.45], voices [int 1..4, def 3], spread [0..1, def 0.7], feedback [0..0.95, def 0.1], waveform [int 0..1, def 0], mix [0..1, def 0.5] */
-  'chorus': 'rateHz' | 'depth' | 'voices' | 'spread' | 'feedback' | 'waveform' | 'mix';
+  /** rateHz [0.1..10, def 0.4], depth [0..1, def 0.7], stages [int 6..12, def 6], feedback [-0.95..0.95, def 0.2], spreadDegrees [0..180, def 90], tempoSync [int 0..1, def 0], division [int 0..8, def 4] */
+  'phaser': 'rateHz' | 'depth' | 'stages' | 'feedback' | 'spreadDegrees' | 'tempoSync' | 'division';
+  /** rateHz [0.05..10, def 0.6], depth [0..1, def 0.45], voices [int 1..4, def 3], spread [0..1, def 0.7], feedback [0..0.95, def 0.1], waveform [int 0..1, def 0], mix [0..1, def 0.5], tempoSync [int 0..1, def 0], division [int 0..8, def 4] */
+  'chorus': 'rateHz' | 'depth' | 'voices' | 'spread' | 'feedback' | 'waveform' | 'mix' | 'tempoSync' | 'division';
   /** roomSize [0..1, def 0.5], damping [0..1, def 0.5], wet [0..1, def 0.33], dry [0..1, def 0.4], width [0..1, def 1] */
   'reverb': 'roomSize' | 'damping' | 'wet' | 'dry' | 'width';
   /** taps [int 1..8, def 4], feedback [0..0.95, def 0.3], mix [0..1, def 0.5], tap1TimeMs [1..3000, def 120], tap1Gain [0..1, def 0.5], tap1Pan [-1..1, def -0.5], tap2TimeMs [1..3000, def 240], tap2Gain [0..1, def 0.25], tap2Pan [-1..1, def 0.5], tap3TimeMs [1..3000, def 360], tap3Gain [0..1, def 0.16666667], tap3Pan [-1..1, def -0.5], tap4TimeMs [1..3000, def 480], tap4Gain [0..1, def 0.125], tap4Pan [-1..1, def 0.5], tap5TimeMs [1..3000, def 600], tap5Gain [0..1, def 0.1], tap5Pan [-1..1, def -0.5], tap6TimeMs [1..3000, def 720], tap6Gain [0..1, def 0.083333336], tap6Pan [-1..1, def 0.5], tap7TimeMs [1..3000, def 840], tap7Gain [0..1, def 0.071428575], tap7Pan [-1..1, def -0.5], tap8TimeMs [1..3000, def 960], tap8Gain [0..1, def 0.0625], tap8Pan [-1..1, def 0.5] */
@@ -177,8 +177,8 @@ export interface NamedParameters {
   'resonator': 'gain' | 'frequencyHz' | 'q';
   /** timeMs [50..2000, def 420], windowMs [20..400, def 120], feedback [0..0.95, def 0.35], mix [0..1, def 0.5] */
   'reverse-delay': 'timeMs' | 'windowMs' | 'feedback' | 'mix';
-  /** lengthBeats [0.0625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1] */
-  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix';
+  /** lengthBeats [0.0625..8, def 0.5], gate [0..1, def 0.8], filterDecay [0..1, def 0.3], pitchDecay [0..1, def 0.2], probability [0..1, def 0.5], pattern [int 0..255, def 255], tempoBpm [20..300, def 120], mix [0..1, def 1], tempoSync [int 0..1, def 0], triggerMode [int 0..2, def 0] */
+  'stutter': 'lengthBeats' | 'gate' | 'filterDecay' | 'pitchDecay' | 'probability' | 'pattern' | 'tempoBpm' | 'mix' | 'tempoSync' | 'triggerMode';
   /** pitchSemitones [-24..24, def 0], windowMs [20..200, def 80], feedback [0..0.95, def 0], mix [0..1, def 1] */
   'pitch-shifter': 'pitchSemitones' | 'windowMs' | 'feedback' | 'mix';
   /** size [0..1, def 0.6], pitchSemitones [-12..12, def 12], feedback [0..0.99, def 0.65], mix [0..1, def 0.45], modulation [0..1, def 0.25], cutoffHz [100..12000, def 6000] */
@@ -193,8 +193,8 @@ export interface NamedParameters {
   'envelope-control': 'attackMs' | 'releaseMs' | 'sensitivity' | 'highpassHz' | 'mode';
   /** lowNote [int 0..127, def 36], highNote [int 0..127, def 96], rangeMode [int 0..1, def 0] */
   'midi-note-filter': 'lowNote' | 'highNote' | 'rangeMode';
-  /** root [int 0..11, def 0], scale [int 1..6, def 1], direction [int 1..3, def 1] */
-  'midi-scale-quantizer': 'root' | 'scale' | 'direction';
+  /** root [int 0..11, def 0], scale [int 1..6, def 1], direction [int 1..3, def 1], scaleMask [int 0..4095, def 0], enabled [int 0..1, def 1] */
+  'midi-scale-quantizer': 'root' | 'scale' | 'direction' | 'scaleMask' | 'enabled';
   /** amount [0..1, def 1], curve [int 0..2, def 0], offset [-1..1, def 0] */
   'midi-velocity-mapper': 'amount' | 'curve' | 'offset';
   /** rateHz [0.25..20, def 8], direction [int 0..8, def 0], octaves [int 1..4, def 1], gate [0.05..1, def 0.6], hold [int 0..1, def 0], sync [int 0..2, def 0], division [int 0..8, def 4], tempo [20..300, def 120], swing [0..0.75, def 0], enabled [int 0..1, def 1], octaveMode [int 0..2, def 0], latchMode [int 0..1, def 0], clockSource [int 0..2, def 0] */
@@ -287,30 +287,30 @@ export interface NamedParameters {
   'membrane-drum': 'pitchHz' | 'decayS' | 'pitchDrop' | 'pitchDecayMs' | 'strikePos' | 'hardness' | 'inharmonic' | 'snareBuzz' | 'level' | 'trigger';
   /** mode [int 0..3, def 0], rateHz [0.05..4000, def 110], chaos [0..1, def 0.65], stereoSpread [0..1, def 0.85], level [0..1.5, def 0.45] */
   'chaos-osc': 'mode' | 'rateHz' | 'chaos' | 'stereoSpread' | 'level';
-  /** play [int 0..1, def 1], steps [int 1..32, def 16], pulses [int 0..32, def 5], rotation [int 0..31, def 0], note [int 0..127, def 60], velocity [int 1..127, def 100], accent [0..1, def 0.25], gate [0.05..0.95, def 0.45], probability [0..1, def 1], swing [0..0.75, def 0], division [int 0..5, def 3], tempo [40..240, def 120], seed [int 0..65535, def 0] */
-  'euclidean-seq': 'play' | 'steps' | 'pulses' | 'rotation' | 'note' | 'velocity' | 'accent' | 'gate' | 'probability' | 'swing' | 'division' | 'tempo' | 'seed';
-  /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1] */
-  'step-sequencer': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset';
-  /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1] */
-  'step-sequencer-v2': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset';
+  /** play [int 0..1, def 1], steps [int 1..32, def 16], pulses [int 0..32, def 5], rotation [int 0..31, def 0], note [int 0..127, def 60], velocity [int 1..127, def 100], accent [0..1, def 0.25], gate [0.05..0.95, def 0.45], probability [0..1, def 1], swing [0..0.75, def 0], division [int 0..5, def 3], tempo [40..240, def 120], seed [int 0..65535, def 0], clockSource [int 0..2, def 0] */
+  'euclidean-seq': 'play' | 'steps' | 'pulses' | 'rotation' | 'note' | 'velocity' | 'accent' | 'gate' | 'probability' | 'swing' | 'division' | 'tempo' | 'seed' | 'clockSource';
+  /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1], clockSource [int 0..2, def 0] */
+  'step-sequencer': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset' | 'clockSource';
+  /** play [int 0..1, def 1], length [int 1..16, def 8], direction [int 0..3, def 0], division [int 0..5, def 3], tempo [40..240, def 120], swing [0..0.75, def 0], transpose [int -24..24, def 0], preset [int 0..4, def 1], clockSource [int 0..2, def 0] */
+  'step-sequencer-v2': 'play' | 'length' | 'direction' | 'division' | 'tempo' | 'swing' | 'transpose' | 'preset' | 'clockSource';
   /** length [int 1..65536, def 4], step [int 1..65536, def 1] */
   'event-counter': 'length' | 'step';
   /** articulation [int 0..127, def 0], trigger1 [int 0..2, def 1], keyMin1 [int 0..127, def 0], keyMax1 [int 0..127, def 127], velMin1 [int 0..127, def 0], velMax1 [int 0..127, def 127], articulation1 [int -1..127, def -1], gain1 [0..1, def 1], trigger2 [int 0..2, def 0], keyMin2 [int 0..127, def 0], keyMax2 [int 0..127, def 127], velMin2 [int 0..127, def 0], velMax2 [int 0..127, def 127], articulation2 [int -1..127, def -1], gain2 [0..1, def 1], trigger3 [int 0..2, def 0], keyMin3 [int 0..127, def 0], keyMax3 [int 0..127, def 127], velMin3 [int 0..127, def 0], velMax3 [int 0..127, def 127], articulation3 [int -1..127, def -1], gain3 [0..1, def 1], trigger4 [int 0..2, def 0], keyMin4 [int 0..127, def 0], keyMax4 [int 0..127, def 127], velMin4 [int 0..127, def 0], velMax4 [int 0..127, def 127], articulation4 [int -1..127, def -1], gain4 [0..1, def 1], trigger5 [int 0..2, def 0], keyMin5 [int 0..127, def 0], keyMax5 [int 0..127, def 127], velMin5 [int 0..127, def 0], velMax5 [int 0..127, def 127], articulation5 [int -1..127, def -1], gain5 [0..1, def 1], trigger6 [int 0..2, def 0], keyMin6 [int 0..127, def 0], keyMax6 [int 0..127, def 127], velMin6 [int 0..127, def 0], velMax6 [int 0..127, def 127], articulation6 [int -1..127, def -1], gain6 [0..1, def 1], trigger7 [int 0..2, def 0], keyMin7 [int 0..127, def 0], keyMax7 [int 0..127, def 127], velMin7 [int 0..127, def 0], velMax7 [int 0..127, def 127], articulation7 [int -1..127, def -1], gain7 [0..1, def 1], trigger8 [int 0..2, def 0], keyMin8 [int 0..127, def 0], keyMax8 [int 0..127, def 127], velMin8 [int 0..127, def 0], velMax8 [int 0..127, def 127], articulation8 [int -1..127, def -1], gain8 [0..1, def 1], takeCount [int 1..8, def 1], takeDomain [int 0..2, def 0] */
   'region-selector': 'articulation' | 'trigger1' | 'keyMin1' | 'keyMax1' | 'velMin1' | 'velMax1' | 'articulation1' | 'gain1' | 'trigger2' | 'keyMin2' | 'keyMax2' | 'velMin2' | 'velMax2' | 'articulation2' | 'gain2' | 'trigger3' | 'keyMin3' | 'keyMax3' | 'velMin3' | 'velMax3' | 'articulation3' | 'gain3' | 'trigger4' | 'keyMin4' | 'keyMax4' | 'velMin4' | 'velMax4' | 'articulation4' | 'gain4' | 'trigger5' | 'keyMin5' | 'keyMax5' | 'velMin5' | 'velMax5' | 'articulation5' | 'gain5' | 'trigger6' | 'keyMin6' | 'keyMax6' | 'velMin6' | 'velMax6' | 'articulation6' | 'gain6' | 'trigger7' | 'keyMin7' | 'keyMax7' | 'velMin7' | 'velMax7' | 'articulation7' | 'gain7' | 'trigger8' | 'keyMin8' | 'keyMax8' | 'velMin8' | 'velMax8' | 'articulation8' | 'gain8' | 'takeCount' | 'takeDomain';
-  /** play [int 0..1, def 1], lock [0..1, def 0.85], length [int 2..16, def 8], root [int 0..11, def 0], scale [int 0..7, def 5], baseOctave [int 2..6, def 3], rangeOct [int 1..3, def 2], division [int 0..5, def 3], tempo [40..240, def 120], gate [0.1..0.95, def 0.55], pitchTap [int 0..2, def 0] */
-  'turing-machine': 'play' | 'lock' | 'length' | 'root' | 'scale' | 'baseOctave' | 'rangeOct' | 'division' | 'tempo' | 'gate' | 'pitchTap';
-  /** root [int 0..11, def 0], scale [int 0..7, def 2], voicing [int 0..6, def 1], inversion [int 0..3, def 0], voiceLead [int 0..1, def 1], spreadOct [int 0..2, def 0], velSpread [0..1, def 0.18] */
-  'chord-engine': 'root' | 'scale' | 'voicing' | 'inversion' | 'voiceLead' | 'spreadOct' | 'velSpread';
-  /** play [int 0..1, def 1], root [int 0..11, def 0], scale [int 0..7, def 3], baseOctave [int 2..6, def 4], gravity [0..1, def 0.45], stepBias [0..1, def 0.7], restProb [0..0.7, def 0.15], phraseLen [int 4..32, def 8], division [int 0..5, def 1], tempo [40..240, def 118] */
-  'markov-melody': 'play' | 'root' | 'scale' | 'baseOctave' | 'gravity' | 'stepBias' | 'restProb' | 'phraseLen' | 'division' | 'tempo';
+  /** play [int 0..1, def 1], lock [0..1, def 0.85], length [int 2..16, def 8], root [int 0..11, def 0], scale [int 0..7, def 5], baseOctave [int 2..6, def 3], rangeOct [int 1..3, def 2], division [int 0..5, def 3], tempo [40..240, def 120], gate [0.1..0.95, def 0.55], pitchTap [int 0..2, def 0], clockSource [int 0..2, def 0], scaleMask [int 0..4095, def 0] */
+  'turing-machine': 'play' | 'lock' | 'length' | 'root' | 'scale' | 'baseOctave' | 'rangeOct' | 'division' | 'tempo' | 'gate' | 'pitchTap' | 'clockSource' | 'scaleMask';
+  /** root [int 0..11, def 0], scale [int 0..7, def 2], voicing [int 0..6, def 1], inversion [int 0..3, def 0], voiceLead [int 0..1, def 1], spreadOct [int 0..2, def 0], velSpread [0..1, def 0.18], enabled [int 0..1, def 1], scaleMask [int 0..4095, def 0], strumMs [0..250, def 0] */
+  'chord-engine': 'root' | 'scale' | 'voicing' | 'inversion' | 'voiceLead' | 'spreadOct' | 'velSpread' | 'enabled' | 'scaleMask' | 'strumMs';
+  /** play [int 0..1, def 1], root [int 0..11, def 0], scale [int 0..7, def 3], baseOctave [int 2..6, def 4], gravity [0..1, def 0.45], stepBias [0..1, def 0.7], restProb [0..0.7, def 0.15], phraseLen [int 4..32, def 8], division [int 0..5, def 1], tempo [40..240, def 118], clockSource [int 0..2, def 0], scaleMask [int 0..4095, def 0] */
+  'markov-melody': 'play' | 'root' | 'scale' | 'baseOctave' | 'gravity' | 'stepBias' | 'restProb' | 'phraseLen' | 'division' | 'tempo' | 'clockSource' | 'scaleMask';
   /** tuning [int 0..7, def 1], refNote [int 0..127, def 69], refHz [392..466, def 440], bendRange [1..48, def 48], mpeRotate [int 0..1, def 1] */
   'microtonal-mapper': 'tuning' | 'refNote' | 'refHz' | 'bendRange' | 'mpeRotate';
   /** lowHz [40..1200, def 220], highHz [800..12000, def 2800] */
   'multiband-split': 'lowHz' | 'highHz';
   /** mode [int 0..3, def 0], tempo [20..300, def 120], windowBeats [0.125..4, def 1], timeOffset [0..1, def 0], stop [0..1, def 0], brakeMs [20..2000, def 450], mix [0..1, def 1] */
   'time-shaper': 'mode' | 'tempo' | 'windowBeats' | 'timeOffset' | 'stop' | 'brakeMs' | 'mix';
-  /** scale [int 0..8, def 2], root [int 0..11, def 0], mode [int 0..1, def 0] */
-  'cv-quantizer': 'scale' | 'root' | 'mode';
+  /** scale [int 0..8, def 2], root [int 0..11, def 0], mode [int 0..1, def 0], scaleMask [int 0..4095, def 0], enabled [int 0..1, def 1] */
+  'cv-quantizer': 'scale' | 'root' | 'mode' | 'scaleMask' | 'enabled';
   /** minHz [40..300, def 65], maxHz [200..2000, def 1000], threshold [0.05..0.5, def 0.18], glideMs [0..500, def 12] */
   'pitch-detector': 'minHz' | 'maxHz' | 'threshold' | 'glideMs';
   /** pitchSemitones [-24..24, def 0], formantShift [-12..12, def 0], smoothGrains [0..1, def 0.25], alternatorSemitones [-24..24, def 0], alternatorRate [int 1..8, def 1], smear [0..1, def 0], targetMidi [24..108, def 60], midiLockMix [0..1, def 0], mix [0..1, def 1] */

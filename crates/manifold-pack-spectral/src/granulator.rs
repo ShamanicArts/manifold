@@ -459,6 +459,10 @@ pub struct Granulator {
     spawn_counter: i32,
     random_seed: u64,
     hann_lut: [f32; HANN_LUT_SIZE + 1],
+    /// Grain scheduling mode: `0 = Auto` (external trigger if wired, else density),
+    /// `1 = Density`, `2 = External`, `3 = Both`.
+    trigger_mode: u8,
+    prev_trigger: f32,
 }
 
 /// Four-point cubic weights for the samples around a fractional position.
@@ -508,6 +512,8 @@ impl Granulator {
             spawn_counter: 0,
             random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
+            trigger_mode: 0,
+            prev_trigger: 0.0,
         }
     }
 
@@ -559,6 +565,8 @@ impl Granulator {
             spawn_counter: 0,
             random_seed: DEFAULT_RANDOM_SEED,
             hann_lut: build_hann_lut(),
+            trigger_mode: 0,
+            prev_trigger: 0.0,
         }
     }
 
@@ -750,6 +758,7 @@ impl Granulator {
         self.captured_frames = 0;
         self.silent_frames = self.stamps.len();
         self.clear_grains();
+        self.prev_trigger = 0.0;
         if let Some(seed) = self.behavior.reset_seed {
             self.random_seed = seed & LCG_SEED_MASK;
         }
@@ -764,6 +773,13 @@ impl Granulator {
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+        if id == 11 {
+            if !value.is_finite() {
+                return false;
+            }
+            self.trigger_mode = value.round().clamp(0.0, 3.0) as u8;
+            return true;
+        }
         let was_enabled = self.target[8] >= 0.5;
         if !set_value(&mut self.target, id, value) {
             return false;
@@ -775,6 +791,9 @@ impl Granulator {
     }
 
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
+        if id == 11 {
+            return Some(f32::from(self.trigger_mode));
+        }
         self.target.get(id as usize).copied()
     }
 
@@ -997,12 +1016,26 @@ impl Granulator {
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        self.process_planar_with_trigger(input, None, output, None);
+    }
+
+    pub fn process_planar_with_trigger(
+        &mut self,
+        input: [&[f32]; 2],
+        trigger: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+        mut cloud_activity: Option<&mut [f32]>,
+    ) {
         let [in_l, in_r] = input;
         let [out_l, out_r] = output;
         let frames = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         if self.target[8] < 0.5 {
             out_l[..frames].fill(0.0);
             out_r[..frames].fill(0.0);
+            if let Some(act) = cloud_activity.as_deref_mut() {
+                let n = frames.min(act.len());
+                act[..n].fill(0.0);
+            }
             self.clear_grains();
             return;
         }
@@ -1025,6 +1058,10 @@ impl Granulator {
                 let dry = 1.0 - self.current[5];
                 out_l[i] = in_l[i] * dry;
                 out_r[i] = in_r[i] * dry;
+            }
+            if let Some(act) = cloud_activity.as_deref_mut() {
+                let n = frames.min(act.len());
+                act[..n].fill(0.0);
             }
             self.clear_grains();
             return;
@@ -1061,6 +1098,10 @@ impl Granulator {
             }
             out_l[..frames].copy_from_slice(&in_l[..frames]);
             out_r[..frames].copy_from_slice(&in_r[..frames]);
+            if let Some(act) = cloud_activity.as_deref_mut() {
+                let n = frames.min(act.len());
+                act[..n].fill(0.0);
+            }
             self.current.copy_from_slice(&self.target[..6]);
             self.clear_grains();
             return;
@@ -1078,11 +1119,27 @@ impl Granulator {
             if in_peak <= 1e-7 && !frozen && self.silent_frames >= ring_len {
                 out_l[..frames].fill(0.0);
                 out_r[..frames].fill(0.0);
+                if let Some(act) = cloud_activity.as_deref_mut() {
+                    let n = frames.min(act.len());
+                    act[..n].fill(0.0);
+                }
                 self.current.copy_from_slice(&self.target[..6]);
                 self.clear_grains();
                 return;
             }
         }
+
+        let use_density = match self.trigger_mode {
+            0 => trigger.is_none(),
+            1 => true,
+            2 => false,
+            _ => true,
+        };
+        let use_trigger = match self.trigger_mode {
+            0 => trigger.is_some(),
+            1 => false,
+            _ => trigger.is_some(),
+        };
 
         let env_mode = self.target[7] as u32;
         let active_region = if has_source {
@@ -1107,26 +1164,40 @@ impl Granulator {
                     self.captured_frames += 1;
                 }
             }
-            if self.pending_immediate_grain {
-                self.pending_immediate_grain = false;
-                self.spawn_counter = 0;
-                self.spawn_grain();
-            } else {
-                let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
-                self.spawn_counter += 1;
-                if self.spawn_counter >= interval.max(1) {
+            if use_trigger
+                && let Some(trig) = trigger
+                && i < trig.len()
+            {
+                let t = if trig[i].is_finite() { trig[i] } else { 0.0 };
+                if t > 0.5 && self.prev_trigger <= 0.5 {
+                    self.spawn_grain();
+                }
+                self.prev_trigger = t;
+            }
+            if use_density {
+                if self.pending_immediate_grain {
+                    self.pending_immediate_grain = false;
                     self.spawn_counter = 0;
                     self.spawn_grain();
+                } else {
+                    let interval = (self.sample_rate / self.current[1].max(1.0)) as i32;
+                    self.spawn_counter += 1;
+                    if self.spawn_counter >= interval.max(1) {
+                        self.spawn_counter = 0;
+                        self.spawn_grain();
+                    }
                 }
             }
             let mut wet_l = 0.0f32;
             let mut wet_r = 0.0f32;
             let mut sum_w = 0.0f32;
+            let mut active_count = 0usize;
             for index in 0..self.grains.len() {
                 let grain = self.grains[index];
                 if !grain.active {
                     continue;
                 }
+                active_count += 1;
                 let env = self.envelope(&grain, env_mode);
                 let (gl, gr) = if has_source {
                     if let Some((start, end)) = active_region {
@@ -1157,6 +1228,11 @@ impl Granulator {
                 if grain.age >= grain.length {
                     grain.active = false;
                 }
+            }
+            if let Some(act) = cloud_activity.as_deref_mut()
+                && i < act.len()
+            {
+                act[i] = active_count as f32 / MAX_GRAINS as f32;
             }
             // In live neutral pass-through (pitch=0, position=0, spray=0, !frozen), all
             // active grains read phase-coherently; exact window normalization removes the

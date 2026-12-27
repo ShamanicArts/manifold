@@ -155,6 +155,13 @@ impl AdsrEnvelope {
     }
 
     pub fn process_sample(&mut self) -> f32 {
+        self.process_sample_with_triggers().0
+    }
+
+    /// Advance one sample and return `(level, end_of_attack_trig, end_of_cycle_trig)`.
+    pub fn process_sample_with_triggers(&mut self) -> (f32, f32, f32) {
+        let mut eoa = 0.0f32;
+        let mut eoc = 0.0f32;
         match self.stage {
             Stage::Off => {
                 self.level = 0.0;
@@ -166,6 +173,7 @@ impl AdsrEnvelope {
                     self.sustain_level = self.sustain;
                     self.stage = Stage::Decay;
                     self.stage_time = 0.0;
+                    eoa = 1.0;
                 } else {
                     self.level = self.start_level + (1.0 - self.start_level) * progress;
                 }
@@ -196,6 +204,7 @@ impl AdsrEnvelope {
                 if self.release_progress >= 1.0 {
                     self.level = 0.0;
                     self.stage = Stage::Off;
+                    eoc = 1.0;
                 } else {
                     self.level = self.start_level * (1.0 - self.release_progress as f32);
                     self.release_progress = (self.release_progress
@@ -207,7 +216,7 @@ impl AdsrEnvelope {
         self.level = flush_denormal(self.level);
         self.start_level = flush_denormal(self.start_level);
         self.stage_time += self.dt as f64;
-        self.level
+        (self.level, eoa, eoc)
     }
 }
 

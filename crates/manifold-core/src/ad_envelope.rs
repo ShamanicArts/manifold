@@ -85,6 +85,14 @@ impl AdEnvelope {
 
     #[inline]
     pub fn step(&mut self, trig: f32) -> f32 {
+        self.step_with_triggers(trig).0
+    }
+
+    /// Advance one sample and return `(level, end_of_attack_trig, end_of_cycle_trig)`.
+    #[inline]
+    pub fn step_with_triggers(&mut self, trig: f32) -> (f32, f32, f32) {
+        let mut eoa = 0.0f32;
+        let mut eoc = 0.0f32;
         let rising = trig > 0.5 && self.prev_trig <= 0.5;
         self.prev_trig = trig;
         if rising {
@@ -107,6 +115,7 @@ impl AdEnvelope {
                     self.level = 1.0;
                     self.stage = Stage::Decay;
                     self.phase = 0.0;
+                    eoa = 1.0;
                 } else {
                     self.level = self.start_level + (1.0 - self.start_level) * self.phase;
                 }
@@ -117,6 +126,7 @@ impl AdEnvelope {
                 if self.phase >= 1.0 {
                     self.level = 0.0;
                     self.phase = 0.0;
+                    eoc = 1.0;
                     self.stage = if self.loop_mode {
                         self.start_level = 0.0;
                         Stage::Attack
@@ -130,7 +140,7 @@ impl AdEnvelope {
         }
         self.level = flush_denormal(self.level);
         self.start_level = flush_denormal(self.start_level);
-        self.level
+        (self.level, eoa, eoc)
     }
 }
 

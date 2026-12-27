@@ -63,6 +63,7 @@ pub struct MembraneDrum {
     rng: u32,
     snare_rng: u32,
     quiet_samples: usize,
+    prev_cv_trig: f32,
 }
 
 // For y[n] = x[n] + a1*y[n-1] - a2*y[n-2], the steady-state output
@@ -108,6 +109,7 @@ impl MembraneDrum {
             rng: 0xDEAD_BEEF,
             snare_rng: 0xCAFE_BABE,
             quiet_samples: (sr * 0.2) as usize,
+            prev_cv_trig: 0.0,
         }
     }
 
@@ -201,6 +203,7 @@ impl MembraneDrum {
         self.snare_rng = 0xCAFE_BABE;
         self.last_trig = 0.0;
         self.quiet_samples = (self.sample_rate * 0.2) as usize;
+        self.prev_cv_trig = 0.0;
     }
 
     #[inline]
@@ -224,18 +227,37 @@ impl MembraneDrum {
     }
 
     pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        self.process_planar_ext(None, None, None, output);
+    }
+
+    pub fn process_planar_ext(
+        &mut self,
+        exciter: Option<[&[f32]; 2]>,
+        trigger: Option<&[f32]>,
+        pitch_hz_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
         let frames = output[0].len().min(output[1].len());
         let [ol, or] = output;
         let sr = self.sample_rate;
         let sr64 = f64::from(sr);
         let sleep_threshold = (sr64 * 0.1).round() as usize;
-        if self.exciter_env <= 1e-7
+        let has_external = exciter.is_some() || trigger.is_some();
+        if !has_external
+            && self.exciter_env <= 1e-7
             && self.snare_env <= 1e-7
             && self.quiet_samples >= sleep_threshold
         {
             ol[..frames].fill(0.0);
             or[..frames].fill(0.0);
             return;
+        }
+        if let Some(p_cv) = pitch_hz_cv
+            && let Some(&v) = p_cv.first()
+            && v.is_finite()
+            && v > 20.0
+        {
+            self.pitch_hz = v.clamp(30.0, 800.0);
         }
 
         let exc_decay = (-1.0 / ((0.001 + (1.0 - self.hardness) * 0.009) * sr)).exp();
@@ -288,7 +310,32 @@ impl MembraneDrum {
         let pitch_drop_oct = self.pitch_drop / 12.0;
 
         for i in 0..frames {
-            if self.exciter_env <= 1e-7
+            if let Some(trig) = trigger
+                && i < trig.len()
+            {
+                let t = if trig[i].is_finite() { trig[i] } else { 0.0 };
+                if t > 0.5 && self.prev_cv_trig <= 0.5 {
+                    self.strike(1.0);
+                }
+                self.prev_cv_trig = t;
+            }
+            let ext_exc = exciter
+                .map(|[el, er]| {
+                    let a = el.get(i).copied().unwrap_or(0.0);
+                    let b = er.get(i).copied().unwrap_or(0.0);
+                    let m = 0.5 * (a + b);
+                    if m.is_finite() {
+                        f64::from(m.clamp(-2.0, 2.0)) * 0.35
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap_or(0.0);
+            if ext_exc.abs() > 1e-6 {
+                self.quiet_samples = 0;
+            }
+            if ext_exc.abs() <= 1e-6
+                && self.exciter_env <= 1e-7
                 && self.snare_env <= 1e-7
                 && self.quiet_samples >= sleep_threshold
             {
@@ -297,18 +344,20 @@ impl MembraneDrum {
                 continue;
             }
 
-            let exc = if self.exciter_env > 1e-7 {
-                let n = self.next_noise();
-                let v = f64::from(self.exciter_env * (pressure + roughness * n * self.hardness));
-                self.exciter_env *= exc_decay;
-                if self.exciter_env <= 1e-7 {
+            let exc = ext_exc
+                + if self.exciter_env > 1e-7 {
+                    let n = self.next_noise();
+                    let v =
+                        f64::from(self.exciter_env * (pressure + roughness * n * self.hardness));
+                    self.exciter_env *= exc_decay;
+                    if self.exciter_env <= 1e-7 {
+                        self.exciter_env = 0.0;
+                    }
+                    v
+                } else {
                     self.exciter_env = 0.0;
-                }
-                v
-            } else {
-                self.exciter_env = 0.0;
-                0.0
-            };
+                    0.0
+                };
 
             let pitch_moving = self.pitch_env > 1e-5 && pitch_drop_oct.abs() > 1e-5;
             let f0 = if pitch_moving {

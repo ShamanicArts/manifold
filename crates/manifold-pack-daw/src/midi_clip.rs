@@ -75,6 +75,9 @@ pub struct MidiClip {
     span_end_ppq: f64,
     span_has_last: bool,
     rng: u32,
+    prev_trigger: f32,
+    ext_last_beat: f64,
+    ext_has_last: bool,
 }
 
 impl MidiClip {
@@ -106,6 +109,9 @@ impl MidiClip {
             span_end_ppq: 0.0,
             span_has_last: false,
             rng: 0x1234_5678,
+            prev_trigger: 0.0,
+            ext_last_beat: 0.0,
+            ext_has_last: false,
         };
         s.load_preset(1);
         s
@@ -317,6 +323,9 @@ impl MidiClip {
         self.span_last_ppq = 0.0;
         self.span_end_ppq = 0.0;
         self.span_has_last = false;
+        self.prev_trigger = 0.0;
+        self.ext_last_beat = 0.0;
+        self.ext_has_last = false;
     }
 
     pub fn drain_midi_output(&mut self, out: &mut [(usize, EventKind)]) -> usize {
@@ -677,6 +686,120 @@ impl MidiClip {
             }
         }
         self.trigger_onsets_at(i, prev_ppq, ppq, false, len);
+    }
+
+    fn tick_active_notes_at(&mut self, offset: usize, dbeat: f64) {
+        if dbeat <= 0.0 || !dbeat.is_finite() {
+            return;
+        }
+        for slot_index in 0..MAX_ACTIVE {
+            if self.active[slot_index].active {
+                self.active[slot_index].remaining_beats -= dbeat;
+                if self.active[slot_index].remaining_beats <= 1e-12 {
+                    let note = self.active[slot_index].note;
+                    if self.push_event_at(offset, EventKind::NoteOff { channel: 0, note }) {
+                        self.active[slot_index].active = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Composable block processor supporting optional external `phase` scrub
+    /// (`0..1` over the clip cycle) and `trigger` restart CV inputs.
+    pub fn process_block_ext(
+        &mut self,
+        frames: usize,
+        span: TransportSpan,
+        phase_in: Option<&[f32]>,
+        trigger_in: Option<&[f32]>,
+        mut phase_out: Option<&mut [f32]>,
+    ) {
+        if phase_in.is_none() && trigger_in.is_none() {
+            self.process_block_with_span(frames, span, phase_out);
+            return;
+        }
+        if frames == 0 {
+            return;
+        }
+        let len = self.cycle_length();
+        if !self.play {
+            if self.was_playing {
+                self.release_all_active_at(0);
+            }
+            self.was_playing = false;
+            self.ext_has_last = false;
+            if let Some(p) = phase_out.as_deref_mut() {
+                let n = frames.min(p.len());
+                p[..n].fill(0.0);
+            }
+            return;
+        }
+        if let Some(ph_in) = phase_in {
+            self.was_playing = true;
+            for i in 0..frames {
+                let raw = ph_in
+                    .get(i)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let norm = raw.rem_euclid(1.0);
+                let cur_beat = f64::from(norm) * len;
+                if !self.ext_has_last {
+                    self.ext_has_last = true;
+                    self.ext_last_beat = cur_beat;
+                    self.trigger_onsets_at(i, cur_beat, cur_beat, true, len);
+                } else {
+                    let prev_beat = self.ext_last_beat;
+                    if cur_beat + 1e-9 < prev_beat {
+                        // Phase wrapped forward across 1.0 -> 0.0 or scrubbed backward.
+                        let d_wrap = (len - prev_beat) + cur_beat;
+                        if d_wrap < len * 0.5 {
+                            self.tick_active_notes_at(i, d_wrap);
+                            self.trigger_onsets_at(i, prev_beat, len, false, len);
+                            self.trigger_onsets_at(i, 0.0, cur_beat, true, len);
+                        } else {
+                            self.release_all_active_at(i);
+                            self.trigger_onsets_at(i, cur_beat, cur_beat, true, len);
+                        }
+                    } else {
+                        let dbeat = (cur_beat - prev_beat).max(0.0);
+                        self.tick_active_notes_at(i, dbeat);
+                        self.trigger_onsets_at(i, prev_beat, cur_beat, false, len);
+                    }
+                    self.ext_last_beat = cur_beat;
+                }
+                if let Some(p) = phase_out.as_deref_mut()
+                    && i < p.len()
+                {
+                    p[i] = norm;
+                }
+            }
+            return;
+        }
+
+        // Trigger-restartable playback: rising edge on `trigger` restarts at beat 0.
+        let mut restart_at: Option<usize> = None;
+        if let Some(trig) = trigger_in {
+            for (i, &sample) in trig.iter().enumerate().take(frames) {
+                let t = if sample.is_finite() { sample } else { 0.0 };
+                if t > 0.5 && self.prev_trigger <= 0.5 && restart_at.is_none() {
+                    restart_at = Some(i);
+                }
+                self.prev_trigger = t;
+            }
+        }
+        if let Some(offset) = restart_at {
+            self.release_all_active_at(offset);
+            self.origin = if span.valid && span.start_ppq.is_finite() {
+                span.ppq_at_frame(offset, frames)
+            } else {
+                self.span_end_ppq
+            };
+            self.span_has_last = false;
+            self.span_end_ppq = self.origin;
+        }
+        self.process_block_with_span(frames, span, phase_out);
     }
 
     // Also used by the Blood target, whose transport carries one tempo

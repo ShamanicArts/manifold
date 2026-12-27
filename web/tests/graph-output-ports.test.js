@@ -13,12 +13,12 @@ test('authored LFO port identity survives browser project capture and validation
   const signal = setConnection(fixture.signal, 8, 1, 9, 1);
   assert.deepEqual(signal.connections.find(edge => edge.to === 8 && edge.inputPort === 1),
     { from: 9, outputPort: 1, to: 8, inputPort: 1 });
-  assert.deepEqual(NODE_TYPES.lfo.outputNames, ['out', 'inv', 'uni']);
+  assert.deepEqual(NODE_TYPES.lfo.outputNames, ['out', 'inv', 'uni', 'phase']);
   assert.deepEqual(parseGraphBundle({ ...fixture, signal }).signal.connections, signal.connections);
   const byTarget = (a, b) => a.to - b.to || a.inputPort - b.inputPort;
   assert.deepEqual(parseGraphBundle(invertedFixture).signal.connections.toSorted(byTarget),
     signal.connections.toSorted(byTarget));
-  assert.throws(() => setConnection(signal, 8, 1, 9, 3), /Graph port types/);
+  assert.throws(() => setConnection(signal, 8, 1, 9, 4), /Graph port types/);
 });
 
 test('all browser node types use generated Rust port descriptors and core/pack Wasm modules', async () => {

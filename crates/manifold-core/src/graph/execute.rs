@@ -1246,14 +1246,21 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let was_idle = envelope.is_idle();
                 let from_left = source(0, 0);
                 let from_right = source(0, 1);
-                let (level_left, level_right) =
-                    current.additional_outputs[0].split_at_mut(max_frames);
+                let (level_out, rest) = current.additional_outputs.split_at_mut(1);
+                let (eoa_out, eoc_out) = rest.split_at_mut(1);
+                let (level_left, level_right) = level_out[0].split_at_mut(max_frames);
+                let (eoa_left, eoa_right) = eoa_out[0].split_at_mut(max_frames);
+                let (eoc_left, eoc_right) = eoc_out[0].split_at_mut(max_frames);
                 for frame in 0..frames {
-                    let level = envelope.process_sample();
+                    let (level, eoa, eoc) = envelope.process_sample_with_triggers();
                     left[frame] = from_left[frame] * level;
                     right[frame] = from_right[frame] * level;
                     level_left[frame] = level;
                     level_right[frame] = level;
+                    eoa_left[frame] = eoa;
+                    eoa_right[frame] = eoa;
+                    eoc_left[frame] = eoc;
+                    eoc_right[frame] = eoc;
                 }
                 if span.idle_sleep && was_idle != envelope.is_idle() {
                     (*span.demand_dirty).store(true, Ordering::Relaxed);
@@ -1263,14 +1270,21 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 let from_left = source(0, 0);
                 let from_right = source(0, 1);
                 let trig = source(1, 0);
-                let (level_left, level_right) =
-                    current.additional_outputs[0].split_at_mut(max_frames);
+                let (level_out, rest) = current.additional_outputs.split_at_mut(1);
+                let (eoa_out, eoc_out) = rest.split_at_mut(1);
+                let (level_left, level_right) = level_out[0].split_at_mut(max_frames);
+                let (eoa_left, eoa_right) = eoa_out[0].split_at_mut(max_frames);
+                let (eoc_left, eoc_right) = eoc_out[0].split_at_mut(max_frames);
                 for frame in 0..frames {
-                    let level = envelope.step(trig[frame]);
+                    let (level, eoa, eoc) = envelope.step_with_triggers(trig[frame]);
                     left[frame] = from_left[frame] * level;
                     right[frame] = from_right[frame] * level;
                     level_left[frame] = level;
                     level_right[frame] = level;
+                    eoa_left[frame] = eoa;
+                    eoa_right[frame] = eoa;
+                    eoc_left[frame] = eoc;
+                    eoc_right[frame] = eoc;
                 }
             }
             Kernel::DcBlocker(blocker) => {
@@ -1334,17 +1348,21 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 {
                     lfo.apply_host_transport(span.transport);
                 }
-                let (inverted, unipolar) = current.additional_outputs.split_at_mut(1);
+                let (inverted, rest) = current.additional_outputs.split_at_mut(1);
+                let (unipolar, phase_out) = rest.split_at_mut(1);
                 let (inv_left, inv_right) = inverted[0].split_at_mut(max_frames);
                 let (uni_left, uni_right) = unipolar[0].split_at_mut(max_frames);
+                let (ph_left, ph_right) = phase_out[0].split_at_mut(max_frames);
                 for frame in 0..frames {
-                    let value = lfo.process_sample();
+                    let (value, phase) = lfo.process_sample_with_phase();
                     left[frame] = value;
                     right[frame] = value;
                     inv_left[frame] = -value;
                     inv_right[frame] = -value;
                     uni_left[frame] = (value + 1.0) * 0.5;
                     uni_right[frame] = uni_left[frame];
+                    ph_left[frame] = phase;
+                    ph_right[frame] = phase;
                 }
             }
             Kernel::ModulatedGain {
@@ -1424,7 +1442,11 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 }
                 let mut input_left = [silence_slice; MAX_CUSTOM_PORTS];
                 let mut input_right = [silence_slice; MAX_CUSTOM_PORTS];
+                let mut input_connected_mask = 0u32;
                 for port in 0..in_count {
+                    if current.sources[port].is_some() {
+                        input_connected_mask |= 1u32 << port;
+                    }
                     let sig = input_signals[port];
                     if sig == SignalKind::Partials {
                         input_left[port] = current.sources[port]
@@ -1526,6 +1548,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         right,
                         &mut current.additional_outputs,
                     )
+                    .with_input_connected_mask(input_connected_mask)
                     .with_transport(span.transport)
                     .with_transport_span(span.transport_span)
                     .with_quality_tier(span.quality_tier);

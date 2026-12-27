@@ -90,6 +90,13 @@ export const ADDITIONAL_NODES = {
       },
       { id: 3, label: 'Feedback' },
       { id: 4, label: 'Stereo spread' },
+      { id: 5, label: 'Tempo sync', choices: ['Free', 'Sync'], discrete: true },
+      {
+        id: 6,
+        label: 'Division',
+        choices: ['4/1', '2/1', '1/1', '1/2', '1/4', '1/8', '1/8d', '1/16', '1/16t'],
+        discrete: true,
+      },
     ],
   },
   chorus: {
@@ -108,6 +115,13 @@ export const ADDITIONAL_NODES = {
         discrete: true,
       },
       { id: 6, label: 'Dry / wet' },
+      { id: 7, label: 'Tempo sync', choices: ['Free', 'Sync'], discrete: true },
+      {
+        id: 8,
+        label: 'Division',
+        choices: ['4/1', '2/1', '1/1', '1/2', '1/4', '1/8', '1/8d', '1/16', '1/16t'],
+        discrete: true,
+      },
     ],
   },
   reverb: {
@@ -223,6 +237,13 @@ export const ADDITIONAL_NODES = {
       { id: 5, label: 'Pattern mask', discrete: true },
       { id: 6, label: 'Tempo' },
       { id: 7, label: 'Wet mix' },
+      { id: 8, label: 'Tempo sync', choices: ['Free', 'Sync'], discrete: true },
+      {
+        id: 9,
+        label: 'Trigger mode',
+        choices: ['Auto', 'Internal', 'External'],
+        discrete: true,
+      },
     ],
   },
   'pitch-shifter': {
@@ -318,6 +339,8 @@ export const ADDITIONAL_NODES = {
         choiceValues: [1, 2, 3],
         discrete: true,
       },
+      { id: 3, label: 'Scale mask', discrete: true },
+      { id: 4, label: 'Enabled', choices: ['Bypass', 'Active'], discrete: true },
     ],
   },
   'midi-velocity-mapper': {
@@ -1115,6 +1138,7 @@ export const ADDITIONAL_NODES = {
       { id: 10, label: 'Division', choices: ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'] },
       { id: 11, label: 'Tempo', unit: 'BPM' },
       { id: 12, label: 'Seed', discrete: true },
+      { id: 13, label: 'Clock', choices: ['Auto', 'Internal', 'External'], discrete: true },
     ],
   },
   'step-sequencer': {
@@ -1132,6 +1156,7 @@ export const ADDITIONAL_NODES = {
         label: 'Pattern',
         choices: ['Custom', 'BerlinSeq', 'Polyrhythm5', 'TechnoStab', 'AmbientPluck'],
       },
+      { id: 8, label: 'Clock', choices: ['Auto', 'Internal', 'External'], discrete: true },
     ],
   },
   'step-sequencer-v2': {
@@ -1149,6 +1174,7 @@ export const ADDITIONAL_NODES = {
         label: 'Pattern',
         choices: ['Custom', 'BerlinSeq', 'Polyrhythm5', 'TechnoStab', 'AmbientPluck'],
       },
+      { id: 8, label: 'Clock', choices: ['Auto', 'Internal', 'External'], discrete: true },
     ],
   },
   'event-counter': {
@@ -1210,6 +1236,8 @@ export const ADDITIONAL_NODES = {
       { id: 8, label: 'Tempo', unit: 'BPM' },
       { id: 9, label: 'Gate' },
       { id: 10, label: 'Pitch tap', choices: ['Fixed byte', 'Active width', 'Endpoints'] },
+      { id: 11, label: 'Clock', choices: ['Auto', 'Internal', 'External'], discrete: true },
+      { id: 12, label: 'Scale mask', discrete: true },
     ],
   },
   'chord-engine': {
@@ -1243,6 +1271,9 @@ export const ADDITIONAL_NODES = {
       { id: 4, label: 'Voice lead', choices: ['Off', 'On'] },
       { id: 5, label: 'Spread', unit: 'oct', discrete: true },
       { id: 6, label: 'Vel spread' },
+      { id: 7, label: 'Enabled', choices: ['Bypass', 'Active'], discrete: true },
+      { id: 8, label: 'Scale mask', discrete: true },
+      { id: 9, label: 'Strum', unit: 'ms' },
     ],
   },
   'markov-melody': {
@@ -1275,6 +1306,8 @@ export const ADDITIONAL_NODES = {
       { id: 7, label: 'Phrase', discrete: true },
       { id: 8, label: 'Division', choices: ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'] },
       { id: 9, label: 'Tempo', unit: 'BPM' },
+      { id: 10, label: 'Clock', choices: ['Auto', 'Internal', 'External'], discrete: true },
+      { id: 11, label: 'Scale mask', discrete: true },
     ],
   },
   'microtonal-mapper': {
@@ -1343,6 +1376,8 @@ export const ADDITIONAL_NODES = {
         choices: ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'],
       },
       { id: 2, label: 'Mode', choices: ['Semitones', 'Hz'] },
+      { id: 3, label: 'Scale mask', discrete: true },
+      { id: 4, label: 'Enabled', choices: ['Bypass', 'Active'], discrete: true },
     ],
   },
   'pitch-detector': {

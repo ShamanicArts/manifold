@@ -37,6 +37,7 @@ pub struct ChaosOsc {
     dc_r: f32,
     dc_x1: [f32; 2],
     dc_y1: [f32; 2],
+    prev_sync: f32,
 }
 
 #[inline]
@@ -75,6 +76,7 @@ impl ChaosOsc {
             dc_r: (-2.0 * PI * 8.0 / sr).exp(),
             dc_x1: [0.0; 2],
             dc_y1: [0.0; 2],
+            prev_sync: 0.0,
         }
     }
 
@@ -136,6 +138,7 @@ impl ChaosOsc {
         }
         self.dc_x1 = [0.0; 2];
         self.dc_y1 = [0.0; 2];
+        self.prev_sync = 0.0;
     }
 
     #[inline]
@@ -257,7 +260,17 @@ impl ChaosOsc {
         }
     }
 
-    pub fn process_planar(&mut self, output: [&mut [f32]; 2], mut cv_out: Option<&mut [f32]>) {
+    pub fn process_planar(&mut self, output: [&mut [f32]; 2], cv_out: Option<&mut [f32]>) {
+        self.process_planar_ext(None, None, output, cv_out);
+    }
+
+    pub fn process_planar_ext(
+        &mut self,
+        sync_cv: Option<&[f32]>,
+        excite_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+        mut cv_out: Option<&mut [f32]>,
+    ) {
         let frames = output[0]
             .len()
             .min(output[1].len())
@@ -270,6 +283,26 @@ impl ChaosOsc {
         let dc_r = self.dc_r;
 
         for i in 0..frames {
+            if let Some(sync) = sync_cv
+                && i < sync.len()
+            {
+                let s = if sync[i].is_finite() { sync[i] } else { 0.0 };
+                if s > 0.5 && self.prev_sync <= 0.5 {
+                    self.reset();
+                }
+                self.prev_sync = s;
+            }
+            if let Some(exc) = excite_cv
+                && i < exc.len()
+                && exc[i].is_finite()
+            {
+                let e = exc[i].clamp(-1.0, 1.0);
+                if self.mode < 3 {
+                    self.x = (self.x + e * 0.05).clamp(-60.0, 60.0);
+                } else {
+                    self.phase_a = (self.phase_a + e * 0.002).rem_euclid(1.0);
+                }
+            }
             let (sx, sy, sz) = self.step_attractor(sr);
             let mono = 0.5 * (sx + sy);
             let mut l = (mono + (sx - mono) * spread) * lvl;

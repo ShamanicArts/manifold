@@ -547,10 +547,15 @@ pub fn mseg_factory() -> MsegFactory {
 struct BowedStringNode(crate::bowed_string::BowedString);
 impl CustomNode for BowedStringNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let exciter = ctx.connected_input_audio(1);
+        let gate = ctx.connected_input_control(2);
+        let pitch_hz = ctx.connected_input_control(3);
+        let pressure = ctx.connected_input_control(4);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(output);
+        self.0
+            .process_planar_ext(exciter, gate, pitch_hz, pressure, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -600,7 +605,13 @@ pub fn bowed_string_factory() -> BowedStringFactory {
         type_id: "manifold/bowed-string".into(),
         display_name: "Bowed String".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::midi("midi")],
+        inputs: vec![
+            CustomPortSpec::midi("midi"),
+            CustomPortSpec::audio("exciter"),
+            CustomPortSpec::control("gate"),
+            CustomPortSpec::control("pitchHz"),
+            CustomPortSpec::control("pressure"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "freqHz", 32.0, 4_200.0, 220.0, false),
@@ -619,10 +630,14 @@ pub fn bowed_string_factory() -> BowedStringFactory {
 struct HammerBankNode(crate::hammer_bank::HammerBank);
 impl CustomNode for HammerBankNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let exciter = ctx.connected_input_audio(1);
+        let trigger = ctx.connected_input_control(2);
+        let pitch_note = ctx.connected_input_control(3);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(output);
+        self.0
+            .process_planar_ext(exciter, trigger, pitch_note, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -678,7 +693,12 @@ pub fn hammer_bank_factory() -> HammerBankFactory {
         type_id: "manifold/hammer-bank".into(),
         display_name: "Hammer Bank".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::midi("midi")],
+        inputs: vec![
+            CustomPortSpec::midi("midi"),
+            CustomPortSpec::audio("exciter"),
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("pitchNote"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: crate::hammer_bank::PARAMETERS
             .iter()
@@ -766,10 +786,14 @@ pub fn vented_reed_factory() -> VentedReedFactory {
 struct MembraneDrumNode(crate::membrane_drum::MembraneDrum);
 impl CustomNode for MembraneDrumNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let exciter = ctx.connected_input_audio(1);
+        let trigger = ctx.connected_input_control(2);
+        let pitch_hz = ctx.connected_input_control(3);
         let Some(output) = ctx.output_audio(0) else {
             return;
         };
-        self.0.process_planar(output);
+        self.0
+            .process_planar_ext(exciter, trigger, pitch_hz, output);
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
         self.0.set_parameter(id, value)
@@ -810,7 +834,12 @@ pub fn membrane_drum_factory() -> MembraneDrumFactory {
         type_id: "manifold/membrane-drum".into(),
         display_name: "Membrane Drum".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::midi("midi")],
+        inputs: vec![
+            CustomPortSpec::midi("midi"),
+            CustomPortSpec::audio("exciter"),
+            CustomPortSpec::control("trigger"),
+            CustomPortSpec::control("pitchHz"),
+        ],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
             param(0, "pitchHz", 30.0, 800.0, 110.0, false),
@@ -827,34 +856,41 @@ pub fn membrane_drum_factory() -> MembraneDrumFactory {
     })
 }
 
-struct ChaosOscNode(crate::chaos_osc::ChaosOsc);
+struct ChaosOscNode {
+    osc: crate::chaos_osc::ChaosOsc,
+    cv_buf: Vec<f32>,
+}
 impl CustomNode for ChaosOscNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
         let frames = ctx.frames();
-        let mut cv_buf = [0.0f32; 2048];
-        let has_cv = frames <= 2048 && ctx.output_count() > 1;
+        let sync = ctx.connected_input_control(0);
+        let excite = ctx.connected_input_control(1);
+        let has_cv = ctx.output_count() > 1;
+        let cv_slice = if has_cv {
+            self.cv_buf.get_mut(..frames)
+        } else {
+            None
+        };
         {
             let Some(output) = ctx.output_audio(0) else {
                 return;
             };
-            if has_cv {
-                self.0.process_planar(output, Some(&mut cv_buf[..frames]));
-            } else {
-                self.0.process_planar(output, None);
-            }
+            self.osc.process_planar_ext(sync, excite, output, cv_slice);
         }
-        if has_cv && let Some(cv) = ctx.output_control(1) {
-            cv.copy_from_slice(&cv_buf[..frames]);
+        if has_cv && let (Some(dst), Some(src)) = (ctx.output_control(1), self.cv_buf.get(..frames))
+        {
+            let n = dst.len().min(src.len());
+            dst[..n].copy_from_slice(&src[..n]);
         }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.osc.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.osc.target_parameter(id)
     }
     fn reset(&mut self) {
-        self.0.reset();
+        self.osc.reset();
     }
     fn tail_samples(&self) -> Option<u32> {
         None
@@ -870,9 +906,12 @@ impl CustomNodeFactory for ChaosOscFactory {
         &self,
         _config: &CustomNodeConfig,
         sr: f32,
-        _max_frames: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(ChaosOscNode(crate::chaos_osc::ChaosOsc::new(sr))))
+        Ok(Box::new(ChaosOscNode {
+            osc: crate::chaos_osc::ChaosOsc::new(sr),
+            cv_buf: vec![0.0; max_frames],
+        }))
     }
 }
 
@@ -881,7 +920,10 @@ pub fn chaos_osc_factory() -> ChaosOscFactory {
         type_id: "manifold/chaos-osc".into(),
         display_name: "Chaos Oscillator".into(),
         version: "0.1.0".into(),
-        inputs: vec![],
+        inputs: vec![
+            CustomPortSpec::control("sync"),
+            CustomPortSpec::control("excite"),
+        ],
         outputs: vec![CustomPortSpec::audio("out"), CustomPortSpec::control("cv")],
         parameters: vec![
             param(0, "mode", 0.0, 3.0, 0.0, true),
@@ -893,22 +935,43 @@ pub fn chaos_osc_factory() -> ChaosOscFactory {
     })
 }
 
-struct CvQuantizerNode(crate::cv_quantizer::CvQuantizer);
+struct CvQuantizerNode {
+    quant: crate::cv_quantizer::CvQuantizer,
+    out_buf: Vec<f32>,
+    changed_buf: Vec<f32>,
+}
 impl CustomNode for CvQuantizerNode {
     fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+        let frames = ctx.frames();
         let input = ctx.input_control(0);
-        let Some(output) = ctx.output_control(0) else {
-            return;
+        let trigger = ctx.connected_input_control(1);
+        let need_changed = ctx.output_count() > 1;
+        let n = frames.min(self.out_buf.len());
+        let ch = if need_changed {
+            self.changed_buf.get_mut(..n)
+        } else {
+            None
         };
-        self.0.process_block(input, output);
+        self.quant
+            .process_block_ext(input, trigger, &mut self.out_buf[..n], ch);
+        if let Some(output) = ctx.output_control(0) {
+            let k = n.min(output.len());
+            output[..k].copy_from_slice(&self.out_buf[..k]);
+        }
+        if let Some(changed) = ctx.output_control(1) {
+            let k = n.min(changed.len());
+            changed[..k].copy_from_slice(&self.changed_buf[..k]);
+        }
     }
     fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        self.0.set_parameter(id, value)
+        self.quant.set_parameter(id, value)
     }
     fn parameter_target(&self, id: u32) -> Option<f32> {
-        self.0.target_parameter(id)
+        self.quant.target_parameter(id)
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.quant.reset();
+    }
 }
 
 pub struct CvQuantizerFactory(CustomNodeSpec);
@@ -920,11 +983,13 @@ impl CustomNodeFactory for CvQuantizerFactory {
         &self,
         _config: &CustomNodeConfig,
         _sr: f32,
-        _max_frames: usize,
+        max_frames: usize,
     ) -> Result<Box<dyn CustomNode>, GraphError> {
-        Ok(Box::new(CvQuantizerNode(
-            crate::cv_quantizer::CvQuantizer::new(crate::cv_quantizer::DEFAULTS),
-        )))
+        Ok(Box::new(CvQuantizerNode {
+            quant: crate::cv_quantizer::CvQuantizer::new(crate::cv_quantizer::DEFAULTS),
+            out_buf: vec![0.0; max_frames],
+            changed_buf: vec![0.0; max_frames],
+        }))
     }
 }
 
@@ -933,12 +998,28 @@ pub fn cv_quantizer_factory() -> CvQuantizerFactory {
         type_id: "manifold/cv-quantizer".into(),
         display_name: "CV Scale Quantizer".into(),
         version: "0.1.0".into(),
-        inputs: vec![CustomPortSpec::control("in")],
-        outputs: vec![CustomPortSpec::control("out")],
+        inputs: vec![
+            CustomPortSpec::control("in"),
+            CustomPortSpec::control("trigger"),
+        ],
+        outputs: vec![
+            CustomPortSpec::control("out"),
+            CustomPortSpec::control("changed"),
+        ],
         parameters: vec![
             param(0, "scale", 0.0_f32, 8.0_f32, 2.0_f32, true),
             param(1, "root", 0.0_f32, 11.0_f32, 0.0_f32, true),
             param(2, "mode", 0.0_f32, 1.0_f32, 0.0_f32, true),
+            param_labeled(
+                3,
+                "scaleMask",
+                "Scale Mask",
+                0.0_f32,
+                4095.0_f32,
+                0.0_f32,
+                true,
+            ),
+            param_labeled(4, "enabled", "Enabled", 0.0_f32, 1.0_f32, 1.0_f32, true),
         ],
     })
 }

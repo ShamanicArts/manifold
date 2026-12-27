@@ -223,6 +223,7 @@ mod native_bridge {
         } else {
             unsafe { std::slice::from_raw_parts(in_ptrs, in_len) }
         };
+        let mut in_mask = 0u32;
         for port in 0..in_ports {
             let copy_len = match h.input_signal(handle, port) {
                 Some(manifold_core::graph::SignalKind::Partials) => {
@@ -238,6 +239,7 @@ mod native_bridge {
                 if src_addr == 0 {
                     continue;
                 }
+                in_mask |= 1u32 << port;
                 let dst = h.input_ptr(handle, port, ch);
                 if !dst.is_null() {
                     unsafe {
@@ -246,6 +248,7 @@ mod native_bridge {
                 }
             }
         }
+        h.set_input_mask(handle, in_mask);
         if h.process(handle, frames) != 1 {
             return;
         }
@@ -660,6 +663,9 @@ impl CustomNode for DynamicWasmNode {
 
         let mut in_ptrs = [0 as Addr; MAX_CUSTOM_PORTS * 2];
         for port in 0..in_ports {
+            if !ctx.is_input_connected(port) {
+                continue;
+            }
             match ctx.input_signal(port) {
                 Some(SignalKind::Audio) => {
                     if let Some([l, r]) = ctx.input_audio(port) {

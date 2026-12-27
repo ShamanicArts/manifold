@@ -253,11 +253,32 @@ export function validateTopology(signal) {
     for (const parameter of configuredWorkspaceType(node).parameters ?? []) {
       if (
         !parameterKeys.has(`${node.id}:${parameter.id}`) &&
-        !(node.type === 'sample-region' && parameter.id >= 9 && parameter.id <= 11) &&
+        !(node.type === 'sample-region' && parameter.id >= 9 && parameter.id <= 12) &&
+        !(node.type === 'wavetable-osc' && parameter.id >= 11 && parameter.id <= 15) &&
+        !(node.type === 'eq8' && parameter.id >= 42 && parameter.id <= 57) &&
+        !(node.type === 'gain-computer' && parameter.id === 7) &&
+        !(node.type === 'midi-clip' && parameter.id === 8) &&
         !(node.type === 'svf' && parameter.id === 3) &&
         !(node.type === 'modulated-svf' && parameter.id === 4) &&
-        !(node.type === 'lfo' && parameter.id >= 2 && parameter.id <= 5) &&
-        !(node.type === 'compressor' && parameter.id === 11)
+        !(node.type === 'lfo' && parameter.id >= 2 && parameter.id <= 6) &&
+        !(node.type === 'euclidean-seq' && parameter.id >= 12 && parameter.id <= 13) &&
+        !(
+          (node.type === 'step-sequencer' || node.type === 'step-sequencer-v2') &&
+          parameter.id === 8
+        ) &&
+        !(node.type === 'turing-machine' && parameter.id >= 10 && parameter.id <= 12) &&
+        !(node.type === 'markov-melody' && parameter.id >= 10 && parameter.id <= 11) &&
+        !(node.type === 'chord-engine' && parameter.id >= 7 && parameter.id <= 9) &&
+        !(node.type === 'midi-scale-quantizer' && parameter.id >= 3 && parameter.id <= 4) &&
+        !(node.type === 'cv-quantizer' && parameter.id >= 3 && parameter.id <= 4) &&
+        !(node.type === 'granulator' && parameter.id === 11) &&
+        !(node.type === 'stutter' && parameter.id >= 8 && parameter.id <= 9) &&
+        !(node.type === 'chorus' && parameter.id >= 7 && parameter.id <= 8) &&
+        !(node.type === 'phaser' && parameter.id >= 5 && parameter.id <= 6) &&
+        !(
+          node.type === 'compressor' &&
+          (parameter.id === 2 || parameter.id === 3 || parameter.id === 11)
+        )
       ) {
         throw new Error('Graph parameter missing.');
       }

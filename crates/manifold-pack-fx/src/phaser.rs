@@ -111,6 +111,10 @@ impl Chain {
     }
 }
 
+/// Beats per cycle for tempo-synced phaser LFO divisions:
+/// 0: 4/1, 1: 2/1, 2: 1/1, 3: 1/2, 4: 1/4, 5: 1/8, 6: 1/8d, 7: 1/16, 8: 1/16t.
+const DIVISION_BEATS: [f32; 9] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.75, 0.25, 1.0 / 6.0];
+
 pub struct Phaser {
     sample_rate: f32,
     target: [f32; 5],
@@ -119,6 +123,9 @@ pub struct Phaser {
     chains: [Chain; 2],
     phase: f32,
     gate: SleepGate,
+    tempo_sync: bool,
+    division: usize,
+    host_bpm: Option<f32>,
 }
 
 impl Phaser {
@@ -135,16 +142,54 @@ impl Phaser {
             chains: [Chain::new(sample_rate); 2],
             phase: 0.0,
             gate: SleepGate::new(),
+            tempo_sync: false,
+            division: 4,
+            host_bpm: None,
         }
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
-        self.target.get(id as usize).copied()
+        match id {
+            5 => Some(f32::from(self.tempo_sync)),
+            6 => Some(self.division as f32),
+            _ => self.target.get(id as usize).copied(),
+        }
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
-        set_value(&mut self.target, id, value)
+        if !value.is_finite() {
+            return false;
+        }
+        match id {
+            5 => {
+                self.tempo_sync = value >= 0.5;
+                true
+            }
+            6 => {
+                self.division = value.round().clamp(0.0, 8.0) as usize;
+                true
+            }
+            _ => set_value(&mut self.target, id, value),
+        }
+    }
+
+    pub fn apply_host_transport(&mut self, transport: manifold_node::TransportState) {
+        if transport.valid && transport.tempo_bpm.is_finite() && transport.tempo_bpm > 1.0 {
+            self.host_bpm = Some((transport.tempo_bpm as f32).clamp(20.0, 300.0));
+        } else {
+            self.host_bpm = None;
+        }
+    }
+
+    #[inline]
+    fn effective_rate_hz(&self, base_rate: f32) -> f32 {
+        if self.tempo_sync
+            && let Some(bpm) = self.host_bpm
+        {
+            return ((bpm / 60.0) / DIVISION_BEATS[self.division]).clamp(0.1, 10.0);
+        }
+        base_rate
     }
 
     pub fn reset(&mut self) {
@@ -165,18 +210,35 @@ impl Phaser {
         self.chains = previous.chains;
         self.phase = previous.phase;
         self.gate = previous.gate;
+        self.tempo_sync = previous.tempo_sync;
+        self.division = previous.division;
+        self.host_bpm = previous.host_bpm;
     }
 
     /// Allpass coefficient of one channel at LFO position `turn`.
     #[inline]
     fn coefficient(&self, turn: f32) -> f32 {
-        let octaves = fast_sin_unit(turn) * SWEEP_OCTAVES * self.current[1];
+        self.coefficient_from_lfo(fast_sin_unit(turn))
+    }
+
+    #[inline]
+    fn coefficient_from_lfo(&self, lfo: f32) -> f32 {
+        let octaves = lfo.clamp(-1.0, 1.0) * SWEEP_OCTAVES * self.current[1];
         let hz = (CENTRE_HZ * fast_exp2(octaves)).min(0.4 * self.sample_rate);
         let g = fast_tan(std::f32::consts::PI * hz / self.sample_rate);
         (g - 1.0) / (g + 1.0)
     }
 
     pub fn process_planar(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+        self.process_planar_with_cv(input, None, output);
+    }
+
+    pub fn process_planar_with_cv(
+        &mut self,
+        input: [&[f32]; 2],
+        mod_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
         let [mut out_l, mut out_r] = output;
         let frames = input[0]
             .len()
@@ -191,7 +253,7 @@ impl Phaser {
             out_l.fill(0.0);
             out_r.fill(0.0);
             self.current = self.target;
-            let turn = self.current[0] / self.sample_rate * frames as f32;
+            let turn = self.effective_rate_hz(self.current[0]) / self.sample_rate * frames as f32;
             self.phase = wrap_unit_f32(self.phase + turn);
             return;
         }
@@ -204,12 +266,26 @@ impl Phaser {
             for id in [0, 1, 3, 4] {
                 self.current[id] += (self.target[id] - self.current[id]) * amount;
             }
-            let turn = self.current[0] / self.sample_rate * count as f32;
+            let turn = self.effective_rate_hz(self.current[0]) / self.sample_rate * count as f32;
             self.phase = wrap_unit_f32(self.phase + turn);
             let spread = self.current[4] * (1.0 / 360.0);
             let feedback = self.current[3];
+            let ext_val = mod_cv
+                .and_then(|c| c.get(end - 1).copied())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(-1.0, 1.0));
             for (channel, output) in [&mut *out_l, &mut *out_r].into_iter().enumerate() {
-                let coefficient = self.coefficient(self.phase + spread * channel as f32);
+                let coefficient = if let Some(cv) = ext_val {
+                    let ch_cv = if channel == 1 {
+                        // Apply stereo spread as phase/inversion offset on right channel.
+                        cv * (1.0 - 2.0 * (spread * 2.0).min(1.0))
+                    } else {
+                        cv
+                    };
+                    self.coefficient_from_lfo(ch_cv)
+                } else {
+                    self.coefficient(self.phase + spread * channel as f32)
+                };
                 let input = &input[channel][start..end];
                 let output = &mut output[start..end];
                 let chain = &mut self.chains[channel];
@@ -251,7 +327,7 @@ mod tests {
         assert!(phaser.set_parameter(3, -0.75));
         phaser.process_planar([&input_l, &input_r], [&mut output_l, &mut output_r]);
         assert!(output_l.iter().all(|value| value.is_finite()));
-        assert!(!phaser.set_parameter(5, 0.0));
+        assert!(!phaser.set_parameter(7, 0.0));
     }
 
     /// Lowest and highest notch seen over one LFO cycle, from the response to

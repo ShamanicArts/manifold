@@ -325,6 +325,17 @@ impl BowedString {
     }
 
     pub fn process_planar(&mut self, output: [&mut [f32]; 2]) {
+        self.process_planar_ext(None, None, None, None, output);
+    }
+
+    pub fn process_planar_ext(
+        &mut self,
+        exciter: Option<[&[f32]; 2]>,
+        gate_cv: Option<&[f32]>,
+        pitch_hz_cv: Option<&[f32]>,
+        pressure_cv: Option<&[f32]>,
+        output: [&mut [f32]; 2],
+    ) {
         let frames = output[0].len();
         let [ol, or] = output;
         let sr = self.sample_rate;
@@ -336,23 +347,63 @@ impl BowedString {
         // Equivalent 1-pole bridge damping cutoff at 2x internal waveguide rate.
         let lp_b = (1.0 - lp_alpha_1x).sqrt();
         let lp_alpha = 1.0 - lp_b;
-        let target_gate = if self.midi_gate { self.midi_vel } else { 0.0 };
+        let midi_target_gate = if self.midi_gate { self.midi_vel } else { 0.0 };
         let sleep_threshold = (sr * 0.25) as usize;
 
-        if target_gate <= 1e-6 && self.gate_env <= 1e-6 && self.quiet_samples >= sleep_threshold {
+        if exciter.is_none()
+            && gate_cv.is_none()
+            && midi_target_gate <= 1e-6
+            && self.gate_env <= 1e-6
+            && self.quiet_samples >= sleep_threshold
+        {
             ol.fill(0.0);
             or.fill(0.0);
             return;
         }
 
         let mut block_peak = 0.0f32;
+        let mut max_target_gate = midi_target_gate;
         for i in 0..frames {
+            let cv_gate = gate_cv
+                .and_then(|g| g.get(i).copied())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let target_gate = midi_target_gate.max(cv_gate);
+            max_target_gate = max_target_gate.max(target_gate);
             let env_c = if target_gate > self.gate_env {
                 atk
             } else {
                 rel
             };
             self.gate_env += (target_gate - self.gate_env) * env_c;
+
+            let ext_in = exciter
+                .map(|[el, er]| {
+                    let l = el.get(i).copied().unwrap_or(0.0);
+                    let r = er.get(i).copied().unwrap_or(0.0);
+                    let m = 0.5 * (l + r);
+                    if m.is_finite() {
+                        m.clamp(-2.0, 2.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap_or(0.0);
+            if ext_in.abs() > 1e-5 {
+                self.quiet_samples = 0;
+            }
+
+            let base_freq = pitch_hz_cv
+                .and_then(|p| p.get(i).copied())
+                .filter(|v| v.is_finite() && *v > 20.0)
+                .map(|v| v.clamp(32.0, 4_200.0))
+                .unwrap_or(self.freq_hz);
+            let bow_force = pressure_cv
+                .and_then(|p| p.get(i).copied())
+                .filter(|v| v.is_finite())
+                .map(|v| (self.bow_force * (0.25 + v.clamp(0.0, 2.0))).clamp(0.5, 8.0))
+                .unwrap_or(self.bow_force);
 
             self.vib_phase += vib_inc;
             if self.vib_phase >= 2.0 * PI {
@@ -365,7 +416,7 @@ impl BowedString {
             } else {
                 1.0
             };
-            let f0 = (self.freq_hz * vib_mul).max(30.0);
+            let f0 = (base_freq * vib_mul).max(30.0);
             // The two delay lines and bridge lowpass form one round trip at 2x rate.
             // Compensate the filter phase in samples. Shortening the whole period
             // by a fixed fraction would transpose the fundamental in the bass.
@@ -395,7 +446,7 @@ impl BowedString {
 
                 let string_vel = nut_out + bridge_out;
                 let delta_v = bow_v - string_vel + rosin * self.gate_env;
-                let new_vel = delta_v * Self::bow_table(delta_v, self.bow_force);
+                let new_vel = delta_v * Self::bow_table(delta_v, bow_force) + ext_in * 0.25;
 
                 self.nut
                     .write_sample((bridge_out + new_vel).clamp(-2.0, 2.0));
@@ -435,7 +486,7 @@ impl BowedString {
         self.body_a.flush_denormals();
         self.body_b.flush_denormals();
         self.body_c.flush_denormals();
-        if target_gate <= 1e-6 && block_peak <= 1e-6 {
+        if max_target_gate <= 1e-6 && block_peak <= 1e-6 {
             self.quiet_samples = self.quiet_samples.saturating_add(frames);
             if self.quiet_samples >= sleep_threshold {
                 self.nut.reset();

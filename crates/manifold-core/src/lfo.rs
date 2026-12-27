@@ -14,6 +14,9 @@ pub struct Lfo {
     division: usize,
     tempo: f64,
     prev_reset: f32,
+    phase_offset: f64,
+    sh_value: f32,
+    rng: u32,
 }
 
 impl Lfo {
@@ -21,13 +24,26 @@ impl Lfo {
         Self {
             sample_rate: sample_rate as f64,
             phase: 0.0,
-            waveform,
+            waveform: waveform.min(5),
             rate: rate.clamp(0.05, 20.0) as f64,
             sync: false,
             division: 4, // 1/4 note
             tempo: 120.0,
             prev_reset: 0.0,
+            phase_offset: 0.0,
+            sh_value: 0.0,
+            rng: 0x9E37_79B9,
         }
+    }
+
+    #[inline]
+    fn next_sh(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -35,7 +51,7 @@ impl Lfo {
             return false;
         }
         match id {
-            0 => self.waveform = value.round().clamp(0.0, 2.0) as u32,
+            0 => self.waveform = value.round().clamp(0.0, 5.0) as u32,
             1 => self.rate = value.clamp(0.05, 20.0) as f64,
             2 => self.sync = value >= 0.5,
             3 => self.division = value.round().clamp(0.0, 8.0) as usize,
@@ -46,6 +62,7 @@ impl Lfo {
                 }
                 self.prev_reset = if value >= 0.5 { 1.0 } else { 0.0 };
             }
+            6 => self.phase_offset = (value.clamp(0.0, 1.0)) as f64,
             _ => return false,
         }
         true
@@ -54,6 +71,8 @@ impl Lfo {
     pub fn reset(&mut self) {
         self.phase = 0.0;
         self.prev_reset = 0.0;
+        self.sh_value = 0.0;
+        self.rng = 0x9E37_79B9;
     }
 
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
@@ -64,6 +83,7 @@ impl Lfo {
             3 => Some(self.division as f32),
             4 => Some(self.tempo as f32),
             5 => Some(self.prev_reset),
+            6 => Some(self.phase_offset as f32),
             _ => None,
         }
     }
@@ -74,6 +94,8 @@ impl Lfo {
         }
         self.phase = previous.phase;
         self.prev_reset = previous.prev_reset;
+        self.sh_value = previous.sh_value;
+        self.rng = previous.rng;
         true
     }
 
@@ -121,30 +143,40 @@ impl Lfo {
     }
 
     pub fn process_sample(&mut self) -> f32 {
+        self.process_sample_with_phase().0
+    }
+
+    /// Evaluate one sample and return `(bipolar_value, raw_phase_0_to_1)`.
+    pub fn process_sample_with_phase(&mut self) -> (f32, f32) {
+        let p = (self.phase + self.phase_offset).rem_euclid(1.0);
         let value = match self.waveform {
             1 => {
-                if self.phase < 0.25 {
-                    self.phase * 4.0
-                } else if self.phase < 0.75 {
-                    2.0 - self.phase * 4.0
+                if p < 0.25 {
+                    p * 4.0
+                } else if p < 0.75 {
+                    2.0 - p * 4.0
                 } else {
-                    self.phase * 4.0 - 4.0
+                    p * 4.0 - 4.0
                 }
             }
             2 => {
-                if self.phase < 0.5 {
+                if p < 0.5 {
                     1.0
                 } else {
                     -1.0
                 }
             }
-            _ => (std::f64::consts::TAU * self.phase).sin(),
+            3 => p * 2.0 - 1.0, // Saw Up (ramp)
+            4 => 1.0 - p * 2.0, // Saw Down
+            5 => f64::from(self.sh_value),
+            _ => (std::f64::consts::TAU * p).sin(),
         } as f32;
         self.phase += self.effective_rate() / self.sample_rate;
         if self.phase >= 1.0 {
             self.phase -= self.phase.floor();
+            self.sh_value = self.next_sh();
         }
-        value
+        (value, p as f32)
     }
 }
 

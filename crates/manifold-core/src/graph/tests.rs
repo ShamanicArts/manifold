@@ -579,7 +579,7 @@ fn lfo_output_ports_render_distinct_cv_and_reject_invalid_routes() {
             rate: 5.0
         }
         .output_port_count(),
-        3
+        4
     );
     assert_eq!(
         NodeKind::Lfo {
@@ -590,8 +590,16 @@ fn lfo_output_ports_render_distinct_cv_and_reject_invalid_routes() {
         Some(SignalKind::Control)
     );
     assert_eq!(
-        description(3).compile(1_000.0, 16).err(),
-        Some(GraphError::InvalidOutputPort(2, 3))
+        NodeKind::Lfo {
+            waveform: 0,
+            rate: 5.0
+        }
+        .output_port_signal(3),
+        Some(SignalKind::Control)
+    );
+    assert_eq!(
+        description(4).compile(1_000.0, 16).err(),
+        Some(GraphError::InvalidOutputPort(2, 4))
     );
 
     let input = [1.0; 16];
@@ -609,8 +617,8 @@ fn lfo_output_ports_render_distinct_cv_and_reject_invalid_routes() {
 
     let mut patchable = description(0).compile_patchable(1_000.0, 16).unwrap();
     assert_eq!(
-        patchable.set_route_from(3, 1, Some((2, 3))),
-        Err(GraphError::InvalidOutputPort(2, 3))
+        patchable.set_route_from(3, 1, Some((2, 4))),
+        Err(GraphError::InvalidOutputPort(2, 4))
     );
     assert!(patchable.set_route_from(3, 1, Some((2, 1))).is_ok());
     assert_eq!(process(&mut patchable, &input, &input)[0], b);
