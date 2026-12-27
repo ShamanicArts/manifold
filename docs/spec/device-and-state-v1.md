@@ -27,6 +27,12 @@ This specification enforces a clean **four-layer boundary**:
 
 **Core principle:** Manifold defines **Layer 1** strictly and provides **zero-opinion, rock-solid defaults** for Layer 2 so DAWs and plug-in developers can either adopt Manifold's defaults out of the box or plug in their own preset database without fighting the engine.
 
+### 1.1 Package-Root Import-Graph Boundary (`@shamanicarts/manifold`)
+To ensure downstream consumers and AI agents cannot accidentally import unsettled experiments as Core, the JS/TS package surface aligns directly with the layer boundaries:
+- **`@shamanicarts/manifold` (root):** Stable Layer 1 Core DSL, graph/device contract, and canonical state/asset primitives only.
+- **Explicit subpaths (`/browser`, `/ui`, `/morph`, `/analysis`, future `/client`):** Opt-in Layer 2/3 Happy Defaults (browser players, 28-theme UI kit, Voronoi/patch morph helpers, offline analysis workers).
+- **`@shamanicarts/manifold/experimental/*`:** Unsettled/incubating prototypes (such as legacy `preset-v2` prior to `device-and-state-v1` graduation). Experimental exports are kept out of root `index.js` and carry explicit `@experimental` notices until promoted with a signed-off spec and migration note.
+
 ---
 
 ## 2. Container Format — Option A: Store-Only Canonical ZIP (`method 0`)
@@ -42,8 +48,8 @@ A portable **Manifold Device Container** (`.mfdevice` or `.manifold.zip`) and an
    - UTF-8 POSIX forward-slash paths only (`/`), no leading `/`, no `..` segments, no NUL bytes, no duplicate entry names, no Windows drive prefixes (`C:`), max path length `256` bytes.
    - Entry order in Central Directory MUST be lexicographically sorted by UTF-8 byte order for deterministic hashing and reproducible builds.
 3. **Strict size & entry-count caps:**
-   - Default reader limits (configurable by host): `MAX_ENTRIES = 4096`, `MAX_MANIFEST_BYTES = 1 MiB`, `MAX_GRAPH_BYTES = 8 MiB`, `MAX_ASSET_BYTES = 64 MiB`, `MAX_CONTAINER_BYTES = 256 MiB`.
-   - Readers MUST validate sizes before allocating and allocate lazily (`<= 64 KiB` initial capacity on streaming reads).
+   - Default reader limits (configurable by host): `MAX_ENTRIES = 4096`, `MAX_MANIFEST_BYTES = 1 MiB`, `MAX_GRAPH_BYTES = 8 MiB`, `MAX_ASSET_BYTES = 256 MiB` (aligned with `MAX_RESOURCE_STAGING_FLOATS` in §4), `MAX_CONTAINER_BYTES = 512 MiB`.
+   - Readers MUST validate sizes before allocating and allocate lazily (`<= 64 KiB` initial capacity on streaming reads). Long-form multi-track audio beyond `MAX_RESOURCE_STAGING_FLOATS` SHOULD use streamed WAV/PCM24 entries inside the `method 0` container rather than a single monolithic `MFR1` frame.
 
 ### Why Not Deflate / Zstd / Tar / Custom Binary?
 - **Deflate/Zstd ZIP:** Adds zip-bomb DoS surface, prevents direct byte-offset `mmap` for streamed PCM, and adds compression crates/JS polyfills. (PCM and float32 wavetables compress poorly anyway; compressed audio assets like FLAC/Opus can live inside a `method 0` entry if a host wants audio compression.)
@@ -152,10 +158,29 @@ A `StateSnapshot` captures **only the mutable runtime state** of a `DeviceContai
       "asset": {
         "scheme": "sha256",
         "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "kind": 2,
+        "kind": 7,
         "byteLength": 16448,
         "hint": "factory/wavetables/analog-saw.mfr1"
       }
+    },
+    {
+      "target": { "scope": "graph", "slot": 0 },
+      "asset": {
+        "scheme": "sha256",
+        "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "kind": 13,
+        "byteLength": 4120,
+        "hint": "session/morph-bank.mfr1"
+      }
+    }
+  ],
+  "retainedAssets": [
+    {
+      "scheme": "sha256",
+      "digest": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "kind": 1,
+      "byteLength": 384028,
+      "hint": "session/takes/unmounted-site-take.mfr1"
     }
   ],
   "extensions": {}
@@ -164,14 +189,22 @@ A `StateSnapshot` captures **only the mutable runtime state** of a `DeviceContai
 
 #### Key Rules for `StateSnapshot`
 1. **Strict target addressing (eliminating `#` vs `:` drift):**
-   - Resource targets MUST be structured objects `{ "nodeKey": "<string>", "slot": <u32> }` (or `{ "nodeId": <u32>, "slot": <u32> }` for numeric graphs), NEVER ad-hoc string concatenation like `osc:3` vs `osc#3`.
-   - Exact `nodeKey` match is required by default; fan-out across voice clones uses explicit `{ "controlGroup": "<prefix>", "slot": <u32> }` rather than implicit prefix guessing.
-2. **Forward-compatibility & unknown-key preservation:**
+   - Resource targets MUST be structured objects:
+     - `{ "nodeKey": "<string>", "slot": <u32> }` for named graph nodes,
+     - `{ "nodeId": <u32>, "slot": <u32> }` for numeric graphs,
+     - `{ "scope": "graph", "slot": <u32> }` (mapping to graph-level `NodeId(0)`) for graph-wide resources such as `MORPH_BANK` (`kind: 13`), keeping morph/site persistence cleanly inside the generic `resources` array without leaking `"morphSites"` into Layer 1,
+     - `{ "controlGroup": "<prefix>", "slot": <u32> }` for explicit voice-clone fan-out rather than implicit prefix guessing.
+   - NEVER use ad-hoc string concatenation like `osc:3` vs `osc#3`. Exact `nodeKey` match is required by default.
+2. **Authoritative asset liveness root (`retainedAssets`):**
+   - `resources[].asset` binds assets that are actively loaded into live graph/node slots.
+   - Optional top-level `retainedAssets: [AssetRef]` declares additional assets referenced inside plugin-private `extensions` (e.g., unmounted Voronoi Field sites, alternate takes, or unused material layers).
+   - DAW Collect & Save, portable archive bundlers, and asset garbage collectors MUST treat the union `resources[].asset ∪ retainedAssets[]` as the **authoritative liveness root**, keeping extension-owned assets alive and relocatable without ever parsing plugin-private `extensions`.
+3. **Forward-compatibility & unknown-key preservation:**
    - Every schema object carries an explicit `"extensions": { "<reverse-dns-namespace>": ... }` bag for host/DAW/tool metadata (Layer 2 tags, DAW color, favorite star, morph coordinates).
    - Readers MUST preserve unknown `"extensions"` keys losslessly on round-trip and MUST NOT reject higher minor metadata fields inside `"extensions"`.
    - Breaking structural changes increment `schemaVersion` (integer). Unknown top-level keys outside `"extensions"` produce a structured diagnostic warning (in lenient studio mode) or explicit typed refusal error with key path (in strict validation mode) — never an opaque `Invalid("keys")`.
-3. **Atomic validation before mutation:**
-   - A `StateSnapshot` is parsed, schema-validated, finite-checked (rejecting `NaN`/`Infinity`), and have all `AssetRef`s resolved **completely off the audio thread** before staging a swap.
+4. **Atomic validation before mutation:**
+   - A `StateSnapshot` is parsed, schema-validated, finite-checked (rejecting `NaN`/`Infinity`), and have all required `AssetRef`s resolved **completely off the audio thread** before staging a swap.
 
 ---
 
@@ -185,9 +218,9 @@ To eliminate JS ↔ Rust dialect drift (`FNV-1a` vs `SHA-256`, `dataF32Base64` v
 | `0` | `4` | `magic` | ASCII `b"MFR1"` (`0x4D 0x46 0x52 0x31`) |
 | `4` | `2` | `version` | `u16 LE = 1` |
 | `6` | `2` | `flags` | `u16 LE = 0` (reserved; non-zero refused in v1) |
-| `8` | `4` | `resource_kind` | `u32 LE` (`manifold_node::resource::*`, e.g. `1 = STEREO_PCM`, `2 = PARTIAL_SET`, `5 = PEAKS`, `6 = TAP_TABLE`, `7 = WAVETABLE`, `8 = MORPH_BANK`) |
+| `8` | `4` | `resource_kind` | `u32 LE` (`manifold_node::resource::*`: `1 = STEREO_PCM`, `2 = PARTIAL_SET`, `3 = TEMPORAL_FRAMES`, `4 = TEMPORAL_RAW_FRAMES`, `5 = PEAKS`, `6 = TAP_TABLE`, `7 = WAVETABLE`, `8 = MODAL_TABLE`, `9 = MSEG_POINTS`, `10 = OPAQUE_STATE`, `13 = MORPH_BANK`) |
 | `12` | `4` | `meta_len` | `u32 LE` count of `f32` metadata entries (`<= 256`) |
-| `16` | `4` | `data_len` | `u32 LE` count of `f32` payload samples (`<= 16_777_216`) |
+| `16` | `4` | `data_len` | `u32 LE` count of `f32` payload samples (`meta_len + data_len <= MAX_RESOURCE_STAGING_FLOATS = 57_601_024`, i.e. 10 min 48 kHz stereo + 1024 metadata floats; longer audio uses streamed WAV/PCM24 entries inside the `method 0` container) |
 | `20` | `4` | `reserved` | `u32 LE = 0` |
 | `24` | `4 * meta_len` | `meta` | IEEE-754 `f32 LE`, all finite, **`-0.0` canonicalized to `+0.0`** (`0x00000000`) |
 | `24 + 4*meta_len` | `4 * data_len` | `data` | IEEE-754 `f32 LE`, all finite, **`-0.0` canonicalized to `+0.0`** |
@@ -242,6 +275,7 @@ Before `device-and-state-v1` graduates from RFC/experimental to **stable**, the 
 3. `shared-asset-dedup.mfstate` — Two slots referencing the same `sha256` digest stored once in `assets/`.
 4. `extensions-roundtrip.mfstate.json` — Unknown reverse-DNS `extensions` preserved byte-for-byte through Rust load → save → JS load → save.
 5. `relocatable-tier3-asset.mfstate.json` — Missing from Tier 2, resolved via Tier 3 `AssetResolver` by `sha256`.
+6. `retained-extension-assets.mfstate` — Asset listed only in `retainedAssets` (referenced by plugin-private `extensions`) survives Collect & Save / portable bundle GC intact without the host parsing `extensions`.
 
 ### Mandatory Refusal Fixtures (Both JS & Rust MUST Reject With Matching Error Codes)
 1. `bad-zip-deflate.mfdevice` — Entry with `compression_method = 8` (refused: `UNSUPPORTED_COMPRESSION`).
@@ -269,3 +303,4 @@ Downstream adoption is gated on **all five** conditions being met:
 2. **State binding strictness:** For standalone exported plugins, confirm strict rejection of mismatched `deviceId` while generic Studio shells continue to allow cross-device inspection.
 3. **Missing-pack placeholders:** Confirm `OpenPolicy::Recoverable` pass-through `PlaceholderNode` behavior for DAW sessions opened on machines missing an optional pack.
 4. **File extensions:** Confirm `.mfdevice` (container) and `.mfstate` / `.mfstate.json` (state snapshot) — or prefer `.manifold` + `.mfpreset`?
+5. **Package-root export cleanup (§1.1):** Confirm moving experimental exports (`preset-v2`, etc.) out of root `@shamanicarts/manifold` into `@shamanicarts/manifold/experimental/*` (and keeping Layer 2/3 helpers on explicit subpaths) as a documented breaking change + upgrade note on the next minor/stabilization release.
