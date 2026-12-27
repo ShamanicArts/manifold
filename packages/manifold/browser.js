@@ -92,6 +92,79 @@ async function resumeContextSafely(
   }
 }
 
+/**
+ * Resume iOS Safari / mobile AudioContexts that transition to `interrupted` or `suspended`
+ * (phone calls, Siri, backgrounding, route changes): attempts an immediate `audio.resume()`
+ * on `interrupted` and arms one-shot `click`/`touchend`/`keydown` gesture recovery listeners
+ * until the context returns to `running` or is closed. Never throws or leaves an unhandled
+ * rejection. Returns a detach function that removes all listeners.
+ */
+export function attachAudioContextRecovery(audio, { onDiagnostic } = {}) {
+  if (typeof audio?.addEventListener !== 'function') return () => {};
+  let armed = false;
+  let detached = false;
+
+  const tryResume = () => {
+    if (detached || audio.state === 'running' || audio.state === 'closed') return;
+    try {
+      Promise.resolve(audio.resume())
+        .then(() => {
+          if (audio.state === 'running') disarm();
+        })
+        .catch((error) => emitDiagnostic(onDiagnostic, 'resume-error', error));
+    } catch (error) {
+      emitDiagnostic(onDiagnostic, 'resume-error', error);
+    }
+  };
+
+  const onGesture = () => {
+    if (detached || audio.state === 'running' || audio.state === 'closed') {
+      disarm();
+      return;
+    }
+    tryResume();
+  };
+
+  const arm = () => {
+    if (armed || detached || typeof globalThis.document === 'undefined') return;
+    armed = true;
+    for (const ev of ['click', 'touchend', 'keydown']) {
+      globalThis.document.addEventListener(ev, onGesture, { capture: true, passive: true });
+    }
+  };
+
+  const disarm = () => {
+    if (!armed || typeof globalThis.document === 'undefined') return;
+    armed = false;
+    for (const ev of ['click', 'touchend', 'keydown']) {
+      globalThis.document.removeEventListener(ev, onGesture, true);
+    }
+  };
+
+  const listener = () => {
+    if (audio.state === 'running' || audio.state === 'closed') {
+      disarm();
+      return;
+    }
+    arm();
+    if (audio.state === 'interrupted') {
+      tryResume();
+    }
+  };
+
+  audio.addEventListener('statechange', listener);
+  if (audio.state && audio.state !== 'running' && audio.state !== 'closed') {
+    arm();
+  }
+  return () => {
+    detached = true;
+    disarm();
+    if (typeof audio.removeEventListener === 'function') {
+      audio.removeEventListener('statechange', listener);
+    }
+  };
+}
+
 // An AudioNode already identifies its context. Only a standalone instrument
 // needs a new one, and only that instrument may close it.
 async function start(
@@ -126,8 +199,10 @@ async function start(
   }
   const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
   const audio = shared ?? new AudioCtx(contextOptions);
+  const detachRecovery = attachAudioContextRecovery(audio, { onDiagnostic });
   let host, closing;
   async function dispose() {
+    detachRecovery();
     let hostError = null;
     try {
       await host?.close();

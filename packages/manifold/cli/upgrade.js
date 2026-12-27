@@ -1,11 +1,45 @@
 // `manifold upgrade` (alias `update`): upgrade the standalone global Manifold CLI.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { PKG_DIR, PKG_META } from './shared.js';
 
 const REPO = 'ShamanicArts/manifold';
+// First release shipping SHA256SUMS.txt; versions at or after this fail closed on missing sums.
+const FIRST_CHECKSUM_VERSION = '0.2.68-nightly.20261227.6';
+
+// Parse standard `sha256sum` output (`<64-hex>  <filename>` or `<64-hex> *<filename>`).
+export function parseSha256Sums(text) {
+  const sums = new Map();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!match) continue;
+    const digest = match[1].toLowerCase();
+    const filename = match[2].trim();
+    if (filename) sums.set(filename, digest);
+  }
+  return sums;
+}
+
+// Verify a Buffer against an expected SHA-256 hex digest. Returns the actual lowercase hex.
+export function verifyBufferSha256(buffer, expectedHex, label = 'artifact') {
+  const expected = String(expectedHex || '')
+    .trim()
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expected)) {
+    throw new Error(`Invalid SHA-256 checksum for ${label}: expected 64 hex characters`);
+  }
+  const actual = createHash('sha256').update(buffer).digest('hex');
+  if (actual !== expected) {
+    throw new Error(`SHA-256 checksum mismatch for ${label}: expected ${expected}, got ${actual}`);
+  }
+  return actual;
+}
 
 function readCurrentVersion() {
   return String(PKG_META.version || '0.0.0');
@@ -121,6 +155,8 @@ export async function cmdUpgrade(positionals, flags) {
         '    --force                Reinstall even if already on the target version\n' +
         '    --nightly              Opt into the latest nightly prerelease channel\n' +
         '    --version <semver>     Install a specific stable or prerelease version\n' +
+        '    --require-checksum     Fail if SHA256SUMS.txt is missing\n' +
+        '    --no-verify-checksum   Skip SHA-256 checksum verification\n' +
         '    --json                 Machine-readable JSON output',
     );
     return 0;
@@ -216,13 +252,63 @@ export async function cmdUpgrade(positionals, flags) {
     return 1;
   }
 
+  const downloadAndVerifyTarball = async (destPath) => {
+    const res = await fetch(target.tarballUrl, {
+      headers: { 'User-Agent': `manifold-cli/${current}` },
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to download ${target.tarballUrl} (HTTP ${res.status})`);
+    }
+    const tarballBuffer = Buffer.from(await res.arrayBuffer());
+    const assetName = basename(new URL(target.tarballUrl).pathname);
+
+    if (!flags['no-verify-checksum']) {
+      const requireSums =
+        Boolean(flags['require-checksum']) ||
+        compareSemver(target.version, FIRST_CHECKSUM_VERSION) >= 0;
+      const sumsUrl = new URL('SHA256SUMS.txt', target.tarballUrl).toString();
+      const sumsRes = await fetch(sumsUrl, {
+        headers: { 'User-Agent': `manifold-cli/${current}` },
+      });
+      if (sumsRes.status === 404 && !requireSums) {
+        console.warn(
+          `Warning: ${sumsUrl} is not available for historical release manifold ${target.version}; skipping SHA-256 checksum verification.`,
+        );
+      } else if (!sumsRes.ok) {
+        throw new Error(`Failed to download ${sumsUrl} (HTTP ${sumsRes.status})`);
+      } else {
+        const sums = parseSha256Sums(await sumsRes.text());
+        const expected =
+          sums.get(assetName) ??
+          (assetName === 'manifold.tgz'
+            ? sums.get(`shamanicarts-manifold-${target.version}.tgz`)
+            : undefined);
+        if (!expected) {
+          throw new Error(
+            `SHA256SUMS.txt has no entry for ${assetName}; refusing to install unverified archive`,
+          );
+        }
+        verifyBufferSha256(tarballBuffer, expected, assetName);
+      }
+    }
+    await writeFile(destPath, tarballBuffer);
+  };
+
   if (kind === 'npm-global') {
     const isWin = process.platform === 'win32';
     const npmCmd = isWin ? 'npm.cmd' : 'npm';
-    execFileSync(npmCmd, ['install', '-g', target.tarballUrl], {
-      stdio: flags.json ? 'pipe' : 'inherit',
-      shell: isWin,
-    });
+    const npmStageDir = join(tmpdir(), `manifold-npm-upgrade-${process.pid}`);
+    try {
+      await mkdir(npmStageDir, { recursive: true });
+      const localTarball = join(npmStageDir, 'manifold.tgz');
+      await downloadAndVerifyTarball(localTarball);
+      execFileSync(npmCmd, ['install', '-g', localTarball], {
+        stdio: flags.json ? 'pipe' : 'inherit',
+        shell: isWin,
+      });
+    } finally {
+      await rm(npmStageDir, { recursive: true, force: true }).catch(() => {});
+    }
     if (flags.json) {
       console.log(
         JSON.stringify(
@@ -243,14 +329,8 @@ export async function cmdUpgrade(positionals, flags) {
   const backupDir = join(parentDir, `.manifold-backup-${process.pid}`);
   try {
     await mkdir(stageDir, { recursive: true });
-    const res = await fetch(target.tarballUrl, {
-      headers: { 'User-Agent': `manifold-cli/${current}` },
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to download ${target.tarballUrl} (HTTP ${res.status})`);
-    }
     const tarballPath = join(stageDir, 'manifold.tgz');
-    await writeFile(tarballPath, Buffer.from(await res.arrayBuffer()));
+    await downloadAndVerifyTarball(tarballPath);
     execFileSync('tar', ['-xzf', tarballPath, '-C', stageDir], { stdio: 'pipe' });
 
     const extractedDir = join(stageDir, 'package');

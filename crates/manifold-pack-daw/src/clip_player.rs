@@ -22,6 +22,16 @@ pub const PARAM_FADE_MS: u32 = 8; // 0..100 ms
 pub const PARAM_REGION_START_BEAT: u32 = 9; // -1 = disabled (launcher mode), >= 0 = arrangement beat start
 pub const PARAM_REGION_LENGTH_BEATS: u32 = 10; // 0.25..1024 beats arrangement span
 
+/// 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2`.
+#[inline]
+fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
 pub struct ClipPlayer {
     sample_rate: f32,
     source_rate: f32,
@@ -112,6 +122,73 @@ impl ClipPlayer {
         let len = self.pcm_l.len() as f64;
         let s = self.start_frame();
         (self.loop_end as f64 * len).clamp((s + 1.0).min(len), len)
+    }
+
+    /// Integer sample bounds `[lo, hi)` of the active clip/loop region.
+    #[inline]
+    fn region_bounds(&self) -> (usize, usize) {
+        let len = self.pcm_l.len();
+        if len == 0 {
+            return (0, 0);
+        }
+        let start = self.start_frame();
+        let end = self.end_frame();
+        let lo = (start.floor() as usize).min(len - 1);
+        let hi = (end.ceil() as usize).clamp(lo + 1, len);
+        (lo, hi)
+    }
+
+    /// 4-point Catmull-Rom read strictly bounded inside the active clip/loop region.
+    /// Looping modes wrap taps around the region seam; one-shot mode clamps taps
+    /// to the region edges so out-of-region audio never bleeds.
+    #[inline]
+    fn read_region_cubic(&self, pos: f64, wrap: bool) -> (f32, f32) {
+        let len = self.pcm_l.len();
+        if len == 0 {
+            return (0.0, 0.0);
+        }
+        let (lo, hi) = self.region_bounds();
+        let last = hi - 1;
+        let clamped = pos.clamp(lo as f64, last as f64);
+        let floor = clamped.floor();
+        let center = (floor as usize).clamp(lo, last);
+        let frac = (clamped - floor) as f32;
+        let [i0, i1, i2, i3] = if wrap {
+            let period = (hi - lo) as isize;
+            let base = lo as isize;
+            let c = center as isize;
+            let wrap_tap = |i: isize| ((i - base).rem_euclid(period) + base) as usize;
+            [
+                wrap_tap(c - 1),
+                wrap_tap(c),
+                wrap_tap(c + 1),
+                wrap_tap(c + 2),
+            ]
+        } else {
+            let c = center;
+            [
+                c.saturating_sub(1).max(lo),
+                c,
+                c.saturating_add(1).min(last),
+                c.saturating_add(2).min(last),
+            ]
+        };
+        (
+            catmull_rom(
+                self.pcm_l[i0],
+                self.pcm_l[i1],
+                self.pcm_l[i2],
+                self.pcm_l[i3],
+                frac,
+            ),
+            catmull_rom(
+                self.pcm_r[i0],
+                self.pcm_r[i1],
+                self.pcm_r[i2],
+                self.pcm_r[i3],
+                frac,
+            ),
+        )
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -427,7 +504,6 @@ impl ClipPlayer {
         let dir = if self.loop_mode == 2 { -1.0 } else { 1.0 };
         let gain = 10.0_f32.powf(self.gain_db / 20.0);
         let fade_samples = ((self.fade_ms * 0.001) * self.source_rate) as f64;
-        let max_idx = self.pcm_l.len() - 1;
         let mut pk = 0.0f32;
 
         if self.region_start_beat >= 0.0 && transport.valid {
@@ -476,12 +552,7 @@ impl ClipPlayer {
                 };
                 any_playing = true;
                 self.playhead = pos;
-                let clamped = pos.clamp(start, (end - 1.0).max(start));
-                let i0 = (clamped.floor() as usize).min(max_idx);
-                let i1 = (i0 + 1).min(max_idx);
-                let frac = (clamped - clamped.floor()) as f32;
-                let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
-                let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+                let (mut l, mut r) = self.read_region_cubic(pos, self.loop_mode != 1);
                 if reg_fade_beats > 1e-6 {
                     let fade_len = (reg_fade_beats * frames_per_beat).round().max(1.0) as u64;
                     let in_pos = (local_beats * frames_per_beat).max(0.0).round() as u64;
@@ -521,11 +592,7 @@ impl ClipPlayer {
             }
 
             let pos = self.playhead.clamp(start, (end - 1.0).max(start));
-            let i0 = (pos.floor() as usize).min(max_idx);
-            let i1 = (i0 + 1).min(max_idx);
-            let frac = (pos - pos.floor()) as f32;
-            let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
-            let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+            let (mut l, mut r) = self.read_region_cubic(pos, self.loop_mode != 1);
 
             if fade_samples > 1.0 {
                 let fade_len = fade_samples.round().max(1.0) as u64;
@@ -582,7 +649,6 @@ impl ClipPlayer {
         let dir = if self.loop_mode == 2 { -1.0 } else { 1.0 };
         let gain = 10.0_f32.powf(self.gain_db / 20.0);
         let fade_samples = ((self.fade_ms * 0.001) * self.source_rate) as f64;
-        let max_idx = self.pcm_l.len() - 1;
 
         // Arrangement timeline region mode: when `regionStartBeat >= 0` and host transport
         // is valid, play sample-accurately ONLY while transport PPQ is inside
@@ -650,12 +716,7 @@ impl ClipPlayer {
                 };
                 any_playing = true;
                 self.playhead = pos;
-                let clamped = pos.clamp(start, (end - 1.0).max(start));
-                let i0 = (clamped.floor() as usize).min(max_idx);
-                let i1 = (i0 + 1).min(max_idx);
-                let frac = (clamped - clamped.floor()) as f32;
-                let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
-                let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+                let (mut l, mut r) = self.read_region_cubic(pos, self.loop_mode != 1);
                 let reg_fade_beats = (f64::from(self.fade_ms) * 0.001) * (bpm / 60.0);
                 if reg_fade_beats > 1e-6 {
                     let fade_len = (reg_fade_beats * frames_per_beat).round().max(1.0) as u64;
@@ -737,11 +798,7 @@ impl ClipPlayer {
             }
 
             let pos = self.playhead.clamp(start, (end - 1.0).max(start));
-            let i0 = (pos.floor() as usize).min(max_idx);
-            let i1 = (i0 + 1).min(max_idx);
-            let frac = (pos - pos.floor()) as f32;
-            let mut l = self.pcm_l[i0] + (self.pcm_l[i1] - self.pcm_l[i0]) * frac;
-            let mut r = self.pcm_r[i0] + (self.pcm_r[i1] - self.pcm_r[i0]) * frac;
+            let (mut l, mut r) = self.read_region_cubic(pos, self.loop_mode != 1);
 
             if fade_samples > 1.0 {
                 let fade_len = fade_samples.round().max(1.0) as u64;

@@ -295,6 +295,9 @@ pub struct PromotionEntry {
     /// Optional relative path (from the manifest directory) to the promoted native
     /// shared library (`.so` / `.dylib` / `.dll`) loaded by [`crate::BloodPromotionPack`].
     pub artifact: Option<String>,
+    /// Optional lowercase 64-hex SHA-256 digest of the promoted native shared library,
+    /// verified by [`crate::BloodPromotionPack`] before `dlopen`.
+    pub sha256: Option<String>,
 }
 
 impl PromotionEntry {
@@ -307,6 +310,7 @@ impl PromotionEntry {
             worst_rms_diff: report.worst_rms_diff,
             speedup: report.timing.map(|t| t.speedup),
             artifact: None,
+            sha256: None,
         }
     }
 
@@ -314,6 +318,12 @@ impl PromotionEntry {
     /// `"lowered_foo/liblowered_foo.so"`) for drop-in loading via [`crate::BloodPromotionPack`].
     pub fn with_artifact(mut self, relative_path: impl Into<String>) -> Self {
         self.artifact = Some(relative_path.into());
+        self
+    }
+
+    /// Attach the expected lowercase 64-hex SHA-256 digest for the promoted artifact.
+    pub fn with_sha256(mut self, sha256_hex: impl Into<String>) -> Self {
+        self.sha256 = Some(sha256_hex.into());
         self
     }
 
@@ -327,10 +337,13 @@ impl PromotionEntry {
             "worstRmsDiff": self.worst_rms_diff,
             "speedup": self.speedup,
         });
-        if let Some(artifact) = &self.artifact
-            && let Some(map) = obj.as_object_mut()
-        {
-            map.insert("artifact".into(), Value::String(artifact.clone()));
+        if let Some(map) = obj.as_object_mut() {
+            if let Some(artifact) = &self.artifact {
+                map.insert("artifact".into(), Value::String(artifact.clone()));
+            }
+            if let Some(sha256) = &self.sha256 {
+                map.insert("sha256".into(), Value::String(sha256.clone()));
+            }
         }
         obj
     }

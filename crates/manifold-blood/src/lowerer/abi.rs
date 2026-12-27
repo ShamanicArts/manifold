@@ -970,6 +970,17 @@ pub fn manifold_node_buffer(len: std.ffi.CSize) -> std.ffi.MutPtr<u8> {{
     provide {{ RtMem }} {{ RtMem.scratch(len) }}
 }}
 
+@export("manifold_node_resource_buffer")
+pub fn manifold_node_resource_buffer(len: std.ffi.CSize) -> std.ffi.MutPtr<f32> {{
+    if len.to_u64() > 57601024u64 {{ return std.ffi.MutPtr.null<f32>() }}
+    provide {{ RtMem }} {{
+        let bytes: u64 = len.to_u64() * 4u64
+        let raw: std.ffi.MutPtr<u8> = RtMem.scratch(std.ffi.CSize.from_u64(bytes))
+        if raw.is_null() {{ return std.ffi.MutPtr.null<f32>() }}
+        std.ffi.MutPtr.from_raw<f32>(raw.raw())
+    }}
+}}
+
 @export("manifold_node_manifest_len")
 pub fn manifold_node_manifest_len() -> std.ffi.CSize {{
     std.ffi.CSize.from_u64(MANIFEST.len())

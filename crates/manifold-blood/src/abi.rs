@@ -127,8 +127,16 @@ pub enum BloodLoadError {
     UnsupportedPlatform,
     OpenFailed(String),
     MissingSymbol(&'static str),
-    IncompatibleAbi { expected: u32, found: u32 },
+    IncompatibleAbi {
+        expected: u32,
+        found: u32,
+    },
     InvalidManifest(String),
+    ChecksumMismatch {
+        artifact: String,
+        expected: String,
+        actual: String,
+    },
     EmptyPack,
 }
 
@@ -150,6 +158,14 @@ impl std::fmt::Display for BloodLoadError {
                 )
             }
             Self::InvalidManifest(msg) => write!(f, "invalid Blood pack manifest: {msg}"),
+            Self::ChecksumMismatch {
+                artifact,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "SHA-256 mismatch for Blood pack artifact `{artifact}`: expected {expected}, got {actual}"
+            ),
             Self::EmptyPack => write!(f, "Blood pack manifest declared zero nodes"),
         }
     }

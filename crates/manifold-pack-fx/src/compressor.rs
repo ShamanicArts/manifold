@@ -3,10 +3,12 @@
 
 pub const PARAM_COUNT: usize = 12;
 
+pub const DEFAULTS: [f32; PARAM_COUNT] = [
+    -12.0, 4.0, 10.0, 100.0, 6.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0, 0.0,
+];
+
 pub fn defaults() -> [f32; PARAM_COUNT] {
-    [
-        -12.0, 4.0, 10.0, 100.0, 6.0, 0.0, 1.0, 0.0, 0.0, 20.0, 1.0, 0.0,
-    ]
+    DEFAULTS
 }
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
@@ -42,7 +44,9 @@ pub struct Compressor {
     attack_alpha: f64,
     release_alpha: f64,
     threshold_lin: f32,
-    makeup_lin: f32,
+    makeup_target: f32,
+    makeup_current: f32,
+    makeup_alpha: f32,
     slope: f32,
     envelope: f64,
 }
@@ -60,12 +64,15 @@ impl Compressor {
             assert!(set_value(&mut params, id as u32, value));
         }
         let sr = sample_rate.max(1.0);
+        let makeup_lin = 10.0_f32.powf(params[5] * 0.05);
         Self {
             sample_rate: sr,
             attack_alpha: Self::timing_alpha(sr, params[2]),
             release_alpha: Self::timing_alpha(sr, params[3]),
             threshold_lin: 10.0_f32.powf(params[0] * 0.05),
-            makeup_lin: 10.0_f32.powf(params[5] * 0.05),
+            makeup_target: makeup_lin,
+            makeup_current: makeup_lin,
+            makeup_alpha: Self::timing_alpha(sr, 5.0) as f32,
             slope: 1.0 - 1.0 / params[1],
             params,
             envelope: 0.0,
@@ -76,10 +83,12 @@ impl Compressor {
         self.sample_rate = sample_rate.max(1.0);
         self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]);
         self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]);
+        self.makeup_alpha = Self::timing_alpha(self.sample_rate, 5.0) as f32;
     }
 
     pub fn reset(&mut self) {
         self.envelope = 0.0;
+        self.makeup_current = self.makeup_target;
     }
 
     /// The accepted (unsmoothed) value of parameter `id`, for host readback.
@@ -96,7 +105,7 @@ impl Compressor {
             1 => self.slope = 1.0 - 1.0 / self.params[1],
             2 => self.attack_alpha = Self::timing_alpha(self.sample_rate, self.params[2]),
             3 => self.release_alpha = Self::timing_alpha(self.sample_rate, self.params[3]),
-            5 => self.makeup_lin = 10.0_f32.powf(self.params[5] * 0.05),
+            5 => self.makeup_target = 10.0_f32.powf(self.params[5] * 0.05),
             _ => {}
         }
         true
@@ -146,8 +155,9 @@ impl Compressor {
         let threshold = self.params[0];
         let threshold_lin = self.threshold_lin;
         let slope = self.slope;
-        let makeup = self.params[5];
-        let makeup_lin = self.makeup_lin;
+        let makeup_target = self.makeup_target;
+        let makeup_alpha = self.makeup_alpha;
+        let mut makeup_lin = self.makeup_current;
         let mix = self.params[10];
         let dry_mix = 1.0 - mix;
         let atk = self.attack_alpha;
@@ -169,8 +179,10 @@ impl Compressor {
                 } else {
                     env += rel * (target_reduction - env);
                 }
+                makeup_lin += (makeup_target - makeup_lin) * makeup_alpha;
             }
             self.envelope = if env < 1e-6 { 0.0 } else { env };
+            self.makeup_current = makeup_lin;
             return;
         }
 
@@ -188,16 +200,18 @@ impl Compressor {
             } else {
                 env += rel * (target_reduction - env);
             }
+            makeup_lin += (makeup_target - makeup_lin) * makeup_alpha;
             let gain = if env < 1e-5 {
                 makeup_lin
             } else {
-                fast_db_to_lin(-(env as f32) + makeup)
+                fast_db_to_lin(-(env as f32)) * makeup_lin
             };
             let gain = dry_mix + gain * mix;
             out_left[frame] = left[frame] * gain;
             out_right[frame] = right[frame] * gain;
         }
         self.envelope = env;
+        self.makeup_current = makeup_lin;
     }
 
     /// Legacy telemetry is negative dB for reduction.

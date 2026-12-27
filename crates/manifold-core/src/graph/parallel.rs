@@ -491,6 +491,7 @@ pub(super) struct ParallelDag {
     pub(super) roots: Vec<usize>,
     pub(super) max_width: usize,
     pub(super) has_custom_midi_outputs: bool,
+    pub(super) has_heavy_parallel_work: bool,
     raw_edges: Vec<(usize, usize)>,
     levels: Vec<u32>,
     level_counts: Vec<u32>,
@@ -519,6 +520,7 @@ impl ParallelDag {
             roots: Vec::with_capacity(node_count),
             max_width: node_count.min(1),
             has_custom_midi_outputs: false,
+            has_heavy_parallel_work: false,
             raw_edges: Vec::with_capacity(capacity),
             levels: vec![0; node_count],
             level_counts: vec![0; node_count + 1],
@@ -661,6 +663,11 @@ impl ParallelDag {
             matches!(node.kernel, Kernel::Custom { .. })
                 && node.output_signals.contains(&SignalKind::Midi)
         });
+        let custom_count = nodes
+            .iter()
+            .filter(|node| matches!(node.kernel, Kernel::Custom { .. }))
+            .count();
+        self.has_heavy_parallel_work = max_width >= 8 || (max_width >= 2 && custom_count >= 2);
         true
     }
 }

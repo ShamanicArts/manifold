@@ -214,6 +214,13 @@ export interface AudioSession {
 /** Mobile- & desktop-safe AudioContext lifecycle manager (iOS playback session, Android touch-safe resume, auto-recovery). */
 export function createAudioSession(options?: AudioSessionOptions): AudioSession;
 
+/** Resume iOS Safari AudioContexts that become `interrupted` (calls, Siri, route changes).
+ *  Returns a detach function that removes the `statechange` listener. */
+export function attachAudioContextRecovery(
+  audio: AudioContext | null | undefined,
+  options?: { onDiagnostic?: (diagnostic: BrowserLifecycleDiagnostic) => void },
+): () => void;
+
 /** Decode a mono or stereo sample for processor.sample(). Defaults to 48 kHz. */
 export function loadSample(
   source: string | URL | ArrayBuffer,

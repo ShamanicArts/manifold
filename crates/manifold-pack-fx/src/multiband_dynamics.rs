@@ -424,8 +424,10 @@ impl MultibandDynamics {
                     let lvl_db = manifold_node::dsp_math::fast_lin_to_db(self.env[b].max(1e-5));
                     let gr = if lvl_db > thresh {
                         -(lvl_db - thresh) * slope_down
-                    } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
-                        ((up_thresh - lvl_db) * up_slope).min(18.0)
+                    } else if lvl_db < up_thresh && up_slope > 1e-4 {
+                        let t = ((lvl_db + 68.0) / 12.0).clamp(0.0, 1.0);
+                        let floor_scale = t * t * (3.0 - 2.0 * t);
+                        ((up_thresh - lvl_db) * up_slope).min(18.0) * floor_scale
                     } else {
                         0.0
                     };
@@ -467,8 +469,10 @@ impl MultibandDynamics {
 
                     let gr = if lvl_db > thresh {
                         -(lvl_db - thresh) * slope_down
-                    } else if lvl_db < up_thresh && lvl_db > -62.0 && up_slope > 1e-4 {
-                        ((up_thresh - lvl_db) * up_slope).min(18.0)
+                    } else if lvl_db < up_thresh && up_slope > 1e-4 {
+                        let t = ((lvl_db + 68.0) / 12.0).clamp(0.0, 1.0);
+                        let floor_scale = t * t * (3.0 - 2.0 * t);
+                        ((up_thresh - lvl_db) * up_slope).min(18.0) * floor_scale
                     } else {
                         0.0
                     };

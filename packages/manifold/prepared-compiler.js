@@ -192,7 +192,12 @@ const extImports = {
   },
   ext_receive_resource(handle, slot, kind, metaPtr, metaLen, dataPtr, dataLen) {
     const entry = extRecords.get(handle);
-    if (!entry || typeof entry.mod.manifold_node_receive_resource !== 'function') return 0;
+    if (
+      !entry ||
+      typeof entry.mod.manifold_node_receive_resource !== 'function' ||
+      typeof entry.mod.manifold_node_resource_buffer !== 'function'
+    )
+      return 0;
     const coreF32 = new Float32Array(wasm.memory.buffer);
     const meta = metaLen
       ? coreF32.slice(metaPtr >>> 2, (metaPtr >>> 2) + metaLen)
@@ -201,29 +206,49 @@ const extImports = {
       ? coreF32.slice(dataPtr >>> 2, (dataPtr >>> 2) + dataLen)
       : new Float32Array(0);
     const mod = entry.mod;
-    const dst = mod.manifold_node_resource_buffer(metaLen + dataLen);
-    if (metaLen + dataLen && !dst) return 0;
-    if (metaLen + dataLen) {
-      const modF32 = new Float32Array(mod.memory.buffer, dst, metaLen + dataLen);
+    const total = metaLen + dataLen;
+    const dst = mod.manifold_node_resource_buffer(total);
+    if (total > 0 && !dst) return 0;
+    if (total > 0) {
+      const modF32 = new Float32Array(mod.memory.buffer, dst, total);
       if (metaLen) modF32.set(meta, 0);
       if (dataLen) modF32.set(data, metaLen);
     }
-    const accepted = mod.manifold_node_receive_resource(entry.local, slot, kind, metaLen, dataLen);
+    const accepted =
+      mod.manifold_node_receive_resource.length === 7
+        ? mod.manifold_node_receive_resource(
+            entry.local,
+            slot,
+            kind,
+            dst,
+            metaLen,
+            dst + metaLen * 4,
+            dataLen,
+          )
+        : mod.manifold_node_receive_resource(entry.local, slot, kind, metaLen, dataLen);
     if (accepted === 1) entry.record.ops.push([3, slot, kind, meta, data]);
     return accepted;
   },
   ext_apply_command(handle, opcode, argsPtr, argsLen) {
     const entry = extRecords.get(handle);
-    if (!entry || typeof entry.mod.manifold_node_apply_command !== 'function') return 0;
+    if (
+      !entry ||
+      typeof entry.mod.manifold_node_apply_command !== 'function' ||
+      typeof entry.mod.manifold_node_resource_buffer !== 'function'
+    )
+      return 0;
     const coreF32 = new Float32Array(wasm.memory.buffer);
     const args = argsLen
       ? coreF32.slice(argsPtr >>> 2, (argsPtr >>> 2) + argsLen)
       : new Float32Array(0);
     const mod = entry.mod;
     const dst = mod.manifold_node_resource_buffer(argsLen);
-    if (argsLen && !dst) return 0;
-    if (argsLen) new Float32Array(mod.memory.buffer, dst, argsLen).set(args);
-    const accepted = mod.manifold_node_apply_command(entry.local, opcode, argsLen);
+    if (argsLen > 0 && !dst) return 0;
+    if (argsLen > 0) new Float32Array(mod.memory.buffer, dst, argsLen).set(args);
+    const accepted =
+      mod.manifold_node_apply_command.length === 4
+        ? mod.manifold_node_apply_command(entry.local, opcode, dst, argsLen)
+        : mod.manifold_node_apply_command(entry.local, opcode, argsLen);
     if (accepted === 1) entry.record.ops.push([4, opcode, args]);
     return accepted;
   },

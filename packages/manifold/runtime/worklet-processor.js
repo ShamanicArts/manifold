@@ -399,16 +399,36 @@ function createExternalNodeBridge() {
       // Typed resource/command port: only reached between process blocks (sample uploads, commands).
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
         const s = slots[handle];
-        if (!s || !core || typeof s.mod.manifold_node_receive_resource !== 'function') return 0;
+        if (
+          !s ||
+          !core ||
+          typeof s.mod.manifold_node_receive_resource !== 'function' ||
+          typeof s.mod.manifold_node_resource_buffer !== 'function'
+        )
+          return 0;
         const dst = s.mod.manifold_node_resource_buffer(metaLen + dataLen);
-        if (!dst) return 0;
+        const total = metaLen + dataLen;
+        if (total > 0 && !dst) return 0;
         syncCore();
-        const modF32 = new Float32Array(s.mod.memory.buffer);
-        modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
-        modF32.set(
-          coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
-          (dst >>> 2) + metaLen,
-        );
+        if (total > 0) {
+          const modF32 = new Float32Array(s.mod.memory.buffer);
+          modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
+          modF32.set(
+            coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
+            (dst >>> 2) + metaLen,
+          );
+        }
+        if (s.mod.manifold_node_receive_resource.length === 7) {
+          return s.mod.manifold_node_receive_resource(
+            s.modHandle,
+            resourceSlot,
+            kind,
+            dst,
+            metaLen,
+            dst + metaLen * 4,
+            dataLen,
+          );
+        }
         return s.mod.manifold_node_receive_resource(
           s.modHandle,
           resourceSlot,
@@ -419,14 +439,25 @@ function createExternalNodeBridge() {
       },
       ext_apply_command(handle, opcode, argsPtr, argsLen) {
         const s = slots[handle];
-        if (!s || !core || typeof s.mod.manifold_node_apply_command !== 'function') return 0;
+        if (
+          !s ||
+          !core ||
+          typeof s.mod.manifold_node_apply_command !== 'function' ||
+          typeof s.mod.manifold_node_resource_buffer !== 'function'
+        )
+          return 0;
         const dst = s.mod.manifold_node_resource_buffer(argsLen);
-        if (argsLen && !dst) return 0;
+        if (argsLen > 0 && !dst) return 0;
         syncCore();
-        new Float32Array(s.mod.memory.buffer).set(
-          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
-          dst >>> 2,
-        );
+        if (argsLen > 0) {
+          new Float32Array(s.mod.memory.buffer).set(
+            coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
+            dst >>> 2,
+          );
+        }
+        if (s.mod.manifold_node_apply_command.length === 4) {
+          return s.mod.manifold_node_apply_command(s.modHandle, opcode, dst, argsLen);
+        }
         return s.mod.manifold_node_apply_command(s.modHandle, opcode, argsLen);
       },
       ext_export_resource(

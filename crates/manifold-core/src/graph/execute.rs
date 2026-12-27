@@ -2347,6 +2347,19 @@ impl ExecutionPlan {
         self.parallel_dag.max_width
     }
 
+    /// Whether a span of `frames` should be dispatched to the worker pool.
+    /// Tiny sub-blocks (`frames < 64`) on narrow primitive-only graphs run inline to
+    /// avoid thread-wakeup and barrier overhead, while wide or custom-DSP graphs
+    /// (including modulated synths split into `CONTROL_SUB_BLOCK = 32` spans) still
+    /// dispatch across worker threads.
+    pub fn should_dispatch_parallel(&self, worker_count: usize, frames: usize) -> bool {
+        worker_count > 0
+            && self.parallel_dag.max_width > 1
+            && !self.parallel_dag.has_custom_midi_outputs
+            && (frames >= 64
+                || (frames >= CONTROL_SUB_BLOCK && self.parallel_dag.has_heavy_parallel_work))
+    }
+
     pub(super) fn next_arpeggiator_deadline(&self) -> Option<u64> {
         self.nodes
             .iter()
@@ -3220,10 +3233,7 @@ impl ExecutionPlan {
         if frames == 0 {
             return;
         }
-        if pool.worker_count() == 0
-            || self.parallel_dag.max_width <= 1
-            || self.parallel_dag.has_custom_midi_outputs
-        {
+        if !self.should_dispatch_parallel(pool.worker_count(), frames) {
             self.render_audio_span(
                 input,
                 sidechain,

@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use manifold_node::custom_node::{CustomNodeFactory, NodeRegistry};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::abi::BloodLoadError;
 use crate::adapter::BloodNodeFactory;
@@ -138,7 +139,7 @@ impl BloodPromotionPack {
         let host = DeploymentTarget::current_host();
         let host_str = host.as_str();
         let mut packs: Vec<Arc<BloodDynamicPack>> = Vec::new();
-        let mut pack_by_path: HashMap<PathBuf, Arc<BloodDynamicPack>> = HashMap::new();
+        let mut pack_by_path: HashMap<PathBuf, (Arc<BloodDynamicPack>, String)> = HashMap::new();
         let mut factories: Vec<(String, Arc<BloodNodeFactory>)> = Vec::new();
         let mut seen_type_ids: HashMap<String, usize> = HashMap::new();
         let mut skipped: Vec<SkippedPromotionEntry> = Vec::new();
@@ -213,12 +214,47 @@ impl BloodPromotionPack {
                 )));
             }
 
+            let expected_sha = if let Some(expected_value) = item.get("sha256") {
+                let expected = expected_value.as_str().ok_or_else(|| {
+                    BloodLoadError::InvalidManifest(format!(
+                        "promotion-manifest.json entry[{idx}] (`{type_id}`) has non-string `sha256`"
+                    ))
+                })?;
+                if !is_sha256_hex(expected) {
+                    return Err(BloodLoadError::InvalidManifest(format!(
+                        "promotion-manifest.json entry[{idx}] (`{type_id}`) `sha256` must be a 64-character hex string"
+                    )));
+                }
+                Some(expected.to_ascii_lowercase())
+            } else {
+                None
+            };
+
             let canon = std::fs::canonicalize(&artifact_path).unwrap_or(artifact_path);
-            let pack = if let Some(existing) = pack_by_path.get(&canon) {
+            let pack = if let Some((existing, recorded_sha)) = pack_by_path.get(&canon) {
+                if let Some(expected_lower) = expected_sha
+                    && recorded_sha != &expected_lower
+                {
+                    return Err(BloodLoadError::ChecksumMismatch {
+                        artifact: canon.display().to_string(),
+                        expected: expected_lower,
+                        actual: recorded_sha.clone(),
+                    });
+                }
                 Arc::clone(existing)
             } else {
+                let actual = sha256_file_hex(&canon)?;
+                if let Some(expected_lower) = expected_sha
+                    && actual != expected_lower
+                {
+                    return Err(BloodLoadError::ChecksumMismatch {
+                        artifact: canon.display().to_string(),
+                        expected: expected_lower,
+                        actual,
+                    });
+                }
                 let opened = Arc::new(unsafe { BloodDynamicPack::open(&canon)? });
-                pack_by_path.insert(canon, Arc::clone(&opened));
+                pack_by_path.insert(canon, (Arc::clone(&opened), actual));
                 packs.push(Arc::clone(&opened));
                 opened
             };
@@ -343,6 +379,27 @@ impl BloodPromotionPack {
         }
         Ok(applied)
     }
+}
+
+/// Compute the lowercase SHA-256 hex digest of an artifact file.
+pub fn sha256_file_hex(path: &Path) -> Result<String, BloodLoadError> {
+    let bytes = std::fs::read(path).map_err(|err| {
+        BloodLoadError::OpenFailed(format!(
+            "failed to read Blood artifact `{}` for SHA-256 verification: {err}",
+            path.display()
+        ))
+    })?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn native_lib_ext() -> &'static str {

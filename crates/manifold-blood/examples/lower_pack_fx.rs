@@ -425,10 +425,11 @@ fn compile_and_verify_with_os(
     }
     let mut host_entry = PromotionEntry::from_report(DeploymentTarget::current_host(), &report);
     if host_entry.decision.is_blood() {
-        host_entry = host_entry.with_artifact(format!(
-            "{}/lib{}.so",
-            lowered.package_name, lowered.package_name
-        ));
+        let rel = format!("{}/lib{}.so", lowered.package_name, lowered.package_name);
+        if let Ok(digest) = manifold_blood::pack_loader::sha256_file_hex(&out_root.join(&rel)) {
+            host_entry = host_entry.with_sha256(digest);
+        }
+        host_entry = host_entry.with_artifact(rel);
     }
     println!(
         "  [DECISION on {}] => `{}` ({})",

@@ -26,6 +26,7 @@ pub struct AdsrEnvelope {
     level: f32,
     start_level: f32,
     stage_time: f64,
+    release_progress: f64,
 }
 
 impl AdsrEnvelope {
@@ -42,6 +43,7 @@ impl AdsrEnvelope {
         self.start_level = old.start_level;
         self.sustain_level = old.sustain_level;
         self.stage_time = old.stage_time;
+        self.release_progress = old.release_progress;
         self.gate = old.gate;
         self.set_gate(requested_gate);
         if requested_gate && retrigger {
@@ -52,6 +54,7 @@ impl AdsrEnvelope {
     fn retrigger(&mut self) {
         self.stage = Stage::Attack;
         self.stage_time = 0.0;
+        self.release_progress = 0.0;
         self.start_level = self.level;
         self.sustain_level = self.sustain;
     }
@@ -66,6 +69,7 @@ impl AdsrEnvelope {
         self.start_level = 0.0;
         self.sustain_level = self.sustain;
         self.stage_time = 0.0;
+        self.release_progress = 0.0;
     }
 
     pub fn level(&self) -> f32 {
@@ -108,6 +112,7 @@ impl AdsrEnvelope {
             level: 0.0,
             start_level: 0.0,
             stage_time: 0.0,
+            release_progress: 0.0,
         }
     }
 
@@ -137,12 +142,14 @@ impl AdsrEnvelope {
         if gate && !self.gate {
             self.stage = Stage::Attack;
             self.stage_time = 0.0;
+            self.release_progress = 0.0;
             self.start_level = self.level;
             self.sustain_level = self.sustain;
         } else if !gate && self.gate && matches!(self.stage, Stage::Attack | Stage::Decay) {
             self.stage = Stage::Release;
             self.stage_time = 0.0;
             self.start_level = self.level;
+            self.release_progress = 0.0;
         }
         self.gate = gate;
     }
@@ -182,15 +189,18 @@ impl AdsrEnvelope {
                     self.stage = Stage::Release;
                     self.stage_time = 0.0;
                     self.start_level = self.level;
+                    self.release_progress = 0.0;
                 }
             }
             Stage::Release => {
-                let progress = self.stage_time as f32 / self.release;
-                if progress >= 1.0 {
+                if self.release_progress >= 1.0 {
                     self.level = 0.0;
                     self.stage = Stage::Off;
                 } else {
-                    self.level = self.start_level * (1.0 - progress);
+                    self.level = self.start_level * (1.0 - self.release_progress as f32);
+                    self.release_progress = (self.release_progress
+                        + f64::from(self.dt) / f64::from(self.release))
+                    .min(1.0);
                 }
             }
         }

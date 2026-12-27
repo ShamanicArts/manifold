@@ -239,23 +239,48 @@ class PreparedNodeModules {
       if (op[0] === 0) mod.manifold_node_set_parameter(local, op[1], op[2]);
       else if (op[0] === 1) mod.manifold_node_reset(local);
       else if (op[0] === 2) mod.manifold_node_send_event(local, op[1], op[2], op[3], op[4], op[5]);
-      else if (op[0] === 3 && typeof mod.manifold_node_receive_resource === 'function') {
+      else if (
+        op[0] === 3 &&
+        typeof mod.manifold_node_receive_resource === 'function' &&
+        typeof mod.manifold_node_resource_buffer === 'function'
+      ) {
         const [, slot, kind, meta, data] = op;
-        const dst = mod.manifold_node_resource_buffer(meta.length + data.length);
-        if (dst || meta.length + data.length === 0) {
-          if (meta.length + data.length) {
-            const rf32 = new Float32Array(mod.memory.buffer, dst, meta.length + data.length);
+        const total = meta.length + data.length;
+        const dst = mod.manifold_node_resource_buffer(total);
+        if (total === 0 || dst) {
+          if (total > 0) {
+            const rf32 = new Float32Array(mod.memory.buffer, dst, total);
             if (meta.length) rf32.set(meta, 0);
             if (data.length) rf32.set(data, meta.length);
           }
-          mod.manifold_node_receive_resource(local, slot, kind, meta.length, data.length);
+          if (mod.manifold_node_receive_resource.length === 7) {
+            mod.manifold_node_receive_resource(
+              local,
+              slot,
+              kind,
+              dst,
+              meta.length,
+              dst + meta.length * 4,
+              data.length,
+            );
+          } else {
+            mod.manifold_node_receive_resource(local, slot, kind, meta.length, data.length);
+          }
         }
-      } else if (op[0] === 4 && typeof mod.manifold_node_apply_command === 'function') {
+      } else if (
+        op[0] === 4 &&
+        typeof mod.manifold_node_apply_command === 'function' &&
+        typeof mod.manifold_node_resource_buffer === 'function'
+      ) {
         const [, opcode, args] = op;
         const dst = mod.manifold_node_resource_buffer(args.length);
-        if (dst || args.length === 0) {
+        if (args.length === 0 || dst) {
           if (args.length) new Float32Array(mod.memory.buffer, dst, args.length).set(args);
-          mod.manifold_node_apply_command(local, opcode, args.length);
+          if (mod.manifold_node_apply_command.length === 4) {
+            mod.manifold_node_apply_command(local, opcode, dst, args.length);
+          } else {
+            mod.manifold_node_apply_command(local, opcode, args.length);
+          }
         }
       } else if (op[0] === 5) {
         if (typeof mod.manifold_node_set_parameter_stereo === 'function') {
@@ -531,29 +556,54 @@ class PreparedNodeModules {
       },
       ext_receive_resource: (handle, slotId, kind, metaPtr, metaLen, dataPtr, dataLen) => {
         const slot = this.slotArray[handle];
-        if (!slot || typeof slot.mod.manifold_node_receive_resource !== 'function') return 0;
+        if (
+          !slot ||
+          typeof slot.mod.manifold_node_receive_resource !== 'function' ||
+          typeof slot.mod.manifold_node_resource_buffer !== 'function'
+        )
+          return 0;
         const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
-        if (metaLen + dataLen && !dst) return 0;
+        const total = metaLen + dataLen;
+        if (total > 0 && !dst) return 0;
         this.syncCore();
-        if (metaLen + dataLen) {
-          const modF32 = new Float32Array(slot.modMem.buffer, dst, metaLen + dataLen);
+        if (total > 0) {
+          const modF32 = new Float32Array(slot.modMem.buffer, dst, total);
           const mBase = metaPtr >>> 2;
           const dBase = dataPtr >>> 2;
           for (let i = 0; i < metaLen; i++) modF32[i] = this.coreF32[mBase + i];
           for (let i = 0; i < dataLen; i++) modF32[metaLen + i] = this.coreF32[dBase + i];
         }
+        if (slot.mod.manifold_node_receive_resource.length === 7) {
+          return slot.mod.manifold_node_receive_resource(
+            slot.local,
+            slotId,
+            kind,
+            dst,
+            metaLen,
+            dst + metaLen * 4,
+            dataLen,
+          );
+        }
         return slot.mod.manifold_node_receive_resource(slot.local, slotId, kind, metaLen, dataLen);
       },
       ext_apply_command: (handle, opcode, argsPtr, argsLen) => {
         const slot = this.slotArray[handle];
-        if (!slot || typeof slot.mod.manifold_node_apply_command !== 'function') return 0;
+        if (
+          !slot ||
+          typeof slot.mod.manifold_node_apply_command !== 'function' ||
+          typeof slot.mod.manifold_node_resource_buffer !== 'function'
+        )
+          return 0;
         const dst = slot.mod.manifold_node_resource_buffer(argsLen);
-        if (argsLen && !dst) return 0;
+        if (argsLen > 0 && !dst) return 0;
         this.syncCore();
-        if (argsLen) {
+        if (argsLen > 0) {
           const modF32 = new Float32Array(slot.modMem.buffer, dst, argsLen);
           const aBase = argsPtr >>> 2;
           for (let i = 0; i < argsLen; i++) modF32[i] = this.coreF32[aBase + i];
+        }
+        if (slot.mod.manifold_node_apply_command.length === 4) {
+          return slot.mod.manifold_node_apply_command(slot.local, opcode, dst, argsLen);
         }
         return slot.mod.manifold_node_apply_command(slot.local, opcode, argsLen);
       },

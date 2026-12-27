@@ -1,0 +1,15 @@
+# Default ownership for the Manifold repository.
+* @ShamanicArts
+
+# CI, release, and supply-chain configuration.
+/.github/workflows/ @ShamanicArts
+/.github/CODEOWNERS @ShamanicArts
+/deny.toml @ShamanicArts
+/install.sh @ShamanicArts
+
+# Core engine and node contract.
+/crates/manifold-core/ @ShamanicArts
+/crates/manifold-node/ @ShamanicArts
+
+# Public JS/TS package and CLI.
+/packages/manifold/ @ShamanicArts

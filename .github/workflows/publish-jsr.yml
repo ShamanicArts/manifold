@@ -91,6 +91,7 @@ jobs:
           mkdir -p dist-release
           (cd packages/manifold && npm pack --ignore-scripts --pack-destination "$PWD/../../dist-release")
           cp "dist-release/shamanicarts-manifold-${VER}.tgz" dist-release/manifold.tgz
+          (cd dist-release && sha256sum "shamanicarts-manifold-${VER}.tgz" manifold.tgz > SHA256SUMS.txt)
           tar -tzf dist-release/manifold.tgz | grep -E "node_modules/acorn/package\.json|runtime/editor/index\.html|runtime/apple/build-auv3\.sh|cli/upgrade\.js"
           SMOKE="$(mktemp -d)"
           trap 'rm -rf "$SMOKE"' EXIT
@@ -179,11 +180,13 @@ jobs:
             gh release upload "${GITHUB_REF_NAME}" \
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
+              "dist-release/SHA256SUMS.txt" \
               --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
               "dist-release/shamanicarts-manifold-${VER}.tgz" \
               "dist-release/manifold.tgz" \
+              "dist-release/SHA256SUMS.txt" \
               --title "${GITHUB_REF_NAME}" \
               --notes-file dist-release/RELEASE_NOTES.md \
               "${PRERELEASE_FLAGS[@]}"

@@ -442,17 +442,36 @@ export function createExternalNodeBridge() {
       // Modules built before the resource port simply reject uploads.
       ext_receive_resource(handle, resourceSlot, kind, metaPtr, metaLen, dataPtr, dataLen) {
         const slot = slots[handle];
-        if (!slot || !core || typeof slot.mod.manifold_node_receive_resource !== 'function')
+        if (
+          !slot ||
+          !core ||
+          typeof slot.mod.manifold_node_receive_resource !== 'function' ||
+          typeof slot.mod.manifold_node_resource_buffer !== 'function'
+        )
           return 0;
         const dst = slot.mod.manifold_node_resource_buffer(metaLen + dataLen);
-        if (!dst) return 0;
+        const total = metaLen + dataLen;
+        if (total > 0 && !dst) return 0;
         syncCoreViews();
-        const modF32 = new Float32Array(slot.mod.memory.buffer);
-        modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
-        modF32.set(
-          coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
-          (dst >>> 2) + metaLen,
-        );
+        if (total > 0) {
+          const modF32 = new Float32Array(slot.mod.memory.buffer);
+          modF32.set(coreF32.subarray(metaPtr >>> 2, (metaPtr >>> 2) + metaLen), dst >>> 2);
+          modF32.set(
+            coreF32.subarray(dataPtr >>> 2, (dataPtr >>> 2) + dataLen),
+            (dst >>> 2) + metaLen,
+          );
+        }
+        if (slot.mod.manifold_node_receive_resource.length === 7) {
+          return slot.mod.manifold_node_receive_resource(
+            slot.modHandle,
+            resourceSlot,
+            kind,
+            dst,
+            metaLen,
+            dst + metaLen * 4,
+            dataLen,
+          );
+        }
         return slot.mod.manifold_node_receive_resource(
           slot.modHandle,
           resourceSlot,
@@ -464,14 +483,25 @@ export function createExternalNodeBridge() {
 
       ext_apply_command(handle, opcode, argsPtr, argsLen) {
         const slot = slots[handle];
-        if (!slot || !core || typeof slot.mod.manifold_node_apply_command !== 'function') return 0;
+        if (
+          !slot ||
+          !core ||
+          typeof slot.mod.manifold_node_apply_command !== 'function' ||
+          typeof slot.mod.manifold_node_resource_buffer !== 'function'
+        )
+          return 0;
         const dst = slot.mod.manifold_node_resource_buffer(argsLen);
-        if (argsLen && !dst) return 0;
+        if (argsLen > 0 && !dst) return 0;
         syncCoreViews();
-        new Float32Array(slot.mod.memory.buffer).set(
-          coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
-          dst >>> 2,
-        );
+        if (argsLen > 0) {
+          new Float32Array(slot.mod.memory.buffer).set(
+            coreF32.subarray(argsPtr >>> 2, (argsPtr >>> 2) + argsLen),
+            dst >>> 2,
+          );
+        }
+        if (slot.mod.manifold_node_apply_command.length === 4) {
+          return slot.mod.manifold_node_apply_command(slot.modHandle, opcode, dst, argsLen);
+        }
         return slot.mod.manifold_node_apply_command(slot.modHandle, opcode, argsLen);
       },
 
@@ -596,6 +626,29 @@ export function createExternalNodeBridge() {
     return manifest;
   }
 
+  function registerExports(mod) {
+    if (!mod || mod.manifold_node_abi_version?.() !== 1) {
+      throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
+    }
+    const len = mod.manifold_node_manifest_len();
+    if (!len) throw new Error('Node module exported an empty manifest');
+    const modPtr = mod.manifold_node_buffer(len);
+    if (!modPtr) throw new Error('Node module manifest exceeds staging limit');
+    const copied = mod.manifold_node_manifest_copy(modPtr, len);
+    if (copied !== len) throw new Error('Failed to read node module manifest');
+    const manifestBytes = new Uint8Array(mod.memory.buffer, modPtr, len).slice();
+    const manifest = JSON.parse(textDecoder.decode(manifestBytes));
+    const specs = manifest.nodes ?? [];
+    for (const spec of specs) {
+      const existing = factories.get(spec.typeId);
+      if (existing && existing.mod !== mod) {
+        throw new Error(`Cannot override already-registered custom node typeId "${spec.typeId}"`);
+      }
+      factories.set(spec.typeId, { mod, spec, moduleRef: null, bytes: null });
+    }
+    return manifest;
+  }
+
   function hasExternalType(typeId) {
     return factories.has(typeId);
   }
@@ -628,7 +681,16 @@ export function createExternalNodeBridge() {
     }
   }
 
-  return { imports, bindCore, loadModule, hasExternalType, addCustomNode, destroyAll };
+  return {
+    imports,
+    bindCore,
+    attachCore: bindCore,
+    loadModule,
+    registerExports,
+    hasExternalType,
+    addCustomNode,
+    destroyAll,
+  };
 }
 
 /** Resource kinds understood by `CustomNode::receive_resource` / `export_resource` (manifold_node::resource). */
