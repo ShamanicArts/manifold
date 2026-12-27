@@ -5,10 +5,16 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <objc/runtime.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <initializer_list>
+#include <mutex>
+#include <new>
+#include <string>
 #include <vector>
 
 struct ManifoldGui;
@@ -72,229 +78,386 @@ static uint32_t manifold_translate_macos_keycode(uint16_t keyCode, NSString *cha
     return 0;
 }
 
-@interface ManifoldEmbeddedNSView : NSView
-- (instancetype)initWithFrame:(NSRect)frame
-                       tickFn:(ManifoldTickFn)tickFn
-                      tickCtx:(void *)tickCtx;
-- (BOOL)receiveLine:(const char *)line;
-- (size_t)popOutboundInto:(char *)buf cap:(size_t)cap;
-- (void)handleAccessibilityAction;
-- (void)teardown;
-@end
+// Unique per loaded module image: each plug-in binary gets its own Obj-C class
+// names so two Manifold plug-ins in one host process never collide or leave a
+// dangling class after unload.
+static const char kModuleTag = 0;
+
+struct ManifoldEmbeddedState {
+    ManifoldGui *_gui = nullptr;
+    MacosA11y *_a11y = nullptr;
+    std::vector<uint8_t> _rgba;
+    uint32_t _pixelWidth = 0;
+    uint32_t _pixelHeight = 0;
+    __strong NSTimer *_timer = nil;
+    NSTimeInterval _startTime = 0;
+    __strong NSTrackingArea *_trackingArea = nil;
+    ManifoldTickFn _tickFn = nullptr;
+    void *_tickCtx = nullptr;
+    __strong NSWindow *_observedWindow = nil;
+};
+
+static Class gManifoldViewClass = Nil;
+static ptrdiff_t gManifoldStateOffset = -1;
+static std::once_flag gManifoldClassOnce;
+
+static Class gManifoldSelftestWindowClass = Nil;
+static std::once_flag gManifoldSelftestWindowClassOnce;
+
+static ManifoldEmbeddedState *manifold_view_state(void *self_ptr) {
+    if (!self_ptr || gManifoldStateOffset < 0) return nullptr;
+    return *reinterpret_cast<ManifoldEmbeddedState **>(
+        static_cast<uint8_t *>(self_ptr) + gManifoldStateOffset);
+}
+
+static void manifold_view_set_state(void *self_ptr, ManifoldEmbeddedState *state) {
+    if (!self_ptr || gManifoldStateOffset < 0) return;
+    *reinterpret_cast<ManifoldEmbeddedState **>(
+        static_cast<uint8_t *>(self_ptr) + gManifoldStateOffset) = state;
+}
+
+template <typename Fn>
+static Fn manifold_nsview_super_imp(const char *selector_name) {
+    IMP imp = class_getMethodImplementation([NSView class], sel_registerName(selector_name));
+    return reinterpret_cast<Fn>(imp);
+}
+
+static const char *manifold_type_string(std::initializer_list<const char *> parts) {
+    std::string joined;
+    for (const char *part : parts) joined += part;
+    char *copy = new char[joined.size() + 1];
+    std::memcpy(copy, joined.c_str(), joined.size() + 1);
+    return copy;
+}
+
+static void manifold_register_method(
+    Class cls, const char *name, IMP imp, const char *custom_types = nullptr) {
+    SEL sel = sel_registerName(name);
+    const char *types = custom_types;
+    if (!types) {
+        Method inherited = class_getInstanceMethod([NSView class], sel);
+        types = inherited ? method_getTypeEncoding(inherited) : "v@:";
+    }
+    class_addMethod(cls, sel, imp, types);
+}
+
+static void manifold_detach_accessibility(ManifoldEmbeddedState *st) {
+    if (st && st->_a11y) {
+        manifold_macos_a11y_detach(st->_a11y);
+        st->_a11y = nullptr;
+    }
+}
+
+static void manifold_unobserve_window(void *self_ptr, ManifoldEmbeddedState *st) {
+    if (!st || !st->_observedWindow) return;
+    __unsafe_unretained id self = (__bridge id)self_ptr;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center removeObserver:self
+                       name:NSWindowDidBecomeKeyNotification
+                     object:st->_observedWindow];
+    [center removeObserver:self
+                       name:NSWindowDidResignKeyNotification
+                     object:st->_observedWindow];
+    st->_observedWindow = nil;
+}
+
+static void manifold_paint_force(id self, ManifoldEmbeddedState *st, BOOL force) {
+    if (!st || !st->_gui || st->_rgba.empty()) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate] - st->_startTime;
+    if (manifold_gui_frame(
+            st->_gui, now, force ? true : false, st->_rgba.data(), st->_rgba.size())) {
+        if (st->_a11y) {
+            manifold_macos_a11y_update(st->_a11y, st->_gui);
+        }
+        [(NSView *)self setNeedsDisplay:YES];
+    }
+}
+
+static void manifold_sync_focus_state_with_first_responder(
+    id self, ManifoldEmbeddedState *st, BOOL isFirstResponder) {
+    if (!st || !st->_gui) return;
+    NSWindow *window = [(NSView *)self window];
+    BOOL isFocused = (window != nil) && window.isKeyWindow && isFirstResponder;
+    manifold_gui_set_focus(st->_gui, isFocused ? true : false);
+    manifold_paint_force(self, st, YES);
+    if (st->_a11y) {
+        manifold_macos_a11y_set_focus(st->_a11y, isFocused ? true : false);
+    }
+}
+
+static void manifold_sync_focus_state(id self, ManifoldEmbeddedState *st) {
+    NSWindow *window = [(NSView *)self window];
+    manifold_sync_focus_state_with_first_responder(
+        self, st, (window != nil && window.firstResponder == (id)self) ? YES : NO);
+}
+
+static void manifold_update_backing_size(id self, ManifoldEmbeddedState *st) {
+    if (!st || !st->_gui) return;
+    NSView *view = (NSView *)self;
+    NSWindow *window = view.window;
+    CGFloat scale = window ? window.backingScaleFactor : 1.0;
+    if (scale < 1.0) scale = 1.0;
+    uint32_t w = (uint32_t)std::max(320.0, std::round(view.bounds.size.width * scale));
+    uint32_t h = (uint32_t)std::max(160.0, std::round(view.bounds.size.height * scale));
+    if (w != st->_pixelWidth || h != st->_pixelHeight) {
+        st->_pixelWidth = w;
+        st->_pixelHeight = h;
+        st->_rgba.assign((size_t)w * (size_t)h * 4, 0);
+    }
+    manifold_gui_resize(st->_gui, st->_pixelWidth, st->_pixelHeight, (float)scale);
+}
+
+static void manifold_paint_force_impl(void *self_ptr, SEL _cmd, BOOL force);
+static void manifold_view_on_timer_imp(void *self_ptr, SEL _cmd);
+static void manifold_handle_accessibility_action(void *self_ptr, SEL _cmd);
 
 static void manifold_macos_a11y_action_trampoline(void *ctx) {
     if (!ctx) return;
-    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)ctx;
+    id view = (__bridge id)ctx;
     if ([NSThread isMainThread]) {
-        [view handleAccessibilityAction];
+        manifold_handle_accessibility_action(
+            (__bridge void *)view, sel_registerName("handleAccessibilityAction"));
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [view handleAccessibilityAction];
+            manifold_handle_accessibility_action(
+                (__bridge void *)view, sel_registerName("handleAccessibilityAction"));
         });
     }
 }
 
-@implementation ManifoldEmbeddedNSView {
-    ManifoldGui *_gui;
-    MacosA11y *_a11y;
-    std::vector<uint8_t> _rgba;
-    uint32_t _pixelWidth;
-    uint32_t _pixelHeight;
-    NSTimer *_timer;
-    NSTimeInterval _startTime;
-    NSTrackingArea *_trackingArea;
-    ManifoldTickFn _tickFn;
-    void *_tickCtx;
-    NSWindow *_observedWindow;
-}
-
-- (instancetype)initWithFrame:(NSRect)frame
-                       tickFn:(ManifoldTickFn)tickFn
-                      tickCtx:(void *)tickCtx {
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    _tickFn = tickFn;
-    _tickCtx = tickCtx;
-    _a11y = nullptr;
-    _observedWindow = nil;
-    _startTime = [NSDate timeIntervalSinceReferenceDate];
-    _pixelWidth = (uint32_t)std::max(320.0, std::round(frame.size.width));
-    _pixelHeight = (uint32_t)std::max(160.0, std::round(frame.size.height));
-    _rgba.assign((size_t)_pixelWidth * (size_t)_pixelHeight * 4, 0);
-    _gui = manifold_gui_new(_pixelWidth, _pixelHeight, 1.0f);
-    manifold_gui_set_focus(_gui, false);
-    self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    return self;
-}
-
-- (void)detachAccessibility {
-    if (_a11y) {
-        manifold_macos_a11y_detach(_a11y);
-        _a11y = nullptr;
-    }
-}
-
-- (void)unobserveWindow {
-    if (_observedWindow) {
-        [[NSNotificationCenter defaultCenter] removeObserver:self
-                                                        name:NSWindowDidBecomeKeyNotification
-                                                      object:_observedWindow];
-        [[NSNotificationCenter defaultCenter] removeObserver:self
-                                                        name:NSWindowDidResignKeyNotification
-                                                      object:_observedWindow];
-        _observedWindow = nil;
-    }
-}
-
-- (void)teardown {
-    [_timer invalidate];
-    _timer = nil;
-    _tickFn = nullptr;
-    _tickCtx = nullptr;
-    [self unobserveWindow];
+static void manifold_view_teardown_impl(void *self_ptr) {
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st) return;
+    [st->_timer invalidate];
+    st->_timer = nil;
+    st->_tickFn = nullptr;
+    st->_tickCtx = nullptr;
+    manifold_unobserve_window(self_ptr, st);
     // Detach SubclassingAdapter BEFORE removing from superview or freeing _gui.
-    [self detachAccessibility];
-    [self removeFromSuperview];
-    if (_gui) {
-        manifold_gui_free(_gui);
-        _gui = nullptr;
+    manifold_detach_accessibility(st);
+    [(NSView *)self removeFromSuperview];
+    if (st->_gui) {
+        manifold_gui_free(st->_gui);
+        st->_gui = nullptr;
     }
 }
 
-- (void)dealloc {
-    [_timer invalidate];
-    _timer = nil;
-    [self unobserveWindow];
-    [self detachAccessibility];
-    if (_gui) {
-        manifold_gui_free(_gui);
-        _gui = nullptr;
+static void *manifold_view_common_init(
+    void *self_ptr, NSRect frame, ManifoldTickFn tickFn, void *tickCtx) {
+    auto superInit = manifold_nsview_super_imp<void *(*)(void *, SEL, NSRect)>("initWithFrame:");
+    void *result = superInit
+        ? superInit(self_ptr, sel_registerName("initWithFrame:"), frame)
+        : self_ptr;
+    if (!result) return nullptr;
+
+    ManifoldEmbeddedState *st = new (std::nothrow) ManifoldEmbeddedState();
+    if (!st) return nullptr;
+    st->_tickFn = tickFn;
+    st->_tickCtx = tickCtx;
+    st->_a11y = nullptr;
+    st->_observedWindow = nil;
+    st->_startTime = [NSDate timeIntervalSinceReferenceDate];
+    st->_pixelWidth = (uint32_t)std::max(320.0, std::round(frame.size.width));
+    st->_pixelHeight = (uint32_t)std::max(160.0, std::round(frame.size.height));
+    st->_rgba.assign((size_t)st->_pixelWidth * (size_t)st->_pixelHeight * 4, 0);
+    st->_gui = manifold_gui_new(st->_pixelWidth, st->_pixelHeight, 1.0f);
+    manifold_gui_set_focus(st->_gui, false);
+    manifold_view_set_state(result, st);
+
+    NSView *view = (NSView *)(__bridge id)result;
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    return result;
+}
+
+static void *manifold_view_init_with_frame(
+    void *self_ptr, SEL _cmd, NSRect frame, ManifoldTickFn tickFn, void *tickCtx) {
+    (void)_cmd;
+    return manifold_view_common_init(self_ptr, frame, tickFn, tickCtx);
+}
+
+static void manifold_view_detach_accessibility_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    manifold_detach_accessibility(manifold_view_state(self_ptr));
+}
+
+static void manifold_view_unobserve_window_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    manifold_unobserve_window(self_ptr, manifold_view_state(self_ptr));
+}
+
+static void manifold_view_teardown_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    manifold_view_teardown_impl(self_ptr);
+}
+
+static void manifold_view_dealloc_imp(void *self_ptr, SEL _cmd) {
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (st) {
+        [st->_timer invalidate];
+        st->_timer = nil;
+        manifold_unobserve_window(self_ptr, st);
+        manifold_detach_accessibility(st);
+        if (st->_gui) {
+            manifold_gui_free(st->_gui);
+            st->_gui = nullptr;
+        }
+        manifold_view_set_state(self_ptr, nullptr);
+        delete st;
     }
+    auto superDealloc = manifold_nsview_super_imp<void (*)(void *, SEL)>("dealloc");
+    if (superDealloc) superDealloc(self_ptr, _cmd);
 }
 
-- (BOOL)isFlipped {
+static BOOL manifold_view_is_flipped_imp(void *self_ptr, SEL _cmd) {
+    (void)self_ptr;
+    (void)_cmd;
     return YES;
 }
 
-- (BOOL)acceptsFirstResponder {
+static BOOL manifold_view_accepts_first_responder_imp(void *self_ptr, SEL _cmd) {
+    (void)self_ptr;
+    (void)_cmd;
     return YES;
 }
 
-- (BOOL)canBecomeKeyView {
+static BOOL manifold_view_can_become_key_view_imp(void *self_ptr, SEL _cmd) {
+    (void)self_ptr;
+    (void)_cmd;
     return YES;
 }
 
-- (void)syncFocusStateWithFirstResponder:(BOOL)isFirstResponder {
-    if (!_gui) return;
-    BOOL isFocused = (self.window != nil)
-        && self.window.isKeyWindow
-        && isFirstResponder;
-    manifold_gui_set_focus(_gui, isFocused ? true : false);
-    [self paintForce:YES];
-    if (_a11y) {
-        manifold_macos_a11y_set_focus(_a11y, isFocused ? true : false);
-    }
+static void manifold_view_sync_focus_with_responder_imp(
+    void *self_ptr, SEL _cmd, BOOL isFirstResponder) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    manifold_sync_focus_state_with_first_responder(
+        self, manifold_view_state(self_ptr), isFirstResponder);
 }
 
-- (void)syncFocusState {
-    [self syncFocusStateWithFirstResponder:(self.window != nil && self.window.firstResponder == self)];
+static void manifold_view_sync_focus_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    manifold_sync_focus_state(self, manifold_view_state(self_ptr));
 }
 
-- (BOOL)becomeFirstResponder {
-    BOOL ok = [super becomeFirstResponder];
+static BOOL manifold_view_become_first_responder_imp(void *self_ptr, SEL _cmd) {
+    auto superCall = manifold_nsview_super_imp<BOOL (*)(void *, SEL)>("becomeFirstResponder");
+    BOOL ok = superCall ? superCall(self_ptr, _cmd) : YES;
     if (ok) {
         // AppKit invokes becomeFirstResponder BEFORE updating window.firstResponder.
-        [self syncFocusStateWithFirstResponder:YES];
+        id self = (__bridge id)self_ptr;
+        manifold_sync_focus_state_with_first_responder(
+            self, manifold_view_state(self_ptr), YES);
     }
     return ok;
 }
 
-- (BOOL)resignFirstResponder {
-    BOOL ok = [super resignFirstResponder];
+static BOOL manifold_view_resign_first_responder_imp(void *self_ptr, SEL _cmd) {
+    auto superCall = manifold_nsview_super_imp<BOOL (*)(void *, SEL)>("resignFirstResponder");
+    BOOL ok = superCall ? superCall(self_ptr, _cmd) : YES;
     if (ok) {
         // AppKit invokes resignFirstResponder BEFORE clearing window.firstResponder.
-        [self syncFocusStateWithFirstResponder:NO];
+        id self = (__bridge id)self_ptr;
+        manifold_sync_focus_state_with_first_responder(
+            self, manifold_view_state(self_ptr), NO);
     }
     return ok;
 }
 
-- (void)onWindowKeyChanged:(NSNotification *)note {
-    (void)note;
-    [self syncFocusState];
+static void manifold_view_on_window_key_changed_imp(void *self_ptr, SEL _cmd, void *note_ptr) {
+    (void)_cmd;
+    (void)note_ptr;
+    id self = (__bridge id)self_ptr;
+    manifold_sync_focus_state(self, manifold_view_state(self_ptr));
 }
 
-- (void)viewDidMoveToWindow {
-    [super viewDidMoveToWindow];
-    [_timer invalidate];
-    _timer = nil;
-    [self unobserveWindow];
-    if (self.window) {
-        _observedWindow = self.window;
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(onWindowKeyChanged:)
-                                                     name:NSWindowDidBecomeKeyNotification
-                                                   object:_observedWindow];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(onWindowKeyChanged:)
-                                                     name:NSWindowDidResignKeyNotification
-                                                   object:_observedWindow];
-        [self updateBackingSize];
-        if (!_a11y && _gui) {
-            _a11y = manifold_macos_a11y_attach(
+static void manifold_view_did_move_to_window_imp(void *self_ptr, SEL _cmd) {
+    auto superCall = manifold_nsview_super_imp<void (*)(void *, SEL)>("viewDidMoveToWindow");
+    if (superCall) superCall(self_ptr, _cmd);
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st) return;
+    [st->_timer invalidate];
+    st->_timer = nil;
+    manifold_unobserve_window(self_ptr, st);
+    NSWindow *window = [(NSView *)self window];
+    if (window) {
+        st->_observedWindow = window;
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:self
+                   selector:sel_registerName("onWindowKeyChanged:")
+                       name:NSWindowDidBecomeKeyNotification
+                     object:st->_observedWindow];
+        [center addObserver:self
+                   selector:sel_registerName("onWindowKeyChanged:")
+                       name:NSWindowDidResignKeyNotification
+                     object:st->_observedWindow];
+        manifold_update_backing_size(self, st);
+        if (!st->_a11y && st->_gui) {
+            st->_a11y = manifold_macos_a11y_attach(
                 (__bridge void *)self,
-                _gui,
+                st->_gui,
                 manifold_macos_a11y_action_trampoline,
                 (__bridge void *)self);
         }
-        [self paintForce:YES];
-        [self syncFocusState];
-        __weak ManifoldEmbeddedNSView *weakSelf = self;
-        _timer = [NSTimer timerWithTimeInterval:(1.0 / 30.0)
-                                        repeats:YES
-                                          block:^(NSTimer * _Nonnull timer) {
-            (void)timer;
-            [weakSelf onTimer];
+        manifold_paint_force(self, st, YES);
+        manifold_sync_focus_state(self, st);
+        __weak id weakSelf = self;
+        NSTimer *timer = [NSTimer timerWithTimeInterval:(1.0 / 30.0)
+                                                repeats:YES
+                                                  block:^(NSTimer * _Nonnull timerArg) {
+            (void)timerArg;
+            id strongSelf = weakSelf;
+            if (!strongSelf) return;
+            manifold_view_on_timer_imp(
+                (__bridge void *)strongSelf, sel_registerName("onTimer"));
         }];
-        [[NSRunLoop mainRunLoop] addTimer:_timer forMode:NSRunLoopCommonModes];
+        st->_timer = timer;
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
     } else {
-        [self detachAccessibility];
+        manifold_detach_accessibility(st);
     }
 }
 
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (_trackingArea) {
-        [self removeTrackingArea:_trackingArea];
+static void manifold_view_update_tracking_areas_imp(void *self_ptr, SEL _cmd) {
+    auto superCall = manifold_nsview_super_imp<void (*)(void *, SEL)>("updateTrackingAreas");
+    if (superCall) superCall(self_ptr, _cmd);
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st) return;
+    NSView *view = (NSView *)self;
+    if (st->_trackingArea) {
+        [view removeTrackingArea:st->_trackingArea];
     }
     NSTrackingAreaOptions opts = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
                                  NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    _trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                 options:opts
-                                                   owner:self
-                                                userInfo:nil];
-    [self addTrackingArea:_trackingArea];
+    st->_trackingArea = [[NSTrackingArea alloc] initWithRect:view.bounds
+                                                     options:opts
+                                                       owner:self
+                                                    userInfo:nil];
+    [view addTrackingArea:st->_trackingArea];
 }
 
-- (void)setFrameSize:(NSSize)newSize {
-    [super setFrameSize:newSize];
-    [self updateBackingSize];
+static void manifold_view_set_frame_size_imp(void *self_ptr, SEL _cmd, NSSize newSize) {
+    auto superCall =
+        manifold_nsview_super_imp<void (*)(void *, SEL, NSSize)>("setFrameSize:");
+    if (superCall) superCall(self_ptr, _cmd, newSize);
+    id self = (__bridge id)self_ptr;
+    manifold_update_backing_size(self, manifold_view_state(self_ptr));
 }
 
-- (void)updateBackingSize {
-    if (!_gui) return;
-    CGFloat scale = self.window ? self.window.backingScaleFactor : 1.0;
-    if (scale < 1.0) scale = 1.0;
-    uint32_t w = (uint32_t)std::max(320.0, std::round(self.bounds.size.width * scale));
-    uint32_t h = (uint32_t)std::max(160.0, std::round(self.bounds.size.height * scale));
-    if (w != _pixelWidth || h != _pixelHeight) {
-        _pixelWidth = w;
-        _pixelHeight = h;
-        _rgba.assign((size_t)_pixelWidth * (size_t)_pixelHeight * 4, 0);
-    }
-    manifold_gui_resize(_gui, _pixelWidth, _pixelHeight, (float)scale);
+static void manifold_view_update_backing_size_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    manifold_update_backing_size(self, manifold_view_state(self_ptr));
 }
 
-- (uint32_t)modifiersFromEvent:(NSEvent *)event {
+static uint32_t manifold_view_modifiers_from_event_imp(
+    void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)self_ptr;
+    (void)_cmd;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
     NSEventModifierFlags flags = event.modifierFlags;
     uint32_t bits = 0;
     if (flags & NSEventModifierFlagShift) bits |= 1;
@@ -304,94 +467,141 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
     return bits;
 }
 
-- (NSPoint)localPoint:(NSEvent *)event {
+static NSPoint manifold_view_local_point_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    NSView *self = (NSView *)(__bridge id)self_ptr;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
     return [self convertPoint:event.locationInWindow fromView:nil];
 }
 
-- (void)mouseMoved:(NSEvent *)event {
-    if (!_gui) return;
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_move(_gui, (float)p.x, (float)p.y);
-    [self paintForce:NO];
+static void manifold_view_mouse_moved_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    manifold_gui_pointer_move(st->_gui, (float)p.x, (float)p.y);
+    manifold_paint_force(self, st, NO);
 }
 
-- (void)mouseExited:(NSEvent *)event {
-    (void)event;
-    if (!_gui) return;
-    manifold_gui_pointer_gone(_gui);
-    [self paintForce:NO];
+static void manifold_view_mouse_exited_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    (void)event_ptr;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    manifold_gui_pointer_gone(st->_gui);
+    manifold_paint_force(self, st, NO);
 }
 
-- (void)mouseDown:(NSEvent *)event {
-    if (!_gui) return;
-    if (self.window && self.window.firstResponder != self) {
-        [self.window makeFirstResponder:self];
+static void manifold_view_mouse_down_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSWindow *window = [(NSView *)self window];
+    if (window && window.firstResponder != self) {
+        [window makeFirstResponder:self];
     }
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_button(
-        _gui, (float)p.x, (float)p.y, 0, true, [self modifiersFromEvent:event]);
-    [self paintForce:YES];
-    if (_tickFn) {
-        _tickFn(_tickCtx);
-    }
-}
-
-- (void)mouseDragged:(NSEvent *)event {
-    if (!_gui) return;
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_move(_gui, (float)p.x, (float)p.y);
-    [self paintForce:YES];
-    if (_tickFn) {
-        _tickFn(_tickCtx);
-    }
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    if (!_gui) return;
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_button(
-        _gui, (float)p.x, (float)p.y, 0, false, [self modifiersFromEvent:event]);
-    [self paintForce:YES];
-    if (_tickFn) {
-        _tickFn(_tickCtx);
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    uint32_t modifiers =
+        manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    manifold_gui_pointer_button(st->_gui, (float)p.x, (float)p.y, 0, true, modifiers);
+    manifold_paint_force(self, st, YES);
+    if (st->_tickFn) {
+        st->_tickFn(st->_tickCtx);
     }
 }
 
-- (void)rightMouseDown:(NSEvent *)event {
-    if (!_gui) return;
-    if (self.window && self.window.firstResponder != self) {
-        [self.window makeFirstResponder:self];
+static void manifold_view_mouse_dragged_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    manifold_gui_pointer_move(st->_gui, (float)p.x, (float)p.y);
+    manifold_paint_force(self, st, YES);
+    if (st->_tickFn) {
+        st->_tickFn(st->_tickCtx);
     }
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_button(
-        _gui, (float)p.x, (float)p.y, 1, true, [self modifiersFromEvent:event]);
-    [self paintForce:YES];
 }
 
-- (void)rightMouseUp:(NSEvent *)event {
-    if (!_gui) return;
-    NSPoint p = [self localPoint:event];
-    manifold_gui_pointer_button(
-        _gui, (float)p.x, (float)p.y, 1, false, [self modifiersFromEvent:event]);
-    [self paintForce:YES];
+static void manifold_view_mouse_up_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    uint32_t modifiers =
+        manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    manifold_gui_pointer_button(st->_gui, (float)p.x, (float)p.y, 0, false, modifiers);
+    manifold_paint_force(self, st, YES);
+    if (st->_tickFn) {
+        st->_tickFn(st->_tickCtx);
+    }
 }
 
-- (void)scrollWheel:(NSEvent *)event {
-    if (!_gui) return;
+static void manifold_view_right_mouse_down_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSWindow *window = [(NSView *)self window];
+    if (window && window.firstResponder != self) {
+        [window makeFirstResponder:self];
+    }
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    uint32_t modifiers =
+        manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    manifold_gui_pointer_button(st->_gui, (float)p.x, (float)p.y, 1, true, modifiers);
+    manifold_paint_force(self, st, YES);
+}
+
+static void manifold_view_right_mouse_up_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    NSPoint p = [(NSView *)self convertPoint:event.locationInWindow fromView:nil];
+    uint32_t modifiers =
+        manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    manifold_gui_pointer_button(st->_gui, (float)p.x, (float)p.y, 1, false, modifiers);
+    manifold_paint_force(self, st, YES);
+}
+
+static void manifold_view_scroll_wheel_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    uint32_t modifiers =
+        manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
     manifold_gui_scroll(
-        _gui,
+        st->_gui,
         (float)event.scrollingDeltaX,
         (float)event.scrollingDeltaY,
-        [self modifiersFromEvent:event]);
-    [self paintForce:YES];
+        modifiers);
+    manifold_paint_force(self, st, YES);
 }
 
-- (void)keyDown:(NSEvent *)event {
-    if (!_gui) return;
-    uint32_t mods = [self modifiersFromEvent:event];
-    uint32_t code = manifold_translate_macos_keycode(event.keyCode, event.charactersIgnoringModifiers);
+static void manifold_view_key_down_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    uint32_t mods = manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    uint32_t code =
+        manifold_translate_macos_keycode(event.keyCode, event.charactersIgnoringModifiers);
     if (code != 0) {
-        manifold_gui_key(_gui, code, true, event.isARepeat ? true : false, mods);
+        manifold_gui_key(st->_gui, code, true, event.isARepeat ? true : false, mods);
     }
     NSString *chars = event.characters;
     if (chars && chars.length > 0 && !(mods & (2 | 8))) {
@@ -399,59 +609,83 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
         if (ch >= 0x20 && ch < 0x7F) {
             const char *utf8 = chars.UTF8String;
             if (utf8) {
-                manifold_gui_text(_gui, utf8);
+                manifold_gui_text(st->_gui, utf8);
             }
         }
     }
-    [self paintForce:YES];
-    if (_tickFn) {
-        _tickFn(_tickCtx);
+    manifold_paint_force(self, st, YES);
+    if (st->_tickFn) {
+        st->_tickFn(st->_tickCtx);
     }
 }
 
-- (void)keyUp:(NSEvent *)event {
-    if (!_gui) return;
-    uint32_t mods = [self modifiersFromEvent:event];
-    uint32_t code = manifold_translate_macos_keycode(event.keyCode, event.charactersIgnoringModifiers);
+static void manifold_view_key_up_imp(void *self_ptr, SEL _cmd, void *event_ptr) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSEvent *event = (__bridge NSEvent *)event_ptr;
+    uint32_t mods = manifold_view_modifiers_from_event_imp(self_ptr, _cmd, event_ptr);
+    uint32_t code =
+        manifold_translate_macos_keycode(event.keyCode, event.charactersIgnoringModifiers);
     if (code != 0) {
-        manifold_gui_key(_gui, code, false, false, mods);
-        [self paintForce:YES];
-        if (_tickFn) {
-            _tickFn(_tickCtx);
+        manifold_gui_key(st->_gui, code, false, false, mods);
+        manifold_paint_force(self, st, YES);
+        if (st->_tickFn) {
+            st->_tickFn(st->_tickCtx);
         }
     }
 }
 
-- (void)handleAccessibilityAction {
-    if (!_gui) return;
+static void manifold_handle_accessibility_action(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
     // Defer paint + AccessKit tree update to the next main-queue turn so
     // `accesskit_macos::Context::do_action` finishes and releases its internal
     // RefCell borrow before `manifold_macos_a11y_update` runs.
-    __weak ManifoldEmbeddedNSView *weakSelf = self;
+    __weak id weakSelf = (__bridge id)self_ptr;
     dispatch_async(dispatch_get_main_queue(), ^{
-        ManifoldEmbeddedNSView *strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf->_gui) return;
-        [strongSelf paintForce:YES];
-        if (strongSelf->_tickFn) {
-            strongSelf->_tickFn(strongSelf->_tickCtx);
+        id strongSelf = weakSelf;
+        if (!strongSelf) return;
+        void *strongPtr = (__bridge void *)strongSelf;
+        ManifoldEmbeddedState *state = manifold_view_state(strongPtr);
+        if (!state || !state->_gui) return;
+        manifold_paint_force(strongSelf, state, YES);
+        if (state->_tickFn) {
+            state->_tickFn(state->_tickCtx);
         }
     });
 }
 
-- (void)setHostFocus:(BOOL)focused {
-    if (!_gui) return;
-    if (focused && self.window && self.window.firstResponder != self) {
-        [self.window makeFirstResponder:self];
+static void manifold_view_handle_accessibility_action_imp(void *self_ptr, SEL _cmd) {
+    manifold_handle_accessibility_action(self_ptr, _cmd);
+}
+
+static void manifold_view_set_host_focus_imp(void *self_ptr, SEL _cmd, BOOL focused) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return;
+    NSWindow *window = [(NSView *)self window];
+    if (focused && window && window.firstResponder != self) {
+        [window makeFirstResponder:self];
     } else if (!focused) {
-        [self syncFocusStateWithFirstResponder:NO];
+        manifold_sync_focus_state_with_first_responder(self, st, NO);
     }
 }
 
-- (BOOL)handleHostKeyCode:(uint32_t)keyCode
-              unicodeChar:(uint32_t)unicodeCh
-                  pressed:(BOOL)pressed
-                modifiers:(uint32_t)mods {
-    if (!_gui) return NO;
+static BOOL manifold_view_handle_host_key_imp(
+    void *self_ptr,
+    SEL _cmd,
+    uint32_t keyCode,
+    uint32_t unicodeCh,
+    BOOL pressed,
+    uint32_t mods) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return NO;
     NSEventModifierFlags liveFlags = [NSEvent modifierFlags];
     if (liveFlags & NSEventModifierFlagShift) mods |= 1;
     if (liveFlags & NSEventModifierFlagControl) mods |= 2;
@@ -461,75 +695,84 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
     if (mods & 4) return NO;
     bool hasCmd = (mods & (2 | 8)) != 0;
     bool isNavKey = (keyCode >= 1 && keyCode <= 14) && !hasCmd;
-    bool wantsText = manifold_gui_wants_keyboard_input(_gui);
+    bool wantsText = manifold_gui_wants_keyboard_input(st->_gui);
     if (!isNavKey && !wantsText) return NO;
-    if (pressed && self.window && self.window.firstResponder != self) {
-        [self.window makeFirstResponder:self];
+    NSWindow *window = [(NSView *)self window];
+    if (pressed && window && window.firstResponder != self) {
+        [window makeFirstResponder:self];
     }
     bool delivered = false;
     if (keyCode != 0) {
-        manifold_gui_key(_gui, keyCode, pressed ? true : false, false, mods);
+        manifold_gui_key(st->_gui, keyCode, pressed ? true : false, false, mods);
         delivered = true;
     }
     if (pressed && wantsText && !hasCmd && unicodeCh >= 0x20 && unicodeCh < 0x7F) {
         char utf8[2] = {(char)unicodeCh, 0};
-        manifold_gui_text(_gui, utf8);
+        manifold_gui_text(st->_gui, utf8);
         delivered = true;
     }
     if (delivered) {
-        [self paintForce:YES];
+        manifold_paint_force(self, st, YES);
     }
     return delivered ? YES : NO;
 }
 
-- (BOOL)receiveLine:(const char *)line {
-    if (!_gui || !line) return NO;
-    int32_t res = manifold_gui_receive_line(_gui, line);
+static BOOL manifold_view_receive_line_imp(
+    void *self_ptr, SEL _cmd, const char *line) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui || !line) return NO;
+    int32_t res = manifold_gui_receive_line(st->_gui, line);
     if (res > 0) {
-        [self paintForce:NO];
+        manifold_paint_force(self, st, NO);
     }
-    return res >= 0;
+    return res >= 0 ? YES : NO;
 }
 
-- (size_t)popOutboundInto:(char *)buf cap:(size_t)cap {
-    if (!_gui) return 0;
-    return manifold_gui_take_outbound(_gui, buf, cap);
+static size_t manifold_view_pop_outbound_imp(
+    void *self_ptr, SEL _cmd, char *buf, size_t cap) {
+    (void)_cmd;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || !st->_gui) return 0;
+    return manifold_gui_take_outbound(st->_gui, buf, cap);
 }
 
-- (void)onTimer {
-    [self paintForce:NO];
-    if (_tickFn) {
-        _tickFn(_tickCtx);
-    }
-}
-
-- (void)paintForce:(BOOL)force {
-    if (!_gui || _rgba.empty()) return;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate] - _startTime;
-    if (manifold_gui_frame(_gui, now, force ? true : false, _rgba.data(), _rgba.size())) {
-        if (_a11y) {
-            manifold_macos_a11y_update(_a11y, _gui);
-        }
-        [self setNeedsDisplay:YES];
+static void manifold_view_on_timer_imp(void *self_ptr, SEL _cmd) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st) return;
+    manifold_paint_force(self, st, NO);
+    if (st->_tickFn) {
+        st->_tickFn(st->_tickCtx);
     }
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
+static void manifold_paint_force_impl(void *self_ptr, SEL _cmd, BOOL force) {
+    (void)_cmd;
+    id self = (__bridge id)self_ptr;
+    manifold_paint_force(self, manifold_view_state(self_ptr), force);
+}
+
+static void manifold_view_draw_rect_imp(void *self_ptr, SEL _cmd, NSRect dirtyRect) {
+    (void)_cmd;
     (void)dirtyRect;
-    if (_rgba.empty() || _pixelWidth == 0 || _pixelHeight == 0) return;
+    ManifoldEmbeddedState *st = manifold_view_state(self_ptr);
+    if (!st || st->_rgba.empty() || st->_pixelWidth == 0 || st->_pixelHeight == 0) return;
 
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     if (!ctx) return;
 
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGDataProviderRef provider = CGDataProviderCreateWithData(
-        nullptr, _rgba.data(), _rgba.size(), nullptr);
+        nullptr, st->_rgba.data(), st->_rgba.size(), nullptr);
     CGImageRef img = CGImageCreate(
-        _pixelWidth,
-        _pixelHeight,
+        st->_pixelWidth,
+        st->_pixelHeight,
         8,
         32,
-        (size_t)_pixelWidth * 4,
+        (size_t)st->_pixelWidth * 4,
         cs,
         (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast),
         provider,
@@ -538,6 +781,7 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
         kCGRenderingIntentDefault);
 
     if (img) {
+        NSView *self = (NSView *)(__bridge id)self_ptr;
         CGContextSaveGState(ctx);
         CGContextTranslateCTM(ctx, 0.0, self.bounds.size.height);
         CGContextScaleCTM(ctx, 1.0, -1.0);
@@ -549,7 +793,195 @@ static void manifold_macos_a11y_action_trampoline(void *ctx) {
     CGColorSpaceRelease(cs);
 }
 
-@end
+static Class manifold_embedded_view_class(void) {
+    std::call_once(gManifoldClassOnce, []() {
+        char name[160];
+        std::snprintf(
+            name,
+            sizeof(name),
+            "ManifoldEmbeddedNSView_%016lx",
+            (unsigned long)(uintptr_t)&kModuleTag);
+        Class cls = objc_allocateClassPair([NSView class], name, 0);
+        if (!cls) return;
+        if (!class_addIvar(
+                cls,
+                "manifoldState",
+                sizeof(ManifoldEmbeddedState *),
+                (uint8_t)__builtin_ctz((unsigned)sizeof(ManifoldEmbeddedState *)),
+                @encode(void *))) {
+            objc_disposeClassPair(cls);
+            return;
+        }
+
+        // NSView / NSResponder / NSObject overrides inherit exact type encodings.
+        manifold_register_method(cls, "dealloc", (IMP)manifold_view_dealloc_imp);
+        manifold_register_method(cls, "isFlipped", (IMP)manifold_view_is_flipped_imp);
+        manifold_register_method(
+            cls, "acceptsFirstResponder", (IMP)manifold_view_accepts_first_responder_imp);
+        manifold_register_method(
+            cls, "canBecomeKeyView", (IMP)manifold_view_can_become_key_view_imp);
+        manifold_register_method(
+            cls,
+            "becomeFirstResponder",
+            (IMP)manifold_view_become_first_responder_imp);
+        manifold_register_method(
+            cls,
+            "resignFirstResponder",
+            (IMP)manifold_view_resign_first_responder_imp);
+        manifold_register_method(
+            cls,
+            "viewDidMoveToWindow",
+            (IMP)manifold_view_did_move_to_window_imp);
+        manifold_register_method(
+            cls,
+            "updateTrackingAreas",
+            (IMP)manifold_view_update_tracking_areas_imp);
+        manifold_register_method(
+            cls, "setFrameSize:", (IMP)manifold_view_set_frame_size_imp);
+        manifold_register_method(cls, "mouseMoved:", (IMP)manifold_view_mouse_moved_imp);
+        manifold_register_method(cls, "mouseExited:", (IMP)manifold_view_mouse_exited_imp);
+        manifold_register_method(cls, "mouseDown:", (IMP)manifold_view_mouse_down_imp);
+        manifold_register_method(cls, "mouseDragged:", (IMP)manifold_view_mouse_dragged_imp);
+        manifold_register_method(cls, "mouseUp:", (IMP)manifold_view_mouse_up_imp);
+        manifold_register_method(
+            cls, "rightMouseDown:", (IMP)manifold_view_right_mouse_down_imp);
+        manifold_register_method(cls, "rightMouseUp:", (IMP)manifold_view_right_mouse_up_imp);
+        manifold_register_method(cls, "scrollWheel:", (IMP)manifold_view_scroll_wheel_imp);
+        manifold_register_method(cls, "keyDown:", (IMP)manifold_view_key_down_imp);
+        manifold_register_method(cls, "keyUp:", (IMP)manifold_view_key_up_imp);
+        manifold_register_method(cls, "drawRect:", (IMP)manifold_view_draw_rect_imp);
+
+        // Custom presenter selectors.
+        manifold_register_method(
+            cls,
+            "initWithFrame:tickFn:tickCtx:",
+            (IMP)manifold_view_init_with_frame,
+            manifold_type_string({"@", "@", ":", @encode(NSRect), "^?", "^v"}));
+        manifold_register_method(
+            cls,
+            "detachAccessibility",
+            (IMP)manifold_view_detach_accessibility_imp,
+            "v@:");
+        manifold_register_method(
+            cls, "unobserveWindow", (IMP)manifold_view_unobserve_window_imp, "v@:");
+        manifold_register_method(cls, "teardown", (IMP)manifold_view_teardown_imp, "v@:");
+        manifold_register_method(
+            cls,
+            "syncFocusStateWithFirstResponder:",
+            (IMP)manifold_view_sync_focus_with_responder_imp,
+            manifold_type_string({"v", "@", ":", @encode(BOOL)}));
+        manifold_register_method(
+            cls, "syncFocusState", (IMP)manifold_view_sync_focus_imp, "v@:");
+        manifold_register_method(
+            cls,
+            "onWindowKeyChanged:",
+            (IMP)manifold_view_on_window_key_changed_imp,
+            manifold_type_string({"v", "@", ":", "@"}));
+        manifold_register_method(
+            cls,
+            "updateBackingSize",
+            (IMP)manifold_view_update_backing_size_imp,
+            "v@:");
+        manifold_register_method(
+            cls,
+            "modifiersFromEvent:",
+            (IMP)manifold_view_modifiers_from_event_imp,
+            manifold_type_string({@encode(uint32_t), "@", ":", "@"}));
+        manifold_register_method(
+            cls,
+            "localPoint:",
+            (IMP)manifold_view_local_point_imp,
+            manifold_type_string({@encode(NSPoint), "@", ":", "@"}));
+        manifold_register_method(
+            cls,
+            "handleAccessibilityAction",
+            (IMP)manifold_view_handle_accessibility_action_imp,
+            "v@:");
+        manifold_register_method(
+            cls,
+            "setHostFocus:",
+            (IMP)manifold_view_set_host_focus_imp,
+            manifold_type_string({"v", "@", ":", @encode(BOOL)}));
+        manifold_register_method(
+            cls,
+            "handleHostKeyCode:unicodeChar:pressed:modifiers:",
+            (IMP)manifold_view_handle_host_key_imp,
+            manifold_type_string({
+                @encode(BOOL),
+                "@",
+                ":",
+                @encode(uint32_t),
+                @encode(uint32_t),
+                @encode(BOOL),
+                @encode(uint32_t),
+            }));
+        manifold_register_method(
+            cls,
+            "receiveLine:",
+            (IMP)manifold_view_receive_line_imp,
+            manifold_type_string({@encode(BOOL), "@", ":", "*"}));
+        manifold_register_method(
+            cls,
+            "popOutboundInto:cap:",
+            (IMP)manifold_view_pop_outbound_imp,
+            manifold_type_string({@encode(size_t), "@", ":", "*", @encode(size_t)}));
+        manifold_register_method(cls, "onTimer", (IMP)manifold_view_on_timer_imp, "v@:");
+        manifold_register_method(
+            cls,
+            "paintForce:",
+            (IMP)manifold_paint_force_impl,
+            manifold_type_string({"v", "@", ":", @encode(BOOL)}));
+
+        objc_registerClassPair(cls);
+        Ivar ivar = class_getInstanceVariable(cls, "manifoldState");
+        if (!ivar) return;
+        gManifoldStateOffset = ivar_getOffset(ivar);
+        gManifoldViewClass = cls;
+    });
+    return gManifoldViewClass;
+}
+
+static BOOL manifold_selftest_can_become_key_imp(void *self_ptr, SEL _cmd) {
+    (void)self_ptr;
+    (void)_cmd;
+    return YES;
+}
+
+static BOOL manifold_selftest_is_key_imp(void *self_ptr, SEL _cmd) {
+    (void)self_ptr;
+    (void)_cmd;
+    return YES;
+}
+
+static Class manifold_selftest_window_class(void) {
+    std::call_once(gManifoldSelftestWindowClassOnce, []() {
+        char name[160];
+        std::snprintf(
+            name,
+            sizeof(name),
+            "ManifoldSelftestWindow_%016lx",
+            (unsigned long)(uintptr_t)&kModuleTag);
+        Class cls = objc_allocateClassPair([NSWindow class], name, 0);
+        if (!cls) return;
+        SEL canBecomeKeySel = sel_registerName("canBecomeKeyWindow");
+        Method canBecomeKeyMethod = class_getInstanceMethod([NSWindow class], canBecomeKeySel);
+        class_addMethod(
+            cls,
+            canBecomeKeySel,
+            (IMP)manifold_selftest_can_become_key_imp,
+            canBecomeKeyMethod ? method_getTypeEncoding(canBecomeKeyMethod) : "c@:");
+        SEL isKeySel = sel_registerName("isKeyWindow");
+        Method isKeyMethod = class_getInstanceMethod([NSWindow class], isKeySel);
+        class_addMethod(
+            cls,
+            isKeySel,
+            (IMP)manifold_selftest_is_key_imp,
+            isKeyMethod ? method_getTypeEncoding(isKeyMethod) : "c@:");
+        objc_registerClassPair(cls);
+        gManifoldSelftestWindowClass = cls;
+    });
+    return gManifoldSelftestWindowClass;
+}
 
 extern "C" {
 
@@ -560,34 +992,40 @@ void *manifold_macos_view_open(
     ManifoldTickFn tick_fn,
     void *tick_ctx) {
     if (!parent_nsview) return nullptr;
+    Class cls = manifold_embedded_view_class();
+    if (!cls) return nullptr;
     NSView *parent = (__bridge NSView *)parent_nsview;
     NSRect frame = parent.bounds;
     if (frame.size.width < 1.0 || frame.size.height < 1.0) {
         frame = NSMakeRect(0, 0, width > 0 ? width : 560, height > 0 ? height : 380);
     }
-    ManifoldEmbeddedNSView *view =
-        [[ManifoldEmbeddedNSView alloc] initWithFrame:frame tickFn:tick_fn tickCtx:tick_ctx];
+    id view = [(id)cls alloc];
     if (!view) return nullptr;
-    [parent addSubview:view];
+    void *initialized = manifold_view_common_init(
+        (__bridge void *)view, frame, tick_fn, tick_ctx);
+    if (!initialized) return nullptr;
+    [parent addSubview:(NSView *)view];
     return (__bridge_retained void *)view;
 }
 
 bool manifold_macos_view_send(void *handle, const char *line) {
     if (!handle || !line) return false;
-    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
-    return [view receiveLine:line] ? true : false;
+    return manifold_view_receive_line_imp(
+               handle, sel_registerName("receiveLine:"), line)
+        ? true
+        : false;
 }
 
 size_t manifold_macos_view_poll_one(void *handle, char *out_buf, size_t out_cap) {
     if (!handle || !out_buf || out_cap < 2) return 0;
-    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
-    return [view popOutboundInto:out_buf cap:out_cap];
+    return manifold_view_pop_outbound_imp(
+        handle, sel_registerName("popOutboundInto:cap:"), out_buf, out_cap);
 }
 
 void manifold_macos_view_set_focus(void *handle, bool focused) {
     if (!handle) return;
-    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
-    [view setHostFocus:focused ? YES : NO];
+    manifold_view_set_host_focus_imp(
+        handle, sel_registerName("setHostFocus:"), focused ? YES : NO);
 }
 
 bool manifold_macos_view_handle_host_key(
@@ -597,24 +1035,27 @@ bool manifold_macos_view_handle_host_key(
     bool pressed,
     uint32_t modifiers) {
     if (!handle) return false;
-    ManifoldEmbeddedNSView *view = (__bridge ManifoldEmbeddedNSView *)handle;
-    return [view handleHostKeyCode:key_code
-                       unicodeChar:unicode_ch
-                           pressed:pressed ? YES : NO
-                         modifiers:modifiers]
+    return manifold_view_handle_host_key_imp(
+               handle,
+               sel_registerName("handleHostKeyCode:unicodeChar:pressed:modifiers:"),
+               key_code,
+               unicode_ch,
+               pressed ? YES : NO,
+               modifiers)
         ? true
         : false;
 }
 
 void manifold_macos_view_close(void *handle) {
     if (!handle) return;
-    ManifoldEmbeddedNSView *view = (__bridge_transfer ManifoldEmbeddedNSView *)handle;
-    [view teardown];
+    id view = (__bridge_transfer id)handle;
+    manifold_view_teardown_impl((__bridge void *)view);
+    (void)view;
 }
 
 // Live macOS Cocoa + NSAccessibility self-verification harness called by
 // `examples/a11y_host.rs` on macOS. Creates a real NSWindow + embedded
-// ManifoldEmbeddedNSView, walks live NSAccessibility children/roles/values/
+// per-module view, walks live NSAccessibility children/roles/values/
 // frames, invokes real AX actions (`setAccessibilityValue:` + `accessibilityPerformPress`),
 // dispatches real `keyDown:` events, and returns 0 iff all checks pass.
 struct AxWalkState {
@@ -675,49 +1116,51 @@ static void walk_ax_tree(id elem, int depth, AxWalkState &st) {
     }
 }
 
-@interface ManifoldSelftestWindow : NSWindow
-@property(nonatomic, assign) BOOL simulatedKeyWindow;
-@end
-
-@implementation ManifoldSelftestWindow
-- (BOOL)canBecomeKeyWindow {
-    return YES;
-}
-- (BOOL)isKeyWindow {
-    return _simulatedKeyWindow;
-}
-@end
-
 int manifold_macos_run_a11y_selftest(const char *state_json) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
+        Class winCls = manifold_selftest_window_class();
+        if (!winCls) return 1;
         NSRect winRect = NSMakeRect(120, 90, 760, 520);
-        ManifoldSelftestWindow *win = [[ManifoldSelftestWindow alloc]
+        NSWindow *win = [(NSWindow *)[(id)winCls alloc]
             initWithContentRect:winRect
                       styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                         backing:NSBackingStoreBuffered
                           defer:NO];
-        win.simulatedKeyWindow = YES;
         [win setTitle:@"Manifold A11y Host Parent"];
         [win orderFrontRegardless];
 
+        Class viewCls = manifold_embedded_view_class();
+        if (!viewCls) return 1;
         NSView *parent = win.contentView;
-        ManifoldEmbeddedNSView *view =
-            [[ManifoldEmbeddedNSView alloc] initWithFrame:parent.bounds tickFn:nullptr tickCtx:nullptr];
-        [parent addSubview:view];
-        [view receiveLine:state_json];
-        [view receiveLine:"{\"kind\":\"show\"}"];
+        id view = [(id)viewCls alloc];
+        if (!view) return 1;
+        if (!manifold_view_common_init(
+                (__bridge void *)view, parent.bounds, nullptr, nullptr)) {
+            return 1;
+        }
+        [parent addSubview:(NSView *)view];
+        manifold_view_receive_line_imp(
+            (__bridge void *)view, sel_registerName("receiveLine:"), state_json);
+        manifold_view_receive_line_imp(
+            (__bridge void *)view, sel_registerName("receiveLine:"), "{\"kind\":\"show\"}");
         [win makeFirstResponder:view];
-        [view paintForce:YES];
+        manifold_paint_force_impl(
+            (__bridge void *)view, sel_registerName("paintForce:"), YES);
 
         // Drain initial editor-ready
         char buf[4096];
-        while ([view popOutboundInto:buf cap:sizeof(buf)] > 0) {}
+        while (manifold_view_pop_outbound_imp(
+                   (__bridge void *)view,
+                   sel_registerName("popOutboundInto:cap:"),
+                   buf,
+                   sizeof(buf))
+            > 0) {}
 
         AxWalkState st;
-        NSArray *topChildren = [view accessibilityChildren];
+        NSArray *topChildren = [(NSView *)view accessibilityChildren];
         for (id child in topChildren) {
             walk_ax_tree(child, 0, st);
         }
@@ -753,8 +1196,14 @@ int manifold_macos_run_a11y_selftest(const char *state_json) {
         if (driveSlider && [driveSlider respondsToSelector:@selector(setAccessibilityValue:)]) {
             [driveSlider setAccessibilityValue:@(1.5)];
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-            [view paintForce:YES];
-            while ([view popOutboundInto:buf cap:sizeof(buf)] > 0) {
+            manifold_paint_force_impl(
+                (__bridge void *)view, sel_registerName("paintForce:"), YES);
+            while (manifold_view_pop_outbound_imp(
+                       (__bridge void *)view,
+                       sel_registerName("popOutboundInto:cap:"),
+                       buf,
+                       sizeof(buf))
+                > 0) {
                 fprintf(stdout, "OUTBOUND %s\n", buf);
                 if (strstr(buf, "\"kind\":\"gesture-begin\"") != nullptr && strstr(buf, "2000001") != nullptr) {
                     sawDriveBegin = true;
@@ -780,8 +1229,14 @@ int manifold_macos_run_a11y_selftest(const char *state_json) {
         if (syncCheckbox && [syncCheckbox respondsToSelector:@selector(accessibilityPerformPress)]) {
             [syncCheckbox accessibilityPerformPress];
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-            [view paintForce:YES];
-            while ([view popOutboundInto:buf cap:sizeof(buf)] > 0) {
+            manifold_paint_force_impl(
+                (__bridge void *)view, sel_registerName("paintForce:"), YES);
+            while (manifold_view_pop_outbound_imp(
+                       (__bridge void *)view,
+                       sel_registerName("popOutboundInto:cap:"),
+                       buf,
+                       sizeof(buf))
+                > 0) {
                 fprintf(stdout, "OUTBOUND %s\n", buf);
                 if (strstr(buf, "2000003") != nullptr && strstr(buf, "\"value\":1.0") != nullptr) {
                     sawSyncGesture = true;
@@ -802,11 +1257,17 @@ int manifold_macos_run_a11y_selftest(const char *state_json) {
         if (driveSlider && [driveSlider respondsToSelector:@selector(setAccessibilityFocused:)]) {
             [driveSlider setAccessibilityFocused:YES];
             [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-            [view paintForce:YES];
+            manifold_paint_force_impl(
+                (__bridge void *)view, sel_registerName("paintForce:"), YES);
             if ([driveSlider respondsToSelector:@selector(isAccessibilityFocused)]) {
                 axFocusedAfterBecome = [driveSlider isAccessibilityFocused] ? true : false;
             }
-            while ([view popOutboundInto:buf cap:sizeof(buf)] > 0) {}
+            while (manifold_view_pop_outbound_imp(
+                       (__bridge void *)view,
+                       sel_registerName("popOutboundInto:cap:"),
+                       buf,
+                       sizeof(buf))
+                > 0) {}
 
             NSEvent *rightEv = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                                 location:NSZeroPoint
@@ -818,9 +1279,18 @@ int manifold_macos_run_a11y_selftest(const char *state_json) {
                              charactersIgnoringModifiers:@""
                                                isARepeat:NO
                                                  keyCode:124];
-            [view keyDown:rightEv];
-            [view paintForce:YES];
-            while ([view popOutboundInto:buf cap:sizeof(buf)] > 0) {
+            manifold_view_key_down_imp(
+                (__bridge void *)view,
+                sel_registerName("keyDown:"),
+                (__bridge void *)rightEv);
+            manifold_paint_force_impl(
+                (__bridge void *)view, sel_registerName("paintForce:"), YES);
+            while (manifold_view_pop_outbound_imp(
+                       (__bridge void *)view,
+                       sel_registerName("popOutboundInto:cap:"),
+                       buf,
+                       sizeof(buf))
+                > 0) {
                 fprintf(stdout, "OUTBOUND_KEY %s\n", buf);
                 if (strstr(buf, "\"kind\":\"gesture-begin\"") != nullptr && strstr(buf, "2000001") != nullptr) {
                     sawKeyDownBegin = true;
@@ -845,7 +1315,7 @@ int manifold_macos_run_a11y_selftest(const char *state_json) {
         fprintf(stdout, "COCOA_KEYDOWN_OK=%d\n", sawKeyDownGesture ? 1 : 0);
         fflush(stdout);
 
-        [view teardown];
+        manifold_view_teardown_impl((__bridge void *)view);
         [win close];
 
         return (driveSlider != nil && syncCheckbox != nil && foundGroup && foundCombo

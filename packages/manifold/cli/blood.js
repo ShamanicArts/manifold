@@ -140,6 +140,30 @@ export async function scaffoldBloodProject(dir, name, flags) {
   const stateSchema = fnv1a64Hex(`${typeId}:v1`);
   const withWeb = Boolean(flags.web);
 
+  const targetFiles = [
+    'workspace.blood',
+    'node/package.blood',
+    'node/src/lib.blood',
+    'sdk/manifold_node/package.blood',
+    'sdk/manifold_node/src/lib.blood',
+    'sdk/manifold_node/c/rt_mem.c',
+    'effect.js',
+    '.gitignore',
+    ...(withWeb ? ['index.html'] : []),
+  ];
+  const forceOverwrite =
+    flags.force === true ||
+    flags.force === 1 ||
+    (typeof flags.force === 'string' && /^(true|1|yes)$/i.test(flags.force.trim()));
+  const existingFiles = targetFiles.filter((file) => existsSync(join(dir, file)));
+  if (existingFiles.length && !forceOverwrite) {
+    console.error(
+      `Refusing to overwrite existing file(s) in ${resolve(dir)}: ${existingFiles.join(', ')}\n` +
+        'Pass --force (-f) to overwrite.',
+    );
+    return 1;
+  }
+
   const sdkSrc = resolveBloodSdkSourceDir();
   const sdkDst = join(dir, 'sdk', 'manifold_node');
   const nodeDir = join(dir, 'node');
@@ -599,7 +623,7 @@ export default fx;
       preview: withWeb ? 'manifold preview .' : 'manifold preview effect.js',
     },
     dependencies: {
-      '@shamanicarts/manifold': `^${PKG_VERSION}`,
+      '@shamanicarts/manifold': `npm:@jsr/shamanicarts__manifold@^${PKG_VERSION}`,
     },
   };
 
@@ -608,6 +632,17 @@ export default fx;
   await writeFile(join(nodeDir, 'src', 'lib.blood'), libBlood);
   await writeFile(join(dir, 'effect.js'), effectJs);
   await writeFile(join(dir, '.gitignore'), '.blood/\ndist/\nnode_modules/\n');
+  const npmrcPath = join(dir, '.npmrc');
+  const jsrLine = '@jsr:registry=https://npm.jsr.io';
+  if (existsSync(npmrcPath)) {
+    const existingNpmrc = await readFile(npmrcPath, 'utf8');
+    if (!/^\s*@jsr:registry\s*=/m.test(existingNpmrc)) {
+      const sep = existingNpmrc.length > 0 && !existingNpmrc.endsWith('\n') ? '\n' : '';
+      await writeFile(npmrcPath, `${existingNpmrc}${sep}${jsrLine}\n`);
+    }
+  } else {
+    await writeFile(npmrcPath, `${jsrLine}\n`);
+  }
 
   if (withWeb) {
     const webHtml = `<!doctype html>
@@ -706,7 +741,26 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   }
 
   const pkgPath = join(dir, 'package.json');
-  if (!existsSync(pkgPath)) {
+  let existingPkg = null;
+  if (existsSync(pkgPath)) {
+    try {
+      existingPkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+    } catch {
+      existingPkg = null;
+    }
+  }
+  if (existingPkg && typeof existingPkg === 'object' && !Array.isArray(existingPkg)) {
+    existingPkg.type ??= 'module';
+    existingPkg.scripts = { ...(existingPkg.scripts ?? {}) };
+    for (const [key, cmd] of Object.entries(pkgJson.scripts)) {
+      if (!existingPkg.scripts[key]) existingPkg.scripts[key] = cmd;
+    }
+    existingPkg.dependencies = { ...(existingPkg.dependencies ?? {}) };
+    for (const [key, version] of Object.entries(pkgJson.dependencies)) {
+      if (!existingPkg.dependencies[key]) existingPkg.dependencies[key] = version;
+    }
+    await writeFile(pkgPath, JSON.stringify(existingPkg, null, 2) + '\n');
+  } else {
     await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n');
   }
 
@@ -721,6 +775,7 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   console.log(`  - effect.js`);
   if (withWeb) console.log(`  - index.html          (Manifold House UI)`);
   console.log(`  - package.json`);
+  console.log(`  - .npmrc`);
   console.log(
     `\nNext:\n  manifold build ${relDir}\n  manifold render ${relEffect} --module ${relWasm} --compare drive=1:8`,
   );

@@ -2,16 +2,28 @@
 //! controller surface served by [`super::RemoteUiServer`] at `GET /`.
 
 /// Render the self-contained Touch/Stage web controller page for the given
-/// plugin title and WebSocket port.
+/// plugin title, WebSocket port, and per-session authentication token.
 ///
 /// The page resolves its WebSocket host dynamically from `window.location.hostname`
 /// so phones and tablets connecting over loopback, LAN, or Tailscale automatically
 /// reach the matching WebSocket endpoint with zero external CDN dependencies.
-pub(crate) fn render_touch_page(title: &str, ws_port: u16) -> String {
+pub(crate) fn render_touch_page(title: &str, ws_port: u16, session_token: &str) -> String {
     let escaped_title = escape_html(title);
+    let json_title = escape_js_json_string(title);
+    let json_token = escape_js_json_string(session_token);
     TOUCH_PAGE_TEMPLATE
+        .replace("__MANIFOLD_TITLE_JSON__", &json_title)
+        .replace("__MANIFOLD_TOKEN_JSON__", &json_token)
         .replace("__MANIFOLD_TITLE__", &escaped_title)
         .replace("__MANIFOLD_WS_PORT__", &ws_port.to_string())
+}
+
+fn escape_js_json_string(input: &str) -> String {
+    serde_json::to_string(input)
+        .unwrap_or_else(|_| "\"\"".to_owned())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
 }
 
 fn escape_html(input: &str) -> String {
@@ -495,8 +507,9 @@ header.topbar {
 <script>
 (() => {
   const WS_PORT = __MANIFOLD_WS_PORT__;
+  const AUTH_TOKEN = __MANIFOLD_TOKEN_JSON__;
   const state = {
-    name: "__MANIFOLD_TITLE__",
+    name: __MANIFOLD_TITLE_JSON__,
     parameters: [],
     byPath: new Map(),
     widgets: new Map(),
@@ -864,7 +877,8 @@ header.topbar {
   function connectWs() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const host = location.hostname || "127.0.0.1";
-    const ws = new WebSocket(`${proto}//${host}:${WS_PORT}/`);
+    const tokenQuery = AUTH_TOKEN ? `?token=${encodeURIComponent(AUTH_TOKEN)}` : "";
+    const ws = new WebSocket(`${proto}//${host}:${WS_PORT}/${tokenQuery}`);
     state.ws = ws;
     ws.addEventListener("open", () => {
       state.reconnectMs = 400;
@@ -901,7 +915,10 @@ header.topbar {
     });
   }
 
-  fetch("/api/state", { cache: "no-store" })
+  const stateUrl = AUTH_TOKEN
+    ? `/api/state?token=${encodeURIComponent(AUTH_TOKEN)}`
+    : "/api/state";
+  fetch(stateUrl, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((snap) => { if (snap) applySnapshot(snap); })
     .catch(() => {});

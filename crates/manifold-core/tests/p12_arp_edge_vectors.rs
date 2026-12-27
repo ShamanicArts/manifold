@@ -132,8 +132,8 @@ fn repeated_note_release_and_panic_vs_all_notes_off() {
     );
     assert_eq!(arp.next_deadline(), None);
 
-    // 2. EventKind::Panic converts via into_legacy_midi() to CC 120 (All Sound Off) and passes
-    //    straight through WITHOUT clearing pressed notes; AllNotesOff DOES clear held notes.
+    // 2. EventKind::Panic immediately stops the arpeggiator (clears pressed & latched notes,
+    //    closes sounding lanes, and forwards EventKind::Panic downstream).
     let mut arp_panic = MidiArpeggiator::new(48_000.0, 8.0, 0.0);
     let panic_inputs = [
         (
@@ -145,7 +145,6 @@ fn repeated_note_release_and_panic_vs_all_notes_off() {
             },
         ),
         (2000, EventKind::Panic),
-        (8000, EventKind::AllNotesOff),
     ];
     let p_log = drive_arp(&mut arp_panic, &panic_inputs, 16_000, &[64]);
     assert_eq!(
@@ -159,31 +158,48 @@ fn repeated_note_release_and_panic_vs_all_notes_off() {
                     velocity: 100,
                 },
             },
-            // Panic forwarded raw as CC 120; arpeggiator keeps stepping!
             TimedOut {
                 frame: 2000,
-                event: EventKind::Panic,
-            },
-            // Gate closes at 1440 + round(6000 * 0.6) = 5040
-            TimedOut {
-                frame: 5040,
                 event: EventKind::NoteOff {
                     channel: 0,
                     note: 64,
                 },
             },
-            // Next step fires at 1440 + 6000 = 7440 (proving Panic did not clear pressed notes)
             TimedOut {
-                frame: 7440,
+                frame: 2000,
+                event: EventKind::Panic,
+            },
+        ]
+    );
+    assert_eq!(arp_panic.next_deadline(), None);
+
+    // 3. EventKind::AllNotesOff also clears held notes and closes active lanes.
+    let mut arp_ano = MidiArpeggiator::new(48_000.0, 8.0, 0.0);
+    let ano_inputs = [
+        (
+            0,
+            EventKind::NoteOn {
+                channel: 0,
+                note: 64,
+                velocity: 100,
+            },
+        ),
+        (2000, EventKind::AllNotesOff),
+    ];
+    let ano_log = drive_arp(&mut arp_ano, &ano_inputs, 10_000, &[64]);
+    assert_eq!(
+        ano_log,
+        vec![
+            TimedOut {
+                frame: 1440,
                 event: EventKind::NoteOn {
                     channel: 0,
                     note: 64,
                     velocity: 100,
                 },
             },
-            // AllNotesOff at 8000 immediately closes active lane and stops further steps
             TimedOut {
-                frame: 8000,
+                frame: 2000,
                 event: EventKind::NoteOff {
                     channel: 0,
                     note: 64,
@@ -191,7 +207,7 @@ fn repeated_note_release_and_panic_vs_all_notes_off() {
             },
         ]
     );
-    assert_eq!(arp_panic.next_deadline(), None);
+    assert_eq!(arp_ano.next_deadline(), None);
 }
 
 #[test]

@@ -7,6 +7,9 @@
     "access": "public"
   },
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "description": "Manifold audio plug-in and instrument library: Rust/WASM DSP engine, Device API, shared graph contract, and browser/native hosts.",
   "repository": {
     "type": "git",

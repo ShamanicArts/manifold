@@ -1544,6 +1544,14 @@ impl IEditControllerTrait for GraphController {
         };
         let (restored_bypass, program, clean_bytes) =
             crate::graph_contract::strip_vst3_state(raw_bytes);
+        let Some(clean_bytes) = manifold_plugin_host::verify_and_strip_state_product_id(
+            clean_bytes,
+            crate::product::exported(),
+            crate::product::id(),
+            crate::product::default_package(),
+        ) else {
+            return kResultFalse;
+        };
         let bytes = if serde_json::from_slice::<serde_json::Value>(&clean_bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package")

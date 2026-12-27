@@ -221,6 +221,8 @@
       "ui/manifold-canvas.d.ts",
       "ui/looper-widgets.js",
       "ui/looper-widgets.d.ts",
+      "ui/manifold-ui.css",
+      "ui/project-view.css",
       "ui"
     ]
   }

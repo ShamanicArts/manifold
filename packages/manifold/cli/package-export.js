@@ -1,7 +1,7 @@
 // `manifold package` and `manifold export`: device packages and native CLAP/VST3 builds.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { lowerDevice } from '../device.js';
@@ -14,7 +14,14 @@ import {
 import { resolveRequiredPackIds } from '../pack-manifest.js';
 import { PKG_DIR, PKG_META } from './shared.js';
 import { loadDeviceModule } from './args.js';
-import { detectHostTarget, ensurePrebuiltShells, stampPrebuiltExport } from './prebuilt-export.js';
+import {
+  adHocCodesignMacBundle,
+  detectHostTarget,
+  ensurePrebuiltShells,
+  stampPrebuiltExport,
+} from './prebuilt-export.js';
+
+export { adHocCodesignMacBundle };
 
 async function buildPackageData(devicePath, outDir, flags) {
   const { abs, device, foreignDevice, project: rawProject } = await loadDeviceModule(devicePath);
@@ -423,6 +430,26 @@ export async function cmdExport(positionals, flags) {
 
   const inputPath = resolve(positionals[0]);
   if (!existsSync(inputPath)) throw new Error(`File not found: ${inputPath}`);
+  const formats = new Set(
+    String(flags.format ?? 'clap,vst3')
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  for (const fmt of formats) {
+    if (fmt !== 'clap' && fmt !== 'vst3' && fmt !== 'auv2' && fmt !== 'auv3')
+      throw new Error(`Unsupported export format "${fmt}". Expected clap, vst3, auv2, or auv3.`);
+  }
+  const wantAuv2 = formats.has('auv2');
+  const wantAuv3 = formats.has('auv3');
+  const wantClap = formats.has('clap');
+  const wantVst3 = formats.has('vst3');
+  if ((wantAuv2 || wantAuv3) && process.platform !== 'darwin') {
+    console.error(
+      `Audio Unit export (${[wantAuv2 && 'auv2', wantAuv3 && 'auv3'].filter(Boolean).join(', ')}) requires a macOS host with Xcode.`,
+    );
+    return 1;
+  }
   const outDir = resolve(String(flags.out ?? 'manifold-export'));
   if (!flags.check) {
     await mkdir(outDir, { recursive: true });
@@ -456,21 +483,6 @@ export async function cmdExport(positionals, flags) {
   const cratesVersion = String(
     flags['crates-version'] ?? process.env.MANIFOLD_CRATES_VERSION ?? (await readCratesVersion()),
   );
-
-  const formats = new Set(
-    String(flags.format ?? 'clap,vst3')
-      .split(/[\s,]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
-  );
-  for (const fmt of formats) {
-    if (fmt !== 'clap' && fmt !== 'vst3' && fmt !== 'auv2' && fmt !== 'auv3')
-      throw new Error(`Unsupported export format "${fmt}". Expected clap, vst3, auv2, or auv3.`);
-  }
-  const wantAuv2 = formats.has('auv2');
-  const wantAuv3 = formats.has('auv3');
-  const wantClap = formats.has('clap');
-  const wantVst3 = formats.has('vst3');
 
   const explicitPrebuilt = Boolean(
     !flags.compile && (flags.prebuilt || flags['shell-dir'] || process.env.MANIFOLD_SHELL_DIR),
@@ -871,6 +883,11 @@ export async function cmdExport(positionals, flags) {
     await mkdir(dst, { recursive: true });
     for (const file of editorFiles) await copyFile(join(webDist, file), join(dst, file));
   }
+  if (isApple) {
+    for (const bundle of [artifacts.clap, artifacts.vst3].filter(Boolean)) {
+      adHocCodesignMacBundle(bundle);
+    }
+  }
   if (includeEditor && isWindows && target.endsWith('-gnu')) {
     const metadata = JSON.parse(
       execFileSync(
@@ -968,6 +985,9 @@ export async function cmdExport(positionals, flags) {
     if (artifacts.clap) {
       await mkdir(clapDir, { recursive: true });
       const dst = join(clapDir, basename(artifacts.clap));
+      if (isApple && existsSync(dst)) {
+        await rm(dst, { recursive: true, force: true });
+      }
       await cp(artifacts.clap, dst, { recursive: true, force: true });
       if ((isLinux || isWindows) && includeEditor) {
         const siblingEditor = join(outDir, 'manifold-editor');
@@ -988,6 +1008,9 @@ export async function cmdExport(positionals, flags) {
     if (artifacts.vst3) {
       await mkdir(vst3Dir, { recursive: true });
       const dst = join(vst3Dir, basename(artifacts.vst3));
+      if (isApple && existsSync(dst)) {
+        await rm(dst, { recursive: true, force: true });
+      }
       await cp(artifacts.vst3, dst, { recursive: true, force: true });
       installed.vst3 = dst;
     }
@@ -997,6 +1020,9 @@ export async function cmdExport(positionals, flags) {
         const auDir = join(home, 'Library', 'Audio', 'Plug-Ins', 'Components');
         await mkdir(auDir, { recursive: true });
         const dst = join(auDir, `${safeName}.component`);
+        if (existsSync(dst)) {
+          await rm(dst, { recursive: true, force: true });
+        }
         await cp(compSrc, dst, { recursive: true, force: true });
         installed.auv2 = dst;
       }

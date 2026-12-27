@@ -73,7 +73,7 @@ pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
 }
 
 use crate::ring::{Clock, MAX_CHUNK, Ring};
-use crate::tail::{SILENCE, SleepGate, block_peak};
+use crate::tail::{SILENCE, SleepGate, block_peak, soft_ceiling};
 use manifold_node::dsp_math::{QuadraturePhasor, fast_tanh, wrap_tau_f64};
 use manifold_node::simd::Simd4;
 
@@ -610,9 +610,11 @@ impl ModDelay {
                 }
 
                 for j in 0..n {
-                    let dl = raw_l[j] - self.dc_x[0] + self.dc_r * self.dc_y[0];
-                    let dr = raw_r[j] - self.dc_x[1] + self.dc_r * self.dc_y[1];
-                    self.dc_x = [raw_l[j], raw_r[j]];
+                    let lim_l = soft_ceiling(raw_l[j], 1.5, 3.0);
+                    let lim_r = soft_ceiling(raw_r[j], 1.5, 3.0);
+                    let dl = lim_l - self.dc_x[0] + self.dc_r * self.dc_y[0];
+                    let dr = lim_r - self.dc_x[1] + self.dc_r * self.dc_y[1];
+                    self.dc_x = [lim_l, lim_r];
                     self.dc_y = [dl, dr];
                     dc_l[j] = dl;
                     dc_r[j] = dr;
@@ -798,8 +800,8 @@ impl ModDelay {
             let eff_fb = self.feedback * (1.0 - fz) + fz;
             let eff_in = 1.0 - fz;
 
-            let raw_l = in_l * eff_in + routed_l * eff_fb;
-            let raw_r = in_r * eff_in + routed_r * eff_fb;
+            let raw_l = soft_ceiling(in_l * eff_in + routed_l * eff_fb, 1.5, 3.0);
+            let raw_r = soft_ceiling(in_r * eff_in + routed_r * eff_fb, 1.5, 3.0);
 
             // 5 Hz DC blocker keeps runaway offset out of self-oscillating dub echoes.
             let dc_l = raw_l - self.dc_x[0] + self.dc_r * self.dc_y[0];
@@ -1017,5 +1019,51 @@ mod tests {
             max_err < 5e-4,
             "ModDelay Simd4 chunked path vs 1-sample scalar max_err={max_err:.2e}"
         );
+    }
+
+    #[test]
+    fn runaway_feedback_with_zero_saturation_stays_bounded() {
+        for sample_rate in [44_100.0_f32, 192_000.0_f32] {
+            let mut delay = ModDelay::new(sample_rate, 500.0, DEFAULTS);
+            assert!(delay.set_parameter(0, 10.0)); // timeLeft = 10ms
+            assert!(delay.set_parameter(1, 10.0)); // timeRight = 10ms
+            assert!(delay.set_parameter(2, 1.15)); // max feedback = 1.15
+            assert!(delay.set_parameter(9, 0.0)); // zero user saturation
+            assert!(delay.set_parameter(14, 1.0)); // 100% wet
+            delay.reset();
+
+            let mut impulse_l = [0.0_f32; 128];
+            let mut impulse_r = [0.0_f32; 128];
+            impulse_l[0] = 1.0;
+            impulse_r[0] = -1.0;
+            let zeros = [0.0_f32; 128];
+            let mut out_l = [0.0_f32; 128];
+            let mut out_r = [0.0_f32; 128];
+            let mut peak = 0.0_f32;
+
+            for block in 0..800 {
+                let (il, ir) = if block == 0 {
+                    (&impulse_l[..], &impulse_r[..])
+                } else {
+                    (&zeros[..], &zeros[..])
+                };
+                delay.process_planar([il, ir], None, [&mut out_l[..], &mut out_r[..]], None);
+                for (&l, &r) in out_l.iter().zip(&out_r) {
+                    assert!(
+                        l.is_finite() && r.is_finite(),
+                        "non-finite output at sr={sample_rate}"
+                    );
+                    peak = peak.max(l.abs()).max(r.abs());
+                }
+            }
+            assert!(
+                peak <= 4.0,
+                "ModDelay runaway at sr={sample_rate}: peak={peak:.2}"
+            );
+            assert!(
+                peak > 0.5,
+                "ModDelay should still sustain self-oscillation at sr={sample_rate}: peak={peak:.2}"
+            );
+        }
     }
 }

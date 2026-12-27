@@ -119,17 +119,36 @@ fn timing_snapshot_matches_actual_note_and_gate_boundaries_across_modes_and_rese
         }
     );
 
-    // Panic passes through without clearing snapshot active state
+    // Panic immediately closes sounding lanes, clears pressed/latched state, and forwards Panic
     let cp = arp.handle(EventKind::Panic, 8000, &mut out);
-    assert_eq!(cp, 1);
-    assert_eq!(out[0], EventKind::Panic);
+    assert_eq!(cp, 2);
+    assert_eq!(
+        out[0],
+        EventKind::NoteOff {
+            channel: 0,
+            note: 64
+        }
+    );
+    assert_eq!(out[1], EventKind::Panic);
     let after_panic = arp.timing_snapshot(8000);
-    assert_eq!(after_panic.active_sequence_len, 3);
-    assert_eq!(after_panic.next_step_frame, Some(13440));
+    assert_eq!(after_panic.active_sequence_len, 0);
+    assert_eq!(after_panic.next_step_frame, None);
+    assert_eq!(after_panic.active_lane_count, 0);
+    assert_eq!(after_panic.step_phase, None);
 
-    // Reset clears everything cleanly
+    // Reset clears everything cleanly on a running arp
+    arp.handle(
+        EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        },
+        8100,
+        &mut out,
+    );
+    assert_eq!(arp.timing_snapshot(8100).active_sequence_len, 1);
     arp.reset();
-    let after_reset = arp.timing_snapshot(8000);
+    let after_reset = arp.timing_snapshot(8100);
     assert_eq!(after_reset.active_sequence_len, 0);
     assert_eq!(after_reset.next_step_frame, None);
     assert_eq!(after_reset.active_lane_count, 0);

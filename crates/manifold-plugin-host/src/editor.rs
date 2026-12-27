@@ -332,6 +332,11 @@ const MAX_RESOURCE_NODES: usize = 64;
 const MAX_RESOURCE_META_FLOATS: usize = 256;
 /// 16 MiB = 4M f32 samples (covers 256-frame x 2048-sample wavetables or ~40s stereo PCM).
 const MAX_RESOURCE_DATA_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum allowed project import payload size accepted over the editor protocol (16 MiB).
+const MAX_IMPORT_BYTES: usize = 16 * 1024 * 1024;
+/// Initial preallocation ceiling for chunked transfers so a declared length cannot trigger OOM.
+const INITIAL_ASSEMBLY_CAPACITY: usize = 64 * 1024;
+const MAX_IMPORT_NAME: usize = 256;
 const MAX_NODE_CMD_NODES: usize = 64;
 const MAX_NODE_CMD_ARGS: usize = 64;
 
@@ -800,13 +805,16 @@ impl EditorInbox {
                 let size = message["size"]
                     .as_u64()
                     .and_then(|size| usize::try_from(size).ok())
-                    .filter(|size| *size > 0);
-                match (size, message["name"].as_str()) {
+                    .filter(|size| *size > 0 && *size <= MAX_IMPORT_BYTES);
+                let name = message["name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty() && name.len() <= MAX_IMPORT_NAME);
+                match (size, name) {
                     (Some(size), Some(name)) => {
                         self.assembly = Some(Assembly {
                             name: name.to_owned(),
                             expected: size,
-                            bytes: Vec::with_capacity(size),
+                            bytes: Vec::with_capacity(size.min(INITIAL_ASSEMBLY_CAPACITY)),
                         });
                         None
                     }
@@ -823,7 +831,13 @@ impl EditorInbox {
                     .and_then(|chunk| base64::engine::general_purpose::STANDARD.decode(chunk).ok());
                 let failure = match decoded {
                     None => "invalid project transfer",
-                    Some(bytes) if current.bytes.len() + bytes.len() <= current.expected => {
+                    Some(bytes)
+                        if current
+                            .bytes
+                            .len()
+                            .checked_add(bytes.len())
+                            .is_some_and(|next| next <= current.expected) =>
+                    {
                         current.bytes.extend_from_slice(&bytes);
                         return None;
                     }
@@ -1009,7 +1023,7 @@ impl EditorInbox {
                         kind: resource_kind,
                         meta,
                         expected: size,
-                        bytes: Vec::with_capacity(size),
+                        bytes: Vec::with_capacity(size.min(INITIAL_ASSEMBLY_CAPACITY)),
                     })
                 })();
                 if let Some(assembly) = parsed {
@@ -2446,5 +2460,30 @@ mod tests {
                 "expected {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn import_start_rejects_oversized_length_without_allocating() {
+        let mut inbox = EditorInbox::new();
+        let huge = format!(
+            "{{\"version\":1,\"kind\":\"import-start\",\"name\":\"evil.manifold\",\"size\":{}}}",
+            4_611_686_018_427_387_904_u64
+        );
+        assert_eq!(
+            inbox.decode(&huge),
+            Some(EditorRequest::Import(Err(
+                "invalid project import description"
+            )))
+        );
+        let just_over = format!(
+            "{{\"version\":1,\"kind\":\"import-start\",\"name\":\"big.manifold\",\"size\":{}}}",
+            MAX_IMPORT_BYTES + 1
+        );
+        assert_eq!(
+            inbox.decode(&just_over),
+            Some(EditorRequest::Import(Err(
+                "invalid project import description"
+            )))
+        );
     }
 }

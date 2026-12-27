@@ -132,6 +132,7 @@ type Runtime = GraphRuntime<Vst3RuntimeExtra>;
 
 pub(crate) struct GraphProcessor {
     core: GraphHost<Vst3RuntimeExtra>,
+    audio_poisoned: AtomicBool,
     awaiting_io_restart: AtomicBool,
     ports: Mutex<io_ports::Ports>,
     sidechain_active: AtomicBool,
@@ -175,6 +176,7 @@ impl GraphProcessor {
             GraphHost::new(crate::graph_contract::default_project(), product, 64);
         let instance = Self {
             core,
+            audio_poisoned: AtomicBool::new(false),
             awaiting_io_restart: AtomicBool::new(false),
             ports: Mutex::new(io_ports::Ports::new(None, None).unwrap()),
             sidechain_active: AtomicBool::new(false),
@@ -369,22 +371,28 @@ impl GraphProcessor {
                     self.replace_graph_from_script(doc, base)
                 })?;
         let bypassed = self.bypassed.load(Ordering::Acquire);
-        if !bypassed && program == 0 {
-            return Some(bytes);
-        }
-        let mut doc = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-        let state = if doc["format"] == "manifold.package" {
-            &mut doc["state"]
+        let bytes = if !bypassed && program == 0 {
+            bytes
         } else {
-            &mut doc
+            let mut doc = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+            let state = if doc["format"] == "manifold.package" {
+                &mut doc["state"]
+            } else {
+                &mut doc
+            };
+            if bypassed {
+                state["vst3Bypass"] = true.into();
+            }
+            if program != 0 && state["presets"].get(program as usize).is_some() {
+                state["vst3Program"] = program.into();
+            }
+            serde_json::to_vec(&doc).ok().unwrap_or(bytes)
         };
-        if bypassed {
-            state["vst3Bypass"] = true.into();
-        }
-        if program != 0 && state["presets"].get(program as usize).is_some() {
-            state["vst3Program"] = program.into();
-        }
-        serde_json::to_vec(&doc).ok().or(Some(bytes))
+        Some(manifold_plugin_host::stamp_state_product_id(
+            bytes,
+            crate::product::exported(),
+            crate::product::id(),
+        ))
     }
 
     fn deactivate(&self) {
@@ -404,6 +412,14 @@ impl GraphProcessor {
     }
 
     fn restore_bytes_admission(&self, bytes: Vec<u8>, recalled_program: Option<u32>) -> tresult {
+        let Some(bytes) = manifold_plugin_host::verify_and_strip_state_product_id(
+            bytes,
+            crate::product::exported(),
+            crate::product::id(),
+            crate::product::default_package(),
+        ) else {
+            return kResultFalse;
+        };
         let packaged = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package");
@@ -926,41 +942,46 @@ impl IComponentTrait for GraphProcessor {
         self.publish_snapshot(&runtime);
         self.current
             .store(Box::into_raw(runtime), Ordering::Release);
+        self.audio_poisoned.store(false, Ordering::Release);
         self.active.store(true, Ordering::Release);
         kResultOk
     }
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
-        io_ports::trace(format_args!(
-            "setState active={}",
-            self.active.load(Ordering::Acquire)
-        ));
-        let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
-            io_ports::trace(format_args!("setState unreadable stream"));
-            return kResultFalse;
-        };
-        io_ports::trace(format_args!(
-            "setState bytes={} prefix={:?}",
-            bytes.len(),
-            bytes.get(..8)
-        ));
-        let (restored_bypass, program, clean_bytes) =
-            crate::graph_contract::strip_vst3_state(bytes);
-        let result = self.restore_bytes_admission(clean_bytes, Some(program));
-        if result == kResultOk {
-            self.bypassed.store(restored_bypass, Ordering::Release);
-        }
-        io_ports::trace(format_args!("setState result={result}"));
-        result
+        crate::ffi_guard(kResultFalse, || {
+            io_ports::trace(format_args!(
+                "setState active={}",
+                self.active.load(Ordering::Acquire)
+            ));
+            let Some(bytes) = (unsafe { read_project_stream(stream) }) else {
+                io_ports::trace(format_args!("setState unreadable stream"));
+                return kResultFalse;
+            };
+            io_ports::trace(format_args!(
+                "setState bytes={} prefix={:?}",
+                bytes.len(),
+                bytes.get(..8)
+            ));
+            let (restored_bypass, program, clean_bytes) =
+                crate::graph_contract::strip_vst3_state(bytes);
+            let result = self.restore_bytes_admission(clean_bytes, Some(program));
+            if result == kResultOk {
+                self.bypassed.store(restored_bypass, Ordering::Release);
+            }
+            io_ports::trace(format_args!("setState result={result}"));
+            result
+        })
     }
     unsafe fn getState(&self, stream: *mut IBStream) -> tresult {
-        let Some(bytes) = self.host_state_bytes() else {
-            return kResultFalse;
-        };
-        if unsafe { write_stream(stream, &bytes) } {
-            kResultOk
-        } else {
-            kResultFalse
-        }
+        crate::ffi_guard(kResultFalse, || {
+            let Some(bytes) = self.host_state_bytes() else {
+                return kResultFalse;
+            };
+            if unsafe { write_stream(stream, &bytes) } {
+                kResultOk
+            } else {
+                kResultFalse
+            }
+        })
     }
 }
 
@@ -1724,6 +1745,64 @@ impl IAudioProcessorTrait for GraphProcessor {
         kResultOk
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        if self.audio_poisoned.load(Ordering::Acquire) {
+            if !data.is_null() {
+                unsafe { clear_vst3_outputs(&mut *data) };
+            }
+            return kResultFalse;
+        }
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            self.process_inner(data)
+        })) {
+            Ok(res) => res,
+            Err(_) => {
+                self.audio_poisoned.store(true, Ordering::Release);
+                kResultFalse
+            }
+        };
+        if result != kResultOk && !data.is_null() {
+            unsafe { clear_vst3_outputs(&mut *data) };
+        }
+        result
+    }
+    unsafe fn getTailSamples(&self) -> u32 {
+        crate::ffi_guard(kInfiniteTail, || {
+            if crate::product::exported()
+                && let Some(samples) = self.published_tail_samples()
+            {
+                return samples;
+            }
+            kInfiniteTail
+        })
+    }
+}
+
+unsafe fn clear_vst3_outputs(data: &mut ProcessData) {
+    if data.symbolicSampleSize != SymbolicSampleSizes_::kSample32 as i32
+        || data.numSamples <= 0
+        || data.numOutputs <= 0
+        || data.outputs.is_null()
+    {
+        return;
+    }
+    let frames = data.numSamples as usize;
+    for bus_idx in 0..data.numOutputs as usize {
+        let out_bus = unsafe { &mut *data.outputs.add(bus_idx) };
+        let out_ptrs = unsafe { out_bus.__field0.channelBuffers32 };
+        if out_ptrs.is_null() || out_bus.numChannels <= 0 {
+            continue;
+        }
+        for ch in 0..out_bus.numChannels as usize {
+            let ptr = unsafe { *out_ptrs.add(ch) };
+            if !ptr.is_null() {
+                unsafe { std::ptr::write_bytes(ptr, 0, frames) };
+            }
+        }
+    }
+}
+
+impl GraphProcessor {
+    unsafe fn process_inner(&self, data: *mut ProcessData) -> tresult {
         if data.is_null()
             || !self.active.load(Ordering::Acquire)
             || self.awaiting_io_restart.load(Ordering::Acquire)
@@ -2089,14 +2168,6 @@ impl IAudioProcessorTrait for GraphProcessor {
             }
         }
         kResultOk
-    }
-    unsafe fn getTailSamples(&self) -> u32 {
-        if crate::product::exported()
-            && let Some(samples) = self.published_tail_samples()
-        {
-            return samples;
-        }
-        kInfiniteTail
     }
 }
 

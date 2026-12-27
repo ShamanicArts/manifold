@@ -303,6 +303,10 @@ impl ChordEngine {
                 self.reset();
                 self.push(EventKind::AllNotesOff);
             }
+            EventKind::Panic => {
+                self.reset();
+                self.push(EventKind::Panic);
+            }
             other => self.push(other),
         }
     }

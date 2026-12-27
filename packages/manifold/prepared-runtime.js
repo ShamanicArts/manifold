@@ -541,6 +541,31 @@ export class PreparedGraphRuntime {
     }
     return done;
   }
+  sendWhileClosing(target, message, timeoutMs = 250) {
+    const requestId = this.nextRequest++;
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer;
+      const finish = (acked) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.requests.delete(requestId);
+        resolve(acked);
+      };
+      timer = setTimeout(() => finish(false), timeoutMs);
+      this.requests.set(requestId, {
+        resolve: () => finish(true),
+        reject: () => finish(false),
+        timeout: timer,
+      });
+      try {
+        target.postMessage({ ...message, requestId });
+      } catch {
+        finish(false);
+      }
+    });
+  }
   validate(project) {
     GraphWorkspace.fromProject(project).captureRingBytes(this.context.sampleRate);
     if (
@@ -676,11 +701,13 @@ export class PreparedGraphRuntime {
         urls.get(url),
         this.resolvePendingNodeModules(project),
       ]);
+      if (this.closed) throw new Error('Prepared graph host closed');
       this.module = coreModule;
       const cloneMod = canCloneWasmModule(coreModule);
       this.memory = allocateSharedWasmMemory();
 
       // Wave 2: initialize AudioWorklet and compiler Worker simultaneously.
+      if (this.closed || !this.compiler) throw new Error('Prepared graph host closed');
       const audioReady = this.wait('audio-init');
       const compilerReady = this.wait('compiler-init');
       const io = project.signal.io;
@@ -745,6 +772,9 @@ export class PreparedGraphRuntime {
       });
 
       const [, { customManifest }] = await Promise.all([audioReady, compilerReady]);
+      if (this.closed || !this.node || !this.compiler) {
+        throw new Error('Prepared graph host closed');
+      }
       if (customManifest) registerCustomManifest(customManifest);
       if (this.qualityMode !== 0) {
         await this.send(this.node.port, { type: 'set-quality-mode', mode: this.qualityMode });
@@ -1415,24 +1445,41 @@ export class PreparedGraphRuntime {
     this.closed = true;
     this.ready = false;
     this.closePromise = (async () => {
-      for (const { source, output, index } of this.busSources.values())
-        disconnectOwnedRoute(source, this.node, output, index);
-      this.busSources.clear();
-      if (this.source) disconnectOwnedRoute(this.source, this.node);
-      if (this.sidechain) disconnectOwnedRoute(this.sidechain, this.node);
-      if (this.node && !this.processorFailed) await this.send(this.node.port, { type: 'close' });
-      this.node?.disconnect();
-      if (this.compiler && !this.compilerFailed) await this.send(this.compiler, { type: 'close' });
-      else this.compiler?.terminate();
-      this.failRequests(new Error('Prepared graph host closed'));
-      this.current = null;
-      this.pendingPublication = null;
-      this.node?.port.close();
-      this.compiler?.terminate();
-      this.node = null;
-      this.compiler = null;
-      this.memory = null;
-      this.module = null;
+      const node = this.node;
+      const compiler = this.compiler;
+      const contextClosed = this.context?.state === 'closed';
+      try {
+        if (!contextClosed) {
+          for (const { source, output, index } of this.busSources.values())
+            disconnectOwnedRoute(source, node, output, index);
+          this.busSources.clear();
+          if (this.source) disconnectOwnedRoute(this.source, node);
+          if (this.sidechain) disconnectOwnedRoute(this.sidechain, node);
+          let audioRelinquished = !node || this.processorFailed;
+          if (node && !this.processorFailed) {
+            audioRelinquished = await this.sendWhileClosing(node.port, { type: 'close' });
+          }
+          try {
+            node?.disconnect?.();
+          } catch {}
+          // Only tell the compiler worker to free shared Wasm handles after the
+          // AudioWorklet has confirmed it relinquished them; otherwise just
+          // terminate the compiler without risking a UAF on a stalled worklet.
+          if (audioRelinquished && compiler && !this.compilerFailed) {
+            await this.sendWhileClosing(compiler, { type: 'close' });
+          }
+        }
+      } finally {
+        this.failRequests(new Error('Prepared graph host closed'));
+        this.current = null;
+        this.pendingPublication = null;
+        node?.port?.close?.();
+        compiler?.terminate?.();
+        this.node = null;
+        this.compiler = null;
+        this.memory = null;
+        this.module = null;
+      }
     })();
     return this.closePromise;
   }

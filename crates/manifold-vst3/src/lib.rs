@@ -127,28 +127,38 @@ fn fill_class_info(index: i32, info: &mut PClassInfo) -> tresult {
     kResultOk
 }
 
+/// Zero-allocation panic containment guard for VST3 C-ABI / COM entrypoints.
+#[inline]
+pub(crate) fn ffi_guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
 impl IPluginFactoryTrait for Factory {
     unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
-        if info.is_null() {
-            return kInvalidArgument;
-        }
-        let info = unsafe { &mut *info };
-        copy_cstring(product::vendor(), &mut info.vendor);
-        copy_cstring("https://github.com/ShamanicArts/manifold", &mut info.url);
-        copy_cstring("", &mut info.email);
-        info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as i32;
-        kResultOk
+        ffi_guard(kResultFalse, || {
+            if info.is_null() {
+                return kInvalidArgument;
+            }
+            let info = unsafe { &mut *info };
+            copy_cstring(product::vendor(), &mut info.vendor);
+            copy_cstring("https://github.com/ShamanicArts/manifold", &mut info.url);
+            copy_cstring("", &mut info.email);
+            info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as i32;
+            kResultOk
+        })
     }
 
     unsafe fn countClasses(&self) -> i32 {
-        2
+        ffi_guard(0, || 2)
     }
 
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
-        if info.is_null() {
-            return kInvalidArgument;
-        }
-        fill_class_info(index, unsafe { &mut *info })
+        ffi_guard(kResultFalse, || {
+            if info.is_null() {
+                return kInvalidArgument;
+            }
+            fill_class_info(index, unsafe { &mut *info })
+        })
     }
 
     unsafe fn createInstance(
@@ -157,71 +167,76 @@ impl IPluginFactoryTrait for Factory {
         iid: FIDString,
         obj: *mut *mut c_void,
     ) -> tresult {
-        if cid.is_null() || iid.is_null() || obj.is_null() {
-            return kInvalidArgument;
-        }
-        let cid = unsafe { *(cid as *const TUID) };
-        let instance = if cid == graph_processor::GraphProcessor::cid() {
-            ComWrapper::new(graph_processor::GraphProcessor::new())
-                .to_com_ptr::<FUnknown>()
-                .unwrap()
-        } else if cid == graph_controller::GraphController::cid() {
-            ComWrapper::new(graph_controller::GraphController::new())
-                .to_com_ptr::<FUnknown>()
-                .unwrap()
-        } else {
-            return kInvalidArgument;
-        };
-        let pointer = instance.as_ptr();
-        unsafe { ((*(*pointer).vtbl).queryInterface)(pointer, iid as *mut TUID, obj) }
+        ffi_guard(kResultFalse, || {
+            if cid.is_null() || iid.is_null() || obj.is_null() {
+                return kInvalidArgument;
+            }
+            let cid = unsafe { *(cid as *const TUID) };
+            let instance = if cid == graph_processor::GraphProcessor::cid() {
+                ComWrapper::new(graph_processor::GraphProcessor::new())
+                    .to_com_ptr::<FUnknown>()
+                    .unwrap()
+            } else if cid == graph_controller::GraphController::cid() {
+                ComWrapper::new(graph_controller::GraphController::new())
+                    .to_com_ptr::<FUnknown>()
+                    .unwrap()
+            } else {
+                return kInvalidArgument;
+            };
+            let pointer = instance.as_ptr();
+            unsafe { ((*(*pointer).vtbl).queryInterface)(pointer, iid as *mut TUID, obj) }
+        })
     }
 }
 
 impl IPluginFactory2Trait for Factory {
     unsafe fn getClassInfo2(&self, index: i32, info: *mut PClassInfo2) -> tresult {
-        if info.is_null() {
-            return kInvalidArgument;
-        }
-        let info = unsafe { &mut *info };
-        let Some(cid) = class_cid(index) else {
-            return kInvalidArgument;
-        };
-        info.cid = cid;
-        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
-        copy_cstring(
-            if index == 0 {
-                "Audio Module Class"
-            } else {
-                "Component Controller Class"
-            },
-            &mut info.category,
-        );
-        copy_cstring(product::name(), &mut info.name);
-        info.classFlags = 0;
-        copy_cstring(
-            if index != 0 {
-                ""
-            } else if product::exported() {
-                product::category()
-            } else {
-                "Fx"
-            },
-            &mut info.subCategories,
-        );
-        copy_cstring(product::vendor(), &mut info.vendor);
-        copy_cstring(product::version(), &mut info.version);
-        copy_cstring("VST 3.8.0", &mut info.sdkVersion);
-        kResultOk
+        ffi_guard(kResultFalse, || {
+            if info.is_null() {
+                return kInvalidArgument;
+            }
+            let info = unsafe { &mut *info };
+            let Some(cid) = class_cid(index) else {
+                return kInvalidArgument;
+            };
+            info.cid = cid;
+            info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as i32;
+            copy_cstring(
+                if index == 0 {
+                    "Audio Module Class"
+                } else {
+                    "Component Controller Class"
+                },
+                &mut info.category,
+            );
+            copy_cstring(product::name(), &mut info.name);
+            info.classFlags = 0;
+            copy_cstring(
+                if index != 0 {
+                    ""
+                } else if product::exported() {
+                    product::category()
+                } else {
+                    "Fx"
+                },
+                &mut info.subCategories,
+            );
+            copy_cstring(product::vendor(), &mut info.vendor);
+            copy_cstring(product::version(), &mut info.version);
+            copy_cstring("VST 3.8.0", &mut info.sdkVersion);
+            kResultOk
+        })
     }
 }
 
 /// Create the VST3 `IPluginFactory` COM pointer for this build's configured Manifold product.
 pub fn create_plugin_factory() -> *mut c_void {
-    ComWrapper::new(Factory)
-        .to_com_ptr::<IPluginFactory>()
-        .unwrap()
-        .into_raw()
-        .cast()
+    ffi_guard(std::ptr::null_mut(), || {
+        ComWrapper::new(Factory)
+            .to_com_ptr::<IPluginFactory>()
+            .map(|p| p.into_raw().cast())
+            .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 #[cfg(all(feature = "export-symbols", target_os = "linux"))]

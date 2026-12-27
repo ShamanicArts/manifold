@@ -8,21 +8,24 @@ import { PKG_META } from './shared.js';
 const PKG_VERSION = PKG_META.version;
 
 export async function cmdInit(positionals, flags) {
-  if (flags.help || !positionals[0]) {
+  const wantsForce = positionals.includes('-f');
+  const initWithArgs = positionals.filter((arg) => arg !== '-f');
+  if (wantsForce) flags.force = true;
+  if (flags.help || !initWithArgs[0]) {
     console.log(
-      'Usage: manifold init <dir> [--effect | --instrument | --rack | --blood] [--web] [--type-id <ns/name>]\n' +
+      'Usage: manifold init <dir> [--effect | --instrument | --rack | --blood] [--web] [--force | -f] [--type-id <ns/name>]\n' +
         '  Scaffold a minimal Manifold Device, modular Rack, or Blood DSP node project.\n' +
         '  Pass --blood to scaffold a Blood DSP node with the bundled manifold_node SDK and @budget zero-alloc test.\n' +
-        '  Pass --web (automatic for --rack) to include a Manifold House UI index.html shell.',
+        '  Pass --web (automatic for --rack) to include a Manifold House UI index.html shell.\n' +
+        '  Pass --force or -f to overwrite existing scaffold files.',
     );
-    return positionals[0] ? 0 : 2;
+    return initWithArgs[0] ? 0 : 2;
   }
-  const dir = resolve(positionals[0]);
+  const dir = resolve(initWithArgs[0]);
   const name =
     basename(dir)
       .replace(/[^A-Za-z0-9_-]/g, '-')
       .toLowerCase() || 'manifold-device';
-  await mkdir(dir, { recursive: true });
   if (flags.blood) {
     return await scaffoldBloodProject(dir, name, flags);
   }
@@ -31,6 +34,22 @@ export async function cmdInit(positionals, flags) {
   const withWeb = Boolean(flags.web) || isRack;
 
   const deviceFile = isRack ? 'rack.js' : isInst ? 'instrument.js' : 'effect.js';
+  // package.json and .npmrc are merged non-destructively below so `manifold init`
+  // can initialize inside an existing npm project without clobbering user config.
+  const targetFiles = [deviceFile, ...(withWeb ? ['index.html'] : [])];
+  const forceOverwrite =
+    flags.force === true ||
+    flags.force === 1 ||
+    (typeof flags.force === 'string' && /^(true|1|yes)$/i.test(flags.force.trim()));
+  const existingFiles = targetFiles.filter((file) => existsSync(join(dir, file)));
+  if (existingFiles.length && !forceOverwrite) {
+    console.error(
+      `Refusing to overwrite existing file(s) in ${dir}: ${existingFiles.join(', ')}\n` +
+        'Pass --force (-f) to overwrite.',
+    );
+    return 1;
+  }
+  await mkdir(dir, { recursive: true });
   const rackCode = `import {
   analogFilter,
   createEffect,
@@ -40,7 +59,7 @@ export async function cmdInit(positionals, flags) {
   wavefolder,
 } from '@shamanicarts/manifold';
 
-const foldMod = createEffect({ id: '${name}-fold', name: 'Buchla Fold' });
+const foldMod = createEffect({ id: '${name}-fold', name: 'Wavefolder' });
 const wf = foldMod.add('wf', wavefolder, { folds: 2.6, symmetry: 0.15, mix: 0.65 });
 foldMod.expose('Fold', {
   drive: wf.parameters.folds,
@@ -49,7 +68,7 @@ foldMod.expose('Fold', {
 });
 foldMod.chain(foldMod.inputs.audio, wf, foldMod.outputs.audio);
 
-const filterMod = createEffect({ id: '${name}-filter', name: 'Ladder 24' });
+const filterMod = createEffect({ id: '${name}-filter', name: 'Analog Filter' });
 const flt = filterMod.add('flt', analogFilter, { cutoffHz: 1850, resonance: 0.42, driveDb: 2.5 });
 filterMod.expose('Filter', {
   cutoff: flt.parameters.cutoffHz,
@@ -67,7 +86,7 @@ delayMod.expose('Delay', {
 });
 delayMod.chain(delayMod.inputs.audio, dly, delayMod.outputs.audio);
 
-const spaceMod = createEffect({ id: '${name}-space', name: 'Jot FDN Tank' });
+const spaceMod = createEffect({ id: '${name}-space', name: 'FDN Reverb Tank' });
 const fdn = spaceMod.add('fdn', fdnTank, { decaySec: 3.4, highDampHz: 5500, mix: 0.4 });
 spaceMod.expose('Space', {
   decay: fdn.parameters.decaySec,
@@ -83,10 +102,10 @@ export const rack = createRack({
   probed: true,
   cols: 12,
   modules: [
-    { id: 'fold', name: 'Buchla Fold', kind: 'SHAPER', palette: 'amber', device: foldMod, layout: { col: 0, row: 0, colSpan: 4, rowSpan: 3 } },
-    { id: 'filter', name: 'Ladder 24', kind: 'FILTER', palette: 'blue', device: filterMod, layout: { col: 4, row: 0, colSpan: 4, rowSpan: 3 } },
+    { id: 'fold', name: 'Wavefolder', kind: 'SHAPER', palette: 'amber', device: foldMod, layout: { col: 0, row: 0, colSpan: 4, rowSpan: 3 } },
+    { id: 'filter', name: 'Analog Filter', kind: 'FILTER', palette: 'blue', device: filterMod, layout: { col: 4, row: 0, colSpan: 4, rowSpan: 3 } },
     { id: 'delay', name: 'Mod Delay', kind: 'TIME', palette: 'violet', device: delayMod, layout: { col: 8, row: 0, colSpan: 4, rowSpan: 3 } },
-    { id: 'space', name: 'Jot FDN Tank', kind: 'SPACE', palette: 'green', device: spaceMod, layout: { col: 6, row: 3, colSpan: 6, rowSpan: 3 } },
+    { id: 'space', name: 'FDN Reverb Tank', kind: 'SPACE', palette: 'green', device: spaceMod, layout: { col: 6, row: 3, colSpan: 6, rowSpan: 3 } },
   ],
 });
 
@@ -528,29 +547,38 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
     await writeFile(join(dir, 'index.html'), isRack ? rackHtml : webHtml);
   }
   const pkgPath = join(dir, 'package.json');
-  if (!existsSync(pkgPath)) {
-    await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n');
-  } else {
+  let existingPkg = null;
+  if (existsSync(pkgPath)) {
     try {
-      const existing = JSON.parse(await readFile(pkgPath, 'utf8'));
-      let changed = false;
-      if (!existing.type) {
-        existing.type = 'module';
-        changed = true;
-      }
-      existing.scripts = { ...(existing.scripts ?? {}) };
-      for (const [key, cmd] of Object.entries(pkgJson.scripts)) {
-        if (!existing.scripts[key]) {
-          existing.scripts[key] = cmd;
-          changed = true;
-        }
-      }
-      if (changed) {
-        await writeFile(pkgPath, JSON.stringify(existing, null, 2) + '\n');
-      }
+      existingPkg = JSON.parse(await readFile(pkgPath, 'utf8'));
     } catch {
-      // Leave custom package.json untouched if not valid JSON.
+      existingPkg = null;
     }
+  }
+  if (existingPkg && typeof existingPkg === 'object' && !Array.isArray(existingPkg)) {
+    existingPkg.type ??= 'module';
+    existingPkg.scripts = { ...(existingPkg.scripts ?? {}) };
+    for (const [key, cmd] of Object.entries(pkgJson.scripts)) {
+      if (!existingPkg.scripts[key]) existingPkg.scripts[key] = cmd;
+    }
+    existingPkg.dependencies = { ...(existingPkg.dependencies ?? {}) };
+    for (const [key, version] of Object.entries(pkgJson.dependencies)) {
+      if (!existingPkg.dependencies[key]) existingPkg.dependencies[key] = version;
+    }
+    await writeFile(pkgPath, JSON.stringify(existingPkg, null, 2) + '\n');
+  } else {
+    await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n');
+  }
+  const npmrcPath = join(dir, '.npmrc');
+  const jsrLine = '@jsr:registry=https://npm.jsr.io';
+  if (existsSync(npmrcPath)) {
+    const existingNpmrc = await readFile(npmrcPath, 'utf8');
+    if (!/^\s*@jsr:registry\s*=/m.test(existingNpmrc)) {
+      const sep = existingNpmrc.length > 0 && !existingNpmrc.endsWith('\n') ? '\n' : '';
+      await writeFile(npmrcPath, `${existingNpmrc}${sep}${jsrLine}\n`);
+    }
+  } else {
+    await writeFile(npmrcPath, `${jsrLine}\n`);
   }
   console.log(
     `Scaffolded ${isRack ? 'modular rack' : isInst ? 'instrument' : 'effect'} in ${dir}:`,
@@ -558,6 +586,7 @@ const startBtn = mountButton(document.getElementById('startSlot'), {
   console.log(`  - ${deviceFile}`);
   if (withWeb) console.log(`  - index.html (Manifold House UI${isRack ? ' + Rack' : ''})`);
   console.log(`  - package.json`);
+  console.log(`  - .npmrc`);
   const relDir = relative(process.cwd(), dir) || '.';
   const relDevice = relative(process.cwd(), join(dir, deviceFile)) || deviceFile;
   console.log(

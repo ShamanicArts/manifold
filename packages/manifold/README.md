@@ -2,10 +2,11 @@
 
 MIT-licensed Rust/WASM audio DSP engine, Device authoring DSL, and browser/native host runtime.
 
-- **Lean Rust/WASM core (`manifold.wasm`, 39 generic exports) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 160 real-time-safe DSP primitives loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `manifold packs` to inspect every module.
+- **Lean Rust/WASM core (`manifold.wasm`, 41 generic function exports + memory) + 11 modular dynamic packs (`runtime/packs/manifold-{fx,synth,spatial,daw,compose,spectral,main,sampler,looper,tape,analysis}.wasm`)**: 178 real-time-safe DSP primitives exposed across the JS catalog, built on 55 core Rust kernels (182 generated port-catalog entries including 4 structural graph nodes), loaded automatically on demand via `manifold-node-v1`, plus standalone external custom `.wasm` nodes (`modules: ['./my_node.wasm']`). Run `manifold packs` to inspect every module.
 - **One declarative JS/TS Device file** describes DSP graph, parameters, controls, MPE polyphony (`poly`), modular racks (`createRack`), presets, and reactive UI face (`device.present(...)`), with lock-free hot-swapping and atomic rollback on syntax errors.
 - **Same Rust engine across browser & DAW:** run in a website, Three.js scene, inline HTML widget, standalone Rust app, or native MIT **CLAP, VST3, AUv2, and macOS AUv3** plug-in.
 - **Agent-ready:** ships with [`SKILL.md`](SKILL.md) bundled directly inside the package (`@shamanicarts/manifold/SKILL.md`).
+- **Blood (experimental):** Manifold's experimental Blood adapter lives in `crates/manifold-blood` (requires an external `blood` compiler / `BLOOD_BIN`); scaffold a `manifold-node-v1` node with `manifold init <dir> --blood` and build it with `manifold build <dir>`.
 
 Full documentation, Rust crates on **[crates.io](https://crates.io/crates/manifold-audio)** (`manifold-audio`, `manifold-core`, `manifold-ui`, `manifold-native-gui`, `manifold-native`, `manifold-services`), and plug-in export scripts live at [github.com/ShamanicArts/manifold](https://github.com/ShamanicArts/manifold).
 
@@ -133,7 +134,7 @@ Use `createDevicePackage(player)` to carry accepted browser edits and the author
 
 | Import | Purpose |
 | --- | --- |
-| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `createRack`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 160 DSP processor definitions |
+| `@shamanicarts/manifold` | `createDevice`, `createEffect`, `createInstrument`, `createRack`, `defineCustomNode`, `describePrimitive`, `listPrimitives`, and all 178 DSP processor definitions |
 | `@shamanicarts/manifold/browser` | `startInstrument`, `startEffect` (rich players with `toProjectJson`, `setControl`, `setControls`, `loadPreset`, `getControl`, `values`, `controls`, `presets`, `onControl`, `readMeters`, `readTap`, `replaceDevice`, `allNotesOff`), `loadSample`, `createSharedControlRing`, `BrowserDeviceHost` and `BrowserGraphHost` |
 | `@shamanicarts/manifold/engines` | High-level `createReverbEngine`, `createDelayEngine`, and Layer-2 synth engine helpers |
 | `@shamanicarts/manifold/rack` | `createRack` — modular multi-device strip / Euro-grid / patchbay builder |
@@ -153,7 +154,9 @@ Only these subpaths (plus `./SKILL.md`) are exported; every other module in the 
 
 ## Hosting Modes
 
-`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment, and **both modes** dynamically load required DSP packs and user `modules`:
+`startInstrument`, `startEffect`, and `BrowserDeviceHost` automatically adapt to the browser environment, and **both modes** dynamically load required DSP packs and user `modules`.
+
+Pass `{ execution: 'prepared' }` explicitly for the recommended real-time-safe browser mode: it compiles graphs and uploads samples off the AudioWorklet thread. Plain `'worklet'` mode is for quick prototyping.
 
 - **Cross-origin isolated pages (`COOP: same-origin` + `COEP: require-corp`):** runs the shared-memory prepared engine (`manifold-prepared.wasm` + off-thread compiler Worker) with zero-alloc live structural hot-swapping and dynamic pack / custom `.wasm` nodes.
 - **Plain iframes & static pages (no COOP/COEP):** automatically runs the exact same `Device` inside `AudioWorklet` (`manifold.wasm`) with full declared bus support and dynamic pack / custom `.wasm` nodes — no header requirements and no API changes.

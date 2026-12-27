@@ -512,46 +512,57 @@ unsafe extern "C" fn supported(
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == WINDOW_API
+    crate::ffi_guard(false, || {
+        !floating && !api.is_null() && unsafe { CStr::from_ptr(api) } == WINDOW_API
+    })
 }
 unsafe extern "C" fn preferred(
     _plugin: *const clap_plugin,
     api: *mut *const c_char,
     floating: *mut bool,
 ) -> bool {
-    if api.is_null() || floating.is_null() {
-        return false;
-    }
-    unsafe {
-        *api = WINDOW_API.as_ptr();
-        *floating = false;
-    }
-    true
+    crate::ffi_guard(false, || {
+        if api.is_null() || floating.is_null() {
+            return false;
+        }
+        unsafe {
+            *api = WINDOW_API.as_ptr();
+            *floating = false;
+        }
+        true
+    })
 }
 unsafe extern "C" fn create(
     plugin: *const clap_plugin,
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if !unsafe { supported(plugin, api, floating) } || !editor_available() {
-        return false;
-    }
-    instance
-        .gui
-        .created
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if !unsafe { supported(plugin, api, floating) } || !editor_available() {
+            return false;
+        }
+        instance
+            .gui
+            .created
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    })
 }
 unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
-    if let Some(instance) = unsafe { get(plugin) } {
-        instance.editor_open.store(false, Ordering::Release);
-        instance.gui.stop()
-    }
+    crate::ffi_guard_void(|| {
+        if let Some(instance) = unsafe { get(plugin) } {
+            instance.editor_open.store(false, Ordering::Release);
+            instance.gui.stop()
+        }
+    });
 }
 unsafe extern "C" fn scale(plugin: *const clap_plugin, value: f64) -> bool {
+    crate::ffi_guard(false, || unsafe { scale_inner(plugin, value) })
+}
+unsafe fn scale_inner(plugin: *const clap_plugin, value: f64) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -582,6 +593,9 @@ unsafe extern "C" fn scale(plugin: *const clap_plugin, value: f64) -> bool {
     true
 }
 unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
+    crate::ffi_guard(false, || unsafe { size_inner(plugin, width, height) })
+}
+unsafe fn size_inner(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -612,26 +626,33 @@ unsafe extern "C" fn size(plugin: *const clap_plugin, width: *mut u32, height: *
     true
 }
 unsafe extern "C" fn can_resize(plugin: *const clap_plugin) -> bool {
-    unsafe { get(plugin) }
-        .is_some_and(|instance| backend(instance.has_creator()) == EditorBackend::Native)
+    crate::ffi_guard(false, || {
+        unsafe { get(plugin) }
+            .is_some_and(|instance| backend(instance.has_creator()) == EditorBackend::Native)
+    })
 }
 unsafe extern "C" fn adjust(plugin: *const clap_plugin, width: *mut u32, height: *mut u32) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if width.is_null() || height.is_null() {
-        return false;
-    }
-    if backend(instance.has_creator()) != EditorBackend::Native {
-        return unsafe { size(plugin, width, height) };
-    }
-    unsafe {
-        *width = (*width).clamp(MIN_WIDTH, MAX_WIDTH);
-        *height = (*height).clamp(MIN_HEIGHT, MAX_HEIGHT);
-    }
-    true
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if width.is_null() || height.is_null() {
+            return false;
+        }
+        if backend(instance.has_creator()) != EditorBackend::Native {
+            return unsafe { size(plugin, width, height) };
+        }
+        unsafe {
+            *width = (*width).clamp(MIN_WIDTH, MAX_WIDTH);
+            *height = (*height).clamp(MIN_HEIGHT, MAX_HEIGHT);
+        }
+        true
+    })
 }
 unsafe extern "C" fn set_size(plugin: *const clap_plugin, width: u32, height: u32) -> bool {
+    crate::ffi_guard(false, || unsafe { set_size_inner(plugin, width, height) })
+}
+unsafe fn set_size_inner(plugin: *const clap_plugin, width: u32, height: u32) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -669,6 +690,9 @@ unsafe extern "C" fn set_size(plugin: *const clap_plugin, width: u32, height: u3
     true
 }
 unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_window) -> bool {
+    crate::ffi_guard(false, || unsafe { parent_inner(plugin, window) })
+}
+unsafe fn parent_inner(plugin: *const clap_plugin, window: *const clap_window) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -749,10 +773,14 @@ unsafe extern "C" fn parent(plugin: *const clap_plugin, window: *const clap_wind
     true
 }
 unsafe extern "C" fn show(plugin: *const clap_plugin) -> bool {
-    unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(SHOW_COMMAND))
+    crate::ffi_guard(false, || {
+        unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(SHOW_COMMAND))
+    })
 }
 unsafe extern "C" fn hide(plugin: *const clap_plugin) -> bool {
-    unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(HIDE_COMMAND))
+    crate::ffi_guard(false, || {
+        unsafe { get(plugin) }.is_some_and(|instance| instance.gui.link.command(HIDE_COMMAND))
+    })
 }
 
 #[cfg(test)]

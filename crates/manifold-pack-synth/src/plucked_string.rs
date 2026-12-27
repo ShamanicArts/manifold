@@ -888,11 +888,22 @@ mod tests {
     #[test]
     fn zero_stiffness_preserves_exact_fundamental_tuning_across_threshold() {
         for &(sr, target_hz) in &[
+            (44_100.0_f32, 440.0_f64),
             (48_000.0_f32, 440.0_f64),
+            (96_000.0_f32, 440.0_f64),
             (48_000.0, 1000.0),
             (96_000.0, 1000.0),
         ] {
-            for &stiffness in &[0.0_f32, 0.0001, 0.0002, 0.12] {
+            for &stiffness in &[
+                0.0_f32,
+                0.0001,
+                0.00013,
+                0.00013888888_f32,
+                0.00013888889_f32,
+                0.00014,
+                0.0002,
+                0.12,
+            ] {
                 let mut s = PluckedString::new(sr, DEFAULTS);
                 assert!(s.set_parameter(0, target_hz as f32));
                 assert!(s.set_parameter(1, 10.0));
@@ -934,6 +945,45 @@ mod tests {
                 );
             }
         }
+
+        // Held-note mid-stream transition across the former 1e-4 / 0.72 boundary
+        // must preserve continuous pitch and finite non-stepping allpass state.
+        let sr = 48_000.0_f32;
+        let target_hz = 440.0_f64;
+        let mut s = PluckedString::new(sr, DEFAULTS);
+        assert!(s.set_parameter(0, target_hz as f32));
+        assert!(s.set_parameter(1, 10.0));
+        assert!(s.set_parameter(2, 1.0));
+        assert!(s.set_parameter(4, 0.00014));
+        assert!(s.set_parameter(6, 0.0));
+        let mut exc = vec![0.0_f32; 4096];
+        exc[0] = 0.002;
+        let mut l0 = vec![0.0_f32; 4096];
+        let mut r0 = vec![0.0_f32; 4096];
+        s.process_planar(Some([&exc, &exc]), None, [&mut l0, &mut r0]);
+
+        // Cross to exact 0.0 mid-ringout without re-plucking.
+        assert!(s.set_parameter(4, 0.0));
+        let zeros = vec![0.0_f32; 24_000];
+        let mut l1 = vec![0.0_f32; 24_000];
+        let mut r1 = vec![0.0_f32; 24_000];
+        s.process_planar(Some([&zeros, &zeros]), None, [&mut l1, &mut r1]);
+        assert!(l1.iter().all(|v| v.is_finite()));
+        let mut best_f = target_hz;
+        let mut best_mag = 0.0_f64;
+        for step in -200..=200 {
+            let f = target_hz + step as f64 * 0.05;
+            let m = dft_mag(&l1, f, f64::from(sr));
+            if m > best_mag {
+                best_mag = m;
+                best_f = f;
+            }
+        }
+        let cents_err = (1200.0 * (best_f / target_hz).log2()).abs();
+        assert!(
+            cents_err < 2.0,
+            "O11 held-note crossing 0.00014->0.0 tuned to {best_f:.3}Hz ({cents_err:.2} cents off)"
+        );
     }
 
     #[test]

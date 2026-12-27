@@ -106,6 +106,7 @@ pub(crate) struct Instance {
     pub plugin: clap_plugin,
     pub(super) host: *const clap_host,
     core: GraphHost<ClapRuntimeExtra>,
+    audio_poisoned: AtomicBool,
     awaiting_parameter_restart: AtomicBool,
     parameter_rescan: AtomicU32,
     ports: Mutex<io_ports::PortLayout>,
@@ -174,6 +175,7 @@ impl Instance {
             },
             host,
             core,
+            audio_poisoned: AtomicBool::new(false),
             awaiting_parameter_restart: AtomicBool::new(false),
             parameter_rescan: AtomicU32::new(0),
             ports: Mutex::new(
@@ -383,6 +385,14 @@ impl Instance {
     }
 
     pub(super) fn restore(&self, bytes: Vec<u8>) -> bool {
+        let Some(bytes) = manifold_plugin_host::verify_and_strip_state_product_id(
+            bytes,
+            crate::product::exported(),
+            crate::product::id(),
+            crate::product::default_package(),
+        ) else {
+            return false;
+        };
         if serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .is_some_and(|document| document["format"] == "manifold.package")
@@ -501,9 +511,17 @@ impl Instance {
     }
 
     fn host_state_bytes(&self) -> Option<Vec<u8>> {
-        self.core.host_state_bytes(false, false, &|doc, base| {
-            self.replace_graph_from_script(doc, base)
-        })
+        self.core
+            .host_state_bytes(false, false, &|doc, base| {
+                self.replace_graph_from_script(doc, base)
+            })
+            .map(|bytes| {
+                manifold_plugin_host::stamp_state_product_id(
+                    bytes,
+                    crate::product::exported(),
+                    crate::product::id(),
+                )
+            })
     }
 
     pub(super) fn request_live_route(
@@ -861,18 +879,23 @@ pub(super) unsafe fn get<'a>(plugin: *const clap_plugin) -> Option<&'a Instance>
     }
 }
 unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
-    unsafe { get(plugin).is_some() }
+    crate::ffi_guard(false, || unsafe { get(plugin).is_some() })
 }
 unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
-    if let Some(instance) = unsafe { get(plugin) } {
-        instance.core.editor_open.store(false, Ordering::Release);
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        instance.gui.stop();
-        instance.deactivate();
-        unsafe { drop(Box::from_raw(instance as *const Instance as *mut Instance)) };
-    }
+    crate::ffi_guard_void(|| {
+        if let Some(instance) = unsafe { get(plugin) } {
+            instance.core.editor_open.store(false, Ordering::Release);
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            instance.gui.stop();
+            instance.deactivate();
+            unsafe { drop(Box::from_raw(instance as *const Instance as *mut Instance)) };
+        }
+    });
 }
 unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, max: u32) -> bool {
+    crate::ffi_guard(false, || unsafe { activate_inner(plugin, rate, max) })
+}
+unsafe fn activate_inner(plugin: *const clap_plugin, rate: f64, max: u32) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -927,71 +950,83 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _min: u32, 
         return false;
     }
     instance.active.store(true, Ordering::Release);
+    instance.audio_poisoned.store(false, Ordering::Release);
     true
 }
 unsafe extern "C" fn deactivate(plugin: *const clap_plugin) {
-    if let Some(instance) = unsafe { get(plugin) } {
-        io_ports::trace(format_args!("deactivate"));
-        instance.deactivate()
-    }
+    crate::ffi_guard_void(|| {
+        if let Some(instance) = unsafe { get(plugin) } {
+            io_ports::trace(format_args!("deactivate"));
+            instance.deactivate()
+        }
+    });
 }
 unsafe extern "C" fn start(plugin: *const clap_plugin) -> bool {
-    unsafe { get(plugin) }.is_some_and(|instance| {
-        let active = instance.active.load(Ordering::Acquire);
-        instance.processing.store(active, Ordering::Release);
-        active
+    crate::ffi_guard(false, || {
+        unsafe { get(plugin) }.is_some_and(|instance| {
+            let active = instance.active.load(Ordering::Acquire);
+            instance.processing.store(active, Ordering::Release);
+            active
+        })
     })
 }
 unsafe extern "C" fn stop(plugin: *const clap_plugin) {
-    if let Some(instance) = unsafe { get(plugin) } {
-        instance.processing.store(false, Ordering::Release);
-        instance.live_events.cancel_pending();
-    }
+    crate::ffi_guard_void(|| {
+        if let Some(instance) = unsafe { get(plugin) } {
+            instance.processing.store(false, Ordering::Release);
+            instance.live_events.cancel_pending();
+        }
+    });
 }
 unsafe extern "C" fn reset(plugin: *const clap_plugin) {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return;
-    };
-    let pointer = instance.current.load(Ordering::Acquire);
-    if pointer.is_null() {
-        return;
-    }
-    // CLAP calls reset while process is stopped; the prepared runtime belongs
-    // to this audio thread. Keep project state, bindings, and host values.
-    let runtime = unsafe { &mut *pointer };
-    if let Some(worker) = runtime.capture_worker.as_mut() {
-        worker.service(&mut runtime.prepared.processor);
-    }
-    runtime.prepared.processor.reset_processing();
-    if let Some(worker) = runtime.loop_worker.as_mut() {
-        worker.service(&runtime.prepared.processor);
-    }
-    runtime.events.clear();
-    runtime.automation.clear();
-    runtime.extra.pending_note_ons.clear();
-    runtime.extra.pending_poly_mods.clear();
-    runtime.extra.voice_last_note_id.fill(-1);
+    crate::ffi_guard_void(|| {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return;
+        };
+        instance.audio_poisoned.store(false, Ordering::Release);
+        let pointer = instance.current.load(Ordering::Acquire);
+        if pointer.is_null() {
+            return;
+        }
+        // CLAP calls reset while process is stopped; the prepared runtime belongs
+        // to this audio thread. Keep project state, bindings, and host values.
+        let runtime = unsafe { &mut *pointer };
+        if let Some(worker) = runtime.capture_worker.as_mut() {
+            worker.service(&mut runtime.prepared.processor);
+        }
+        runtime.prepared.processor.reset_processing();
+        if let Some(worker) = runtime.loop_worker.as_mut() {
+            worker.service(&runtime.prepared.processor);
+        }
+        runtime.events.clear();
+        runtime.automation.clear();
+        runtime.extra.pending_note_ons.clear();
+        runtime.extra.pending_poly_mods.clear();
+        runtime.extra.voice_last_note_id.fill(-1);
+    });
 }
 unsafe extern "C" fn main_thread(plugin: *const clap_plugin) {
-    if let Some(instance) = unsafe { get(plugin) } {
-        instance.retire_old();
-        instance.rescan_parameters_on_main_thread();
-        if instance.latency_changed.swap(false, Ordering::AcqRel)
-            && !instance.host.is_null()
-            && let Some(get_ext) = unsafe { (*instance.host).get_extension }
-        {
-            let ext = unsafe { get_ext(instance.host, CLAP_EXT_LATENCY.as_ptr()) };
-            if !ext.is_null() {
-                let host_latency = unsafe { &*(ext as *const clap_host_latency) };
-                if let Some(changed) = host_latency.changed {
-                    unsafe { changed(instance.host) };
+    crate::ffi_guard_void(|| {
+        if let Some(instance) = unsafe { get(plugin) } {
+            instance.retire_old();
+            instance.rescan_parameters_on_main_thread();
+            if instance.latency_changed.swap(false, Ordering::AcqRel)
+                && !instance.host.is_null()
+                && let Some(get_ext) = unsafe { (*instance.host).get_extension }
+            {
+                let ext = unsafe { get_ext(instance.host, CLAP_EXT_LATENCY.as_ptr()) };
+                if !ext.is_null() {
+                    let host_latency = unsafe { &*(ext as *const clap_host_latency) };
+                    if let Some(changed) = host_latency.changed {
+                        unsafe { changed(instance.host) };
+                    }
                 }
             }
+            instance.scripted_finish();
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            instance.gui.main_thread(instance);
         }
-        instance.scripted_finish();
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        instance.gui.main_thread(instance);
-    }
+    });
 }
 
 #[repr(C)]
@@ -1010,32 +1045,36 @@ unsafe extern "C" fn script_set_path(
     value: f64,
     generation: *mut u64,
 ) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if path.is_null() || generation.is_null() {
-        return false;
-    }
-    let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
-        return false;
-    };
-    if path.len() > 512 {
-        return false;
-    }
-    let Ok(published) = instance.scripted_set_path(path, value) else {
-        return false;
-    };
-    unsafe {
-        *generation = published;
-    }
-    true
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if path.is_null() || generation.is_null() {
+            return false;
+        }
+        let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+            return false;
+        };
+        if path.len() > 512 {
+            return false;
+        }
+        let Ok(published) = instance.scripted_set_path(path, value) else {
+            return false;
+        };
+        unsafe {
+            *generation = published;
+        }
+        true
+    })
 }
 
 unsafe extern "C" fn script_status(plugin: *const clap_plugin, generation: u64) -> u32 {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return 2;
-    };
-    instance.scripted_status(generation)
+    crate::ffi_guard(2, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return 2;
+        };
+        instance.scripted_status(generation)
+    })
 }
 
 unsafe extern "C" fn script_call_json(
@@ -1045,29 +1084,31 @@ unsafe extern "C" fn script_call_json(
     args_len: usize,
     generation: *mut u64,
 ) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if method.is_null() || args_json.is_null() || generation.is_null() || args_len > 64 * 1024 {
-        return false;
-    }
-    let Ok(method) = (unsafe { CStr::from_ptr(method) }).to_str() else {
-        return false;
-    };
-    if method.is_empty() || method.len() > 128 {
-        return false;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(args_json, args_len) };
-    let Ok(args) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
-        return false;
-    };
-    let Ok(published) = instance.scripted_call(method, args) else {
-        return false;
-    };
-    unsafe {
-        *generation = published;
-    }
-    true
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if method.is_null() || args_json.is_null() || generation.is_null() || args_len > 64 * 1024 {
+            return false;
+        }
+        let Ok(method) = (unsafe { CStr::from_ptr(method) }).to_str() else {
+            return false;
+        };
+        if method.is_empty() || method.len() > 128 {
+            return false;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(args_json, args_len) };
+        let Ok(args) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+            return false;
+        };
+        let Ok(published) = instance.scripted_call(method, args) else {
+            return false;
+        };
+        unsafe {
+            *generation = published;
+        }
+        true
+    })
 }
 
 static PROJECT_SCRIPT: ClapProjectScript = ClapProjectScript {
@@ -1077,44 +1118,46 @@ static PROJECT_SCRIPT: ClapProjectScript = ClapProjectScript {
 };
 
 unsafe extern "C" fn extension(_plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
-    if id.is_null() {
-        return null();
-    }
-    let id = unsafe { CStr::from_ptr(id) };
-    if id == c"manifold.project.script.v1" {
-        return &PROJECT_SCRIPT as *const _ as *const c_void;
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    if id == clap_sys::ext::gui::CLAP_EXT_GUI {
-        return &crate::graph_gui::GUI as *const _ as *const c_void;
-    }
-    if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG {
-        return &io_ports::CONFIG as *const _ as *const c_void;
-    }
-    if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO
-        || id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO_COMPAT
-    {
-        return &io_ports::CONFIG_INFO as *const _ as *const c_void;
-    }
-    if id == CLAP_EXT_AUDIO_PORTS {
-        &AUDIO_PORTS as *const _ as *const c_void
-    } else if id == CLAP_EXT_NOTE_PORTS {
-        &NOTE_PORTS as *const _ as *const c_void
-    } else if id == CLAP_EXT_PARAMS {
-        &PARAMS as *const _ as *const c_void
-    } else if id == CLAP_EXT_STATE {
-        &STATE as *const _ as *const c_void
-    } else if id == CLAP_EXT_TAIL {
-        &TAIL as *const _ as *const c_void
-    } else if id == CLAP_EXT_LATENCY {
-        &LATENCY as *const _ as *const c_void
-    } else if id == CLAP_EXT_RENDER {
-        &RENDER as *const _ as *const c_void
-    } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
-        &PRESET_LOAD as *const _ as *const c_void
-    } else {
-        null()
-    }
+    crate::ffi_guard(null(), || {
+        if id.is_null() {
+            return null();
+        }
+        let id = unsafe { CStr::from_ptr(id) };
+        if id == c"manifold.project.script.v1" {
+            return &PROJECT_SCRIPT as *const _ as *const c_void;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if id == clap_sys::ext::gui::CLAP_EXT_GUI {
+            return &crate::graph_gui::GUI as *const _ as *const c_void;
+        }
+        if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG {
+            return &io_ports::CONFIG as *const _ as *const c_void;
+        }
+        if id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO
+            || id == clap_sys::ext::audio_ports_config::CLAP_EXT_AUDIO_PORTS_CONFIG_INFO_COMPAT
+        {
+            return &io_ports::CONFIG_INFO as *const _ as *const c_void;
+        }
+        if id == CLAP_EXT_AUDIO_PORTS {
+            &AUDIO_PORTS as *const _ as *const c_void
+        } else if id == CLAP_EXT_NOTE_PORTS {
+            &NOTE_PORTS as *const _ as *const c_void
+        } else if id == CLAP_EXT_PARAMS {
+            &PARAMS as *const _ as *const c_void
+        } else if id == CLAP_EXT_STATE {
+            &STATE as *const _ as *const c_void
+        } else if id == CLAP_EXT_TAIL {
+            &TAIL as *const _ as *const c_void
+        } else if id == CLAP_EXT_LATENCY {
+            &LATENCY as *const _ as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER as *const _ as *const c_void
+        } else if id == CLAP_EXT_PRESET_LOAD || id == CLAP_EXT_PRESET_LOAD_COMPAT {
+            &PRESET_LOAD as *const _ as *const c_void
+        } else {
+            null()
+        }
+    })
 }
 
 unsafe extern "C" fn render_has_hard_realtime_requirement(_plugin: *const clap_plugin) -> bool {
@@ -1122,20 +1165,22 @@ unsafe extern "C" fn render_has_hard_realtime_requirement(_plugin: *const clap_p
 }
 
 unsafe extern "C" fn render_set(plugin: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    match mode {
-        CLAP_RENDER_REALTIME => {
-            instance.core.set_offline_rendering(false);
-            true
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        match mode {
+            CLAP_RENDER_REALTIME => {
+                instance.core.set_offline_rendering(false);
+                true
+            }
+            CLAP_RENDER_OFFLINE => {
+                instance.core.set_offline_rendering(true);
+                true
+            }
+            _ => false,
         }
-        CLAP_RENDER_OFFLINE => {
-            instance.core.set_offline_rendering(true);
-            true
-        }
-        _ => false,
-    }
+    })
 }
 
 static RENDER: clap_plugin_render = clap_plugin_render {
@@ -1149,17 +1194,19 @@ unsafe extern "C" fn preset_from_location(
     _location: *const c_char,
     load_key: *const c_char,
 ) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if load_key.is_null() {
-        return false;
-    }
-    let Ok(key) = unsafe { CStr::from_ptr(load_key) }.to_str() else {
-        return false;
-    };
-    let parsed_index = key.parse::<usize>().ok();
-    instance.apply_preset(parsed_index, Some(key))
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        if load_key.is_null() {
+            return false;
+        }
+        let Ok(key) = unsafe { CStr::from_ptr(load_key) }.to_str() else {
+            return false;
+        };
+        let parsed_index = key.parse::<usize>().ok();
+        instance.apply_preset(parsed_index, Some(key))
+    })
 }
 
 static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
@@ -1167,7 +1214,9 @@ static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load {
 };
 
 unsafe extern "C" fn latency_get(plugin: *const clap_plugin) -> u32 {
-    unsafe { get(plugin) }.map_or(0, |instance| instance.published_latency_samples())
+    crate::ffi_guard(0, || {
+        unsafe { get(plugin) }.map_or(0, |instance| instance.published_latency_samples())
+    })
 }
 
 static LATENCY: clap_plugin_latency = clap_plugin_latency {
@@ -1179,13 +1228,15 @@ static LATENCY: clap_plugin_latency = clap_plugin_latency {
 /// graph-derived tail (0 / PDC samples for stateless FX, finite decay for
 /// delays/reverbs, infinite only when generators/loopers/feedback exist).
 unsafe extern "C" fn tail(plugin: *const clap_plugin) -> u32 {
-    if crate::product::exported()
-        && let Some(instance) = (unsafe { get(plugin) })
-        && let Some(samples) = instance.published_tail_samples()
-    {
-        return samples.min(i32::MAX as u32);
-    }
-    i32::MAX as u32
+    crate::ffi_guard(i32::MAX as u32, || {
+        if crate::product::exported()
+            && let Some(instance) = (unsafe { get(plugin) })
+            && let Some(samples) = instance.published_tail_samples()
+        {
+            return samples.min(i32::MAX as u32);
+        }
+        i32::MAX as u32
+    })
 }
 
 static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(tail) };
@@ -1195,30 +1246,32 @@ static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
     get: Some(io_ports::port),
 };
 unsafe extern "C" fn note_count(plugin: *const clap_plugin, input: bool) -> u32 {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return u32::from(input);
-    };
-    if let Some((in_count, out_count)) = instance.published_midi_counts() {
-        return if input { in_count } else { out_count };
-    }
-    let node_type = if input { "midi-input" } else { "midi-output" };
-    let fallback = u32::from(input);
-    instance
-        .state
-        .lock()
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|doc| {
-            doc["signal"]["nodes"].as_array().map(|nodes| {
-                let count = nodes.iter().filter(|n| n["type"] == node_type).count();
-                if input {
-                    count.max(1) as u32
-                } else {
-                    count as u32
-                }
+    crate::ffi_guard(u32::from(input), || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return u32::from(input);
+        };
+        if let Some((in_count, out_count)) = instance.published_midi_counts() {
+            return if input { in_count } else { out_count };
+        }
+        let node_type = if input { "midi-input" } else { "midi-output" };
+        let fallback = u32::from(input);
+        instance
+            .state
+            .lock()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|doc| {
+                doc["signal"]["nodes"].as_array().map(|nodes| {
+                    let count = nodes.iter().filter(|n| n["type"] == node_type).count();
+                    if input {
+                        count.max(1) as u32
+                    } else {
+                        count as u32
+                    }
+                })
             })
-        })
-        .unwrap_or(fallback)
+            .unwrap_or(fallback)
+    })
 }
 unsafe extern "C" fn note_info(
     plugin: *const clap_plugin,
@@ -1226,29 +1279,31 @@ unsafe extern "C" fn note_info(
     input: bool,
     info: *mut clap_note_port_info,
 ) -> bool {
-    if info.is_null() {
-        return false;
-    }
-    let count = unsafe { note_count(plugin, input) };
-    if index >= count {
-        return false;
-    }
-    let info = unsafe { &mut *info };
-    info.id = index;
-    info.supported_dialects =
-        CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
-    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-    info.name.fill(0);
-    let prefix = if input { "Notes In" } else { "Notes Out" };
-    let label = if index == 0 {
-        prefix.to_owned()
-    } else {
-        format!("{prefix} {}", index + 1)
-    };
-    for (dst, src) in info.name.iter_mut().take(255).zip(label.bytes()) {
-        *dst = src as c_char
-    }
-    true
+    crate::ffi_guard(false, || {
+        if info.is_null() {
+            return false;
+        }
+        let count = unsafe { note_count(plugin, input) };
+        if index >= count {
+            return false;
+        }
+        let info = unsafe { &mut *info };
+        info.id = index;
+        info.supported_dialects =
+            CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        info.name.fill(0);
+        let prefix = if input { "Notes In" } else { "Notes Out" };
+        let label = if index == 0 {
+            prefix.to_owned()
+        } else {
+            format!("{prefix} {}", index + 1)
+        };
+        for (dst, src) in info.name.iter_mut().take(255).zip(label.bytes()) {
+            *dst = src as c_char
+        }
+        true
+    })
 }
 static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports {
     count: Some(note_count),
@@ -1284,17 +1339,26 @@ fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32>
 }
 
 unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
-    unsafe { get(plugin) }
-        .and_then(|instance| {
-            instance
-                .descriptors
-                .lock()
-                .ok()
-                .map(|slots| slots.len() as u32)
-        })
-        .unwrap_or(0)
+    crate::ffi_guard(0, || {
+        unsafe { get(plugin) }
+            .and_then(|instance| {
+                instance
+                    .descriptors
+                    .lock()
+                    .ok()
+                    .map(|slots| slots.len() as u32)
+            })
+            .unwrap_or(0)
+    })
 }
 unsafe extern "C" fn param_info(
+    plugin: *const clap_plugin,
+    index: u32,
+    info: *mut clap_param_info,
+) -> bool {
+    crate::ffi_guard(false, || unsafe { param_info_inner(plugin, index, info) })
+}
+unsafe fn param_info_inner(
     plugin: *const clap_plugin,
     index: u32,
     info: *mut clap_param_info,
@@ -1367,6 +1431,9 @@ unsafe extern "C" fn param_info(
     true
 }
 unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: u32, output: *mut f64) -> bool {
+    crate::ffi_guard(false, || unsafe { param_value_inner(plugin, id, output) })
+}
+unsafe fn param_value_inner(plugin: *const clap_plugin, id: u32, output: *mut f64) -> bool {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return false;
     };
@@ -1394,6 +1461,17 @@ unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: u32, output: *m
     true
 }
 unsafe extern "C" fn to_text(
+    plugin: *const clap_plugin,
+    id: u32,
+    value: f64,
+    output: *mut c_char,
+    capacity: u32,
+) -> bool {
+    crate::ffi_guard(false, || unsafe {
+        to_text_inner(plugin, id, value, output, capacity)
+    })
+}
+unsafe fn to_text_inner(
     plugin: *const clap_plugin,
     id: u32,
     value: f64,
@@ -1438,6 +1516,16 @@ unsafe extern "C" fn to_text(
     true
 }
 unsafe extern "C" fn from_text(
+    plugin: *const clap_plugin,
+    id: u32,
+    text: *const c_char,
+    output: *mut f64,
+) -> bool {
+    crate::ffi_guard(false, || unsafe {
+        from_text_inner(plugin, id, text, output)
+    })
+}
+unsafe fn from_text_inner(
     plugin: *const clap_plugin,
     id: u32,
     text: *const c_char,
@@ -1822,7 +1910,8 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                         note: d1,
                         pressure: d2,
                     }),
-                    0xB0 if d1 == 120 || d1 == 123 => Some(EventKind::AllNotesOff),
+                    0xB0 if d1 == 120 => Some(EventKind::Panic),
+                    0xB0 if d1 == 123 => Some(EventKind::AllNotesOff),
                     0xB0 => Some(EventKind::ControlChange {
                         channel,
                         controller: d1,
@@ -2307,7 +2396,57 @@ fn drain_gui(
     }
     changed
 }
+unsafe fn clear_clap_outputs(block: *const clap_process) {
+    if block.is_null() {
+        return;
+    }
+    let block = unsafe { &*block };
+    let frames = block.frames_count as usize;
+    if frames == 0 || block.audio_outputs.is_null() || block.audio_outputs_count == 0 {
+        return;
+    }
+    for bus_idx in 0..block.audio_outputs_count as usize {
+        let bus = unsafe { &*block.audio_outputs.add(bus_idx) };
+        if bus.data32.is_null() || bus.channel_count == 0 {
+            continue;
+        }
+        for ch in 0..bus.channel_count as usize {
+            let ptr = unsafe { *bus.data32.add(ch) };
+            if !ptr.is_null() {
+                unsafe { std::ptr::write_bytes(ptr, 0, frames) };
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn process(
+    plugin: *const clap_plugin,
+    block: *const clap_process,
+) -> clap_process_status {
+    if let Some(instance) = unsafe { get(plugin) }
+        && instance.audio_poisoned.load(Ordering::Acquire)
+    {
+        unsafe { clear_clap_outputs(block) };
+        return CLAP_PROCESS_ERROR;
+    }
+    let panicked = std::cell::Cell::new(true);
+    let status = crate::ffi_guard(CLAP_PROCESS_ERROR, || {
+        let out = unsafe { process_inner(plugin, block) };
+        panicked.set(false);
+        out
+    });
+    if panicked.get()
+        && let Some(instance) = unsafe { get(plugin) }
+    {
+        instance.audio_poisoned.store(true, Ordering::Release);
+    }
+    if status == CLAP_PROCESS_ERROR {
+        unsafe { clear_clap_outputs(block) };
+    }
+    status
+}
+
+unsafe fn process_inner(
     plugin: *const clap_plugin,
     block: *const clap_process,
 ) -> clap_process_status {
@@ -2564,6 +2703,13 @@ unsafe extern "C" fn flush(
     events: *const clap_input_events,
     out: *const clap_output_events,
 ) {
+    crate::ffi_guard_void(|| unsafe { flush_inner(plugin, events, out) });
+}
+unsafe fn flush_inner(
+    plugin: *const clap_plugin,
+    events: *const clap_input_events,
+    out: *const clap_output_events,
+) {
     let Some(instance) = (unsafe { get(plugin) }) else {
         return;
     };
@@ -2642,71 +2788,80 @@ unsafe extern "C" fn flush(
     }
 }
 
+const MAX_STATE_BYTES: usize = 128 * 1024 * 1024;
+
 unsafe extern "C" fn save(plugin: *const clap_plugin, stream: *const clap_ostream) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if stream.is_null() {
-        return false;
-    }
-    let Some(write) = (unsafe { (*stream).write }) else {
-        return false;
-    };
-    let Some(state) = instance.host_state_bytes() else {
-        return false;
-    };
-    let mut offset = 0;
-    while offset < state.len() {
-        let count = unsafe {
-            write(
-                stream,
-                state[offset..].as_ptr() as *const c_void,
-                (state.len() - offset) as u64,
-            )
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
         };
-        if count <= 0 || count as usize > state.len() - offset {
+        if stream.is_null() {
             return false;
         }
-        offset += count as usize;
-    }
-    true
+        let Some(write) = (unsafe { (*stream).write }) else {
+            return false;
+        };
+        let Some(state) = instance.host_state_bytes() else {
+            return false;
+        };
+        let mut offset = 0;
+        while offset < state.len() {
+            let count = unsafe {
+                write(
+                    stream,
+                    state[offset..].as_ptr() as *const c_void,
+                    (state.len() - offset) as u64,
+                )
+            };
+            if count <= 0 || count as usize > state.len() - offset {
+                return false;
+            }
+            offset += count as usize;
+        }
+        true
+    })
 }
 unsafe extern "C" fn load(plugin: *const clap_plugin, stream: *const clap_istream) -> bool {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    if stream.is_null() {
-        return false;
-    }
-    let Some(read) = (unsafe { (*stream).read }) else {
-        return false;
-    };
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        let count = unsafe {
-            read(
-                stream,
-                chunk.as_mut_ptr() as *mut c_void,
-                chunk.len() as u64,
-            )
+    crate::ffi_guard(false, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
         };
-        if count < 0 || count as usize > chunk.len() {
+        if stream.is_null() {
             return false;
         }
-        if count == 0 {
-            break;
+        let Some(read) = (unsafe { (*stream).read }) else {
+            return false;
+        };
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let count = unsafe {
+                read(
+                    stream,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    chunk.len() as u64,
+                )
+            };
+            if count < 0 || count as usize > chunk.len() {
+                return false;
+            }
+            if count == 0 {
+                break;
+            }
+            if bytes.len().saturating_add(count as usize) > MAX_STATE_BYTES {
+                return false;
+            }
+            bytes.extend_from_slice(&chunk[..count as usize]);
         }
-        bytes.extend_from_slice(&chunk[..count as usize]);
-    }
-    io_ports::trace(format_args!(
-        "state.load bytes={} active={}",
-        bytes.len(),
-        instance.active.load(Ordering::Acquire)
-    ));
-    let result = instance.restore(bytes);
-    io_ports::trace(format_args!("state.load result={result}"));
-    result
+        io_ports::trace(format_args!(
+            "state.load bytes={} active={}",
+            bytes.len(),
+            instance.active.load(Ordering::Acquire)
+        ));
+        let result = instance.restore(bytes);
+        io_ports::trace(format_args!("state.load result={result}"));
+        result
+    })
 }
 static STATE: clap_plugin_state = clap_plugin_state {
     save: Some(save),

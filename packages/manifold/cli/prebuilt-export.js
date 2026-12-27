@@ -11,6 +11,33 @@ import {
   stampClapBinary,
 } from '../export-prebuilt.js';
 
+/**
+ * Ad-hoc codesign a macOS `.clap` or `.vst3` bundle after its payload or
+ * `Info.plist` has been mutated so Gatekeeper does not reject it as damaged.
+ *
+ * Returns `{ signed: true, skipped: false }` on macOS and a non-fatal
+ * `{ signed: false, skipped: true }` note on other hosts.
+ */
+export function adHocCodesignMacBundle(bundlePath, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const run = opts.runner ?? opts.execFileSync ?? execFileSync;
+  const note = opts.warn ?? opts.log ?? ((message) => console.error(message));
+  if (platform !== 'darwin') {
+    note(
+      `Note: ${bundlePath} was modified on ${platform}. On macOS, run: ` +
+        `codesign --force --deep --sign - ${bundlePath}`,
+    );
+    return { signed: false, skipped: true };
+  }
+  const args = ['--force', '--deep', '--sign', '-', bundlePath];
+  if (opts.execOptions) {
+    run('codesign', args, opts.execOptions);
+  } else {
+    run('codesign', args);
+  }
+  return { signed: true, skipped: false };
+}
+
 /** Detect the current host Rust target triple without needing `rustc` on PATH. */
 export function detectHostTarget() {
   if (process.platform === 'linux') {
@@ -265,6 +292,12 @@ export async function stampPrebuiltExport({
     }
   }
 
+  if (isApple) {
+    for (const bundle of [artifacts.clap, artifacts.vst3].filter(Boolean)) {
+      adHocCodesignMacBundle(bundle);
+    }
+  }
+
   const buildMs = +(performance.now() - t0).toFixed(1);
   const linuxArchDir = target.startsWith('aarch64') ? 'aarch64-linux' : 'x86_64-linux';
   const artifactSizes = {};
@@ -292,6 +325,9 @@ export async function stampPrebuiltExport({
     if (artifacts.clap) {
       await mkdir(clapDir, { recursive: true });
       const dst = join(clapDir, basename(artifacts.clap));
+      if (isApple && existsSync(dst)) {
+        await rm(dst, { recursive: true, force: true });
+      }
       await cp(artifacts.clap, dst, { recursive: true, force: true });
       if ((isLinux || isWindows) && includeEditor) {
         const siblingEditor = join(outDir, 'manifold-editor');
@@ -312,6 +348,9 @@ export async function stampPrebuiltExport({
     if (artifacts.vst3) {
       await mkdir(vst3Dir, { recursive: true });
       const dst = join(vst3Dir, basename(artifacts.vst3));
+      if (isApple && existsSync(dst)) {
+        await rm(dst, { recursive: true, force: true });
+      }
       await cp(artifacts.vst3, dst, { recursive: true, force: true });
       installed.vst3 = dst;
     }

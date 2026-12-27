@@ -51,10 +51,24 @@ export function createExternalNodeBridge() {
   let coreU32 = null;
   let coreF32 = null;
 
-  /** @type {Map<string, { mod: any, spec: any }>} */
+  /** @type {Map<string, { mod: any, spec: any, moduleRef: WebAssembly.Module | null, bytes: Uint8Array | null }>} */
   const factories = new Map();
   /** @type {Array<any>} */
   const slots = [null]; // 1-based handles
+
+  function bytesEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function sameModuleSource(existing, moduleRef, bytes) {
+    if (moduleRef && existing.moduleRef) return existing.moduleRef === moduleRef;
+    if (bytes && existing.bytes) return bytesEqual(existing.bytes, bytes);
+    return false;
+  }
 
   function syncCoreViews() {
     const buf = core.memory.buffer;
@@ -544,10 +558,11 @@ export function createExternalNodeBridge() {
 
   async function loadModule(wasmBytesOrModule) {
     if (!core) throw new Error('Bind core manifold.wasm before loading node modules');
-    const instance =
-      wasmBytesOrModule instanceof WebAssembly.Module
-        ? await WebAssembly.instantiate(wasmBytesOrModule, {})
-        : (await WebAssembly.instantiate(toBytes(wasmBytesOrModule), {})).instance;
+    const moduleRef = wasmBytesOrModule instanceof WebAssembly.Module ? wasmBytesOrModule : null;
+    const rawBytes = moduleRef ? null : toBytes(wasmBytesOrModule).slice();
+    const instance = moduleRef
+      ? await WebAssembly.instantiate(moduleRef, {})
+      : (await WebAssembly.instantiate(rawBytes, {})).instance;
     const mod = instance.exports;
     if (mod.manifold_node_abi_version?.() !== 1) {
       throw new Error('Incompatible Manifold node module ABI (expected manifold-node-v1)');
@@ -559,14 +574,22 @@ export function createExternalNodeBridge() {
     if (copied !== len) throw new Error('Failed to read node module manifest');
     const manifestBytes = new Uint8Array(mod.memory.buffer, modPtr, len).slice();
     const manifest = JSON.parse(textDecoder.decode(manifestBytes));
+    const specs = manifest.nodes ?? [];
+
+    for (const spec of specs) {
+      const existing = factories.get(spec.typeId);
+      if (existing && !sameModuleSource(existing, moduleRef, rawBytes)) {
+        throw new Error(`Cannot override already-registered custom node typeId "${spec.typeId}"`);
+      }
+    }
 
     const corePtr = core.manifold_custom_buffer(manifestBytes.length);
     new Uint8Array(core.memory.buffer, corePtr, manifestBytes.length).set(manifestBytes);
     if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1) {
       throw new Error('manifold.wasm rejected external node module manifest');
     }
-    for (const spec of manifest.nodes ?? []) {
-      factories.set(spec.typeId, { mod, spec });
+    for (const spec of specs) {
+      factories.set(spec.typeId, { mod, spec, moduleRef, bytes: rawBytes });
     }
     return manifest;
   }

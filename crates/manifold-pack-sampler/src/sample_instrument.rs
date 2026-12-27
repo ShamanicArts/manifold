@@ -294,6 +294,16 @@ impl SampleInstrument {
     }
 
     pub fn event(&mut self, event: EventKind) {
+        if matches!(event, EventKind::Panic) {
+            for (slot, group) in self.slots.iter_mut().zip(&mut self.players) {
+                slot.active = false;
+                slot.releasing = false;
+                for player in group {
+                    player.set_parameter(6, 0.0);
+                }
+            }
+            return;
+        }
         match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,

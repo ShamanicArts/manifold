@@ -55,15 +55,26 @@ fn alternate_project_bytes() -> Vec<u8> {
 }
 
 fn http_get(url: &str, path: &str) -> (u16, String, String) {
-    let authority = url
-        .strip_prefix("http://")
-        .expect("http:// URL")
-        .trim_end_matches('/');
+    let without_scheme = url.strip_prefix("http://").expect("http:// URL");
+    let (authority, base_tail) = without_scheme
+        .split_once('/')
+        .unwrap_or((without_scheme, ""));
+    let query = base_tail
+        .split_once('?')
+        .map(|(_, q)| q)
+        .filter(|q| !q.is_empty());
+    let req_path = if let Some(q) = query
+        && !path.contains('?')
+    {
+        format!("{path}?{q}")
+    } else {
+        path.to_owned()
+    };
     let mut stream = TcpStream::connect(authority).expect("connect to HTTP server");
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let req = format!("GET {req_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();

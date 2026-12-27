@@ -237,15 +237,79 @@ fn remote_ui_server_serves_touch_html_state_websocket_and_tears_down_cleanly() {
         .expect("start RemoteUiServer");
     let http_addr = server.http_addr();
     let ws_addr = server.ws_addr();
+    let token = server.session_token().to_owned();
+    assert_eq!(token.len(), 32);
     assert_eq!(server.client_count(), 0);
     assert!(server.http_url().starts_with("http://127.0.0.1:"));
+    assert!(server.http_url().contains(&format!("?token={token}")));
     assert!(server.ws_url().starts_with("ws://127.0.0.1:"));
+    assert!(server.ws_url().contains(&format!("?token={token}")));
 
-    // 1. GET / serves self-contained Touch UI HTML.
+    // 0. Security checks: missing/wrong token -> 401, DNS-rebinding Host -> 403,
+    //    unauthenticated or cross-origin WebSocket -> rejected.
+    {
+        let mut unauth = TcpStream::connect(http_addr).unwrap();
+        unauth
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        unauth
+            .write_all(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        unauth.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 401"), "expected 401, got {resp}");
+
+        let mut rebind = TcpStream::connect(http_addr).unwrap();
+        rebind
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        rebind
+            .write_all(
+                format!(
+                    "GET /api/state?token={token} HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut rebind_resp = String::new();
+        rebind.read_to_string(&mut rebind_resp).unwrap();
+        assert!(
+            rebind_resp.starts_with("HTTP/1.1 403"),
+            "expected 403 on DNS rebind Host, got {rebind_resp}"
+        );
+
+        // Unauthenticated WS upgrade is rejected.
+        let unauth_ws_url = format!("ws://{ws_addr}/");
+        assert!(
+            tungstenite::connect(&unauth_ws_url).is_err(),
+            "WS without session token must be rejected"
+        );
+
+        // Cross-origin WS upgrade (even with valid token) is rejected.
+        let bad_origin_req = tungstenite::http::Request::builder()
+            .uri(server.ws_url())
+            .header("Host", format!("127.0.0.1:{}", ws_addr.port()))
+            .header("Origin", "https://evil.example")
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(())
+            .unwrap();
+        assert!(
+            tungstenite::connect(bad_origin_req).is_err(),
+            "WS with cross-site Origin must be rejected"
+        );
+    }
+
+    // 1. GET /?token=... serves self-contained Touch UI HTML.
     let mut http = TcpStream::connect(http_addr).unwrap();
     http.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    http.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .unwrap();
+    http.write_all(
+        format!("GET /?token={token} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .unwrap();
     let mut html_resp = String::new();
     http.read_to_string(&mut html_resp).unwrap();
     assert!(html_resp.starts_with("HTTP/1.1 200"));
@@ -253,13 +317,18 @@ fn remote_ui_server_serves_touch_html_state_websocket_and_tears_down_cleanly() {
     assert!(html_resp.contains("StageSynth"));
     assert!(html_resp.contains(&format!("const WS_PORT = {};", ws_addr.port())));
 
-    // 2. GET /api/state serves live snapshot + QR-ready connect metadata.
+    // 2. GET /api/state?token=... serves live snapshot + QR-ready connect metadata.
     let mut http_state = TcpStream::connect(http_addr).unwrap();
     http_state
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     http_state
-        .write_all(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .write_all(
+            format!(
+                "GET /api/state?token={token} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
         .unwrap();
     let mut state_resp = String::new();
     http_state.read_to_string(&mut state_resp).unwrap();

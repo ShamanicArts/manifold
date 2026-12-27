@@ -9,18 +9,21 @@
 //! active WebSocket connections, and joins all worker threads synchronously.
 
 use std::collections::VecDeque;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tungstenite::handshake::MidHandshake;
-use tungstenite::handshake::server::{NoCallback, ServerHandshake};
+use tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response, ServerHandshake};
+use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{HandshakeError, Message, WebSocket, accept_with_config};
+use tungstenite::{HandshakeError, Message, WebSocket, accept_hdr_with_config};
 
 /// Re-export of the crate's `tungstenite` dependency for downstream integration tests
 /// and local WebSocket clients without adding extra workspace dependencies.
@@ -184,7 +187,52 @@ enum WsOutMsg {
     Stop,
 }
 
-type PendingWs = MidHandshake<ServerHandshake<TcpStream, NoCallback>>;
+#[derive(Clone)]
+struct WsAuthCallback {
+    token: Arc<str>,
+    allowed_hosts: Arc<[String]>,
+}
+
+impl Callback for WsAuthCallback {
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        let host_header = request.headers().get("host").and_then(|v| v.to_str().ok());
+        if let Some(host) = host_header
+            && !is_allowed_host(host, &self.allowed_hosts)
+        {
+            return Err(ws_error_response(StatusCode::FORBIDDEN, "Forbidden host"));
+        }
+        if let Some(origin) = request
+            .headers()
+            .get("origin")
+            .and_then(|v| v.to_str().ok())
+            && !is_allowed_origin(origin, &self.allowed_hosts)
+        {
+            return Err(ws_error_response(StatusCode::FORBIDDEN, "Forbidden origin"));
+        }
+        let query_token = request.uri().query().and_then(extract_query_token);
+        let header_token = request
+            .headers()
+            .get("x-manifold-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+            });
+        let provided = query_token.or(header_token);
+        if provided.is_none_or(|t| !constant_time_eq(t.as_bytes(), self.token.as_bytes())) {
+            return Err(ws_error_response(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized: missing or invalid session token",
+            ));
+        }
+        Ok(response)
+    }
+}
+
+type PendingWs = MidHandshake<ServerHandshake<TcpStream, WsAuthCallback>>;
 
 struct WsClient {
     socket: WebSocket<TcpStream>,
@@ -197,6 +245,7 @@ pub struct RemoteUiServer {
     ws_addr: SocketAddr,
     http_url: String,
     ws_url: String,
+    session_token: String,
     active: Arc<AtomicBool>,
     client_count: Arc<AtomicUsize>,
     snapshot: Arc<Mutex<RemoteUiSnapshot>>,
@@ -251,8 +300,18 @@ impl RemoteUiServer {
             .map_err(|err| format!("Remote UI WebSocket nonblocking failed: {err}"))?;
 
         let advertise_host = format_advertise_host(bind_ip);
-        let http_url = format!("http://{advertise_host}:{}/", http_addr.port());
-        let ws_url = format!("ws://{advertise_host}:{}/", ws_addr.port());
+        let session_token = generate_session_token();
+        let http_url = format!(
+            "http://{advertise_host}:{}/?token={session_token}",
+            http_addr.port()
+        );
+        let ws_url = format!(
+            "ws://{advertise_host}:{}/?token={session_token}",
+            ws_addr.port()
+        );
+        let allowed_hosts = build_allowed_hosts(bind_ip, &advertise_host);
+        let token_arc: Arc<str> = Arc::from(session_token.as_str());
+        let hosts_arc: Arc<[String]> = Arc::from(allowed_hosts);
 
         let active = Arc::new(AtomicBool::new(true));
         let snapshot = Arc::new(Mutex::new(initial_snapshot));
@@ -270,6 +329,8 @@ impl RemoteUiServer {
             let bind_str = bind_ip.to_string();
             let http_port_bound = http_addr.port();
             let ws_port_bound = ws_addr.port();
+            let http_token = Arc::clone(&token_arc);
+            let http_hosts = Arc::clone(&hosts_arc);
             std::thread::Builder::new()
                 .name("manifold-remote-http".into())
                 .spawn(move || {
@@ -283,6 +344,8 @@ impl RemoteUiServer {
                         bind_str,
                         http_port_bound,
                         ws_port_bound,
+                        http_token,
+                        http_hosts,
                     );
                 })
                 .map_err(|err| format!("Failed to spawn remote UI HTTP thread: {err}"))?
@@ -292,6 +355,8 @@ impl RemoteUiServer {
             let ws_active = Arc::clone(&active);
             let ws_clients = Arc::clone(&client_count);
             let ws_snapshot = Arc::clone(&snapshot);
+            let ws_token = Arc::clone(&token_arc);
+            let ws_hosts = Arc::clone(&hosts_arc);
             match std::thread::Builder::new()
                 .name("manifold-remote-ws".into())
                 .spawn(move || {
@@ -302,6 +367,8 @@ impl RemoteUiServer {
                         ws_snapshot,
                         ws_rx,
                         cmd_tx,
+                        ws_token,
+                        ws_hosts,
                     );
                 }) {
                 Ok(handle) => handle,
@@ -319,6 +386,7 @@ impl RemoteUiServer {
             ws_addr,
             http_url,
             ws_url,
+            session_token,
             active,
             client_count,
             snapshot,
@@ -344,6 +412,10 @@ impl RemoteUiServer {
 
     pub fn ws_url(&self) -> &str {
         &self.ws_url
+    }
+
+    pub fn session_token(&self) -> &str {
+        &self.session_token
     }
 
     pub fn client_count(&self) -> usize {
@@ -482,6 +554,162 @@ fn detect_lan_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
+fn generate_session_token() -> String {
+    let mut raw = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+            && f.read_exact(&mut raw).is_ok()
+        {
+            filled = true;
+        }
+    }
+    if !filled {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = u64::from(std::process::id());
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u128(now);
+        h1.write_u64(pid);
+        h1.write_u64(seq);
+        let lo = h1.finish().to_le_bytes();
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        h2.write_u128(now ^ 0xA5A5_5A5A_F0F0_0F0F);
+        let hi = h2.finish().to_le_bytes();
+        raw[..8].copy_from_slice(&lo);
+        raw[8..].copy_from_slice(&hi);
+    }
+    let mut hex = String::with_capacity(32);
+    for b in raw {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn build_allowed_hosts(bind_ip: IpAddr, advertise_host: &str) -> Vec<String> {
+    let mut hosts = vec![
+        "localhost".to_owned(),
+        "127.0.0.1".to_owned(),
+        "::1".to_owned(),
+    ];
+    let adv = advertise_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if !adv.is_empty() && !hosts.contains(&adv) {
+        hosts.push(adv);
+    }
+    if !bind_ip.is_unspecified() {
+        let b = bind_ip.to_string().to_ascii_lowercase();
+        if !hosts.contains(&b) {
+            hosts.push(b);
+        }
+    }
+    hosts
+}
+
+fn strip_host_port(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if let Some((host, _port)) = trimmed.rsplit_once(':') {
+        // Only treat ':' as port separator if there is no earlier ':' (not bare IPv6).
+        if !host.contains(':') { host } else { trimmed }
+    } else {
+        trimmed
+    }
+}
+
+fn is_allowed_host(host_header: &str, allowed_hosts: &[String]) -> bool {
+    let host = strip_host_port(host_header).to_ascii_lowercase();
+    if allowed_hosts.iter().any(|allowed| allowed == &host) {
+        return true;
+    }
+    // Allow direct private/link-local/Tailscale numeric IP addresses (never arbitrary DNS names)
+    // when bound on 0.0.0.0 / :: for LAN & Tailscale phone controllers.
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xFE00) == 0xFC00,
+        };
+    }
+    false
+}
+
+fn is_allowed_origin(origin: &str, allowed_hosts: &[String]) -> bool {
+    let trimmed = origin.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    is_allowed_host(authority, allowed_hosts)
+}
+
+fn extract_query_token(query: &str) -> Option<&str> {
+    for pair in query.split('&') {
+        if let Some(val) = pair.strip_prefix("token=") {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn extract_http_token(request: &tiny_http::Request) -> Option<&str> {
+    if let Some((_, query)) = request.url().split_once('?')
+        && let Some(token) = extract_query_token(query)
+    {
+        return Some(token);
+    }
+    for h in request.headers() {
+        if h.field.equiv("X-Manifold-Token") {
+            return Some(h.value.as_str().trim());
+        }
+        if h.field.equiv("Authorization")
+            && let Some(bearer) = h.value.as_str().trim().strip_prefix("Bearer ")
+        {
+            return Some(bearer.trim());
+        }
+    }
+    None
+}
+
+fn ws_error_response(status: StatusCode, msg: &str) -> ErrorResponse {
+    tungstenite::http::Response::builder()
+        .status(status)
+        .body(Some(msg.to_owned()))
+        .unwrap_or_else(|_| tungstenite::http::Response::new(None))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_http_loop(
     server: Arc<tiny_http::Server>,
@@ -493,6 +721,8 @@ fn run_http_loop(
     bind_addr: String,
     http_port: u16,
     ws_port: u16,
+    session_token: Arc<str>,
+    allowed_hosts: Arc<[String]>,
 ) {
     while active.load(Ordering::Acquire) {
         let request = match server.recv_timeout(HTTP_POLL_INTERVAL) {
@@ -503,10 +733,34 @@ fn run_http_loop(
         if !active.load(Ordering::Acquire) {
             break;
         }
+        let host_ok = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Host"))
+            .is_some_and(|h| is_allowed_host(h.value.as_str(), &allowed_hosts));
+        if !host_ok {
+            let response = tiny_http::Response::from_string("Forbidden")
+                .with_status_code(403)
+                .with_header(header("Cache-Control", "no-store"));
+            let _ = request.respond(response);
+            continue;
+        }
         if request.method() != &tiny_http::Method::Get {
             let response = tiny_http::Response::from_string("Method Not Allowed")
                 .with_status_code(405)
                 .with_header(header("Cache-Control", "no-store"));
+            let _ = request.respond(response);
+            continue;
+        }
+        let token_ok = extract_http_token(&request).is_some_and(|provided| {
+            constant_time_eq(provided.as_bytes(), session_token.as_bytes())
+        });
+        if !token_ok {
+            let response = tiny_http::Response::from_string(
+                "Unauthorized: open the session URL with ?token=<session_token>",
+            )
+            .with_status_code(401)
+            .with_header(header("Cache-Control", "no-store"));
             let _ = request.respond(response);
             continue;
         }
@@ -517,7 +771,7 @@ fn run_http_loop(
                     .lock()
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|_| "Manifold".to_owned());
-                let html = render_touch_page(&title, ws_port);
+                let html = render_touch_page(&title, ws_port, &session_token);
                 let response = tiny_http::Response::from_string(html)
                     .with_status_code(200)
                     .with_header(header("Content-Type", "text/html; charset=utf-8"))
@@ -582,6 +836,7 @@ fn header(name: &str, value: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid ASCII header")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_ws_loop(
     listener: TcpListener,
     active: Arc<AtomicBool>,
@@ -589,10 +844,16 @@ fn run_ws_loop(
     snapshot: Arc<Mutex<RemoteUiSnapshot>>,
     ws_rx: mpsc::Receiver<WsOutMsg>,
     cmd_tx: mpsc::SyncSender<RemoteUiCommand>,
+    session_token: Arc<str>,
+    allowed_hosts: Arc<[String]>,
 ) {
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_WS_MESSAGE_BYTES));
+    let auth_cb = WsAuthCallback {
+        token: session_token,
+        allowed_hosts,
+    };
     let mut pending: Vec<(PendingWs, Instant)> = Vec::new();
     let mut clients: Vec<WsClient> = Vec::new();
 
@@ -605,7 +866,7 @@ fn run_ws_loop(
                         continue;
                     }
                     let _ = stream.set_nodelay(true);
-                    match accept_with_config(stream, Some(ws_config)) {
+                    match accept_hdr_with_config(stream, auth_cb.clone(), Some(ws_config)) {
                         Ok(ws) => {
                             if clients.len() < MAX_WS_CLIENTS {
                                 register_client(ws, &mut clients, &client_count, &snapshot);
@@ -839,9 +1100,11 @@ mod tests {
 
     #[test]
     fn touch_page_is_self_contained_with_zero_external_cdns() {
-        let html = render_touch_page("Test <Synth>", 54322);
+        let html = render_touch_page("Test <Synth> \"</script>", 54322, "deadbeef01234567");
         assert!(html.contains("Test &lt;Synth&gt;"));
         assert!(html.contains("const WS_PORT = 54322;"));
+        assert!(html.contains("const AUTH_TOKEN = \"deadbeef01234567\";"));
+        assert!(!html.contains("\"</script>"));
         assert!(!html.contains("https://"));
         assert!(!html.contains("http://"));
     }

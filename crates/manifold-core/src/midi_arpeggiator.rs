@@ -209,6 +209,16 @@ impl MidiArpeggiator {
         now: u64,
         out: &mut [EventKind; MAX_OUTPUT_EVENTS],
     ) -> usize {
+        if matches!(event, EventKind::Panic) {
+            self.pressed.fill(Note::default());
+            self.latched.fill(Note::default());
+            let mut count = self.refresh_sequence(now, out);
+            if count < out.len() {
+                out[count] = EventKind::Panic;
+                count += 1;
+            }
+            return count;
+        }
         match event.into_legacy_midi() {
             EventKind::NoteOn {
                 channel,

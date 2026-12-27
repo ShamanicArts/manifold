@@ -2,7 +2,7 @@
 //!
 //! Runtime editing via `apply_command(opcode = 1, args)`:
 //! `args` is a packed slice of 3-float tuples `[beat, norm_value_0_to_1, curve_kind, ...]`
-//! (up to 64 points, where `curve_kind`: `0=linear, 1=exp, 2=S-curve, 3=step`).
+//! (up to 4096 points, where `curve_kind`: `0=linear, 1=exp, 2=S-curve, 3=step`).
 //! Built-in presets (`preset = 1..5`) work immediately with zero setup.
 
 use manifold_node::{TransportSpan, TransportState};
@@ -16,9 +16,9 @@ pub const PARAM_LOOP: u32 = 5;
 pub const PARAM_PRESET: u32 = 6; // 0=Custom, 1=Rise, 2=Fall, 3=FilterPump, 4=SidechainDuck, 5=Staircase
 
 pub const CMD_SET_POINTS: u32 = 1;
-const MAX_POINTS: usize = 256;
+const MAX_POINTS: usize = 4096;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Point {
     beat: f32,
     value: f32,
@@ -121,30 +121,35 @@ impl AutomationLane {
         if opcode != CMD_SET_POINTS || !args.len().is_multiple_of(3) || args.is_empty() {
             return false;
         }
-        self.preset = 0;
-        self.count = 0;
-        for chunk in args.as_chunks::<3>().0.iter().take(MAX_POINTS) {
-            if !chunk.iter().all(|v| v.is_finite()) {
-                continue;
+        let chunks = args.as_chunks::<3>().0;
+        if chunks.len() > MAX_POINTS {
+            return false;
+        }
+        // Validate the complete incoming payload (including non-decreasing beat
+        // order so the audio thread stays strictly O(n) with zero O(n^2) sort)
+        // before touching the live lane.
+        let mut prev_beat = 0.0_f32;
+        for chunk in chunks {
+            if !chunk.iter().all(|value| value.is_finite()) {
+                return false;
             }
-            self.points[self.count] = Point {
+            let beat = chunk[0].max(0.0);
+            if beat < prev_beat {
+                return false;
+            }
+            prev_beat = beat;
+        }
+        let count = chunks.len();
+        for (slot, chunk) in self.points.iter_mut().zip(chunks.iter()) {
+            *slot = Point {
                 beat: chunk[0].max(0.0),
                 value: chunk[1].clamp(0.0, 1.0),
                 curve: chunk[2].round().clamp(0.0, 3.0) as u8,
             };
-            self.count += 1;
         }
-        // Sort ascending by beat (fixed insertion sort, zero alloc)
-        for i in 1..self.count {
-            let key = self.points[i];
-            let mut j = i;
-            while j > 0 && self.points[j - 1].beat > key.beat {
-                self.points[j] = self.points[j - 1];
-                j -= 1;
-            }
-            self.points[j] = key;
-        }
-        self.count > 0
+        self.count = count;
+        self.preset = 0;
+        true
     }
 
     pub fn set_parameter(&mut self, id: u32, value: f32) -> bool {
@@ -388,5 +393,51 @@ mod tests {
             [1.0, 0.0, 0.0],
             "final step must follow the same right-continuous rule as interior steps"
         );
+    }
+
+    #[test]
+    fn apply_command_invalid_payload_preserves_existing_points() {
+        let mut lane = AutomationLane::new(48_000.0);
+        assert!(lane.apply_command(CMD_SET_POINTS, &[0.0, 0.2, 0.0, 2.0, 0.8, 0.0]));
+        let saved_count = lane.count;
+        let saved_points: Vec<Point> = lane.points[..lane.count].to_vec();
+        let saved_preset = lane.preset;
+
+        // Non-finite payload is rejected atomically.
+        assert!(!lane.apply_command(CMD_SET_POINTS, &[0.0, f32::NAN, 0.0, 1.0, 0.5, 0.0]));
+        assert_eq!(lane.count, saved_count);
+        assert_eq!(&lane.points[..lane.count], &saved_points[..]);
+        assert_eq!(lane.preset, saved_preset);
+
+        // Malformed tuple length is rejected atomically.
+        assert!(!lane.apply_command(CMD_SET_POINTS, &[0.0, 0.5]));
+        assert_eq!(lane.count, saved_count);
+        assert_eq!(&lane.points[..lane.count], &saved_points[..]);
+        assert_eq!(lane.preset, saved_preset);
+
+        // Oversized payload is rejected atomically rather than truncating.
+        let oversized = vec![0.5f32; (MAX_POINTS + 1) * 3];
+        assert!(!lane.apply_command(CMD_SET_POINTS, &oversized));
+        assert_eq!(lane.count, saved_count);
+        assert_eq!(&lane.points[..lane.count], &saved_points[..]);
+        assert_eq!(lane.preset, saved_preset);
+
+        // Unsorted beat timestamps are rejected atomically (no O(n^2) sort on audio thread).
+        assert!(!lane.apply_command(CMD_SET_POINTS, &[2.0, 0.2, 0.0, 1.0, 0.8, 0.0]));
+        assert_eq!(lane.count, saved_count);
+        assert_eq!(&lane.points[..lane.count], &saved_points[..]);
+        assert_eq!(lane.preset, saved_preset);
+    }
+
+    #[test]
+    fn apply_command_accepts_more_than_the_old_256_point_cap() {
+        let mut lane = AutomationLane::new(48_000.0);
+        let mut args = Vec::with_capacity(300 * 3);
+        for index in 0..300 {
+            args.extend_from_slice(&[index as f32 * 0.01, index as f32 / 300.0, 0.0]);
+        }
+        assert!(lane.apply_command(CMD_SET_POINTS, &args));
+        assert_eq!(lane.count, 300);
+        assert_eq!(lane.points[299].beat, 299.0 * 0.01);
     }
 }

@@ -5,6 +5,8 @@ use manifold_core::custom_node::{CustomNodeConfig, CustomNodeFactory, NodeRegist
 use manifold_core::graph::{GraphError, NodeKind};
 use std::cell::RefCell;
 
+use super::ffi_guard;
+
 fn initial_registry() -> NodeRegistry {
     #[allow(unused_mut)]
     let mut registry = NodeRegistry::new();
@@ -56,9 +58,11 @@ pub fn with_custom_registry<R>(inspect: impl FnOnce(&NodeRegistry) -> R) -> R {
 /// Reusable compiler-side byte storage, valid until the next request on this thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_custom_buffer(len: usize) -> *mut u8 {
-    BUFFER.with_borrow_mut(|buffer| {
-        buffer.resize(len, 0);
-        buffer.as_mut_ptr()
+    ffi_guard(std::ptr::null_mut(), || {
+        BUFFER.with_borrow_mut(|buffer| {
+            buffer.resize(len, 0);
+            buffer.as_mut_ptr()
+        })
     })
 }
 
@@ -68,7 +72,7 @@ fn manifest() -> String {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_custom_registry_manifest_len() -> usize {
-    manifest().len()
+    ffi_guard(0, || manifest().len())
 }
 
 /// Copy UTF-8 bytes without a terminator. Returns zero on insufficient capacity.
@@ -77,12 +81,14 @@ pub extern "C" fn manifold_custom_registry_manifest_len() -> usize {
 /// A non-null `ptr` must be writable for `cap` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn manifold_custom_registry_manifest_copy(ptr: *mut u8, cap: usize) -> usize {
-    let json = manifest();
-    if ptr.is_null() || cap < json.len() {
-        return 0;
-    }
-    unsafe { ptr.copy_from_nonoverlapping(json.as_ptr(), json.len()) };
-    json.len()
+    ffi_guard(0, || {
+        let json = manifest();
+        if ptr.is_null() || cap < json.len() {
+            return 0;
+        }
+        unsafe { ptr.copy_from_nonoverlapping(json.as_ptr(), json.len()) };
+        json.len()
+    })
 }
 
 /// Add a registered custom/external node to the active `manifold_graph_begin` builder.

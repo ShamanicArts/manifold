@@ -4,7 +4,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$repo_dir/target}"
 release_dir="$target_dir/wasm32-unknown-unknown/wasm-release"
 packs_dir="$repo_dir/packages/manifold/runtime/packs"
-export RUSTFLAGS="-C target-feature=+simd128 ${RUSTFLAGS:-}"
+export RUSTFLAGS="-C target-feature=+simd128 --remap-path-prefix=$repo_dir=/manifold --remap-path-prefix=${HOME:-/home}=/home ${RUSTFLAGS:-}"
 
 # Lean core runtime: no FX, no pure spectral nodes, no tape deck baked in.
 # Each pack is a separate cargo invocation so feature unification never

@@ -1,4 +1,11 @@
 /** Audio callback adapter only. The prepared Rust/Wasm graph owns DSP. */
+const OUTPUT_SANITIZE_LIMIT = 4.0;
+function sanitizeOutputSample(sample) {
+  if (!Number.isFinite(sample)) return 0.0;
+  if (sample > OUTPUT_SANITIZE_LIMIT) return OUTPUT_SANITIZE_LIMIT;
+  if (sample < -OUTPUT_SANITIZE_LIMIT) return -OUTPUT_SANITIZE_LIMIT;
+  return sample;
+}
 const _te = typeof TextEncoder === 'function' ? new TextEncoder() : null;
 const _td = typeof TextDecoder === 'function' ? new TextDecoder() : null;
 function _encodeUtf8(str) {
@@ -501,8 +508,13 @@ function createExternalNodeBridge() {
       coreBuf = null;
     },
     async loadModule(wasmBytes) {
-      const modModule =
-        wasmBytes instanceof WebAssembly.Module ? wasmBytes : await WebAssembly.compile(wasmBytes);
+      const moduleRef = wasmBytes instanceof WebAssembly.Module ? wasmBytes : null;
+      const rawBytes = moduleRef
+        ? null
+        : wasmBytes instanceof Uint8Array
+          ? wasmBytes.slice()
+          : new Uint8Array(wasmBytes).slice();
+      const modModule = moduleRef ?? (await WebAssembly.compile(rawBytes));
       const instance = await WebAssembly.instantiate(modModule, {});
       const mod = instance.exports;
       if (mod.manifold_node_abi_version?.() !== 1)
@@ -514,11 +526,35 @@ function createExternalNodeBridge() {
         throw new Error('Failed to copy node module manifest');
       const manifestBytes = new Uint8Array(mod.memory.buffer, ptr, len).slice();
       const manifest = JSON.parse(_decodeUtf8(manifestBytes));
+      const specs = manifest.nodes ?? [];
+      for (const spec of specs) {
+        const existing = factories.get(spec.typeId);
+        if (existing) {
+          const sameRef = moduleRef && existing.moduleRef && existing.moduleRef === moduleRef;
+          let sameBytes = false;
+          if (rawBytes && existing.bytes && rawBytes.length === existing.bytes.length) {
+            sameBytes = true;
+            for (let i = 0; i < rawBytes.length; i++) {
+              if (rawBytes[i] !== existing.bytes[i]) {
+                sameBytes = false;
+                break;
+              }
+            }
+          }
+          if (!sameRef && !sameBytes) {
+            throw new Error(
+              `Cannot override already-registered custom node typeId "${spec.typeId}"`,
+            );
+          }
+        }
+      }
       const corePtr = core.manifold_custom_buffer(manifestBytes.length);
       new Uint8Array(core.memory.buffer, corePtr, manifestBytes.length).set(manifestBytes);
       if (core.manifold_register_external_node(corePtr, manifestBytes.length) !== 1)
         throw new Error('External node manifest rejected');
-      for (const spec of manifest.nodes ?? []) factories.set(spec.typeId, { mod, spec });
+      for (const spec of specs) {
+        factories.set(spec.typeId, { mod, spec, moduleRef, bytes: rawBytes });
+      }
       return manifest;
     },
     hasExternalType(typeId) {
@@ -2054,14 +2090,16 @@ class ManifoldProjectProcessor extends AudioWorkletProcessor {
       for (let bus = 0; bus < outputs.length; bus++) {
         for (let channel = 0; channel < outputs[bus].length; channel++) {
           const dst = outputs[bus][channel];
-          for (let frame = 0; frame < frames; frame++) dst[frame] = result[offset + frame];
+          for (let frame = 0; frame < frames; frame++) {
+            dst[frame] = sanitizeOutputSample(result[offset + frame]);
+          }
           offset += this.capacity;
         }
       }
     } else {
       for (let frame = 0; frame < frames; frame++) {
-        firstOut[0][frame] = result[frame];
-        if (firstOut[1]) firstOut[1][frame] = result[this.capacity + frame];
+        firstOut[0][frame] = sanitizeOutputSample(result[frame]);
+        if (firstOut[1]) firstOut[1][frame] = sanitizeOutputSample(result[this.capacity + frame]);
       }
     }
     if (this.captureCommit?.phase === 'copying') {

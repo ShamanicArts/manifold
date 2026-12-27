@@ -9,17 +9,20 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::Key;
 use egui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, InvalidateRect,
     PAINTSTRUCT, SRCCOPY, StretchDIBits,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW, GetModuleHandleW,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
@@ -29,10 +32,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_OWNDC, CreateWindowExW, DLGC_WANTALLKEYS, DLGC_WANTARROWS, DLGC_WANTTAB, DefWindowProcW,
     DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, IDC_ARROW, KillTimer,
-    LoadCursorW, PostMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_APP,
-    WM_CHAR, WM_GETDLGCODE, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    LoadCursorW, PostMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, UnregisterClassW,
+    WHEEL_DELTA, WM_APP, WM_CHAR, WM_GETDLGCODE, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
     WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -46,34 +49,102 @@ use crate::ffi::ManifoldGui;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 33;
 
-fn wide_class_name() -> &'static [u16] {
-    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
-    NAME.get_or_init(|| "ManifoldNativeGuiView\0".encode_utf16().collect())
+/// Window class registered for this loaded plug-in DLL, shared by every
+/// `Win32Editor` created from this module and unregistered when the last one
+/// closes.
+struct RegisteredWindowClass {
+    name: Vec<u16>,
+    hmodule: HMODULE,
 }
 
-fn ensure_window_class() -> Result<(), String> {
-    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
-    REGISTERED
-        .get_or_init(|| unsafe {
-            let hinstance = GetModuleHandleW(null());
-            let class = WNDCLASSW {
-                style: CS_OWNDC,
-                lpfnWndProc: Some(wnd_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: null_mut(),
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: wide_class_name().as_ptr(),
-            };
-            if RegisterClassW(&class) == 0 {
-                // Already registered by another plug-in instance in the same process is fine.
-            }
-            Ok(())
-        })
-        .clone()
+struct WindowClassState {
+    ref_count: usize,
+    name: Vec<u16>,
+    /// Stored as `usize` so `Mutex<Option<WindowClassState>>` is `Send + Sync`
+    /// (`HMODULE` is `*mut c_void` in `windows-sys 0.61`).
+    hmodule: usize,
+}
+
+static WINDOW_CLASS_STATE: Mutex<Option<WindowClassState>> = Mutex::new(None);
+
+fn this_module_handle() -> HMODULE {
+    let mut hmodule: HMODULE = null_mut();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            wnd_proc as *const () as *const u16,
+            &mut hmodule,
+        )
+    };
+    if ok != 0 && !hmodule.is_null() {
+        hmodule
+    } else {
+        unsafe { GetModuleHandleW(null()) }
+    }
+}
+
+fn acquire_window_class() -> Result<RegisteredWindowClass, String> {
+    let mut guard = WINDOW_CLASS_STATE
+        .lock()
+        .map_err(|_| "window class state lock poisoned".to_string())?;
+    if let Some(state) = guard.as_mut()
+        && state.ref_count > 0
+    {
+        state.ref_count += 1;
+        return Ok(RegisteredWindowClass {
+            name: state.name.clone(),
+            hmodule: state.hmodule as HMODULE,
+        });
+    }
+
+    let hmodule = this_module_handle();
+    let name: Vec<u16> = format!("ManifoldNativeGuiView_{:016x}\0", hmodule as usize)
+        .encode_utf16()
+        .collect();
+    let class = WNDCLASSW {
+        style: CS_OWNDC,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hmodule,
+        hIcon: null_mut(),
+        hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: name.as_ptr(),
+    };
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err(format!(
+            "RegisterClassW failed for ManifoldNativeGuiView_{:016x}",
+            hmodule as usize
+        ));
+    }
+    *guard = Some(WindowClassState {
+        ref_count: 1,
+        name: name.clone(),
+        hmodule: hmodule as usize,
+    });
+    Ok(RegisteredWindowClass { name, hmodule })
+}
+
+fn release_window_class(class: RegisteredWindowClass) {
+    let Ok(mut guard) = WINDOW_CLASS_STATE.lock() else {
+        return;
+    };
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    if state.hmodule != class.hmodule as usize || state.name != class.name {
+        return;
+    }
+    if state.ref_count > 1 {
+        state.ref_count -= 1;
+        return;
+    }
+    unsafe {
+        UnregisterClassW(state.name.as_ptr(), state.hmodule as HMODULE);
+    }
+    *guard = None;
 }
 
 fn window_dpi_scale(hwnd: HWND) -> f32 {
@@ -525,6 +596,7 @@ unsafe extern "system" fn wnd_proc(
 pub struct Win32Editor {
     hwnd: HWND,
     state: *mut WindowState,
+    class: Option<RegisteredWindowClass>,
 }
 
 unsafe impl Send for Win32Editor {}
@@ -543,7 +615,7 @@ impl Win32Editor {
         if parent_hwnd == 0 {
             return Err("null parent HWND".into());
         }
-        ensure_window_class()?;
+        let class = acquire_window_class()?;
         let parent = parent_hwnd as HWND;
         let mut rect: RECT = unsafe { std::mem::zeroed() };
         let (w, h) = if unsafe { GetClientRect(parent, &mut rect) } != 0
@@ -559,11 +631,10 @@ impl Win32Editor {
         };
         let w = w.clamp(320, 4096);
         let h = h.clamp(160, 2560);
-        let hinstance = unsafe { GetModuleHandleW(null()) };
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
-                wide_class_name().as_ptr(),
+                class.name.as_ptr(),
                 null(),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
                 0,
@@ -572,11 +643,12 @@ impl Win32Editor {
                 h as i32,
                 parent,
                 null_mut(),
-                hinstance,
+                class.hmodule,
                 null(),
             )
         };
         if hwnd.is_null() {
+            release_window_class(class);
             return Err("CreateWindowExW failed for ManifoldNativeGuiView".into());
         }
         let scale = window_dpi_scale(hwnd);
@@ -617,7 +689,11 @@ impl Win32Editor {
             SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
             paint_and_sync(&*state, hwnd, true);
         }
-        Ok(Self { hwnd, state })
+        Ok(Self {
+            hwnd,
+            state,
+            class: Some(class),
+        })
     }
 
     pub fn hwnd(&self) -> usize {
@@ -742,6 +818,9 @@ impl Win32Editor {
         if !self.state.is_null() {
             unsafe { drop(Box::from_raw(self.state)) };
             self.state = null_mut();
+        }
+        if let Some(class) = self.class.take() {
+            release_window_class(class);
         }
     }
 }

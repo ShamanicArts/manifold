@@ -134,12 +134,16 @@ fn estimate_pitch(stereo: &[f32], source_rate: f32) -> (Option<f32>, f32) {
     if confidence < 0.65 {
         return (None, confidence);
     }
-    let left = normalized[lag - 1];
-    let center = normalized[lag];
-    let right = normalized[lag + 1];
-    let denominator = left - 2.0 * center + right;
-    let adjustment = if denominator.abs() > 1e-12 {
-        (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
+    let adjustment = if lag > 0 && lag < max_lag {
+        let left = normalized[lag - 1];
+        let center = normalized[lag];
+        let right = normalized[lag + 1];
+        let denominator = left - 2.0 * center + right;
+        if denominator.abs() > 1e-12 {
+            (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
@@ -196,5 +200,20 @@ mod tests {
         let summary = analyze_stereo(&stereo, 48_000.0).unwrap();
         assert_eq!(summary.peaks[510..], [0.75, 0.25]);
         assert!(analyze_stereo(&stereo[..2047], 48_000.0).is_none());
+    }
+
+    #[test]
+    fn low_pitch_at_high_sample_rate_does_not_panic_oob() {
+        let rate = 96_000.0;
+        let mut stereo = Vec::with_capacity(24_000 * 2);
+        for frame in 0..24_000 {
+            let value = (std::f32::consts::TAU * 45.0 * frame as f32 / rate).sin() * 0.8;
+            stereo.extend_from_slice(&[value, value]);
+        }
+        let summary = analyze_stereo(&stereo, rate).unwrap();
+        assert!(summary.peak > 0.7);
+        if let Some(hz) = summary.pitch_hz {
+            assert!(hz.is_finite() && hz > 20.0 && hz < 200.0);
+        }
     }
 }

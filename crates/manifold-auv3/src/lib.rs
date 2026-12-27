@@ -184,6 +184,7 @@ pub struct ManifoldAuv3 {
     presets: Vec<PresetEntry>,
     param_queue: ArrayQueue<PendingParam>,
     pending_reset: AtomicBool,
+    audio_poisoned: AtomicBool,
     sample_rate_bits: AtomicU64,
     has_audio_input: bool,
     has_midi_output: bool,
@@ -487,6 +488,7 @@ impl ManifoldAuv3 {
             presets,
             param_queue: ArrayQueue::new(PARAM_QUEUE_CAP),
             pending_reset: AtomicBool::new(false),
+            audio_poisoned: AtomicBool::new(false),
             sample_rate_bits: AtomicU64::new(48_000.0f64.to_bits()),
             has_audio_input,
             has_midi_output,
@@ -561,6 +563,7 @@ impl ManifoldAuv3 {
     fn deallocate_locked(&self) {
         self.core.active.store(false, Ordering::Release);
         self.pending_reset.store(false, Ordering::Release);
+        self.audio_poisoned.store(false, Ordering::Release);
         for slot in [&self.core.current, &self.core.pending] {
             let old = slot.swap(null_mut(), Ordering::AcqRel);
             if !old.is_null() {
@@ -582,6 +585,7 @@ impl ManifoldAuv3 {
     /// audio-thread ownership even if a host invokes `reset` concurrently.
     pub fn reset(&self) {
         self.pending_reset.store(true, Ordering::Release);
+        self.audio_poisoned.store(false, Ordering::Release);
     }
 
     /// Real-time audio callback: zero locks, zero heap allocations.
@@ -1020,38 +1024,52 @@ pub struct ManifoldAuv3View {
 // C ABI Exports
 // =========================================================================
 
+/// Zero-allocation panic containment for C ABI entrypoints.
+#[inline]
+fn ffi_guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// Zero-allocation panic containment for void C ABI entrypoints.
+#[inline]
+fn ffi_guard_void(f: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_product_name() -> *const c_char {
-    product::NAME_C.as_ptr()
+    ffi_guard(product::NAME_C.as_ptr(), || product::NAME_C.as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_product_vendor() -> *const c_char {
-    product::VENDOR_C.as_ptr()
+    ffi_guard(product::VENDOR_C.as_ptr(), || product::VENDOR_C.as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_product_id() -> *const c_char {
-    product::CLAP_ID.as_ptr()
+    ffi_guard(product::CLAP_ID.as_ptr(), || product::CLAP_ID.as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_product_is_instrument() -> bool {
-    product::INSTRUMENT
+    ffi_guard(product::INSTRUMENT, || product::INSTRUMENT)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_new() -> *mut ManifoldAuv3 {
-    Box::into_raw(ManifoldAuv3::new())
+    ffi_guard(null_mut(), || Box::into_raw(ManifoldAuv3::new()))
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_free(inst: *mut ManifoldAuv3) {
-    if !inst.is_null() {
-        let boxed = unsafe { Box::from_raw(inst) };
-        boxed.deallocate();
-    }
+    ffi_guard_void(|| {
+        if !inst.is_null() {
+            let boxed = unsafe { Box::from_raw(inst) };
+            boxed.deallocate();
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
@@ -1061,26 +1079,32 @@ pub extern "C" fn manifold_auv3_allocate(
     sample_rate: f64,
     max_frames: u32,
 ) -> bool {
-    if inst.is_null() {
-        return false;
-    }
-    unsafe { &mut *inst }.allocate(sample_rate, max_frames as usize)
+    ffi_guard(false, || {
+        if inst.is_null() {
+            return false;
+        }
+        unsafe { &mut *inst }.allocate(sample_rate, max_frames as usize)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_deallocate(inst: *mut ManifoldAuv3) {
-    if !inst.is_null() {
-        unsafe { &mut *inst }.deallocate();
-    }
+    ffi_guard_void(|| {
+        if !inst.is_null() {
+            unsafe { &mut *inst }.deallocate();
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // FFI entry point checked for null
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_reset(inst: *mut ManifoldAuv3) {
-    if !inst.is_null() {
-        unsafe { &*inst }.reset();
-    }
+    ffi_guard_void(|| {
+        if !inst.is_null() {
+            unsafe { &*inst }.reset();
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref, clippy::too_many_arguments)] // C ABI audio callback
@@ -1101,23 +1125,39 @@ pub extern "C" fn manifold_auv3_render(
     out_midi_capacity: usize,
     out_midi_written: *mut usize,
 ) -> bool {
-    manifold_auv3_render_v2(
-        inst,
-        in_left,
-        in_right,
-        out_left,
-        out_right,
-        frames,
-        transport,
-        midi_events,
-        midi_event_count,
-        param_events,
-        param_event_count,
-        null(),
-        out_midi_events,
-        out_midi_capacity,
-        out_midi_written,
-    )
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manifold_auv3_render_v2(
+            inst,
+            in_left,
+            in_right,
+            out_left,
+            out_right,
+            frames,
+            transport,
+            midi_events,
+            midi_event_count,
+            param_events,
+            param_event_count,
+            null(),
+            out_midi_events,
+            out_midi_capacity,
+            out_midi_written,
+        )
+    })) {
+        Ok(rendered) => rendered,
+        Err(_) => {
+            zero_audio_output(out_left, frames);
+            zero_audio_output(out_right, frames);
+            false
+        }
+    }
+}
+
+/// Zero an audio-thread output buffer after a caught panic. Allocation-free and lock-free.
+fn zero_audio_output(ptr: *mut f32, frames: u32) {
+    if !ptr.is_null() && frames > 0 {
+        unsafe { std::ptr::write_bytes(ptr, 0, frames as usize) };
+    }
 }
 
 /// The optional parallel duration array keeps the original event layout and
@@ -1141,60 +1181,81 @@ pub extern "C" fn manifold_auv3_render_v2(
     out_midi_capacity: usize,
     out_midi_written: *mut usize,
 ) -> bool {
-    if inst.is_null() {
+    if !inst.is_null() && unsafe { &*inst }.audio_poisoned.load(Ordering::Acquire) {
+        zero_audio_output(out_left, frames);
+        zero_audio_output(out_right, frames);
         return false;
     }
-    let inst = unsafe { &*inst };
-    let transport_ref = if transport.is_null() {
-        None
-    } else {
-        Some(unsafe { &*transport })
-    };
-    let midi_slice = if midi_events.is_null() || midi_event_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(midi_events, midi_event_count) }
-    };
-    let param_slice = if param_events.is_null() || param_event_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(param_events, param_event_count) }
-    };
-    let durations = if ramp_frames.is_null() || param_slice.is_empty() {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(ramp_frames, param_slice.len()) }
-    };
-    let Some(written) = (unsafe {
-        inst.render_with_durations(
-            in_left,
-            in_right,
-            out_left,
-            out_right,
-            frames as usize,
-            transport_ref,
-            midi_slice,
-            param_slice,
-            durations,
-            out_midi_events,
-            out_midi_capacity,
-        )
-    }) else {
-        return false;
-    };
-    if !out_midi_written.is_null() {
-        unsafe { *out_midi_written = written };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if inst.is_null() {
+            return false;
+        }
+        let inst = unsafe { &*inst };
+        let transport_ref = if transport.is_null() {
+            None
+        } else {
+            Some(unsafe { &*transport })
+        };
+        let midi_slice = if midi_events.is_null() || midi_event_count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(midi_events, midi_event_count) }
+        };
+        let param_slice = if param_events.is_null() || param_event_count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(param_events, param_event_count) }
+        };
+        let durations = if ramp_frames.is_null() || param_slice.is_empty() {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(ramp_frames, param_slice.len()) }
+        };
+        let Some(written) = (unsafe {
+            inst.render_with_durations(
+                in_left,
+                in_right,
+                out_left,
+                out_right,
+                frames as usize,
+                transport_ref,
+                midi_slice,
+                param_slice,
+                durations,
+                out_midi_events,
+                out_midi_capacity,
+            )
+        }) else {
+            return false;
+        };
+        if !out_midi_written.is_null() {
+            unsafe { *out_midi_written = written };
+        }
+        true
+    })) {
+        Ok(rendered) => rendered,
+        Err(_) => {
+            if !inst.is_null() {
+                unsafe { &*inst }
+                    .audio_poisoned
+                    .store(true, Ordering::Release);
+            }
+            zero_audio_output(out_left, frames);
+            zero_audio_output(out_right, frames);
+            false
+        }
     }
-    true
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_param_count(inst: *const ManifoldAuv3) -> u32 {
-    if inst.is_null() {
-        return 0;
-    }
-    unsafe { &*inst }.bound_slots.len() as u32
+    ffi_guard(0, || {
+        if inst.is_null() {
+            return 0;
+        }
+        unsafe { &*inst }.bound_slots.len() as u32
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1204,39 +1265,43 @@ pub extern "C" fn manifold_auv3_param_info(
     index: u32,
     out_info: *mut ManifoldAuv3ParamInfo,
 ) -> bool {
-    if inst.is_null() || out_info.is_null() {
-        return false;
-    }
-    let inst = unsafe { &*inst };
-    let Some(&slot) = inst.bound_slots.get(index as usize) else {
-        return false;
-    };
-    let Some(display) = inst.displays.get(&slot) else {
-        return false;
-    };
-    let (min_value, max_value, discrete) = match display.parameter {
-        Some(p) => (p.min, p.max, p.discrete),
-        None => (0.0, 1.0, false),
-    };
-    let info = unsafe { &mut *out_info };
-    info.address = slot as u64;
-    info.min_value = min_value;
-    info.max_value = max_value;
-    info.default_value = display.default_value.clamp(min_value, max_value);
-    info.discrete = discrete;
-    copy_cstr(&mut info.name, &display.name);
-    copy_cstr(&mut info.module, &display.module);
-    copy_cstr(&mut info.unit, &display.unit);
-    true
+    ffi_guard(false, || {
+        if inst.is_null() || out_info.is_null() {
+            return false;
+        }
+        let inst = unsafe { &*inst };
+        let Some(&slot) = inst.bound_slots.get(index as usize) else {
+            return false;
+        };
+        let Some(display) = inst.displays.get(&slot) else {
+            return false;
+        };
+        let (min_value, max_value, discrete) = match display.parameter {
+            Some(p) => (p.min, p.max, p.discrete),
+            None => (0.0, 1.0, false),
+        };
+        let info = unsafe { &mut *out_info };
+        info.address = slot as u64;
+        info.min_value = min_value;
+        info.max_value = max_value;
+        info.default_value = display.default_value.clamp(min_value, max_value);
+        info.discrete = discrete;
+        copy_cstr(&mut info.name, &display.name);
+        copy_cstr(&mut info.module, &display.module);
+        copy_cstr(&mut info.unit, &display.unit);
+        true
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_param_get(inst: *const ManifoldAuv3, address: u64) -> f32 {
-    if inst.is_null() {
-        return 0.0;
-    }
-    unsafe { &*inst }.param_get(address)
+    ffi_guard(0.0, || {
+        if inst.is_null() {
+            return 0.0;
+        }
+        unsafe { &*inst }.param_get(address)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1246,10 +1311,12 @@ pub extern "C" fn manifold_auv3_param_set(
     address: u64,
     value: f32,
 ) -> bool {
-    if inst.is_null() {
-        return false;
-    }
-    unsafe { &*inst }.param_set(address, value)
+    ffi_guard(false, || {
+        if inst.is_null() {
+            return false;
+        }
+        unsafe { &*inst }.param_set(address, value)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1261,25 +1328,29 @@ pub extern "C" fn manifold_auv3_param_format(
     out_buf: *mut c_char,
     out_cap: usize,
 ) -> usize {
-    if inst.is_null() {
-        return 0;
-    }
-    let inst = unsafe { &*inst };
-    let slot = address as usize;
-    let Some(display) = inst.displays.get(&slot) else {
-        return 0;
-    };
-    let formatted = display.text_from_physical(f64::from(value));
-    copy_str_to_buf(&formatted, out_buf, out_cap)
+    ffi_guard(0, || {
+        if inst.is_null() {
+            return 0;
+        }
+        let inst = unsafe { &*inst };
+        let slot = address as usize;
+        let Some(display) = inst.displays.get(&slot) else {
+            return 0;
+        };
+        let formatted = display.text_from_physical(f64::from(value));
+        copy_str_to_buf(&formatted, out_buf, out_cap)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_preset_count(inst: *const ManifoldAuv3) -> u32 {
-    if inst.is_null() {
-        return 0;
-    }
-    unsafe { &*inst }.presets.len() as u32
+    ffi_guard(0, || {
+        if inst.is_null() {
+            return 0;
+        }
+        unsafe { &*inst }.presets.len() as u32
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1290,23 +1361,27 @@ pub extern "C" fn manifold_auv3_preset_name(
     out_buf: *mut c_char,
     out_cap: usize,
 ) -> usize {
-    if inst.is_null() {
-        return 0;
-    }
-    let inst = unsafe { &*inst };
-    let Some(preset) = inst.presets.get(index as usize) else {
-        return 0;
-    };
-    copy_str_to_buf(&preset.name, out_buf, out_cap)
+    ffi_guard(0, || {
+        if inst.is_null() {
+            return 0;
+        }
+        let inst = unsafe { &*inst };
+        let Some(preset) = inst.presets.get(index as usize) else {
+            return 0;
+        };
+        copy_str_to_buf(&preset.name, out_buf, out_cap)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_preset_select(inst: *mut ManifoldAuv3, index: u32) -> bool {
-    if inst.is_null() {
-        return false;
-    }
-    unsafe { &*inst }.select_preset(index as usize)
+    ffi_guard(false, || {
+        if inst.is_null() {
+            return false;
+        }
+        unsafe { &*inst }.select_preset(index as usize)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1315,18 +1390,20 @@ pub extern "C" fn manifold_auv3_state_save(
     inst: *const ManifoldAuv3,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if inst.is_null() || out_len.is_null() {
-        return null_mut();
-    }
-    let Some(bytes) = unsafe { &*inst }.state_save() else {
-        return null_mut();
-    };
-    let mut boxed = bytes.into_boxed_slice();
-    let len = boxed.len();
-    let ptr = boxed.as_mut_ptr();
-    std::mem::forget(boxed);
-    unsafe { *out_len = len };
-    ptr
+    ffi_guard(null_mut(), || {
+        if inst.is_null() || out_len.is_null() {
+            return null_mut();
+        }
+        let Some(bytes) = unsafe { &*inst }.state_save() else {
+            return null_mut();
+        };
+        let mut boxed = bytes.into_boxed_slice();
+        let len = boxed.len();
+        let ptr = boxed.as_mut_ptr();
+        std::mem::forget(boxed);
+        unsafe { *out_len = len };
+        ptr
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1336,56 +1413,66 @@ pub extern "C" fn manifold_auv3_state_restore(
     data: *const u8,
     len: usize,
 ) -> bool {
-    if inst.is_null() || data.is_null() || len == 0 {
-        return false;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    unsafe { &*inst }.state_restore(slice)
+    ffi_guard(false, || {
+        if inst.is_null() || data.is_null() || len == 0 {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        unsafe { &*inst }.state_restore(slice)
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_bytes_free(ptr: *mut u8, len: usize) {
-    if !ptr.is_null() && len > 0 {
-        unsafe {
-            let slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
-            drop(Box::from_raw(slice));
+    ffi_guard_void(|| {
+        if !ptr.is_null() && len > 0 {
+            unsafe {
+                let slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
+                drop(Box::from_raw(slice));
+            }
         }
-    }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_latency_seconds(inst: *const ManifoldAuv3) -> f64 {
-    if inst.is_null() {
-        return 0.0;
-    }
-    unsafe { &*inst }.latency_seconds()
+    ffi_guard(0.0, || {
+        if inst.is_null() {
+            return 0.0;
+        }
+        unsafe { &*inst }.latency_seconds()
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_tail_seconds(_inst: *const ManifoldAuv3) -> f64 {
     // Allow generous tail clearance for ambient reverbs/delays.
-    4.0
+    ffi_guard(4.0, || 4.0)
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_has_audio_input(inst: *const ManifoldAuv3) -> bool {
-    if inst.is_null() {
-        return false;
-    }
-    unsafe { &*inst }.has_audio_input
+    ffi_guard(false, || {
+        if inst.is_null() {
+            return false;
+        }
+        unsafe { &*inst }.has_audio_input
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_has_midi_output(inst: *const ManifoldAuv3) -> bool {
-    if inst.is_null() {
-        return false;
-    }
-    unsafe { &*inst }.has_midi_output
+    ffi_guard(false, || {
+        if inst.is_null() {
+            return false;
+        }
+        unsafe { &*inst }.has_midi_output
+    })
 }
 
 // =========================================================================
@@ -1400,32 +1487,36 @@ pub extern "C" fn manifold_auv3_view_new(
     height: u32,
     scale: f32,
 ) -> *mut ManifoldAuv3View {
-    #[cfg(feature = "native-gui")]
-    {
-        if inst.is_null() {
-            return null_mut();
+    ffi_guard(null_mut(), || {
+        #[cfg(feature = "native-gui")]
+        {
+            if inst.is_null() {
+                return null_mut();
+            }
+            let mut view = Box::new(ManifoldAuv3View {
+                gui: ManifoldGui::new(width as usize, height as usize, scale),
+                inbox: EditorInbox::new(),
+                sent_device: false,
+            });
+            manifold_auv3_view_sync_state(&mut *view, inst);
+            Box::into_raw(view)
         }
-        let mut view = Box::new(ManifoldAuv3View {
-            gui: ManifoldGui::new(width as usize, height as usize, scale),
-            inbox: EditorInbox::new(),
-            sent_device: false,
-        });
-        manifold_auv3_view_sync_state(&mut *view, inst);
-        Box::into_raw(view)
-    }
-    #[cfg(not(feature = "native-gui"))]
-    {
-        let _ = (inst, width, height, scale);
-        null_mut()
-    }
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (inst, width, height, scale);
+            null_mut()
+        }
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_view_free(view: *mut ManifoldAuv3View) {
-    if !view.is_null() {
-        unsafe { drop(Box::from_raw(view)) };
-    }
+    ffi_guard_void(|| {
+        if !view.is_null() {
+            unsafe { drop(Box::from_raw(view)) };
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1434,30 +1525,32 @@ pub extern "C" fn manifold_auv3_view_sync_state(
     view: *mut ManifoldAuv3View,
     inst: *const ManifoldAuv3,
 ) {
-    #[cfg(feature = "native-gui")]
-    {
-        if view.is_null() || inst.is_null() {
-            return;
-        }
-        let view = unsafe { &mut *view };
-        let inst = unsafe { &*inst };
-        let Some(mut doc) = inst.presentation_document() else {
-            return;
-        };
-        if !view.sent_device
-            && !inst.editor_json.is_empty()
-            && let Ok(device) = serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
         {
-            doc["device"] = device;
-            view.sent_device = true;
+            if view.is_null() || inst.is_null() {
+                return;
+            }
+            let view = unsafe { &mut *view };
+            let inst = unsafe { &*inst };
+            let Some(mut doc) = inst.presentation_document() else {
+                return;
+            };
+            if !view.sent_device
+                && !inst.editor_json.is_empty()
+                && let Ok(device) = serde_json::from_slice::<serde_json::Value>(&inst.editor_json)
+            {
+                doc["device"] = device;
+                view.sent_device = true;
+            }
+            let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
+            let _ = view.gui.receive_line(&line);
         }
-        let line = serde_json::json!({ "kind": "state", "document": doc }).to_string();
-        let _ = view.gui.receive_line(&line);
-    }
-    #[cfg(not(feature = "native-gui"))]
-    {
-        let _ = (view, inst);
-    }
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (view, inst);
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1468,36 +1561,42 @@ pub extern "C" fn manifold_auv3_view_resize(
     height: u32,
     scale: f32,
 ) {
-    #[cfg(feature = "native-gui")]
-    if !view.is_null() {
-        unsafe { &mut *view }
-            .gui
-            .resize(width as usize, height as usize, scale);
-    }
-    #[cfg(not(feature = "native-gui"))]
-    let _ = (view, width, height, scale);
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
+        if !view.is_null() {
+            unsafe { &mut *view }
+                .gui
+                .resize(width as usize, height as usize, scale);
+        }
+        #[cfg(not(feature = "native-gui"))]
+        let _ = (view, width, height, scale);
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_view_pointer_move(view: *mut ManifoldAuv3View, x: f32, y: f32) {
-    #[cfg(feature = "native-gui")]
-    if !view.is_null() {
-        unsafe { &mut *view }.gui.pointer_move(x, y);
-    }
-    #[cfg(not(feature = "native-gui"))]
-    let _ = (view, x, y);
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
+        if !view.is_null() {
+            unsafe { &mut *view }.gui.pointer_move(x, y);
+        }
+        #[cfg(not(feature = "native-gui"))]
+        let _ = (view, x, y);
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_view_pointer_gone(view: *mut ManifoldAuv3View) {
-    #[cfg(feature = "native-gui")]
-    if !view.is_null() {
-        unsafe { &mut *view }.gui.pointer_gone();
-    }
-    #[cfg(not(feature = "native-gui"))]
-    let _ = view;
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
+        if !view.is_null() {
+            unsafe { &mut *view }.gui.pointer_gone();
+        }
+        #[cfg(not(feature = "native-gui"))]
+        let _ = view;
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1510,14 +1609,16 @@ pub extern "C" fn manifold_auv3_view_pointer_button(
     pressed: bool,
     modifiers: u32,
 ) {
-    #[cfg(feature = "native-gui")]
-    if !view.is_null() {
-        unsafe { &mut *view }
-            .gui
-            .pointer_button(x, y, button, pressed, modifiers);
-    }
-    #[cfg(not(feature = "native-gui"))]
-    let _ = (view, x, y, button, pressed, modifiers);
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
+        if !view.is_null() {
+            unsafe { &mut *view }
+                .gui
+                .pointer_button(x, y, button, pressed, modifiers);
+        }
+        #[cfg(not(feature = "native-gui"))]
+        let _ = (view, x, y, button, pressed, modifiers);
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1528,12 +1629,14 @@ pub extern "C" fn manifold_auv3_view_scroll(
     dy: f32,
     modifiers: u32,
 ) {
-    #[cfg(feature = "native-gui")]
-    if !view.is_null() {
-        unsafe { &mut *view }.gui.scroll(dx, dy, modifiers);
-    }
-    #[cfg(not(feature = "native-gui"))]
-    let _ = (view, dx, dy, modifiers);
+    ffi_guard_void(|| {
+        #[cfg(feature = "native-gui")]
+        if !view.is_null() {
+            unsafe { &mut *view }.gui.scroll(dx, dy, modifiers);
+        }
+        #[cfg(not(feature = "native-gui"))]
+        let _ = (view, dx, dy, modifiers);
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1543,25 +1646,27 @@ pub extern "C" fn manifold_auv3_view_preferred_size(
     out_w: *mut u32,
     out_h: *mut u32,
 ) -> bool {
-    #[cfg(feature = "native-gui")]
-    {
-        if view.is_null() || out_w.is_null() || out_h.is_null() {
-            return false;
+    ffi_guard(false, || {
+        #[cfg(feature = "native-gui")]
+        {
+            if view.is_null() || out_w.is_null() || out_h.is_null() {
+                return false;
+            }
+            let Some((w, h)) = unsafe { &*view }.gui.view().preferred_size() else {
+                return false;
+            };
+            unsafe {
+                *out_w = w;
+                *out_h = h;
+            }
+            true
         }
-        let Some((w, h)) = unsafe { &*view }.gui.view().preferred_size() else {
-            return false;
-        };
-        unsafe {
-            *out_w = w;
-            *out_h = h;
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (view, out_w, out_h);
+            false
         }
-        true
-    }
-    #[cfg(not(feature = "native-gui"))]
-    {
-        let _ = (view, out_w, out_h);
-        false
-    }
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1573,21 +1678,23 @@ pub extern "C" fn manifold_auv3_view_render(
     out_rgba: *mut u8,
     out_len: usize,
 ) -> bool {
-    #[cfg(feature = "native-gui")]
-    {
-        if view.is_null() || out_rgba.is_null() {
-            return false;
+    ffi_guard(false, || {
+        #[cfg(feature = "native-gui")]
+        {
+            if view.is_null() || out_rgba.is_null() {
+                return false;
+            }
+            let slice = unsafe { std::slice::from_raw_parts_mut(out_rgba, out_len) };
+            unsafe { &mut *view }
+                .gui
+                .render_into(time_secs, force, slice)
         }
-        let slice = unsafe { std::slice::from_raw_parts_mut(out_rgba, out_len) };
-        unsafe { &mut *view }
-            .gui
-            .render_into(time_secs, force, slice)
-    }
-    #[cfg(not(feature = "native-gui"))]
-    {
-        let _ = (view, time_secs, force, out_rgba, out_len);
-        false
-    }
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (view, time_secs, force, out_rgba, out_len);
+            false
+        }
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1597,54 +1704,56 @@ pub extern "C" fn manifold_auv3_view_pop_gesture(
     inst: *const ManifoldAuv3,
     out_gesture: *mut ManifoldAuv3GuiGesture,
 ) -> bool {
-    #[cfg(feature = "native-gui")]
-    {
-        if view.is_null() || inst.is_null() || out_gesture.is_null() {
-            return false;
-        }
-        let view = unsafe { &mut *view };
-        let inst = unsafe { &*inst };
-        while let Some(line) = view.gui.pop_outbound() {
-            match view.inbox.decode(&line) {
-                Some(EditorRequest::Gesture { kind, id, value }) => {
-                    let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
-                    let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
-                    let physical = to_physical(desc, value as f32);
-                    let kind_code = match kind {
-                        GestureKind::Begin => 1,
-                        GestureKind::Value => 2,
-                        GestureKind::End => 3,
-                    };
-                    unsafe {
-                        *out_gesture = ManifoldAuv3GuiGesture {
-                            kind: kind_code,
-                            address: slot as u64,
-                            value: physical,
-                        };
-                    }
-                    return true;
-                }
-                Some(EditorRequest::MidiNote { on, note, velocity }) => {
-                    let ev = if on {
-                        GuiMidiEvent::NoteOn { note, velocity }
-                    } else {
-                        GuiMidiEvent::NoteOff { note }
-                    };
-                    inst.core.push_gui_midi(ev);
-                }
-                Some(EditorRequest::MidiPanic) => {
-                    inst.core.push_gui_midi(GuiMidiEvent::Panic);
-                }
-                _ => {}
+    ffi_guard(false, || {
+        #[cfg(feature = "native-gui")]
+        {
+            if view.is_null() || inst.is_null() || out_gesture.is_null() {
+                return false;
             }
+            let view = unsafe { &mut *view };
+            let inst = unsafe { &*inst };
+            while let Some(line) = view.gui.pop_outbound() {
+                match view.inbox.decode(&line) {
+                    Some(EditorRequest::Gesture { kind, id, value }) => {
+                        let slot = id.saturating_sub(HOST_SLOT_BASE) as usize;
+                        let desc = inst.displays.get(&slot).and_then(|d| d.parameter);
+                        let physical = to_physical(desc, value as f32);
+                        let kind_code = match kind {
+                            GestureKind::Begin => 1,
+                            GestureKind::Value => 2,
+                            GestureKind::End => 3,
+                        };
+                        unsafe {
+                            *out_gesture = ManifoldAuv3GuiGesture {
+                                kind: kind_code,
+                                address: slot as u64,
+                                value: physical,
+                            };
+                        }
+                        return true;
+                    }
+                    Some(EditorRequest::MidiNote { on, note, velocity }) => {
+                        let ev = if on {
+                            GuiMidiEvent::NoteOn { note, velocity }
+                        } else {
+                            GuiMidiEvent::NoteOff { note }
+                        };
+                        inst.core.push_gui_midi(ev);
+                    }
+                    Some(EditorRequest::MidiPanic) => {
+                        inst.core.push_gui_midi(GuiMidiEvent::Panic);
+                    }
+                    _ => {}
+                }
+            }
+            false
         }
-        false
-    }
-    #[cfg(not(feature = "native-gui"))]
-    {
-        let _ = (view, inst, out_gesture);
-        false
-    }
+        #[cfg(not(feature = "native-gui"))]
+        {
+            let _ = (view, inst, out_gesture);
+            false
+        }
+    })
 }
 
 pub type ManifoldAuv3GestureCallback =
@@ -1878,35 +1987,37 @@ pub extern "C" fn manifold_auv3_macos_view_attach(
     on_gesture: ManifoldAuv3GestureCallback,
     on_gesture_ctx: *mut std::ffi::c_void,
 ) -> *mut ManifoldAuv3MacosHost {
-    #[cfg(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    ))]
-    {
-        macos_host::attach(
-            inst,
-            parent_nsview,
-            out_w,
-            out_h,
-            on_gesture,
-            on_gesture_ctx,
-        )
-    }
-    #[cfg(not(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    )))]
-    {
-        let _ = (
-            inst,
-            parent_nsview,
-            out_w,
-            out_h,
-            on_gesture,
-            on_gesture_ctx,
-        );
-        null_mut()
-    }
+    ffi_guard(null_mut(), || {
+        #[cfg(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        ))]
+        {
+            macos_host::attach(
+                inst,
+                parent_nsview,
+                out_w,
+                out_h,
+                on_gesture,
+                on_gesture_ctx,
+            )
+        }
+        #[cfg(not(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        )))]
+        {
+            let _ = (
+                inst,
+                parent_nsview,
+                out_w,
+                out_h,
+                on_gesture,
+                on_gesture_ctx,
+            );
+            null_mut()
+        }
+    })
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -1916,44 +2027,64 @@ pub extern "C" fn manifold_auv3_macos_view_resize(
     width: u32,
     height: u32,
 ) {
-    #[cfg(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    ))]
-    {
-        macos_host::resize(host, width, height);
-    }
-    #[cfg(not(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    )))]
-    {
-        let _ = (host, width, height);
-    }
+    ffi_guard_void(|| {
+        #[cfg(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        ))]
+        {
+            macos_host::resize(host, width, height);
+        }
+        #[cfg(not(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        )))]
+        {
+            let _ = (host, width, height);
+        }
+    });
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_auv3_macos_view_detach(host: *mut ManifoldAuv3MacosHost) {
-    #[cfg(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    ))]
-    {
-        macos_host::detach(host);
-    }
-    #[cfg(not(all(
-        target_os = "macos",
-        any(feature = "native-gui", feature = "webview-editor")
-    )))]
-    {
-        let _ = host;
-    }
+    ffi_guard_void(|| {
+        #[cfg(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        ))]
+        {
+            macos_host::detach(host);
+        }
+        #[cfg(not(all(
+            target_os = "macos",
+            any(feature = "native-gui", feature = "webview-editor")
+        )))]
+        {
+            let _ = host;
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ffi_guard_catches_simulated_panic_and_returns_fallback() {
+        let result = ffi_guard(99_u32, || -> u32 { panic!("simulated FFI panic") });
+        assert_eq!(result, 99);
+    }
+
+    #[test]
+    fn ffi_guard_void_catches_simulated_panic() {
+        ffi_guard_void(|| panic!("simulated FFI panic"));
+    }
+
+    #[test]
+    fn ffi_guard_returns_normal_value() {
+        assert_eq!(ffi_guard(0, || 7), 7);
+    }
 
     #[test]
     fn auv3_lifecycle_renders_audio_on_midi_note_and_roundtrips_state() {

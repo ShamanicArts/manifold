@@ -161,6 +161,17 @@ pub(crate) fn graph_descriptor() -> &'static clap_plugin_descriptor {
         .0
 }
 
+/// Zero-allocation panic containment guard for CLAP C-ABI entrypoints.
+#[inline]
+pub(crate) fn ffi_guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+#[inline]
+pub(crate) fn ffi_guard_void(f: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+
 unsafe extern "C" fn factory_count(_factory: *const clap_plugin_factory) -> u32 {
     1
 }
@@ -168,26 +179,30 @@ unsafe extern "C" fn factory_descriptor(
     _factory: *const clap_plugin_factory,
     index: u32,
 ) -> *const clap_plugin_descriptor {
-    if index == 0 {
-        graph_descriptor()
-    } else {
-        null()
-    }
+    ffi_guard(null(), || {
+        if index == 0 {
+            graph_descriptor()
+        } else {
+            null()
+        }
+    })
 }
 unsafe extern "C" fn factory_create(
     _factory: *const clap_plugin_factory,
     host: *const clap_host,
     id: *const c_char,
 ) -> *const clap_plugin {
-    if host.is_null()
-        || id.is_null()
-        || !clap_version_is_compatible(unsafe { (*host).clap_version })
-        || unsafe { CStr::from_ptr(id) } != product::clap_id()
-    {
-        return null();
-    }
-    let instance = Box::into_raw(graph::Instance::new(host, graph_descriptor()));
-    unsafe { &(*instance).plugin }
+    ffi_guard(null(), || {
+        if host.is_null()
+            || id.is_null()
+            || !clap_version_is_compatible(unsafe { (*host).clap_version })
+            || unsafe { CStr::from_ptr(id) } != product::clap_id()
+        {
+            return null();
+        }
+        let instance = Box::into_raw(graph::Instance::new(host, graph_descriptor()));
+        unsafe { &(*instance).plugin }
+    })
 }
 
 struct Factory(clap_plugin_factory);
@@ -240,33 +255,37 @@ struct PresetProviderState {
 }
 
 unsafe extern "C" fn preset_provider_init(provider: *const clap_preset_discovery_provider) -> bool {
-    if provider.is_null() {
-        return false;
-    }
-    let state = unsafe { &*((*provider).provider_data as *const PresetProviderState) };
-    if state.indexer.is_null() {
-        return false;
-    }
-    let Some(declare_location) = (unsafe { (*state.indexer).declare_location }) else {
-        return false;
-    };
-    let loc = clap_preset_discovery_location {
-        flags: CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT,
-        name: c"Factory Presets".as_ptr(),
-        kind: CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN,
-        location: null(),
-    };
-    unsafe { declare_location(state.indexer, &loc) }
+    ffi_guard(false, || {
+        if provider.is_null() {
+            return false;
+        }
+        let state = unsafe { &*((*provider).provider_data as *const PresetProviderState) };
+        if state.indexer.is_null() {
+            return false;
+        }
+        let Some(declare_location) = (unsafe { (*state.indexer).declare_location }) else {
+            return false;
+        };
+        let loc = clap_preset_discovery_location {
+            flags: CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT,
+            name: c"Factory Presets".as_ptr(),
+            kind: CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN,
+            location: null(),
+        };
+        unsafe { declare_location(state.indexer, &loc) }
+    })
 }
 
 unsafe extern "C" fn preset_provider_destroy(provider: *const clap_preset_discovery_provider) {
-    if provider.is_null() {
-        return;
-    }
-    let data = unsafe { (*provider).provider_data as *mut PresetProviderState };
-    if !data.is_null() {
-        unsafe { drop(Box::from_raw(data)) };
-    }
+    ffi_guard_void(|| {
+        if provider.is_null() {
+            return;
+        }
+        let data = unsafe { (*provider).provider_data as *mut PresetProviderState };
+        if !data.is_null() {
+            unsafe { drop(Box::from_raw(data)) };
+        }
+    });
 }
 
 unsafe extern "C" fn preset_provider_get_metadata(
@@ -275,33 +294,35 @@ unsafe extern "C" fn preset_provider_get_metadata(
     _location: *const c_char,
     receiver: *const clap_preset_discovery_metadata_receiver,
 ) -> bool {
-    if provider.is_null()
-        || receiver.is_null()
-        || location_kind != CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN
-    {
-        return false;
-    }
-    let Some(begin_preset) = (unsafe { (*receiver).begin_preset }) else {
-        return false;
-    };
-    let add_plugin_id = unsafe { (*receiver).add_plugin_id };
-    let set_flags = unsafe { (*receiver).set_flags };
-    let plugin_id = clap_universal_plugin_id {
-        abi: c"clap".as_ptr(),
-        id: product::clap_id().as_ptr(),
-    };
-    for name in factory_preset_names() {
-        if !unsafe { begin_preset(receiver, name.as_ptr(), name.as_ptr()) } {
-            continue;
+    ffi_guard(false, || {
+        if provider.is_null()
+            || receiver.is_null()
+            || location_kind != CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN
+        {
+            return false;
         }
-        if let Some(add_id) = add_plugin_id {
-            unsafe { add_id(receiver, &plugin_id) };
+        let Some(begin_preset) = (unsafe { (*receiver).begin_preset }) else {
+            return false;
+        };
+        let add_plugin_id = unsafe { (*receiver).add_plugin_id };
+        let set_flags = unsafe { (*receiver).set_flags };
+        let plugin_id = clap_universal_plugin_id {
+            abi: c"clap".as_ptr(),
+            id: product::clap_id().as_ptr(),
+        };
+        for name in factory_preset_names() {
+            if !unsafe { begin_preset(receiver, name.as_ptr(), name.as_ptr()) } {
+                continue;
+            }
+            if let Some(add_id) = add_plugin_id {
+                unsafe { add_id(receiver, &plugin_id) };
+            }
+            if let Some(flags) = set_flags {
+                unsafe { flags(receiver, CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT) };
+            }
         }
-        if let Some(flags) = set_flags {
-            unsafe { flags(receiver, CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT) };
-        }
-    }
-    true
+        true
+    })
 }
 
 unsafe extern "C" fn preset_provider_get_extension(
@@ -312,18 +333,20 @@ unsafe extern "C" fn preset_provider_get_extension(
 }
 
 unsafe extern "C" fn preset_factory_count(_factory: *const clap_preset_discovery_factory) -> u32 {
-    u32::from(!factory_preset_names().is_empty())
+    ffi_guard(0, || u32::from(!factory_preset_names().is_empty()))
 }
 
 unsafe extern "C" fn preset_factory_descriptor(
     _factory: *const clap_preset_discovery_factory,
     index: u32,
 ) -> *const clap_preset_discovery_provider_descriptor {
-    if index == 0 && !factory_preset_names().is_empty() {
-        preset_provider_desc()
-    } else {
-        null()
-    }
+    ffi_guard(null(), || {
+        if index == 0 && !factory_preset_names().is_empty() {
+            preset_provider_desc()
+        } else {
+            null()
+        }
+    })
 }
 
 unsafe extern "C" fn preset_factory_create(
@@ -331,29 +354,31 @@ unsafe extern "C" fn preset_factory_create(
     indexer: *const clap_preset_discovery_indexer,
     provider_id: *const c_char,
 ) -> *const clap_preset_discovery_provider {
-    if indexer.is_null()
-        || provider_id.is_null()
-        || factory_preset_names().is_empty()
-        || !clap_version_is_compatible(unsafe { (*indexer).clap_version })
-        || unsafe { CStr::from_ptr(provider_id) } != product::clap_id()
-    {
-        return null();
-    }
-    let state = Box::into_raw(Box::new(PresetProviderState {
-        provider: clap_preset_discovery_provider {
-            desc: preset_provider_desc(),
-            provider_data: null_mut(),
-            init: Some(preset_provider_init),
-            destroy: Some(preset_provider_destroy),
-            get_metadata: Some(preset_provider_get_metadata),
-            get_extension: Some(preset_provider_get_extension),
-        },
-        indexer,
-    }));
-    unsafe {
-        (*state).provider.provider_data = state.cast();
-        &(*state).provider
-    }
+    ffi_guard(null(), || {
+        if indexer.is_null()
+            || provider_id.is_null()
+            || factory_preset_names().is_empty()
+            || !clap_version_is_compatible(unsafe { (*indexer).clap_version })
+            || unsafe { CStr::from_ptr(provider_id) } != product::clap_id()
+        {
+            return null();
+        }
+        let state = Box::into_raw(Box::new(PresetProviderState {
+            provider: clap_preset_discovery_provider {
+                desc: preset_provider_desc(),
+                provider_data: null_mut(),
+                init: Some(preset_provider_init),
+                destroy: Some(preset_provider_destroy),
+                get_metadata: Some(preset_provider_get_metadata),
+                get_extension: Some(preset_provider_get_extension),
+            },
+            indexer,
+        }));
+        unsafe {
+            (*state).provider.provider_data = state.cast();
+            &(*state).provider
+        }
+    })
 }
 
 struct PresetDiscoveryFactory(clap_preset_discovery_factory);
@@ -366,34 +391,38 @@ static PRESET_DISCOVERY_FACTORY: PresetDiscoveryFactory =
     });
 
 unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
-    if !path.is_null() {
-        let path = unsafe { CStr::from_ptr(path) }
-            .to_string_lossy()
-            .into_owned();
-        let path_buf = PathBuf::from(path);
-        let _ = PLUGIN_PATH.set(path_buf.clone());
-        let _ = product::init(Some(&path_buf));
-    } else {
-        let _ = product::init(None);
-    }
-    true
+    ffi_guard(false, || {
+        if !path.is_null() {
+            let path = unsafe { CStr::from_ptr(path) }
+                .to_string_lossy()
+                .into_owned();
+            let path_buf = PathBuf::from(path);
+            let _ = PLUGIN_PATH.set(path_buf.clone());
+            let _ = product::init(Some(&path_buf));
+        } else {
+            let _ = product::init(None);
+        }
+        true
+    })
 }
 unsafe extern "C" fn entry_deinit() {}
 unsafe extern "C" fn entry_factory(id: *const c_char) -> *const c_void {
-    if id.is_null() {
-        return null();
-    }
-    let id = unsafe { CStr::from_ptr(id) };
-    if id == CLAP_PLUGIN_FACTORY_ID {
-        &FACTORY.0 as *const _ as *const c_void
-    } else if (id == CLAP_PRESET_DISCOVERY_FACTORY_ID
-        || id == CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT)
-        && !factory_preset_names().is_empty()
-    {
-        &PRESET_DISCOVERY_FACTORY.0 as *const _ as *const c_void
-    } else {
-        null()
-    }
+    ffi_guard(null(), || {
+        if id.is_null() {
+            return null();
+        }
+        let id = unsafe { CStr::from_ptr(id) };
+        if id == CLAP_PLUGIN_FACTORY_ID {
+            &FACTORY.0 as *const _ as *const c_void
+        } else if (id == CLAP_PRESET_DISCOVERY_FACTORY_ID
+            || id == CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT)
+            && !factory_preset_names().is_empty()
+        {
+            &PRESET_DISCOVERY_FACTORY.0 as *const _ as *const c_void
+        } else {
+            null()
+        }
+    })
 }
 
 #[repr(transparent)]

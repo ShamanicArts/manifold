@@ -5,7 +5,7 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Separate subdir: shared-memory RUSTFLAGS + build-std must not thrash the normal wasm32 cache.
 target_dir="${CARGO_TARGET_DIR:-$repo_dir/target}/prepared-worklet"
-export RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=16777216 -C link-arg=--max-memory=536870912 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__stack_pointer'
+export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=16777216 -C link-arg=--max-memory=536870912 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__stack_pointer --remap-path-prefix=$repo_dir=/manifold --remap-path-prefix=${HOME:-/home}=/home"
 # MANIFOLD_ALLOCATION_PROBE=1 builds the test-only counting allocator so tests can
 # assert zero Rust allocations inside process(). Never ship that artifact.
 features=prepared-worklet

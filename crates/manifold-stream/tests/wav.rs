@@ -367,17 +367,17 @@ fn wav_rejects_truncated_corrupt_and_unsupported_headers() {
 
     let valid_fmt = fmt_chunk(1, 2, 48_000, 4, 16);
     let valid = build_riff(&[(b"fmt ", valid_fmt.clone()), (b"data", vec![0u8; 16])]);
-    expect_invalid(&write_case(
-        &dir,
-        "truncated-data.wav",
-        &valid[..valid.len() - 4],
-    ));
+    // A truncated data chunk recovers every complete block_align-aligned frame
+    // still present in the file (12 bytes / 4-byte stereo PCM16 frames == 3).
+    let truncated = write_case(&dir, "truncated-data.wav", &valid[..valid.len() - 4]);
+    assert_eq!(WavReader::open(truncated).unwrap().format().total_frames, 3);
     expect_invalid(&write_case(&dir, "truncated-header.wav", &valid[..9]));
 
-    // RIFF size claims more bytes than the file contains.
+    // RIFF size claims more bytes than the file contains: clamp to file length.
     let mut overlong_riff = valid.clone();
     overlong_riff[4..8].copy_from_slice(&10_000u32.to_le_bytes());
-    expect_invalid(&write_case(&dir, "overlong-riff.wav", &overlong_riff));
+    let overlong = write_case(&dir, "overlong-riff.wav", &overlong_riff);
+    assert_eq!(WavReader::open(overlong).unwrap().format().total_frames, 4);
 
     // Missing fmt chunk.
     expect_invalid(&write_case(
@@ -488,4 +488,19 @@ fn wav_rejects_truncated_corrupt_and_unsupported_headers() {
             (b"data", vec![0u8; 8]),
         ]),
     ));
+}
+
+#[test]
+fn wav_valid_empty_data_chunk_with_trailing_metadata_reports_zero_frames() {
+    let dir = TestDir::new("wav-empty-trailing-meta");
+    let path = dir.path("empty-with-list.wav");
+    let bytes = build_riff(&[
+        (b"fmt ", fmt_chunk(3, 2, 48_000, 8, 32)),
+        (b"data", Vec::new()),
+        (b"LIST", b"INFOICMTtrailing metadata bytes".to_vec()),
+    ]);
+    fs::write(&path, &bytes).unwrap();
+
+    let reader = WavReader::open(&path).unwrap();
+    assert_eq!(reader.format().total_frames, 0);
 }

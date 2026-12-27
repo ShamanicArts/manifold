@@ -238,10 +238,23 @@ impl Instance {
 }
 
 pub(super) unsafe extern "C" fn count(plugin: *const clap_plugin, input: bool) -> u32 {
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return 0;
-    };
-    instance.ports.lock().map(|ports| if input { ports.inputs.len() } else { ports.outputs.len() } as u32).unwrap_or(0)
+    crate::ffi_guard(0, || {
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return 0;
+        };
+        instance
+            .ports
+            .lock()
+            .map(|ports| {
+                let len = if input {
+                    ports.inputs.len()
+                } else {
+                    ports.outputs.len()
+                };
+                len as u32
+            })
+            .unwrap_or(0)
+    })
 }
 pub(super) unsafe extern "C" fn port(
     plugin: *const clap_plugin,
@@ -249,21 +262,23 @@ pub(super) unsafe extern "C" fn port(
     input: bool,
     out: *mut clap_audio_port_info,
 ) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    let Ok(ports) = instance.ports.lock() else {
-        return false;
-    };
-    let Some(value) = (if input { &ports.inputs } else { &ports.outputs }).get(index as usize)
-    else {
-        return false;
-    };
-    unsafe { *out = *value };
-    true
+    crate::ffi_guard(false, || {
+        if out.is_null() {
+            return false;
+        }
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        let Ok(ports) = instance.ports.lock() else {
+            return false;
+        };
+        let Some(value) = (if input { &ports.inputs } else { &ports.outputs }).get(index as usize)
+        else {
+            return false;
+        };
+        unsafe { *out = *value };
+        true
+    })
 }
 unsafe extern "C" fn config_count(_plugin: *const clap_plugin) -> u32 {
     1
@@ -273,40 +288,45 @@ unsafe extern "C" fn config_get(
     index: u32,
     out: *mut clap_audio_ports_config,
 ) -> bool {
-    if index != 0 || out.is_null() {
-        return false;
-    }
-    let Some(instance) = (unsafe { get(plugin) }) else {
-        return false;
-    };
-    let Ok(ports) = instance.ports.lock() else {
-        return false;
-    };
-    let mut name = [0; 256];
-    for (destination, source) in name.iter_mut().zip(b"Authored project") {
-        *destination = *source as c_char;
-    }
-    let input = ports.inputs.first();
-    let output = ports.outputs.first();
-    unsafe {
-        *out = clap_audio_ports_config {
-            id: 0,
-            name,
-            input_port_count: ports.inputs.len() as u32,
-            output_port_count: ports.outputs.len() as u32,
-            has_main_input: input.is_some(),
-            main_input_channel_count: input.map_or(0, |p| p.channel_count),
-            main_input_port_type: input.map_or(null(), |p| p.port_type),
-            has_main_output: output.is_some(),
-            main_output_channel_count: output.map_or(0, |p| p.channel_count),
-            main_output_port_type: output.map_or(null(), |p| p.port_type),
+    crate::ffi_guard(false, || {
+        if index != 0 || out.is_null() {
+            return false;
         }
-    };
-    true
+        let Some(instance) = (unsafe { get(plugin) }) else {
+            return false;
+        };
+        let Ok(ports) = instance.ports.lock() else {
+            return false;
+        };
+        let mut name = [0; 256];
+        for (destination, source) in name.iter_mut().zip(b"Authored project") {
+            *destination = *source as c_char;
+        }
+        let input = ports.inputs.first();
+        let output = ports.outputs.first();
+        unsafe {
+            *out = clap_audio_ports_config {
+                id: 0,
+                name,
+                input_port_count: ports.inputs.len() as u32,
+                output_port_count: ports.outputs.len() as u32,
+                has_main_input: input.is_some(),
+                main_input_channel_count: input.map_or(0, |p| p.channel_count),
+                main_input_port_type: input.map_or(null(), |p| p.port_type),
+                has_main_output: output.is_some(),
+                main_output_channel_count: output.map_or(0, |p| p.channel_count),
+                main_output_port_type: output.map_or(null(), |p| p.port_type),
+            }
+        };
+        true
+    })
 }
 unsafe extern "C" fn select(plugin: *const clap_plugin, id: u32) -> bool {
-    id == 0
-        && unsafe { get(plugin) }.is_some_and(|instance| !instance.active.load(Ordering::Acquire))
+    crate::ffi_guard(false, || {
+        id == 0
+            && unsafe { get(plugin) }
+                .is_some_and(|instance| !instance.active.load(Ordering::Acquire))
+    })
 }
 unsafe extern "C" fn current(_plugin: *const clap_plugin) -> u32 {
     0
@@ -318,7 +338,9 @@ unsafe extern "C" fn config_port(
     input: bool,
     out: *mut clap_audio_port_info,
 ) -> bool {
-    id == 0 && unsafe { port(plugin, index, input, out) }
+    crate::ffi_guard(false, || {
+        id == 0 && unsafe { port(plugin, index, input, out) }
+    })
 }
 pub(super) static CONFIG: clap_plugin_audio_ports_config = clap_plugin_audio_ports_config {
     count: Some(config_count),

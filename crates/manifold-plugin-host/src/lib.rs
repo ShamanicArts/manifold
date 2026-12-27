@@ -1550,6 +1550,7 @@ impl<E> GraphHost<E> {
             while self.gui_midi.pop().is_some() {}
             return;
         }
+        let existing_len = runtime.events.len();
         while let Some(ev) = self.gui_midi.pop() {
             let kind = match ev {
                 GuiMidiEvent::NoteOn { note, velocity } => EventKind::NoteOn {
@@ -1561,7 +1562,7 @@ impl<E> GraphHost<E> {
                     channel: 0,
                     note: note.min(127),
                 },
-                GuiMidiEvent::Panic => EventKind::AllNotesOff,
+                GuiMidiEvent::Panic => EventKind::Panic,
             };
             if !runtime.midi_nodes.is_empty() {
                 for &node in &runtime.midi_nodes {
@@ -1581,6 +1582,17 @@ impl<E> GraphHost<E> {
                     offset: 0,
                     kind,
                 });
+            }
+        }
+        // Preserve ascending sample-offset order without heap allocation when host MIDI
+        // events with offset > 0 were already collected earlier in the same block.
+        if existing_len > 0 && runtime.events.len() > existing_len {
+            for i in existing_len..runtime.events.len() {
+                let mut j = i;
+                while j > 0 && runtime.events[j - 1].offset > runtime.events[j].offset {
+                    runtime.events.swap(j - 1, j);
+                    j -= 1;
+                }
             }
         }
     }
@@ -2388,6 +2400,103 @@ pub fn same_bus_shape(
     }
 }
 
+/// Stamp `"productId"` into a serialized host state document when running as an
+/// exported standalone product so another exported plug-in cannot accidentally
+/// load this product's state or script package.
+pub fn stamp_state_product_id(bytes: Vec<u8>, exported: bool, product_id: &str) -> Vec<u8> {
+    if !exported || product_id.is_empty() {
+        return bytes;
+    }
+    let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return bytes;
+    };
+    if let Some(map) = doc.as_object_mut() {
+        map.insert(
+            "productId".to_owned(),
+            serde_json::Value::String(product_id.to_owned()),
+        );
+        return serde_json::to_vec(&doc).unwrap_or(bytes);
+    }
+    bytes
+}
+
+/// Verify that an incoming DAW state payload belongs to this exported plug-in
+/// (rejecting mismatched `productId` or arbitrary foreign `manifold.package`
+/// payloads) and strip the adapter-only `productId` field before strict project
+/// parsing.
+pub fn verify_and_strip_state_product_id(
+    bytes: Vec<u8>,
+    exported: bool,
+    product_id: &str,
+    default_package: &[u8],
+) -> Option<Vec<u8>> {
+    let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Some(bytes);
+    };
+    let Some(map) = doc.as_object_mut() else {
+        return Some(bytes);
+    };
+    let is_package =
+        map.get("format").and_then(serde_json::Value::as_str) == Some("manifold.package");
+    let stamped_id = map
+        .remove("productId")
+        .and_then(|v| v.as_str().map(str::to_owned));
+    if exported {
+        match stamped_id.as_deref() {
+            Some(found) if found != product_id => return None,
+            None if is_package && !legacy_package_matches_default(map, default_package) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    if stamped_id.is_some() {
+        serde_json::to_vec(&doc).ok()
+    } else {
+        Some(bytes)
+    }
+}
+
+/// Allow legacy pre-`productId` saves from the *same* exported product by
+/// checking immutable package identity (`packageId` and `control.sha256`)
+/// against the product's embedded default package rather than raw bytes.
+fn legacy_package_matches_default(
+    incoming: &serde_json::Map<String, serde_json::Value>,
+    default_package: &[u8],
+) -> bool {
+    let Ok(default_doc) = serde_json::from_slice::<serde_json::Value>(default_package) else {
+        return false;
+    };
+    let Some(expected_id) = default_doc
+        .get("packageId")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    let Some(actual_id) = incoming
+        .get("packageId")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    if actual_id != expected_id {
+        return false;
+    }
+    let expected_sha = default_doc
+        .get("control")
+        .and_then(|c| c.get("sha256"))
+        .and_then(serde_json::Value::as_str);
+    let actual_sha = incoming
+        .get("control")
+        .and_then(|c| c.get("sha256"))
+        .and_then(serde_json::Value::as_str);
+    match (expected_sha, actual_sha) {
+        (Some(e), Some(a)) => e == a,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2940,5 +3049,63 @@ mod tests {
         assert_eq!(morph_json["siteCount"], 2);
         let weights = morph_json["weights"].as_array().expect("weights array");
         assert!((weights[1].as_f64().unwrap() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn exported_product_state_binding_stamps_and_rejects_foreign_states() {
+        let raw = br#"{"schemaVersion":1,"nodes":[]}"#.to_vec();
+        let stamped = stamp_state_product_id(raw.clone(), true, "arts.shamanic.synth.a");
+        // Matching exported product passes and strips the adapter envelope field.
+        let ok =
+            verify_and_strip_state_product_id(stamped.clone(), true, "arts.shamanic.synth.a", b"")
+                .expect("matching productId should pass");
+        let parsed: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+        assert!(parsed.get("productId").is_none());
+
+        // Different exported product MUST reject the foreign state.
+        assert!(
+            verify_and_strip_state_product_id(stamped, true, "arts.shamanic.synth.b", b"")
+                .is_none(),
+            "foreign productId must be rejected"
+        );
+
+        // Unstamped legacy save from the SAME exported product (same packageId + control.sha256
+        // with edited state) MUST still load cleanly.
+        let default_pkg = br#"{"format":"manifold.package","packageId":"synth.b","control":{"sha256":"abc123"},"state":{"x":1}}"#;
+        let legacy_same = br#"{"format":"manifold.package","packageId":"synth.b","control":{"sha256":"abc123"},"state":{"x":42}}"#.to_vec();
+        assert!(
+            verify_and_strip_state_product_id(
+                legacy_same,
+                true,
+                "arts.shamanic.synth.b",
+                default_pkg
+            )
+            .is_some(),
+            "legacy save from the same exported product must still load"
+        );
+
+        // Unstamped arbitrary foreign manifold.package MUST be rejected by an exported product.
+        let foreign_pkg = br#"{"format":"manifold.package","packageId":"synth.a","control":{"sha256":"evil999"},"state":{}}"#.to_vec();
+        assert!(
+            verify_and_strip_state_product_id(
+                foreign_pkg.clone(),
+                true,
+                "arts.shamanic.synth.b",
+                default_pkg
+            )
+            .is_none(),
+            "foreign manifold.package must be rejected by exported plugin"
+        );
+
+        // Generic Manifold Graph shell (exported=false) still accepts packages cleanly.
+        assert!(
+            verify_and_strip_state_product_id(
+                foreign_pkg,
+                false,
+                "arts.shamanic.manifold.graph",
+                b""
+            )
+            .is_some()
+        );
     }
 }

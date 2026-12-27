@@ -1639,10 +1639,16 @@ export function mountBrowser(element, spec = {}) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = `mf-daw-browser-row ${it.id === selectedId ? 'is-selected' : ''}`;
-      row.innerHTML = `
-        <span class="mf-daw-browser-name">${it.name}</span>
-        ${it.badge ? `<span class="mf-daw-browser-badge">${it.badge}</span>` : ''}
-      `;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'mf-daw-browser-name';
+      nameEl.textContent = String(it.name ?? '');
+      row.append(nameEl);
+      if (it.badge) {
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'mf-daw-browser-badge';
+        badgeEl.textContent = String(it.badge);
+        row.append(badgeEl);
+      }
       if (it.subtitle) row.title = it.subtitle;
       row.addEventListener('click', () => {
         selectedId = it.id;

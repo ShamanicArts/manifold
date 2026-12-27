@@ -9,7 +9,7 @@ use crate::automation_write::{
 /// Matches `manifold/automation-lane` `CMD_SET_POINTS`.
 pub const AUTOMATION_LANE_CMD_SET_POINTS: u32 = 1;
 /// Matches `manifold/automation-lane` maximum packed points.
-pub const AUTOMATION_LANE_MAX_POINTS: usize = 256;
+pub const AUTOMATION_LANE_MAX_POINTS: usize = 4096;
 
 const ANCHOR_FLAGS: u8 = FLAG_GESTURE_START | FLAG_GESTURE_END | FLAG_DISCONTINUITY;
 
@@ -548,8 +548,100 @@ pub fn merge_pass_into_lane(
     out
 }
 
+fn dp_automation_indices(points: &[AutomationPoint], tolerance: f32) -> Vec<usize> {
+    let count = points.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![0];
+    }
+    let tolerance = if tolerance.is_finite() {
+        tolerance.max(0.0)
+    } else {
+        0.0
+    };
+    let mut kept = vec![false; count];
+    kept[0] = true;
+    kept[count - 1] = true;
+    let mut stack = vec![(0usize, count - 1)];
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let dx = points[b].ppq - points[a].ppq;
+        let dv = points[b].value - points[a].value;
+        let mut max_error = -1.0f32;
+        let mut max_index = a;
+        for index in (a + 1)..b {
+            let interpolated = if dx.is_finite() && dx > 1e-12 {
+                let t = ((points[index].ppq - points[a].ppq) / dx).clamp(0.0, 1.0) as f32;
+                if t.is_finite() {
+                    points[a].value + dv * t
+                } else {
+                    points[a].value
+                }
+            } else {
+                points[a].value
+            };
+            let error = (points[index].value - interpolated).abs();
+            if error > max_error {
+                max_error = error;
+                max_index = index;
+            }
+        }
+        if max_index != a && max_error > tolerance {
+            kept[max_index] = true;
+            stack.push((a, max_index));
+            stack.push((max_index, b));
+        }
+    }
+    (0..count).filter(|&index| kept[index]).collect()
+}
+
+/// Adaptively thin sanitized points to `limit` with increasing Douglas-Peucker
+/// epsilons, always preserving the first and last point (full time span).
+fn thin_automation_points_to_limit(
+    points: Vec<AutomationPoint>,
+    limit: usize,
+) -> Vec<AutomationPoint> {
+    let count = points.len();
+    if count <= limit {
+        return points;
+    }
+    if limit == 0 {
+        return Vec::new();
+    }
+    if limit == 1 {
+        return vec![points[0]];
+    }
+    let mut tolerance = 1e-6f32;
+    let mut kept = dp_automation_indices(&points, tolerance);
+    while kept.len() > limit && tolerance < 2.0 {
+        tolerance = (tolerance * 2.0).max(tolerance + 1e-6);
+        kept = dp_automation_indices(&points, tolerance);
+    }
+    if kept.len() > limit {
+        kept = vec![0, count - 1];
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    if kept.len() > limit {
+        let mut endpoints = vec![0usize];
+        if count > 1 && limit > 1 {
+            endpoints.push(count - 1);
+        }
+        kept = endpoints;
+    }
+    kept.into_iter().map(|index| points[index]).collect()
+}
+
 /// Pack points into the exact 3-float tuple stream accepted by
 /// `manifold/automation-lane` `CMD_SET_POINTS` (`[beat, value, curve] * n`).
+///
+/// When more points arrive than `max_points`, the curve is adaptively thinned
+/// with Douglas-Peucker instead of dropping the tail, preserving the full time
+/// span including the final point.
 pub fn encode_automation_lane_command(points: &[AutomationPoint], max_points: usize) -> Vec<f32> {
     let limit = max_points.min(AUTOMATION_LANE_MAX_POINTS);
     if limit == 0 {
@@ -559,7 +651,9 @@ pub fn encode_automation_lane_command(points: &[AutomationPoint], max_points: us
         .into_iter()
         .filter(|point| (point.ppq.max(0.0) as f32).is_finite())
         .collect();
-    sanitized.truncate(limit);
+    if sanitized.len() > limit {
+        sanitized = thin_automation_points_to_limit(sanitized, limit);
+    }
     let mut out = Vec::with_capacity(sanitized.len() * 3);
     for point in sanitized {
         let beat = point.ppq.max(0.0) as f32;
@@ -950,12 +1044,9 @@ mod tests {
                 AutomationCurveKind::Linear,
             ));
         }
-        let capped = encode_automation_lane_command(&many, 512);
-        assert_eq!(capped.len(), AUTOMATION_LANE_MAX_POINTS * 3);
-        assert_eq!(
-            decode_automation_lane_command(&capped).len(),
-            AUTOMATION_LANE_MAX_POINTS
-        );
+        let kept = encode_automation_lane_command(&many, 512);
+        assert_eq!(kept.len(), many.len() * 3);
+        assert_eq!(decode_automation_lane_command(&kept).len(), many.len());
 
         // Malformed tuples and non-finite chunks are rejected like apply_command.
         assert!(decode_automation_lane_command(&[0.0, 0.5]).is_empty());
@@ -1020,5 +1111,50 @@ mod tests {
             assert!(window[0].ppq <= window[1].ppq);
         }
         assert!(merged.len() <= AUTOMATION_LANE_MAX_POINTS);
+    }
+
+    #[test]
+    fn encode_preserves_full_time_span_beyond_old_and_new_caps() {
+        // > old 256 cap but <= new 4096 cap: every point survives intact.
+        let points_300: Vec<AutomationPoint> = (0..300)
+            .map(|index| {
+                let value = 0.5 + 0.4 * ((index as f32) * 0.37).sin();
+                AutomationPoint::new(index as f64 * 0.05, value, AutomationCurveKind::Linear)
+            })
+            .collect();
+        let packed_300 = encode_automation_lane_command(&points_300, AUTOMATION_LANE_MAX_POINTS);
+        assert_eq!(packed_300.len(), points_300.len() * 3);
+        let decoded_300 = decode_automation_lane_command(&packed_300);
+        assert_eq!(decoded_300.len(), points_300.len());
+        assert_eq!(decoded_300[0].ppq, 0.0);
+        assert!(
+            (decoded_300[decoded_300.len() - 1].ppq - points_300[points_300.len() - 1].ppq).abs()
+                < 1e-3
+        );
+
+        // > 4096 cap: adaptive DP thinning keeps the full time span and final
+        // point instead of silently truncating the tail.
+        let total = 5_000usize;
+        let points_5000: Vec<AutomationPoint> = (0..total)
+            .map(|index| {
+                let u = index as f32 / (total - 1) as f32;
+                let value = 0.5 + 0.4 * (u * 27.0).sin();
+                AutomationPoint::new(index as f64 * 0.01, value, AutomationCurveKind::Linear)
+            })
+            .collect();
+        let packed_5000 = encode_automation_lane_command(&points_5000, AUTOMATION_LANE_MAX_POINTS);
+        assert!(packed_5000.len() <= AUTOMATION_LANE_MAX_POINTS * 3);
+        assert!(packed_5000.len() >= 6);
+        let decoded_5000 = decode_automation_lane_command(&packed_5000);
+        assert!(decoded_5000.len() <= AUTOMATION_LANE_MAX_POINTS);
+        assert!(decoded_5000.len() >= 2);
+        assert_eq!(decoded_5000[0].ppq, 0.0);
+        let expected_last_ppq = (total - 1) as f64 * 0.01;
+        assert!(
+            (decoded_5000[decoded_5000.len() - 1].ppq - expected_last_ppq).abs() < 1e-3,
+            "final point must not be truncated"
+        );
+        let expected_last_value = points_5000[points_5000.len() - 1].value;
+        assert!((decoded_5000[decoded_5000.len() - 1].value - expected_last_value).abs() < 1e-5);
     }
 }

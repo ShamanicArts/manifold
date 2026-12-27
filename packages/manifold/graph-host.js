@@ -67,6 +67,8 @@ export class BrowserGraphHost {
   #preparedRuntime = null;
   #sharedControlRing = null;
   #pageHideHandler = null;
+  #processorError = null;
+  #processorFailed = false;
   #transportScratchF64 = new Float64Array(1);
   #transportScratchI32 = new Int32Array(this.#transportScratchF64.buffer);
   #transportState = {
@@ -122,7 +124,7 @@ export class BrowserGraphHost {
   }
 
   get ready() {
-    return this.#preparedRuntime?.ready ?? this.#ready;
+    return this.#preparedRuntime?.ready ?? (this.#ready && !this.#processorFailed);
   }
   get ioLayout() {
     return (
@@ -256,14 +258,30 @@ export class BrowserGraphHost {
         : { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2] },
     );
     this.#node = node;
+    this.#processorFailed = false;
+    this.#processorError = null;
+    let startupSettled = false;
     try {
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('Graph preparation timed out')), 30_000);
         const settle = (callback, value) => {
+          if (startupSettled) return;
+          startupSettled = true;
           clearTimeout(timeout);
           callback(value);
         };
-        node.onprocessorerror = () => settle(reject, new Error('AudioWorklet processor failed'));
+        node.onprocessorerror = (event) => {
+          if (this.#node !== node) return;
+          const detail = event?.error?.message ?? event?.message;
+          const error = new Error(
+            detail ? `AudioWorklet processor failed: ${detail}` : 'AudioWorklet processor failed',
+          );
+          this.#processorError = error;
+          this.#processorFailed = true;
+          this.#ready = false;
+          this.#rejectAll(error);
+          settle(reject, error);
+        };
         node.port.onmessage = ({ data }) => {
           if (data.type === 'ready') {
             this.#ready = true;
@@ -1097,24 +1115,34 @@ export class BrowserGraphHost {
     if (this.#preparedRuntime) return this.#preparedRuntime.close();
     this.#rejectAll(new Error('Graph host closed'));
     this.cancelFreeCapture();
-    if (this.#source && this.#node) this.#source.disconnect(this.#node);
-    if (this.#sidechainSource && this.#node) this.#sidechainSource.disconnect(this.#node);
-    for (const previous of this.#busSources.values()) {
-      if (this.#node) {
-        try {
-          previous.source.disconnect(this.#node, previous.output, previous.index);
-        } catch (error) {
-          if (error.name !== 'InvalidAccessError') throw error;
+    const contextClosed = this.#context?.state === 'closed';
+    try {
+      if (!contextClosed) {
+        if (this.#source && this.#node) this.#source.disconnect(this.#node);
+        if (this.#sidechainSource && this.#node) this.#sidechainSource.disconnect(this.#node);
+        for (const previous of this.#busSources.values()) {
+          if (this.#node) {
+            try {
+              previous.source.disconnect(this.#node, previous.output, previous.index);
+            } catch (error) {
+              if (error.name !== 'InvalidAccessError') throw error;
+            }
+          }
         }
+        this.#node?.disconnect();
       }
+    } finally {
+      this.#busSources.clear();
+      try {
+        this.#node?.port.close();
+      } catch {}
+      this.#currentProject = null;
+      this.#node = null;
+      this.#source = null;
+      this.#sidechainSource = null;
+      this.#ready = false;
+      this.#processorFailed = false;
+      this.#processorError = null;
     }
-    this.#busSources.clear();
-    this.#node?.disconnect();
-    this.#node?.port.close();
-    this.#currentProject = null;
-    this.#node = null;
-    this.#source = null;
-    this.#sidechainSource = null;
-    this.#ready = false;
   }
 }

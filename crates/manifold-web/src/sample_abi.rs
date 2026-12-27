@@ -17,48 +17,52 @@ pub extern "C" fn manifold_resource_begin(
     meta_len: u32,
     data_len: u32,
 ) -> *mut f32 {
-    let Some(total) = (meta_len as usize).checked_add(data_len as usize) else {
-        return std::ptr::null_mut();
-    };
-    if total > MAX_RESOURCE_FLOATS {
-        return std::ptr::null_mut();
-    }
-    ENGINE.with(|slot_cell| {
-        slot_cell
-            .borrow_mut()
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |engine| {
-                let Ok(payload) = prepare_planar_buffer(1, total) else {
-                    return std::ptr::null_mut();
-                };
-                let upload = engine.resource_upload.insert(ResourceUpload {
-                    node: node_id,
-                    slot,
-                    kind,
-                    meta_len: meta_len as usize,
-                    payload,
-                });
-                upload.payload.as_mut_ptr()
-            })
+    ffi_guard(std::ptr::null_mut(), || {
+        let Some(total) = (meta_len as usize).checked_add(data_len as usize) else {
+            return std::ptr::null_mut();
+        };
+        if total > MAX_RESOURCE_FLOATS {
+            return std::ptr::null_mut();
+        }
+        ENGINE.with(|slot_cell| {
+            slot_cell
+                .borrow_mut()
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |engine| {
+                    let Ok(payload) = prepare_planar_buffer(1, total) else {
+                        return std::ptr::null_mut();
+                    };
+                    let upload = engine.resource_upload.insert(ResourceUpload {
+                        node: node_id,
+                        slot,
+                        kind,
+                        meta_len: meta_len as usize,
+                        payload,
+                    });
+                    upload.payload.as_mut_ptr()
+                })
+        })
     })
 }
 
 /// Deliver the staged resource to its node between process calls.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_resource_commit() -> u32 {
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            let Some(upload) = engine.resource_upload.take() else {
-                return 0;
-            };
-            let (meta, data) = upload.payload.split_at(upload.meta_len);
-            u32::from(engine.plan.load_node_resource(
-                upload.node.into(),
-                upload.slot,
-                upload.kind,
-                meta,
-                data,
-            ))
+    ffi_guard(0, || {
+        ENGINE.with(|slot| {
+            slot.borrow_mut().as_mut().map_or(0, |engine| {
+                let Some(upload) = engine.resource_upload.take() else {
+                    return 0;
+                };
+                let (meta, data) = upload.payload.split_at(upload.meta_len);
+                u32::from(engine.plan.load_node_resource(
+                    upload.node.into(),
+                    upload.slot,
+                    upload.kind,
+                    meta,
+                    data,
+                ))
+            })
         })
     })
 }
@@ -69,31 +73,33 @@ pub extern "C" fn manifold_resource_commit() -> u32 {
 /// routes can be registered prior to compilation and dead-node pruning.
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
-    if len as usize > MAX_COMMAND_ARGS {
-        return std::ptr::null_mut();
-    }
-    let builder_ptr = GRAPH_BUILDER.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |builder| {
-                if builder.command_args.len() < MAX_COMMAND_ARGS {
-                    builder.command_args.resize(MAX_COMMAND_ARGS, 0.0);
-                }
-                builder.command_args.as_mut_ptr()
-            })
-    });
-    if !builder_ptr.is_null() {
-        return builder_ptr;
-    }
-    ENGINE.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |engine| {
-                if engine.command_args.len() < MAX_COMMAND_ARGS {
-                    engine.command_args.resize(MAX_COMMAND_ARGS, 0.0);
-                }
-                engine.command_args.as_mut_ptr()
-            })
+    ffi_guard(std::ptr::null_mut(), || {
+        if len as usize > MAX_COMMAND_ARGS {
+            return std::ptr::null_mut();
+        }
+        let builder_ptr = GRAPH_BUILDER.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |builder| {
+                    if builder.command_args.len() < MAX_COMMAND_ARGS {
+                        builder.command_args.resize(MAX_COMMAND_ARGS, 0.0);
+                    }
+                    builder.command_args.as_mut_ptr()
+                })
+        });
+        if !builder_ptr.is_null() {
+            return builder_ptr;
+        }
+        ENGINE.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |engine| {
+                    if engine.command_args.len() < MAX_COMMAND_ARGS {
+                        engine.command_args.resize(MAX_COMMAND_ARGS, 0.0);
+                    }
+                    engine.command_args.as_mut_ptr()
+                })
+        })
     })
 }
 
@@ -101,34 +107,36 @@ pub extern "C" fn manifold_command_args(len: u32) -> *mut f32 {
 /// command (`node_id == 0`) between process calls (or during graph build).
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_command(node_id: u32, opcode: u32, args_len: u32) -> u32 {
-    if node_id == 0 {
-        let handled = GRAPH_BUILDER.with(|slot| {
-            slot.borrow_mut().as_mut().map(|builder| {
+    ffi_guard(0, || {
+        if node_id == 0 {
+            let handled = GRAPH_BUILDER.with(|slot| {
+                slot.borrow_mut().as_mut().map(|builder| {
+                    let len = args_len as usize;
+                    if len > builder.command_args.len() {
+                        return 0;
+                    }
+                    u32::from(
+                        builder
+                            .modulation
+                            .apply_graph_command(opcode, &builder.command_args[..len]),
+                    )
+                })
+            });
+            if let Some(result) = handled {
+                return result;
+            }
+        }
+        ENGINE.with(|slot| {
+            slot.borrow_mut().as_mut().map_or(0, |engine| {
                 let len = args_len as usize;
-                if len > builder.command_args.len() {
+                if len > engine.command_args.len() {
                     return 0;
                 }
-                u32::from(
-                    builder
-                        .modulation
-                        .apply_graph_command(opcode, &builder.command_args[..len]),
-                )
+                let WorkletEngine {
+                    plan, command_args, ..
+                } = engine;
+                u32::from(plan.apply_node_command(node_id.into(), opcode, &command_args[..len]))
             })
-        });
-        if let Some(result) = handled {
-            return result;
-        }
-    }
-    ENGINE.with(|slot| {
-        slot.borrow_mut().as_mut().map_or(0, |engine| {
-            let len = args_len as usize;
-            if len > engine.command_args.len() {
-                return 0;
-            }
-            let WorkletEngine {
-                plan, command_args, ..
-            } = engine;
-            u32::from(plan.apply_node_command(node_id.into(), opcode, &command_args[..len]))
         })
     })
 }
@@ -145,85 +153,98 @@ pub extern "C" fn manifold_resource_export(
     max_meta: u32,
     max_data: u32,
 ) -> u32 {
-    let Some(total) = (max_meta as usize).checked_add(max_data as usize) else {
-        return 0;
-    };
-    if total > MAX_RESOURCE_FLOATS {
-        return 0;
-    }
-    ENGINE.with(|cell| {
-        cell.borrow_mut().as_mut().map_or(0, |engine| {
-            engine.resource_export_meta_len = 0;
-            engine.resource_export_data_len = 0;
-            if total == 0 {
-                let Some((meta_len, data_len)) = engine.plan.export_node_resource(
+    ffi_guard(0, || {
+        let Some(total) = (max_meta as usize).checked_add(max_data as usize) else {
+            return 0;
+        };
+        if total > MAX_RESOURCE_FLOATS {
+            return 0;
+        }
+        ENGINE.with(|cell| {
+            cell.borrow_mut().as_mut().map_or(0, |engine| {
+                engine.resource_export_meta_len = 0;
+                engine.resource_export_data_len = 0;
+                if total == 0 {
+                    let Some((meta_len, data_len)) = engine.plan.export_node_resource(
+                        node_id.into(),
+                        slot,
+                        kind,
+                        offset,
+                        &mut [],
+                        &mut [],
+                    ) else {
+                        return 0;
+                    };
+                    engine.resource_export_meta_len = meta_len;
+                    engine.resource_export_data_len = data_len;
+                    return 1;
+                }
+                if engine.resource_export.len() < total {
+                    engine.resource_export.resize(total, 0.0);
+                }
+                let WorkletEngine {
+                    plan,
+                    resource_export,
+                    resource_export_meta_len,
+                    resource_export_data_len,
+                    ..
+                } = engine;
+                let (meta_buf, rest) = resource_export.split_at_mut(max_meta as usize);
+                let data_buf = &mut rest[..max_data as usize];
+                let Some((meta_len, data_len)) = plan.export_node_resource(
                     node_id.into(),
                     slot,
                     kind,
                     offset,
-                    &mut [],
-                    &mut [],
+                    meta_buf,
+                    data_buf,
                 ) else {
                     return 0;
                 };
-                engine.resource_export_meta_len = meta_len;
-                engine.resource_export_data_len = data_len;
-                return 1;
-            }
-            if engine.resource_export.len() < total {
-                engine.resource_export.resize(total, 0.0);
-            }
-            let WorkletEngine {
-                plan,
-                resource_export,
-                resource_export_meta_len,
-                resource_export_data_len,
-                ..
-            } = engine;
-            let (meta_buf, rest) = resource_export.split_at_mut(max_meta as usize);
-            let data_buf = &mut rest[..max_data as usize];
-            let Some((meta_len, data_len)) =
-                plan.export_node_resource(node_id.into(), slot, kind, offset, meta_buf, data_buf)
-            else {
-                return 0;
-            };
-            if meta_len > max_meta as usize || data_len > max_data as usize {
-                return 0;
-            }
-            if meta_len < max_meta as usize && data_len > 0 {
-                resource_export
-                    .copy_within(max_meta as usize..max_meta as usize + data_len, meta_len);
-            }
-            *resource_export_meta_len = meta_len;
-            *resource_export_data_len = data_len;
-            1
+                if meta_len > max_meta as usize || data_len > max_data as usize {
+                    return 0;
+                }
+                if meta_len < max_meta as usize && data_len > 0 {
+                    resource_export
+                        .copy_within(max_meta as usize..max_meta as usize + data_len, meta_len);
+                }
+                *resource_export_meta_len = meta_len;
+                *resource_export_data_len = data_len;
+                1
+            })
         })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_resource_export_meta_len() -> u32 {
-    ENGINE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map_or(0, |engine| engine.resource_export_meta_len as u32)
+    ffi_guard(0, || {
+        ENGINE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map_or(0, |engine| engine.resource_export_meta_len as u32)
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_resource_export_data_len() -> u32 {
-    ENGINE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map_or(0, |engine| engine.resource_export_data_len as u32)
+    ffi_guard(0, || {
+        ENGINE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map_or(0, |engine| engine.resource_export_data_len as u32)
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn manifold_resource_export_ptr() -> *const f32 {
-    ENGINE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map_or(std::ptr::null(), |engine| engine.resource_export.as_ptr())
+    ffi_guard(std::ptr::null(), || {
+        ENGINE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map_or(std::ptr::null(), |engine| engine.resource_export.as_ptr())
+        })
     })
 }

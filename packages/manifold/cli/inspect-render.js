@@ -492,15 +492,32 @@ export async function cmdRender(positionals, flags) {
     return positionals[0] ? 0 : 2;
   }
 
+  const seconds = Number(flags.seconds ?? 1.5);
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 3600) {
+    console.error(
+      `Invalid --seconds "${flags.seconds ?? 1.5}": expected a finite duration greater than 0 and at most 3600 seconds.`,
+    );
+    return 1;
+  }
   const { device, project, confined } = await loadDeviceForCommand(positionals[0], flags);
   const target = device ?? project;
   let sampleRate = Number(flags.rate ?? 48000);
-  const seconds = Number(flags.seconds ?? 1.5);
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    console.error(`Invalid --rate "${flags.rate}": expected a positive finite sample rate.`);
+    return 1;
+  }
   let input = flags.input ?? 'chord';
   if (typeof input === 'string' && input.endsWith('.wav')) {
     const decoded = decodeWav(await readFile(resolve(input)));
     sampleRate = decoded.sampleRate;
     input = decoded.channels;
+  }
+  const totalFrames = Math.max(128, Math.round(seconds * sampleRate));
+  if (totalFrames > 200_000_000) {
+    console.error(
+      `Render is too large: ${seconds}s at ${sampleRate} Hz is ${totalFrames} frames (maximum 200000000). Reduce --seconds or --rate.`,
+    );
+    return 1;
   }
   const controls = parseControlAssignments(flags.set);
   if (flags.score !== undefined && flags.note !== undefined)

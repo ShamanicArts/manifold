@@ -126,10 +126,25 @@ impl RuntimeProduct {
     }
 
     /// Try loading from `<bundle>/Contents/Resources/export.json` first, then EOF trailer.
+    ///
+    /// macOS CLAP hosts pass the `.clap` bundle directory itself to
+    /// `clap_entry.init(plugin_path)`, while VST3 hosts pass the shared library
+    /// inside `Contents/<arch>/`. Support both layouts directly.
     pub fn try_load_from_module(module_path: &Path) -> Option<Self> {
         let canonical = module_path
             .canonicalize()
             .unwrap_or_else(|_| module_path.to_path_buf());
+        if canonical.is_dir() {
+            let manifest_path = canonical
+                .join("Contents")
+                .join("Resources")
+                .join("export.json");
+            if manifest_path.is_file()
+                && let Ok(loaded) = Self::from_manifest_path(&manifest_path)
+            {
+                return Some(loaded);
+            }
+        }
         if let Some(contents) = canonical.parent().and_then(Path::parent)
             && contents.file_name().is_some_and(|name| name == "Contents")
         {
@@ -425,6 +440,37 @@ mod tests {
         assert_eq!(loaded.name, "Zero Rust Synth");
         assert_eq!(loaded.category, "Instrument");
         assert!(loaded.instrument);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_clap_bundle_directory_loads_bundle_resources_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "manifold-clap-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let bundle_dir = dir.join("ZeroRust.clap");
+        let macos_dir = bundle_dir.join("Contents/MacOS");
+        let res_dir = bundle_dir.join("Contents/Resources");
+        fs::create_dir_all(&macos_dir).unwrap();
+        fs::create_dir_all(&res_dir).unwrap();
+        fs::write(macos_dir.join("ZeroRust"), b"\xcf\xfa\xed\xfedummy-shell").unwrap();
+        fs::write(res_dir.join("export.json"), sample_manifest()).unwrap();
+        fs::write(res_dir.join("project.package.json"), sample_package()).unwrap();
+
+        let loaded =
+            RuntimeProduct::try_load_from_module(&bundle_dir).expect("clap bundle dir should load");
+        assert!(loaded.exported);
+        assert_eq!(loaded.name, "Zero Rust Synth");
+        assert_eq!(loaded.id, "arts.shamanic.manifold.zero-rust-synth");
+        assert_eq!(loaded.version, "1.2.3");
+        assert!(loaded.instrument);
+        assert_eq!(loaded.editor_backend, "native");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -256,6 +256,10 @@ impl MicrotonalMapper {
                 self.release_note(note);
             }
             EventKind::AllNotesOff => self.reset(),
+            EventKind::Panic => {
+                self.reset();
+                self.push(EventKind::Panic);
+            }
             other => self.push(other),
         }
     }

@@ -15,6 +15,8 @@ use manifold_core::node_abi::encode_event;
 use serde_json::Value;
 use std::cell::Cell;
 
+use crate::ffi_guard;
+
 /// Maximum parameter updates buffered on a [`DynamicWasmNode`] before flushing
 /// in one batched `ext_process_with_params` FFI crossing (zero RT allocations).
 pub(crate) const MAX_BATCHED_PARAMS: usize = 32;
@@ -996,52 +998,54 @@ pub unsafe extern "C" fn manifold_register_external_node(
     json_ptr: *const u8,
     json_len: usize,
 ) -> u32 {
-    if json_ptr.is_null() || json_len == 0 {
-        return 0;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(json_ptr, json_len) };
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return 0;
-    };
-    let Ok(value) = text.parse::<Value>() else {
-        return 0;
-    };
-    let parse_entry = |entry: &Value| -> Option<DynamicWasmFactory> {
-        Some(DynamicWasmFactory {
-            spec: CustomNodeSpec::from_json(entry).ok()?,
-            always_active: entry
-                .get("alwaysActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            capabilities: match entry.get("capabilities") {
-                None => NodeCapabilities::NONE,
-                Some(value) => NodeCapabilities::from_json(value).ok()?,
-            },
-        })
-    };
-    let factories: Vec<DynamicWasmFactory> =
-        if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
-            let mut parsed = Vec::with_capacity(nodes.len());
-            for entry in nodes {
-                let Some(factory) = parse_entry(entry) else {
-                    return 0;
-                };
-                parsed.push(factory);
-            }
-            parsed
-        } else {
-            let Some(factory) = parse_entry(&value) else {
-                return 0;
-            };
-            vec![factory]
-        };
-
-    for factory in factories {
-        if super::custom_abi::register_custom_node_factory_or_match(factory).is_err() {
+    ffi_guard(0, || {
+        if json_ptr.is_null() || json_len == 0 {
             return 0;
         }
-    }
-    1
+        let bytes = unsafe { std::slice::from_raw_parts(json_ptr, json_len) };
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return 0;
+        };
+        let Ok(value) = text.parse::<Value>() else {
+            return 0;
+        };
+        let parse_entry = |entry: &Value| -> Option<DynamicWasmFactory> {
+            Some(DynamicWasmFactory {
+                spec: CustomNodeSpec::from_json(entry).ok()?,
+                always_active: entry
+                    .get("alwaysActive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                capabilities: match entry.get("capabilities") {
+                    None => NodeCapabilities::NONE,
+                    Some(value) => NodeCapabilities::from_json(value).ok()?,
+                },
+            })
+        };
+        let factories: Vec<DynamicWasmFactory> =
+            if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
+                let mut parsed = Vec::with_capacity(nodes.len());
+                for entry in nodes {
+                    let Some(factory) = parse_entry(entry) else {
+                        return 0;
+                    };
+                    parsed.push(factory);
+                }
+                parsed
+            } else {
+                let Some(factory) = parse_entry(&value) else {
+                    return 0;
+                };
+                vec![factory]
+            };
+
+        for factory in factories {
+            if super::custom_abi::register_custom_node_factory_or_match(factory).is_err() {
+                return 0;
+            }
+        }
+        1
+    })
 }
 
 /// Add a registered custom/external node to the active `manifold_graph_begin` builder.
@@ -1056,7 +1060,9 @@ pub unsafe extern "C" fn manifold_graph_custom_node(
     config_ptr: *const u8,
     config_len: usize,
 ) -> u32 {
-    unsafe { super::custom_abi::add_custom_node(id, type_ptr, type_len, config_ptr, config_len) }
+    ffi_guard(0, || unsafe {
+        super::custom_abi::add_custom_node(id, type_ptr, type_len, config_ptr, config_len)
+    })
 }
 
 #[cfg(test)]

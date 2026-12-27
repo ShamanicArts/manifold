@@ -270,12 +270,19 @@ async function loadNodeModule(index, module) {
     throw new Error('Failed to read node module manifest');
   const bytes = new Uint8Array(mod.memory.buffer, ptr, length).slice();
   const manifest = JSON.parse(decoder.decode(bytes));
+  const specs = manifest.nodes ?? [];
+  for (const spec of specs) {
+    const existingIndex = externalTypes.get(spec.typeId);
+    if (existingIndex !== undefined && existingIndex !== index) {
+      throw new Error(`Cannot override already-registered custom node typeId "${spec.typeId}"`);
+    }
+  }
   const corePtr = wasm.manifold_custom_buffer(length);
   if (!corePtr) throw new Error('Node module manifest upload failed');
   new Uint8Array(wasm.memory.buffer, corePtr, length).set(bytes);
   if (wasm.manifold_register_external_node(corePtr, length) !== 1)
     throw new Error('manifold-prepared.wasm rejected node module manifest');
-  for (const spec of manifest.nodes ?? []) {
+  for (const spec of specs) {
     externalTypes.set(spec.typeId, index);
     externalSpecs.set(spec.typeId, spec);
   }

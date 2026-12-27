@@ -54,7 +54,8 @@ pub(crate) fn decode_midi_param(id: u32, normalized: f64) -> Option<(usize, Even
     let ctrl = (id & 0xFF) as i16;
     let norm = normalized.clamp(0.0, 1.0);
     let kind = match ctrl {
-        120 | 123 => EventKind::AllNotesOff,
+        120 => EventKind::Panic,
+        123 => EventKind::AllNotesOff,
         0..=127 => EventKind::ControlChange {
             channel,
             controller: ctrl as u8,
