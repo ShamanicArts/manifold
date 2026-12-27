@@ -763,6 +763,10 @@ export const PARAMETER_NAMES = {
     6: 'division',
     7: 'tempo',
     8: 'swing',
+    9: 'enabled',
+    10: 'octaveMode',
+    11: 'latchMode',
+    12: 'clockSource',
   },
   constant: {
     0: 'value',

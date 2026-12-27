@@ -181,7 +181,7 @@ export const microLooper: AuthorPrimitive<'micro-looper'>;
 export const microtonalMapper: AuthorPrimitive<'microtonal-mapper'>;
 /** Manifold DSP primitive `mid-side`. Inputs: audio(audio). Outputs: out(audio). Parameters: mode, width. */
 export const midSide: AuthorPrimitive<'mid-side'>;
-/** Manifold DSP primitive `midi-arpeggiator`. Inputs: midi(midi). Outputs: out(midi). Parameters: rateHz, direction, octaves, gate, hold, sync, division, tempo, …. */
+/** Manifold DSP primitive `midi-arpeggiator`. Inputs: midi(midi), trigger(control), select(control). Outputs: out(midi), phase(control), step(control). Parameters: rateHz, direction, octaves, gate, hold, sync, division, tempo, …. */
 export const midiArpeggiator: AuthorPrimitive<'midi-arpeggiator'>;
 /** Manifold DSP primitive `midi-bend`. Inputs: midi(midi). Outputs: out(control). Parameters: channel, smooth. */
 export const midiBend: AuthorPrimitive<'midi-bend'>;

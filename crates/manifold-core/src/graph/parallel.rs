@@ -660,8 +660,10 @@ impl ParallelDag {
         }
         self.max_width = max_width;
         self.has_custom_midi_outputs = nodes.iter().any(|node| {
-            matches!(node.kernel, Kernel::Custom { .. })
-                && node.output_signals.contains(&SignalKind::Midi)
+            (matches!(node.kernel, Kernel::Custom { .. })
+                && node.output_signals.contains(&SignalKind::Midi))
+                || (matches!(node.kernel, Kernel::MidiArpeggiator(_))
+                    && node.sources.get(1).is_some_and(Option::is_some))
         });
         let custom_count = nodes
             .iter()

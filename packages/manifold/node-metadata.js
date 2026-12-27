@@ -457,7 +457,7 @@ export const NODE_METADATA = {
   'midi-arpeggiator': {
     category: 'MIDI',
     description:
-      'Turns held notes into a repeating pattern with rate, direction, octaves and gate length.',
+      'Composable 32-note arpeggiator with orthogonal direction/octave/latch/sync modes, glitch-free bypass, external trigger & select CV seams, and step phase/index outputs.',
   },
   constant: {
     category: 'Sources & voices',

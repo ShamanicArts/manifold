@@ -8577,6 +8577,14 @@ export const PORT_CATALOG = {
         "signal": "midi"
       },
       {
+        "name": "trigger",
+        "signal": "control"
+      },
+      {
+        "name": "select",
+        "signal": "control"
+      },
+      {
         "name": "parameter:0",
         "parameter": 0,
         "signal": "control"
@@ -8620,12 +8628,40 @@ export const PORT_CATALOG = {
         "name": "parameter:8",
         "parameter": 8,
         "signal": "control"
+      },
+      {
+        "name": "parameter:9",
+        "parameter": 9,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:10",
+        "parameter": 10,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:11",
+        "parameter": 11,
+        "signal": "control"
+      },
+      {
+        "name": "parameter:12",
+        "parameter": 12,
+        "signal": "control"
       }
     ],
     "outputs": [
       {
         "name": "out",
         "signal": "midi"
+      },
+      {
+        "name": "phase",
+        "signal": "control"
+      },
+      {
+        "name": "step",
+        "signal": "control"
       }
     ],
     "parameters": [
@@ -8640,7 +8676,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 1,
-        "max": 3.0,
+        "max": 8.0,
         "min": 0.0
       },
       {
@@ -8668,7 +8704,7 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": true,
         "id": 5,
-        "max": 1.0,
+        "max": 2.0,
         "min": 0.0
       },
       {
@@ -8690,6 +8726,34 @@ export const PORT_CATALOG = {
         "discrete": false,
         "id": 8,
         "max": 0.75,
+        "min": 0.0
+      },
+      {
+        "default": 1.0,
+        "discrete": true,
+        "id": 9,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 10,
+        "max": 2.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 11,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 12,
+        "max": 2.0,
         "min": 0.0
       }
     ]

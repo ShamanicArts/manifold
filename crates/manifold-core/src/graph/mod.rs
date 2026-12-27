@@ -406,6 +406,7 @@ impl NodeKind {
             Self::MidiSwitch { .. } => ["in-1", "in-2"][port],
             Self::MidiMerge => return Some(format!("in-{}", port + 1)),
             Self::MidiOutput | Self::MidiChannelSplit { .. } | Self::MidiNoteSplit { .. } => "midi",
+            Self::MidiArpeggiator { .. } => ["midi", "trigger", "select"][port],
             Self::FeedbackZone { .. } | Self::FeedbackSend { .. } => "audio",
             Self::Clock { .. } => ["reset", "tempo"][port],
             Self::Ramp { .. } => "trigger",
@@ -477,6 +478,7 @@ impl NodeKind {
             Self::SignalAnalysis { .. } => Some(["rms", "peak", "pitch", "clarity"][port]),
             Self::MidiChannelSplit { .. } => Some(["match", "other"][port]),
             Self::MidiNoteSplit { .. } => Some(["low", "high"][port]),
+            Self::MidiArpeggiator { .. } => Some(["out", "phase", "step"][port]),
             _ => Some("out"),
         }
     }
@@ -574,7 +576,7 @@ impl NodeKind {
             | Self::AudioSync { .. } => 2,
             Self::CvMix { .. } => 4,
             Self::CvSelect { .. } => SELECT_INPUTS + 1,
-            Self::AudioSwitch { .. } => 3,
+            Self::AudioSwitch { .. } | Self::MidiArpeggiator { .. } => 3,
             Self::MidiSwitch { .. } => 2,
             Self::MidiMerge => MERGE_INPUTS,
             Self::MidiOutput
@@ -600,7 +602,6 @@ impl NodeKind {
             | Self::FixedGain { .. }
             | Self::MidiTranspose { .. }
             | Self::MidiNoteFilter { .. }
-            | Self::MidiArpeggiator { .. }
             | Self::MidiScaleQuantizer { .. }
             | Self::MidiVelocityMapper { .. }
             | Self::MidiCc { .. }
@@ -637,7 +638,7 @@ impl NodeKind {
             Self::PitchMotion { .. } => 5,
             Self::LinkClock { .. } => 6,
             Self::Ramp { .. } => 2,
-            Self::Clock { .. } | Self::EdgeDetector { .. } => 3,
+            Self::Clock { .. } | Self::EdgeDetector { .. } | Self::MidiArpeggiator { .. } => 3,
             Self::SignalAnalysis { .. } => 4,
             Self::Custom { spec, .. } => spec.outputs.len(),
             _ => 1,
@@ -656,14 +657,14 @@ impl NodeKind {
             Self::MidiInput
                 | Self::MidiTranspose { .. }
                 | Self::MidiNoteFilter { .. }
-                | Self::MidiArpeggiator { .. }
                 | Self::MidiScaleQuantizer { .. }
                 | Self::MidiVelocityMapper { .. }
                 | Self::MidiSwitch { .. }
                 | Self::MidiMerge
                 | Self::MidiChannelSplit { .. }
                 | Self::MidiNoteSplit { .. }
-        ) {
+        ) || matches!(self, Self::MidiArpeggiator { .. }) && port == 0
+        {
             return Some(SignalKind::Midi);
         }
         if matches!(
@@ -694,6 +695,7 @@ impl NodeKind {
                 | Self::ControlInput { .. }
                 | Self::LinkClock { .. }
         ) || matches!(self, Self::AdsrEnvelope | Self::AdEnvelope) && port == 1
+            || matches!(self, Self::MidiArpeggiator { .. }) && port >= 1
         {
             return Some(SignalKind::Control);
         }
@@ -735,6 +737,7 @@ impl NodeKind {
         if matches!(
             self,
             Self::VoiceAllocator { .. }
+                | Self::MidiArpeggiator { .. }
                 | Self::CvFeedback
                 | Self::Keytrack { .. }
                 | Self::PitchMotion { .. }

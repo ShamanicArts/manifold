@@ -197,8 +197,8 @@ export interface NamedParameters {
   'midi-scale-quantizer': 'root' | 'scale' | 'direction';
   /** amount [0..1, def 1], curve [int 0..2, def 0], offset [-1..1, def 0] */
   'midi-velocity-mapper': 'amount' | 'curve' | 'offset';
-  /** rateHz [0.25..20, def 8], direction [int 0..3, def 0], octaves [int 1..4, def 1], gate [0.05..1, def 0.6], hold [int 0..1, def 0], sync [int 0..1, def 0], division [int 0..8, def 4], tempo [20..300, def 120], swing [0..0.75, def 0] */
-  'midi-arpeggiator': 'rateHz' | 'direction' | 'octaves' | 'gate' | 'hold' | 'sync' | 'division' | 'tempo' | 'swing';
+  /** rateHz [0.25..20, def 8], direction [int 0..8, def 0], octaves [int 1..4, def 1], gate [0.05..1, def 0.6], hold [int 0..1, def 0], sync [int 0..2, def 0], division [int 0..8, def 4], tempo [20..300, def 120], swing [0..0.75, def 0], enabled [int 0..1, def 1], octaveMode [int 0..2, def 0], latchMode [int 0..1, def 0], clockSource [int 0..2, def 0] */
+  'midi-arpeggiator': 'rateHz' | 'direction' | 'octaves' | 'gate' | 'hold' | 'sync' | 'division' | 'tempo' | 'swing' | 'enabled' | 'octaveMode' | 'latchMode' | 'clockSource';
   /** value [-1..1, def 0] */
   'constant': 'value';
   /** mix [0..1, def 0.5] */

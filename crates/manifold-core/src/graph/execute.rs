@@ -42,6 +42,7 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     io: *const CompiledIo,
     input_offset: usize,
     sub_offset: usize,
+    span_frame: u64,
     frames: usize,
     silence: *const f32,
     silence_len: usize,
@@ -544,12 +545,32 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             | Kernel::MidiNoteSplit(_)
             | Kernel::MidiTranspose(_)
             | Kernel::MidiNoteFilter(_)
-            | Kernel::MidiArpeggiator(_)
             | Kernel::MidiScaleQuantizer(_)
             | Kernel::MidiVelocityMapper(_)
             | Kernel::MidiSwitch(_) => {
                 left.fill(0.0);
                 right.fill(0.0);
+            }
+            Kernel::MidiArpeggiator(arp) => {
+                left.fill(0.0);
+                right.fill(0.0);
+                let trigger = current.sources.get(1).and_then(|s| s.map(|_| source(1, 0)));
+                let select = current.sources.get(2).and_then(|s| s.map(|_| source(2, 0)));
+                let (phase_slot, step_slot) = current.additional_outputs.split_at_mut(1);
+                let (phase_l, phase_r) = phase_slot[0].split_at_mut(max_frames);
+                let (step_l, step_r) = step_slot[0].split_at_mut(max_frames);
+                let emitted = arp.process_control_span(
+                    frames,
+                    span.span_frame,
+                    trigger,
+                    select,
+                    &mut phase_l[..frames],
+                    &mut step_l[..frames],
+                    &mut midi_out.events,
+                );
+                phase_r[..frames].copy_from_slice(&phase_l[..frames]);
+                step_r[..frames].copy_from_slice(&step_l[..frames]);
+                midi_out.count = emitted;
             }
             Kernel::FeedbackZone(zone) => {
                 let from_left = source(0, 0);
@@ -1700,7 +1721,7 @@ impl ExecutionPlan {
             self.route_split_outputs(index, &split_out, 0);
             true
         } else if let Kernel::MidiArpeggiator(effect) = &mut self.nodes[index].kernel {
-            let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+            let mut out = [EventKind::AllNotesOff; crate::midi_arpeggiator::ARP_MAX_OUTPUT_EVENTS];
             let Some(count) = effect.set_parameter(parameter, value, self.frame_clock, &mut out)
             else {
                 return false;
@@ -1803,6 +1824,17 @@ impl ExecutionPlan {
             self.demand_dirty.store(true, Ordering::Relaxed);
         }
         while let Some((index, input_port, event)) = self.midi_stack.pop() {
+            if let Kernel::MidiArpeggiator(effect) = &mut self.nodes[index].kernel {
+                let mut arp_out =
+                    [EventKind::AllNotesOff; crate::midi_arpeggiator::ARP_MAX_OUTPUT_EVENTS];
+                let now = self.frame_clock.saturating_add(offset as u64);
+                let count = effect.handle(event, now, &mut arp_out);
+                if count > 0 {
+                    self.record_midi_effect(index, None, &arp_out[..count], offset);
+                    self.push_midi_children(index, 0, &arp_out[..count]);
+                }
+                continue;
+            }
             let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let mut split_out = SplitEvents::new();
             let now = self.frame_clock.saturating_add(offset as u64);
@@ -1903,6 +1935,17 @@ impl ExecutionPlan {
             return;
         };
         self.demand_dirty.store(true, Ordering::Relaxed);
+        if let Kernel::MidiArpeggiator(effect) = &mut self.nodes[index].kernel {
+            let mut arp_out =
+                [EventKind::AllNotesOff; crate::midi_arpeggiator::ARP_MAX_OUTPUT_EVENTS];
+            let now = self.frame_clock.saturating_add(offset as u64);
+            let count = effect.handle(event, now, &mut arp_out);
+            if count > 0 {
+                self.record_midi_effect(index, None, &arp_out[..count], offset);
+                self.route_midi_outputs(index, &arp_out[..count], offset);
+            }
+            return;
+        }
         let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
         let mut split_out = SplitEvents::new();
         let mut is_split = false;
@@ -2145,11 +2188,12 @@ impl ExecutionPlan {
         self.midi_output_events.clear();
         self.step_bound_morph(frames);
         if self.transport.valid {
+            let now = self.frame_clock;
             for node in &mut self.nodes {
                 if node.active
                     && let Kernel::MidiArpeggiator(arp) = &mut node.kernel
                 {
-                    arp.apply_host_transport(self.transport);
+                    arp.apply_host_transport_at(self.transport, now);
                 }
             }
         }
@@ -2292,11 +2336,12 @@ impl ExecutionPlan {
         self.midi_output_events.clear();
         self.step_bound_morph(frames);
         if self.transport.valid {
+            let now = self.frame_clock;
             for node in &mut self.nodes {
                 if node.active
                     && let Kernel::MidiArpeggiator(arp) = &mut node.kernel
                 {
-                    arp.apply_host_transport(self.transport);
+                    arp.apply_host_transport_at(self.transport, now);
                 }
             }
         }
@@ -2377,7 +2422,7 @@ impl ExecutionPlan {
             if !self.nodes[index].active {
                 continue;
             }
-            let mut out = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
+            let mut out = [EventKind::AllNotesOff; crate::midi_arpeggiator::ARP_MAX_OUTPUT_EVENTS];
             let count = match &mut self.nodes[index].kernel {
                 Kernel::MidiArpeggiator(arp)
                     if arp.next_deadline().is_some_and(|deadline| deadline <= now) =>
@@ -2875,6 +2920,7 @@ impl ExecutionPlan {
         io_input: Option<&'a InputBuffers<'b, 'c, 'd>>,
         input_offset: usize,
         sub_offset: usize,
+        span_frame: u64,
         frames: usize,
         transport_span: TransportSpan,
     ) -> SpanContext<'a, 'b, 'c, 'd> {
@@ -2918,6 +2964,7 @@ impl ExecutionPlan {
                 .map_or(std::ptr::null(), |io| io as *const CompiledIo),
             input_offset,
             sub_offset,
+            span_frame,
             frames,
             silence: self.silence.as_ptr(),
             silence_len: self.silence.len(),
@@ -3009,6 +3056,8 @@ impl ExecutionPlan {
                     io_input,
                     input_offset,
                     sub_offset,
+                    self.frame_clock
+                        .saturating_add(midi_offset.saturating_add(sub_offset) as u64),
                     sub_frames,
                     transport_span,
                 );
@@ -3297,6 +3346,7 @@ impl ExecutionPlan {
                 io_input,
                 input_offset,
                 0,
+                self.frame_clock.saturating_add(midi_offset as u64),
                 frames,
                 transport_span,
             );
