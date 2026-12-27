@@ -1,10 +1,13 @@
 use manifold_blood::abi::BloodLoadError;
+#[cfg(feature = "lowerer")]
 use manifold_blood::lowerer::{LowerConfig, LowerResourceSpec, lower_rust_dsp_to_blood};
 use manifold_blood::pack_loader::BloodPromotionPack;
 use manifold_blood::promotion::DeploymentTarget;
+#[cfg(feature = "lowerer")]
 use manifold_node::{CustomNodeSpec, CustomParamSpec, CustomPortSpec};
 use std::fs;
 
+#[cfg(feature = "lowerer")]
 const MINIMAL_RES_DSP: &str = r#"
 pub struct ResEcho {
     gain: f32,
@@ -47,6 +50,7 @@ impl ResEcho {
 }
 "#;
 
+#[cfg(feature = "lowerer")]
 #[test]
 fn wave5_blood_emits_resource_buffer_export_for_wasm_abi_v1() {
     let spec = CustomNodeSpec {

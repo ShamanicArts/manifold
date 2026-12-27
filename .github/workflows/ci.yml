@@ -223,9 +223,10 @@ jobs:
           URL="https://github.com/free-audio/clap-validator/releases/download/${CLAP_VALIDATOR_VERSION}/clap-validator-${CLAP_VALIDATOR_VERSION}-127-g152b982-ubuntu-22.04.zip"
           curl -fsSL "$URL" -o "$WORK/clap-validator.zip"
           echo "49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90  $WORK/clap-validator.zip" | sha256sum -c -
-          unzip -q "$WORK/clap-validator.zip" -d "$WORK/bin"
-          VALIDATOR="$(find "$WORK/bin" -type f -name 'clap-validator*' | head -n 1)"
-          test -n "$VALIDATOR"
+          mkdir -p "$WORK/bin"
+          unzip -p "$WORK/clap-validator.zip" '*.tar.gz' | tar -xz -C "$WORK/bin"
+          VALIDATOR="$WORK/bin/clap-validator"
+          test -f "$VALIDATOR"
           chmod +x "$VALIDATOR"
           "$VALIDATOR" validate target/clap/Manifold.clap
 
