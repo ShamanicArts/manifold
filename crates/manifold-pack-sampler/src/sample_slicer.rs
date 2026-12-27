@@ -48,6 +48,18 @@ const CHOKE_FADE_MS: f32 = 2.5;
 const GRAIN_WINDOW_MS: f64 = 30.0;
 const BEATS_TRANSIENT_MS: f64 = 28.0;
 
+/// 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2`.
+/// Exact at integer positions (`t == 0.0` returns `y1`), and identical to
+/// linear interpolation on constant or linear ramp signals.
+#[inline]
+fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SliceDef {
     /// Normalized start/end positions in `[0.0, 1.0]`.
@@ -921,16 +933,71 @@ impl SampleSlicer {
     }
 
     #[inline]
-    fn read_linear(pcm: &[f32], max_idx: usize, pos: f64) -> (f32, f32) {
-        let clamped = pos.clamp(0.0, max_idx as f64);
-        let i0 = clamped as usize;
-        let i1 = (i0 + 1).min(max_idx);
-        let frac = (clamped - (i0 as f64)) as f32;
-        let l0 = pcm[i0 * 2];
-        let r0 = pcm[i0 * 2 + 1];
-        let l1 = pcm[i1 * 2];
-        let r1 = pcm[i1 * 2 + 1];
-        (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
+    fn read_cubic_bounded(
+        pcm: &[f32],
+        lo_idx: usize,
+        hi_idx: usize,
+        wrap: bool,
+        pos: f64,
+    ) -> (f32, f32) {
+        let lo = lo_idx.min(hi_idx);
+        let hi = hi_idx.max(lo);
+        if lo == hi {
+            return (pcm[lo * 2], pcm[lo * 2 + 1]);
+        }
+        if wrap {
+            let len = (hi - lo + 1) as i64;
+            let base = lo as i64;
+            let rel = (pos - lo as f64).rem_euclid(len as f64);
+            let center = (rel.floor() as i64).clamp(0, len - 1);
+            let frac = (rel - center as f64).clamp(0.0, 1.0) as f32;
+            let wrap_idx = |offset: i64| -> usize { (base + offset.rem_euclid(len)) as usize };
+            let i0 = wrap_idx(center - 1);
+            let i1 = wrap_idx(center);
+            let i2 = wrap_idx(center + 1);
+            let i3 = wrap_idx(center + 2);
+            return (
+                catmull_rom(pcm[i0 * 2], pcm[i1 * 2], pcm[i2 * 2], pcm[i3 * 2], frac),
+                catmull_rom(
+                    pcm[i0 * 2 + 1],
+                    pcm[i1 * 2 + 1],
+                    pcm[i2 * 2 + 1],
+                    pcm[i3 * 2 + 1],
+                    frac,
+                ),
+            );
+        }
+        let clamped = pos.clamp(lo as f64, hi as f64);
+        let i1 = (clamped as usize).clamp(lo, hi);
+        let i0 = i1.saturating_sub(1).max(lo);
+        let i2 = i1.saturating_add(1).min(hi);
+        let i3 = i1.saturating_add(2).min(hi);
+        let frac = (clamped - (i1 as f64)).clamp(0.0, 1.0) as f32;
+        let extend_left = i1 <= lo;
+        let extend_right = i1.saturating_add(2) > hi;
+        let mut out = [0.0f32; 2];
+        for (channel, sample) in out.iter_mut().enumerate() {
+            let y1 = pcm[i1 * 2 + channel];
+            let y2 = pcm[i2 * 2 + channel];
+            let y0 = if extend_left {
+                2.0 * y1 - y2
+            } else {
+                pcm[i0 * 2 + channel]
+            };
+            let y3 = if extend_right {
+                2.0 * y2 - y1
+            } else {
+                pcm[i3 * 2 + channel]
+            };
+            *sample = catmull_rom(y0, y1, y2, y3, frac);
+        }
+        (out[0], out[1])
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn read_cubic(pcm: &[f32], max_idx: usize, pos: f64) -> (f32, f32) {
+        Self::read_cubic_bounded(pcm, 0, max_idx, false, pos)
     }
 
     /// Bounded zero-allocation WSOLA cross-correlation search: aligns the next grain anchor
@@ -953,6 +1020,8 @@ impl SampleSlicer {
         const TAP_STRIDE: f64 = 6.0;
         let step = (search_frames / f64::from(OFFSETS)).max(2.0);
 
+        let lo_idx = (lo.floor().max(0.0) as usize).min(max_idx);
+        let hi_idx = (hi.floor().max(0.0) as usize).clamp(lo_idx, max_idx);
         for k in -OFFSETS..=OFFSETS {
             let cand = (target + f64::from(k) * step).clamp(lo, hi);
             let mut dot = 0.0f32;
@@ -960,8 +1029,15 @@ impl SampleSlicer {
             let mut eb = 1e-6f32;
             for t in 0..TAPS {
                 let d = dir * (t as f64) * TAP_STRIDE;
-                let (rl, rr) = Self::read_linear(pcm, max_idx, (ref_pos + d).clamp(lo, hi));
-                let (cl, cr) = Self::read_linear(pcm, max_idx, (cand + d).clamp(lo, hi));
+                let (rl, rr) = Self::read_cubic_bounded(
+                    pcm,
+                    lo_idx,
+                    hi_idx,
+                    false,
+                    (ref_pos + d).clamp(lo, hi),
+                );
+                let (cl, cr) =
+                    Self::read_cubic_bounded(pcm, lo_idx, hi_idx, false, (cand + d).clamp(lo, hi));
                 let r_m = (rl + rr) * 0.5;
                 let c_m = (cl + cr) * 0.5;
                 dot += r_m * c_m;
@@ -1119,16 +1195,30 @@ impl SampleSlicer {
                 let pos_a = (voice.grain_anchor_a + dir * ph_a * mode_grain_len).clamp(lo, hi);
                 let pos_b = (voice.grain_anchor_b + dir * ph_b * mode_grain_len).clamp(lo, hi);
 
+                let lo_idx = (lo.floor().max(0.0) as usize).min(max_idx);
+                let hi_idx = (hi.floor().max(0.0) as usize).clamp(lo_idx, max_idx);
                 let (la, ra, lb, rb) = if mode == STRETCH_MODE_TEXTURE {
                     let st_off = dir * (0.0045 * f64::from(sr));
-                    let (la, _) = Self::read_linear(pcm, max_idx, pos_a);
-                    let (_, ra) = Self::read_linear(pcm, max_idx, (pos_a + st_off).clamp(lo, hi));
-                    let (lb, _) = Self::read_linear(pcm, max_idx, pos_b);
-                    let (_, rb) = Self::read_linear(pcm, max_idx, (pos_b - st_off).clamp(lo, hi));
+                    let (la, _) = Self::read_cubic_bounded(pcm, lo_idx, hi_idx, false, pos_a);
+                    let (_, ra) = Self::read_cubic_bounded(
+                        pcm,
+                        lo_idx,
+                        hi_idx,
+                        false,
+                        (pos_a + st_off).clamp(lo, hi),
+                    );
+                    let (lb, _) = Self::read_cubic_bounded(pcm, lo_idx, hi_idx, false, pos_b);
+                    let (_, rb) = Self::read_cubic_bounded(
+                        pcm,
+                        lo_idx,
+                        hi_idx,
+                        false,
+                        (pos_b - st_off).clamp(lo, hi),
+                    );
                     (la, ra, lb, rb)
                 } else {
-                    let (la, ra) = Self::read_linear(pcm, max_idx, pos_a);
-                    let (lb, rb) = Self::read_linear(pcm, max_idx, pos_b);
+                    let (la, ra) = Self::read_cubic_bounded(pcm, lo_idx, hi_idx, false, pos_a);
+                    let (lb, rb) = Self::read_cubic_bounded(pcm, lo_idx, hi_idx, false, pos_b);
                     (la, ra, lb, rb)
                 };
 
@@ -1193,18 +1283,19 @@ impl SampleSlicer {
                     voice.grain_anchor_b = voice.position;
                     voice.grain_phase = 0.0;
                 }
-                // Keep fractional reads of the last interval within the
-                // sounding slice. Release tails and scratch may cross cuts.
-                let pos = if !self.scratch_engage
+                // Keep fractional cubic taps strictly inside the sounding slice
+                // so adjacent slices never leak across cuts. Release tails and
+                // scratch retain whole-buffer access.
+                if !self.scratch_engage
                     && matches!(voice.stage, VoiceStage::Attack | VoiceStage::Play)
                 {
-                    voice
-                        .position
-                        .clamp(voice.start_frame, voice.end_frame - 1.0)
+                    let lo_idx = (voice.start_frame.floor().max(0.0) as usize).min(max_idx);
+                    let hi_idx = ((voice.end_frame - 1.0).floor().max(voice.start_frame) as usize)
+                        .clamp(lo_idx, max_idx);
+                    Self::read_cubic_bounded(pcm, lo_idx, hi_idx, self.loop_slice, voice.position)
                 } else {
-                    voice.position
-                };
-                Self::read_linear(pcm, max_idx, pos)
+                    Self::read_cubic_bounded(pcm, 0, max_idx, false, voice.position)
+                }
             };
             voice.samples_played = voice.samples_played.saturating_add(1);
 
@@ -1653,6 +1744,143 @@ mod tests {
             tail_peak > 0.2 && slicer.meter(2).unwrap_or(0.0) == 1.0,
             "loopSlice=1 on [0,1] slice died instead of looping: tail_peak={tail_peak} active={:?}",
             slicer.meter(2)
+        );
+    }
+    #[test]
+    fn cubic_hermite_is_exact_at_integers_and_on_linear_ramps() {
+        let frames = 64usize;
+        let max_idx = frames - 1;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = i as f32 * 0.5;
+            pcm.push(v);
+            pcm.push(-v);
+        }
+        for i in 0..frames {
+            let (l, r) = SampleSlicer::read_cubic(&pcm, max_idx, i as f64);
+            assert_eq!(l, i as f32 * 0.5);
+            assert_eq!(r, -(i as f32 * 0.5));
+        }
+        for step in 0..300 {
+            let pos = step as f64 * 0.21;
+            let expected = pos.clamp(0.0, max_idx as f64) as f32 * 0.5;
+            let (l, r) = SampleSlicer::read_cubic(&pcm, max_idx, pos);
+            assert!(
+                (l - expected).abs() < 1e-4 && (r + expected).abs() < 1e-4,
+                "pos={pos}: got ({l}, {r}), expected ({expected}, {})",
+                -expected
+            );
+        }
+    }
+
+    #[test]
+    fn cubic_hermite_handles_one_and_two_sample_buffers_safely() {
+        let one = [0.5_f32, -0.25];
+        for pos in [-2.0, 0.0, 0.25, 0.5, 1.0, 2.0] {
+            let (l, r) = SampleSlicer::read_cubic(&one, 0, pos);
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert_eq!(SampleSlicer::read_cubic(&one, 0, 0.0), (0.5, -0.25));
+
+        let two = [0.25_f32, -0.25, 0.75, -0.75];
+        for pos in [-1.0, 0.0, 0.5, 1.0, 1.25, 2.0] {
+            let (l, r) = SampleSlicer::read_cubic(&two, 1, pos);
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert_eq!(SampleSlicer::read_cubic(&two, 1, 0.0), (0.25, -0.25));
+        assert_eq!(SampleSlicer::read_cubic(&two, 1, 1.0), (0.75, -0.75));
+    }
+
+    #[test]
+    fn cubic_hermite_beats_linear_on_fractional_high_frequency_sine() {
+        let frames = 1024usize;
+        let max_idx = frames - 1;
+        let freq = 0.17_f32;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (std::f32::consts::TAU * freq * i as f32).sin();
+            pcm.push(v);
+            pcm.push(v);
+        }
+        let mut cubic_sq = 0.0_f64;
+        let mut linear_sq = 0.0_f64;
+        let mut count = 0usize;
+        let mut pos = 4.0_f64;
+        while pos < (frames - 5) as f64 {
+            let frac = (pos - pos.floor()) as f32;
+            let i0 = pos.floor() as usize;
+            let expected = (std::f32::consts::TAU * freq * pos as f32).sin();
+            let (cubic, _) = SampleSlicer::read_cubic(&pcm, max_idx, pos);
+            let linear = pcm[i0 * 2] * (1.0 - frac) + pcm[(i0 + 1) * 2] * frac;
+            cubic_sq += f64::from((cubic - expected).powi(2));
+            linear_sq += f64::from((linear - expected).powi(2));
+            count += 1;
+            pos += 0.37;
+        }
+        let cubic_rms = (cubic_sq / count as f64).sqrt();
+        let linear_rms = (linear_sq / count as f64).sqrt();
+        assert!(linear_rms > 1e-3);
+        assert!(
+            cubic_rms < linear_rms * 0.5,
+            "cubic RMS {cubic_rms} should be significantly below linear RMS {linear_rms}"
+        );
+    }
+
+    #[test]
+    fn cubic_hermite_slice_playback_never_leaks_across_adjacent_slice_boundary() {
+        let frames = 256usize;
+        let cut = 128usize;
+        let mut pcm = vec![0.0_f32; frames * 2];
+        // Slice 0 (frames 0..128) is pure silence; slice 1 starts with a full-scale transient.
+        for i in cut..frames {
+            pcm[i * 2] = 1.0;
+            pcm[i * 2 + 1] = -1.0;
+        }
+        let mut slicer = SampleSlicer::new(48_000.0);
+        assert!(slicer.load_stereo(pcm, 48_000.0));
+        assert!(slicer.set_equal_slices(2));
+        assert!(slicer.set_parameter(PARAM_SPEED, 0.73));
+        assert!(slicer.set_parameter(PARAM_ATTACK_MS, 0.0));
+
+        // 1. One-shot active playback right up to the slice cut (before release tail crosses cut).
+        slicer.event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        let mut max_abs = 0.0_f32;
+        let mut active_samples = 0usize;
+        while matches!(
+            slicer.voices[0].stage,
+            VoiceStage::Attack | VoiceStage::Play
+        ) {
+            let [l, r] = slicer.process_sample(None);
+            max_abs = max_abs.max(l.abs()).max(r.abs());
+            active_samples += 1;
+            assert!(active_samples < 400);
+        }
+        assert!(active_samples >= 170);
+        assert_eq!(
+            max_abs, 0.0,
+            "silent slice 0 leaked audio from slice 1 transient during active playback: max_abs={max_abs}"
+        );
+
+        // 2. Looping slice 0 across multiple cycles at fractional speed must stay strictly silent.
+        slicer.reset();
+        assert!(slicer.set_parameter(PARAM_LOOP_SLICE, 1.0));
+        slicer.event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        let mut loop_max = 0.0_f32;
+        for _ in 0..400 {
+            let [l, r] = slicer.process_sample(None);
+            loop_max = loop_max.max(l.abs()).max(r.abs());
+        }
+        assert_eq!(
+            loop_max, 0.0,
+            "looping silent slice 0 leaked audio from slice 1 transient: loop_max={loop_max}"
         );
     }
 }

@@ -369,6 +369,9 @@ impl Filter {
             self.cutoff += (requested_cutoff - self.cutoff) * self.cutoff_smoothing;
             self.resonance += (self.target_resonance - self.resonance) * self.resonance_smoothing;
             self.drive += (self.target_drive - self.drive) * self.drive_smoothing;
+            self.cutoff = manifold_node::dsp_math::flush_denormal(self.cutoff);
+            self.resonance = manifold_node::dsp_math::flush_denormal(self.resonance);
+            self.drive = manifold_node::dsp_math::flush_denormal(self.drive);
 
             let cutoff = self.cutoff.clamp(20.0, max_cutoff);
             let resonance = self.resonance.clamp(0.06, 1.0);
@@ -460,12 +463,8 @@ impl Filter {
             return dry;
         }
         // Avoid subnormal state values in long silent tails.
-        if state.ic1eq.abs() < 1e-20 {
-            state.ic1eq = 0.0;
-        }
-        if state.ic2eq.abs() < 1e-20 {
-            state.ic2eq = 0.0;
-        }
+        state.ic1eq = manifold_node::dsp_math::flush_denormal(state.ic1eq);
+        state.ic2eq = manifold_node::dsp_math::flush_denormal(state.ic2eq);
         let result = match self.mode {
             FilterMode::Lowpass => v2,
             FilterMode::Bandpass => v1,
@@ -637,6 +636,38 @@ mod tests {
             max_tail_err < 1e-4,
             "SVF failed to recover after non-finite CV (max_tail_err={max_tail_err})"
         );
+    }
+
+    #[test]
+    fn svf_impulse_tail_flushes_to_exact_zero_without_subnormals() {
+        let mut filter = Filter::new(48_000.0);
+        filter.set_parameter(1, 1200.0);
+        filter.set_parameter(2, 0.85);
+        filter.settle();
+
+        let mut impulse = vec![0.0_f32; 256];
+        impulse[0] = 1.0;
+        let mut left = vec![0.0_f32; 256];
+        let mut right = vec![0.0_f32; 256];
+        filter.process_planar([&impulse, &impulse], [&mut left, &mut right]);
+
+        let silence = vec![0.0_f32; 256];
+        for _ in 0..256 {
+            filter.process_planar([&silence, &silence], [&mut left, &mut right]);
+            assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+        }
+
+        for state in &filter.state {
+            assert!(
+                !state.ic1eq.is_subnormal() && !state.ic2eq.is_subnormal(),
+                "SVF state must never retain subnormals: ic1eq={} ic2eq={}",
+                state.ic1eq,
+                state.ic2eq
+            );
+            assert_eq!(state.ic1eq, 0.0);
+            assert_eq!(state.ic2eq, 0.0);
+        }
+        assert!(left.iter().chain(&right).all(|&sample| sample == 0.0));
     }
 
     #[test]

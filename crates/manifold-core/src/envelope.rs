@@ -1,6 +1,8 @@
 //! Patchable stereo ADSR. Time curves follow the legacy scalar node; an early
 //! gate-off releases from the current level instead of waiting for sustain.
 
+use manifold_node::dsp_math::flush_denormal;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Off,
@@ -15,6 +17,8 @@ pub struct AdsrEnvelope {
     attack: f32,
     decay: f32,
     sustain: f32,
+    sustain_level: f32,
+    sustain_smoothing: f32,
     release: f32,
     gate: bool,
     trigger: f32,
@@ -36,6 +40,7 @@ impl AdsrEnvelope {
         self.stage = old.stage;
         self.level = old.level;
         self.start_level = old.start_level;
+        self.sustain_level = old.sustain_level;
         self.stage_time = old.stage_time;
         self.gate = old.gate;
         self.set_gate(requested_gate);
@@ -48,6 +53,7 @@ impl AdsrEnvelope {
         self.stage = Stage::Attack;
         self.stage_time = 0.0;
         self.start_level = self.level;
+        self.sustain_level = self.sustain;
     }
     pub fn reset(&mut self) {
         self.gate = false;
@@ -58,6 +64,7 @@ impl AdsrEnvelope {
         self.stage = if self.gate { Stage::Attack } else { Stage::Off };
         self.level = 0.0;
         self.start_level = 0.0;
+        self.sustain_level = self.sustain;
         self.stage_time = 0.0;
     }
 
@@ -86,11 +93,14 @@ impl AdsrEnvelope {
     }
 
     pub fn new(sample_rate: f32) -> Self {
+        let sustain_smoothing = (1.0 - (-1.0_f64 / (0.004 * f64::from(sample_rate))).exp()) as f32;
         Self {
             dt: 1.0 / sample_rate,
             attack: 0.05,
             decay: 0.2,
             sustain: 0.7,
+            sustain_level: 0.7,
+            sustain_smoothing: sustain_smoothing.clamp(0.0001, 1.0),
             release: 0.4,
             gate: false,
             trigger: 0.0,
@@ -128,6 +138,7 @@ impl AdsrEnvelope {
             self.stage = Stage::Attack;
             self.stage_time = 0.0;
             self.start_level = self.level;
+            self.sustain_level = self.sustain;
         } else if !gate && self.gate && matches!(self.stage, Stage::Attack | Stage::Decay) {
             self.stage = Stage::Release;
             self.stage_time = 0.0;
@@ -145,6 +156,7 @@ impl AdsrEnvelope {
                 let progress = self.stage_time as f32 / self.attack;
                 if progress >= 1.0 {
                     self.level = 1.0;
+                    self.sustain_level = self.sustain;
                     self.stage = Stage::Decay;
                     self.stage_time = 0.0;
                 } else {
@@ -152,16 +164,20 @@ impl AdsrEnvelope {
                 }
             }
             Stage::Decay => {
+                self.sustain_level += (self.sustain - self.sustain_level) * self.sustain_smoothing;
+                self.sustain_level = flush_denormal(self.sustain_level);
                 let progress = self.stage_time as f32 / self.decay;
                 if progress >= 1.0 {
-                    self.level = self.sustain;
+                    self.level = self.sustain_level;
                     self.stage = Stage::Sustain;
                 } else {
-                    self.level = 1.0 - (1.0 - self.sustain) * progress;
+                    self.level = 1.0 - (1.0 - self.sustain_level) * progress;
                 }
             }
             Stage::Sustain => {
-                self.level = self.sustain;
+                self.sustain_level += (self.sustain - self.sustain_level) * self.sustain_smoothing;
+                self.sustain_level = flush_denormal(self.sustain_level);
+                self.level = self.sustain_level;
                 if !self.gate {
                     self.stage = Stage::Release;
                     self.stage_time = 0.0;
@@ -178,6 +194,8 @@ impl AdsrEnvelope {
                 }
             }
         }
+        self.level = flush_denormal(self.level);
+        self.start_level = flush_denormal(self.start_level);
         self.stage_time += self.dt as f64;
         self.level
     }
@@ -261,6 +279,43 @@ mod tests {
     }
 
     #[test]
+    fn sustain_change_during_sustain_glides_without_single_sample_step() {
+        let mut envelope = AdsrEnvelope::new(1_000.0);
+        envelope.set_parameter(0, 0.01);
+        envelope.set_parameter(1, 0.01);
+        envelope.set_gate(true);
+        for _ in 0..30 {
+            envelope.process_sample();
+        }
+        let before = envelope.process_sample();
+        assert!(
+            (before - 0.7).abs() < 1e-6,
+            "should be at sustain: {before}"
+        );
+
+        assert!(envelope.set_parameter(2, 0.2));
+        let mut previous = before;
+        let mut max_step = 0.0_f32;
+        for _ in 0..200 {
+            let value = envelope.process_sample();
+            assert!(
+                value <= previous + 1e-6,
+                "sustain glide should be monotonic"
+            );
+            max_step = max_step.max((value - previous).abs());
+            previous = value;
+        }
+        assert!(
+            max_step < 0.2,
+            "live sustain change must glide, not jump (max_step={max_step})"
+        );
+        assert!(
+            (previous - 0.2).abs() < 1e-3,
+            "envelope should settle on new sustain, got {previous}"
+        );
+    }
+
+    #[test]
     fn retrigger_during_release_starts_at_current_level() {
         let mut envelope = AdsrEnvelope::new(1_000.0);
         envelope.set_parameter(0, 0.01);
@@ -277,5 +332,38 @@ mod tests {
         let before = envelope.level;
         envelope.set_gate(true);
         assert!((envelope.process_sample() - before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sustain_change_late_in_decay_glides_smoothly_into_sustain() {
+        let mut envelope = AdsrEnvelope::new(1_000.0);
+        envelope.set_parameter(0, 0.01);
+        envelope.set_parameter(1, 0.05);
+        envelope.set_parameter(2, 0.8);
+        envelope.set_gate(true);
+        // Complete attack (10ms) and advance 45ms into the 50ms decay.
+        for _ in 0..55 {
+            envelope.process_sample();
+        }
+        assert_eq!(envelope.stage, Stage::Decay);
+        let before = envelope.level();
+
+        // Drop sustain sharply near the end of Decay; level must glide without stepping.
+        assert!(envelope.set_parameter(2, 0.1));
+        let mut previous = before;
+        let mut max_step = 0.0_f32;
+        for _ in 0..100 {
+            let value = envelope.process_sample();
+            max_step = max_step.max((value - previous).abs());
+            previous = value;
+        }
+        assert!(
+            max_step < 0.2,
+            "late-decay sustain change stepped abruptly: max_step={max_step}"
+        );
+        assert!(
+            (previous - 0.1).abs() < 1e-3,
+            "envelope should settle smoothly on new sustain, got {previous}"
+        );
     }
 }

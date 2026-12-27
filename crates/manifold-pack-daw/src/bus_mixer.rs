@@ -166,6 +166,13 @@ impl BusMixer {
             sq_r += mr * mr;
         }
 
+        // Flush decaying gain/pan smoothers at the block boundary for wasm32.
+        for k in 0..NUM_BUSES {
+            self.cur_gains[k] = manifold_node::dsp_math::flush_denormal(self.cur_gains[k]);
+            self.cur_pans[k] = manifold_node::dsp_math::flush_denormal(self.cur_pans[k]);
+        }
+        self.cur_master = manifold_node::dsp_math::flush_denormal(self.cur_master);
+
         let inv_n = 1.0 / (frames.max(1) as f32);
         self.peak_l = pk_l;
         self.peak_r = pk_r;

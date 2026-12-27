@@ -1,6 +1,8 @@
 //! Triggerable percussive Attack/Decay envelope with shaped curve and optional loop.
 //! Outputs both VCA-modulated stereo audio and a 0–1 control level.
 
+use manifold_node::dsp_math::flush_denormal;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Idle,
@@ -126,6 +128,8 @@ impl AdEnvelope {
                 }
             }
         }
+        self.level = flush_denormal(self.level);
+        self.start_level = flush_denormal(self.start_level);
         self.level
     }
 }

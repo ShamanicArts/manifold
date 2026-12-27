@@ -114,6 +114,17 @@ impl Biquad2 {
         self.z2 = [0.0; 2];
     }
 
+    fn flush_denormals(&mut self) {
+        for ch in 0..2 {
+            if self.z1[ch].abs() < 1.0e-30 {
+                self.z1[ch] = 0.0;
+            }
+            if self.z2[ch].abs() < 1.0e-30 {
+                self.z2[ch] = 0.0;
+            }
+        }
+    }
+
     #[inline]
     fn process(&mut self, ch: usize, x: f64) -> f64 {
         let y = self.b0 * x + self.z1[ch];
@@ -431,6 +442,10 @@ impl LoudnessMeter {
                 }
             }
         }
+
+        // Flush K-weighting IIR state at the block boundary for wasm32 silent tails.
+        self.stage1.flush_denormals();
+        self.stage2.flush_denormals();
 
         self.peak_l = pk_l;
         self.peak_r = pk_r;

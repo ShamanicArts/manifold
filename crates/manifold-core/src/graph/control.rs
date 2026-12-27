@@ -488,6 +488,9 @@ impl ExecutionPlan {
                 (Kernel::RingModulator(next), Some(Kernel::RingModulator(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
                 }
+                (Kernel::AudioFm(next), Some(Kernel::AudioFm(old))) => {
+                    transferred += usize::from(next.transfer_processing_state_from(old));
+                }
                 (Kernel::Crossfader(next), Some(Kernel::Crossfader(old))) => {
                     next.current = old.current;
                     transferred += 1;

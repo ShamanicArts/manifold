@@ -14,7 +14,9 @@ pub struct FftSpectrum {
     imag: [f32; FFT_SIZE],
     twiddle_real: [f32; FFT_SIZE / 2],
     twiddle_imag: [f32; FFT_SIZE / 2],
-    bin_band: [u8; FFT_SIZE / 2 + 1],
+    band_bin_lo: [u16; FFT_BANDS],
+    band_bin_hi: [u16; FFT_BANDS],
+    band_bin_frac: [f32; FFT_BANDS],
     bands: [f32; FFT_BANDS],
     peak_hz: f32,
     window_sum: f32,
@@ -34,16 +36,29 @@ impl FftSpectrum {
         let twiddle_imag = std::array::from_fn(|index| {
             -(std::f32::consts::TAU * index as f32 / FFT_SIZE as f32).sin()
         });
-        let log_span = (sample_rate * 0.5 / 20.0).ln();
-        let bin_band = std::array::from_fn(|bin| {
-            if bin == 0 {
-                return 0;
+        let sr = sample_rate.max(40.1);
+        let log_ratio = (sr * 0.5 / 20.0).max(1.01);
+        let bin_hz_scale = FFT_SIZE as f32 / sr;
+        let mut band_bin_lo = [1u16; FFT_BANDS];
+        let mut band_bin_hi = [1u16; FFT_BANDS];
+        let mut band_bin_frac = [-1.0f32; FFT_BANDS];
+        for band in 0..FFT_BANDS {
+            let f_lo = 20.0 * log_ratio.powf(band as f32 / FFT_BANDS as f32);
+            let f_hi = 20.0 * log_ratio.powf((band + 1) as f32 / FFT_BANDS as f32);
+            let lo = (f_lo * bin_hz_scale).ceil() as usize;
+            let hi = (f_hi * bin_hz_scale).floor() as usize;
+            if lo <= hi {
+                band_bin_lo[band] = lo.clamp(1, FFT_SIZE / 2) as u16;
+                band_bin_hi[band] = hi.clamp(1, FFT_SIZE / 2) as u16;
+            } else {
+                let f_mid = (f_lo * f_hi).sqrt();
+                let bin_f = f_mid * bin_hz_scale;
+                let base = bin_f.floor();
+                band_bin_lo[band] = (base as usize).clamp(1, FFT_SIZE / 2) as u16;
+                band_bin_hi[band] = (bin_f.ceil() as usize).clamp(1, FFT_SIZE / 2) as u16;
+                band_bin_frac[band] = (bin_f - base).clamp(0.0, 1.0);
             }
-            let hz = bin as f32 * sample_rate / FFT_SIZE as f32;
-            ((hz / 20.0).ln() / log_span * FFT_BANDS as f32)
-                .floor()
-                .clamp(0.0, (FFT_BANDS - 1) as f32) as u8
-        });
+        }
         Self {
             sample_rate,
             smoothing: smoothing.clamp(0.0, 0.99),
@@ -54,7 +69,9 @@ impl FftSpectrum {
             imag: [0.0; FFT_SIZE],
             twiddle_real,
             twiddle_imag,
-            bin_band,
+            band_bin_lo,
+            band_bin_hi,
+            band_bin_frac,
             bands: [0.0; FFT_BANDS],
             peak_hz: 0.0,
             window_sum: window.iter().sum(),
@@ -168,17 +185,42 @@ impl FftSpectrum {
             let real = self.real[bin] * scale;
             let imag = self.imag[bin] * scale;
             let power = real * real + imag * imag;
-            let band = self.bin_band[bin] as usize;
-            band_power[band] = band_power[band].max(power);
             if power > peak_power {
                 peak_power = power;
                 peak_bin = bin;
             }
         }
+        for band in 0..FFT_BANDS {
+            let lo = self.band_bin_lo[band] as usize;
+            let hi = self.band_bin_hi[band] as usize;
+            let frac = self.band_bin_frac[band];
+            let mut power = 0.0f32;
+            if frac >= 0.0 {
+                let lo_real = self.real[lo] * scale;
+                let lo_imag = self.imag[lo] * scale;
+                let lo_power = lo_real * lo_real + lo_imag * lo_imag;
+                let hi_real = self.real[hi] * scale;
+                let hi_imag = self.imag[hi] * scale;
+                let hi_power = hi_real * hi_real + hi_imag * hi_imag;
+                power = lo_power + (hi_power - lo_power) * frac;
+            } else {
+                for bin in lo..=hi {
+                    let real = self.real[bin] * scale;
+                    let imag = self.imag[bin] * scale;
+                    let bin_power = real * real + imag * imag;
+                    if bin_power > power {
+                        power = bin_power;
+                    }
+                }
+            }
+            band_power[band] = power;
+        }
         for (band, power) in band_power.into_iter().enumerate() {
             let db = 10.0 * power.max(1e-12).log10();
             let level = ((db - self.floor_db) / -self.floor_db).clamp(0.0, 1.0);
-            self.bands[band] = self.bands[band] * self.smoothing + level * (1.0 - self.smoothing);
+            self.bands[band] = manifold_node::dsp_math::flush_denormal(
+                self.bands[band] * self.smoothing + level * (1.0 - self.smoothing),
+            );
         }
         if peak_power < 1e-10 {
             self.peak_hz = 0.0;
@@ -239,6 +281,59 @@ mod tests {
         assert!((analyzer.meter(FFT_BANDS).unwrap() - 440.0).abs() < 5.0);
         assert!((0..FFT_BANDS).any(|band| analyzer.meter(band).unwrap() > 0.7));
         assert!(analyzer.meter(FFT_BANDS + 1).is_none());
+    }
+
+    #[test]
+    fn sub_bass_tone_lights_low_end_bands_and_peaks_near_expected_band() {
+        let sr = 48_000.0;
+        let render = |hz: f32| -> FftSpectrum {
+            let mut analyzer = FftSpectrum::new(sr, 0.0, -72.0);
+            let signal: Vec<_> = (0..4096)
+                .map(|frame| 0.5 * (std::f32::consts::TAU * hz * frame as f32 / sr).sin())
+                .collect();
+            analyzer.process_planar(
+                [&signal, &signal],
+                [&mut vec![0.0; signal.len()], &mut vec![0.0; signal.len()]],
+            );
+            analyzer
+        };
+        let peakiest_band = |analyzer: &FftSpectrum| -> usize {
+            let mut peak_band = 0;
+            let mut peak_level = 0.0f32;
+            for band in 0..FFT_BANDS {
+                let level = analyzer.meter(band).unwrap();
+                if level > peak_level {
+                    peak_level = level;
+                    peak_band = band;
+                }
+            }
+            peak_band
+        };
+        let log_ratio = (sr * 0.5) / 20.0;
+
+        // 30 Hz sub-bass: bands 0..4 used to be dead or piled into bin 1/2 only.
+        let low = render(30.0);
+        let low_expected =
+            ((30.0f32 / 20.0).ln() / log_ratio.ln() * FFT_BANDS as f32).floor() as usize;
+        for band in 0..5 {
+            let level = low.meter(band).unwrap();
+            assert!(
+                level > 0.05,
+                "30 Hz sub-bass left band {band} dead: level={level}"
+            );
+        }
+        let low_peak = peakiest_band(&low);
+        assert!(
+            (low_peak as isize - low_expected as isize).abs() <= 1,
+            "30 Hz sub-bass peaked at band {low_peak}, expected near band {low_expected}"
+        );
+
+        // 1 kHz mid tone stays accurately placed in the log bands.
+        let mid = render(1000.0);
+        let mid_expected =
+            ((1000.0f32 / 20.0).ln() / log_ratio.ln() * FFT_BANDS as f32).floor() as usize;
+        assert_eq!(peakiest_band(&mid), mid_expected);
+        assert!(mid.meter(mid_expected).unwrap() > 0.9);
     }
 
     #[test]

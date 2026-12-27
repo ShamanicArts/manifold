@@ -52,6 +52,13 @@ impl StereoBiquad {
         self.zr2 = 0.0;
     }
 
+    fn flush_denormals(&mut self) {
+        self.zl1 = manifold_node::dsp_math::flush_denormal(self.zl1);
+        self.zl2 = manifold_node::dsp_math::flush_denormal(self.zl2);
+        self.zr1 = manifold_node::dsp_math::flush_denormal(self.zr1);
+        self.zr2 = manifold_node::dsp_math::flush_denormal(self.zr2);
+    }
+
     fn set_hpf(&mut self, sr: f32, freq: f32) {
         if freq <= 21.0 {
             self.b0 = 1.0;
@@ -355,10 +362,11 @@ impl ChannelStrip {
             let pre_l = l;
             let pre_r = r;
 
-            // Constant-power pan (0.0 -> 0.7071 * sqrt(2) = 1.0 unity at center!)
+            // Stereo balance pan: unity at center, equal-power attenuation toward
+            // the opposite channel, and never above 0 dB at hard L/R.
             let angle = (self.cur_pan + 1.0) * 0.5 * FRAC_PI_2;
-            let pan_l = angle.cos() * SQRT_2;
-            let pan_r = angle.sin() * SQRT_2;
+            let pan_l = (angle.cos() * SQRT_2).clamp(0.0, 1.0);
+            let pan_r = (angle.sin() * SQRT_2).clamp(0.0, 1.0);
             let fader_g = self.cur_fader * self.cur_mute_gain;
 
             let post_l = l * pan_l * fader_g;
@@ -387,6 +395,19 @@ impl ChannelStrip {
             sq_r += post_r * post_r;
         }
 
+        // Flush decaying filter and smoother state at the block boundary so
+        // wasm32 silent tails cannot fall into subnormal arithmetic.
+        self.hpf.flush_denormals();
+        self.low_eq.flush_denormals();
+        self.mid_eq.flush_denormals();
+        self.high_eq.flush_denormals();
+        self.cur_trim = manifold_node::dsp_math::flush_denormal(self.cur_trim);
+        self.cur_fader = manifold_node::dsp_math::flush_denormal(self.cur_fader);
+        self.cur_mute_gain = manifold_node::dsp_math::flush_denormal(self.cur_mute_gain);
+        self.cur_pan = manifold_node::dsp_math::flush_denormal(self.cur_pan);
+        self.cur_aux_a = manifold_node::dsp_math::flush_denormal(self.cur_aux_a);
+        self.cur_aux_b = manifold_node::dsp_math::flush_denormal(self.cur_aux_b);
+
         let inv_n = 1.0 / (frames.max(1) as f32);
         self.meter_peak_l = pk_l;
         self.meter_peak_r = pk_r;
@@ -395,5 +416,87 @@ impl ChannelStrip {
         if pk_l > 1.0 || pk_r > 1.0 {
             self.meter_clipped = 1.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn max_abs(samples: &[f32]) -> f32 {
+        samples
+            .iter()
+            .fold(0.0_f32, |peak, value| peak.max(value.abs()))
+    }
+
+    #[test]
+    fn pan_is_unity_at_center_and_never_boosts_hard_pans() {
+        for (pan, expected_l, expected_r) in [(0.0, 1.0, 1.0), (-1.0, 1.0, 0.0), (1.0, 0.0, 1.0)] {
+            let mut strip = ChannelStrip::new(48_000.0);
+            assert!(strip.set_parameter(PARAM_PAN, pan));
+            strip.reset();
+            let input = [vec![0.5_f32; 256], vec![0.5_f32; 256]];
+            let mut left = vec![0.0_f32; 256];
+            let mut right = vec![0.0_f32; 256];
+            strip.process_planar([&input[0], &input[1]], [&mut left, &mut right], None, None);
+            // Input is 0.5, so unity pan gain gives 0.5 and 0 dB hard pan never exceeds it.
+            assert!(
+                (max_abs(&left) - 0.5 * expected_l).abs() < 1e-4,
+                "pan {pan} left peak {} expected {}",
+                max_abs(&left),
+                0.5 * expected_l
+            );
+            assert!(
+                (max_abs(&right) - 0.5 * expected_r).abs() < 1e-4,
+                "pan {pan} right peak {} expected {}",
+                max_abs(&right),
+                0.5 * expected_r
+            );
+            assert!(max_abs(&left) <= 0.5001);
+            assert!(max_abs(&right) <= 0.5001);
+        }
+    }
+
+    #[test]
+    fn biquad_and_smoother_states_flush_to_zero_after_silence() {
+        let mut strip = ChannelStrip::new(48_000.0);
+        assert!(strip.set_parameter(PARAM_HPF_HZ, 500.0));
+        assert!(strip.set_parameter(PARAM_LOW_GAIN_DB, 6.0));
+        assert!(strip.set_parameter(PARAM_MID_GAIN_DB, -6.0));
+        assert!(strip.set_parameter(PARAM_HIGH_GAIN_DB, 6.0));
+        assert!(strip.set_parameter(PARAM_MUTE, 1.0));
+        strip.reset();
+        // Drive the filters, then inject subnormal residue directly into every
+        // biquad state and smoother before one silent block.
+        strip.hpf.zl1 = 1.0e-25;
+        strip.hpf.zl2 = -1.0e-25;
+        strip.hpf.zr1 = 1.0e-25;
+        strip.hpf.zr2 = -1.0e-25;
+        strip.low_eq.zl1 = 1.0e-25;
+        strip.low_eq.zl2 = -1.0e-25;
+        strip.low_eq.zr1 = 1.0e-25;
+        strip.low_eq.zr2 = -1.0e-25;
+        strip.mid_eq.zl1 = 1.0e-25;
+        strip.mid_eq.zl2 = -1.0e-25;
+        strip.mid_eq.zr1 = 1.0e-25;
+        strip.mid_eq.zr2 = -1.0e-25;
+        strip.high_eq.zl1 = 1.0e-25;
+        strip.high_eq.zl2 = -1.0e-25;
+        strip.high_eq.zr1 = 1.0e-25;
+        strip.high_eq.zr2 = -1.0e-25;
+        strip.cur_mute_gain = 1.0e-25;
+        let input = [[0.0_f32; 64], [0.0_f32; 64]];
+        let mut left = [0.0_f32; 64];
+        let mut right = [0.0_f32; 64];
+        strip.process_planar([&input[0], &input[1]], [&mut left, &mut right], None, None);
+        for filter in [&strip.hpf, &strip.low_eq, &strip.mid_eq, &strip.high_eq] {
+            assert_eq!(filter.zl1, 0.0);
+            assert_eq!(filter.zl2, 0.0);
+            assert_eq!(filter.zr1, 0.0);
+            assert_eq!(filter.zr2, 0.0);
+        }
+        assert_eq!(strip.cur_mute_gain, 0.0);
+        assert!(left.iter().all(|sample| *sample == 0.0));
+        assert!(right.iter().all(|sample| *sample == 0.0));
     }
 }

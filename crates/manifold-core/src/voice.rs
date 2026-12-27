@@ -1,6 +1,7 @@
 //! A compact polyphonic voice baseline with explicit event and envelope state.
 
 use crate::events::EventKind;
+use manifold_node::dsp_math::flush_denormal;
 use std::f64::consts::TAU;
 
 const MAX_VOICES: usize = 16;
@@ -416,7 +417,9 @@ impl VoiceSynth {
             }
             let pressure_gain = 1.0 + 0.35 * voice.note_pressure;
             let raw = wave * voice.velocity * voice.level * voice.note_gain * pressure_gain;
-            voice.last_raw = raw;
+            voice.level = flush_denormal(voice.level);
+            voice.release_level = flush_denormal(voice.release_level);
+            voice.last_raw = flush_denormal(raw);
             sum += raw;
             count += 1;
             voice.phase += TAU * phase_inc_norm;
@@ -427,7 +430,7 @@ impl VoiceSynth {
         }
         let declick = self.declick_level;
         if declick.abs() > 1e-6 {
-            self.declick_level *= self.declick_coeff;
+            self.declick_level = flush_denormal(self.declick_level * self.declick_coeff);
         } else {
             self.declick_level = 0.0;
         }
@@ -469,7 +472,11 @@ impl VoiceSynth {
                 right[frame] = s;
                 dc *= coeff;
             }
-            self.declick_level = if dc.abs() > 1e-6 { dc } else { 0.0 };
+            self.declick_level = if dc.abs() > 1e-6 {
+                flush_denormal(dc)
+            } else {
+                0.0
+            };
             return;
         }
 
@@ -545,11 +552,13 @@ impl VoiceSynth {
                     let idx = active_indices[cursor + lane];
                     let v = &mut self.voices[idx];
                     v.phase = phase[lane];
-                    v.level = sustain;
+                    v.level = flush_denormal(sustain);
+                    v.release_level = flush_denormal(v.release_level);
                     v.stage_time += dt * frames as f32;
                     let pressure_gain = 1.0 + 0.35 * v.note_pressure;
-                    v.last_raw =
-                        last_wave[lane] * v.velocity * sustain * v.note_gain * pressure_gain;
+                    v.last_raw = flush_denormal(
+                        last_wave[lane] * v.velocity * sustain * v.note_gain * pressure_gain,
+                    );
                 }
                 cursor += chunk_len;
             }
@@ -560,7 +569,11 @@ impl VoiceSynth {
                     *sample += dc * std::f32::consts::FRAC_1_SQRT_2;
                     dc *= coeff;
                 }
-                self.declick_level = if dc.abs() > 1e-6 { dc } else { 0.0 };
+                self.declick_level = if dc.abs() > 1e-6 {
+                    flush_denormal(dc)
+                } else {
+                    0.0
+                };
             } else {
                 self.declick_level = 0.0;
             }
@@ -617,7 +630,9 @@ impl VoiceSynth {
                 }
                 let pressure_gain = 1.0 + 0.35 * voice.note_pressure;
                 let raw = wave * voice.velocity * voice.level * voice.note_gain * pressure_gain;
-                voice.last_raw = raw;
+                voice.level = flush_denormal(voice.level);
+                voice.release_level = flush_denormal(voice.release_level);
+                voice.last_raw = flush_denormal(raw);
                 sum += raw;
                 count += 1;
                 voice.phase += inc[idx];
@@ -628,7 +643,7 @@ impl VoiceSynth {
             }
             let dc = self.declick_level;
             if dc.abs() > 1e-6 {
-                self.declick_level *= self.declick_coeff;
+                self.declick_level = flush_denormal(self.declick_level * self.declick_coeff);
             } else {
                 self.declick_level = 0.0;
             }

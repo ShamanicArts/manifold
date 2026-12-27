@@ -7,6 +7,7 @@
 //! feedback, zero-delay-feedback (ZDF) damping, Karplus-Strong waveguides, and
 //! self-oscillating resonators directly inside the graph.
 
+use manifold_node::dsp_math::flush_denormal;
 use std::f32::consts::PI;
 
 /// Maximum fractional feedback delay in samples (supports ~20 Hz waveguides at 48 kHz).
@@ -222,13 +223,13 @@ impl FeedbackZone {
                 // TPT (zero-delay-feedback) 1-pole lowpass inside the feedback loop.
                 let vl = (fb_l - self.lp_state[0]) * g;
                 let yl = vl + self.lp_state[0];
-                self.lp_state[0] = yl + vl;
-                fb_l = yl;
+                self.lp_state[0] = flush_denormal(yl + vl);
+                fb_l = flush_denormal(yl);
 
                 let vr = (fb_r - self.lp_state[1]) * g;
                 let yr = vr + self.lp_state[1];
-                self.lp_state[1] = yr + vr;
-                fb_r = yr;
+                self.lp_state[1] = flush_denormal(yr + vr);
+                fb_r = flush_denormal(yr);
             }
 
             if self.drive > 1e-4 {
@@ -236,18 +237,18 @@ impl FeedbackZone {
                 fb_r = (fb_r * drive_gain).tanh() * drive_norm;
                 // Keep saturated self-oscillation centered at 0 DC.
                 let y0 = fb_l - self.dc_x[0] + dc_r * self.dc_y[0];
-                self.dc_x[0] = fb_l;
-                self.dc_y[0] = y0;
-                fb_l = y0;
+                self.dc_x[0] = flush_denormal(fb_l);
+                self.dc_y[0] = flush_denormal(y0);
+                fb_l = flush_denormal(y0);
 
                 let y1 = fb_r - self.dc_x[1] + dc_r * self.dc_y[1];
-                self.dc_x[1] = fb_r;
-                self.dc_y[1] = y1;
-                fb_r = y1;
+                self.dc_x[1] = flush_denormal(fb_r);
+                self.dc_y[1] = flush_denormal(y1);
+                fb_r = flush_denormal(y1);
             }
 
-            let y_l = in_l[i] + fb * fb_l;
-            let y_r = in_r[i] + fb * fb_r;
+            let y_l = flush_denormal(in_l[i] + fb * fb_l);
+            let y_r = flush_denormal(in_r[i] + fb * fb_r);
 
             self.buf_l[self.write] = y_l;
             self.buf_r[self.write] = y_r;

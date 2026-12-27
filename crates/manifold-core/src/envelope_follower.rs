@@ -1,5 +1,7 @@
 //! Legacy audio passthrough and peak/RMS/hybrid envelope readout.
 
+use manifold_node::dsp_math::flush_denormal;
+
 pub struct EnvelopeFollower {
     target: [f32; 4],
     current: [f32; 4],
@@ -90,8 +92,10 @@ impl EnvelopeFollower {
             (-1.0 / ((self.current[1] * 0.001).max(0.0001) * self.sample_rate)).exp();
         let mut sum = 0.0;
         for (channel, &sample) in input.iter().enumerate().take(2) {
-            let hp = hp_coefficient * (self.hp_state[channel] + sample - self.hp_input[channel]);
-            self.hp_input[channel] = sample;
+            let hp = flush_denormal(
+                hp_coefficient * (self.hp_state[channel] + sample - self.hp_input[channel]),
+            );
+            self.hp_input[channel] = flush_denormal(sample);
             self.hp_state[channel] = hp;
             sum += if self.mode == 1 { hp * hp } else { hp.abs() };
         }
@@ -105,7 +109,8 @@ impl EnvelopeFollower {
         } else {
             release_coefficient
         };
-        self.envelope = coefficient * self.envelope + (1.0 - coefficient) * detector;
+        self.envelope =
+            flush_denormal(coefficient * self.envelope + (1.0 - coefficient) * detector);
         self.meter = self.envelope.clamp(0.0, 1.0);
         self.meter
     }

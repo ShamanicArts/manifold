@@ -6,6 +6,18 @@ use std::sync::Arc;
 pub const MAX_SAMPLE_SECONDS: usize = 30;
 pub const MAX_SAMPLE_FRAMES: usize = 48_000 * MAX_SAMPLE_SECONDS;
 
+/// 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2`.
+/// Exact at integer positions (`t == 0.0` returns `y1`), and identical to
+/// linear interpolation on constant or linear ramp signals.
+#[inline]
+fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
 /// PCM that was checked before publication. Only constructors in this module
 /// can create it, so the audio-thread source switch does not rescan the file.
 pub struct ValidatedStereo {
@@ -485,12 +497,57 @@ impl SampleRegion {
         self.unison_voice_gains = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     }
 
-    fn lerp_frames(&self, first: usize, second: usize, frac: f32) -> [f32; 2] {
+    fn cubic_hermite_frames(
+        &self,
+        idx0: usize,
+        idx1: usize,
+        idx2: usize,
+        idx3: usize,
+        frac: f32,
+    ) -> [f32; 2] {
         let mut output = [0.0; 2];
         for (channel, sample) in output.iter_mut().enumerate() {
-            let a = self.stereo[first * 2 + channel];
-            let b = self.stereo[second * 2 + channel];
-            *sample = a + (b - a) * frac;
+            *sample = catmull_rom(
+                self.stereo[idx0 * 2 + channel],
+                self.stereo[idx1 * 2 + channel],
+                self.stereo[idx2 * 2 + channel],
+                self.stereo[idx3 * 2 + channel],
+                frac,
+            );
+        }
+        output
+    }
+
+    /// Cubic read at a non-looping edge where a neighboring tap falls outside
+    /// the valid region. The out-of-range tap is linearly extended from the
+    /// two in-range samples (2*y1 - y2 / 2*y2 - y1) so constant and linear
+    /// ramps remain mathematically identical to linear interpolation.
+    fn cubic_hermite_edge_frames(
+        &self,
+        taps: [usize; 4],
+        frac: f32,
+        extend_left: bool,
+        extend_right: bool,
+    ) -> [f32; 2] {
+        let [idx0, idx1, idx2, idx3] = taps;
+        if !extend_left && !extend_right {
+            return self.cubic_hermite_frames(idx0, idx1, idx2, idx3, frac);
+        }
+        let mut output = [0.0; 2];
+        for (channel, sample) in output.iter_mut().enumerate() {
+            let y1 = self.stereo[idx1 * 2 + channel];
+            let y2 = self.stereo[idx2 * 2 + channel];
+            let y0 = if extend_left {
+                2.0 * y1 - y2
+            } else {
+                self.stereo[idx0 * 2 + channel]
+            };
+            let y3 = if extend_right {
+                2.0 * y2 - y1
+            } else {
+                self.stereo[idx3 * 2 + channel]
+            };
+            *sample = catmull_rom(y0, y1, y2, y3, frac);
         }
         output
     }
@@ -504,11 +561,20 @@ impl SampleRegion {
     ) -> [f32; 2] {
         if position < region_start as f64 {
             // Pre-roll before loop_start in forward playback: stay within [0, region_start].
-            let pos = position.clamp(0.0, region_start as f64);
-            let first = (pos.floor() as usize).min(region_start);
-            let second = (first + 1).min(region_start);
-            let frac = (pos - first as f64) as f32;
-            return self.lerp_frames(first, second, frac);
+            let lo = 0usize;
+            let hi = region_start;
+            let pos = position.clamp(0.0, hi as f64);
+            let idx1 = (pos.floor() as usize).clamp(lo, hi);
+            let frac = (pos - idx1 as f64).clamp(0.0, 1.0) as f32;
+            let idx0 = idx1.saturating_sub(1).max(lo);
+            let idx2 = idx1.saturating_add(1).min(hi);
+            let idx3 = idx1.saturating_add(2).min(hi);
+            return self.cubic_hermite_edge_frames(
+                [idx0, idx1, idx2, idx3],
+                frac,
+                idx1 <= lo,
+                idx1.saturating_add(2) > hi,
+            );
         }
         let max_pos = if wrap_end {
             (region_end + 1) as f64
@@ -516,14 +582,50 @@ impl SampleRegion {
             region_end as f64
         };
         let pos = position.clamp(region_start as f64, max_pos);
-        let first = (pos.floor() as usize).min(region_end);
-        let frac = (pos - first as f64).clamp(0.0, 1.0) as f32;
-        let second = if first >= region_end {
-            if wrap_end { region_start } else { region_end }
-        } else {
-            first + 1
-        };
-        self.lerp_frames(first, second, frac)
+        let idx1 = (pos.floor() as usize).min(region_end);
+        let frac = (pos - idx1 as f64).clamp(0.0, 1.0) as f32;
+        let lo = region_start;
+        let hi = region_end;
+        if wrap_end {
+            if idx1 >= hi {
+                // Seam crossing from the last loop frame back to the first:
+                // wrap the neighboring taps around the loop period.
+                let len = (hi - lo + 1) as i64;
+                let base = lo as i64;
+                let wrap =
+                    |index: i64| -> usize { (base + (index - base).rem_euclid(len)) as usize };
+                let center = idx1 as i64;
+                return self.cubic_hermite_frames(
+                    wrap(center - 1),
+                    wrap(center),
+                    wrap(center + 1),
+                    wrap(center + 2),
+                    frac,
+                );
+            }
+            // Interior loop intervals use real neighboring samples when they
+            // exist; at the loop's first/last interval extend linearly beyond
+            // the region edge so non-periodic samples (transients, ramps) never
+            // pre-ring backward from `region_end` on sample 1 of playback.
+            let idx0 = idx1.saturating_sub(1).max(lo);
+            let idx2 = idx1.saturating_add(1).min(hi);
+            let idx3 = idx1.saturating_add(2).min(hi);
+            return self.cubic_hermite_edge_frames(
+                [idx0, idx1, idx2, idx3],
+                frac,
+                idx1 <= lo,
+                idx1.saturating_add(2) > hi,
+            );
+        }
+        let idx0 = idx1.saturating_sub(1).max(lo);
+        let idx2 = idx1.saturating_add(1).min(hi);
+        let idx3 = idx1.saturating_add(2).min(hi);
+        self.cubic_hermite_edge_frames(
+            [idx0, idx1, idx2, idx3],
+            frac,
+            idx1 <= lo,
+            idx1.saturating_add(2) > hi,
+        )
     }
 
     fn render_voice(
@@ -1039,5 +1141,161 @@ mod tests {
             .collect();
         assert!((wrap_seq[31] - 31.0).abs() < 1e-4);
         assert!(wrap_seq[32].abs() < 1e-4, "pingPong=0 must wrap back to 0");
+    }
+    fn approx_eq(a: f32, b: f32, tol: f32) -> bool {
+        (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn cubic_hermite_is_exact_at_integers_and_on_linear_ramps() {
+        assert_eq!(catmull_rom(1.0, 2.0, 3.0, 4.0, 0.0), 2.0);
+        assert!(approx_eq(catmull_rom(1.0, 2.0, 3.0, 4.0, 1.0), 3.0, 1e-6));
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let expected = 2.0 + t;
+            assert!(
+                approx_eq(catmull_rom(1.0, 2.0, 3.0, 4.0, t), expected, 1e-6),
+                "linear ramp mismatch at t={t}"
+            );
+        }
+
+        let frames = 64usize;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = i as f32;
+            pcm.push(v);
+            pcm.push(-v);
+        }
+        let mut player = SampleRegion::new(8_000.0);
+        assert!(player.load_stereo(pcm, 8_000.0));
+
+        // Non-wrapping region: exact at integers and fractional linear reads.
+        for step in 0..200 {
+            let pos = 2.0 + step as f64 * 0.23;
+            let expected = pos.clamp(2.0, 58.0) as f32;
+            let out = player.read_in_region(pos, 2, 58, false);
+            assert!(approx_eq(out[0], expected, 1e-4), "pos={pos}: {out:?}");
+            assert!(approx_eq(out[1], -expected, 1e-4), "pos={pos}: {out:?}");
+        }
+        // Pre-roll stays within [0, region_start] and remains exact on the ramp.
+        for step in 0..30 {
+            let pos = step as f64 * 0.17;
+            let out = player.read_in_region(pos, 6, 58, false);
+            let expected = pos.clamp(0.0, 6.0) as f32;
+            assert!(approx_eq(out[0], expected, 1e-4));
+        }
+        // Wrapped integer positions are exact sample values.
+        for i in 2..=58 {
+            let out = player.read_in_region(i as f64, 2, 58, true);
+            assert_eq!(out, [i as f32, -(i as f32)]);
+        }
+    }
+
+    #[test]
+    fn cubic_hermite_handles_loop_seams_and_tiny_buffers_safely() {
+        let mut constant = SampleRegion::new(8_000.0);
+        assert!(constant.load_stereo(
+            vec![0.25, -0.5, 0.25, -0.5, 0.25, -0.5, 0.25, -0.5],
+            8_000.0
+        ));
+        for wrap in [false, true] {
+            for pos in [-1.0, 0.0, 0.37, 1.5, 2.999, 3.25, 4.0, 5.0] {
+                let out = constant.read_in_region(pos, 0, 3, wrap);
+                assert!(out.iter().all(|v| v.is_finite()));
+                assert!(
+                    approx_eq(out[0], 0.25, 1e-6) && approx_eq(out[1], -0.5, 1e-6),
+                    "constant signal changed at pos={pos} wrap={wrap}: {out:?}"
+                );
+            }
+        }
+
+        // One-sample buffer: every tap clamps to frame 0 and never panics.
+        let mut one = SampleRegion::new(8_000.0);
+        one.stereo = Arc::new(vec![0.5, -0.25]);
+        for wrap in [false, true] {
+            for pos in [-2.0, 0.0, 0.5, 1.0, 2.0] {
+                let out = one.read_in_region(pos, 0, 0, wrap);
+                assert!(out.iter().all(|v| v.is_finite()));
+            }
+            assert_eq!(one.read_in_region(0.0, 0, 0, wrap), [0.5, -0.25]);
+        }
+
+        // Two-sample buffer: integer positions remain exact across the loop seam.
+        let mut two = SampleRegion::new(8_000.0);
+        two.stereo = Arc::new(vec![0.25, -0.25, 0.75, -0.75]);
+        for wrap in [false, true] {
+            for pos in [-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0] {
+                let out = two.read_in_region(pos, 0, 1, wrap);
+                assert!(out.iter().all(|v| v.is_finite()));
+            }
+            assert_eq!(two.read_in_region(0.0, 0, 1, wrap), [0.25, -0.25]);
+            assert_eq!(two.read_in_region(1.0, 0, 1, wrap), [0.75, -0.75]);
+        }
+    }
+
+    #[test]
+    fn cubic_hermite_beats_linear_on_fractional_high_frequency_sine() {
+        let frames = 1024usize;
+        let freq = 0.17_f32;
+        let two_pi = std::f32::consts::TAU;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (two_pi * freq * i as f32).sin();
+            pcm.push(v);
+            pcm.push(-v);
+        }
+        let mut player = SampleRegion::new(48_000.0);
+        assert!(player.load_stereo(pcm.clone(), 48_000.0));
+
+        let mut cubic_sq = 0.0_f64;
+        let mut linear_sq = 0.0_f64;
+        let mut count = 0usize;
+        let mut pos = 4.0_f64;
+        while pos < (frames - 5) as f64 {
+            let frac = (pos - pos.floor()) as f32;
+            let i0 = pos.floor() as usize;
+            let expected = (two_pi * freq * pos as f32).sin();
+            let cubic = player.read_in_region(pos, 0, frames - 1, false)[0];
+            let linear = pcm[i0 * 2] * (1.0 - frac) + pcm[(i0 + 1) * 2] * frac;
+            cubic_sq += f64::from((cubic - expected).powi(2));
+            linear_sq += f64::from((linear - expected).powi(2));
+            count += 1;
+            pos += 0.37;
+        }
+        let cubic_rms = (cubic_sq / count as f64).sqrt();
+        let linear_rms = (linear_sq / count as f64).sqrt();
+        assert!(linear_rms > 1e-3);
+        assert!(
+            cubic_rms < linear_rms * 0.5,
+            "cubic RMS {cubic_rms} should be significantly below linear RMS {linear_rms}"
+        );
+    }
+
+    #[test]
+    fn cubic_hermite_looping_region_preserves_seam_continuity_without_attack_ringing() {
+        // Periodic sine wave: value continuity across the loop seam (hi -> lo)
+        // holds exactly at both endpoints.
+        let period = 16usize;
+        let two_pi = std::f32::consts::TAU;
+        let mut pcm = Vec::with_capacity(period * 2);
+        for i in 0..period {
+            let v = (two_pi * i as f32 / period as f32).sin();
+            pcm.push(v);
+            pcm.push(v);
+        }
+        let mut player = SampleRegion::new(48_000.0);
+        assert!(player.load_stereo(pcm, 48_000.0));
+
+        let eps = 1e-3_f64;
+        let at_start = player.read_in_region(0.0, 0, period - 1, true)[0];
+        let at_seam_end = player.read_in_region(period as f64, 0, period - 1, true)[0];
+        let just_before_seam = player.read_in_region(period as f64 - eps, 0, period - 1, true)[0];
+        assert!(
+            (at_seam_end - at_start).abs() < 1e-5,
+            "loop seam value mismatch: start={at_start}, end={at_seam_end}"
+        );
+        assert!(
+            (just_before_seam - at_start).abs() < 0.01,
+            "loop seam jumped before wrap: before={just_before_seam}, start={at_start}"
+        );
     }
 }

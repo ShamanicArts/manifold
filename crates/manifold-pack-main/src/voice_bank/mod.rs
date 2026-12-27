@@ -70,6 +70,11 @@ struct MainVoice {
     envelope: AdsrEnvelope,
     motion: MainDirectionalMotion,
     mapped_gain: f32,
+    last_left: f32,
+    last_right: f32,
+    declick_left: f32,
+    declick_right: f32,
+    declick_remaining: usize,
 }
 
 pub struct MainVoiceBank {
@@ -118,6 +123,7 @@ pub struct MainVoiceBank {
     retrigger: bool,
     master: f32,
     time_stretch: f32,
+    declick_samples: usize,
 }
 
 impl MainVoiceBank {
@@ -149,8 +155,14 @@ impl MainVoiceBank {
                 envelope,
                 motion: MainDirectionalMotion::new(sample_rate),
                 mapped_gain: 1.0,
+                last_left: 0.0,
+                last_right: 0.0,
+                declick_left: 0.0,
+                declick_right: 0.0,
+                declick_remaining: 0,
             }
         });
+        let declick_samples = ((sample_rate.max(1.0) * 0.0025).round() as usize).max(1);
         Self {
             allocator: MainVoiceAllocator::default(),
             arp_sources: MainVoiceAllocator::default(),
@@ -198,6 +210,7 @@ impl MainVoiceBank {
             retrigger: true,
             master: 1.0,
             time_stretch: 1.0,
+            declick_samples,
         }
     }
 
@@ -607,7 +620,25 @@ impl MainVoiceBank {
             self.routed_note(note)
         };
         let frequency = (440.0_f64 * 2.0_f64.powf((pitched_note as f64 - 69.0) / 12.0)) as f32;
+        let declick_samples = self.declick_samples;
         let voice = &mut self.voices[index];
+        // If this slot was still sounding (or mid-declick from a prior steal),
+        // bridge its combined residual output into the new voice with a short
+        // linear de-click tail instead of hard-stepping to 0.
+        let residual_gain = if voice.declick_remaining > 0 {
+            voice.declick_remaining as f32 / declick_samples.max(1) as f32
+        } else {
+            0.0
+        };
+        let prev_l = voice.last_left + voice.declick_left * residual_gain;
+        let prev_r = voice.last_right + voice.declick_right * residual_gain;
+        if prev_l != 0.0 || prev_r != 0.0 {
+            voice.declick_left = prev_l;
+            voice.declick_right = prev_r;
+            voice.declick_remaining = declick_samples;
+        }
+        voice.last_left = 0.0;
+        voice.last_right = 0.0;
         voice.mapped_gain = 1.0;
         voice.envelope.reset();
         voice.wave_add.reset();
@@ -663,6 +694,11 @@ impl MainVoiceBank {
             voice
                 .ring_wave_to_sample
                 .reset_to([120.0, 0.0, 0.0, 0.0, 0.0]);
+            voice.last_left = 0.0;
+            voice.last_right = 0.0;
+            voice.declick_left = 0.0;
+            voice.declick_right = 0.0;
+            voice.declick_remaining = 0;
         }
     }
 
@@ -843,6 +879,9 @@ impl MainVoiceBank {
                 self.allocator.slots()[index]
             };
             if !source_voice.active {
+                let voice = &mut self.voices[index];
+                voice.last_left = 0.0;
+                voice.last_right = 0.0;
                 continue;
             }
             let slot = if self.arp_connected {
@@ -942,7 +981,9 @@ impl MainVoiceBank {
                 self.raw_left[frame] = sample[0];
                 self.raw_right[frame] = sample[1];
                 if self.direction_mode >= 4 {
-                    self.sample_envelope[frame] = voice.follower.process_sample(sample);
+                    self.sample_envelope[frame] = manifold_node::dsp_math::flush_denormal(
+                        voice.follower.process_sample(sample),
+                    );
                 }
             }
             voice.vocoder.process_planar(
@@ -1067,13 +1108,13 @@ impl MainVoiceBank {
                     * 0.5
                     * voice.mapped_gain
                     * if slot.active { 1.0 } else { 0.0 };
-                if self.direction_mode == 1 {
-                    left[frame] += (self.raw_left[frame] * wave_gain
-                        + self.ring_left[frame] * sample_gain)
-                        * scaling;
-                    right[frame] += (self.raw_right[frame] * wave_gain
-                        + self.ring_right[frame] * sample_gain)
-                        * scaling;
+                let (voice_left, voice_right) = if self.direction_mode == 1 {
+                    (
+                        (self.raw_left[frame] * wave_gain + self.ring_left[frame] * sample_gain)
+                            * scaling,
+                        (self.raw_right[frame] * wave_gain + self.ring_right[frame] * sample_gain)
+                            * scaling,
+                    )
                 } else {
                     let base_gain = if self.direction_mode >= 4 {
                         1.0 - self.depth
@@ -1090,18 +1131,25 @@ impl MainVoiceBank {
                     } else {
                         0.0
                     };
-                    left[frame] += ((self.wave[frame] * wave_gain
-                        + self.pitched_left[frame] * sample_gain)
-                        * base_gain
-                        + add_left)
-                        * scaling;
-                    right[frame] += ((self.wave[frame] * wave_gain
-                        + self.pitched_right[frame] * sample_gain)
-                        * base_gain
-                        + add_right)
-                        * scaling;
-                }
+                    (
+                        ((self.wave[frame] * wave_gain + self.pitched_left[frame] * sample_gain)
+                            * base_gain
+                            + add_left)
+                            * scaling,
+                        ((self.wave[frame] * wave_gain + self.pitched_right[frame] * sample_gain)
+                            * base_gain
+                            + add_right)
+                            * scaling,
+                    )
+                };
+                let voice_left = manifold_node::dsp_math::flush_denormal(voice_left);
+                let voice_right = manifold_node::dsp_math::flush_denormal(voice_right);
+                left[frame] += voice_left;
+                right[frame] += voice_right;
+                voice.last_left = voice_left;
+                voice.last_right = voice_right;
             }
+            voice.mapped_gain = manifold_node::dsp_math::flush_denormal(voice.mapped_gain);
             let phase = if voice.envelope.is_idle() {
                 EnvelopePhase::Idle
             } else if voice.envelope.is_releasing() {
@@ -1123,7 +1171,28 @@ impl MainVoiceBank {
             };
             if !active {
                 voice.player.set_parameter(6, 0.0);
+                // An idle voice will be re-prepared on its next note-on, so clear
+                // its decaying IIR/envelope states now (safe at a block boundary).
+                voice.follower.reset();
+                voice.wave_add.reset();
+                voice.sample_add.reset();
             }
+        }
+        // Continue any voice-steal de-click tails across this block, independent
+        // of whether the stolen slot is producing new audio yet.
+        let declick_samples = self.declick_samples.max(1) as f32;
+        for voice in &mut self.voices {
+            let remaining_frames = frames.min(voice.declick_remaining);
+            for frame in 0..remaining_frames {
+                let gain = voice.declick_remaining as f32 / declick_samples;
+                left[frame] += voice.declick_left * gain;
+                right[frame] += voice.declick_right * gain;
+                voice.declick_remaining -= 1;
+            }
+        }
+        for frame in 0..frames {
+            left[frame] = manifold_node::dsp_math::flush_denormal(left[frame]);
+            right[frame] = manifold_node::dsp_math::flush_denormal(right[frame]);
         }
     }
 }
@@ -1708,6 +1777,72 @@ mod tests {
             note: 60,
         });
         assert!(bank.allocator.slots()[0].gate);
+    }
+
+    #[test]
+    fn stealing_a_sounding_voice_is_declicked_without_a_hard_step() {
+        let mut bank = MainVoiceBank::new(8_000.0, 128, 9);
+        assert!(bank.set_parameter(0, 0.0)); // sine
+        assert!(bank.set_parameter(1, -1.0)); // Wave only
+        assert!(bank.set_parameter(11, 0.005));
+        assert!(bank.set_parameter(12, 0.02));
+        assert!(bank.set_parameter(13, 1.0));
+        assert!(bank.set_parameter(14, 0.02));
+        for _ in 0..MAIN_VOICE_COUNT {
+            bank.event(EventKind::NoteOn {
+                channel: 0,
+                note: 24,
+                velocity: 100,
+            });
+        }
+        let mut left = [0.0_f32; 128];
+        let mut right = [0.0_f32; 128];
+        for _ in 0..160 {
+            bank.process_planar([&mut left, &mut right]);
+        }
+        // Advance one sample at a time to trigger the steal while the low
+        // frequency tone is near a peak sample, maximizing any hard step.
+        let mut prev_left = 0.0_f32;
+        let mut prev_right = 0.0_f32;
+        let mut sample = [0.0_f32; 1];
+        let mut sample_r = [0.0_f32; 1];
+        for _ in 0..512 {
+            bank.process_planar([&mut sample, &mut sample_r]);
+            prev_left = sample[0];
+            prev_right = sample_r[0];
+            if prev_left.abs() > 0.8 {
+                break;
+            }
+        }
+        assert!(
+            prev_left.abs() > 0.8,
+            "steady low-frequency tone should reach a peak sample, got {prev_left}"
+        );
+        bank.event(EventKind::NoteOn {
+            channel: 0,
+            note: 24,
+            velocity: 100,
+        });
+        let mut max_jump_l = 0.0_f32;
+        let mut max_jump_r = 0.0_f32;
+        for _ in 0..4 {
+            bank.process_planar([&mut left, &mut right]);
+            for frame in 0..128 {
+                max_jump_l = max_jump_l.max((left[frame] - prev_left).abs());
+                max_jump_r = max_jump_r.max((right[frame] - prev_right).abs());
+                prev_left = left[frame];
+                prev_right = right[frame];
+            }
+        }
+        assert!(
+            max_jump_l < 0.06 && max_jump_r < 0.06,
+            "voice steal stepped the waveform: L {max_jump_l}, R {max_jump_r}"
+        );
+        // A full reset must clear both active voices and pending de-click state.
+        bank.reset_processing();
+        bank.process_planar([&mut left, &mut right]);
+        assert!(left.iter().all(|value| *value == 0.0));
+        assert!(right.iter().all(|value| *value == 0.0));
     }
 
     #[test]

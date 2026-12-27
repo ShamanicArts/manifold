@@ -605,7 +605,7 @@ impl Decimator2x {
 /// that generate 4x-rate samples directly without needing an upsampling stage.
 /// Uses the same 110 dB Kaiser-windowed polyphase half-band cascade as
 /// [`Oversampler4x`] with zero heap allocation.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Decimator4x {
     down2: Decimator,
     down1: Decimator,

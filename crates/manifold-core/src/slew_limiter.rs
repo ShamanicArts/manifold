@@ -76,10 +76,15 @@ impl SlewLimiter {
                 last += (source - last) / divisor;
                 output[channel][frame] = last as f32;
             }
+            // WebAssembly has no FTZ/DAZ, so flush silent tails to exact zero
+            // before f64 state can drift into subnormals.
+            if last.abs() < 1.0e-20 {
+                last = f64::from(manifold_node::dsp_math::flush_denormal(last as f32));
+            }
             self.last[channel] = last;
         }
-        self.current_up = self.target_up;
-        self.current_down = self.target_down;
+        self.current_up = manifold_node::dsp_math::flush_denormal(self.target_up);
+        self.current_down = manifold_node::dsp_math::flush_denormal(self.target_down);
     }
 }
 

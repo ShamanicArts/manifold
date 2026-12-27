@@ -19,6 +19,38 @@ pub const CAPTURE_STRIP_BARS: [f32; 9] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0
 pub const CAPTURE_STRIP_PREV: [f32; 9] = [8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0625, 0.0];
 pub const MATRIX_STEPS: usize = 8;
 
+/// 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2`.
+/// Exact at integer positions (`t == 0.0` returns `y1`), and identical to
+/// linear interpolation on constant or linear ramp signals.
+#[inline]
+fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+/// Read a stereo tape track at a fractional looping position using 4-point
+/// Catmull-Rom interpolation with periodic wrap-around taps.
+#[inline]
+fn read_track_cubic(left: &[f32], right: &[f32], pos: f64) -> (f32, f32) {
+    let len = left.len().min(right.len());
+    if len == 0 {
+        return (0.0, 0.0);
+    }
+    let wrapped = pos.rem_euclid(len as f64);
+    let i1 = (wrapped as usize).min(len - 1);
+    let frac = (wrapped - wrapped.floor()) as f32;
+    let i0 = if i1 == 0 { len - 1 } else { i1 - 1 };
+    let i2 = if i1 + 1 == len { 0 } else { i1 + 1 };
+    let i3 = if i2 + 1 == len { 0 } else { i2 + 1 };
+    (
+        catmull_rom(left[i0], left[i1], left[i2], left[i3], frac),
+        catmull_rom(right[i0], right[i1], right[i2], right[i3], frac),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureSource {
     External,
@@ -716,13 +748,10 @@ impl TapeDeck {
                     let t_len_f = t_len as f64;
                     let t_pos = read_base.rem_euclid(t_len_f);
                     tr.last_pos_norm = (t_pos / t_len_f) as f32;
-                    let idx0 = (t_pos as usize) % t_len;
-                    let idx1 = (idx0 + 1) % t_len;
-                    let frac = (t_pos - t_pos.floor()) as f32;
+                    let (raw_l, raw_r) = read_track_cubic(&tr.left, &tr.right, t_pos);
 
-                    let sl = (tr.left[idx0] + (tr.left[idx1] - tr.left[idx0]) * frac) * tr.gain;
-                    let sr_s =
-                        (tr.right[idx0] + (tr.right[idx1] - tr.right[idx0]) * frac) * tr.gain;
+                    let sl = raw_l * tr.gain;
+                    let sr_s = raw_r * tr.gain;
 
                     if active_playback {
                         mix_l += sl;
@@ -967,6 +996,89 @@ mod tests {
             deck.velocity() < -0.5,
             "expected negative reverse velocity, got {}",
             deck.velocity()
+        );
+    }
+    #[test]
+    fn cubic_track_read_is_exact_at_integers_and_on_linear_ramps() {
+        assert_eq!(catmull_rom(1.0, 2.0, 3.0, 4.0, 0.0), 2.0);
+        assert!((catmull_rom(1.0, 2.0, 3.0, 4.0, 1.0) - 3.0).abs() < 1e-6);
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let expected = 2.0 + t;
+            assert!((catmull_rom(1.0, 2.0, 3.0, 4.0, t) - expected).abs() < 1e-6);
+        }
+
+        let len = 64usize;
+        let left: Vec<f32> = (0..len).map(|i| i as f32).collect();
+        let right: Vec<f32> = (0..len).map(|i| -(i as f32)).collect();
+        for i in 0..len {
+            let (l, r) = read_track_cubic(&left, &right, i as f64);
+            assert_eq!(l, i as f32);
+            assert_eq!(r, -(i as f32));
+        }
+        // Interior linear ramp reads stay exact at fractional positions.
+        for step in 0..200 {
+            let pos = 2.0 + step as f64 * 0.23;
+            let (l, r) = read_track_cubic(&left, &right, pos);
+            let expected = pos as f32;
+            assert!((l - expected).abs() < 1e-4, "pos={pos}: {l} vs {expected}");
+            assert!((r + expected).abs() < 1e-4);
+        }
+        // Constant signal stays exact across the ring wrap seam.
+        let constant = vec![0.25_f32; len];
+        let neg_constant = vec![-0.5_f32; len];
+        for pos in [0.0, 0.37, 31.5, 63.75, 64.0, 128.25] {
+            let (l, r) = read_track_cubic(&constant, &neg_constant, pos);
+            assert!((l - 0.25).abs() < 1e-6 && (r + 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cubic_track_read_handles_one_and_two_sample_buffers_safely() {
+        for len in [1usize, 2] {
+            let left: Vec<f32> = (0..len).map(|i| 0.25 + i as f32).collect();
+            let right: Vec<f32> = (0..len).map(|i| -0.25 - i as f32).collect();
+            for pos in [-2.0, 0.0, 0.5, 1.0, 1.5, 2.0] {
+                let (l, r) = read_track_cubic(&left, &right, pos);
+                assert!(l.is_finite() && r.is_finite());
+            }
+            let (l, r) = read_track_cubic(&left, &right, 0.0);
+            assert_eq!((l, r), (left[0], right[0]));
+        }
+    }
+
+    #[test]
+    fn cubic_track_read_beats_linear_on_fractional_high_frequency_sine() {
+        let len = 512usize;
+        let cycles = 83.0_f32; // integer cycles make the buffer seamlessly periodic
+        let mut left = Vec::with_capacity(len);
+        let mut right = Vec::with_capacity(len);
+        for i in 0..len {
+            let v = (std::f32::consts::TAU * cycles * i as f32 / len as f32).sin();
+            left.push(v);
+            right.push(-v);
+        }
+        let mut cubic_sq = 0.0_f64;
+        let mut linear_sq = 0.0_f64;
+        let mut count = 0usize;
+        let mut pos = 4.0_f64;
+        while pos < (len - 5) as f64 {
+            let frac = (pos - pos.floor()) as f32;
+            let i0 = pos.floor() as usize;
+            let i1 = (i0 + 1) % len;
+            let expected = (std::f32::consts::TAU * cycles * pos as f32 / len as f32).sin();
+            let (cubic, _) = read_track_cubic(&left, &right, pos);
+            let linear = left[i0] * (1.0 - frac) + left[i1] * frac;
+            cubic_sq += f64::from((cubic - expected).powi(2));
+            linear_sq += f64::from((linear - expected).powi(2));
+            count += 1;
+            pos += 0.37;
+        }
+        let cubic_rms = (cubic_sq / count as f64).sqrt();
+        let linear_rms = (linear_sq / count as f64).sqrt();
+        assert!(linear_rms > 1e-3);
+        assert!(
+            cubic_rms < linear_rms * 0.5,
+            "cubic RMS {cubic_rms} should be significantly below linear RMS {linear_rms}"
         );
     }
 }
