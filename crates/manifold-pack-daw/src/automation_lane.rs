@@ -121,30 +121,38 @@ impl AutomationLane {
         if opcode != CMD_SET_POINTS || !args.len().is_multiple_of(3) || args.is_empty() {
             return false;
         }
-        let chunks = args.as_chunks::<3>().0;
-        if chunks.len() > MAX_POINTS {
+        let count = args.len() / 3;
+        if count > MAX_POINTS {
             return false;
         }
         // Validate the complete incoming payload (including non-decreasing beat
         // order so the audio thread stays strictly O(n) with zero O(n^2) sort)
         // before touching the live lane.
         let mut prev_beat = 0.0_f32;
-        for chunk in chunks {
-            if !chunk.iter().all(|value| value.is_finite()) {
+        // Plain indexed loop stays directly lowerable by the Blood DSP lowerer.
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..count {
+            let base = i * 3;
+            let raw_beat = args[base];
+            let raw_value = args[base + 1];
+            let raw_curve = args[base + 2];
+            if !raw_beat.is_finite() || !raw_value.is_finite() || !raw_curve.is_finite() {
                 return false;
             }
-            let beat = chunk[0].max(0.0);
+            let beat = raw_beat.max(0.0);
             if beat < prev_beat {
                 return false;
             }
             prev_beat = beat;
         }
-        let count = chunks.len();
-        for (slot, chunk) in self.points.iter_mut().zip(chunks.iter()) {
-            *slot = Point {
-                beat: chunk[0].max(0.0),
-                value: chunk[1].clamp(0.0, 1.0),
-                curve: chunk[2].round().clamp(0.0, 3.0) as u8,
+        // Plain indexed loop stays directly lowerable by the Blood DSP lowerer.
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..count {
+            let base = i * 3;
+            self.points[i] = Point {
+                beat: args[base].max(0.0),
+                value: args[base + 1].clamp(0.0, 1.0),
+                curve: args[base + 2].round().clamp(0.0, 3.0) as u8,
             };
         }
         self.count = count;
