@@ -31,10 +31,10 @@ use clap_sys::ext::note_ports::{
     CLAP_NOTE_DIALECT_MIDI_MPE, clap_note_port_info, clap_plugin_note_ports,
 };
 use clap_sys::ext::params::{
-    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_MODULATABLE,
-    CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL,
-    CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT, CLAP_PARAM_RESCAN_VALUES, clap_host_params,
-    clap_param_info, clap_plugin_params,
+    CLAP_EXT_PARAMS, CLAP_PARAM_CLEAR_ALL, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN,
+    CLAP_PARAM_IS_MODULATABLE, CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID, CLAP_PARAM_IS_READONLY,
+    CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_TEXT,
+    CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::preset_load::{
     CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_plugin_preset_load,
@@ -1341,6 +1341,16 @@ fn normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32>
         (0. ..=1.).contains(&value).then_some(value as f32)
     }
 }
+fn clamped_normalized_value(parameter: Option<HostParameter>, value: f64) -> Option<f32> {
+    if !value.is_finite() {
+        return None;
+    }
+    if crate::product::exported() {
+        normalized_value(parameter, value)
+    } else {
+        Some(value.clamp(0.0, 1.0) as f32)
+    }
+}
 
 unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
     crate::ffi_guard(0, || {
@@ -1389,19 +1399,24 @@ unsafe fn param_info_inner(
     };
     let info = unsafe { &mut *info };
     info.id = HOST_SLOT_BASE + slot as u32;
-    info.flags = CLAP_PARAM_IS_AUTOMATABLE
-        | CLAP_PARAM_IS_MODULATABLE
-        | if display.poly {
-            CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID
-        } else {
-            0
-        }
-        | if crate::product::exported() && descriptor.is_some_and(|descriptor| descriptor.discrete)
-        {
-            CLAP_PARAM_IS_STEPPED
-        } else {
-            0
-        };
+    info.flags = if descriptor.is_some() {
+        CLAP_PARAM_IS_AUTOMATABLE
+            | CLAP_PARAM_IS_MODULATABLE
+            | if display.poly {
+                CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID
+            } else {
+                0
+            }
+            | if crate::product::exported()
+                && descriptor.is_some_and(|descriptor| descriptor.discrete)
+            {
+                CLAP_PARAM_IS_STEPPED
+            } else {
+                0
+            }
+    } else {
+        CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY
+    };
     info.cookie = null_mut();
     info.name.fill(0);
     info.module.fill(0);
@@ -1429,6 +1444,8 @@ unsafe fn param_info_inner(
     };
     info.default_value = if physical {
         display.default_value as f64
+    } else if let Some(p) = descriptor {
+        p.to_normalized(display.default_value).unwrap_or(0.0) as f64
     } else {
         0.
     };
@@ -1772,7 +1789,8 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 };
                 if let Some(index) = runtime.slot_indices.get(&slot).copied().flatten() {
                     let parameter = runtime.prepared.processor.host_parameters()[index];
-                    let Some(normalized) = normalized_value(Some(parameter), event.value) else {
+                    let Some(normalized) = clamped_normalized_value(Some(parameter), event.value)
+                    else {
                         return false;
                     };
                     runtime.param_base[index] = normalized;
@@ -1791,12 +1809,15 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                             normalized: effective,
                         };
                     }
-                } else if let Some(&descriptor) = runtime.slot_descriptors.get(&slot) {
-                    let Some(normalized) = normalized_value(descriptor, event.value) else {
+                } else if let Some(&Some(descriptor)) = runtime.slot_descriptors.get(&slot) {
+                    let Some(normalized) = clamped_normalized_value(Some(descriptor), event.value)
+                    else {
                         return false;
                     };
                     runtime.values.write_slot(slot, normalized);
                     runtime.automation_has_value = true;
+                } else if !event.value.is_finite() {
+                    return false;
                 } else {
                     continue;
                 }
@@ -2851,10 +2872,11 @@ unsafe fn flush_inner(
                 else {
                     continue;
                 };
-                let Some(parameter) = descriptors.get(&slot) else {
+                let Some(&Some(parameter)) = descriptors.get(&slot) else {
                     continue;
                 };
-                let Some(normalized) = normalized_value(*parameter, value.value) else {
+                let Some(normalized) = clamped_normalized_value(Some(parameter), value.value)
+                else {
                     continue;
                 };
                 if value.note_id == -1

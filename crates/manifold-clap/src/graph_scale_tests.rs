@@ -199,7 +199,9 @@ fn host_surface_edits_automate_and_reopen() {
             info.flags & CLAP_PARAM_IS_STEPPED != 0,
             exported && discrete
         );
-        assert_eq!(info.default_value, if exported { 1. } else { 0. });
+        // Studio exposes the normalized [0, 1] default (1.0 on [0, 2] -> 0.5) so
+        // CLAP `param-default-values` matches initial values and DAW resets work.
+        assert_eq!(info.default_value, if exported { 1. } else { 0.5 });
         if !exported {
             assert!(
                 log.rescans

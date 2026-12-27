@@ -4534,3 +4534,153 @@ fn clap_congestion_protects_sustain_pedal_up_note_on_and_cleans_evicted_note_ids
         deactivate(plugin);
     }
 }
+
+#[test]
+fn clap_conformance_defaults_unbound_slots_and_out_of_range_clamping() {
+    let instance = Instance::new(null(), crate::graph_descriptor());
+    let plugin = &instance.plugin as *const clap_plugin;
+    let count = unsafe { param_count(plugin) };
+    assert!(count > 0);
+
+    // 1. Every parameter's initial param_value() must match param_info().default_value
+    //    (CLAP `param-default-values`), and unbound Studio slots must be HIDDEN | READONLY.
+    let mut unbound_id = None;
+    let mut bound_id = None;
+    for index in 0..count {
+        let mut info: clap_param_info = unsafe { std::mem::zeroed() };
+        assert!(unsafe { param_info(plugin, index, &mut info) });
+        let mut value = f64::NAN;
+        assert!(unsafe { param_value(plugin, info.id, &mut value) });
+        assert!(
+            (value - info.default_value).abs() < 1e-6,
+            "slot index {index} (id={:#x}) initial value {value} != default_value {}",
+            info.id,
+            info.default_value
+        );
+        let is_readonly_hidden = (info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY))
+            == (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY);
+        if is_readonly_hidden {
+            if unbound_id.is_none() {
+                unbound_id = Some(info.id);
+            }
+        } else if bound_id.is_none() {
+            bound_id = Some(info.id);
+        }
+    }
+    let bound_id = bound_id.expect("default graph must expose at least one bound parameter");
+
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 64) });
+    assert!(unsafe { start(plugin) });
+
+    unsafe extern "C" fn vec_events_count(list: *const clap_input_events) -> u32 {
+        let slice = unsafe { &*((*list).ctx as *const Vec<*const clap_event_header>) };
+        slice.len() as u32
+    }
+    unsafe extern "C" fn vec_events_get(
+        list: *const clap_input_events,
+        index: u32,
+    ) -> *const clap_event_header {
+        let slice = unsafe { &*((*list).ctx as *const Vec<*const clap_event_header>) };
+        slice[index as usize]
+    }
+
+    // 2. Finite out-of-range CLAP_EVENT_PARAM_VALUE clamps cleanly instead of returning
+    //    CLAP_PROCESS_ERROR (`param-fuzz-modulation`), and unbound slots ignore writes so
+    //    state save/reload reproduces exact values (`state-reproducibility-*`).
+    let clamp_ev = clap_event_param_value {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_value>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id: bound_id,
+        cookie: null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value: -0.35,
+    };
+    let mut ptrs = vec![&clamp_ev.header as *const clap_event_header];
+    let unbound_ev = unbound_id.map(|id| clap_event_param_value {
+        param_id: id,
+        value: 0.77,
+        ..clamp_ev
+    });
+    if let Some(ref ev) = unbound_ev {
+        ptrs.push(&ev.header as *const clap_event_header);
+    }
+    let in_events = clap_input_events {
+        ctx: (&ptrs as *const Vec<*const clap_event_header>) as *mut c_void,
+        size: Some(vec_events_count),
+        get: Some(vec_events_get),
+    };
+    let mut out_l = [0.0f32; 64];
+    let mut out_r = [0.0f32; 64];
+    let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+    let mut out_buf = clap_audio_buffer {
+        data32: out_ptrs.as_mut_ptr(),
+        data64: null_mut(),
+        channel_count: 2,
+        latency: 0,
+        constant_mask: 0,
+    };
+    let block = clap_process {
+        steady_time: 0,
+        frames_count: 64,
+        transport: null(),
+        audio_inputs: null(),
+        audio_outputs: &mut out_buf,
+        audio_inputs_count: 0,
+        audio_outputs_count: 1,
+        in_events: &in_events,
+        out_events: null(),
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &block) },
+        CLAP_PROCESS_CONTINUE
+    );
+
+    let mut read_bound = -1.0;
+    assert!(unsafe { param_value(plugin, bound_id, &mut read_bound) });
+    assert!(
+        (read_bound - 0.0).abs() < 1e-6,
+        "negative value must clamp to 0.0, got {read_bound}"
+    );
+
+    if let Some(id) = unbound_id {
+        let mut read_unbound = -1.0;
+        assert!(unsafe { param_value(plugin, id, &mut read_unbound) });
+        assert!(
+            read_unbound.abs() < 1e-6,
+            "unbound readonly slot must remain at 0.0, got {read_unbound}"
+        );
+    }
+
+    // 3. Non-finite values on both bound and unbound slots still fail cleanly.
+    let nan_ev = clap_event_param_value {
+        value: f64::NAN,
+        ..clamp_ev
+    };
+    let nan_ptrs = vec![&nan_ev.header as *const clap_event_header];
+    let nan_events = clap_input_events {
+        ctx: (&nan_ptrs as *const Vec<*const clap_event_header>) as *mut c_void,
+        size: Some(vec_events_count),
+        get: Some(vec_events_get),
+    };
+    let nan_block = clap_process {
+        in_events: &nan_events,
+        ..block
+    };
+    assert_eq!(
+        unsafe { (*plugin).process.unwrap()(plugin, &nan_block) },
+        CLAP_PROCESS_ERROR
+    );
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
