@@ -1,9 +1,10 @@
 //! A dedicated control thread for an authored JS project instance.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use manifold_core::custom_node::NodeRegistry;
 use serde_json::Value;
@@ -34,10 +35,50 @@ pub enum WorkerError {
     StateMismatch,
 }
 
+// Exceeds PsychoScript's 2 s per-call CPU budget so normal budgeted scripts
+// always finish and join cleanly before a host can unload the plugin library.
+const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2_500);
+
+type CompletionSignal = Arc<(Mutex<bool>, Condvar)>;
+
+struct CompletionGuard(CompletionSignal);
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut completed) = self.0.0.lock() {
+            *completed = true;
+            self.0.1.notify_all();
+        }
+    }
+}
+
+fn wait_for_completion(signal: &CompletionSignal, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let (completed, condvar) = &**signal;
+    let Ok(mut guard) = completed.lock() else {
+        return false;
+    };
+    loop {
+        if *guard {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let Ok((next, _)) = condvar.wait_timeout(guard, remaining) else {
+            return false;
+        };
+        guard = next;
+    }
+}
+
 pub struct ProjectScriptWorker {
-    requests: Sender<Request>,
+    requests: Option<Sender<Request>>,
     replies: Receiver<Result<WorkerResult, WorkerError>>,
     thread: Option<JoinHandle<()>>,
+    completed: CompletionSignal,
+    cancelled: Arc<AtomicBool>,
+    shutdown_timeout: Duration,
 }
 
 fn project_or_command(
@@ -180,7 +221,12 @@ impl ProjectScriptWorker {
     ) -> Result<Self, WorkerError> {
         let (requests, incoming) = mpsc::channel();
         let (outgoing, replies) = mpsc::channel();
+        let completed: CompletionSignal = Arc::new((Mutex::new(false), Condvar::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let completion_guard = CompletionGuard(Arc::clone(&completed));
         let thread = thread::spawn(move || {
+            let _completion = completion_guard;
             let script =
                 ProjectJsRuntime::load_with_project_and_registry(&bundle, Some(&saved), registry);
             let script = match script {
@@ -190,6 +236,9 @@ impl ProjectScriptWorker {
                     return;
                 }
             };
+            if worker_cancelled.load(Ordering::Acquire) {
+                return;
+            }
             if !same_project(script.initial_project(), &saved) {
                 let _ = outgoing.send(Err(WorkerError::StateMismatch));
                 return;
@@ -204,6 +253,9 @@ impl ProjectScriptWorker {
             let mut faulted = false;
             let mut pending_command: Option<HostCommand> = None;
             while let Ok(request) = incoming.recv() {
+                if worker_cancelled.load(Ordering::Acquire) || matches!(request, Request::Stop) {
+                    break;
+                }
                 if faulted {
                     if let Request::Presentation(reply) = request {
                         let _ = reply.send(Err(WorkerError::StateMismatch));
@@ -303,15 +355,26 @@ impl ProjectScriptWorker {
             }
         });
         let worker = Self {
-            requests,
+            requests: Some(requests),
             replies,
             thread: Some(thread),
+            completed,
+            cancelled,
+            shutdown_timeout: WORKER_SHUTDOWN_TIMEOUT,
         };
         match worker.receive() {
             Ok(WorkerResult::Project(_)) => Ok(worker),
             Ok(WorkerResult::Command(_)) => Err(WorkerError::MissingCommand),
             Err(error) => Err(error),
         }
+    }
+
+    fn send_request(&self, request: Request) -> Result<(), WorkerError> {
+        self.requests
+            .as_ref()
+            .ok_or(WorkerError::Stopped)?
+            .send(request)
+            .map_err(|_| WorkerError::Stopped)
     }
 
     fn receive(&self) -> Result<WorkerResult, WorkerError> {
@@ -324,9 +387,7 @@ impl ProjectScriptWorker {
     }
 
     pub fn published_project(&self) -> Result<Vec<u8>, WorkerError> {
-        self.requests
-            .send(Request::Snapshot)
-            .map_err(|_| WorkerError::Stopped)?;
+        self.send_request(Request::Snapshot)?;
         match self.receive()? {
             WorkerResult::Project(project) => Ok(project),
             _ => Err(WorkerError::StateMismatch),
@@ -337,9 +398,7 @@ impl ProjectScriptWorker {
     /// never creates a second controller or submits an audio command.
     pub fn presentation(&self) -> Result<Value, WorkerError> {
         let (reply, result) = mpsc::channel();
-        self.requests
-            .send(Request::Presentation(reply))
-            .map_err(|_| WorkerError::Stopped)?;
+        self.send_request(Request::Presentation(reply))?;
         result
             .recv_timeout(Duration::from_secs(4))
             .map_err(|_| WorkerError::Timeout)?
@@ -355,34 +414,104 @@ impl ProjectScriptWorker {
     }
 
     pub fn call(&self, method: &str, args: Vec<Value>) -> Result<WorkerResult, WorkerError> {
-        self.requests
-            .send(Request::Call(method.into(), args))
-            .map_err(|_| WorkerError::Stopped)?;
+        self.send_request(Request::Call(method.into(), args))?;
         self.receive()
     }
 
     /// Adopt accepted DSP targets before another authored edit. Runs entirely
     /// on the control worker; retains this controller and its local state.
     pub fn synchronize_parameters(&self, published: &[u8]) -> Result<WorkerResult, WorkerError> {
-        self.requests
-            .send(Request::SynchronizeParameters(published.to_vec()))
-            .map_err(|_| WorkerError::Stopped)?;
+        self.send_request(Request::SynchronizeParameters(published.to_vec()))?;
         self.receive()
     }
 
     pub fn acknowledge(&self, id: u64, accepted: bool) -> Result<WorkerResult, WorkerError> {
-        self.requests
-            .send(Request::Acknowledge(id, accepted))
-            .map_err(|_| WorkerError::Stopped)?;
+        self.send_request(Request::Acknowledge(id, accepted))?;
         self.receive()
     }
 }
 
 impl Drop for ProjectScriptWorker {
     fn drop(&mut self) {
-        let _ = self.requests.send(Request::Stop);
-        if let Some(thread) = self.thread.take() {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.send_request(Request::Stop);
+        // Close the request channel so the worker sees disconnect if it is
+        // between requests, then wait past the per-call script CPU budget so
+        // every normal budgeted script finishes and joins cleanly before a
+        // host can unload the plugin library.
+        drop(self.requests.take());
+        let completed_in_time = wait_for_completion(&self.completed, self.shutdown_timeout);
+        if let Some(thread) = self.thread.take()
+            && completed_in_time
+        {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stub_worker(
+        shutdown_timeout: Duration,
+        body: impl FnOnce(Receiver<Request>, Arc<AtomicBool>) + Send + 'static,
+    ) -> ProjectScriptWorker {
+        let (requests, incoming) = mpsc::channel();
+        let (_outgoing, replies) = mpsc::channel();
+        let completed: CompletionSignal = Arc::new((Mutex::new(false), Condvar::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let guard = CompletionGuard(Arc::clone(&completed));
+        let thread = thread::spawn(move || {
+            let _completion = guard;
+            body(incoming, worker_cancelled);
+        });
+        ProjectScriptWorker {
+            requests: Some(requests),
+            replies,
+            thread: Some(thread),
+            completed,
+            cancelled,
+            shutdown_timeout,
+        }
+    }
+
+    #[test]
+    fn drop_joins_promptly_when_worker_exits_normally() {
+        let worker = stub_worker(WORKER_SHUTDOWN_TIMEOUT, |incoming, cancelled| {
+            while let Ok(request) = incoming.recv() {
+                if cancelled.load(Ordering::Acquire) || matches!(request, Request::Stop) {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        drop(worker);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "normal worker drop took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn drop_is_bounded_when_worker_is_blocked() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let worker = stub_worker(Duration::from_millis(200), move |_incoming, _cancelled| {
+            let _ = release_receiver.recv();
+        });
+        let start = Instant::now();
+        drop(worker);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(180),
+            "drop returned before the bounded wait elapsed: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "blocked worker drop was not bounded: {elapsed:?}"
+        );
+        let _ = release_sender.send(());
     }
 }

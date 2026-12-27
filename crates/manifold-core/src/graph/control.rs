@@ -1,6 +1,70 @@
 use super::*;
 
 impl ExecutionPlan {
+    /// Discrete note, pedal, and panic events stay sample-accurate; continuous
+    /// control/expression streams may coalesce to the control-event quantum.
+    #[inline]
+    pub fn is_sample_accurate_event(kind: EventKind) -> bool {
+        matches!(
+            kind,
+            EventKind::NoteOn { .. }
+                | EventKind::NoteOnId { .. }
+                | EventKind::NoteOff { .. }
+                | EventKind::NoteOffId { .. }
+                | EventKind::AllNotesOff
+                | EventKind::Panic
+                | EventKind::ControlChange {
+                    controller: 64 | 66 | 120 | 123,
+                    ..
+                }
+        )
+    }
+
+    /// Next block-relative offset at which the graph must split for events.
+    /// Sample-accurate events split exactly at their offset; dense continuous
+    /// control/expression streams with multiple distinct offsets within one
+    /// `CONTROL_EVENT_QUANTUM` window coalesce onto the quantum boundary (or
+    /// an intervening sample-accurate event). Isolated or simultaneous
+    /// same-offset continuous events stay at their own offset. Zero allocation.
+    #[inline]
+    pub(super) fn next_event_split_offset(
+        &self,
+        events: &[TimedEvent],
+        event_index: usize,
+        position: usize,
+        frames: usize,
+    ) -> usize {
+        let Some(first) = events.get(event_index) else {
+            return frames;
+        };
+        if first.offset <= position {
+            return position;
+        }
+        if Self::is_sample_accurate_event(first.kind) {
+            return first.offset.min(frames);
+        }
+        let quantum_target =
+            (first.offset.div_ceil(CONTROL_EVENT_QUANTUM) * CONTROL_EVENT_QUANTUM).min(frames);
+        let mut target = quantum_target;
+        let mut has_distinct_peer_continuous = false;
+        for event in &events[event_index + 1..] {
+            if event.offset >= target {
+                break;
+            }
+            if Self::is_sample_accurate_event(event.kind) {
+                target = event.offset;
+                break;
+            }
+            if event.offset > first.offset {
+                has_distinct_peer_continuous = true;
+            }
+        }
+        if !has_distinct_peer_continuous {
+            return first.offset.min(frames);
+        }
+        target
+    }
+
     /// Flat planar storage for FFI/Wasm hosts. Each channel occupies `stride`
     /// samples; only the first `frames` are processed. No temporary channel
     /// tables are needed. Optional disconnected buses supply zero samples.
@@ -108,7 +172,7 @@ impl ExecutionPlan {
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
-            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let external = self.next_event_split_offset(events, event_index, position, frames);
             let internal = self
                 .next_arpeggiator_deadline()
                 .map_or(frames, |deadline| {
@@ -131,9 +195,10 @@ impl ExecutionPlan {
                 self.advance_transport(at - position);
             }
             position = at;
-            while event_index < events.len() && events[event_index].offset == at {
+            let dispatch_offset = at.min(frames.saturating_sub(1));
+            while event_index < events.len() && events[event_index].offset <= at {
                 let event = events[event_index];
-                self.dispatch_event(event.node, event.kind, at);
+                self.dispatch_event(event.node, event.kind, dispatch_offset);
                 event_index += 1;
             }
             if at < frames {
@@ -153,8 +218,25 @@ impl ExecutionPlan {
         events: &[TimedEvent],
         frames: usize,
     ) -> Result<(), IoError> {
+        self.process_io_parallel_range(pool, inputs, outputs, frames, 0..frames, events)
+    }
+
+    /// Zero-allocation parallel counterpart to [`Self::process_io_buffers_range`].
+    pub fn process_io_parallel_range(
+        &mut self,
+        pool: &AudioWorkerPool,
+        inputs: &InputBuffers<'_, '_, '_>,
+        outputs: &mut OutputBuffers<'_, '_, '_>,
+        block_frames: usize,
+        range: std::ops::Range<usize>,
+        events: &[TimedEvent],
+    ) -> Result<(), IoError> {
+        if range.start > range.end || range.end > block_frames {
+            return Err(IoError::BlockTooLarge);
+        }
         let _denormals = crate::denormals::NoDenormals::enter();
-        self.validate_io_buffers(inputs, outputs, frames, &[])?;
+        self.validate_io_buffers(inputs, outputs, block_frames, &[])?;
+        let frames = range.end - range.start;
         self.validate_events(events, frames)
             .map_err(IoError::Event)?;
         self.midi_output_events.clear();
@@ -162,7 +244,7 @@ impl ExecutionPlan {
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
-            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let external = self.next_event_split_offset(events, event_index, position, frames);
             let internal = self
                 .next_arpeggiator_deadline()
                 .map_or(frames, |deadline| {
@@ -178,17 +260,18 @@ impl ExecutionPlan {
                     None,
                     None,
                     Some(inputs),
-                    Some((outputs, position)),
-                    position,
+                    Some((outputs, range.start + position)),
+                    range.start + position,
                     position,
                     at - position,
                 );
                 self.advance_transport(at - position);
             }
             position = at;
-            while event_index < events.len() && events[event_index].offset == at {
+            let dispatch_offset = at.min(frames.saturating_sub(1));
+            while event_index < events.len() && events[event_index].offset <= at {
                 let event = events[event_index];
-                self.dispatch_event(event.node, event.kind, at);
+                self.dispatch_event(event.node, event.kind, dispatch_offset);
                 event_index += 1;
             }
             if at < frames {
@@ -314,8 +397,9 @@ impl ExecutionPlan {
                     | Kernel::MidiNoteSplit(_)
             ) && self.midi_history_matches(index, previous, &previous_id);
             let node = &mut self.nodes[index];
-            let old =
-                previous_id(node.id).and_then(|id| previous.nodes.iter().find(|old| old.id == id));
+            let old = previous_id(node.id)
+                .and_then(|id| previous.find_node(id))
+                .map(|idx| &previous.nodes[idx]);
             match (&mut node.kernel, old.map(|old| &old.kernel)) {
                 (Kernel::Svf(next), Some(Kernel::Svf(old))) => {
                     transferred += usize::from(next.transfer_processing_state_from(old));
@@ -645,7 +729,8 @@ impl ExecutionPlan {
                 continue;
             }
             let old = previous_id(self.nodes[index].id)
-                .and_then(|id| previous.nodes.iter().find(|old| old.id == id));
+                .and_then(|id| previous.find_node(id))
+                .map(|idx| &previous.nodes[idx]);
             let mut output = [EventKind::AllNotesOff; MAX_OUTPUT_EVENTS];
             let count = match (&mut self.nodes[index].kernel, old.map(|node| &node.kernel)) {
                 (Kernel::MidiTranspose(next), Some(Kernel::MidiTranspose(old))) => {
@@ -685,8 +770,9 @@ impl ExecutionPlan {
         previous_id: &impl Fn(NodeId) -> Option<NodeId>,
     ) -> bool {
         let node = &self.nodes[index];
-        let Some(old) =
-            previous_id(node.id).and_then(|id| previous.nodes.iter().find(|old| old.id == id))
+        let Some(old) = previous_id(node.id)
+            .and_then(|id| previous.find_node(id))
+            .map(|idx| &previous.nodes[idx])
         else {
             return false;
         };
@@ -735,9 +821,7 @@ impl ExecutionPlan {
         let mut transferred = 0;
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
-            let Some(old_index) = previous_id(node.id)
-                .and_then(|id| previous.nodes.iter().position(|old| old.id == id))
-            else {
+            let Some(old_index) = previous_id(node.id).and_then(|id| previous.find_node(id)) else {
                 continue;
             };
             let old = &previous.nodes[old_index];
@@ -838,12 +922,14 @@ impl ExecutionPlan {
         }
         let mut count = 0;
         for &(next_id, old_id, parameters) in transfers {
-            let Some(next) = self.nodes.iter_mut().find(|node| node.id == next_id) else {
+            let Some(next_index) = self.find_node(next_id) else {
                 continue;
             };
-            let Some(old) = previous.nodes.iter_mut().find(|node| node.id == old_id) else {
+            let Some(old_index) = previous.find_node(old_id) else {
                 continue;
             };
+            let next = &mut self.nodes[next_index];
+            let old = &mut previous.nodes[old_index];
             if next.always_active != old.always_active {
                 continue;
             }
@@ -879,13 +965,13 @@ impl ExecutionPlan {
             if !node.always_active {
                 continue;
             }
-            let Some(old) = previous
-                .nodes
-                .iter_mut()
-                .find(|old| old.id == node.id && old.always_active)
-            else {
+            let Some(old_index) = previous.find_node(node.id) else {
                 continue;
             };
+            if !previous.nodes[old_index].always_active {
+                continue;
+            }
+            let old = &mut previous.nodes[old_index];
             if let (
                 Kernel::Custom {
                     node: next,

@@ -83,6 +83,10 @@ struct PendingPolyMod {
 }
 
 const MAX_TRACKED_VOICES: usize = 64;
+/// Capacity held back from non-release MIDI/expression event bursts so
+/// NoteOff, AllNotesOff, and Panic events in the same block are never dropped.
+const NOTE_RELEASE_RESERVE: usize = 64;
+const _: () = assert!(MAX_NOTES > NOTE_RELEASE_RESERVE);
 
 pub(crate) struct ClapRuntimeExtra {
     pending_note_ons: Vec<(u8, u8, i32)>,
@@ -1631,6 +1635,93 @@ fn finalize_poly_note_mods(runtime: &mut Runtime) {
     reconcile_voice_note_ids(runtime);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClapEventPriority {
+    Release,
+    NoteOrPedalDown,
+    Continuous,
+}
+
+#[inline]
+fn clap_event_priority(kind: EventKind) -> ClapEventPriority {
+    match kind {
+        EventKind::NoteOff { .. }
+        | EventKind::NoteOffId { .. }
+        | EventKind::AllNotesOff
+        | EventKind::Panic
+        | EventKind::ControlChange {
+            controller: 120 | 123,
+            ..
+        } => ClapEventPriority::Release,
+        EventKind::ControlChange {
+            controller: 64 | 66,
+            value,
+            ..
+        } => {
+            if value < 64 {
+                ClapEventPriority::Release
+            } else {
+                ClapEventPriority::NoteOrPedalDown
+            }
+        }
+        EventKind::NoteOn { .. } | EventKind::NoteOnId { .. } => ClapEventPriority::NoteOrPedalDown,
+        _ => ClapEventPriority::Continuous,
+    }
+}
+
+#[cfg(test)]
+fn is_release_or_panic(kind: EventKind) -> bool {
+    clap_event_priority(kind) == ClapEventPriority::Release
+}
+
+/// Push one collected event with 3-tier priority shedding:
+/// - Releases/Panic/pedal-up (`CC64`/`CC66` `< 64`) may use the full `MAX_NOTES`
+///   capacity and evict newest continuous events first, then NoteOns only as
+///   a last resort.
+/// - NoteOns and pedal-down stay below `MAX_NOTES - NOTE_RELEASE_RESERVE`,
+///   evicting newest continuous events if congestion filled the main region.
+/// - Continuous events stay below `MAX_NOTES - NOTE_RELEASE_RESERVE` and never
+///   evict higher-priority events.
+///
+/// Zero heap allocation.
+fn push_timed_event(runtime: &mut Runtime, event: TimedEvent) -> bool {
+    let priority = clap_event_priority(event.kind);
+    let limit = match priority {
+        ClapEventPriority::Release => MAX_NOTES,
+        ClapEventPriority::NoteOrPedalDown | ClapEventPriority::Continuous => {
+            MAX_NOTES - NOTE_RELEASE_RESERVE
+        }
+    };
+    if runtime.events.len() < limit {
+        runtime.events.push(event);
+        return true;
+    }
+    if priority == ClapEventPriority::Continuous {
+        return false;
+    }
+    let evict_index = runtime
+        .events
+        .iter()
+        .rposition(|queued| clap_event_priority(queued.kind) == ClapEventPriority::Continuous)
+        .or_else(|| {
+            if priority == ClapEventPriority::Release {
+                runtime.events.iter().rposition(|queued| {
+                    clap_event_priority(queued.kind) != ClapEventPriority::Release
+                })
+            } else {
+                None
+            }
+        });
+    let Some(index) = evict_index else {
+        return false;
+    };
+    // Shed the chosen lower-priority event and append this event in input
+    // order. In-place shift, zero allocation.
+    runtime.events.remove(index);
+    runtime.events.push(event);
+    true
+}
+
 unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut Runtime) -> bool {
     runtime.automation.clear();
     runtime.automation_has_value = false;
@@ -1793,10 +1884,7 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let event =
                     unsafe { &*(header as *const clap_event_header as *const clap_event_note) };
                 let max_port = (runtime.midi_nodes.len() as i16).saturating_sub(1);
-                if event.port_index < -1
-                    || event.port_index > max_port
-                    || runtime.events.len() == MAX_NOTES
-                {
+                if event.port_index < -1 || event.port_index > max_port {
                     return false;
                 }
                 let target_node = if event.port_index < 0 {
@@ -1840,30 +1928,17 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                         note_id: event.note_id,
                     }
                 };
-                runtime.events.push(TimedEvent {
-                    offset,
-                    node: target_node,
-                    kind,
-                });
-                if on && event.note_id >= 0 {
-                    if let Some(existing_lane) =
-                        runtime.prepared.processor.voice_for_note_id(event.note_id)
-                    {
-                        runtime
-                            .prepared
-                            .processor
-                            .clear_poly_param_mod_for_voice(existing_lane);
-                    }
-                    if runtime.extra.pending_note_ons.len()
-                        < runtime.extra.pending_note_ons.capacity()
-                    {
-                        runtime.extra.pending_note_ons.push((
-                            event.channel as u8,
-                            event.key as u8,
-                            event.note_id,
-                        ));
-                    }
-                } else if header.type_ == CLAP_EVENT_NOTE_CHOKE {
+                if !push_timed_event(
+                    runtime,
+                    TimedEvent {
+                        offset,
+                        node: target_node,
+                        kind,
+                    },
+                ) {
+                    continue;
+                }
+                if header.type_ == CLAP_EVENT_NOTE_CHOKE {
                     if event.note_id >= 0 {
                         if let Some(lane) =
                             runtime.prepared.processor.voice_for_note_id(event.note_id)
@@ -1890,7 +1965,7 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 let event =
                     unsafe { &*(header as *const clap_event_header as *const clap_event_midi) };
                 let port = usize::from(event.port_index);
-                if port >= runtime.midi_nodes.len() || runtime.events.len() == MAX_NOTES {
+                if port >= runtime.midi_nodes.len() {
                     continue;
                 }
                 let status = event.data[0];
@@ -1928,11 +2003,8 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                     _ => None,
                 };
                 if let Some(kind) = kind {
-                    runtime.events.push(TimedEvent {
-                        offset,
-                        node: runtime.midi_nodes[port],
-                        kind,
-                    });
+                    let node = runtime.midi_nodes[port];
+                    let _ = push_timed_event(runtime, TimedEvent { offset, node, kind });
                 }
             }
             CLAP_EVENT_NOTE_EXPRESSION if !runtime.midi_nodes.is_empty() => {
@@ -1943,7 +2015,6 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                     &*(header as *const clap_event_header as *const clap_event_note_expression)
                 };
                 if !event.value.is_finite()
-                    || runtime.events.len() == MAX_NOTES
                     || !(-1..=15).contains(&event.channel)
                     || !(-1..=127).contains(&event.key)
                     || event.note_id < -1
@@ -1968,28 +2039,58 @@ unsafe fn collect(list: *const clap_input_events, frames: usize, runtime: &mut R
                 } else {
                     255
                 };
-                runtime.events.push(TimedEvent {
-                    offset,
-                    node: target_node,
-                    kind: if event.note_id >= 0 {
-                        EventKind::NoteExpressionId {
-                            channel,
-                            note,
-                            note_id: event.note_id,
-                            expression_id: event.expression_id as u32,
-                            value: event.value,
-                        }
-                    } else {
-                        EventKind::NoteExpression {
-                            channel,
-                            note,
-                            expression_id: event.expression_id as u32,
-                            value: event.value,
-                        }
+                let kind = if event.note_id >= 0 {
+                    EventKind::NoteExpressionId {
+                        channel,
+                        note,
+                        note_id: event.note_id,
+                        expression_id: event.expression_id as u32,
+                        value: event.value,
+                    }
+                } else {
+                    EventKind::NoteExpression {
+                        channel,
+                        note,
+                        expression_id: event.expression_id as u32,
+                        value: event.value,
+                    }
+                };
+                let _ = push_timed_event(
+                    runtime,
+                    TimedEvent {
+                        offset,
+                        node: target_node,
+                        kind,
                     },
-                });
+                );
             }
             _ => {}
+        }
+    }
+    // Populate `pending_note_ons` strictly from the FINAL admitted event queue
+    // so an evicted NoteOnId never leaves stale note-ID bookkeeping or clears
+    // modulation on an unrelated surviving voice.
+    for index in 0..runtime.events.len() {
+        if let EventKind::NoteOnId {
+            channel,
+            note,
+            note_id,
+            ..
+        } = runtime.events[index].kind
+            && note_id >= 0
+        {
+            if let Some(existing_lane) = runtime.prepared.processor.voice_for_note_id(note_id) {
+                runtime
+                    .prepared
+                    .processor
+                    .clear_poly_param_mod_for_voice(existing_lane);
+            }
+            if runtime.extra.pending_note_ons.len() < runtime.extra.pending_note_ons.capacity() {
+                runtime
+                    .extra
+                    .pending_note_ons
+                    .push((channel, note, note_id));
+            }
         }
     }
     true

@@ -85,6 +85,9 @@ pub const MIDI_OUTPUT_CAPACITY: usize = 1024;
 /// Maximum audio span when any active node has control-modulated parameters,
 /// eliminating coarse 512–2048-sample DAW buffer stepping (~0.67 ms at 48 kHz).
 pub const CONTROL_SUB_BLOCK: usize = 32;
+/// Coalescing quantum for continuous control/expression events so dense MPE or
+/// CC streams do not split the graph on every distinct event offset.
+pub const CONTROL_EVENT_QUANTUM: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MidiTraceEntry {
@@ -2288,6 +2291,16 @@ impl ExecutionPlan {
     /// each block. Zero heap allocation.
     pub fn midi_output_events(&self) -> &[TimedEvent] {
         &self.midi_output_events
+    }
+
+    /// Replace the block's accumulated [`NodeKind::MidiOutput`] buffer from
+    /// caller-owned preallocated storage (used by multi-span automation loops
+    /// to preserve earlier sub-span MIDI output with block-relative offsets).
+    /// Zero heap allocation; truncates cleanly at [`MIDI_OUTPUT_CAPACITY`].
+    pub fn replace_midi_output_events(&mut self, events: &[TimedEvent]) {
+        self.midi_output_events.clear();
+        let take = events.len().min(MIDI_OUTPUT_CAPACITY);
+        self.midi_output_events.extend_from_slice(&events[..take]);
     }
 
     #[inline]

@@ -46,22 +46,36 @@ test('GraphContractError is exported from root and ui.label hints when given (id
 test('headless renderDevice runs real Rust/WASM DSP for effects and instruments with audible A/B delta and WAV roundtrip', async () => {
   const fx = createEffect({ id: 'headless-fx', name: 'Headless FX' });
   const sat = fx.add('sat', distortion).configure({ drive: 3, wetMix: 1, output: 0.8 });
-  const filter = fx.add('filter', modulatedSvf).configure({ mode: 0, cutoff: 1200, resonance: 0.5, cvDepthHz: 900 });
+  const filter = fx
+    .add('filter', modulatedSvf)
+    .configure({ mode: 0, cutoff: 1200, resonance: 0.5, cvDepthHz: 900 });
   const mod = fx.add('mod', lfo).configure({ waveform: 0, rate: 2 });
-  fx.control('cutoff', filter.parameters.cutoff, { label: 'Cutoff', min: 100, max: 12000, default: 1200 });
+  fx.control('cutoff', filter.parameters.cutoff, {
+    label: 'Cutoff',
+    min: 100,
+    max: 12000,
+    default: 1200,
+  });
   fx.connect(fx.inputs.audio, sat.inputs.audio);
   fx.connect(sat.outputs.out, filter.inputs.audio);
   fx.connect(mod.outputs.out, filter.inputs.cv);
   fx.connect(filter.outputs.out, fx.outputs.audio);
 
   const low = await renderDevice(fx, { seconds: 0.35, input: 'chord', controls: { cutoff: 250 } });
-  const high = await renderDevice(fx, { seconds: 0.35, input: 'chord', controls: { cutoff: 9000 } });
+  const high = await renderDevice(fx, {
+    seconds: 0.35,
+    input: 'chord',
+    controls: { cutoff: 9000 },
+  });
   assert.equal(low.stats.nanCount, 0);
   assert.equal(low.stats.silent, false);
   assert.equal(high.stats.silent, false);
   const cmp = compareAudio(low.outputs, high.outputs, low.sampleRate);
   assert.equal(cmp.audibleDifference, true);
-  assert.ok(high.stats.zeroCrossingHz > low.stats.zeroCrossingHz, 'higher cutoff must sound brighter');
+  assert.ok(
+    high.stats.zeroCrossingHz > low.stats.zeroCrossingHz,
+    'higher cutoff must sound brighter',
+  );
 
   const wav = encodeWav(high.outputs, high.sampleRate);
   const decoded = decodeWav(wav);
@@ -73,11 +87,17 @@ test('headless renderDevice runs real Rust/WASM DSP for effects and instruments 
   const voice = synth.add('voice', voiceSynth).configure({ waveform: 1, level: 0.3 });
   synth.connect(synth.inputs.midi, voice.inputs.midi);
   synth.connect(voice.outputs.out, synth.outputs.audio);
-  const noteTake = await renderDevice(synth, { seconds: 0.45, notes: [{ note: 69, velocity: 110, start: 0.01, duration: 0.35 }] });
+  const noteTake = await renderDevice(synth, {
+    seconds: 0.45,
+    notes: [{ note: 69, velocity: 110, start: 0.01, duration: 0.35 }],
+  });
   assert.equal(noteTake.stats.nanCount, 0);
   assert.equal(noteTake.stats.silent, false);
   const pitches = analyzePitches(noteTake.outputs, noteTake.sampleRate);
-  assert.ok(pitches.uniqueMidi.includes(69), `expected MIDI 69 (A4), got ${JSON.stringify(pitches.uniqueMidi)}`);
+  assert.ok(
+    pitches.uniqueMidi.includes(69),
+    `expected MIDI 69 (A4), got ${JSON.stringify(pitches.uniqueMidi)}`,
+  );
 
   // Verify midiSwitch selects between two MIDI branches cleanly in real WASM audio
   const swSynth = createInstrument({ id: 'midi-switch-test', name: 'MIDI Switch Test' });
@@ -90,20 +110,32 @@ test('headless renderDevice runs real Rust/WASM DSP for effects and instruments 
   swSynth.connect(up.outputs.out, sw.inputs['in-2']);
   swSynth.connect(sw.outputs.out, swVoice.inputs.midi);
   swSynth.connect(swVoice.outputs.out, swSynth.outputs.audio);
-  const direct = await renderDevice(swSynth, { seconds: 0.45, controls: { select: 0 }, notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }] });
-  const shifted = await renderDevice(swSynth, { seconds: 0.45, controls: { select: 1 }, notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }] });
+  const direct = await renderDevice(swSynth, {
+    seconds: 0.45,
+    controls: { select: 0 },
+    notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }],
+  });
+  const shifted = await renderDevice(swSynth, {
+    seconds: 0.45,
+    controls: { select: 1 },
+    notes: [{ note: 60, velocity: 110, start: 0.01, duration: 0.35 }],
+  });
   assert.ok(analyzePitches(direct.outputs, direct.sampleRate).uniqueMidi.includes(60));
   assert.ok(analyzePitches(shifted.outputs, shifted.sampleRate).uniqueMidi.includes(72));
 });
 
 test('manifold CLI describe, init, inspect, and render --compare work end-to-end', () => {
-  const desc = JSON.parse(execFileSync('node', [CLI, 'describe', 'modulatedSvf', '--json'], { encoding: 'utf8' }));
+  const desc = JSON.parse(
+    execFileSync('node', [CLI, 'describe', 'modulatedSvf', '--json'], { encoding: 'utf8' }),
+  );
   assert.equal(desc.type, 'modulated-svf');
   assert.equal(desc.exportName, 'modulatedSvf');
   assert.ok(desc.parameters.some((p) => p.name === 'resonance' && p.min === 0.1 && p.max === 1));
 
   // Verify non-zero-based discrete choice values (e.g. midiScaleQuantizer 1..6) and signal/mod input separation
-  const quantText = execFileSync('node', [CLI, 'describe', 'midiScaleQuantizer'], { encoding: 'utf8' });
+  const quantText = execFileSync('node', [CLI, 'describe', 'midiScaleQuantizer'], {
+    encoding: 'utf8',
+  });
   assert.match(quantText, /1:Major.*6:Chromatic/);
   assert.match(quantText, /1:Nearest.*3:Down/);
   assert.doesNotMatch(quantText, /0:Major/);
@@ -117,11 +149,17 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
 
   // Verify fuzzy suggestion on misspelled primitive names
   assert.throws(
-    () => execFileSync('node', [CLI, 'describe', 'attenverterBias'], { encoding: 'utf8', stdio: 'pipe' }),
+    () =>
+      execFileSync('node', [CLI, 'describe', 'attenverterBias'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }),
     (err) => /Did you mean:.*attenuverterBias/.test(String(err.stderr)),
   );
 
-  const instPath = fileURLToPath(new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url));
+  const instPath = fileURLToPath(
+    new URL('../../packages/manifold/examples/filter-instrument.js', import.meta.url),
+  );
 
   const scratch = mkdtempSync(join(TEST_DIR, '.tmp-cli-'));
   try {
@@ -136,13 +174,16 @@ test('manifold CLI describe, init, inspect, and render --compare work end-to-end
 
     // Verify MIDI-only instrument inspect prints "Inputs:  midi" (not "none + midi")
     const midiFile = join(scratch, 'mini-synth.js');
-    writeFileSync(midiFile, `import { createInstrument, voiceSynth } from '@shamanicarts/manifold';
+    writeFileSync(
+      midiFile,
+      `import { createInstrument, voiceSynth } from '@shamanicarts/manifold';
 const s = createInstrument({ id: 'mini', name: 'Mini' });
 const v = s.add('v', voiceSynth);
 s.connect(s.inputs.midi, v.inputs.midi);
 s.connect(v.outputs.out, s.outputs.audio);
 export default s;
-`);
+`,
+    );
     const midiInspectText = execFileSync('node', [CLI, 'inspect', midiFile], { encoding: 'utf8' });
     assert.match(midiInspectText, /Inputs:\s+midi\b/);
     assert.doesNotMatch(midiInspectText, /none \+ midi/);
@@ -150,7 +191,11 @@ export default s;
     // Verify manifold package creates a valid manifold.package + manifold.plugin-export manifest
     const pkgOut = join(scratch, 'mini-pkg');
     const pkgSummary = JSON.parse(
-      execFileSync('node', [CLI, 'package', midiFile, '--out', pkgOut, '--id', 'arts.test.mini', '--json'], { encoding: 'utf8' }),
+      execFileSync(
+        'node',
+        [CLI, 'package', midiFile, '--out', pkgOut, '--id', 'arts.test.mini', '--json'],
+        { encoding: 'utf8' },
+      ),
     );
     assert.equal(pkgSummary.manifest.format, 'manifold.plugin-export');
     assert.equal(pkgSummary.manifest.id, 'arts.test.mini');
@@ -158,24 +203,38 @@ export default s;
     assert.ok(pkgSummary.nodes >= 2);
 
     const rendered = JSON.parse(
-      execFileSync('node', [
-        CLI, 'render',
-        instPath,
-        '--seconds', '0.4',
-        '--input', 'sine',
-        '--analyze', 'pitches',
-        '--compare', 'cutoff=200:10000',
-        '--compare', 'resonance=0.2:0.95',
-        '--out', join(scratch, 'out.wav'),
-        '--json',
-      ], { encoding: 'utf8' }),
+      execFileSync(
+        'node',
+        [
+          CLI,
+          'render',
+          instPath,
+          '--seconds',
+          '0.4',
+          '--input',
+          'sine',
+          '--analyze',
+          'pitches',
+          '--compare',
+          'cutoff=200:10000',
+          '--compare',
+          'resonance=0.2:0.95',
+          '--out',
+          join(scratch, 'out.wav'),
+          '--json',
+        ],
+        { encoding: 'utf8' },
+      ),
     );
     assert.equal(rendered.ok, true);
     assert.equal(rendered.stats.silent, false);
     assert.equal(rendered.comparisons.length, 2);
     assert.equal(rendered.comparisons[0].audibleDifference, true);
     assert.equal(rendered.comparisons[1].audibleDifference, true);
-    assert.ok(rendered.pitchAnalysis.uniqueMidi.includes(57), `expected 220Hz sine = MIDI 57 (A3), got ${JSON.stringify(rendered.pitchAnalysis.uniqueMidi)}`);
+    assert.ok(
+      rendered.pitchAnalysis.uniqueMidi.includes(57),
+      `expected 220Hz sine = MIDI 57 (A3), got ${JSON.stringify(rendered.pitchAnalysis.uniqueMidi)}`,
+    );
     assert.ok(rendered.wav.endsWith('out.wav'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -187,18 +246,34 @@ test('manifold packs reports core + every on-demand pack, and drills into one pa
   const { PACK_MANIFEST } = await import('../../packages/manifold/pack-manifest.js');
   const { statSync } = await import('node:fs');
   const summary = JSON.parse(execFileSync('node', [CLI, 'packs', '--json'], { encoding: 'utf8' }));
-  assert.deepEqual(summary.map((entry) => entry.id), ['core', ...Object.keys(PACK_MANIFEST)]);
+  assert.deepEqual(
+    summary.map((entry) => entry.id),
+    ['core', ...Object.keys(PACK_MANIFEST)],
+  );
   // Core and packs partition the public primitive set: nothing lost, nothing doubled.
-  const detailed = summary.map((entry) => JSON.parse(execFileSync('node', [CLI, 'packs', entry.id, '--json'], { encoding: 'utf8' })));
+  const detailed = summary.map((entry) =>
+    JSON.parse(execFileSync('node', [CLI, 'packs', entry.id, '--json'], { encoding: 'utf8' })),
+  );
   const core = detailed.find((entry) => entry.id === 'core');
   const fx = detailed.find((entry) => entry.id === 'manifold-fx');
-  const listed = detailed.flatMap((entry) => entry.primitives).map((p) => p.exportName).sort();
-  assert.deepEqual(listed, listPrimitives().map((p) => p.exportName).sort());
+  const listed = detailed
+    .flatMap((entry) => entry.primitives)
+    .map((p) => p.exportName)
+    .sort();
+  assert.deepEqual(
+    listed,
+    listPrimitives()
+      .map((p) => p.exportName)
+      .sort(),
+  );
   assert.equal(summary[0].primitiveCount, core.primitives.length);
   // Sizes are the real artifacts the browser/headless hosts fetch.
   const packUrl = new URL('../../packages/manifold/' + fx.wasm, import.meta.url);
   assert.equal(fx.bytes, statSync(packUrl).size);
-  assert.deepEqual(Object.fromEntries(fx.primitives.map((p) => [p.type, p.typeId])), PACK_MANIFEST['manifold-fx'].types);
+  assert.deepEqual(
+    Object.fromEntries(fx.primitives.map((p) => [p.type, p.typeId])),
+    PACK_MANIFEST['manifold-fx'].types,
+  );
   const reverb = fx.primitives.find((p) => p.exportName === 'reverb');
   assert.deepEqual(reverb.inputs, [{ name: 'audio', signal: 'audio' }]);
   assert.ok(reverb.parameterCount > 0);
@@ -206,7 +281,10 @@ test('manifold packs reports core + every on-demand pack, and drills into one pa
   const text = execFileSync('node', [CLI, 'packs'], { encoding: 'utf8' });
   assert.match(text, /manifold-fx/);
   assert.match(text, /reverb/);
-  assert.throws(() => execFileSync('node', [CLI, 'packs', 'no-such-pack'], { stdio: 'pipe' }), /Unknown pack/);
+  assert.throws(
+    () => execFileSync('node', [CLI, 'packs', 'no-such-pack'], { stdio: 'pipe' }),
+    /Unknown pack/,
+  );
 });
 
 test('boolean CLI flags (--web, --rack, --standalone) work before positional args and AUv2 script does not shell-expand manifest fields', () => {
@@ -244,9 +322,14 @@ test('boolean CLI flags (--web, --rack, --standalone) work before positional arg
       }),
     );
     const auv2Script = fileURLToPath(new URL('../../scripts/build-auv2.sh', import.meta.url));
-    const cmake = execFileSync('bash', [auv2Script, evilManifest, '--print-cmake'], {
-      encoding: 'utf8',
-    });
+    const auv2Out = join(scratch, 'manifold-auv2');
+    const cmake = execFileSync(
+      'bash',
+      [auv2Script, evilManifest, '--out', auv2Out, '--print-cmake'],
+      {
+        encoding: 'utf8',
+      },
+    );
     assert.match(cmake, /OUTPUT_NAME "Tape  Echo touch/);
     assert.match(cmake, /MANUFACTURER_NAME "R&D \$\(touch/);
     assert.throws(() => execFileSync('test', ['-e', pwnMarker]));
@@ -263,8 +346,15 @@ test('manifold init --blood and manifold build scaffold, compile, and render a B
   // Bundled offline Blood SDK must remain byte-identical to sdk/blood/manifold_node/.
   for (const rel of ['package.blood', 'src/lib.blood', 'c/rt_mem.c']) {
     const canonical = readFileSync(join(repoRoot, 'sdk/blood/manifold_node', rel), 'utf8');
-    const bundled = readFileSync(join(repoRoot, 'packages/manifold/runtime/blood-sdk', rel), 'utf8');
-    assert.equal(bundled, canonical, `runtime/blood-sdk/${rel} drifted from sdk/blood/manifold_node/${rel}`);
+    const bundled = readFileSync(
+      join(repoRoot, 'packages/manifold/runtime/blood-sdk', rel),
+      'utf8',
+    );
+    assert.equal(
+      bundled,
+      canonical,
+      `runtime/blood-sdk/${rel} drifted from sdk/blood/manifold_node/${rel}`,
+    );
   }
 
   const buildHelp = execFileSync('node', [CLI, 'build', '--help'], { encoding: 'utf8' });
@@ -282,7 +372,9 @@ test('manifold init --blood and manifold build scaffold, compile, and render a B
     assert.equal(existsSync(join(projDir, 'index.html')), true);
 
     const inspected = JSON.parse(
-      execFileSync('node', [CLI, 'inspect', join(projDir, 'effect.js'), '--json'], { encoding: 'utf8' }),
+      execFileSync('node', [CLI, 'inspect', join(projDir, 'effect.js'), '--json'], {
+        encoding: 'utf8',
+      }),
     );
     assert.equal(inspected.valid, true);
     assert.ok(inspected.nodes.some((n) => n.type === 'custom/warm-drive'));

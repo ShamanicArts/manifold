@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use manifold_core::graph::ExecutionPlan;
+use manifold_core::graph::{AudioWorkerPool, ExecutionPlan};
 use manifold_core::io::{InputBuffers, OutputBuffers};
 
 use crate::parameters::{
@@ -57,6 +57,24 @@ fn apply_parameter_normalized(
     );
 }
 
+/// Exact sample count elapsed from the original global ramp start up to
+/// `ramp.start_offset`, recovered from `phase_start..phase_end` so
+/// `SubBlock(step)` cadence stays invariant across host/bounce block sizes.
+#[inline]
+fn ramp_elapsed_before_slice(ramp: &TimedAutomationRamp) -> u64 {
+    if ramp.phase_start <= 0.0 {
+        return 0;
+    }
+    let span = ramp.end_offset.saturating_sub(ramp.start_offset);
+    let d_phase = ramp.phase_end - ramp.phase_start;
+    if span == 0 || !d_phase.is_finite() || d_phase <= 0.0 {
+        return 0;
+    }
+    ((ramp.phase_start / d_phase) * span as f64)
+        .round()
+        .max(0.0) as u64
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_ramp_updates_at(
     plan: &mut ExecutionPlan,
@@ -75,15 +93,19 @@ fn apply_ramp_updates_at(
         if pos > ramp.end_offset {
             continue;
         }
-        let update = if pos == ramp.start_offset || pos == ramp.end_offset {
+        let is_global_start = pos == ramp.start_offset && ramp.phase_start <= 0.0;
+        let is_global_end = pos == ramp.end_offset && ramp.phase_end >= 1.0;
+        let update = if is_global_start || is_global_end {
             true
         } else {
             match (ramp.curve, resolution) {
                 (AutomationRampCurve::Step, _) => false,
                 (_, AutomationRampResolution::SampleAccurate) => true,
                 (_, AutomationRampResolution::SubBlock(step)) => {
-                    let step = step.max(1);
-                    (pos - ramp.start_offset).is_multiple_of(step)
+                    let step = step.max(1) as u64;
+                    let global_elapsed =
+                        ramp_elapsed_before_slice(ramp) + (pos - ramp.start_offset) as u64;
+                    global_elapsed.is_multiple_of(step)
                 }
             }
         };
@@ -128,10 +150,14 @@ fn next_ramp_boundary(
                     next = next.min(pos + 1);
                 }
                 AutomationRampResolution::SubBlock(step) => {
-                    let step = step.max(1);
-                    let offset_from_start = pos - ramp.start_offset;
-                    let tick = (offset_from_start / step + 1).saturating_mul(step);
-                    let next_tick = ramp.start_offset.saturating_add(tick);
+                    let step = step.max(1) as u64;
+                    let base = ramp_elapsed_before_slice(ramp);
+                    let global_elapsed = base + (pos - ramp.start_offset) as u64;
+                    let next_global_tick = (global_elapsed / step + 1).saturating_mul(step);
+                    let delta = next_global_tick.saturating_sub(base);
+                    let next_tick = ramp
+                        .start_offset
+                        .saturating_add(usize::try_from(delta).unwrap_or(usize::MAX));
                     next = next.min(next_tick.min(ramp.end_offset));
                 }
             }
@@ -152,9 +178,16 @@ fn apply_ramp_post_block(
     ramps: &[TimedAutomationRamp],
     frames: usize,
     fixed_slots: bool,
+    resolution: AutomationRampResolution,
 ) {
     for ramp in ramps {
         if ramp.end_offset != frames {
+            continue;
+        }
+        // Only apply a post-block endpoint if the global ramp actually ends
+        // here (or in SampleAccurate mode); mid-ramp block boundaries under
+        // SubBlock(N) wait for the next aligned global quantum tick.
+        if ramp.phase_end < 1.0 && !matches!(resolution, AutomationRampResolution::SampleAccurate) {
             continue;
         }
         let Some(descriptor) =
@@ -172,6 +205,24 @@ fn apply_ramp_post_block(
     }
 }
 
+fn collect_span_midi_output(
+    plan: &ExecutionPlan,
+    out: &mut Vec<TimedEvent>,
+    span_start: usize,
+    frames: usize,
+) {
+    let cap = out.capacity();
+    let max_offset = frames.saturating_sub(1);
+    for event in plan.midi_output_events() {
+        if out.len() >= cap {
+            break;
+        }
+        let mut rebased = *event;
+        rebased.offset = rebased.offset.saturating_add(span_start).min(max_offset);
+        out.push(rebased);
+    }
+}
+
 impl NativeProcessor {
     /// Per-block curve automation using the project's graph parameter IDs.
     pub fn process_ramped_automation(
@@ -180,7 +231,19 @@ impl NativeProcessor {
         ramps: &[TimedAutomationRamp],
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
-        self.process_ramped_automation_impl(block, ramps, resolution, false)
+        self.process_ramped_automation_impl(block, ramps, resolution, false, None)
+    }
+
+    /// Parallel counterpart to [`Self::process_ramped_automation`] that
+    /// dispatches every automation sub-block span through `pool`.
+    pub fn process_ramped_automation_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        block: AudioBlock<'_>,
+        ramps: &[TimedAutomationRamp],
+        resolution: AutomationRampResolution,
+    ) -> Result<(), NativeError> {
+        self.process_ramped_automation_impl(block, ramps, resolution, false, Some(pool))
     }
 
     /// Per-block curve automation using fixed CLAP/VST3 host slot IDs.
@@ -190,7 +253,7 @@ impl NativeProcessor {
         ramps: &[TimedAutomationRamp],
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
-        self.process_ramped_automation_impl(block, ramps, resolution, true)
+        self.process_ramped_automation_impl(block, ramps, resolution, true, None)
     }
 
     fn process_ramped_automation_impl(
@@ -199,12 +262,16 @@ impl NativeProcessor {
         ramps: &[TimedAutomationRamp],
         resolution: AutomationRampResolution,
         fixed_slots: bool,
+        pool: Option<&AudioWorkerPool>,
     ) -> Result<(), NativeError> {
         if self.plan.io_layout().is_some() {
             return Err(NativeError::Io(IoError::DeclaredBusesRequired));
         }
         if ramps.is_empty() {
-            return self.process(block);
+            return match pool {
+                Some(pool) => self.process_parallel(pool, block),
+                None => self.process(block),
+            };
         }
         let AudioBlock {
             main,
@@ -232,6 +299,7 @@ impl NativeProcessor {
             main.unwrap_or([&self.silence[..frames], &self.silence[..frames]]);
         let mut pos = 0usize;
         let mut event_index = 0usize;
+        self.midi_output_scratch.clear();
         while pos < frames {
             apply_ramp_updates_at(
                 &mut self.plan,
@@ -259,16 +327,54 @@ impl NativeProcessor {
                 self.event_scratch.push(shifted);
                 event_index += 1;
             }
-            self.plan
-                .process_with_events_sidechain(
-                    [&main_left[pos..next], &main_right[pos..next]],
-                    sidechain.map(|[left, right]| [&left[pos..next], &right[pos..next]]),
-                    [&mut left_out[pos..next], &mut right_out[pos..next]],
-                    &self.event_scratch,
-                )
-                .map_err(NativeError::Event)?;
+            if let Some(pool) = pool {
+                match sidechain {
+                    Some([sc_left, sc_right]) if self.event_scratch.is_empty() => {
+                        self.plan.process_parallel_with_sidechain(
+                            pool,
+                            [&main_left[pos..next], &main_right[pos..next]],
+                            [&sc_left[pos..next], &sc_right[pos..next]],
+                            [&mut left_out[pos..next], &mut right_out[pos..next]],
+                            next - pos,
+                        );
+                    }
+                    Some([sc_left, sc_right]) => {
+                        self.plan
+                            .process_with_events_sidechain(
+                                [&main_left[pos..next], &main_right[pos..next]],
+                                Some([&sc_left[pos..next], &sc_right[pos..next]]),
+                                [&mut left_out[pos..next], &mut right_out[pos..next]],
+                                &self.event_scratch,
+                            )
+                            .map_err(NativeError::Event)?;
+                    }
+                    None => {
+                        self.plan
+                            .process_parallel_with_events(
+                                pool,
+                                [&main_left[pos..next], &main_right[pos..next]],
+                                [&mut left_out[pos..next], &mut right_out[pos..next]],
+                                &self.event_scratch,
+                                next - pos,
+                            )
+                            .map_err(NativeError::Event)?;
+                    }
+                }
+            } else {
+                self.plan
+                    .process_with_events_sidechain(
+                        [&main_left[pos..next], &main_right[pos..next]],
+                        sidechain.map(|[left, right]| [&left[pos..next], &right[pos..next]]),
+                        [&mut left_out[pos..next], &mut right_out[pos..next]],
+                        &self.event_scratch,
+                    )
+                    .map_err(NativeError::Event)?;
+            }
+            collect_span_midi_output(&self.plan, &mut self.midi_output_scratch, pos, frames);
             pos = next;
         }
+        self.plan
+            .replace_midi_output_events(&self.midi_output_scratch);
         apply_ramp_post_block(
             &mut self.plan,
             &self.host_parameters,
@@ -277,6 +383,7 @@ impl NativeProcessor {
             ramps,
             frames,
             fixed_slots,
+            resolution,
         );
         Ok(())
     }
@@ -292,6 +399,32 @@ impl NativeProcessor {
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
         self.process_io_ramped_automation_impl(
+            None,
+            &InputBuffers::Buses(inputs),
+            &mut OutputBuffers::Buses(outputs),
+            frames,
+            events,
+            ramps,
+            resolution,
+            false,
+        )
+    }
+
+    /// Parallel counterpart to [`Self::process_io_ramped_automation`] that
+    /// dispatches every automation sub-block span through `pool`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_io_ramped_automation_parallel(
+        &mut self,
+        pool: &AudioWorkerPool,
+        inputs: &[InputBus<'_, '_>],
+        outputs: &mut [OutputBus<'_, '_>],
+        frames: usize,
+        events: &[TimedEvent],
+        ramps: &[TimedAutomationRamp],
+        resolution: AutomationRampResolution,
+    ) -> Result<(), NativeError> {
+        self.process_io_ramped_automation_impl(
+            Some(pool),
             &InputBuffers::Buses(inputs),
             &mut OutputBuffers::Buses(outputs),
             frames,
@@ -313,6 +446,7 @@ impl NativeProcessor {
         resolution: AutomationRampResolution,
     ) -> Result<(), NativeError> {
         self.process_io_ramped_automation_impl(
+            None,
             &InputBuffers::Buses(inputs),
             &mut OutputBuffers::Buses(outputs),
             frames,
@@ -326,6 +460,7 @@ impl NativeProcessor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn process_io_ramped_automation_impl(
         &mut self,
+        pool: Option<&AudioWorkerPool>,
         inputs: &InputBuffers<'_, '_, '_>,
         outputs: &mut OutputBuffers<'_, '_, '_>,
         frames: usize,
@@ -338,10 +473,16 @@ impl NativeProcessor {
             .validate_io_buffers(inputs, outputs, frames, events)
             .map_err(NativeError::Io)?;
         if ramps.is_empty() {
-            return self
-                .plan
-                .process_io_buffers_range(inputs, outputs, frames, 0..frames, events)
-                .map_err(NativeError::Io);
+            return match pool {
+                Some(pool) => self
+                    .plan
+                    .process_io_parallel(pool, inputs, outputs, events, frames)
+                    .map_err(NativeError::Io),
+                None => self
+                    .plan
+                    .process_io_buffers_range(inputs, outputs, frames, 0..frames, events)
+                    .map_err(NativeError::Io),
+            };
         }
         self.validate_ramped_automation(frames, events, ramps, fixed_slots)?;
         if frames == 0 {
@@ -350,6 +491,7 @@ impl NativeProcessor {
         }
         let mut pos = 0usize;
         let mut event_index = 0usize;
+        self.midi_output_scratch.clear();
         while pos < frames {
             apply_ramp_updates_at(
                 &mut self.plan,
@@ -377,11 +519,34 @@ impl NativeProcessor {
                 self.event_scratch.push(shifted);
                 event_index += 1;
             }
-            self.plan
-                .process_io_buffers_range(inputs, outputs, frames, pos..next, &self.event_scratch)
-                .map_err(NativeError::Io)?;
+            match pool {
+                Some(pool) => self
+                    .plan
+                    .process_io_parallel_range(
+                        pool,
+                        inputs,
+                        outputs,
+                        frames,
+                        pos..next,
+                        &self.event_scratch,
+                    )
+                    .map_err(NativeError::Io)?,
+                None => self
+                    .plan
+                    .process_io_buffers_range(
+                        inputs,
+                        outputs,
+                        frames,
+                        pos..next,
+                        &self.event_scratch,
+                    )
+                    .map_err(NativeError::Io)?,
+            };
+            collect_span_midi_output(&self.plan, &mut self.midi_output_scratch, pos, frames);
             pos = next;
         }
+        self.plan
+            .replace_midi_output_events(&self.midi_output_scratch);
         apply_ramp_post_block(
             &mut self.plan,
             &self.host_parameters,
@@ -390,6 +555,7 @@ impl NativeProcessor {
             ramps,
             frames,
             fixed_slots,
+            resolution,
         );
         Ok(())
     }
@@ -1193,5 +1359,240 @@ mod tests {
         assert!((left[32] - 32.0 / 64.0).abs() < 1e-5);
         assert_eq!(left[63], left[48]);
         assert_eq!(processor.node_parameter_target(2_u32.into(), 0), Some(1.0));
+    }
+
+    #[test]
+    fn parallel_io_ramped_automation_matches_sequential_with_events() {
+        let frames = 80usize;
+        let (_, layout) = io_graph_and_layout();
+        let ramps = [
+            TimedAutomationRamp::new(
+                0,
+                frames,
+                graph_parameter_id(2, 0),
+                0.0,
+                1.0,
+                AutomationRampCurve::Linear,
+            ),
+            TimedAutomationRamp::new(
+                8,
+                72,
+                graph_parameter_id(3, 1),
+                0.2,
+                0.8,
+                AutomationRampCurve::Exp,
+            ),
+        ];
+        let event = TimedEvent {
+            offset: 40,
+            node: 5,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+        };
+        let in_left: Vec<f32> = (0..frames)
+            .map(|index| ((index as f32) * 0.17).sin() * 0.5)
+            .collect();
+        let in_right: Vec<f32> = in_left.iter().map(|sample| sample * 0.5).collect();
+        let render = |pool: Option<&AudioWorkerPool>| {
+            let mut processor = io_processor(&layout, 128);
+            let in_channels = [in_left.as_slice(), in_right.as_slice()];
+            let inputs = [InputBus {
+                channels: &in_channels,
+            }];
+            let mut out_left = vec![0.0f32; frames];
+            let mut out_right = vec![0.0f32; frames];
+            {
+                let mut out_channels = [out_left.as_mut_slice(), out_right.as_mut_slice()];
+                let mut outputs = [OutputBus {
+                    channels: &mut out_channels,
+                }];
+                let resolution = AutomationRampResolution::SubBlock(8);
+                match pool {
+                    Some(pool) => processor
+                        .process_io_ramped_automation_parallel(
+                            pool,
+                            &inputs,
+                            &mut outputs,
+                            frames,
+                            &[event],
+                            &ramps,
+                            resolution,
+                        )
+                        .unwrap(),
+                    None => processor
+                        .process_io_ramped_automation(
+                            &inputs,
+                            &mut outputs,
+                            frames,
+                            &[event],
+                            &ramps,
+                            resolution,
+                        )
+                        .unwrap(),
+                }
+            }
+            (out_left, out_right)
+        };
+        let pool = AudioWorkerPool::new(2);
+        assert_eq!(render(None), render(Some(&pool)));
+    }
+
+    #[test]
+    fn ramped_automation_preserves_midi_output_across_spans_and_subblock_is_block_size_invariant() {
+        // 1. Multi-span ramped processing accumulates MidiOutput with exact block-relative offsets
+        //    in both serial and parallel paths.
+        let midi_graph = manifold_core::graph::GraphDescription {
+            nodes: vec![
+                manifold_core::graph::NodeSpec {
+                    id: 1,
+                    kind: manifold_core::graph::NodeKind::InputRaw,
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 2,
+                    kind: manifold_core::graph::NodeKind::Gain { gain: 1.0 },
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 3,
+                    kind: manifold_core::graph::NodeKind::Output,
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 4,
+                    kind: manifold_core::graph::NodeKind::MidiInput,
+                },
+                manifold_core::graph::NodeSpec {
+                    id: 5,
+                    kind: manifold_core::graph::NodeKind::MidiOutput,
+                },
+            ],
+            connections: vec![
+                manifold_core::graph::Connection {
+                    from: 1,
+                    output_port: 0,
+                    to: 2,
+                    input_port: 0,
+                },
+                manifold_core::graph::Connection {
+                    from: 2,
+                    output_port: 0,
+                    to: 3,
+                    input_port: 0,
+                },
+                manifold_core::graph::Connection {
+                    from: 4,
+                    output_port: 0,
+                    to: 5,
+                    input_port: 0,
+                },
+            ],
+        };
+        let events = [
+            TimedEvent {
+                offset: 10,
+                node: 4,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+            },
+            TimedEvent {
+                offset: 90,
+                node: 4,
+                kind: EventKind::NoteOff {
+                    channel: 0,
+                    note: 60,
+                },
+            },
+        ];
+        let ramp = [TimedAutomationRamp::new(
+            0,
+            128,
+            graph_parameter_id(2, 0),
+            0.2,
+            0.9,
+            AutomationRampCurve::Linear,
+        )];
+        let input = [0.25f32; 128];
+        let pool = AudioWorkerPool::new(2);
+        let run = |use_pool: bool| {
+            let mut proc = NativeProcessor::prepare(&midi_graph, 48_000.0, 128).unwrap();
+            proc.host_parameters = vec![HostParameter::new(2, 0, 0.0, 1.0, false, 1.0)];
+            proc.current_parameter_values = vec![1.0];
+            let mut out_l = [0.0f32; 128];
+            let mut out_r = [0.0f32; 128];
+            let block = AudioBlock {
+                main: Some([&input, &input]),
+                sidechain: None,
+                output: [&mut out_l, &mut out_r],
+                events: &events,
+            };
+            if use_pool {
+                proc.process_ramped_automation_parallel(
+                    &pool,
+                    block,
+                    &ramp,
+                    AutomationRampResolution::SubBlock(32),
+                )
+                .unwrap();
+            } else {
+                proc.process_ramped_automation(
+                    block,
+                    &ramp,
+                    AutomationRampResolution::SubBlock(32),
+                )
+                .unwrap();
+            }
+            proc.midi_output_events().to_vec()
+        };
+        let serial_midi = run(false);
+        let parallel_midi = run(true);
+        assert_eq!(serial_midi, parallel_midi);
+        assert_eq!(serial_midi.len(), 2);
+        assert_eq!(serial_midi[0].offset, 10);
+        assert_eq!(serial_midi[1].offset, 90);
+
+        // 2. Non-aligned SubBlock(32) ramp starting at frame 5 produces bit-identical PCM
+        //    regardless of block partitioning (64-frame blocks vs 128-frame blocks).
+        let render_blocks = |block_frames: usize| {
+            let mut proc = NativeProcessor::prepare(&midi_graph, 48_000.0, 256).unwrap();
+            proc.host_parameters = vec![HostParameter::new(2, 0, 0.0, 1.0, false, 1.0)];
+            proc.current_parameter_values = vec![1.0];
+            let total = 256usize;
+            let src = vec![0.5f32; total];
+            let mut out_l = vec![0.0f32; total];
+            let mut out_r = vec![0.0f32; total];
+            let mut pos = 0usize;
+            while pos < total {
+                let len = block_frames.min(total - pos);
+                let sliced = TimedAutomationRamp::slice_for_block(
+                    5,
+                    220,
+                    0.1,
+                    0.9,
+                    AutomationRampCurve::Linear,
+                    graph_parameter_id(2, 0),
+                    pos as u64,
+                    len,
+                );
+                let ramps: &[TimedAutomationRamp] = sliced.as_slice();
+                proc.process_ramped_automation(
+                    AudioBlock {
+                        main: Some([&src[pos..pos + len], &src[pos..pos + len]]),
+                        sidechain: None,
+                        output: [&mut out_l[pos..pos + len], &mut out_r[pos..pos + len]],
+                        events: &[],
+                    },
+                    ramps,
+                    AutomationRampResolution::SubBlock(32),
+                )
+                .unwrap();
+                pos += len;
+            }
+            out_l
+        };
+        assert_eq!(render_blocks(64), render_blocks(128));
     }
 }

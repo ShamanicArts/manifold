@@ -887,6 +887,61 @@ mod tests {
 
     #[test]
     fn zero_stiffness_preserves_exact_fundamental_tuning_across_threshold() {
+        const MIN_PEAK_MAG: f64 = 1e-5;
+        fn measure_peak_hz(buf: &[f32], target_hz: f64, sr: f64) -> Result<(f64, f64), String> {
+            if buf.is_empty() || !buf.iter().all(|v| v.is_finite()) {
+                return Err("buffer is empty or contains non-finite samples".to_string());
+            }
+            let mut best: Option<(f64, f64)> = None;
+            for step in -10..=60 {
+                let f = target_hz + step as f64 * 0.5;
+                let m = dft_mag(buf, f, sr);
+                if m.is_finite() && best.is_none_or(|(_, bm)| m > bm) {
+                    best = Some((f, m));
+                }
+            }
+            let (center, _) = best.ok_or_else(|| "no finite DFT samples".to_string())?;
+            let mut fine: Option<(f64, f64)> = None;
+            for step in -20..=20 {
+                let f = center + step as f64 * 0.025;
+                let m = dft_mag(buf, f, sr);
+                if m.is_finite() && fine.is_none_or(|(_, bm)| m > bm) {
+                    fine = Some((f, m));
+                }
+            }
+            let (best_f, best_mag) =
+                fine.ok_or_else(|| "no finite fine DFT samples".to_string())?;
+            if !best_mag.is_finite() || best_mag <= MIN_PEAK_MAG {
+                return Err(format!(
+                    "nontrivial peak energy required (got {best_mag:.3e} <= {MIN_PEAK_MAG:.1e})"
+                ));
+            }
+            Ok((best_f, best_mag))
+        }
+
+        // Measurement controls: silence must refuse, 440 Hz reference must pass,
+        // and a detuned 444 Hz control must exceed the 2-cent tolerance.
+        let silent = vec![0.0_f32; 24_000];
+        assert!(
+            measure_peak_hz(&silent, 440.0, 48_000.0).is_err(),
+            "all-zero silent window must be refused rather than reporting 0 cents"
+        );
+        let synth_sine = |hz: f64| -> Vec<f32> {
+            (0..24_000)
+                .map(|i| (0.002 * (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin()) as f32)
+                .collect()
+        };
+        let (ref_hz, ref_mag) = measure_peak_hz(&synth_sine(440.0), 440.0, 48_000.0)
+            .expect("440 Hz reference control must have nontrivial peak energy");
+        assert!(ref_mag > MIN_PEAK_MAG);
+        assert!((1200.0 * (ref_hz / 440.0).log2()).abs() < 2.0);
+        let (detuned_hz, _) = measure_peak_hz(&synth_sine(444.0), 440.0, 48_000.0)
+            .expect("444 Hz control must have nontrivial peak energy");
+        assert!(
+            (1200.0 * (detuned_hz / 440.0).log2()).abs() >= 2.0,
+            "444 Hz detuned control must fail the 2-cent check (got {detuned_hz:.3} Hz)"
+        );
+
         for &(sr, target_hz) in &[
             (44_100.0_f32, 440.0_f64),
             (48_000.0_f32, 440.0_f64),
@@ -918,30 +973,14 @@ mod tests {
                 let mut r = vec![0.0_f32; n];
                 s.process_planar(Some([&exc, &exc]), None, [&mut l, &mut r]);
 
-                // Coarse-to-fine DFT peak search within [target - 5, target + 30] Hz.
-                let mut best_f = target_hz;
-                let mut best_mag = 0.0_f64;
-                for step in -10..=60 {
-                    let f = target_hz + step as f64 * 0.5;
-                    let m = dft_mag(&l, f, f64::from(sr));
-                    if m > best_mag {
-                        best_mag = m;
-                        best_f = f;
-                    }
-                }
-                let center = best_f;
-                for step in -20..=20 {
-                    let f = center + step as f64 * 0.025;
-                    let m = dft_mag(&l, f, f64::from(sr));
-                    if m > best_mag {
-                        best_mag = m;
-                        best_f = f;
-                    }
-                }
+                let (best_f, best_mag) = measure_peak_hz(&l, target_hz, f64::from(sr))
+                    .unwrap_or_else(|err| {
+                        panic!("O11 regression measurement failed: sr={sr} target={target_hz}Hz stiffness={stiffness}: {err}")
+                    });
                 let cents_err = (1200.0 * (best_f / target_hz).log2()).abs();
                 assert!(
                     cents_err < 2.0,
-                    "O11 regression: sr={sr} target={target_hz}Hz stiffness={stiffness} tuned to {best_f:.3}Hz ({cents_err:.2} cents off)"
+                    "O11 regression: sr={sr} target={target_hz}Hz stiffness={stiffness} tuned to {best_f:.3}Hz (mag={best_mag:.3e}, {cents_err:.2} cents off)"
                 );
             }
         }
@@ -968,21 +1007,12 @@ mod tests {
         let mut l1 = vec![0.0_f32; 24_000];
         let mut r1 = vec![0.0_f32; 24_000];
         s.process_planar(Some([&zeros, &zeros]), None, [&mut l1, &mut r1]);
-        assert!(l1.iter().all(|v| v.is_finite()));
-        let mut best_f = target_hz;
-        let mut best_mag = 0.0_f64;
-        for step in -200..=200 {
-            let f = target_hz + step as f64 * 0.05;
-            let m = dft_mag(&l1, f, f64::from(sr));
-            if m > best_mag {
-                best_mag = m;
-                best_f = f;
-            }
-        }
+        let (best_f, best_mag) = measure_peak_hz(&l1, target_hz, f64::from(sr))
+            .expect("O11 held-note ringout must retain nontrivial fundamental energy");
         let cents_err = (1200.0 * (best_f / target_hz).log2()).abs();
         assert!(
             cents_err < 2.0,
-            "O11 held-note crossing 0.00014->0.0 tuned to {best_f:.3}Hz ({cents_err:.2} cents off)"
+            "O11 held-note crossing 0.00014->0.0 tuned to {best_f:.3}Hz (mag={best_mag:.3e}, {cents_err:.2} cents off)"
         );
     }
 

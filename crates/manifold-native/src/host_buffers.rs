@@ -294,6 +294,7 @@ impl IoHostBuffers {
                 points,
             ),
             Automation::Ramps(ramps) => processor.process_io_ramped_automation_impl(
+                None,
                 &InputBuffers::Planar {
                     samples: &self.input_pcm,
                     stride: self.max_frames,

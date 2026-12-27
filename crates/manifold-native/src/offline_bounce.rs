@@ -373,6 +373,35 @@ impl OfflineRenderer {
         out_path: &Path,
         progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
     ) -> Result<OfflineBounceReport, OfflineBounceError> {
+        Self::bounce_processor_to_wav_with_ramp_resolution(
+            processor,
+            config,
+            events,
+            ramps,
+            pool,
+            AutomationRampResolution::SubBlock(32),
+            out_path,
+            progress,
+        )
+    }
+
+    /// Bounce a [`NativeProcessor`] with an explicit automation ramp resolution.
+    ///
+    /// [`Self::bounce_processor_to_wav`] uses [`AutomationRampResolution::SubBlock(32)`]
+    /// so offline automation does not force 1-sample-at-a-time graph evaluation.
+    /// Pass [`AutomationRampResolution::SampleAccurate`] when bit-exact per-sample
+    /// parameter updates are required.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bounce_processor_to_wav_with_ramp_resolution(
+        processor: &mut NativeProcessor,
+        config: &OfflineBounceConfig,
+        events: &[TimelineMidiEvent],
+        ramps: &[TimelineAutomationRamp],
+        pool: Option<&AudioWorkerPool>,
+        resolution: AutomationRampResolution,
+        out_path: &Path,
+        progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    ) -> Result<OfflineBounceReport, OfflineBounceError> {
         config
             .validate()
             .map_err(OfflineBounceError::InvalidConfig)?;
@@ -393,6 +422,7 @@ impl OfflineRenderer {
             &sorted_events,
             ramps,
             pool,
+            resolution,
             &mut writer,
             progress,
         );
@@ -847,12 +877,14 @@ fn render_plan_to_writer(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_processor_to_writer(
     processor: &mut NativeProcessor,
     config: &OfflineBounceConfig,
     events: &[TimelineMidiEvent],
     ramps: &[TimelineAutomationRamp],
     pool: Option<&AudioWorkerPool>,
+    resolution: AutomationRampResolution,
     writer: &mut WavWriter,
     progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
 ) -> Result<RenderedSummary, OfflineBounceError> {
@@ -910,15 +942,27 @@ fn render_processor_to_writer(
             }
             if let Some(bus) = bus {
                 return bus.render(left, right, |inputs, outputs| {
-                    if block_ramps.is_empty()
-                        && let Some(pool) = pool
-                    {
-                        processor.process_io_parallel(
+                    if block_ramps.is_empty() {
+                        if let Some(pool) = pool {
+                            processor.process_io_parallel(
+                                pool,
+                                &InputBuffers::Buses(inputs),
+                                &mut OutputBuffers::Buses(outputs),
+                                block_events,
+                                frames,
+                            )
+                        } else {
+                            processor.process_io(inputs, outputs, frames, block_events)
+                        }
+                    } else if let Some(pool) = pool {
+                        processor.process_io_ramped_automation_parallel(
                             pool,
-                            &InputBuffers::Buses(inputs),
-                            &mut OutputBuffers::Buses(outputs),
-                            block_events,
+                            inputs,
+                            outputs,
                             frames,
+                            block_events,
+                            &block_ramps,
+                            resolution,
                         )
                     } else {
                         processor.process_io_ramped_automation(
@@ -927,7 +971,7 @@ fn render_processor_to_writer(
                             frames,
                             block_events,
                             &block_ramps,
-                            AutomationRampResolution::SampleAccurate,
+                            resolution,
                         )
                     }
                 });
@@ -939,11 +983,16 @@ fn render_processor_to_writer(
                 events: block_events,
             };
             let result = if !block_ramps.is_empty() {
-                processor.process_ramped_automation(
-                    block,
-                    &block_ramps,
-                    AutomationRampResolution::SampleAccurate,
-                )
+                if let Some(pool) = pool {
+                    processor.process_ramped_automation_parallel(
+                        pool,
+                        block,
+                        &block_ramps,
+                        resolution,
+                    )
+                } else {
+                    processor.process_ramped_automation(block, &block_ramps, resolution)
+                }
             } else if let Some(pool) = pool {
                 processor.process_parallel(pool, block)
             } else {
@@ -1283,4 +1332,408 @@ pub fn read_wav_interleaved(path: &Path) -> Result<(u32, u16, Vec<f32>), Offline
     }
     samples.truncate(cursor as usize * channels);
     Ok((format.sample_rate, format.channels, samples))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    use manifold_core::graph::{
+        AudioWorkerPool, Connection, GraphDescription, GraphError, NodeKind, NodeSpec,
+    };
+
+    use super::*;
+    use crate::parameters::{HostParameter, graph_parameter_id};
+    use crate::{
+        CustomNode, CustomNodeConfig, CustomNodeFactory, CustomNodeSpec, CustomPortSpec,
+        CustomProcessCtx, NodeRegistry,
+    };
+
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(1);
+
+    struct TestDir {
+        path: PathBuf,
+    }
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let base = std::env::var_os("CARGO_TARGET_TMPDIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp")
+                });
+            let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = base
+                .join("manifold-native-offline-bounce-unit")
+                .join(format!("{label}-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("create test directory");
+            Self { path }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct CountingPassthroughNode {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl CustomNode for CountingPassthroughNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let frames = ctx.frames();
+            let input = ctx.input_audio(0);
+            if let Some([out_l, out_r]) = ctx.output_audio(0) {
+                if let Some([in_l, in_r]) = input {
+                    out_l[..frames].copy_from_slice(&in_l[..frames]);
+                    out_r[..frames].copy_from_slice(&in_r[..frames]);
+                } else {
+                    out_l[..frames].fill(0.0);
+                    out_r[..frames].fill(0.0);
+                }
+            }
+        }
+
+        fn set_parameter(&mut self, _: u32, _: f32) -> bool {
+            false
+        }
+
+        fn parameter_target(&self, _: u32) -> Option<f32> {
+            None
+        }
+    }
+
+    struct CountingPassthroughFactory {
+        spec: CustomNodeSpec,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl CustomNodeFactory for CountingPassthroughFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(CountingPassthroughNode {
+                calls: Arc::clone(&self.calls),
+            }))
+        }
+    }
+
+    fn counting_gain_processor(frames: usize, calls: Arc<AtomicUsize>) -> NativeProcessor {
+        let spec = Arc::new(CustomNodeSpec {
+            type_id: "test/counting-passthrough".to_string(),
+            display_name: "Counting Passthrough".to_string(),
+            version: "1.0.0".to_string(),
+            inputs: vec![CustomPortSpec::audio("in")],
+            outputs: vec![CustomPortSpec::audio("out")],
+            parameters: Vec::new(),
+        });
+        let mut registry = NodeRegistry::new();
+        registry
+            .register(CountingPassthroughFactory {
+                spec: (*spec).clone(),
+                calls,
+            })
+            .unwrap();
+        let edge = |from, to, input_port| Connection {
+            from,
+            to,
+            input_port,
+            output_port: 0,
+        };
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Constant { value: 1.0 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Custom {
+                        spec,
+                        config: CustomNodeConfig::new(),
+                    },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![edge(1, 2, 0), edge(2, 3, 0), edge(3, 4, 0)],
+        };
+        let mut processor =
+            NativeProcessor::prepare_with_registry(&graph, 2.0, frames, false, None, &registry)
+                .expect("prepare counting processor");
+        processor.host_parameters = vec![HostParameter::new(2, 0, 0.0, 1.0, false, 0.0)];
+        processor.current_parameter_values = vec![0.0];
+        processor
+    }
+
+    fn bounce_config(block_frames: usize, duration_frames: u64) -> OfflineBounceConfig {
+        OfflineBounceConfig {
+            sample_rate: 2,
+            block_frames,
+            channels: 2,
+            duration_frames,
+            peak_base_bin_frames: 64,
+            ..Default::default()
+        }
+    }
+
+    fn left_channel(interleaved: &[f32]) -> Vec<f32> {
+        interleaved.iter().step_by(2).copied().collect()
+    }
+
+    #[test]
+    fn subblock_ramp_bounce_matches_endpoints_and_step_edges_with_fewer_invocations() {
+        let dir = TestDir::new("subblock-quality");
+        let frames = 4096usize;
+        let config = bounce_config(frames, frames as u64);
+        let ramp = TimelineAutomationRamp {
+            start_sample: 0,
+            end_sample: frames as u64,
+            id: graph_parameter_id(2, 0),
+            start_normalized: 0.0,
+            end_normalized: 1.0,
+            curve: AutomationRampCurve::Linear,
+        };
+
+        let subblock_calls = Arc::new(AtomicUsize::new(0));
+        let mut subblock = counting_gain_processor(frames, Arc::clone(&subblock_calls));
+        let subblock_path = dir.path("subblock.wav");
+        OfflineRenderer::bounce_processor_to_wav(
+            &mut subblock,
+            &config,
+            &[],
+            &[ramp],
+            None,
+            &subblock_path,
+            None,
+        )
+        .expect("subblock bounce");
+        let subblock_invocations = subblock_calls.load(Ordering::Relaxed);
+
+        let accurate_calls = Arc::new(AtomicUsize::new(0));
+        let mut accurate = counting_gain_processor(frames, Arc::clone(&accurate_calls));
+        let accurate_path = dir.path("accurate.wav");
+        OfflineRenderer::bounce_processor_to_wav_with_ramp_resolution(
+            &mut accurate,
+            &config,
+            &[],
+            &[ramp],
+            None,
+            AutomationRampResolution::SampleAccurate,
+            &accurate_path,
+            None,
+        )
+        .expect("sample-accurate bounce");
+        let accurate_invocations = accurate_calls.load(Ordering::Relaxed);
+
+        let (_, _, subblock_pcm) = read_wav_interleaved(&subblock_path).unwrap();
+        let (_, _, accurate_pcm) = read_wav_interleaved(&accurate_path).unwrap();
+        let subblock_left = left_channel(&subblock_pcm);
+        let accurate_left = left_channel(&accurate_pcm);
+        assert_eq!(subblock_left.len(), frames);
+        assert_eq!(accurate_left.len(), frames);
+
+        // Smooth ramp endpoints: starts at 0, finishes within one 32-frame step of 1.
+        assert_eq!(subblock_left[0], 0.0);
+        assert_eq!(accurate_left[0], 0.0);
+        assert!((subblock_left[frames - 1] - 1.0).abs() <= 32.0 / frames as f32 + 1e-5);
+        assert!((accurate_left[frames - 1] - 1.0).abs() <= 1.0 / frames as f32 + 1e-5);
+        assert!(
+            subblock_left.windows(2).all(|pair| pair[1] >= pair[0]),
+            "sub-block ramp must stay monotonic"
+        );
+        let max_step = subblock_left
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step <= 32.0 / frames as f32 + 1e-5,
+            "sub-block ramp step {max_step} exceeds one 32-sample increment"
+        );
+        let max_diff = subblock_left
+            .iter()
+            .zip(&accurate_left)
+            .map(|(sub, accurate)| (sub - accurate).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff <= 32.0 / frames as f32 + 1e-5,
+            "sub-block ramp deviated from sample-accurate by {max_diff}"
+        );
+        assert!(
+            subblock_invocations <= frames.div_ceil(32) + 2,
+            "expected ~{} sub-block graph invocations, got {subblock_invocations}",
+            frames.div_ceil(32)
+        );
+        assert!(
+            accurate_invocations >= frames / 2,
+            "sample-accurate evaluation should invoke the graph per sample, got {accurate_invocations}"
+        );
+        assert!(
+            accurate_invocations >= subblock_invocations * 10,
+            "sub-block resolution ({subblock_invocations}) must run dramatically fewer invocations than sample-accurate ({accurate_invocations})"
+        );
+
+        // Step curves keep their discontinuity at the exact sample offset.
+        let step_frames = 256usize;
+        let step_config = bounce_config(step_frames, step_frames as u64);
+        let step_ramp = TimelineAutomationRamp {
+            start_sample: 0,
+            end_sample: 37,
+            id: graph_parameter_id(2, 0),
+            start_normalized: 0.0,
+            end_normalized: 1.0,
+            curve: AutomationRampCurve::Step,
+        };
+        let step_calls = Arc::new(AtomicUsize::new(0));
+        let mut stepped = counting_gain_processor(step_frames, step_calls);
+        let step_path = dir.path("step.wav");
+        OfflineRenderer::bounce_processor_to_wav(
+            &mut stepped,
+            &step_config,
+            &[],
+            &[step_ramp],
+            None,
+            &step_path,
+            None,
+        )
+        .expect("step bounce");
+        let (_, _, step_pcm) = read_wav_interleaved(&step_path).unwrap();
+        let step_left = left_channel(&step_pcm);
+        assert!(step_left[..37].iter().all(|&sample| sample == 0.0));
+        assert!(step_left[37..].iter().all(|&sample| sample == 1.0));
+    }
+
+    fn parallel_branch_processor(frames: usize) -> NativeProcessor {
+        let edge = |from, to, input_port| Connection {
+            from,
+            to,
+            input_port,
+            output_port: 0,
+        };
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::Constant { value: 0.25 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::Constant { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Sum2 {
+                        gain_a: 1.0,
+                        gain_b: 1.0,
+                    },
+                },
+                NodeSpec {
+                    id: 6,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                edge(1, 2, 0),
+                edge(2, 5, 0),
+                edge(3, 4, 0),
+                edge(4, 5, 1),
+                edge(5, 6, 0),
+            ],
+        };
+        let mut processor = NativeProcessor::prepare(&graph, 2.0, frames)
+            .expect("prepare parallel branch processor");
+        processor.host_parameters = vec![
+            HostParameter::new(2, 0, 0.0, 1.0, false, 0.0),
+            HostParameter::new(4, 0, 0.0, 1.0, false, 0.0),
+        ];
+        processor.current_parameter_values = vec![0.0, 0.0];
+        processor
+    }
+
+    #[test]
+    fn ramped_bounce_with_worker_pool_matches_single_threaded_deterministically() {
+        let dir = TestDir::new("pool-parity");
+        let frames = 1024usize;
+        let config = bounce_config(128, frames as u64);
+        let ramps = [
+            TimelineAutomationRamp {
+                start_sample: 0,
+                end_sample: frames as u64,
+                id: graph_parameter_id(2, 0),
+                start_normalized: 0.0,
+                end_normalized: 1.0,
+                curve: AutomationRampCurve::Linear,
+            },
+            TimelineAutomationRamp {
+                start_sample: 128,
+                end_sample: frames as u64,
+                id: graph_parameter_id(4, 0),
+                start_normalized: 0.1,
+                end_normalized: 0.9,
+                curve: AutomationRampCurve::SCurve,
+            },
+        ];
+
+        let mut sequential = parallel_branch_processor(frames);
+        assert!(sequential.parallel_dag_max_width() >= 2);
+        let sequential_path = dir.path("sequential.wav");
+        OfflineRenderer::bounce_processor_to_wav(
+            &mut sequential,
+            &config,
+            &[],
+            &ramps,
+            None,
+            &sequential_path,
+            None,
+        )
+        .expect("sequential ramped bounce");
+
+        let pool = AudioWorkerPool::new(2);
+        let mut parallel = parallel_branch_processor(frames);
+        let parallel_path = dir.path("parallel.wav");
+        OfflineRenderer::bounce_processor_to_wav(
+            &mut parallel,
+            &config,
+            &[],
+            &ramps,
+            Some(&pool),
+            &parallel_path,
+            None,
+        )
+        .expect("parallel ramped bounce");
+
+        let (_, _, sequential_pcm) = read_wav_interleaved(&sequential_path).unwrap();
+        let (_, _, parallel_pcm) = read_wav_interleaved(&parallel_path).unwrap();
+        assert_eq!(sequential_pcm, parallel_pcm);
+        assert!(sequential_pcm.iter().any(|sample| sample.abs() > 0.01));
+    }
 }

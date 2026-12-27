@@ -6,19 +6,21 @@ on:
       - 'v*'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
 
 jobs:
   ci:
     name: Full CI Gate (Linux, macOS, Windows, Attribution)
+    permissions:
+      contents: read
     uses: ./.github/workflows/ci.yml
 
-  publish-release:
-    name: Publish (@shamanicarts/manifold + GitHub Release + crates.io)
+  build-release:
+    name: Build Release Artifacts
     needs: [ci]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,10 +43,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
 
       - name: Verify lockstep versions across tag, Cargo, package.json, and jsr.json
         run: |
@@ -104,6 +102,57 @@ jobs:
           node "$SMOKE/install/package/cli.js" render smoke-synth/instrument.js --out smoke.wav --json >/dev/null
           node "$SMOKE/install/package/cli.js" export smoke-synth/instrument.js --standalone --check
 
+      - name: Generate release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          node scripts/generate-changelog.mjs \
+            --extract "${GITHUB_REF_NAME}" \
+            --changelog CHANGELOG.md \
+            --out dist-release/RELEASE_NOTES.md
+
+      - name: Upload release tarballs and notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-release
+          path: dist-release/*
+          if-no-files-found: error
+
+      - name: Upload built @shamanicarts/manifold runtime files
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-manifold-built
+          path: packages/manifold/runtime/**
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish (@shamanicarts/manifold + GitHub Release + crates.io)
+    needs: [build-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Download release tarballs and notes
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-release
+          path: dist-release
+
+      - name: Download freshly built @shamanicarts/manifold runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: packages-manifold-built
+          path: packages/manifold/runtime
+
       - name: Publish @shamanicarts/manifold to JSR (OIDC, zero stored tokens)
         run: deno publish --allow-dirty
 
@@ -118,10 +167,6 @@ jobs:
           if [[ "${VER}" == *-* ]]; then
             IS_PRERELEASE=1
           fi
-          node scripts/generate-changelog.mjs \
-            --extract "${GITHUB_REF_NAME}" \
-            --changelog CHANGELOG.md \
-            --out dist-release/RELEASE_NOTES.md
           PRERELEASE_FLAGS=()
           if [ "${IS_PRERELEASE}" -eq 1 ]; then
             PRERELEASE_FLAGS+=(--prerelease)
@@ -144,6 +189,10 @@ jobs:
               "${PRERELEASE_FLAGS[@]}"
           fi
 
+      - name: Install Rust toolchain for crates.io publish
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Publish Rust crates to crates.io (parallel topological waves)
         if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
         env:
@@ -153,12 +202,20 @@ jobs:
             echo "::notice::CARGO_REGISTRY_TOKEN secret is not set; skipping automated crates.io publish (add CARGO_REGISTRY_TOKEN to repo secrets for 100% hands-free releases)."
             exit 0
           fi
+          mkdir -p web/dist/editor
+          cp packages/manifold/runtime/editor/index.html \
+             packages/manifold/runtime/editor/editor.js \
+             packages/manifold/runtime/editor/editor.css \
+             packages/manifold/runtime/editor/modules.json \
+             web/dist/editor/
           ./scripts/publish-crates.sh --no-verify
 
   build-prebuilt-shells:
     name: Build Prebuilt Plugin Shells (${{ matrix.target }})
     needs: [publish-release]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -236,5 +293,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
           gh release upload "${GITHUB_REF_NAME}" "manifold-shell-v${VER}-${{ matrix.target }}.tar.gz" --clobber

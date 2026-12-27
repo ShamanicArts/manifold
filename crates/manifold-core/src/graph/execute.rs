@@ -2158,7 +2158,7 @@ impl ExecutionPlan {
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
-            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let external = self.next_event_split_offset(events, event_index, position, frames);
             let internal = self
                 .next_arpeggiator_deadline()
                 .map_or(frames, |deadline| {
@@ -2181,9 +2181,10 @@ impl ExecutionPlan {
                 self.advance_transport(at - position);
             }
             position = at;
-            while event_index < events.len() && events[event_index].offset == at {
+            let dispatch_offset = at.min(frames.saturating_sub(1));
+            while event_index < events.len() && events[event_index].offset <= at {
                 let event = events[event_index];
-                self.dispatch_event(event.node, event.kind, at);
+                self.dispatch_event(event.node, event.kind, dispatch_offset);
                 event_index += 1;
             }
             if at < frames {
@@ -2304,7 +2305,7 @@ impl ExecutionPlan {
         let mut position = 0;
         let mut event_index = 0;
         while position < frames {
-            let external = events.get(event_index).map_or(frames, |event| event.offset);
+            let external = self.next_event_split_offset(events, event_index, position, frames);
             let internal = self
                 .next_arpeggiator_deadline()
                 .map_or(frames, |deadline| {
@@ -2328,9 +2329,10 @@ impl ExecutionPlan {
                 self.advance_transport(at - position);
             }
             position = at;
-            while event_index < events.len() && events[event_index].offset == at {
+            let dispatch_offset = at.min(frames.saturating_sub(1));
+            while event_index < events.len() && events[event_index].offset <= at {
                 let event = events[event_index];
-                self.dispatch_event(event.node, event.kind, at);
+                self.dispatch_event(event.node, event.kind, dispatch_offset);
                 event_index += 1;
             }
             if at < frames {

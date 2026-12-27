@@ -201,6 +201,333 @@ fn scalar_live_records_continue_renamed_gain() {
     assert_eq!(wrong_rate.import_live_state_records(&records[..count]), 0);
 }
 
+#[test]
+fn dense_continuous_events_coalesce_around_sample_accurate_events() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::MidiOutput),
+            node(3, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 2, 0)],
+    };
+    let mut plan = graph.compile(48_000.0, 128).unwrap();
+    let silence = [0.0; 128];
+
+    let mut dense = Vec::with_capacity(128);
+    for offset in 0..128 {
+        let kind = if offset % 2 == 0 {
+            EventKind::PitchBend {
+                channel: (offset % 16) as u8,
+                value: (8192 + offset * 16) as u16,
+            }
+        } else {
+            EventKind::NoteExpression {
+                channel: (offset % 16) as u8,
+                note: 60,
+                expression_id: crate::events::note_expression::TUNING,
+                value: offset as f64 * 0.1,
+            }
+        };
+        dense.push(TimedEvent {
+            offset,
+            node: 1,
+            kind,
+        });
+    }
+
+    let mut position = 0;
+    let mut event_index = 0;
+    let mut splits = 0;
+    while position < 128 {
+        let external = plan.next_event_split_offset(&dense, event_index, position, 128);
+        let at = external.min(128);
+        position = at;
+        while event_index < dense.len() && dense[event_index].offset <= at {
+            event_index += 1;
+        }
+        splits += 1;
+    }
+    assert_eq!(event_index, dense.len());
+    assert!(
+        splits <= 5,
+        "dense continuous stream split into {splits} spans"
+    );
+    assert!(splits < 128);
+
+    let mut left = [0.0; 128];
+    let mut right = [0.0; 128];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &dense)
+        .unwrap();
+    let output = plan.midi_output_events();
+    assert_eq!(output.len(), dense.len());
+    for (observed, expected) in output.iter().zip(&dense) {
+        assert_eq!(observed.kind, expected.kind);
+        assert_eq!(observed.node, 2);
+        assert!(
+            observed.offset < 128,
+            "coalesced MidiOutput offset {} must stay within 0..frames",
+            observed.offset
+        );
+        assert!(
+            observed.offset % CONTROL_EVENT_QUANTUM == 0 || observed.offset == 127,
+            "unexpected coalesced offset {}",
+            observed.offset
+        );
+    }
+    assert_eq!(output[0].offset, 0);
+
+    let discrete = [
+        TimedEvent {
+            offset: 7,
+            node: 1,
+            kind: EventKind::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+        },
+        TimedEvent {
+            offset: 13,
+            node: 1,
+            kind: EventKind::NoteOff {
+                channel: 0,
+                note: 60,
+            },
+        },
+        TimedEvent {
+            offset: 17,
+            node: 1,
+            kind: EventKind::Panic,
+        },
+        TimedEvent {
+            offset: 23,
+            node: 1,
+            kind: EventKind::ControlChange {
+                channel: 0,
+                controller: 64,
+                value: 127,
+            },
+        },
+        TimedEvent {
+            offset: 25,
+            node: 1,
+            kind: EventKind::ControlChange {
+                channel: 0,
+                controller: 66,
+                value: 127,
+            },
+        },
+        TimedEvent {
+            offset: 27,
+            node: 1,
+            kind: EventKind::ControlChange {
+                channel: 0,
+                controller: 120,
+                value: 0,
+            },
+        },
+        TimedEvent {
+            offset: 29,
+            node: 1,
+            kind: EventKind::ControlChange {
+                channel: 0,
+                controller: 123,
+                value: 0,
+            },
+        },
+    ];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &discrete)
+        .unwrap();
+    let output = plan.midi_output_events();
+    assert_eq!(output.len(), discrete.len());
+    for (observed, expected) in output.iter().zip(&discrete) {
+        assert_eq!(observed.kind, expected.kind);
+        assert_eq!(observed.offset, expected.offset);
+    }
+}
+
+#[test]
+fn continuous_cc_before_note_on_dispatches_in_order_at_note_offset() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::MidiInput),
+            node(2, NodeKind::MidiOutput),
+            node(3, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 2, 0)],
+    };
+    let mut plan = graph.compile(48_000.0, 64).unwrap();
+    let silence = [0.0; 64];
+    let cc1 = EventKind::ControlChange {
+        channel: 0,
+        controller: 1,
+        value: 42,
+    };
+    let cc2 = EventKind::ControlChange {
+        channel: 0,
+        controller: 1,
+        value: 84,
+    };
+    let note_on = EventKind::NoteOn {
+        channel: 0,
+        note: 60,
+        velocity: 100,
+    };
+    // Dense continuous CCs (offsets 3 and 5) before NoteOn(7) coalesce to offset 7 in order.
+    let dense_events = [
+        TimedEvent {
+            offset: 3,
+            node: 1,
+            kind: cc1,
+        },
+        TimedEvent {
+            offset: 5,
+            node: 1,
+            kind: cc2,
+        },
+        TimedEvent {
+            offset: 7,
+            node: 1,
+            kind: note_on,
+        },
+    ];
+    let mut left = [0.0; 64];
+    let mut right = [0.0; 64];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &dense_events)
+        .unwrap();
+    let output = plan.midi_output_events();
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0].kind, cc1);
+    assert_eq!(output[1].kind, cc2);
+    assert_eq!(output[2].kind, note_on);
+    assert_eq!(output[0].offset, 7);
+    assert_eq!(output[1].offset, 7);
+    assert_eq!(output[2].offset, 7);
+
+    // An isolated continuous event before a NoteOn keeps its exact original offset.
+    let isolated_events = [
+        TimedEvent {
+            offset: 3,
+            node: 1,
+            kind: cc1,
+        },
+        TimedEvent {
+            offset: 7,
+            node: 1,
+            kind: note_on,
+        },
+    ];
+    plan.process_with_events(
+        [&silence, &silence],
+        [&mut left, &mut right],
+        &isolated_events,
+    )
+    .unwrap();
+    let output = plan.midi_output_events();
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0].kind, cc1);
+    assert_eq!(output[1].kind, note_on);
+    assert_eq!(output[0].offset, 3);
+    assert_eq!(output[1].offset, 7);
+
+    // Simultaneous isolated controls sharing one timestamp must keep their exact offset.
+    let simultaneous = [
+        TimedEvent {
+            offset: 7,
+            node: 1,
+            kind: EventKind::PitchBend {
+                channel: 0,
+                value: 9000,
+            },
+        },
+        TimedEvent {
+            offset: 7,
+            node: 1,
+            kind: EventKind::ChannelPressure {
+                channel: 0,
+                pressure: 64,
+            },
+        },
+    ];
+    plan.process_with_events([&silence, &silence], [&mut left, &mut right], &simultaneous)
+        .unwrap();
+    let output = plan.midi_output_events();
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0].offset, 7);
+    assert_eq!(output[1].offset, 7);
+}
+
+#[test]
+fn live_state_transfer_by_resolver_scales_across_1024_nodes() {
+    const NODE_COUNT: usize = 1024;
+    const NEW_ID_OFFSET: NodeId = 10_000;
+    let build = |id_offset: NodeId, distinct_gains: bool| {
+        let mut nodes = Vec::with_capacity(NODE_COUNT);
+        let mut connections = Vec::with_capacity(NODE_COUNT - 1);
+        for index in 0..NODE_COUNT - 1 {
+            let id = id_offset + index as NodeId + 1;
+            let gain = if distinct_gains {
+                (index as f32 + 1.0) / 2048.0
+            } else {
+                0.25
+            };
+            nodes.push(node(id, NodeKind::Gain { gain }));
+        }
+        let output_id = id_offset + NODE_COUNT as NodeId;
+        nodes.push(node(output_id, NodeKind::Output));
+        for index in 0..NODE_COUNT - 1 {
+            let from = id_offset + index as NodeId + 1;
+            connections.push(edge(from, from + 1, 0));
+        }
+        GraphDescription { nodes, connections }
+    };
+    let mut old = build(0, true).compile(48_000.0, 64).unwrap();
+    let mut next = build(NEW_ID_OFFSET, false).compile(48_000.0, 64).unwrap();
+    let mut next_again = build(NEW_ID_OFFSET, false).compile(48_000.0, 64).unwrap();
+    assert_eq!(old.node_count(), NODE_COUNT);
+    assert_eq!(next.node_count(), NODE_COUNT);
+
+    let resolver = |id: NodeId| {
+        id.checked_sub(NEW_ID_OFFSET)
+            .filter(|old_id| (1..=NODE_COUNT as NodeId).contains(old_id))
+    };
+    assert_eq!(
+        next.transfer_live_state_by_resolver(&mut old, resolver),
+        1023
+    );
+    assert_eq!(
+        next_again.transfer_live_state_by_resolver(&mut old, resolver),
+        1023
+    );
+
+    let mut expected = Vec::with_capacity(1023);
+    for entry in &old.nodes {
+        if let Kernel::Gain {
+            current, current_r, ..
+        } = &entry.kernel
+        {
+            expected.push((entry.id, *current, *current_r));
+        }
+    }
+    assert_eq!(expected.len(), 1023);
+    for (old_id, current, current_r) in expected {
+        for plan in [&next, &next_again] {
+            let index = plan.find_node(old_id + NEW_ID_OFFSET).unwrap();
+            let Kernel::Gain {
+                current: next_current,
+                current_r: next_current_r,
+                ..
+            } = &plan.nodes[index].kernel
+            else {
+                panic!("expected gain kernel");
+            };
+            assert_eq!(*next_current, current);
+            assert_eq!(*next_current_r, current_r);
+        }
+    }
+}
+
 fn node(id: NodeId, kind: NodeKind) -> NodeSpec {
     NodeSpec { id, kind }
 }

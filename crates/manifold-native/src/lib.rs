@@ -126,6 +126,7 @@ pub struct NativeProcessor {
     poly_params: poly_params::PolyParamTable,
     slot_bindings: std::collections::BTreeMap<u32, u64>,
     event_scratch: Vec<TimedEvent>,
+    midi_output_scratch: Vec<TimedEvent>,
 }
 
 impl NativeProcessor {
@@ -433,6 +434,7 @@ impl NativeProcessor {
             poly_params: poly_params::PolyParamTable::default(),
             slot_bindings: std::collections::BTreeMap::new(),
             event_scratch: Vec::with_capacity(MAX_SPLIT_MIDI_EVENTS),
+            midi_output_scratch: Vec::with_capacity(manifold_core::graph::MIDI_OUTPUT_CAPACITY),
         }
     }
 

@@ -359,6 +359,7 @@ pub struct FrozenTrack {
     cursor_frame: u64,
     channels: u16,
     scratch: Vec<f32>,
+    preloaded_pcm: Option<Vec<f32>>,
 }
 
 /// Alias matching the DAW freeze-state vocabulary.
@@ -460,6 +461,7 @@ impl FrozenTrack {
             cursor_frame: 0,
             channels: config.channels,
             scratch: Vec::new(),
+            preloaded_pcm: None,
         })
     }
 
@@ -494,6 +496,12 @@ impl FrozenTrack {
     ///
     /// Returns the number of frames read (`0` at end of file). Mono caches are
     /// duplicated to both output channels.
+    ///
+    /// When [`Self::preload_for_rt`] has been called, samples are copied from
+    /// the preloaded in-memory PCM with zero disk I/O and zero heap allocation.
+    /// Otherwise this method falls back to the disk-backed `WavReader` path,
+    /// which performs synchronous file I/O and may resize the scratch buffer,
+    /// so it is not safe for a real-time audio callback.
     pub fn read_frozen_block(
         &mut self,
         out_l: &mut [f32],
@@ -502,6 +510,16 @@ impl FrozenTrack {
         let frames = out_l.len().min(out_r.len());
         if frames == 0 {
             return Ok(0);
+        }
+        if let Some(preloaded) = self.preloaded_pcm.as_deref() {
+            return Ok(copy_preloaded_block(
+                preloaded,
+                self.channels,
+                &mut self.cursor_frame,
+                self.artifact.frames_written,
+                out_l,
+                out_r,
+            ));
         }
         let channels = usize::from(self.channels);
         let needed = frames * channels;
@@ -527,6 +545,52 @@ impl FrozenTrack {
         out_r[got..frames].fill(0.0);
         self.cursor_frame += got as u64;
         Ok(got)
+    }
+
+    /// Preload the cached WAV PCM into memory before playback starts.
+    ///
+    /// Call this off the audio thread. After it succeeds,
+    /// [`Self::read_frozen_block_rt`] and [`Self::read_frozen_block`] read only
+    /// from RAM with zero disk I/O and zero heap allocation.
+    pub fn preload_for_rt(&mut self) -> Result<(), TrackFreezeError> {
+        if self.preloaded_pcm.is_some() {
+            return Ok(());
+        }
+        let pcm = preload_track_pcm(
+            &mut self.reader,
+            self.channels,
+            self.artifact.frames_written,
+        )?;
+        self.preloaded_pcm = Some(pcm);
+        Ok(())
+    }
+
+    /// True when [`Self::preload_for_rt`] has populated the in-memory PCM.
+    pub fn is_preloaded_for_rt(&self) -> bool {
+        self.preloaded_pcm.is_some()
+    }
+
+    /// RT-safe frozen block read backed exclusively by the preloaded PCM.
+    ///
+    /// Returns `None` without reading a file or allocating if
+    /// [`Self::preload_for_rt`] was not called; the output buffers are zeroed
+    /// in that case. When preloaded, returns `Some(frames_read)` (which may be
+    /// `0` at end of file) with the same sample layout as
+    /// [`Self::read_frozen_block`].
+    pub fn read_frozen_block_rt(&mut self, out_l: &mut [f32], out_r: &mut [f32]) -> Option<usize> {
+        let Some(preloaded) = self.preloaded_pcm.as_deref() else {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            return None;
+        };
+        Some(copy_preloaded_block(
+            preloaded,
+            self.channels,
+            &mut self.cursor_frame,
+            self.artifact.frames_written,
+            out_l,
+            out_r,
+        ))
     }
 
     /// Rewind frozen playback to frame zero.
@@ -630,6 +694,7 @@ pub struct FrozenProcessor {
     cursor_frame: u64,
     channels: u16,
     scratch: Vec<f32>,
+    preloaded_pcm: Option<Vec<f32>>,
 }
 
 impl Deref for FrozenProcessor {
@@ -731,6 +796,7 @@ impl FrozenProcessor {
             cursor_frame: 0,
             channels: config.channels,
             scratch: Vec::new(),
+            preloaded_pcm: None,
         })
     }
 
@@ -747,6 +813,13 @@ impl FrozenProcessor {
         &self.parked_processor
     }
 
+    /// Stream the next frozen stereo block from the cache WAV.
+    ///
+    /// When [`Self::preload_for_rt`] has been called, samples are copied from
+    /// the preloaded in-memory PCM with zero disk I/O and zero heap allocation.
+    /// Otherwise this method falls back to the disk-backed `WavReader` path,
+    /// which performs synchronous file I/O and may resize the scratch buffer,
+    /// so it is not safe for a real-time audio callback.
     pub fn read_frozen_block(
         &mut self,
         out_l: &mut [f32],
@@ -755,6 +828,16 @@ impl FrozenProcessor {
         let frames = out_l.len().min(out_r.len());
         if frames == 0 {
             return Ok(0);
+        }
+        if let Some(preloaded) = self.preloaded_pcm.as_deref() {
+            return Ok(copy_preloaded_block(
+                preloaded,
+                self.channels,
+                &mut self.cursor_frame,
+                self.artifact.frames_written,
+                out_l,
+                out_r,
+            ));
         }
         let channels = usize::from(self.channels);
         let needed = frames * channels;
@@ -780,6 +863,52 @@ impl FrozenProcessor {
         out_r[got..frames].fill(0.0);
         self.cursor_frame += got as u64;
         Ok(got)
+    }
+
+    /// Preload the cached WAV PCM into memory before playback starts.
+    ///
+    /// Call this off the audio thread. After it succeeds,
+    /// [`Self::read_frozen_block_rt`] and [`Self::read_frozen_block`] read only
+    /// from RAM with zero disk I/O and zero heap allocation.
+    pub fn preload_for_rt(&mut self) -> Result<(), TrackFreezeError> {
+        if self.preloaded_pcm.is_some() {
+            return Ok(());
+        }
+        let pcm = preload_track_pcm(
+            &mut self.reader,
+            self.channels,
+            self.artifact.frames_written,
+        )?;
+        self.preloaded_pcm = Some(pcm);
+        Ok(())
+    }
+
+    /// True when [`Self::preload_for_rt`] has populated the in-memory PCM.
+    pub fn is_preloaded_for_rt(&self) -> bool {
+        self.preloaded_pcm.is_some()
+    }
+
+    /// RT-safe frozen block read backed exclusively by the preloaded PCM.
+    ///
+    /// Returns `None` without reading a file or allocating if
+    /// [`Self::preload_for_rt`] was not called; the output buffers are zeroed
+    /// in that case. When preloaded, returns `Some(frames_read)` (which may be
+    /// `0` at end of file) with the same sample layout as
+    /// [`Self::read_frozen_block`].
+    pub fn read_frozen_block_rt(&mut self, out_l: &mut [f32], out_r: &mut [f32]) -> Option<usize> {
+        let Some(preloaded) = self.preloaded_pcm.as_deref() else {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            return None;
+        };
+        Some(copy_preloaded_block(
+            preloaded,
+            self.channels,
+            &mut self.cursor_frame,
+            self.artifact.frames_written,
+            out_l,
+            out_r,
+        ))
     }
 
     pub fn rewind_frozen(&mut self) {
@@ -838,6 +967,76 @@ impl FrozenProcessor {
         handle.cleanup_policy = policy;
         handle.unfreeze()
     }
+}
+
+fn preload_track_pcm(
+    reader: &mut WavReader,
+    channels: u16,
+    frames_written: u64,
+) -> Result<Vec<f32>, TrackFreezeError> {
+    let frames = usize::try_from(frames_written).map_err(|_| {
+        TrackFreezeError::CacheIntegrity("frozen WAV is too long to preload".to_string())
+    })?;
+    let channels_usize = usize::from(channels);
+    let sample_count = frames.checked_mul(channels_usize).ok_or_else(|| {
+        TrackFreezeError::CacheIntegrity("frozen WAV sample count overflow".to_string())
+    })?;
+    let mut pcm = Vec::new();
+    pcm.try_reserve_exact(sample_count).map_err(|_| {
+        TrackFreezeError::CacheIntegrity("frozen PCM preload allocation failed".to_string())
+    })?;
+    pcm.resize(sample_count, 0.0);
+    let mut cursor = 0u64;
+    while cursor < frames_written {
+        let offset = cursor as usize * channels_usize;
+        let read = reader.read_interleaved(cursor, &mut pcm[offset..])?;
+        if read == 0 {
+            break;
+        }
+        cursor += read as u64;
+    }
+    if cursor != frames_written {
+        return Err(TrackFreezeError::CacheIntegrity(format!(
+            "frozen WAV contains {cursor} frames, expected {frames_written}"
+        )));
+    }
+    Ok(pcm)
+}
+
+fn copy_preloaded_block(
+    preloaded: &[f32],
+    channels: u16,
+    cursor_frame: &mut u64,
+    frames_written: u64,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) -> usize {
+    let frames = out_l.len().min(out_r.len());
+    if frames == 0 {
+        return 0;
+    }
+    let channels = usize::from(channels);
+    let cursor = *cursor_frame;
+    let available = frames_written.saturating_sub(cursor);
+    let got = frames.min(available as usize);
+    let start = cursor as usize * channels;
+    if channels == 1 {
+        for index in 0..got {
+            let sample = preloaded[start + index];
+            out_l[index] = sample;
+            out_r[index] = sample;
+        }
+    } else {
+        for index in 0..got {
+            let base = start + index * channels;
+            out_l[index] = preloaded[base];
+            out_r[index] = preloaded[base + 1];
+        }
+    }
+    out_l[got..frames].fill(0.0);
+    out_r[got..frames].fill(0.0);
+    *cursor_frame = cursor + got as u64;
+    got
 }
 
 fn hash_timeline_events_and_ramps(

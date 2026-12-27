@@ -1106,6 +1106,135 @@ fn dense_automation_and_wildcard_release_stay_inside_prepared_buffers() {
 }
 
 #[test]
+fn release_headroom_preserves_note_off_and_panic_under_event_burst() {
+    let bank = Arc::new(ValueBank::from_slots(normalized_host_values(&slots(
+        &NativeProject::parse(default_graph()).unwrap(),
+    ))));
+    let mut runtime = *manifold_plugin_host::prepare_runtime(
+        default_graph(),
+        48_000.,
+        128,
+        bank,
+        ClapRuntimeExtra::new(),
+        |_| true,
+    )
+    .unwrap();
+    let burst = MAX_NOTES * 2;
+    let release_count = NOTE_RELEASE_RESERVE;
+    let total = burst + release_count + 1;
+    let time_for = |position: usize| (position * 127 / total.max(1)) as u32;
+    let note_on_events: Vec<_> = (0..burst / 2)
+        .map(|index| clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time: time_for(index * 2),
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_NOTE_ON,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: -1,
+            channel: 0,
+            key: 60,
+            velocity: 0.5,
+        })
+        .collect();
+    let expression_events: Vec<_> = (0..(burst - burst / 2))
+        .map(|index| clap_event_note_expression {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note_expression>() as u32,
+                time: time_for(index * 2 + 1),
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_NOTE_EXPRESSION,
+                flags: 0,
+            },
+            expression_id: 0,
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key: 60,
+            value: 0.5,
+        })
+        .collect();
+    let note_off_events: Vec<_> = (0..release_count)
+        .map(|index| clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time: 127,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_NOTE_OFF,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: -1,
+            channel: 0,
+            key: (index % 128) as i16,
+            velocity: 0.0,
+        })
+        .collect();
+    let panic_event = clap_event_midi {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_midi>() as u32,
+            time: 127,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_MIDI,
+            flags: 0,
+        },
+        port_index: 0,
+        data: [0xB0, 120, 0],
+    };
+    let mut pointers = Vec::with_capacity(total);
+    for index in 0..burst {
+        if index % 2 == 0 {
+            pointers.push(&note_on_events[index / 2].header as *const clap_event_header);
+        } else {
+            pointers.push(&expression_events[index / 2].header as *const clap_event_header);
+        }
+    }
+    for event in &note_off_events {
+        pointers.push(&event.header as *const clap_event_header);
+    }
+    pointers.push(&panic_event.header as *const clap_event_header);
+    let events = clap_input_events {
+        ctx: &pointers as *const _ as *mut c_void,
+        size: Some(event_count),
+        get: Some(event_get),
+    };
+    assert!(unsafe { collect(&events, 128, &mut runtime) });
+    assert!(runtime.events.len() <= MAX_NOTES);
+    assert!(
+        runtime
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::NoteOffId { .. })),
+        "NoteOff events must survive an attack/expression burst"
+    );
+    assert!(
+        runtime
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::Panic)),
+        "Panic must survive a full event buffer"
+    );
+    let collected_releases = runtime
+        .events
+        .iter()
+        .filter(|event| is_release_or_panic(event.kind))
+        .count();
+    assert!(
+        collected_releases > NOTE_RELEASE_RESERVE,
+        "release reserve was consumed: {collected_releases}"
+    );
+    assert!(
+        runtime
+            .events
+            .windows(2)
+            .all(|pair| pair[0].offset <= pair[1].offset),
+        "event offsets must stay ordered after shedding"
+    );
+}
+
+#[test]
 fn graph_clap_note_and_automation_match_native_and_state_reopens() {
     let host = clap_host {
         clap_version: CLAP_VERSION,
@@ -4309,6 +4438,96 @@ fn clap_preset_v2_preserves_resource_pool_and_recalls_switches_mod_routes_and_po
         serde_json::from_slice(&reloaded.host_state_bytes().unwrap()).unwrap();
     assert_eq!(round_tripped["resourcePool"].as_object().unwrap().len(), 2);
     assert_eq!(round_tripped["presets"][1]["resources"]["env1#0"], digest_b);
+
+    unsafe {
+        stop(plugin);
+        deactivate(plugin);
+    }
+}
+
+#[test]
+fn clap_congestion_protects_sustain_pedal_up_note_on_and_cleans_evicted_note_ids() {
+    let instance = Instance::new(null(), crate::graph_descriptor());
+    let plugin = &instance.plugin as *const clap_plugin;
+    assert!(unsafe { activate(plugin, 48_000.0, 1, 128) });
+    assert!(unsafe { start(plugin) });
+
+    let runtime = unsafe { &mut *instance.current.load(Ordering::Acquire) };
+    runtime.events.clear();
+
+    // Fill the main region (MAX_NOTES - NOTE_RELEASE_RESERVE) with continuous pitch bends.
+    for i in 0..(MAX_NOTES - NOTE_RELEASE_RESERVE) {
+        assert!(push_timed_event(
+            runtime,
+            TimedEvent {
+                offset: i % 64,
+                node: 1,
+                kind: EventKind::PitchBend {
+                    channel: 0,
+                    value: (i as u16) * 4,
+                },
+            },
+        ));
+    }
+    // A subsequent NoteOn must evict a continuous event and be admitted.
+    let note_on = EventKind::NoteOnId {
+        channel: 0,
+        note: 60,
+        note_id: 777,
+        velocity: 0.9,
+    };
+    assert!(push_timed_event(
+        runtime,
+        TimedEvent {
+            offset: 64,
+            node: 1,
+            kind: note_on,
+        },
+    ));
+    // Sustain pedal-up (CC64=0), sostenuto pedal-up (CC66=0), and NoteOff must all be admitted.
+    let sustain_up = EventKind::ControlChange {
+        channel: 0,
+        controller: 64,
+        value: 0,
+    };
+    let sostenuto_up = EventKind::ControlChange {
+        channel: 0,
+        controller: 66,
+        value: 0,
+    };
+    let note_off = EventKind::NoteOffId {
+        channel: 0,
+        note: 60,
+        note_id: 777,
+    };
+    assert!(push_timed_event(
+        runtime,
+        TimedEvent {
+            offset: 65,
+            node: 1,
+            kind: sustain_up,
+        },
+    ));
+    assert!(push_timed_event(
+        runtime,
+        TimedEvent {
+            offset: 66,
+            node: 1,
+            kind: sostenuto_up,
+        },
+    ));
+    assert!(push_timed_event(
+        runtime,
+        TimedEvent {
+            offset: 67,
+            node: 1,
+            kind: note_off,
+        },
+    ));
+    assert!(runtime.events.iter().any(|ev| ev.kind == note_on));
+    assert!(runtime.events.iter().any(|ev| ev.kind == sustain_up));
+    assert!(runtime.events.iter().any(|ev| ev.kind == sostenuto_up));
+    assert!(runtime.events.iter().any(|ev| ev.kind == note_off));
 
     unsafe {
         stop(plugin);

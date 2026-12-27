@@ -14,14 +14,54 @@ use crate::backend::{
 };
 
 pub const PENDING_MIDI_CAPACITY: usize = 256;
+/// Headroom reserved inside `PENDING_MIDI_CAPACITY` so dense coalesced
+/// continuous control/expression bursts never drop NoteOff, AllNotesOff,
+/// Panic, or sustain/sostenuto pedal-up events.
+const HOSTED_MIDI_RELEASE_RESERVE: usize = 32;
 pub const PENDING_PARAM_CAPACITY: usize = 256;
 pub const MIDI_OUT_CAPACITY: usize = 256;
 /// Command opcode for [`HostedPluginNode::apply_command`]: capture plugin state into the
-/// node's `resource::OPAQUE_STATE` export buffer (control thread, between process blocks).
+/// node's `resource::OPAQUE_STATE` export buffer. **Main-thread only** — call only while
+/// the caller owns the plan off the real-time audio thread.
 pub const CMD_SNAPSHOT_STATE: u32 = 1;
 /// Command opcode for [`HostedPluginNode::apply_command`]: flush pending main-thread callbacks
-/// requested by the hosted plugin (control thread, between process blocks).
+/// requested by the hosted plugin. **Main-thread only** — call only while the caller owns
+/// the plan off the real-time audio thread.
 pub const CMD_FLUSH_MAIN_THREAD: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MidiPriority {
+    Release,
+    NoteOrPedalDown,
+    Continuous,
+}
+
+#[inline]
+fn midi_priority(kind: EventKind) -> MidiPriority {
+    match kind {
+        EventKind::NoteOff { .. }
+        | EventKind::NoteOffId { .. }
+        | EventKind::AllNotesOff
+        | EventKind::Panic
+        | EventKind::ControlChange {
+            controller: 120 | 123,
+            ..
+        } => MidiPriority::Release,
+        EventKind::ControlChange {
+            controller: 64 | 66,
+            value,
+            ..
+        } => {
+            if value < 64 {
+                MidiPriority::Release
+            } else {
+                MidiPriority::NoteOrPedalDown
+            }
+        }
+        EventKind::NoteOn { .. } | EventKind::NoteOnId { .. } => MidiPriority::NoteOrPedalDown,
+        _ => MidiPriority::Continuous,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct ParamRule {
@@ -504,9 +544,39 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
     }
 
     fn send_event(&mut self, event: EventKind) {
-        if self.pending_midi_len < PENDING_MIDI_CAPACITY {
+        let priority = midi_priority(event);
+        let limit = match priority {
+            MidiPriority::Release => PENDING_MIDI_CAPACITY,
+            MidiPriority::NoteOrPedalDown | MidiPriority::Continuous => {
+                PENDING_MIDI_CAPACITY - HOSTED_MIDI_RELEASE_RESERVE
+            }
+        };
+        if self.pending_midi_len < limit {
             self.pending_midi[self.pending_midi_len] = (0, event);
             self.pending_midi_len += 1;
+            return;
+        }
+        if priority == MidiPriority::Continuous {
+            return;
+        }
+        // Shed the newest continuous event first; releases may shed a NoteOn
+        // only as a last resort so NoteOff/Panic/pedal-up never drop.
+        let evict_index = self.pending_midi[..self.pending_midi_len]
+            .iter()
+            .rposition(|&(_, queued)| midi_priority(queued) == MidiPriority::Continuous)
+            .or_else(|| {
+                if priority == MidiPriority::Release {
+                    self.pending_midi[..self.pending_midi_len]
+                        .iter()
+                        .rposition(|&(_, queued)| midi_priority(queued) != MidiPriority::Release)
+                } else {
+                    None
+                }
+            });
+        if let Some(index) = evict_index {
+            self.pending_midi
+                .copy_within(index + 1..self.pending_midi_len, index);
+            self.pending_midi[self.pending_midi_len - 1] = (0, event);
         }
     }
 
@@ -559,6 +629,8 @@ impl<B: HostedPluginBackend + 'static> CustomNode for HostedPluginNode<B> {
         self.backend.tail_samples()
     }
 
+    /// Main-thread-only host commands (`CMD_SNAPSHOT_STATE`, `CMD_FLUSH_MAIN_THREAD`).
+    /// Callers must invoke these off the real-time audio thread while owning the plan.
     fn apply_command(&mut self, opcode: u32, _args: &[f32]) -> bool {
         match opcode {
             CMD_SNAPSHOT_STATE => self.save_state().is_ok(),
@@ -715,5 +787,166 @@ impl<B: HostedPluginBackend + 'static> CustomNodeFactory for HostedPluginFactory
             }
         }
         Ok(Box::new(node))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::ThreadId;
+
+    use manifold_node::TransportState;
+
+    use super::*;
+    use crate::backend::HostedMainThreadRequests;
+
+    #[derive(Clone)]
+    struct ThreadTrackingBackend {
+        info: HostedPluginInfo,
+        save_calls: Arc<AtomicUsize>,
+        flush_calls: Arc<AtomicUsize>,
+        save_threads: Arc<Mutex<Vec<ThreadId>>>,
+        flush_threads: Arc<Mutex<Vec<ThreadId>>>,
+    }
+
+    impl ThreadTrackingBackend {
+        fn new() -> Self {
+            Self {
+                info: HostedPluginInfo {
+                    id: "test.thread-tracking".into(),
+                    name: "Thread Tracking".into(),
+                    vendor: "Manifold".into(),
+                    version: "1.0.0".into(),
+                    audio_inputs: 1,
+                    audio_outputs: 1,
+                    supports_midi_in: false,
+                    supports_midi_out: false,
+                },
+                save_calls: Arc::new(AtomicUsize::new(0)),
+                flush_calls: Arc::new(AtomicUsize::new(0)),
+                save_threads: Arc::new(Mutex::new(Vec::new())),
+                flush_threads: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl HostedPluginBackend for ThreadTrackingBackend {
+        fn info(&self) -> &HostedPluginInfo {
+            &self.info
+        }
+
+        fn parameters(&self) -> &[HostedParamInfo] {
+            &[]
+        }
+
+        fn activate(&mut self, _: f64, _: u32, _: u32) -> Result<(), HostedPluginError> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) {}
+
+        fn start_processing(&mut self) -> Result<(), HostedPluginError> {
+            Ok(())
+        }
+
+        fn stop_processing(&mut self) {}
+
+        fn process(
+            &mut self,
+            _: &[&[f32]],
+            _: &mut [&mut [f32]],
+            _: &[(usize, EventKind)],
+            _: &[(u32, f64)],
+            _: &mut Vec<(usize, EventKind)>,
+            _: TransportState,
+            _: usize,
+        ) {
+        }
+
+        fn set_parameter_immediate(&mut self, _: u32, _: f64) -> bool {
+            false
+        }
+
+        fn get_parameter(&self, _: u32) -> Option<f64> {
+            None
+        }
+
+        fn latency_samples(&self) -> u32 {
+            0
+        }
+
+        fn tail_samples(&self) -> Option<u32> {
+            None
+        }
+
+        fn save_state(&mut self) -> Result<Vec<u8>, HostedPluginError> {
+            self.save_calls.fetch_add(1, Ordering::AcqRel);
+            self.save_threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            Ok(vec![1, 2, 3])
+        }
+
+        fn load_state(&mut self, _: &[u8]) -> Result<(), HostedPluginError> {
+            Ok(())
+        }
+
+        fn take_main_thread_requests(&self) -> HostedMainThreadRequests {
+            HostedMainThreadRequests::default()
+        }
+
+        fn flush_main_thread_callbacks(&mut self) {
+            self.flush_calls.fetch_add(1, Ordering::AcqRel);
+            self.flush_threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn send_event_preserves_releases_pedals_and_note_ons_under_continuous_burst() {
+        let backend = ThreadTrackingBackend::new();
+        let mut node = HostedPluginNode::new(backend, 64);
+
+        // Flood with 256 continuous events (exceeding PENDING_MIDI_CAPACITY).
+        for i in 0..PENDING_MIDI_CAPACITY {
+            node.send_event(EventKind::PitchBend {
+                channel: 0,
+                value: (i as u16) * 32,
+            });
+        }
+        assert_eq!(
+            node.pending_midi_len,
+            PENDING_MIDI_CAPACITY - HOSTED_MIDI_RELEASE_RESERVE
+        );
+
+        // Subsequent NoteOn, sustain pedal-up (CC64=0), and NoteOff must all be admitted.
+        let note_on = EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        };
+        let pedal_up = EventKind::ControlChange {
+            channel: 0,
+            controller: 64,
+            value: 0,
+        };
+        let note_off = EventKind::NoteOff {
+            channel: 0,
+            note: 60,
+        };
+        node.send_event(note_on);
+        node.send_event(pedal_up);
+        node.send_event(note_off);
+
+        let queued = &node.pending_midi[..node.pending_midi_len];
+        assert!(queued.iter().any(|&(_, ev)| ev == note_on));
+        assert!(queued.iter().any(|&(_, ev)| ev == pedal_up));
+        assert!(queued.iter().any(|&(_, ev)| ev == note_off));
     }
 }
