@@ -1,0 +1,33 @@
+{
+  "deviceId": "arts.shamanic.fixture.poly-wt",
+  "deviceVersion": "1.0.0",
+  "extensions": {},
+  "format": "manifold.state",
+  "inlineAssets": {
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff": {
+      "bytes": "TUZSMQEAAAAHAAAAAgAAAAgAAAAAAAAAAACAPwAAAEEAAAAAAAAAPwAAgD8AAAA/AAAAAAAAAL8AAIC/AAAAvw==",
+      "format": "mfr1-base64"
+    }
+  },
+  "modRoutes": [],
+  "name": "Bad Digest",
+  "parameters": {},
+  "resources": [
+    {
+      "asset": {
+        "byteLength": 64,
+        "digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "hint": "tampered.mfr1",
+        "kind": 7,
+        "scheme": "sha256"
+      },
+      "target": {
+        "nodeKey": "osc1",
+        "slot": 0
+      }
+    }
+  ],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}

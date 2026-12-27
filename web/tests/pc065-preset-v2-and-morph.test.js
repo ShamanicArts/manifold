@@ -5,22 +5,24 @@ import {
   createEffect,
   createInstrument,
   createPatchMorpher,
-  createPresetV2,
-  createResourcePool,
   createSpectralPatchMorph,
-  decodeFloat32Base64,
-  encodeFloat32Base64,
-  hashResource,
   lfo,
   mseg,
   oscillator,
-  parsePresetBank,
   partialSet,
-  PRESET_SCHEMA_VERSION,
   preparePartialTracks,
-  serializePresetBank,
   wavetableOsc,
 } from '../../packages/manifold/index.js';
+import {
+  createPresetV2,
+  createResourcePool,
+  decodeFloat32Base64,
+  encodeFloat32Base64,
+  hashResource,
+  parsePresetBank,
+  PRESET_SCHEMA_VERSION,
+  serializePresetBank,
+} from '../../packages/manifold/experimental/preset-v2.js';
 import { BrowserDeviceHost, startInstrument } from '../../packages/manifold/browser.js';
 import { analyzeAudio, compareAudio, renderDevice } from '../../packages/manifold/headless.js';
 import { NODE_RESOURCE } from '../../packages/manifold/wasm-bridge.js';

@@ -1,0 +1,24 @@
+{
+  "digests": {
+    "effectGraphSha256": "b33007a843e4bd7915fd24e4a397eef930746848159d467024d7a0feffbd0184",
+    "effectSourceSha256": "eee0c0e57d05b1658881dc5d0d42ef27c24de7dd096118edf6eaf8838b65537c",
+    "morphBankMfr1": "0eb1a5f3158b07c7ba41b2a430f52a0ad54494dbb5a16c37e691f3e12950edaa",
+    "retainedTakeMfr1": "dc5898edd230cb2cb0a4545110592b8537aae3f19c477c077a139ff337f6a2c2",
+    "synthGraphSha256": "916125339d0f07672b1bf051dde372d8eafed8f3e6ec28f4f392f484f411621c",
+    "synthSourceSha256": "4eab20f1c3cd37efb885b139ef9b58a1126ded914fa00de15bc781fa78a39784",
+    "tier3PcmMfr1": "a996433e3dd2f0b59feb0fe14a0651271e92d6d51d8f2f11525e7b4491c09676",
+    "wavetableMfr1": "3e06b662d37c5764053fce03075b032113a6fbe6a81a3db33bf1f8c8fd0b49fa"
+  },
+  "refusals": {
+    "refusal/bad-dangling-asset-ref.mfstate.json": "MISSING_ASSET",
+    "refusal/bad-device-id-mismatch.mfstate.json": "DEVICE_ID_MISMATCH",
+    "refusal/bad-kind-mismatch.mfdevice": "KIND_MISMATCH",
+    "refusal/bad-mfr1-digest-mismatch.mfstate.json": "DIGEST_MISMATCH",
+    "refusal/bad-mfr1-nonfinite.mfr1": "NON_FINITE_DATA",
+    "refusal/bad-zip-deflate.mfdevice": "UNSUPPORTED_COMPRESSION",
+    "refusal/bad-zip-duplicate.mfdevice": "DUPLICATE_ENTRY",
+    "refusal/bad-zip-traversal.mfdevice": "INVALID_ENTRY_PATH"
+  },
+  "schemaVersion": 1,
+  "spec": "docs/spec/device-and-state-v1.md"
+}

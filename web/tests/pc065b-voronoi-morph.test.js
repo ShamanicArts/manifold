@@ -5,15 +5,17 @@ import {
   applyQualityPruning,
   computeVoronoiCells,
   createPatchMorpher,
-  createPresetV2,
-  createResourcePool,
   createVoronoiField,
   MAX_VORONOI_SITES,
-  parsePresetBank,
   QUALITY_TIER,
-  serializePresetBank,
   solveVoronoiWeights,
 } from '../../packages/manifold/index.js';
+import {
+  createPresetV2,
+  createResourcePool,
+  parsePresetBank,
+  serializePresetBank,
+} from '../../packages/manifold/experimental/preset-v2.js';
 import * as voronoiSubpath from '../../packages/manifold/voronoi-morph.js';
 
 function haltonSites(n) {

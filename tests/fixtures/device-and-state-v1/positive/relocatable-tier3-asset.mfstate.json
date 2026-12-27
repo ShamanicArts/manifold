@@ -1,0 +1,27 @@
+{
+  "deviceId": "arts.shamanic.fixture.poly-wt",
+  "deviceVersion": "1.0.0",
+  "extensions": {},
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Tier3 Relocatable Sample",
+  "parameters": {},
+  "resources": [
+    {
+      "asset": {
+        "byteLength": 44,
+        "digest": "a996433e3dd2f0b59feb0fe14a0651271e92d6d51d8f2f11525e7b4491c09676",
+        "hint": "library/perc/click.mfr1",
+        "kind": 1,
+        "scheme": "sha256"
+      },
+      "target": {
+        "nodeKey": "sampler1",
+        "slot": 0
+      }
+    }
+  ],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}

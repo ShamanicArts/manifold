@@ -40,6 +40,7 @@ pub mod automation_thin;
 pub mod automation_write;
 pub mod capabilities;
 pub mod capture_mailbox;
+pub mod device_state_v1;
 pub mod host_buffers;
 pub mod host_transport;
 pub mod host_values;

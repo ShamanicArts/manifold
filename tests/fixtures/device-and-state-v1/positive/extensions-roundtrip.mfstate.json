@@ -1,0 +1,36 @@
+{
+  "deviceId": "arts.shamanic.fixture.minimal-effect",
+  "deviceVersion": "1.0.0",
+  "extensions": {
+    "arts.shamanic.custom": {
+      "flags": [
+        1,
+        0,
+        1
+      ],
+      "version": 2
+    },
+    "com.rizzdaw.browser": {
+      "color": "#4ecdc4",
+      "favorite": true,
+      "nested": {
+        "note": "preserve-verbatim",
+        "rank": 3
+      },
+      "tags": [
+        "clean",
+        "utility"
+      ]
+    }
+  },
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Extensions Roundtrip",
+  "parameters": {
+    "/gain/gain": 0.8
+  },
+  "resources": [],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}

@@ -211,6 +211,7 @@ jobs:
       - name: Install web dependencies and build Linux CLAP bundle
         run: |
           set -euo pipefail
+          npm --prefix packages/manifold ci --no-audit --no-fund
           npm --prefix web install --no-audit --no-fund
           ./scripts/build-clap.sh
 
@@ -233,9 +234,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          arguments: --all-features check licenses sources bans advisories
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Check licenses, advisories, bans, and sources
+        run: cargo deny --all-features check licenses sources bans advisories
 
   verify-macos:
     if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release:')

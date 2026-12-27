@@ -1,0 +1,27 @@
+{
+  "deviceId": "arts.shamanic.fixture.poly-wt",
+  "deviceVersion": "1.0.0",
+  "extensions": {},
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Dangling Asset",
+  "parameters": {},
+  "resources": [
+    {
+      "asset": {
+        "byteLength": 56,
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "hint": "missing/never-existed.mfr1",
+        "kind": 7,
+        "scheme": "sha256"
+      },
+      "target": {
+        "nodeKey": "osc1",
+        "slot": 0
+      }
+    }
+  ],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}

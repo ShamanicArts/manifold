@@ -16,20 +16,8 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-  # Pinned transitively by wry's Linux GTK3 WebView backend (manifold-editor only;
-  # zero runtime exposure in audio/core/plugin DSP crates).
-  { id = "RUSTSEC-2024-0429", reason = "wry 0.x pins gtk3-rs / glib 0.18 on Linux" },
-  { id = "RUSTSEC-2024-0411", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0412", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0413", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0414", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0415", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0416", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0417", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0418", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0419", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0420", reason = "wry 0.x pins gtk3-rs unmaintained bindings" },
-  { id = "RUSTSEC-2024-0370", reason = "transitive proc-macro-error via gtk3-rs macros" },
+  # Transitive Linux desktop accessibility D-Bus dep (accesskit_unix -> zbus 5.19.0 in manifold-ui/native-gui only).
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 via accesskit_unix in GUI crates only (no patch on 5.x yet)" },
 ]
 
 [licenses]

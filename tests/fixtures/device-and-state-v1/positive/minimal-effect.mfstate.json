@@ -1,0 +1,15 @@
+{
+  "deviceId": "arts.shamanic.fixture.minimal-effect",
+  "deviceVersion": "1.0.0",
+  "extensions": {},
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Unity Trim",
+  "parameters": {
+    "/gain/gain": 0.5
+  },
+  "resources": [],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}

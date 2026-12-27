@@ -1,0 +1,15 @@
+{
+  "deviceId": "arts.shamanic.fixture.some-other-device",
+  "deviceVersion": "1.0.0",
+  "extensions": {},
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Wrong Device State",
+  "parameters": {
+    "/gain/gain": 0.5
+  },
+  "resources": [],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {}
+}
