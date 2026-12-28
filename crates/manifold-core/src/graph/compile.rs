@@ -1131,8 +1131,25 @@ pub(super) fn refresh_voice_owners_and_sub_block(
         }
     }
 
-    // Reverse topological pass: mark every control ancestor feeding a demand-gating
-    // parameter port so `set_parameter()` skips `demand_dirty` on non-gating DSP params.
+    // Reverse topological pass: mark every control-analyzable ancestor feeding a
+    // demand-gating port so `set_parameter()` skips `demand_dirty` on non-gating
+    // DSP params while always waking gates when a static control source changes.
+    let is_control_analyzable = |kernel: &Kernel| -> bool {
+        matches!(
+            kernel,
+            Kernel::Constant { .. }
+                | Kernel::ControlValue { .. }
+                | Kernel::CvMath(_)
+                | Kernel::CvSelect(_)
+                | Kernel::Slew(_)
+                | Kernel::AttenuverterBias(_)
+                | Kernel::FixedGain { .. }
+                | Kernel::Gain { .. }
+                | Kernel::ModulatedGain { .. }
+                | Kernel::AdsrEnvelope(_)
+                | Kernel::VoiceAllocator(_)
+        )
+    };
     for node in nodes.iter_mut() {
         node.feeds_demand_gate = false;
     }
@@ -1147,6 +1164,8 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                 | Kernel::Sum2 { .. }
                 | Kernel::Mixer(_)
                 | Kernel::ModulatedGain { .. }
+                | Kernel::CvSelect(_)
+                | Kernel::CvMath(_)
         );
         let propagate_all = nodes[idx].feeds_demand_gate;
         if is_gate {
@@ -1154,27 +1173,54 @@ pub(super) fn refresh_voice_owners_and_sub_block(
             for port in sig_in..nodes[idx].sources.len() {
                 if let Some((src, _)) = nodes[idx].sources[port]
                     && src < idx
+                    && is_control_analyzable(&nodes[src].kernel)
                 {
                     nodes[src].feeds_demand_gate = true;
                 }
             }
-            if matches!(nodes[idx].kernel, Kernel::AudioSwitch(_))
-                && let Some(Some((src, _))) = nodes[idx].sources.get(2)
-                && *src < idx
-            {
-                nodes[*src].feeds_demand_gate = true;
-            }
-            if matches!(nodes[idx].kernel, Kernel::ModulatedGain { .. })
-                && let Some(Some((src, _))) = nodes[idx].sources.get(1)
-                && *src < idx
-            {
-                nodes[*src].feeds_demand_gate = true;
+            match &nodes[idx].kernel {
+                Kernel::AudioSwitch(_) => {
+                    if let Some(Some((src, _))) = nodes[idx].sources.get(2)
+                        && *src < idx
+                        && is_control_analyzable(&nodes[*src].kernel)
+                    {
+                        nodes[*src].feeds_demand_gate = true;
+                    }
+                }
+                Kernel::ModulatedGain { .. } => {
+                    if let Some(Some((src, _))) = nodes[idx].sources.get(1)
+                        && *src < idx
+                        && is_control_analyzable(&nodes[*src].kernel)
+                    {
+                        nodes[*src].feeds_demand_gate = true;
+                    }
+                }
+                Kernel::CvSelect(_) => {
+                    if let Some(Some((src, _))) = nodes[idx].sources.get(super::SELECT_INPUTS)
+                        && *src < idx
+                        && is_control_analyzable(&nodes[*src].kernel)
+                    {
+                        nodes[*src].feeds_demand_gate = true;
+                    }
+                }
+                Kernel::CvMath(_) => {
+                    for port in 0..2 {
+                        if let Some(Some((src, _))) = nodes[idx].sources.get(port)
+                            && *src < idx
+                            && is_control_analyzable(&nodes[*src].kernel)
+                        {
+                            nodes[*src].feeds_demand_gate = true;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         if propagate_all {
             for port in 0..nodes[idx].sources.len() {
                 if let Some((src, _)) = nodes[idx].sources[port]
                     && src < idx
+                    && is_control_analyzable(&nodes[src].kernel)
                 {
                     nodes[src].feeds_demand_gate = true;
                 }

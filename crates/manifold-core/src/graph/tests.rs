@@ -4454,3 +4454,456 @@ fn non_patchable_idle_sleep_never_rezeros_sleeping_nodes_and_gates_demand_dirty(
         .unwrap();
     assert_eq!(plan.demand_recompute_count, demand_first + 1);
 }
+
+#[test]
+fn mixer_gliding_pan_matches_equal_power_and_skips_muted_buses() {
+    // 4-bus mixer:
+    // - bus 0: active DC=1.0, pan glides -1.0 -> +1.0
+    // - bus 1: active DC=0.5, steady pan 0.25
+    // - bus 2: muted (gain=0.0), pan changes -1.0 -> +1.0 while muted, then unmutes
+    // - bus 3: unconnected
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::Constant { value: 1.0 }),
+            node(2, NodeKind::Constant { value: 0.5 }),
+            node(3, NodeKind::Constant { value: 0.25 }),
+            node(
+                4,
+                NodeKind::Mixer {
+                    inputs: 4,
+                    gains: vec![1.0, 1.0, 0.0, 1.0],
+                    pans: vec![-1.0, 0.25, -1.0, 0.0],
+                    master: 1.0,
+                },
+            ),
+            node(5, NodeKind::Output),
+        ],
+        connections: vec![edge(1, 4, 0), edge(2, 4, 1), edge(3, 4, 2), edge(4, 5, 0)],
+    };
+    let sr = 48_000.0;
+    let mut plan = graph.compile(sr, 128).unwrap();
+    // Pan parameter IDs for inputs 0..2:
+    let pan0 = crate::parameter_catalog::mixer_input_parameter(0, true).unwrap();
+    let pan2 = crate::parameter_catalog::mixer_input_parameter(2, true).unwrap();
+    let gain2 = crate::parameter_catalog::mixer_input_parameter(2, false).unwrap();
+
+    // Start gliding bus 0 pan (-1 -> +1) and muted bus 2 pan (-1 -> +1).
+    assert!(plan.set_parameter(4, pan0, 1.0));
+    assert!(plan.set_parameter(4, pan2, 1.0));
+
+    let s = ((1.0 - (-1.0 / (0.010 * sr as f64)).exp()) as f32).clamp(0.0001, 1.0);
+    let mut ref_p0 = -1.0f32;
+    let t1 = 0.5 * (0.25f32 + 1.0);
+    let (pr1, pl1) = (0.5 * std::f32::consts::PI * t1).sin_cos();
+
+    let inp = [0.0f32; 128];
+    let mut l = [0.0f32; 128];
+    let mut r = [0.0f32; 128];
+    let mut max_err = 0.0f32;
+    let mut max_d1 = 0.0f32;
+    let mut prev_l: Option<f32> = None;
+    for _ in 0..8 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+        for frame in 0..128 {
+            ref_p0 += (1.0 - ref_p0) * s;
+            let t0 = 0.5 * (ref_p0.clamp(-1.0, 1.0) + 1.0);
+            let (pr0, pl0) = (0.5 * std::f32::consts::PI * t0).sin_cos();
+            let exp_l = pl0 + 0.5 * pl1;
+            let exp_r = pr0 + 0.5 * pr1;
+            max_err = max_err
+                .max((l[frame] - exp_l).abs())
+                .max((r[frame] - exp_r).abs());
+            if let Some(pl) = prev_l {
+                max_d1 = max_d1.max((l[frame] - pl).abs());
+            }
+            prev_l = Some(l[frame]);
+        }
+    }
+    assert!(
+        max_err < 2e-3,
+        "chunked equal-power pan interpolation drifted too far from exact sin_cos (max_err={max_err})"
+    );
+    assert!(
+        max_d1 < 0.01,
+        "gliding pan produced a discontinuity (max_d1={max_d1})"
+    );
+
+    // Let bus 2's muted pan finish tracking to +1.0, then unmute bus 2:
+    // bus 2 should already be hard-right (+1.0) with ~0 contribution to left.
+    for _ in 0..24 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    let settled_l_before = l[127];
+    let settled_r_before = r[127];
+    assert!(plan.set_parameter(4, gain2, 1.0));
+    for _ in 0..32 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    assert!(
+        (l[127] - settled_l_before).abs() < 1e-3,
+        "muted bus 2 pan must track to +1.0 while muted (left delta={})",
+        (l[127] - settled_l_before).abs()
+    );
+    assert!(
+        ((r[127] - settled_r_before) - 0.25).abs() < 1e-3,
+        "unmuted bus 2 at pan=+1.0 must add +0.25 to right (right delta={})",
+        r[127] - settled_r_before
+    );
+}
+
+#[test]
+fn pc058d_control_domain_cv_select_and_cv_math_multiply_demand_gating() {
+    use std::sync::atomic::Ordering;
+
+    struct ControlSpyNode {
+        calls: Arc<AtomicUsize>,
+        value: f32,
+    }
+    impl CustomNode for ControlSpyNode {
+        fn process(&mut self, ctx: &mut CustomProcessCtx<'_>) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(out) = ctx.output_control(0) {
+                out.fill(self.value);
+            }
+        }
+        fn set_parameter(&mut self, id: u32, value: f32) -> bool {
+            if id == 0 && value.is_finite() {
+                self.value = value;
+                true
+            } else {
+                false
+            }
+        }
+        fn parameter_target(&self, id: u32) -> Option<f32> {
+            (id == 0).then_some(self.value)
+        }
+        fn reset(&mut self) {}
+    }
+    struct ControlSpyFactory {
+        spec: CustomNodeSpec,
+        calls: Arc<AtomicUsize>,
+        value: f32,
+    }
+    impl crate::custom_node::CustomNodeFactory for ControlSpyFactory {
+        fn spec(&self) -> &CustomNodeSpec {
+            &self.spec
+        }
+        fn prepare(
+            &self,
+            _config: &CustomNodeConfig,
+            _sample_rate: f32,
+            _max_frames: usize,
+        ) -> Result<Box<dyn CustomNode>, GraphError> {
+            Ok(Box::new(ControlSpyNode {
+                calls: self.calls.clone(),
+                value: self.value,
+            }))
+        }
+    }
+    let make_ctrl_spy = |type_id: &str, value: f32| -> (ControlSpyFactory, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spec = CustomNodeSpec {
+            type_id: type_id.into(),
+            display_name: "Control Spy".into(),
+            version: "0.1.0".into(),
+            inputs: vec![],
+            outputs: vec![crate::custom_node::CustomPortSpec::control("cv")],
+            parameters: vec![crate::custom_node::CustomParamSpec::float(
+                0, "value", "Value", -10.0, 10.0, value, "",
+            )],
+        };
+        (
+            ControlSpyFactory {
+                spec,
+                calls: calls.clone(),
+                value,
+            },
+            calls,
+        )
+    };
+
+    // Part 1: CvSelect static select + CvMath(Multiply) static zero + Slew re-sleep.
+    let (f_sel0, c_sel0) = make_ctrl_spy("test/ctrl-spy-sel0", 0.25);
+    let (f_sel1, c_sel1) = make_ctrl_spy("test/ctrl-spy-sel1", 0.75);
+    let (f_side, c_side) = make_ctrl_spy("test/ctrl-spy-side", 0.5);
+    let (f_slew_src, c_slew_src) = make_ctrl_spy("test/ctrl-spy-slew-src", 0.4);
+    let s_sel0 = Arc::new(f_sel0.spec.clone());
+    let s_sel1 = Arc::new(f_sel1.spec.clone());
+    let s_side = Arc::new(f_side.spec.clone());
+    let s_slew_src = Arc::new(f_slew_src.spec.clone());
+
+    let mut registry = NodeRegistry::new();
+    registry.register(f_sel0).unwrap();
+    registry.register(f_sel1).unwrap();
+    registry.register(f_side).unwrap();
+    registry.register(f_slew_src).unwrap();
+
+    let gain_lvl_port = NodeKind::Gain { gain: 0.0 }.signal_input_count();
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::Constant { value: 1.0 }),
+            // Branch A (Chimera pattern): [sel0, sel1] -> CvSelect(select=cv_sel) -> CvMath(Mul, pwr) -> GainA
+            node(
+                10,
+                NodeKind::Custom {
+                    spec: s_sel0,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(
+                11,
+                NodeKind::Custom {
+                    spec: s_sel1,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(12, NodeKind::ControlValue { value: 0.0 }), // select
+            node(13, NodeKind::CvSelect { index: 0 }),
+            node(14, NodeKind::ControlValue { value: 1.0 }), // pwr
+            node(
+                15,
+                NodeKind::CvMath {
+                    operation: 2,
+                    constant: 0.0,
+                },
+            ),
+            node(16, NodeKind::Gain { gain: 0.0 }),
+            // Branch B (True-Q/CurveBox pattern): side -> CvMath(Mul, range=0) -> GainB
+            node(
+                20,
+                NodeKind::Custom {
+                    spec: s_side,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(21, NodeKind::ControlValue { value: 0.0 }), // range
+            node(
+                22,
+                NodeKind::CvMath {
+                    operation: 2,
+                    constant: 0.0,
+                },
+            ),
+            node(23, NodeKind::Gain { gain: 0.0 }),
+            // Branch C (Slewed mix pattern): slew_src -> CvMath(Mul, Slew(mix=0)) -> GainC
+            node(
+                30,
+                NodeKind::Custom {
+                    spec: s_slew_src,
+                    config: CustomNodeConfig::default(),
+                },
+            ),
+            node(31, NodeKind::ControlValue { value: 0.0 }),
+            node(
+                32,
+                NodeKind::SlewControl {
+                    up: 0.001,
+                    down: 0.001,
+                },
+            ),
+            node(
+                33,
+                NodeKind::CvMath {
+                    operation: 2,
+                    constant: 0.0,
+                },
+            ),
+            node(34, NodeKind::Gain { gain: 0.0 }),
+            node(
+                40,
+                NodeKind::Mixer {
+                    inputs: 3,
+                    gains: vec![1.0, 1.0, 1.0],
+                    pans: vec![0.0; 3],
+                    master: 1.0,
+                },
+            ),
+            node(50, NodeKind::Output),
+        ],
+        connections: vec![
+            // Branch A
+            edge(10, 13, 0),
+            edge(11, 13, 1),
+            edge(12, 13, SELECT_INPUTS),
+            edge(13, 15, 0),
+            edge(14, 15, 1),
+            edge(1, 16, 0),
+            edge(15, 16, gain_lvl_port),
+            edge(16, 40, 0),
+            // Branch B
+            edge(20, 22, 0),
+            edge(21, 22, 1),
+            edge(1, 23, 0),
+            edge(22, 23, gain_lvl_port),
+            edge(23, 40, 1),
+            // Branch C
+            edge(30, 33, 0),
+            edge(31, 32, 0),
+            edge(32, 33, 1),
+            edge(1, 34, 0),
+            edge(33, 34, gain_lvl_port),
+            edge(34, 40, 2),
+            edge(40, 50, 0),
+        ],
+    };
+
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 128, false, None, &registry)
+        .unwrap();
+    plan.set_idle_sleep(true);
+
+    let inp = [0.0f32; 128];
+    let mut l = [0.0f32; 128];
+    let mut r = [0.0f32; 128];
+
+    // Run 8 blocks: select=0, pwr=1, range=0, slew_mix=0.
+    for _ in 0..8 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    assert!(
+        c_sel0.load(Ordering::Relaxed) > 0,
+        "selected input 0 must run"
+    );
+    assert_eq!(
+        c_sel1.load(Ordering::Relaxed),
+        0,
+        "unselected CvSelect input 1 must sleep"
+    );
+    assert_eq!(
+        c_side.load(Ordering::Relaxed),
+        0,
+        "CvMath(Multiply) branch with static-zero operand must sleep"
+    );
+    assert_eq!(
+        c_slew_src.load(Ordering::Relaxed),
+        0,
+        "CvMath(Multiply) branch with silent slewed operand must sleep"
+    );
+
+    // Flip CvSelect select -> 1.0: sel1 wakes immediately, sel0 stops running.
+    let sel0_before = c_sel0.load(Ordering::Relaxed);
+    assert!(plan.set_parameter(12, 0, 1.0));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(
+        c_sel0.load(Ordering::Relaxed),
+        sel0_before,
+        "deselected CvSelect input 0 must sleep immediately"
+    );
+    assert!(
+        c_sel1.load(Ordering::Relaxed) > 0,
+        "newly selected CvSelect input 1 must wake immediately"
+    );
+
+    // Zero pwr -> 0.0: BOTH sel0 and sel1 sleep behind CvMath(Multiply).
+    let sel1_before = c_sel1.load(Ordering::Relaxed);
+    assert!(plan.set_parameter(14, 0, 0.0));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(
+        c_sel1.load(Ordering::Relaxed),
+        sel1_before,
+        "pwr=0 on CvMath(Multiply) must put upstream CvSelect + inputs to sleep"
+    );
+
+    // Raise Branch B range -> 1.0: sidechain wakes immediately, then re-sleeps at 0.0.
+    assert!(plan.set_parameter(21, 0, 1.0));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    let side_after_wake = c_side.load(Ordering::Relaxed);
+    assert!(
+        side_after_wake > 0,
+        "raising range must wake sidechain on sample 0"
+    );
+    assert!(plan.set_parameter(21, 0, 0.0));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(
+        c_side.load(Ordering::Relaxed),
+        side_after_wake,
+        "returning range to 0.0 must re-sleep sidechain immediately"
+    );
+
+    // Raise Branch C slewed mix -> 1.0 (wakes), then return -> 0.0 (re-sleeps once slew settles).
+    assert!(plan.set_parameter(31, 0, 1.0));
+    for _ in 0..4 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    assert!(
+        c_slew_src.load(Ordering::Relaxed) > 0,
+        "slewed mix > 0 must wake upstream branch"
+    );
+    assert!(plan.set_parameter(31, 0, 0.0));
+    for _ in 0..24 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    let slew_settled = c_slew_src.load(Ordering::Relaxed);
+    for _ in 0..4 {
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    assert_eq!(
+        c_slew_src.load(Ordering::Relaxed),
+        slew_settled,
+        "once slewed mix settles to 0.0, upstream branch must re-sleep"
+    );
+
+    // Part 2: Non-zero constant on CvMath(Multiply) with b = -constant and shared `a`
+    // must keep `b` awake so `a * (b + constant) == 0.0` (not `a * constant`)!
+    let graph_const = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::Constant { value: 1.0 }),
+            node(9, NodeKind::Constant { value: 0.0 }),
+            node(2, NodeKind::ControlValue { value: 0.8 }), // shared `a`
+            node(3, NodeKind::ControlValue { value: -1.0 }), // `b` = -constant
+            node(
+                4,
+                NodeKind::CvMath {
+                    operation: 2,
+                    constant: 1.0,
+                },
+            ),
+            node(5, NodeKind::Gain { gain: 0.0 }), // driven by `CvMath` (must stay 0.0!)
+            node(6, NodeKind::Gain { gain: 0.0 }), // keeps shared `a` awake while outputting 0 audio
+            node(
+                7,
+                NodeKind::Mixer {
+                    inputs: 2,
+                    gains: vec![1.0, 1.0],
+                    pans: vec![0.0, 0.0],
+                    master: 1.0,
+                },
+            ),
+            node(8, NodeKind::Output),
+        ],
+        connections: vec![
+            edge(2, 4, 0),
+            edge(3, 4, 1),
+            edge(1, 5, 0),
+            edge(4, 5, gain_lvl_port),
+            edge(9, 6, 0),
+            edge(2, 6, gain_lvl_port),
+            edge(5, 7, 0),
+            edge(6, 7, 1),
+            edge(7, 8, 0),
+        ],
+    };
+    let mut plan_const = graph_const.compile(48_000.0, 128).unwrap();
+    plan_const.set_idle_sleep(true);
+    for _ in 0..4 {
+        plan_const
+            .process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    let peak = l.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak <= 1e-6,
+        "CvMath(Multiply, constant=1.0) with b=-1.0 must output 0.0 even when `a` is awake (peak={peak})"
+    );
+}

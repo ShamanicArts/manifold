@@ -832,7 +832,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             }
             Kernel::Mixer(state) => {
                 let bus_count = state.gains.len();
-                let mut steady = (state.target_master - state.master).abs() <= 1e-6;
+                let master_steady = (state.target_master - state.master).abs() <= 1e-6;
+                let mut steady = master_steady;
                 for bus in 0..bus_count {
                     if current.sources[bus].is_none() {
                         state.gains[bus] = state.target_gains[bus];
@@ -875,48 +876,142 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         }
                     }
                 } else {
+                    left[..frames].fill(0.0);
+                    right[..frames].fill(0.0);
+                    let s = state.smoothing;
+                    let one_minus_s = 1.0 - s;
+                    let span_decay = one_minus_s.powi(frames as i32);
                     let master_was_nz = state.master.abs() > 1e-7;
+                    let master_muted = master_steady && !master_was_nz;
                     let mut bus_crossed_zero = false;
-                    let mut bus_was_nz = [false; 64];
-                    for (bus, slot) in bus_was_nz.iter_mut().enumerate().take(bus_count.min(64)) {
-                        *slot = current.sources[bus].is_some() && state.gains[bus].abs() > 1e-7;
-                    }
-                    for frame in 0..frames {
-                        let mut out_left = 0.0;
-                        let mut out_right = 0.0;
-                        for bus in 0..bus_count {
-                            let Some((src, _)) = current.sources[bus] else {
-                                continue;
-                            };
-                            state.gains[bus] +=
-                                (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
-                            state.pans[bus] +=
-                                (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
-                            if current.input_aligners[bus].is_none()
-                                && *span.node_scratch_zeroed.add(src)
-                            {
-                                continue;
+                    for bus in 0..bus_count {
+                        let Some((src, _)) = current.sources[bus] else {
+                            continue;
+                        };
+                        let tg = state.target_gains[bus];
+                        let tp = state.target_pans[bus];
+                        let was_nz = state.gains[bus].abs() > 1e-7;
+                        let bus_muted = !was_nz && tg.abs() <= 1e-7;
+                        let bus_sleeping = current.input_aligners[bus].is_none()
+                            && *span.node_scratch_zeroed.add(src);
+                        if master_muted || bus_muted || bus_sleeping {
+                            if bus_muted {
+                                state.gains[bus] = tg;
+                            } else {
+                                state.gains[bus] = tg + (state.gains[bus] - tg) * span_decay;
                             }
-                            let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
-                            let (pan_right, pan_left) = (0.5 * std::f32::consts::PI * t).sin_cos();
-                            out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
-                            out_right += source(bus, 1)[frame] * state.gains[bus] * pan_right;
-                        }
-                        state.master += (state.target_master - state.master) * state.smoothing;
-                        left[frame] = out_left * state.master;
-                        right[frame] = out_right * state.master;
-                    }
-                    if span.idle_sleep {
-                        for (bus, &was_nz) in bus_was_nz.iter().enumerate().take(bus_count.min(64))
-                        {
+                            if (tp - state.pans[bus]).abs() <= 1e-6 {
+                                state.pans[bus] = tp;
+                            } else {
+                                state.pans[bus] = tp + (state.pans[bus] - tp) * span_decay;
+                            }
                             if was_nz && state.gains[bus].abs() <= 1e-7 {
                                 bus_crossed_zero = true;
-                                break;
+                            }
+                            continue;
+                        }
+                        let gain_steady = (tg - state.gains[bus]).abs() <= 1e-6;
+                        let pan_steady = (tp - state.pans[bus]).abs() <= 1e-6;
+                        let src_l = source(bus, 0);
+                        let src_r = source(bus, 1);
+                        if pan_steady {
+                            let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
+                            let (pan_right, pan_left) = (0.5 * std::f32::consts::PI * t).sin_cos();
+                            if gain_steady {
+                                let gl = state.gains[bus] * pan_left;
+                                let gr = state.gains[bus] * pan_right;
+                                for frame in 0..frames {
+                                    left[frame] += src_l[frame] * gl;
+                                    right[frame] += src_r[frame] * gr;
+                                }
+                            } else {
+                                let mut g = state.gains[bus];
+                                for frame in 0..frames {
+                                    g += (tg - g) * s;
+                                    left[frame] += src_l[frame] * (g * pan_left);
+                                    right[frame] += src_r[frame] * (g * pan_right);
+                                }
+                                state.gains[bus] = g;
+                            }
+                        } else {
+                            // Interpolate equal-power `(pan_left, pan_right)` across <=32-sample
+                            // chunks (2 `sin_cos` calls per chunk instead of 1 per sample).
+                            const PAN_CHUNK: usize = 32;
+                            let mut g = state.gains[bus];
+                            let mut p = state.pans[bus];
+                            let mut start = 0;
+                            while start < frames {
+                                let n = (frames - start).min(PAN_CHUNK);
+                                let p_first = p + (tp - p) * s;
+                                let p_last = if n == 1 {
+                                    p_first
+                                } else {
+                                    let chunk_decay = if n == frames {
+                                        span_decay
+                                    } else {
+                                        one_minus_s.powi(n as i32)
+                                    };
+                                    tp + (p - tp) * chunk_decay
+                                };
+                                let t0 = 0.5 * (p_first.clamp(-1.0, 1.0) + 1.0);
+                                let (pr0, pl0) = (0.5 * std::f32::consts::PI * t0).sin_cos();
+                                let (dpl, dpr) = if n > 1 {
+                                    let t1 = 0.5 * (p_last.clamp(-1.0, 1.0) + 1.0);
+                                    let (pr1, pl1) = (0.5 * std::f32::consts::PI * t1).sin_cos();
+                                    let inv = 1.0 / (n - 1) as f32;
+                                    ((pl1 - pl0) * inv, (pr1 - pr0) * inv)
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                let mut pl = pl0;
+                                let mut pr = pr0;
+                                if gain_steady {
+                                    for frame in start..(start + n) {
+                                        left[frame] += src_l[frame] * (g * pl);
+                                        right[frame] += src_r[frame] * (g * pr);
+                                        pl += dpl;
+                                        pr += dpr;
+                                    }
+                                } else {
+                                    for frame in start..(start + n) {
+                                        g += (tg - g) * s;
+                                        left[frame] += src_l[frame] * (g * pl);
+                                        right[frame] += src_r[frame] * (g * pr);
+                                        pl += dpl;
+                                        pr += dpr;
+                                    }
+                                }
+                                p = p_last;
+                                start += n;
+                            }
+                            state.gains[bus] = g;
+                            state.pans[bus] = p;
+                        }
+                        if was_nz && state.gains[bus].abs() <= 1e-7 {
+                            bus_crossed_zero = true;
+                        }
+                    }
+                    if master_steady {
+                        let m = state.master;
+                        if (m - 1.0).abs() > 1e-6 && m.abs() > 1e-7 {
+                            for frame in 0..frames {
+                                left[frame] *= m;
+                                right[frame] *= m;
                             }
                         }
-                        if (master_was_nz && state.master.abs() <= 1e-7) || bus_crossed_zero {
-                            (*span.demand_dirty).store(true, Ordering::Relaxed);
+                    } else {
+                        let mut m = state.master;
+                        for frame in 0..frames {
+                            m += (state.target_master - m) * s;
+                            left[frame] *= m;
+                            right[frame] *= m;
                         }
+                        state.master = m;
+                    }
+                    if span.idle_sleep
+                        && ((master_was_nz && state.master.abs() <= 1e-7) || bus_crossed_zero)
+                    {
+                        (*span.demand_dirty).store(true, Ordering::Relaxed);
                     }
                 }
             }
@@ -929,7 +1024,13 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 Some(source(1, 0)),
                 *depth_hz,
             ),
-            Kernel::Slew(slew) => slew.process_planar([source(0, 0), source(0, 1)], [left, right]),
+            Kernel::Slew(slew) => {
+                let was_active = span.idle_sleep && current.feeds_demand_gate && !slew.is_silent();
+                slew.process_planar([source(0, 0), source(0, 1)], [left, right]);
+                if was_active && slew.is_silent() {
+                    (*span.demand_dirty).store(true, Ordering::Relaxed);
+                }
+            }
             Kernel::AttenuverterBias(control) => {
                 let cv = source(0, 0);
                 for frame in 0..frames {
@@ -1754,6 +1855,14 @@ impl ExecutionPlan {
             Kernel::ModulatedGain { .. } => {
                 matches!(parameter, 0 | 1) && (old.abs() <= 1e-5 || new_value.abs() <= 1e-5)
             }
+            Kernel::CvSelect(_) => {
+                parameter == 0 && (old.round() as i32) != (new_value.round() as i32)
+            }
+            Kernel::CvMath(math) => match parameter {
+                0 => (old.round() as i32) != (new_value.round() as i32),
+                1 => (math.target_parameter(0).unwrap_or(0.0).round() as u32) == 2,
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -2658,8 +2767,67 @@ impl ExecutionPlan {
                 };
                 Some(if out.is_finite() { out } else { 0.0 })
             }
+            Kernel::CvSelect(_) => {
+                let chosen = self.resolve_static_cv_select(src, depth)?;
+                match node.sources.get(chosen).copied().flatten() {
+                    None => Some(0.0),
+                    Some((s, p)) => u8::try_from(p)
+                        .ok()
+                        .and_then(|p8| self.const_control_value(s, p8, depth - 1)),
+                }
+            }
             _ => None,
         }
+    }
+
+    /// Resolve the statically selected input index (`0..SELECT_INPUTS`) of a
+    /// `Kernel::CvSelect` node when both its `index` parameter (param 0) and
+    /// its `"select"` CV wire (port `SELECT_INPUTS`) are statically constant.
+    fn resolve_static_cv_select(&self, index: usize, depth: u8) -> Option<usize> {
+        if depth == 0 || index >= self.nodes.len() {
+            return None;
+        }
+        let node = &self.nodes[index];
+        let Kernel::CvSelect(select_node) = &node.kernel else {
+            return None;
+        };
+        let base_idx = self.resolve_static_param_depth(
+            index,
+            0,
+            select_node.target_parameter(0).unwrap_or(0.0),
+            depth - 1,
+        )?;
+        let select_cv = match node.sources.get(SELECT_INPUTS).copied().flatten() {
+            None => 0.0,
+            Some((s, p)) => {
+                if let Some(v) = u8::try_from(p)
+                    .ok()
+                    .and_then(|p8| self.const_control_value(s, p8, depth - 1))
+                {
+                    v
+                } else if self.control_source_provably_silent(s, p, depth - 1) {
+                    0.0
+                } else {
+                    return None;
+                }
+            }
+        };
+        let requested = select_cv.round() + base_idx.round();
+        Some(requested.clamp(0.0, (SELECT_INPUTS - 1) as f32) as usize)
+    }
+
+    /// Returns true when control output `(src, out_port)` is provably `0.0`
+    /// either via constant folding or runtime silence analysis.
+    #[inline]
+    fn is_control_port_zero(&self, src: usize, out_port: usize, depth: u8) -> bool {
+        if u8::try_from(out_port)
+            .ok()
+            .and_then(|p8| self.const_control_value(src, p8, depth))
+            .is_some_and(|v| v.abs() <= 1e-7)
+        {
+            return true;
+        }
+        self.control_source_provably_silent(src, out_port, depth)
     }
 
     /// Resolve the effective static scalar value of `(index, param_id)` when it
@@ -2667,6 +2835,17 @@ impl ExecutionPlan {
     /// to a constant control value. Returns `None` when dynamically modulated.
     #[inline]
     fn resolve_static_param(&self, index: usize, param_id: u32, fallback: f32) -> Option<f32> {
+        self.resolve_static_param_depth(index, param_id, fallback, 4)
+    }
+
+    #[inline]
+    fn resolve_static_param_depth(
+        &self,
+        index: usize,
+        param_id: u32,
+        fallback: f32,
+        depth: u8,
+    ) -> Option<f32> {
         if self.modulation.is_param_modulated(index, param_id) {
             return None;
         }
@@ -2674,11 +2853,14 @@ impl ExecutionPlan {
         for &slot in &node_ref.modulated {
             if node_ref.parameter_ports[slot].0 == param_id {
                 let (src, out_port) = node_ref.sources[node_ref.signal_inputs + slot]?;
+                if depth == 0 {
+                    return None;
+                }
                 let out_port_u8 = u8::try_from(out_port).ok()?;
-                if let Some(val) = self.const_control_value(src, out_port_u8, 4) {
+                if let Some(val) = self.const_control_value(src, out_port_u8, depth) {
                     return Some(val);
                 }
-                if self.control_source_provably_silent(src, out_port, 4) {
+                if self.control_source_provably_silent(src, out_port, depth) {
                     return Some(0.0);
                 }
                 return None;
@@ -2764,6 +2946,16 @@ impl ExecutionPlan {
                     };
                 }
                 false
+            }
+            Kernel::CvSelect(_) => {
+                if let Some(chosen) = self.resolve_static_cv_select(index, depth) {
+                    match node.sources.get(chosen).copied().flatten() {
+                        None => true,
+                        Some((s, p)) => self.control_source_provably_silent(s, p, depth - 1),
+                    }
+                } else {
+                    false
+                }
             }
             Kernel::Slew(slew) => {
                 slew.is_silent()
@@ -2866,6 +3058,67 @@ impl ExecutionPlan {
 
     fn input_port_demanded(&self, index: usize, port: usize) -> bool {
         let node_ref = &self.nodes[index];
+        // Control-domain demand gating (`PC-058d`):
+        // - `CvSelect` with a statically known selection only demands that input
+        //   (plus its `select` CV port and parameter ports).
+        // - `CvMath(Multiply)` with a provably zero operand drops unneeded upstream
+        //   sidechains/shapers while keeping `b` alive if `constant != 0` so
+        //   `b + constant == 0` still holds when `a` is shared with another branch.
+        if port < node_ref.signal_inputs {
+            match &node_ref.kernel {
+                Kernel::CvSelect(_) => {
+                    if port < SELECT_INPUTS
+                        && let Some(chosen) = self.resolve_static_cv_select(index, 4)
+                    {
+                        return port == chosen;
+                    }
+                    return true;
+                }
+                Kernel::CvMath(math) => {
+                    let op_opt = self.resolve_static_param(
+                        index,
+                        0,
+                        math.target_parameter(0).unwrap_or(0.0),
+                    );
+                    if let Some(op) = op_opt
+                        && (op.round() as u32) == 2
+                    {
+                        let a_zero = match node_ref.sources.first().copied().flatten() {
+                            None => true,
+                            Some((s, p)) => self.is_control_port_zero(s, p, 4),
+                        };
+                        if a_zero {
+                            return false;
+                        }
+                        if let Some(c) = self.resolve_static_param(
+                            index,
+                            1,
+                            math.target_parameter(1).unwrap_or(0.0),
+                        ) {
+                            let b_total_zero = match node_ref.sources.get(1).copied().flatten() {
+                                None => c.abs() <= 1e-7,
+                                Some((s, p)) => {
+                                    if let Some(bv) = u8::try_from(p)
+                                        .ok()
+                                        .and_then(|p8| self.const_control_value(s, p8, 4))
+                                    {
+                                        (bv + c).abs() <= 1e-7
+                                    } else {
+                                        c.abs() <= 1e-7
+                                            && self.control_source_provably_silent(s, p, 4)
+                                    }
+                                }
+                            };
+                            if b_total_zero {
+                                return port == 1 && c.abs() > 1e-7;
+                            }
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let is_audio_sig = port < node_ref.signal_inputs
             && matches!(
                 node_ref.input_signals.get(port),
