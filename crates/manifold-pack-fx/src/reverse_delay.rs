@@ -11,6 +11,9 @@ use manifold_node::dsp_math::fast_sin_unit;
 pub const PARAM_COUNT: usize = 4;
 pub const DEFAULTS: [f32; PARAM_COUNT] = [420.0, 120.0, 0.35, 0.5];
 const LIMITS: [(f32, f32); PARAM_COUNT] = [(50.0, 2000.0), (20.0, 400.0), (0.0, 0.95), (0.0, 1.0)];
+/// Pool of overlapping grain slots so shrinking `timeMs` / `grainMs` under LFO
+/// modulation never overwrites an active grain mid-window.
+const MAX_GRAINS: usize = 8;
 
 pub fn set_value(params: &mut [f32; PARAM_COUNT], id: u32, value: f32) -> bool {
     let Some(&(low, high)) = LIMITS.get(id as usize) else {
@@ -38,10 +41,9 @@ pub struct ReverseDelay {
     smooth: f32,
     lines: [Ring; 2],
     clock: Clock,
-    grains: [Grain; 2],
-    /// Samples until the next grain starts, and which head plays it.
+    grains: [Grain; MAX_GRAINS],
+    /// Samples until the next grain starts.
     until_next: usize,
-    next: usize,
     dormant_bypass: bool,
     gate: SleepGate,
 }
@@ -65,9 +67,8 @@ impl ReverseDelay {
             smooth: glide_coefficient(rate, 0.01),
             lines: [Ring::new(longest), Ring::new(longest)],
             clock: Clock::default(),
-            grains: [Grain::default(); 2],
+            grains: [Grain::default(); MAX_GRAINS],
             until_next: 0,
-            next: 0,
             dormant_bypass: false,
             gate: SleepGate::new(),
         }
@@ -78,9 +79,8 @@ impl ReverseDelay {
         for line in &mut self.lines {
             line.seal(self.clock);
         }
-        self.grains = [Grain::default(); 2];
+        self.grains = [Grain::default(); MAX_GRAINS];
         self.until_next = 0;
-        self.next = 0;
         self.gate.reset();
     }
 
@@ -111,12 +111,26 @@ impl ReverseDelay {
         let ms = 0.001 * self.sample_rate;
         let delay = ((self.current[0] * ms) as usize).max(16);
         let length = ((self.current[1] * ms) as usize).clamp(16, delay) & !1;
-        self.grains[self.next] = Grain {
+        let mut chosen = 0usize;
+        let mut min_remaining = usize::MAX;
+        #[allow(clippy::needless_range_loop)] // Blood-lowered fixed grain-pool scan
+        for i in 0..MAX_GRAINS {
+            let grain = self.grains[i];
+            if grain.age >= grain.length {
+                chosen = i;
+                break;
+            }
+            let remaining = grain.length - grain.age;
+            if remaining < min_remaining {
+                min_remaining = remaining;
+                chosen = i;
+            }
+        }
+        self.grains[chosen] = Grain {
             delay: delay - length + 1,
             age: 0,
             length,
         };
-        self.next ^= 1;
         self.until_next = length / 2;
     }
 
@@ -233,6 +247,57 @@ mod tests {
         assert!(
             quietest > 0.7 * loudest,
             "grain tremolo: {quietest}..{loudest}"
+        );
+    }
+
+    #[test]
+    fn shrinking_time_under_lfo_modulation_never_clicks_active_grains() {
+        use std::f32::consts::TAU;
+        let sr = 48_000.0_f32;
+        let mut node = ReverseDelay::new(sr, [420.0, 300.0, 0.25, 1.0]);
+        let block = 128usize;
+        let mut sample_idx = 0usize;
+        let mut prev2 = 0.0_f32;
+        let mut prev1 = 0.0_f32;
+        let mut max_d2 = 0.0_f32;
+
+        // Warm up delay line for 0.6 s on a continuous 220 Hz sine.
+        for _ in 0..225 {
+            let mut inp = [0.0_f32; 128];
+            for s in &mut inp {
+                *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+                sample_idx += 1;
+            }
+            let mut ol = [0.0_f32; 128];
+            let mut or = [0.0_f32; 128];
+            node.process_planar([&inp, &inp], [&mut ol, &mut or]);
+            prev2 = ol[block - 2];
+            prev1 = ol[block - 1];
+        }
+
+        // Modulate timeMs rapidly between 420 ms and 50 ms (~2 Hz LFO over 1.5 s).
+        for step in 0..560 {
+            let phase = step as f32 * block as f32 / sr;
+            let time_ms = 235.0 + 185.0 * (TAU * 2.0 * phase).cos();
+            assert!(node.set_parameter(0, time_ms));
+            let mut inp = [0.0_f32; 128];
+            for s in &mut inp {
+                *s = 0.5 * (TAU * 220.0 * sample_idx as f32 / sr).sin();
+                sample_idx += 1;
+            }
+            let mut ol = [0.0_f32; 128];
+            let mut or = [0.0_f32; 128];
+            node.process_planar([&inp, &inp], [&mut ol, &mut or]);
+            for &s in &ol {
+                let d2 = (s - 2.0 * prev1 + prev2).abs();
+                max_d2 = max_d2.max(d2);
+                prev2 = prev1;
+                prev1 = s;
+            }
+        }
+        assert!(
+            max_d2 < 0.02,
+            "ReverseDelay LFO modulation clicked mid-grain (max_d2={max_d2:.5})"
         );
     }
 }
