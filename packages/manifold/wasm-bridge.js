@@ -784,6 +784,9 @@ export const MORPH_PARAM_FLAG = Object.freeze({
   PREWARM_NONE: 1 << 3,
   PREWARM_GAIN: 2 << 3,
   PREWARM_LINEAR_BLEND: 3 << 3,
+  LOG: 1 << 5,
+  GATE_SHIFT: 6,
+  GATE_MASK: 0xfff << 6,
 });
 
 export const MOD_FLAG = Object.freeze({
@@ -1003,6 +1006,10 @@ export function encodeMorphBankPayload(spec) {
     if (p.discrete) flags |= MORPH_PARAM_FLAG.DISCRETE;
     if (p.locked) flags |= MORPH_PARAM_FLAG.LOCKED;
     if (p.protected) flags |= MORPH_PARAM_FLAG.PROTECTED;
+    if (!p.discrete && (p.log || p.scale === 'log')) flags |= MORPH_PARAM_FLAG.LOG;
+    if (Number.isInteger(p.gateParamIndex) && p.gateParamIndex >= 0 && p.gateParamIndex < 0xfff) {
+      flags |= ((p.gateParamIndex + 1) & 0xfff) << MORPH_PARAM_FLAG.GATE_SHIFT;
+    }
     if (p.prewarm === 'none' || p.prewarm === false) flags |= MORPH_PARAM_FLAG.PREWARM_NONE;
     else if (p.prewarm === 'gain') flags |= MORPH_PARAM_FLAG.PREWARM_GAIN;
     else if (p.prewarm === 'linearBlend' || p.prewarm === 'linear-blend') {

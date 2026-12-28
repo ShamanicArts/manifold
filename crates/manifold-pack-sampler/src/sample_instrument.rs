@@ -130,6 +130,41 @@ impl SampleInstrument {
         true
     }
 
+    /// Publish a new source between audio blocks and rebind currently held voices
+    /// in place (preserving each voice's normalized playhead position) without
+    /// dropping any displaced PCM `Arc` on the audio thread.
+    pub fn publish_stereo_live(&mut self, stereo: Vec<f32>, source_rate: f32) -> bool {
+        let Some(source) = ValidatedStereo::from_stereo(stereo, source_rate) else {
+            return false;
+        };
+        self.publish_validated_live(source)
+    }
+
+    pub fn publish_validated_live(&mut self, source: ValidatedStereo) -> bool {
+        let mut next = self.source.clone();
+        next.load_validated(source);
+        let previous = std::mem::replace(&mut self.source, next);
+        self.retired_sources.push(previous);
+        for (slot, group) in self.slots.iter().zip(&mut self.players) {
+            for (index, player) in group.iter_mut().enumerate() {
+                if slot.active && index < slot.unison_count as usize && player.is_playing() {
+                    player.share_sample_preserving_position(&self.source);
+                } else {
+                    player.share_sample_from(&self.source);
+                }
+            }
+        }
+        self.retired_sources.retain(|old| {
+            self.slots.iter().zip(&self.players).any(|(slot, group)| {
+                slot.active
+                    && group[..slot.unison_count as usize]
+                        .iter()
+                        .any(|player| player.shares_sample_with(old))
+            })
+        });
+        true
+    }
+
     pub fn target_parameter(&self, id: u32) -> Option<f32> {
         Some(match id {
             0 => self.root_note as f32,
@@ -148,6 +183,7 @@ impl SampleInstrument {
             11 => self.unison_count as f32,
             12 => self.detune_cents,
             13 => self.spread,
+            14 => self.players[0][0].target_parameter(12)?,
             _ => return None,
         })
     }
@@ -164,7 +200,7 @@ impl SampleInstrument {
         {
             return false;
         }
-        let targets: [f32; 14] =
+        let targets: [f32; 15] =
             std::array::from_fn(|id| self.target_parameter(id as u32).unwrap());
         std::mem::swap(self, old);
         // Keep the freshly prepared source for subsequent notes, while moving
@@ -231,6 +267,11 @@ impl SampleInstrument {
                 };
                 for player in self.players.iter_mut().flatten() {
                     player.set_parameter(player_id, value);
+                }
+            }
+            14 => {
+                for player in self.players.iter_mut().flatten() {
+                    player.set_parameter(12, value);
                 }
             }
             _ => return false,
@@ -786,5 +827,50 @@ mod tests {
             instrument.process_sample();
         }
         assert_eq!(instrument.active_voices(), 0);
+    }
+
+    #[test]
+    fn ping_pong_and_live_overdub_buffer_swap_preserve_held_voices_and_meters() {
+        let mut instrument = SampleInstrument::new(8000.0);
+        // Ramp 0.0 -> 0.7 over 8 frames
+        let ramp_a: Vec<f32> = (0..8)
+            .flat_map(|i| [i as f32 * 0.1, i as f32 * 0.1])
+            .collect();
+        assert!(instrument.load_stereo(ramp_a, 8000.0));
+        instrument.set_parameter(2, 1.0); // level
+        instrument.set_parameter(6, 0.0); // playStart
+        instrument.set_parameter(7, 0.25); // loopStart
+        instrument.set_parameter(8, 1.0); // loopEnd
+        instrument.set_parameter(14, 1.0); // pingPong ON
+        assert_eq!(instrument.target_parameter(14), Some(1.0));
+
+        instrument.event(EventKind::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 127,
+        });
+        assert_eq!(instrument.meter(0), Some(1.0));
+        let mut outputs = Vec::new();
+        for _ in 0..16 {
+            outputs.push(instrument.process_sample()[0]);
+        }
+        // Ping-pong bounces back down after reaching the loop end rather than wrapping abruptly.
+        assert!(outputs.iter().any(|&v| v > 0.5));
+        assert!(
+            instrument.meter(1).unwrap() >= 0.0 && instrument.meter(1).unwrap() <= 1.0,
+            "active voice 1 meter must report normalized playhead"
+        );
+        assert_eq!(instrument.meter(2), Some(-1.0));
+
+        // Live overdub buffer swap (`publish_stereo_live`) keeps the held voice sounding
+        // and immediately switches its output onto the new PCM values!
+        assert!(instrument.publish_stereo_live(vec![-0.5; 32], 8000.0));
+        assert_eq!(instrument.active_voices(), 1);
+        let after = instrument.process_sample();
+        assert!(
+            (after[0] - (-0.5)).abs() < 1e-4,
+            "held voice must read new overdubbed PCM immediately (got {})",
+            after[0]
+        );
     }
 }

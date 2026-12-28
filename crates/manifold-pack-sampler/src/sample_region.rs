@@ -469,6 +469,35 @@ impl SampleRegion {
         self.playing = false;
     }
 
+    /// Rebind PCM from `source` while keeping active playback running at the same
+    /// normalized playhead position (for live overdub / crossfade-loop buffer updates).
+    pub fn share_sample_preserving_position(&mut self, source: &Self) {
+        let old_frames = self.stereo.len() / 2;
+        let new_frames = source.stereo.len() / 2;
+        self.stereo = Arc::clone(&source.stereo);
+        self.source_rate = source.source_rate;
+        if new_frames == 0 {
+            self.position = 0.0;
+            self.unison_positions.fill(0.0);
+            self.unison_active.fill(false);
+            self.playing = false;
+            return;
+        }
+        let max_new = (new_frames - 1) as f64;
+        if old_frames > 1 {
+            let scale = max_new / (old_frames - 1) as f64;
+            self.position = (self.position * scale).clamp(0.0, max_new);
+            for pos in &mut self.unison_positions {
+                *pos = (*pos * scale).clamp(0.0, max_new);
+            }
+        } else {
+            self.position = self.position.clamp(0.0, max_new);
+            for pos in &mut self.unison_positions {
+                *pos = pos.clamp(0.0, max_new);
+            }
+        }
+    }
+
     pub fn shares_sample_with(&self, source: &Self) -> bool {
         Arc::ptr_eq(&self.stereo, &source.stereo)
     }

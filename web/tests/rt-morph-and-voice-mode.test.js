@@ -155,3 +155,90 @@ test('RT MorphBank in manifold.wasm morphs via 2 bound floats with silent pre-wa
   assert.equal(sendNodeCommand(engine, 0, GRAPH_CMD.MORPH_CLEAR, []), true);
   assert.equal(engine.manifold_get_node_meter(0, 21), 0);
 });
+
+test('RT MorphBank Wasm supports log-scale blending and gate-aware discrete pre-switch', async () => {
+  const { MORPH_PARAM_FLAG } = await import('../../packages/manifold/wasm-bridge.js');
+  const wasmBytes = fs.readFileSync(CORE_WASM);
+  const { engine } = await instantiateManifoldEngine(wasmBytes);
+
+  // 1: input-raw, 2: morphX CV, 3: morphY CV, 4: gate Gain, 5: discrete CV, 6: log cutoff CV, 7: output
+  assert.equal(engine.manifold_graph_begin(7, 2), 1);
+  assert.equal(engine.manifold_graph_node(1, PORT_CATALOG['input.raw'].code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(2, PORT_CATALOG['control-value'].code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(3, PORT_CATALOG['control-value'].code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(4, PORT_CATALOG.gain.code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(5, PORT_CATALOG['control-value'].code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(6, PORT_CATALOG['control-value'].code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_node(7, PORT_CATALOG.output.code, 0, 0), 1);
+  assert.equal(engine.manifold_graph_edge_ports(1, 0, 4, 0), 1);
+  assert.equal(engine.manifold_graph_edge_ports(4, 0, 7, 0), 1);
+  assert.equal(engine.manifold_prepare(48_000, 128), 1);
+
+  assert.equal(engine.manifold_set_node_parameter(4, 0, 0), 1);
+  assert.equal(engine.manifold_set_node_parameter(5, 0, 0), 1);
+  assert.equal(engine.manifold_set_node_parameter(6, 0, 100), 1);
+
+  const encoded = encodeMorphBankPayload({
+    mode: 'voronoi',
+    smoothingMs: 0,
+    prewarm: true,
+    axes: {
+      x: { nodeId: 2, paramId: 0, min: 0, max: 1 },
+      y: { nodeId: 3, paramId: 0, min: 0, max: 1 },
+    },
+    sites: [
+      { id: 'low', x: 0, y: 0.5 },
+      { id: 'high', x: 1, y: 0.5 },
+    ],
+    params: [
+      { nodeId: 4, paramId: 0, min: 0, max: 1, initial: 0, siteValues: [0, 1] },
+      {
+        nodeId: 5,
+        paramId: 0,
+        discrete: true,
+        gateParamIndex: 0,
+        min: 0,
+        max: 4,
+        initial: 0,
+        siteValues: [0, 3],
+      },
+      {
+        nodeId: 6,
+        paramId: 0,
+        scale: 'log',
+        min: 20,
+        max: 20000,
+        initial: 100,
+        siteValues: [100, 10000],
+      },
+    ],
+  });
+
+  // Confirm encoded flags carry GATE_SHIFT and LOG bits cleanly.
+  const discFlags = encoded.data[4 + 8 + 2];
+  const logFlags = encoded.data[4 + 16 + 2];
+  assert.ok((discFlags & MORPH_PARAM_FLAG.DISCRETE) !== 0);
+  assert.equal((discFlags & MORPH_PARAM_FLAG.GATE_MASK) >> MORPH_PARAM_FLAG.GATE_SHIFT, 1);
+  assert.ok((logFlags & MORPH_PARAM_FLAG.LOG) !== 0);
+
+  assert.equal(
+    uploadNodeResource(engine, 0, {
+      slot: 0,
+      kind: NODE_RESOURCE.MORPH_BANK,
+      meta: encoded.meta,
+      data: encoded.data,
+    }),
+    true,
+  );
+
+  // Move to x = 0.51 (below normal 53% ridge): gate wakes at PREWARMING -> discrete pre-switches to 3!
+  assert.equal(engine.manifold_set_node_parameter(2, 0, 0.51), 1);
+  assert.equal(engine.manifold_process(128), 1);
+  assert.equal(engine.manifold_get_node_meter(5, 0), 3);
+
+  // Move to exact midpoint x = 0.50 -> geometric mean sqrt(100 * 10000) = 1000 Hz!
+  assert.equal(engine.manifold_set_node_parameter(2, 0, 0.5), 1);
+  assert.equal(engine.manifold_process(128), 1);
+  const midHz = engine.manifold_get_node_meter(6, 0);
+  assert.ok(Math.abs(midHz - 1000) < 15, `expected geometric midpoint ~1000 Hz, got ${midHz}`);
+});

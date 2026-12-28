@@ -498,6 +498,7 @@ export const PARAMETER_NAMES = {
     11: 'unison',
     12: 'detune',
     13: 'spread',
+    14: 'pingPong',
   },
   'sample-region': {
     0: 'speed',

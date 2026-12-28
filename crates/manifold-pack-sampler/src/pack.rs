@@ -53,6 +53,7 @@ use crate::sample_slicer::SampleSlicer;
 pub const CMD_REPLACE_BEGIN: u32 = 1;
 pub const CMD_REPLACE_COMMIT: u32 = 2;
 pub const CMD_REPLACE_CANCEL: u32 = 3;
+pub const CMD_REPLACE_COMMIT_LIVE: u32 = 4;
 pub const CMD_SLICER_SET_CUTS: u32 = 10;
 pub const CMD_SLICER_SET_SLICE: u32 = 11;
 pub const CMD_SLICER_AUTO_SLICE: u32 = 12;
@@ -440,6 +441,12 @@ impl CustomNode for SampleInstrumentNode {
                 dst.copy_from_slice(data);
                 upload.validate_next(start_frame, count)
             }
+            3 => {
+                if meta.len() != 1 {
+                    return false;
+                }
+                self.instrument.publish_stereo_live(data.to_vec(), meta[0])
+            }
             _ => false,
         }
     }
@@ -478,6 +485,23 @@ impl CustomNode for SampleInstrumentNode {
                     return false;
                 };
                 self.instrument.publish_validated(validated)
+            }
+            CMD_REPLACE_COMMIT_LIVE => {
+                if !args.is_empty()
+                    || !self
+                        .pending_upload
+                        .as_ref()
+                        .is_some_and(StereoSampleUpload::is_complete)
+                {
+                    return false;
+                }
+                let Some(upload) = self.pending_upload.take() else {
+                    return false;
+                };
+                let Some(validated) = upload.finish() else {
+                    return false;
+                };
+                self.instrument.publish_validated_live(validated)
             }
             CMD_REPLACE_CANCEL => {
                 if !args.is_empty() {
@@ -536,20 +560,21 @@ pub fn sample_instrument_factory() -> SampleInstrumentFactory {
         inputs: vec![CustomPortSpec::midi("midi")],
         outputs: vec![CustomPortSpec::audio("out")],
         parameters: vec![
-            param(0, "rootNote", 36.0, 84.0, 60.0, false),
-            param(1, "level", 0.0, 1.0, 1.0, false),
-            param(2, "release", 0.0, 0.5, 0.25, false),
-            param(3, "speed", 0.25, 2.0, 1.0, false),
-            param(4, "loop", 0.0, 1.0, 0.0, true),
-            param(5, "reverse", 0.0, 1.0, 0.0, true),
-            param(6, "start", 0.0, 1.0, 0.0, false),
-            param(7, "length", 0.0, 1.0, 0.0, false),
-            param(8, "playbackLevel", 0.0, 1.0, 1.0, false),
-            param(9, "crossfade", 0.0, 0.5, 0.08, false),
-            param(10, "attack", 0.0, 0.2, 0.01, false),
-            param(11, "unison", 1.0, 4.0, 1.0, false),
-            param(12, "detune", 0.0, 100.0, 0.0, false),
-            param(13, "spread", 0.0, 1.0, 0.0, false),
+            param_labeled(0, "rootNote", "Root Note", 0.0, 127.0, 60.0, false),
+            param_labeled(1, "keyTracking", "Key Tracking", 0.0, 1.0, 1.0, false),
+            param_labeled(2, "level", "Level", 0.0, 1.0, 0.25, false),
+            param_labeled(3, "speed", "Speed", 0.0, 8.0, 1.0, false),
+            param_labeled(4, "reverse", "Reverse", 0.0, 1.0, 0.0, true),
+            param_labeled(5, "oneShot", "One Shot", 0.0, 1.0, 0.0, true),
+            param_labeled(6, "playStart", "Play Start", 0.0, 1.0, 0.0, false),
+            param_labeled(7, "loopStart", "Loop Start", 0.0, 1.0, 0.0, false),
+            param_labeled(8, "loopEnd", "Loop End", 0.0, 1.0, 1.0, false),
+            param_labeled(9, "crossfade", "Crossfade", 0.0, 0.5, 0.08, false),
+            param_labeled(10, "release", "Release", 0.0, 1.0, 0.01, false),
+            param_labeled(11, "unison", "Unison", 1.0, 4.0, 1.0, false),
+            param_labeled(12, "detune", "Detune", 0.0, 100.0, 0.0, false),
+            param_labeled(13, "spread", "Spread", 0.0, 1.0, 0.0, false),
+            param_labeled(14, "pingPong", "Ping-Pong", 0.0, 1.0, 0.0, true),
         ],
     })
 }

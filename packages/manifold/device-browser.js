@@ -2115,9 +2115,11 @@ export class BrowserDeviceHost {
       protectedKeys.add(`${entry.endpoint.nodeId}:${entry.endpoint.id}`);
     }
 
+    const gateMap = spec.gateMap && typeof spec.gateMap === 'object' ? spec.gateMap : null;
+
     let params;
     if (Array.isArray(spec.params)) {
-      params = spec.params;
+      params = spec.params.map((p) => ({ ...p }));
     } else {
       const controlNames = new Set();
       for (const site of sites) {
@@ -2147,17 +2149,142 @@ export class BrowserDeviceHost {
                   : initial;
           return this.#edit(entry.name, raw).value;
         });
+        const gateControl = gateMap
+          ? (gateMap[controlKey] ?? gateMap[entry.name] ?? gateMap[entry.meta.path] ?? null)
+          : null;
         params.push({
           nodeId: entry.endpoint.nodeId,
           paramId: entry.endpoint.id,
           discrete: entry.meta.discrete,
+          log: !entry.meta.discrete && entry.meta.scale === 'log',
           locked: lockedKeys.has(targetKey),
           protected: protectedKeys.has(targetKey),
           min: entry.endpoint.min,
           max: entry.endpoint.max,
           initial,
           siteValues,
+          ...(gateControl != null ? { gateControl } : {}),
         });
+      }
+    }
+
+    // Resolve optional `gateControl` / `gateMap` links into packed `gateParamIndex` indices.
+    if (params.length > 0) {
+      const targetIndex = new Map();
+      for (let i = 0; i < params.length; i++) {
+        targetIndex.set(`${params[i].nodeId}:${params[i].paramId ?? params[i].localId ?? 0}`, i);
+      }
+      for (const p of params) {
+        if (Number.isInteger(p.gateParamIndex)) continue;
+        const gateSel = p.gateControl ?? null;
+        if (gateSel == null) continue;
+        const gateEntry = this.#byName.get(gateSel) ?? this.#byPath.get(gateSel);
+        if (!gateEntry) continue;
+        const idx = targetIndex.get(`${gateEntry.endpoint.nodeId}:${gateEntry.endpoint.id}`);
+        if (idx !== undefined) {
+          p.gateParamIndex = idx;
+        }
+      }
+    }
+
+    // Synthesize audio-thread `modRoutes` from `sites[].modRoutes` / `sites[].preset.modRoutes`
+    // when the caller didn't supply explicit pre-encoded `spec.modRoutes`.
+    let modRoutes = Array.isArray(spec.modRoutes) ? spec.modRoutes : null;
+    if (!modRoutes || modRoutes.length === 0) {
+      const hasSiteRoutes = sites.some((s) => {
+        const list = s?.modRoutes ?? s?.preset?.modRoutes;
+        return Array.isArray(list) && list.length > 0;
+      });
+      if (hasSiteRoutes) {
+        const grouped = new Map();
+        for (let siteIdx = 0; siteIdx < sites.length; siteIdx++) {
+          const list = sites[siteIdx]?.modRoutes ?? sites[siteIdx]?.preset?.modRoutes ?? [];
+          if (!Array.isArray(list)) continue;
+          for (const route of list) {
+            if (!route || typeof route !== 'object' || route.bypass) continue;
+            const amount = Number(route.amount ?? 0);
+            if (!Number.isFinite(amount) || Math.abs(amount) < 1e-6) continue;
+            let srcMeta;
+            let dstMeta;
+            let auxMeta = null;
+            try {
+              srcMeta = this.#resolveModSource(route.src);
+              dstMeta = this.#resolveModDestination(route.dst);
+              if (route.aux != null) auxMeta = this.#resolveModSource(route.aux);
+            } catch {
+              continue;
+            }
+            const power = Number.isFinite(route.power) ? Number(route.power) : 0;
+            const scale = route.scale === 'log' ? 'log' : 'linear';
+            const bipolar = Boolean(route.bipolar);
+            const stereo = Boolean(route.stereo);
+            const min = Number.isFinite(route.min) ? Number(route.min) : dstMeta.min;
+            const max = Number.isFinite(route.max) ? Number(route.max) : dstMeta.max;
+            const auxAmount = Number.isFinite(route.auxAmount) ? Number(route.auxAmount) : 1;
+            for (let tIdx = 0; tIdx < dstMeta.targets.length; tIdx++) {
+              const target = dstMeta.targets[tIdx];
+              const srcSlot =
+                dstMeta.isPoly && srcMeta.voiceSlots && srcMeta.voiceSlots[tIdx] !== undefined
+                  ? srcMeta.voiceSlots[tIdx]
+                  : srcMeta.slot;
+              const auxSrcSlot = auxMeta
+                ? dstMeta.isPoly && auxMeta.voiceSlots && auxMeta.voiceSlots[tIdx] !== undefined
+                  ? auxMeta.voiceSlots[tIdx]
+                  : auxMeta.slot
+                : undefined;
+              const key = [
+                srcSlot,
+                target.nodeId,
+                target.paramId,
+                auxSrcSlot ?? -1,
+                bipolar ? 1 : 0,
+                stereo ? 1 : 0,
+                scale,
+                power,
+                min,
+                max,
+                auxAmount,
+              ].join('|');
+              let entry = grouped.get(key);
+              if (!entry) {
+                entry = {
+                  srcSlot,
+                  dstNodeId: target.nodeId,
+                  dstParamId: target.paramId,
+                  bipolar,
+                  stereo,
+                  bypass: false,
+                  power,
+                  scale,
+                  min,
+                  max,
+                  ...(auxSrcSlot !== undefined ? { auxSrcSlot, auxAmount } : {}),
+                  siteDepths: new Array(sites.length).fill(0),
+                };
+                grouped.set(key, entry);
+              }
+              entry.siteDepths[siteIdx] = Math.max(-4, Math.min(4, amount));
+            }
+          }
+        }
+        modRoutes = [];
+        let slot = 0;
+        for (const entry of grouped.values()) {
+          if (slot >= this.#maxModRoutes) break;
+          modRoutes.push({
+            slot,
+            baseCmd: encodeModRouteCommand({ ...entry, active: true, amount: 0 }, slot),
+            siteDepths: entry.siteDepths,
+          });
+          slot += 1;
+        }
+        if (modRoutes.length > 0) {
+          await this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_CLEAR_ROUTES, []);
+          this.#modRoutes.clear();
+          this.#modSlotOwners.fill(null);
+        }
+      } else {
+        modRoutes = [];
       }
     }
 
@@ -2165,7 +2292,7 @@ export class BrowserDeviceHost {
       mode,
       sites,
       params,
-      modRoutes: spec.modRoutes ?? [],
+      modRoutes,
       smoothingMs: spec.smoothingMs,
       prewarm: spec.prewarm,
       axes: xAxis ? { x: xAxis, y: yAxis } : null,

@@ -710,6 +710,7 @@ const NODE_PRESENTATION = {
       { id: 11, label: 'Unison' },
       { id: 12, label: 'Detune' },
       { id: 13, label: 'Spread' },
+      { id: 14, label: 'Ping-Pong', choices: ['Off', 'Ping-Pong'] },
     ],
   },
   'sample-region': {

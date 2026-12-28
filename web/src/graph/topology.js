@@ -276,6 +276,8 @@ export function validateTopology(signal) {
         !(node.type === 'chorus' && parameter.id >= 7 && parameter.id <= 8) &&
         !(node.type === 'phaser' && parameter.id >= 5 && parameter.id <= 6) &&
         !(node.type === 'harmonic-fm-shifter' && parameter.id === 4) &&
+        !(node.type === 'phase-vocoder' && parameter.id === 5) &&
+        !(node.type === 'sample-instrument' && parameter.id === 14) &&
         !(
           node.type === 'compressor' &&
           (parameter.id === 2 || parameter.id === 3 || parameter.id === 11)

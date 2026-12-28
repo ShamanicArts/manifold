@@ -84,6 +84,9 @@ export const MORPH_PARAM_FLAG: Readonly<{
   PREWARM_NONE: 8;
   PREWARM_GAIN: 16;
   PREWARM_LINEAR_BLEND: 24;
+  LOG: 32;
+  GATE_SHIFT: 6;
+  GATE_MASK: number;
 }>;
 
 export function encodeMorphBankPayload(spec: Record<string, any>): {

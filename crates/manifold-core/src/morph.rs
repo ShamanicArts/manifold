@@ -62,6 +62,10 @@ pub const MORPH_PARAM_FLAG_LOCKED: u32 = 1 << 1;
 pub const MORPH_PARAM_FLAG_PROTECTED: u32 = 1 << 2;
 pub const MORPH_PARAM_PREWARM_SHIFT: u32 = 3;
 pub const MORPH_PARAM_PREWARM_MASK: u32 = 0b11 << MORPH_PARAM_PREWARM_SHIFT;
+pub const MORPH_PARAM_FLAG_LOG: u32 = 1 << 5;
+/// Packed optional gate parameter index (`0 = unlinked`, `1..=4095 = gate_param_index + 1`).
+pub const MORPH_PARAM_GATE_SHIFT: u32 = 6;
+pub const MORPH_PARAM_GATE_MASK: u32 = 0xFFF << MORPH_PARAM_GATE_SHIFT;
 
 /// Lock command flag bits for `graph_cmd::MORPH_SET_LOCK`.
 pub const MORPH_LOCK_FLAG_LOCKED: u32 = 1 << 0;
@@ -293,6 +297,11 @@ pub struct MorphParamEntry {
     pub v_d: f32,
     pub site_values: [f32; MAX_VORONOI_SITES],
     pub is_discrete: bool,
+    /// Perceptually linear geometric/log interpolation (`exp(sum(w_i * ln(v_i)))`) when `min > 0`.
+    pub is_log: bool,
+    /// Optional index into `MorphBank.params` of the paired pre-warmed gain/mix gate control.
+    /// While that gate is `SLEEPING` or `PREWARMING`, discrete switches pre-select silently.
+    pub gate_param_index: Option<usize>,
     pub min: f32,
     pub max: f32,
     /// Hysteresis latch bits for 1D/2D: bit 0 = x high (`>= 0.55`), bit 1 = y high (`>= 0.55`).
@@ -506,6 +515,11 @@ impl MorphBank {
             let is_discrete = (flags & MORPH_PARAM_FLAG_DISCRETE) != 0;
             let locked = (flags & MORPH_PARAM_FLAG_LOCKED) != 0;
             let protected = (flags & MORPH_PARAM_FLAG_PROTECTED) != 0;
+            let lo = min.min(max);
+            let hi = max.max(min);
+            let is_log = !is_discrete && (flags & MORPH_PARAM_FLAG_LOG) != 0 && lo > 0.0;
+            let raw_gate = ((flags & MORPH_PARAM_GATE_MASK) >> MORPH_PARAM_GATE_SHIFT) as usize;
+            let gate_param_index = raw_gate.checked_sub(1);
             let prewarm_bits =
                 ((flags & MORPH_PARAM_PREWARM_MASK) >> MORPH_PARAM_PREWARM_SHIFT) as u8;
             let prewarm_kind = match prewarm_bits {
@@ -531,8 +545,10 @@ impl MorphBank {
                 v_d: site_values[3.min(site_count - 1)],
                 site_values,
                 is_discrete,
-                min: min.min(max),
-                max: max.max(min),
+                is_log,
+                gate_param_index,
+                min: lo,
+                max: hi,
                 latched_corner: 0,
                 latched_value: f32::NAN,
                 last_applied: f32::NAN,
@@ -544,6 +560,16 @@ impl MorphBank {
                 prewarm_elapsed_s: 0.0,
                 fade_out_start: current_val,
             });
+        }
+
+        let valid_param_len = params.len();
+        for entry in &mut params {
+            if entry
+                .gate_param_index
+                .is_some_and(|gate_idx| gate_idx >= valid_param_len)
+            {
+                entry.gate_param_index = None;
+            }
         }
 
         let mut mod_routes = Vec::with_capacity(mod_route_count);
@@ -1079,13 +1105,64 @@ impl MorphBank {
         self.target_weights = corner_w;
         self.site_weights = corner_w;
 
-        for entry in &mut self.params {
-            if entry.is_skipped() {
+        // Pass 1: evaluate continuous parameters first so every linked gate's
+        // `prewarm_stage` is up to date before discrete switches check silent pre-selection.
+        for idx in 0..self.params.len() {
+            if self.params[idx].is_discrete || self.params[idx].is_skipped() {
                 continue;
             }
-            let raw_value = if entry.is_discrete {
-                let mut x_high = (entry.latched_corner & 1) != 0;
-                let mut y_high = (entry.latched_corner & 2) != 0;
+            let entry = &mut self.params[idx];
+            let raw_value = if entry.is_log && entry.min > 0.0 {
+                let lo = f64::from(entry.min);
+                let la = f64::from(entry.v_a).max(lo).ln();
+                let lb = f64::from(entry.v_b).max(lo).ln();
+                let lc = f64::from(entry.v_c).max(lo).ln();
+                let ld = f64::from(entry.v_d).max(lo).ln();
+                let top = la + (lb - la) * f64::from(sx);
+                let bot = lc + (ld - lc) * f64::from(sx);
+                let log_v = top + (bot - top) * f64::from(sy);
+                (log_v.exp() as f32).clamp(entry.min, entry.max)
+            } else {
+                bilinear(entry.v_a, entry.v_b, entry.v_c, entry.v_d, sx, sy)
+                    .clamp(entry.min, entry.max)
+            };
+
+            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
+            if (force_apply || value.to_bits() != entry.last_applied.to_bits())
+                && plan.set_parameter(entry.node, entry.local_id, value)
+            {
+                if entry.param_index != UNBOUND_PARAM_INDEX
+                    && let Some(values) = current_parameter_values.as_deref_mut()
+                    && let Some(slot) = values.get_mut(entry.param_index)
+                {
+                    *slot = value;
+                }
+                entry.last_applied = value;
+            }
+        }
+
+        // Pass 2: evaluate discrete parameters (pre-selecting silently while any linked gate
+        // is `SLEEPING` or `PREWARMING` so switches flip before audio fades in).
+        for idx in 0..self.params.len() {
+            if !self.params[idx].is_discrete || self.params[idx].is_skipped() {
+                continue;
+            }
+            let gate_silent = self.params[idx]
+                .gate_param_index
+                .and_then(|g| self.params.get(g))
+                .is_some_and(|gate| {
+                    matches!(
+                        gate.prewarm_stage,
+                        PREWARM_STAGE_SLEEPING | PREWARM_STAGE_PREWARMING
+                    )
+                });
+            let entry = &mut self.params[idx];
+            let mut x_high = (entry.latched_corner & 1) != 0;
+            let mut y_high = (entry.latched_corner & 2) != 0;
+            if gate_silent {
+                x_high = sx >= 0.5;
+                y_high = two_d && sy >= 0.5;
+            } else {
                 if sx >= MORPH_HYSTERESIS_HIGH {
                     x_high = true;
                 } else if sx <= MORPH_HYSTERESIS_LOW {
@@ -1100,20 +1177,15 @@ impl MorphBank {
                 } else {
                     y_high = false;
                 }
-                entry.latched_corner = u8::from(x_high) | (u8::from(y_high) << 1);
-                let picked = match (x_high, y_high) {
-                    (false, false) => entry.v_a,
-                    (true, false) => entry.v_b,
-                    (false, true) => entry.v_c,
-                    (true, true) => entry.v_d,
-                };
-                picked.round().clamp(entry.min, entry.max)
-            } else {
-                bilinear(entry.v_a, entry.v_b, entry.v_c, entry.v_d, sx, sy)
-                    .clamp(entry.min, entry.max)
+            }
+            entry.latched_corner = u8::from(x_high) | (u8::from(y_high) << 1);
+            let picked = match (x_high, y_high) {
+                (false, false) => entry.v_a,
+                (true, false) => entry.v_b,
+                (false, true) => entry.v_c,
+                (true, true) => entry.v_d,
             };
-
-            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
+            let value = picked.round().clamp(entry.min, entry.max);
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1224,14 +1296,32 @@ impl MorphBank {
             self.site_weights.pruned_mask = pruned_mask;
         }
 
-        let weights = &self.site_weights.weights;
+        let weights = self.site_weights.weights;
 
-        for entry in &mut self.params {
-            if entry.is_skipped() {
+        // Pass 1: continuous parameters (updating pre-warm stages first).
+        for idx in 0..self.params.len() {
+            if self.params[idx].is_discrete || self.params[idx].is_skipped() {
                 continue;
             }
-            let raw_value = if entry.is_discrete {
-                resolve_voronoi_discrete(entry, weights, site_count)
+            let entry = &mut self.params[idx];
+            let raw_value = if entry.is_log && entry.min > 0.0 {
+                let lo = f64::from(entry.min);
+                let mut log_acc = 0.0f64;
+                let mut w_sum = 0.0f64;
+                for i in 0..site_count {
+                    let w = weights[i];
+                    if w > 0.0 {
+                        let fw = f64::from(w);
+                        log_acc += fw * f64::from(entry.site_values[i]).max(lo).ln();
+                        w_sum += fw;
+                    }
+                }
+                let val = if w_sum > 1.0e-12 {
+                    (log_acc / w_sum).exp() as f32
+                } else {
+                    entry.min
+                };
+                val.clamp(entry.min, entry.max)
             } else {
                 let mut acc = 0.0f64;
                 for i in 0..site_count {
@@ -1244,6 +1334,35 @@ impl MorphBank {
             };
 
             let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
+            if (force_apply || value.to_bits() != entry.last_applied.to_bits())
+                && plan.set_parameter(entry.node, entry.local_id, value)
+            {
+                if entry.param_index != UNBOUND_PARAM_INDEX
+                    && let Some(values) = current_parameter_values.as_deref_mut()
+                    && let Some(slot) = values.get_mut(entry.param_index)
+                {
+                    *slot = value;
+                }
+                entry.last_applied = value;
+            }
+        }
+
+        // Pass 2: discrete parameters (silent pre-switch while linked gate is SLEEPING / PREWARMING).
+        for idx in 0..self.params.len() {
+            if !self.params[idx].is_discrete || self.params[idx].is_skipped() {
+                continue;
+            }
+            let gate_silent = self.params[idx]
+                .gate_param_index
+                .and_then(|g| self.params.get(g))
+                .is_some_and(|gate| {
+                    matches!(
+                        gate.prewarm_stage,
+                        PREWARM_STAGE_SLEEPING | PREWARM_STAGE_PREWARMING
+                    )
+                });
+            let entry = &mut self.params[idx];
+            let value = resolve_voronoi_discrete(entry, &weights, site_count, gate_silent);
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1539,6 +1658,7 @@ fn resolve_voronoi_discrete(
     entry: &mut MorphParamEntry,
     weights: &[f32; MAX_VORONOI_SITES],
     site_count: usize,
+    gate_silent: bool,
 ) -> f32 {
     let mut distinct_vals = [0.0f32; MAX_VORONOI_SITES];
     let mut distinct_weights = [0.0f32; MAX_VORONOI_SITES];
@@ -1579,7 +1699,7 @@ fn resolve_voronoi_discrete(
     let latched_present = !entry.latched_value.is_nan()
         && (0..distinct_count).any(|k| distinct_vals[k].to_bits() == entry.latched_value.to_bits());
 
-    if !latched_present {
+    if !latched_present || gate_silent {
         entry.latched_value = best_val;
         return best_val;
     }
@@ -1870,5 +1990,230 @@ mod tests {
         // Clear morph bank -> inactive.
         assert!(plan.apply_node_command(0, graph_cmd::MORPH_CLEAR, &[]));
         assert_eq!(plan.node_meter(0, 21), Some(0.0));
+    }
+
+    #[test]
+    fn multi_hop_cv_math_prewarm_log_scale_and_gate_aware_discrete_preselect() {
+        // Multi-hop ControlValue(10) -> CvMath(Add, 11) -> CvMath(Max, 12) -> Gain(13)
+        // and ControlValue(20) -> CvMath(Add, 21) -> LinearBlend(22)
+        // plus discrete switch ControlValue(30) linked to gate 10, and log-scale cutoff ControlValue(40).
+        let gain_level_port = 1;
+        let blend_mix_port = 2;
+        let graph = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 0.0 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::InputRaw,
+                },
+                NodeSpec {
+                    id: 10,
+                    kind: NodeKind::ControlValue { value: 0.0 },
+                },
+                NodeSpec {
+                    id: 11,
+                    kind: NodeKind::CvMath {
+                        operation: 0, // Add
+                        constant: 0.0,
+                    },
+                },
+                NodeSpec {
+                    id: 12,
+                    kind: NodeKind::CvMath {
+                        operation: 5, // Maximum
+                        constant: 0.0,
+                    },
+                },
+                NodeSpec {
+                    id: 13,
+                    kind: NodeKind::Gain { gain: 0.0 },
+                },
+                NodeSpec {
+                    id: 20,
+                    kind: NodeKind::ControlValue { value: 0.0 },
+                },
+                NodeSpec {
+                    id: 21,
+                    kind: NodeKind::CvMath {
+                        operation: 0, // Add
+                        constant: 0.0,
+                    },
+                },
+                NodeSpec {
+                    id: 22,
+                    kind: NodeKind::LinearBlend { mix: 0.0 },
+                },
+                NodeSpec {
+                    id: 30,
+                    kind: NodeKind::ControlValue { value: 0.0 },
+                },
+                NodeSpec {
+                    id: 40,
+                    kind: NodeKind::ControlValue { value: 100.0 },
+                },
+                NodeSpec {
+                    id: 50,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![
+                Connection {
+                    from: 10,
+                    output_port: 0,
+                    to: 11,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 11,
+                    output_port: 0,
+                    to: 12,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 13,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 12,
+                    output_port: 0,
+                    to: 13,
+                    input_port: gain_level_port,
+                },
+                Connection {
+                    from: 20,
+                    output_port: 0,
+                    to: 21,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 13,
+                    output_port: 0,
+                    to: 22,
+                    input_port: 0,
+                },
+                Connection {
+                    from: 3,
+                    output_port: 0,
+                    to: 22,
+                    input_port: 1,
+                },
+                Connection {
+                    from: 21,
+                    output_port: 0,
+                    to: 22,
+                    input_port: blend_mix_port,
+                },
+                Connection {
+                    from: 22,
+                    output_port: 0,
+                    to: 50,
+                    input_port: 0,
+                },
+            ],
+        };
+        let mut plan = graph.compile(48_000.0, 128).unwrap();
+
+        // Multi-hop prewarm classification through 3 hops (Gain) and 2 hops (LinearBlend).
+        assert_eq!(plan.morph_prewarm_kind(10, 0), MorphPreWarmKind::Gain);
+        assert_eq!(
+            plan.morph_prewarm_kind(20, 0),
+            MorphPreWarmKind::LinearBlend
+        );
+
+        // Build Voronoi bank with 2 sites at (0.0, 0.5) and (1.0, 0.5):
+        // param 0: gate node 10 (site0=0.0, site1=1.0, auto prewarm -> Gain)
+        // param 1: discrete switch node 30 (site0=0.0, site1=3.0, linked to gate param 0!)
+        // param 2: log-scale cutoff node 40 (site0=100.0, site1=10000.0, MORPH_PARAM_FLAG_LOG)
+        let meta: [f32; MORPH_BANK_META_LEN] = [
+            2.0, // Voronoi
+            2.0, // 2 sites
+            3.0, // 3 params
+            0.0, // 0 mod routes
+            0.0, // smoothing_ms = 0 (instant cursor)
+            1.0, // prewarm enabled
+            1.0, 0.0, 0.0, 1.0, // X axis = node 1
+            2.0, 0.0, 0.0, 1.0, // Y axis = node 2
+        ];
+        let discrete_linked_flags =
+            (MORPH_PARAM_FLAG_DISCRETE | (1u32 << MORPH_PARAM_GATE_SHIFT)) as f32;
+        let data: Vec<f32> = vec![
+            0.0,
+            0.5,
+            1.0,
+            0.5,
+            // param 0: gate (node 10, auto prewarm -> Gain, starts sleeping at 0.0)
+            10.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            // param 1: discrete switch (node 30, linked to param 0)
+            30.0,
+            0.0,
+            discrete_linked_flags,
+            0.0,
+            4.0,
+            0.0,
+            0.0,
+            3.0,
+            // param 2: log-scale cutoff (node 40, 100 Hz -> 10,000 Hz)
+            40.0,
+            0.0,
+            MORPH_PARAM_FLAG_LOG as f32,
+            20.0,
+            20_000.0,
+            100.0,
+            100.0,
+            10_000.0,
+        ];
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &meta, &data));
+
+        let in_l = [0.0f32; 128];
+        let in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+
+        // Block 1 at x = 0.0: gate sleeps at 0.0, discrete = 0.0, cutoff = 100 Hz.
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert_eq!(plan.parameter_target(10, 0), Some(0.0));
+        assert_eq!(plan.parameter_target(30, 0), Some(0.0));
+        assert!((plan.parameter_target(40, 0).unwrap() - 100.0).abs() < 1e-3);
+
+        // Move cursor to x = 0.51 (site1 leads 51% vs 49% — below normal 53% ridge!).
+        // Because gate node 10 transitions SLEEPING -> PREWARMING (-94 dB silent wake),
+        // the linked discrete switch MUST pre-select 3.0 silently before audio fades in!
+        assert!(plan.set_parameter(1, 0, 0.51));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        assert!(
+            (plan.parameter_target(10, 0).unwrap() - PREWARM_GAIN_WAKE).abs() < 1e-7,
+            "multi-hop gate must wake silently at PREWARM_GAIN_WAKE, got {:?}",
+            plan.parameter_target(10, 0)
+        );
+        assert_eq!(
+            plan.parameter_target(30, 0),
+            Some(3.0),
+            "discrete switch linked to PREWARMING gate must pre-select silently before fade-in"
+        );
+
+        // Check geometric/log midpoint at exact x = 0.50: sqrt(100 * 10000) = 1000 Hz!
+        assert!(plan.set_parameter(1, 0, 0.50));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        let mid_hz = plan.parameter_target(40, 0).unwrap();
+        assert!(
+            (mid_hz - 1000.0).abs() < 10.0,
+            "MORPH_PARAM_FLAG_LOG midpoint between 100 and 10000 must be ~1000 Hz (got {mid_hz})"
+        );
     }
 }

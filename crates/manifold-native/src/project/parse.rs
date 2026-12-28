@@ -855,6 +855,7 @@ impl NativeProject {
                     && !(kind == "phaser" && (5..=6).contains(&id))
                     && !(kind == "harmonic-fm-shifter" && id == 4)
                     && !(kind == "phase-vocoder" && id == 5)
+                    && !(kind == "sample-instrument" && id == 14)
             }) {
                 return Err(ProjectError::Invalid("missing parameter"));
             }

@@ -2015,21 +2015,59 @@ impl ExecutionPlan {
             return direct;
         }
         if matches!(self.nodes[idx].kernel, Kernel::ControlValue { .. }) && local_id == 0 {
+            const MAX_HOPS: u8 = 4;
+            const QUEUE_CAP: usize = 32;
+            let mut queue = [(0usize, 0u8); QUEUE_CAP];
+            let mut visited = [usize::MAX; QUEUE_CAP];
+            let mut q_head = 0usize;
+            let mut q_tail = 0usize;
+            let mut vis_len = 0usize;
+            queue[q_tail] = (idx, 0);
+            q_tail += 1;
+            visited[vis_len] = idx;
+            vis_len += 1;
+
             let mut found = MorphPreWarmKind::None;
-            for dst in &self.nodes {
-                if !dst.active {
-                    continue;
-                }
-                for (slot, &(dst_param_id, _)) in dst.parameter_ports.iter().enumerate() {
-                    if dst
-                        .sources
-                        .get(dst.signal_inputs + slot)
-                        .is_some_and(|src| *src == Some((idx, 0)))
+            while q_head < q_tail {
+                let (cur_idx, depth) = queue[q_head];
+                q_head += 1;
+                for (dst_idx, dst) in self.nodes.iter().enumerate() {
+                    if !dst.active {
+                        continue;
+                    }
+                    for (slot, &(dst_param_id, _)) in dst.parameter_ports.iter().enumerate() {
+                        if dst
+                            .sources
+                            .get(dst.signal_inputs + slot)
+                            .is_some_and(|src| *src == Some((cur_idx, 0)))
+                        {
+                            match Self::kernel_prewarm_kind(&dst.kernel, dst_param_id) {
+                                MorphPreWarmKind::LinearBlend => {
+                                    return MorphPreWarmKind::LinearBlend;
+                                }
+                                MorphPreWarmKind::Gain => found = MorphPreWarmKind::Gain,
+                                MorphPreWarmKind::None => {}
+                            }
+                        }
+                    }
+                    if depth < MAX_HOPS
+                        && let Kernel::CvMath(math) = &dst.kernel
                     {
-                        match Self::kernel_prewarm_kind(&dst.kernel, dst_param_id) {
-                            MorphPreWarmKind::LinearBlend => return MorphPreWarmKind::LinearBlend,
-                            MorphPreWarmKind::Gain => found = MorphPreWarmKind::Gain,
-                            MorphPreWarmKind::None => {}
+                        let op = math.target_parameter(0).unwrap_or(-1.0).round() as i32;
+                        if matches!(op, 0 | 1 | 2 | 4 | 5 | 6)
+                            && dst
+                                .sources
+                                .iter()
+                                .take(dst.signal_inputs)
+                                .any(|src| *src == Some((cur_idx, 0)))
+                            && !visited[..vis_len].contains(&dst_idx)
+                            && q_tail < QUEUE_CAP
+                            && vis_len < QUEUE_CAP
+                        {
+                            visited[vis_len] = dst_idx;
+                            vis_len += 1;
+                            queue[q_tail] = (dst_idx, depth + 1);
+                            q_tail += 1;
                         }
                     }
                 }

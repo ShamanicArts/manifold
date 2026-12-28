@@ -14920,6 +14920,11 @@ export const PORT_CATALOG = {
         "name": "parameter:13",
         "parameter": 13,
         "signal": "control"
+      },
+      {
+        "name": "parameter:14",
+        "parameter": 14,
+        "signal": "control"
       }
     ],
     "outputs": [
@@ -14933,8 +14938,8 @@ export const PORT_CATALOG = {
         "default": 60.0,
         "discrete": false,
         "id": 0,
-        "max": 84.0,
-        "min": 36.0
+        "max": 127.0,
+        "min": 0.0
       },
       {
         "default": 1.0,
@@ -14947,15 +14952,15 @@ export const PORT_CATALOG = {
         "default": 0.25,
         "discrete": false,
         "id": 2,
-        "max": 0.5,
+        "max": 1.0,
         "min": 0.0
       },
       {
         "default": 1.0,
         "discrete": false,
         "id": 3,
-        "max": 2.0,
-        "min": 0.25
+        "max": 8.0,
+        "min": 0.0
       },
       {
         "default": 0.0,
@@ -15003,7 +15008,7 @@ export const PORT_CATALOG = {
         "default": 0.01,
         "discrete": false,
         "id": 10,
-        "max": 0.2,
+        "max": 1.0,
         "min": 0.0
       },
       {
@@ -15024,6 +15029,13 @@ export const PORT_CATALOG = {
         "default": 0.0,
         "discrete": false,
         "id": 13,
+        "max": 1.0,
+        "min": 0.0
+      },
+      {
+        "default": 0.0,
+        "discrete": true,
+        "id": 14,
         "max": 1.0,
         "min": 0.0
       }
