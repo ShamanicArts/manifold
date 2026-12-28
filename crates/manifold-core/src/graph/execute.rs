@@ -34,7 +34,6 @@ struct SpanContext<'a, 'b, 'c, 'd> {
     transport: TransportState,
     transport_span: TransportSpan,
     idle_sleep: bool,
-    scratch_slots_unique: bool,
     cv_latch_swap_gen: u32,
     input: [&'a [f32]; 2],
     sidechain: Option<[&'a [f32]; 2]>,
@@ -166,67 +165,26 @@ unsafe fn write_cv_latch_outputs(
 }
 
 #[inline]
-unsafe fn zero_sleeping_node_outputs(
-    span: &SpanContext<'_, '_, '_, '_>,
-    index: usize,
-    frames: usize,
-    max_frames: usize,
-) {
+unsafe fn mark_sleeping_node_zeroed(span: &SpanContext<'_, '_, '_, '_>, index: usize) {
     unsafe {
-        let node = &mut *span.nodes.add(index);
-        let slot = node.scratch_slot;
-        let buf = std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
-        buf[..frames].fill(0.0);
-        buf[max_frames..max_frames + frames].fill(0.0);
-        for extra in &mut node.additional_outputs {
-            extra[..frames].fill(0.0);
-            extra[max_frames..max_frames + frames].fill(0.0);
-        }
-        if !node.ambisonics_output.is_empty() {
-            let foa_len = (frames * crate::FOA_CHANNELS).min(node.ambisonics_output.len());
-            node.ambisonics_output[..foa_len].fill(0.0);
-        }
-        write_cv_latch_zero(span, index);
-    }
-}
-
-#[inline]
-unsafe fn zero_sleeping_node_outputs_if_needed(
-    span: &SpanContext<'_, '_, '_, '_>,
-    index: usize,
-    frames: usize,
-    max_frames: usize,
-) {
-    unsafe {
-        if span.scratch_slots_unique {
-            if !*span.node_scratch_zeroed.add(index) {
-                let node = &mut *span.nodes.add(index);
-                let slot = node.scratch_slot;
-                let buf =
-                    std::slice::from_raw_parts_mut(span.scratch_ptr_mut(slot), max_frames * 2);
-                buf.fill(0.0);
-                for extra in &mut node.additional_outputs {
-                    extra.fill(0.0);
-                }
-                if !node.ambisonics_output.is_empty() {
-                    node.ambisonics_output.fill(0.0);
-                }
-                write_cv_latch_zero(span, index);
-                *span.node_scratch_zeroed.add(index) = true;
-                *span.node_cv_zero_state.add(index) = span.cv_latch_swap_gen;
-                #[cfg(test)]
-                (*span.scratch_zero_count).fetch_add(1, Ordering::Relaxed);
-            } else {
-                let cv_state = *span.node_cv_zero_state.add(index);
-                if cv_state != u32::MAX && cv_state != span.cv_latch_swap_gen {
-                    write_cv_latch_zero(span, index);
-                    *span.node_cv_zero_state.add(index) = u32::MAX;
-                }
-            }
-        } else {
-            zero_sleeping_node_outputs(span, index, frames, max_frames);
+        // Every downstream consumer checks `*span.node_scratch_zeroed.add(src)`
+        // and reads `&span.silence` / `0.0` directly, so sleeping nodes never
+        // need per-sub-block scratch memsets even when scratch slots are shared
+        // (`patchable == false`). We only invalidate the modulated parameter
+        // cache once on entry and keep the CV latch zeroed across swap generations.
+        if !*span.node_scratch_zeroed.add(index) {
+            (*span.nodes.add(index)).invalidate_modulated_cache();
+            write_cv_latch_zero(span, index);
+            *span.node_scratch_zeroed.add(index) = true;
+            *span.node_cv_zero_state.add(index) = span.cv_latch_swap_gen;
             #[cfg(test)]
             (*span.scratch_zero_count).fetch_add(1, Ordering::Relaxed);
+        } else {
+            let cv_state = *span.node_cv_zero_state.add(index);
+            if cv_state != u32::MAX && cv_state != span.cv_latch_swap_gen {
+                write_cv_latch_zero(span, index);
+                *span.node_cv_zero_state.add(index) = u32::MAX;
+            }
         }
     }
 }
@@ -247,8 +205,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
         }
         if span.idle_sleep {
             if !*span.demand_active.add(index) {
-                zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
-                (*nodes.add(index)).invalidate_modulated_cache();
+                mark_sleeping_node_zeroed(span, index);
                 if !*span.node_sleeping.add(index) {
                     *span.node_sleeping.add(index) = true;
                     *span.node_output_silent.add(index) = true;
@@ -287,8 +244,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         && *span.node_silent_samples.add(index) >= tail
                     {
                         *span.node_sleeping.add(index) = true;
-                        (*nodes.add(index)).invalidate_modulated_cache();
-                        zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
+                        mark_sleeping_node_zeroed(span, index);
                         return;
                     }
                     *span.node_silent_samples.add(index) =
@@ -315,8 +271,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 _ => false,
             };
             if sleeping {
-                (*nodes.add(index)).invalidate_modulated_cache();
-                zero_sleeping_node_outputs_if_needed(span, index, frames, max_frames);
+                mark_sleeping_node_zeroed(span, index);
                 return;
             }
         }
@@ -326,7 +281,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             let current_slot = (*nodes.add(index)).scratch_slot;
             let edge = node_ref(nodes, index).sources.first().copied().flatten();
             match edge {
-                Some((source, output_port)) => {
+                Some((source, output_port)) if !*span.node_scratch_zeroed.add(source) => {
                     let src_offset = span
                         .sub_offset
                         .saturating_sub(*span.node_span_origin.add(source));
@@ -359,7 +314,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                         }
                     }
                 }
-                None => {
+                _ => {
                     let dst = std::slice::from_raw_parts_mut(
                         span.scratch_ptr_mut(current_slot),
                         max_frames * 2,
@@ -377,31 +332,45 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             if let (Some(aligner), Some((src, output_port))) =
                 (current.input_aligners[port].as_mut(), current.sources[port])
             {
+                let src_sleeping = *span.node_scratch_zeroed.add(src);
                 let src_offset = span
                     .sub_offset
                     .saturating_sub(*span.node_span_origin.add(src));
                 match current.input_signals[port] {
                     SignalKind::Ambisonics => {
-                        let buffer = if output_port == 0 {
-                            &node_ref(nodes, src).ambisonics_output
+                        if src_sleeping {
+                            aligner.process_planar(silence, frames, frames, frames);
                         } else {
-                            &node_ref(nodes, src).additional_outputs[output_port - 1]
-                        };
-                        let src_stride = (*span.node_span_len.add(src)).max(frames);
-                        aligner.process_planar(&buffer[src_offset..], src_stride, frames, frames);
+                            let buffer = if output_port == 0 {
+                                &node_ref(nodes, src).ambisonics_output
+                            } else {
+                                &node_ref(nodes, src).additional_outputs[output_port - 1]
+                            };
+                            let src_stride = (*span.node_span_len.add(src)).max(frames);
+                            aligner.process_planar(
+                                &buffer[src_offset..],
+                                src_stride,
+                                frames,
+                                frames,
+                            );
+                        }
                     }
                     _ => {
-                        let buffer = if output_port == 0 {
-                            scratch_slice(span, (*nodes.add(src)).scratch_slot)
+                        if src_sleeping {
+                            aligner.process_planar(silence, max_frames, max_frames, frames);
                         } else {
-                            &node_ref(nodes, src).additional_outputs[output_port - 1]
-                        };
-                        aligner.process_planar(
-                            &buffer[src_offset..],
-                            max_frames,
-                            max_frames,
-                            frames,
-                        );
+                            let buffer = if output_port == 0 {
+                                scratch_slice(span, (*nodes.add(src)).scratch_slot)
+                            } else {
+                                &node_ref(nodes, src).additional_outputs[output_port - 1]
+                            };
+                            aligner.process_planar(
+                                &buffer[src_offset..],
+                                max_frames,
+                                max_frames,
+                                frames,
+                            );
+                        }
                     }
                 }
             }
@@ -414,28 +383,32 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 else {
                     continue;
                 };
-                let src_offset = span
-                    .sub_offset
-                    .saturating_sub(*span.node_span_origin.add(source));
-                let buffer = if output_port == 0 {
-                    scratch_slice(span, (*nodes.add(source)).scratch_slot)
+                let (mut value, retrigger_edge) = if *span.node_scratch_zeroed.add(source) {
+                    (0.0, false)
                 } else {
-                    &node_ref(nodes, source).additional_outputs[output_port - 1]
+                    let src_offset = span
+                        .sub_offset
+                        .saturating_sub(*span.node_span_origin.add(source));
+                    let buffer = if output_port == 0 {
+                        scratch_slice(span, (*nodes.add(source)).scratch_slot)
+                    } else {
+                        &node_ref(nodes, source).additional_outputs[output_port - 1]
+                    };
+                    let v = buffer[src_offset];
+                    // Detect 1-sample `Mono` retrigger pulse (`0.0` at sample 0, `> 0.5` at sample 1)
+                    // emitted by `VoiceAllocator` so span-start parameter consumers (`AdsrEnvelope`
+                    // gate, custom nodes, etc.) see a clean falling+rising edge on sample 0.
+                    if v == 0.0
+                        && frames > 1
+                        && src_offset + 1 < buffer.len()
+                        && buffer[src_offset + 1] > 0.5
+                        && matches!(node_ref(nodes, source).kernel, Kernel::VoiceAllocator(_))
+                    {
+                        (buffer[src_offset + 1], true)
+                    } else {
+                        (v, false)
+                    }
                 };
-                let mut value = buffer[src_offset];
-                // Detect 1-sample `Mono` retrigger pulse (`0.0` at sample 0, `> 0.5` at sample 1)
-                // emitted by `VoiceAllocator` so span-start parameter consumers (`AdsrEnvelope`
-                // gate, custom nodes, etc.) see a clean falling+rising edge on sample 0.
-                let mut retrigger_edge = false;
-                if value == 0.0
-                    && frames > 1
-                    && src_offset + 1 < buffer.len()
-                    && buffer[src_offset + 1] > 0.5
-                    && matches!(node_ref(nodes, source).kernel, Kernel::VoiceAllocator(_))
-                {
-                    value = buffer[src_offset + 1];
-                    retrigger_edge = true;
-                }
                 let id = current.parameter_ports[port_index].0;
                 let mut has_offset = false;
                 if span.param_offset_count > 0 && !span.param_offsets.is_null() {
@@ -520,6 +493,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 Some((source, output_port)) => {
                     if let Some(aligner) = current.input_aligners[port].as_ref() {
                         return aligner.output(channel, frames);
+                    }
+                    if *span.node_scratch_zeroed.add(source) {
+                        return &silence[channel * max_frames..channel * max_frames + frames];
                     }
                     let src_offset = span
                         .sub_offset
@@ -856,17 +832,32 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
             }
             Kernel::Mixer(state) => {
                 let bus_count = state.gains.len();
-                let steady = (state.target_master - state.master).abs() <= 1e-6
-                    && (0..bus_count).all(|bus| {
-                        (state.target_gains[bus] - state.gains[bus]).abs() <= 1e-6
-                            && (state.target_pans[bus] - state.pans[bus]).abs() <= 1e-6
-                    });
+                let mut steady = (state.target_master - state.master).abs() <= 1e-6;
+                for bus in 0..bus_count {
+                    if current.sources[bus].is_none() {
+                        state.gains[bus] = state.target_gains[bus];
+                        state.pans[bus] = state.target_pans[bus];
+                    } else if steady
+                        && ((state.target_gains[bus] - state.gains[bus]).abs() > 1e-6
+                            || (state.target_pans[bus] - state.pans[bus]).abs() > 1e-6)
+                    {
+                        steady = false;
+                    }
+                }
                 if steady {
                     left[..frames].fill(0.0);
                     right[..frames].fill(0.0);
                     let master = state.master;
                     if master.abs() > 1e-7 {
                         for bus in 0..bus_count {
+                            let Some((src, _)) = current.sources[bus] else {
+                                continue;
+                            };
+                            if current.input_aligners[bus].is_none()
+                                && *span.node_scratch_zeroed.add(src)
+                            {
+                                continue;
+                            }
                             let g = state.gains[bus] * master;
                             if g.abs() <= 1e-7 {
                                 continue;
@@ -888,16 +879,24 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     let mut bus_crossed_zero = false;
                     let mut bus_was_nz = [false; 64];
                     for (bus, slot) in bus_was_nz.iter_mut().enumerate().take(bus_count.min(64)) {
-                        *slot = state.gains[bus].abs() > 1e-7;
+                        *slot = current.sources[bus].is_some() && state.gains[bus].abs() > 1e-7;
                     }
                     for frame in 0..frames {
                         let mut out_left = 0.0;
                         let mut out_right = 0.0;
                         for bus in 0..bus_count {
+                            let Some((src, _)) = current.sources[bus] else {
+                                continue;
+                            };
                             state.gains[bus] +=
                                 (state.target_gains[bus] - state.gains[bus]) * state.smoothing;
                             state.pans[bus] +=
                                 (state.target_pans[bus] - state.pans[bus]) * state.smoothing;
+                            if current.input_aligners[bus].is_none()
+                                && *span.node_scratch_zeroed.add(src)
+                            {
+                                continue;
+                            }
                             let t = 0.5 * (state.pans[bus].clamp(-1.0, 1.0) + 1.0);
                             let (pan_right, pan_left) = (0.5 * std::f32::consts::PI * t).sin_cos();
                             out_left += source(bus, 0)[frame] * state.gains[bus] * pan_left;
@@ -1439,6 +1438,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     let Some((src, out_port)) = current.sources[port] else {
                         continue;
                     };
+                    if *span.node_scratch_zeroed.add(src) {
+                        continue;
+                    }
                     let src_origin = *span.node_span_origin.add(src);
                     let src_offset = span.sub_offset.saturating_sub(src_origin);
                     let src_stride = (*span.node_span_len.add(src)).max(frames);
@@ -1473,6 +1475,7 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                     let sig = input_signals[port];
                     if sig == SignalKind::Partials {
                         input_left[port] = current.sources[port]
+                            .filter(|&(src, _)| !*span.node_scratch_zeroed.add(src))
                             .map(|(src, out_port)| {
                                 if out_port == 0 {
                                     &node_ref(nodes, src).partial_output[..]
@@ -1489,6 +1492,8 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                             Some((src, out_port)) => {
                                 if let Some(aligner) = current.input_aligners[port].as_ref() {
                                     aligner.output_packed(frames)
+                                } else if *span.node_scratch_zeroed.add(src) {
+                                    &silence[..foa_len]
                                 } else {
                                     let src_origin = *span.node_span_origin.add(src);
                                     let src_offset = span.sub_offset.saturating_sub(src_origin);
@@ -1683,11 +1688,84 @@ impl ExecutionPlan {
         true
     }
 
+    /// Whether updating `(index, parameter)` from `old_value` to `new_value`
+    /// could alter `compute_demand_active()` (either by toggling/crossing zero
+    /// or one on a demand-gating router/gain or by updating a control source
+    /// that feeds a demand gate). Non-gating DSP parameters (cutoff, wavetable
+    /// position, filter resonance, interior gains/mixes) return `false` so
+    /// morphing 150 params/block never triggers full-graph demand recomputation.
+    fn param_affects_demand(
+        &self,
+        index: usize,
+        parameter: u32,
+        old_value: Option<f32>,
+        new_value: f32,
+    ) -> bool {
+        if let Some(old) = old_value
+            && old.to_bits() == new_value.to_bits()
+        {
+            return false;
+        }
+        let node = &self.nodes[index];
+        if node.feeds_demand_gate {
+            return true;
+        }
+        let old = old_value.unwrap_or(0.0);
+        match &node.kernel {
+            Kernel::LinearBlend { .. } => {
+                parameter == 0
+                    && (old <= 1e-5
+                        || new_value <= 1e-5
+                        || old >= 1.0 - 1e-5
+                        || new_value >= 1.0 - 1e-5)
+            }
+            Kernel::Gain { .. } => match parameter {
+                0 => old.abs() <= 1e-5 || new_value.abs() <= 1e-5,
+                1 => (old >= 0.5) != (new_value >= 0.5),
+                _ => false,
+            },
+            Kernel::FixedGain { .. } => {
+                parameter == 0 && (old.abs() <= 1e-5 || new_value.abs() <= 1e-5)
+            }
+            Kernel::Sum2 { .. } => {
+                matches!(parameter, 0 | 1) && (old.abs() <= 1e-5 || new_value.abs() <= 1e-5)
+            }
+            Kernel::Crossfader(_) => match parameter {
+                0 => old.abs() >= 0.999 || new_value.abs() >= 0.999,
+                2 => {
+                    old <= 1e-5 || new_value <= 1e-5 || old >= 1.0 - 1e-5 || new_value >= 1.0 - 1e-5
+                }
+                _ => false,
+            },
+            Kernel::AudioSwitch(_) => parameter == 0 && (old >= 0.5) != (new_value >= 0.5),
+            Kernel::Mixer(_) => match parameter {
+                0 => old.abs() <= 1e-5 || new_value.abs() <= 1e-5,
+                65 => {
+                    old <= 1e-5 || new_value <= 1e-5 || old >= 1.0 - 1e-5 || new_value >= 1.0 - 1e-5
+                }
+                66 => (old >= 0.5) != (new_value >= 0.5),
+                id => {
+                    matches!(
+                        crate::parameter_catalog::mixer_input_for_parameter(id),
+                        Some((_, false))
+                    ) && (old.abs() <= 1e-5 || new_value.abs() <= 1e-5)
+                }
+            },
+            Kernel::ModulatedGain { .. } => {
+                matches!(parameter, 0 | 1) && (old.abs() <= 1e-5 || new_value.abs() <= 1e-5)
+            }
+            _ => false,
+        }
+    }
+
     pub fn set_parameter(&mut self, node: NodeId, parameter: u32, value: f32) -> bool {
         let Some(index) = self.find_node(node) else {
             return false;
         };
-        self.demand_dirty.store(true, Ordering::Relaxed);
+        let old_value = self.nodes[index].kernel.target_parameter(parameter);
+        if value.is_finite() && self.param_affects_demand(index, parameter, old_value, value) {
+            self.demand_dirty.store(true, Ordering::Relaxed);
+        }
         let active_offset = if value.is_finite() {
             if let Kernel::Custom { node, spec, .. } = &self.nodes[index].kernel
                 && self.param_offsets.has_offset(index, parameter)
@@ -3048,7 +3126,6 @@ impl ExecutionPlan {
             transport,
             transport_span,
             idle_sleep: self.idle_sleep,
-            scratch_slots_unique: self.scratch_slots_unique,
             cv_latch_swap_gen: self.modulation.cv_latch_swap_gen(),
             input,
             sidechain,
@@ -3084,12 +3161,19 @@ impl ExecutionPlan {
         io_output: Option<(&mut OutputBuffers<'_, '_, '_>, usize)>,
     ) {
         if let (Some(output), Some(out_node)) = (output, self.output_index) {
-            let src_offset = sub_offset.saturating_sub(self.node_span_origin[out_node]);
-            let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
-            output[0][..sub_frames].copy_from_slice(&result[src_offset..src_offset + sub_frames]);
-            output[1][..sub_frames].copy_from_slice(
-                &result[self.max_frames + src_offset..self.max_frames + src_offset + sub_frames],
-            );
+            if self.node_scratch_zeroed[out_node] {
+                output[0][..sub_frames].fill(0.0);
+                output[1][..sub_frames].fill(0.0);
+            } else {
+                let src_offset = sub_offset.saturating_sub(self.node_span_origin[out_node]);
+                let result = &self.scratch_pool[self.nodes[out_node].scratch_slot];
+                output[0][..sub_frames]
+                    .copy_from_slice(&result[src_offset..src_offset + sub_frames]);
+                output[1][..sub_frames].copy_from_slice(
+                    &result
+                        [self.max_frames + src_offset..self.max_frames + src_offset + sub_frames],
+                );
+            }
         }
         if let (Some((outputs, io_out_base)), Some(io)) = (io_output, self.io.as_mut()) {
             let mut route_index = 0;
@@ -3098,14 +3182,18 @@ impl ExecutionPlan {
                     let destination = &mut outputs.channel(bus, channel, route_index)
                         [io_out_base..io_out_base + sub_frames];
                     if let Some((node, port, lane)) = io.outputs[route_index] {
-                        let src_offset = sub_offset.saturating_sub(self.node_span_origin[node]);
-                        let source = if port == 0 {
-                            &self.scratch_pool[self.nodes[node].scratch_slot]
+                        let lane = if self.node_scratch_zeroed[node] {
+                            &self.silence[..sub_frames]
                         } else {
-                            &self.nodes[node].additional_outputs[port - 1]
+                            let src_offset = sub_offset.saturating_sub(self.node_span_origin[node]);
+                            let source = if port == 0 {
+                                &self.scratch_pool[self.nodes[node].scratch_slot]
+                            } else {
+                                &self.nodes[node].additional_outputs[port - 1]
+                            };
+                            let start = lane * self.max_frames + src_offset;
+                            &source[start..start + sub_frames]
                         };
-                        let start = lane * self.max_frames + src_offset;
-                        let lane = &source[start..start + sub_frames];
                         if let Some(ring) = &mut io.output_pdc.rings[route_index] {
                             ring.process_planar(lane, sub_frames, sub_frames, sub_frames);
                             destination.copy_from_slice(ring.output(0, sub_frames));
@@ -3140,25 +3228,34 @@ impl ExecutionPlan {
         if sub_offset == 0 && start_node == 0 {
             self.current_transport_span = transport_span;
         }
+        let span_frame = self
+            .frame_clock
+            .saturating_add(midi_offset.saturating_add(sub_offset) as u64);
+        let mut span = self.span_context(
+            input,
+            sidechain,
+            io_input,
+            input_offset,
+            sub_offset,
+            span_frame,
+            sub_frames,
+            transport_span,
+        );
         let mut midi_out = CustomMidiOut::new();
         for index in start_node..node_count {
+            // Fast-skip already-sleeping demand-inactive nodes without touching
+            // `process_node_span` once their CV latch is settled across generations.
+            if self.idle_sleep
+                && !self.demand_active[index]
+                && self.node_sleeping[index]
+                && self.node_cv_zero_state[index] == u32::MAX
+            {
+                continue;
+            }
             self.node_span_origin[index] = sub_offset;
             self.node_span_len[index] = sub_frames;
-            {
-                let span = self.span_context(
-                    input,
-                    sidechain,
-                    io_input,
-                    input_offset,
-                    sub_offset,
-                    self.frame_clock
-                        .saturating_add(midi_offset.saturating_add(sub_offset) as u64),
-                    sub_frames,
-                    transport_span,
-                );
-                unsafe {
-                    process_node_span(&span, index, &mut midi_out);
-                }
+            unsafe {
+                process_node_span(&span, index, &mut midi_out);
             }
             if midi_out.count > 0 {
                 let count = midi_out.count.min(midi_out.events.len());
@@ -3189,6 +3286,16 @@ impl ExecutionPlan {
                         );
                     }
                     midi_out.count = 0;
+                    span = self.span_context(
+                        input,
+                        sidechain,
+                        io_input,
+                        input_offset,
+                        sub_offset,
+                        span_frame,
+                        sub_frames,
+                        transport_span,
+                    );
                 } else {
                     // Snapshot per-bus `has_written` before splitting so every sub-span
                     // starts from the exact pre-split write state (preventing a downstream

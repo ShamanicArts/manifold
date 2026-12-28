@@ -40,8 +40,12 @@ pub const PREWARM_SETTLE_SECONDS: f32 = 0.053;
 pub const PREWARM_FADE_IN_SECONDS: f32 = 0.040;
 /// Smooth C² fade-out duration before post-settle sleep (~11 blocks at 48 kHz / 128 frames).
 pub const PREWARM_FADE_OUT_SECONDS: f32 = 0.030;
+/// Faster C² fade-out duration in [`QualityTier::Eco`] (~4.5 blocks at 48 kHz / 128 frames).
+pub const PREWARM_ECO_FADE_OUT_SECONDS: f32 = 0.012;
 /// Brief silent post-settle hold before snapping cleanly to `0.0` (`PC-058d` sleep).
 pub const PREWARM_POST_SETTLE_SECONDS: f32 = 0.012;
+/// Shorter silent post-settle hold in [`QualityTier::Eco`] (~1.5 blocks at 48 kHz / 128 frames).
+pub const PREWARM_ECO_POST_SETTLE_SECONDS: f32 = 0.004;
 
 /// Number of `f32` metadata floats in a `resource::MORPH_BANK` upload header.
 pub const MORPH_BANK_META_LEN: usize = 14;
@@ -1067,6 +1071,9 @@ impl MorphBank {
         }
 
         let two_d = self.mode == MorphMode::TwoD;
+        let tier = self
+            .quality_tier_override
+            .unwrap_or_else(|| plan.effective_quality_tier());
         let corner_w = corner_weights_for_mode(self.mode, sx, sy);
         self.raw_weights = corner_w;
         self.target_weights = corner_w;
@@ -1106,7 +1113,7 @@ impl MorphBank {
                     .clamp(entry.min, entry.max)
             };
 
-            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm);
+            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1236,7 +1243,7 @@ impl MorphBank {
                 (acc as f32).clamp(entry.min, entry.max)
             };
 
-            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm);
+            let value = apply_prewarm_stage(entry, raw_value, dt_s, use_prewarm, tier);
             if (force_apply || value.to_bits() != entry.last_applied.to_bits())
                 && plan.set_parameter(entry.node, entry.local_id, value)
             {
@@ -1282,7 +1289,13 @@ fn quintic_c2(u: f32) -> f32 {
 /// Two-stage silent pre-warm + C² fade-in / fade-out state machine for demand-gated
 /// `gain` (`-94 dB` wake) and `linearBlend.mix` (`-75 dB` wake) entries.
 #[inline]
-fn apply_prewarm_stage(entry: &mut MorphParamEntry, target: f32, dt_s: f32, enabled: bool) -> f32 {
+fn apply_prewarm_stage(
+    entry: &mut MorphParamEntry,
+    target: f32,
+    dt_s: f32,
+    enabled: bool,
+    tier: QualityTier,
+) -> f32 {
     if !enabled || entry.is_discrete || entry.prewarm_kind == MorphPreWarmKind::None {
         if entry.prewarm_kind != MorphPreWarmKind::None {
             entry.prewarm_stage = if target > SLEEP_THRESHOLD {
@@ -1347,6 +1360,11 @@ fn apply_prewarm_stage(entry: &mut MorphParamEntry, target: f32, dt_s: f32, enab
             }
         }
         PREWARM_STAGE_ACTIVE => {
+            let fade_out_s = if tier == QualityTier::Eco {
+                PREWARM_ECO_FADE_OUT_SECONDS
+            } else {
+                PREWARM_FADE_OUT_SECONDS
+            };
             if wants_active {
                 target
             } else {
@@ -1358,11 +1376,22 @@ fn apply_prewarm_stage(entry: &mut MorphParamEntry, target: f32, dt_s: f32, enab
                 entry.fade_out_start = start;
                 entry.prewarm_stage = PREWARM_STAGE_FADING_OUT;
                 entry.prewarm_elapsed_s = dt_s;
-                let s = quintic_c2(entry.prewarm_elapsed_s / PREWARM_FADE_OUT_SECONDS);
-                (start + (wake - start) * s).clamp(entry.min, entry.max)
+                if entry.prewarm_elapsed_s >= fade_out_s {
+                    entry.prewarm_stage = PREWARM_STAGE_POST_SETTLE;
+                    entry.prewarm_elapsed_s = 0.0;
+                    wake
+                } else {
+                    let s = quintic_c2(entry.prewarm_elapsed_s / fade_out_s);
+                    (start + (wake - start) * s).clamp(entry.min, entry.max)
+                }
             }
         }
         PREWARM_STAGE_FADING_OUT => {
+            let fade_out_s = if tier == QualityTier::Eco {
+                PREWARM_ECO_FADE_OUT_SECONDS
+            } else {
+                PREWARM_FADE_OUT_SECONDS
+            };
             if wants_active {
                 entry.prewarm_stage = PREWARM_STAGE_FADING_IN;
                 entry.prewarm_elapsed_s = 0.0;
@@ -1374,12 +1403,12 @@ fn apply_prewarm_stage(entry: &mut MorphParamEntry, target: f32, dt_s: f32, enab
                 cur.max(wake).min(target)
             } else {
                 entry.prewarm_elapsed_s += dt_s;
-                if entry.prewarm_elapsed_s >= PREWARM_FADE_OUT_SECONDS {
+                if entry.prewarm_elapsed_s >= fade_out_s {
                     entry.prewarm_stage = PREWARM_STAGE_POST_SETTLE;
                     entry.prewarm_elapsed_s = 0.0;
                     wake
                 } else {
-                    let s = quintic_c2(entry.prewarm_elapsed_s / PREWARM_FADE_OUT_SECONDS);
+                    let s = quintic_c2(entry.prewarm_elapsed_s / fade_out_s);
                     (entry.fade_out_start + (wake - entry.fade_out_start) * s)
                         .clamp(entry.min, entry.max)
                 }
@@ -1387,13 +1416,18 @@ fn apply_prewarm_stage(entry: &mut MorphParamEntry, target: f32, dt_s: f32, enab
         }
         _ => {
             // PREWARM_STAGE_POST_SETTLE
+            let post_settle_s = if tier == QualityTier::Eco {
+                PREWARM_ECO_POST_SETTLE_SECONDS
+            } else {
+                PREWARM_POST_SETTLE_SECONDS
+            };
             if wants_active {
                 entry.prewarm_stage = PREWARM_STAGE_FADING_IN;
                 entry.prewarm_elapsed_s = 0.0;
                 wake.min(target)
             } else {
                 entry.prewarm_elapsed_s += dt_s;
-                if entry.prewarm_elapsed_s >= PREWARM_POST_SETTLE_SECONDS {
+                if entry.prewarm_elapsed_s >= post_settle_s {
                     entry.prewarm_stage = PREWARM_STAGE_SLEEPING;
                     entry.prewarm_elapsed_s = 0.0;
                     0.0

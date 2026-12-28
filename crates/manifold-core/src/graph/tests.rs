@@ -4372,3 +4372,85 @@ fn unconnected_optional_midi_input_preserves_voice_owner_while_connected_midi_br
     assert_eq!(plan_wired.node_voice_lane(11), None);
     assert_eq!(plan_wired.node_voice_lane(12), None);
 }
+
+#[test]
+fn non_patchable_idle_sleep_never_rezeros_sleeping_nodes_and_gates_demand_dirty() {
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::InputRaw),
+            node(
+                2,
+                NodeKind::Oscillator {
+                    frequency: 220.0,
+                    amplitude: 0.5,
+                    waveform: 0,
+                },
+            ),
+            node(3, NodeKind::Svf),
+            node(4, NodeKind::Gain { gain: 0.5 }),
+            node(5, NodeKind::LinearBlend { mix: 0.0 }),
+            node(
+                6,
+                NodeKind::Mixer {
+                    inputs: 32,
+                    gains: vec![1.0; 32],
+                    pans: vec![0.0; 32],
+                    master: 1.0,
+                },
+            ),
+            node(7, NodeKind::Output),
+        ],
+        connections: vec![
+            edge(1, 5, 0),
+            edge(2, 3, 0),
+            edge(3, 4, 0),
+            edge(4, 5, 1),
+            edge(5, 6, 0),
+            edge(6, 7, 0),
+        ],
+    };
+    // Production non-patchable (`patchable = false`) with shared scratch slots!
+    let mut plan = graph
+        .compile_with_registry(48_000.0, 128, false, None, &NodeRegistry::new())
+        .unwrap();
+    plan.set_idle_sleep(true);
+
+    let inp = [0.25_f32; 128];
+    let [mut l, mut r] = [[0.0_f32; 128], [0.0_f32; 128]];
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    let zeros_first = plan.scratch_zero_count.load(Ordering::Relaxed);
+    let demand_first = plan.demand_recompute_count;
+    assert_eq!(demand_first, 1);
+
+    // Non-gating DSP parameter updates (osc freq, svf cutoff, interior Gain 0.5 -> 0.6,
+    // Mixer pan) must NOT set `demand_dirty` or re-zero sleeping nodes in `patchable = false`!
+    for step in 0..8 {
+        assert!(plan.set_parameter(2, 0, 220.0 + step as f32 * 10.0));
+        assert!(plan.set_parameter(3, 1, 800.0 + step as f32 * 50.0));
+        assert!(plan.set_parameter(4, 0, 0.5 + step as f32 * 0.02));
+        plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+            .unwrap();
+    }
+    assert_eq!(
+        plan.scratch_zero_count.load(Ordering::Relaxed),
+        zeros_first,
+        "patchable=false sleeping nodes must not re-zero on subsequent idle blocks"
+    );
+    assert_eq!(
+        plan.demand_recompute_count, demand_first,
+        "non-gating DSP parameter updates must not trigger compute_demand_active()"
+    );
+
+    // Moving LinearBlend mix off 0.0 -> 0.5 MUST raise demand_dirty immediately and wake branch!
+    assert!(plan.set_parameter(5, 0, 0.5));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(plan.demand_recompute_count, demand_first + 1);
+
+    // Interior LinearBlend move (0.5 -> 0.6) must NOT trigger another demand recompute!
+    assert!(plan.set_parameter(5, 0, 0.6));
+    plan.process_with_events([&inp, &inp], [&mut l, &mut r], &[])
+        .unwrap();
+    assert_eq!(plan.demand_recompute_count, demand_first + 1);
+}

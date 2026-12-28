@@ -582,15 +582,19 @@ export function addPoly(
       }
       let signal = 'control';
       let audioBusSpec = null;
-      if (spec !== 'control') {
+      if (spec === 'partials') {
+        signal = 'partials';
+      } else if (spec !== 'control') {
         const refData = references.get(spec);
         if (
           !refData ||
-          (refData.signal !== 'control' && refData.signal !== 'audio') ||
+          (refData.signal !== 'control' &&
+            refData.signal !== 'audio' &&
+            refData.signal !== 'partials') ||
           refData.direction !== 'outputs'
         ) {
           fail(
-            `poly("${key}") external input "${inputName}" must be 'control', audio.stereo/audio.mono, or a control/audio output port`,
+            `poly("${key}") external input "${inputName}" must be 'control', 'partials', audio.stereo/audio.mono, or a control/audio/partials output port`,
           );
         }
         signal = refData.signal;
@@ -615,9 +619,9 @@ export function addPoly(
           boundary: 'inputs',
           key: inputName,
           direction: 'outputs',
-          signal: 'control',
+          signal,
         },
-        { name: inputName, signal: 'control' },
+        { name: inputName, signal },
       );
       polyState.inputs.set(inputName, boundaryRef);
       extraInputs[inputName] = boundaryRef;

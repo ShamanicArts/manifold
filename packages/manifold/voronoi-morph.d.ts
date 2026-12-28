@@ -8,6 +8,7 @@ export declare const MAX_VORONOI_SITES: 16;
 export declare const VORONOI_DOMAIN_MIN: -0.5;
 export declare const VORONOI_DOMAIN_MAX: 1.5;
 export declare const VORONOI_SITE_EPSILON: 1e-6;
+export declare const VORONOI_STUDIO_PRUNE_THRESHOLD: 0.01;
 export declare const VORONOI_LIVE_PRUNE_THRESHOLD: 0.02;
 export declare const VORONOI_ECO_PRUNE_THRESHOLD: 0.08;
 export declare const VORONOI_ECO_MAX_ACTIVE: 2;

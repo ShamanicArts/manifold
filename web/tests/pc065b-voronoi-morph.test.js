@@ -232,9 +232,9 @@ describe('PC-065b: Exact 2D Voronoi / Sibson Natural Neighbor Weight Solver', ()
       {
         n: 8,
         tier: 0,
-        activeMask: 91,
-        prunedMask: 0,
-        weights: [0.2206617, 0.4805726, 0, 0.012216, 0.2864835, 0, 0.0000661, 0],
+        activeMask: 27,
+        prunedMask: 64,
+        weights: [0.2206763, 0.4806043, 0, 0.0122168, 0.2865025, 0, 0, 0],
       },
       {
         n: 8,
@@ -253,9 +253,9 @@ describe('PC-065b: Exact 2D Voronoi / Sibson Natural Neighbor Weight Solver', ()
       {
         n: 12,
         tier: 0,
-        activeMask: 595,
-        prunedMask: 0,
-        weights: [0.1592306, 0.4451077, 0, 0, 0.3089103, 0, 0.0000713, 0, 0, 0.08668, 0, 0],
+        activeMask: 531,
+        prunedMask: 64,
+        weights: [0.159242, 0.4451395, 0, 0, 0.3089323, 0, 0, 0, 0, 0.0866862, 0, 0],
       },
       {
         n: 12,

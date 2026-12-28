@@ -697,14 +697,23 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly inputs?:
         | readonly string[]
         | Readonly<
-            Record<string, 'control' | AudioBus | DevicePort<'control' | 'audio', 'outputs'>>
+            Record<
+              string,
+              | 'control'
+              | 'partials'
+              | AudioBus
+              | DevicePort<'control' | 'audio' | 'partials', 'outputs'>
+            >
           >;
       readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
-      readonly [extraInput: string]: DevicePort<'midi' | 'control' | 'audio', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<
+        'midi' | 'control' | 'audio' | 'partials',
+        'outputs'
+      >;
     },
     {
       readonly audio: DevicePort<'audio', 'inputs'>;
@@ -728,14 +737,23 @@ export interface Device<I = Record<never, never>, O = Record<never, never>> exte
       readonly inputs?:
         | readonly string[]
         | Readonly<
-            Record<string, 'control' | AudioBus | DevicePort<'control' | 'audio', 'outputs'>>
+            Record<
+              string,
+              | 'control'
+              | 'partials'
+              | AudioBus
+              | DevicePort<'control' | 'audio' | 'partials', 'outputs'>
+            >
           >;
       readonly outputs?: readonly string[];
     },
   ): DeviceInstance<
     {
       readonly midi: DevicePort<'midi', 'outputs'>;
-      readonly [extraInput: string]: DevicePort<'midi' | 'control' | 'audio', 'outputs'>;
+      readonly [extraInput: string]: DevicePort<
+        'midi' | 'control' | 'audio' | 'partials',
+        'outputs'
+      >;
     },
     {
       readonly audio: DevicePort<'audio', 'inputs'>;

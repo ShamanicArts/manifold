@@ -83,8 +83,9 @@ pub use track_freeze::{
 };
 pub use voronoi::{
     MAX_VORONOI_SITES, VORONOI_DOMAIN_MAX, VORONOI_DOMAIN_MIN, VORONOI_ECO_MAX_ACTIVE,
-    VORONOI_ECO_PRUNE_THRESHOLD, VORONOI_LIVE_PRUNE_THRESHOLD, VORONOI_SITE_EPSILON, VoronoiField,
-    VoronoiSiteCoord, VoronoiWeights, apply_quality_pruning, solve_sibson_weights,
+    VORONOI_ECO_PRUNE_THRESHOLD, VORONOI_LIVE_PRUNE_THRESHOLD, VORONOI_SITE_EPSILON,
+    VORONOI_STUDIO_PRUNE_THRESHOLD, VoronoiField, VoronoiSiteCoord, VoronoiWeights,
+    apply_quality_pruning, solve_sibson_weights,
 };
 pub mod project;
 

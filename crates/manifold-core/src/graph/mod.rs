@@ -1225,6 +1225,10 @@ struct CompiledNode {
     is_audio_fx: bool,
     /// Optional finite tail length in samples after audio inputs go silent.
     idle_tail_samples: Option<u32>,
+    /// True when this node's control output reaches a demand-gating parameter
+    /// port (`LinearBlend`, `Gain`, `Crossfader`, `AudioSwitch`, `Mixer`, etc.),
+    /// so `set_parameter()` knows when `demand_dirty` must be raised.
+    feeds_demand_gate: bool,
 }
 
 impl CompiledNode {
@@ -1353,8 +1357,6 @@ pub struct ExecutionPlan {
     frame_clock: u64,
     /// Universal opt-in zero-CPU idle sleep for unused/silent FX branches.
     idle_sleep: bool,
-    /// True when every node owns a distinct non-aliased scratch slot (e.g. patchable graphs).
-    scratch_slots_unique: bool,
     /// Preallocated demand-liveness mask for zero-alloc backward pass in `process()`.
     demand_active: Vec<bool>,
     /// Preallocated per-node sleep flag (tracks sleep->wake transitions).

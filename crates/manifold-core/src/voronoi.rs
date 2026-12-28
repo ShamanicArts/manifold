@@ -15,6 +15,9 @@ pub const VORONOI_DOMAIN_MIN: f64 = -0.5;
 pub const VORONOI_DOMAIN_MAX: f64 = 1.5;
 /// Euclidean distance threshold below which a query snaps directly to a site center.
 pub const VORONOI_SITE_EPSILON: f64 = 1.0e-6;
+/// Tail weight threshold pruned in [`QualityTier::Studio`] to prevent
+/// sub-audible (`< -40 dB`) Sibson corner slivers from waking dormant engines.
+pub const VORONOI_STUDIO_PRUNE_THRESHOLD: f32 = 0.01;
 /// Tail weight threshold pruned in [`QualityTier::Live`].
 pub const VORONOI_LIVE_PRUNE_THRESHOLD: f32 = 0.02;
 /// Tail weight threshold pruned in [`QualityTier::Eco`].
@@ -455,7 +458,7 @@ pub fn apply_quality_pruning(
     tier: QualityTier,
 ) -> VoronoiWeights {
     let n = raw.count.min(MAX_VORONOI_SITES);
-    if n <= 1 || tier == QualityTier::Studio {
+    if n <= 1 {
         return raw;
     }
 
@@ -463,7 +466,14 @@ pub fn apply_quality_pruning(
     let mut kept = [0.0f64; MAX_VORONOI_SITES];
 
     match tier {
-        QualityTier::Studio => return raw,
+        QualityTier::Studio => {
+            for i in 0..n {
+                let w = raw.weights[i];
+                if w >= VORONOI_STUDIO_PRUNE_THRESHOLD {
+                    kept[i] = f64::from(w);
+                }
+            }
+        }
         QualityTier::Live => {
             for i in 0..n {
                 let w = raw.weights[i];

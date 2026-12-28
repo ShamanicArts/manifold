@@ -12,6 +12,7 @@ export const MAX_VORONOI_SITES = 16;
 export const VORONOI_DOMAIN_MIN = -0.5;
 export const VORONOI_DOMAIN_MAX = 1.5;
 export const VORONOI_SITE_EPSILON = 1e-6;
+export const VORONOI_STUDIO_PRUNE_THRESHOLD = 0.01;
 export const VORONOI_LIVE_PRUNE_THRESHOLD = 0.02;
 export const VORONOI_ECO_PRUNE_THRESHOLD = 0.08;
 export const VORONOI_ECO_MAX_ACTIVE = 2;
@@ -323,7 +324,7 @@ export function applyQualityPruning(rawResult, sites, qx, qy, qualityTier = QUAL
       ? rawResult.siteIds
       : sites.map((s, i) => (typeof s?.id === 'string' && s.id ? s.id : `site-${i}`));
 
-  if (n <= 1 || tier === QUALITY_TIER.STUDIO) {
+  if (n <= 1) {
     let activeMask = 0;
     for (let i = 0; i < n; i++) {
       if (rawWeights[i] > 0) activeMask |= 1 << i;
@@ -340,7 +341,14 @@ export function applyQualityPruning(rawResult, sites, qx, qy, qualityTier = QUAL
   const cy = clampUnit(qy);
   const kept = new Array(n).fill(0);
 
-  if (tier === QUALITY_TIER.LIVE) {
+  if (tier === QUALITY_TIER.STUDIO) {
+    for (let i = 0; i < n; i++) {
+      const w = rawWeights[i];
+      if (w >= VORONOI_STUDIO_PRUNE_THRESHOLD) {
+        kept[i] = w;
+      }
+    }
+  } else if (tier === QUALITY_TIER.LIVE) {
     for (let i = 0; i < n; i++) {
       const w = rawWeights[i];
       if (w >= VORONOI_LIVE_PRUNE_THRESHOLD) {

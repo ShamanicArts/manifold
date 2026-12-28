@@ -537,6 +537,7 @@ impl GraphDescription {
                 voice_sleep_post_release: false,
                 is_audio_fx,
                 idle_tail_samples,
+                feeds_demand_gate: false,
             });
         }
         for node in &mut nodes {
@@ -721,7 +722,6 @@ impl GraphDescription {
             compiled_io.as_ref(),
             patchable,
         );
-        let scratch_slots_unique = pool_len == node_count;
         let scratch_pool = (0..pool_len).map(|_| vec![0.0; max_frames * 2]).collect();
         let parallel_scratch = DagRunScratch::new(node_count);
         let mut mod_table = ModulationTable::new(&nodes);
@@ -781,7 +781,6 @@ impl GraphDescription {
             midi_trace_sequence: 0,
             frame_clock: 0,
             idle_sleep: false,
-            scratch_slots_unique,
             demand_active: vec![true; node_count],
             node_sleeping: vec![false; node_count],
             node_scratch_zeroed: vec![false; node_count],
@@ -1129,6 +1128,57 @@ pub(super) fn refresh_voice_owners_and_sub_block(
                 Kernel::Custom { .. } => nodes[idx].kernel.custom_tail_samples() == Some(0),
                 _ => true,
             };
+        }
+    }
+
+    // Reverse topological pass: mark every control ancestor feeding a demand-gating
+    // parameter port so `set_parameter()` skips `demand_dirty` on non-gating DSP params.
+    for node in nodes.iter_mut() {
+        node.feeds_demand_gate = false;
+    }
+    for idx in (0..nodes.len()).rev() {
+        let is_gate = matches!(
+            nodes[idx].kernel,
+            Kernel::LinearBlend { .. }
+                | Kernel::AudioSwitch(_)
+                | Kernel::Crossfader(_)
+                | Kernel::Gain { .. }
+                | Kernel::FixedGain { .. }
+                | Kernel::Sum2 { .. }
+                | Kernel::Mixer(_)
+                | Kernel::ModulatedGain { .. }
+        );
+        let propagate_all = nodes[idx].feeds_demand_gate;
+        if is_gate {
+            let sig_in = nodes[idx].signal_inputs;
+            for port in sig_in..nodes[idx].sources.len() {
+                if let Some((src, _)) = nodes[idx].sources[port]
+                    && src < idx
+                {
+                    nodes[src].feeds_demand_gate = true;
+                }
+            }
+            if matches!(nodes[idx].kernel, Kernel::AudioSwitch(_))
+                && let Some(Some((src, _))) = nodes[idx].sources.get(2)
+                && *src < idx
+            {
+                nodes[*src].feeds_demand_gate = true;
+            }
+            if matches!(nodes[idx].kernel, Kernel::ModulatedGain { .. })
+                && let Some(Some((src, _))) = nodes[idx].sources.get(1)
+                && *src < idx
+            {
+                nodes[*src].feeds_demand_gate = true;
+            }
+        }
+        if propagate_all {
+            for port in 0..nodes[idx].sources.len() {
+                if let Some((src, _)) = nodes[idx].sources[port]
+                    && src < idx
+                {
+                    nodes[src].feeds_demand_gate = true;
+                }
+            }
         }
     }
 
