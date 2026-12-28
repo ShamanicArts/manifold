@@ -396,3 +396,9 @@ impl DeviceContainer {
         encode_store_zip(&self.entries)
     }
 }
+
+impl super::AssetResolver for DeviceContainer {
+    fn resolve(&self, digest: &str) -> Option<std::sync::Arc<[u8]>> {
+        self.embedded_asset(digest).map(std::sync::Arc::from)
+    }
+}

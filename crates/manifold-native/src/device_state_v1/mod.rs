@@ -3,6 +3,7 @@
 //! `StateSnapshot` persistence with three-tier asset resolution.
 
 pub mod container;
+pub mod live;
 pub mod mfr1;
 pub mod placeholder;
 pub mod resolver;
@@ -11,6 +12,10 @@ pub mod zip;
 
 pub use container::{
     DeviceContainer, DeviceIo, DeviceKind, DeviceManifest, DeviceSource, RequiredPack,
+};
+pub use live::{
+    LiveDeviceAudio, LiveDeviceControl, StagedStateReport, live_device_pair,
+    prepare_staged_processor,
 };
 pub use mfr1::{
     EncodedMfr1, MAX_META_FLOATS, MAX_RESOURCE_STAGING_FLOATS, MFR1_HEADER_LEN, MFR1_VERSION,

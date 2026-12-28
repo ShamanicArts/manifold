@@ -1,0 +1,25 @@
+{
+  "entries": {
+    "arts.shamanic.fixture.polysynth::arts.shamanic.fixture.expansion-vol1/warm-brass": {
+      "favorite": true,
+      "lastUsedAt": "2026-12-27T23:30:00Z",
+      "rating": 5,
+      "userTags": [
+        "live-set",
+        "opener"
+      ]
+    },
+    "arts.shamanic.fixture.polysynth::arts.shamanic.fixture.polysynth/factory-init": {
+      "color": "#f5a623",
+      "favorite": true,
+      "lastUsedAt": "2026-12-27T23:00:00Z",
+      "rating": 4,
+      "userTags": [
+        "starter"
+      ]
+    }
+  },
+  "extensions": {},
+  "format": "manifold.preset.annotations",
+  "schemaVersion": 1
+}

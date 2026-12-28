@@ -112,6 +112,10 @@
       "types": "./device-state-v1.d.ts",
       "default": "./device-state-v1.js"
     },
+    "./presets": {
+      "types": "./preset-library-v1.d.ts",
+      "default": "./preset-library-v1.js"
+    },
     "./preset-v2": {
       "types": "./preset-v2.d.ts",
       "default": "./preset-v2.js"
@@ -319,6 +323,8 @@
     "rack.d.ts",
     "device-state-v1.js",
     "device-state-v1.d.ts",
+    "preset-library-v1.js",
+    "preset-library-v1.d.ts",
     "preset-v2.js",
     "preset-v2.d.ts",
     "experimental/preset-v2.js",

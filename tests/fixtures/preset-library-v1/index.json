@@ -1,0 +1,50 @@
+{
+  "format": "manifold.preset-library-v1.fixtures",
+  "schemaVersion": 1,
+  "deviceId": "arts.shamanic.fixture.polysynth",
+  "bankId": "arts.shamanic.fixture.expansion-vol1",
+  "sharedWavetableDigest": "7c43eb7e782ebf7c9031674b4202a777f8015c8be5bd442b33edc6d8d29caa9d",
+  "positive": [
+    "embedded-factory.mfdevice",
+    "expansion-vol1.mfbank",
+    "white-labeled.acme-bank",
+    "white-labeled.acme-patch",
+    "annotations-overlay.json",
+    "factory-fork-save.mfstate.json"
+  ],
+  "refusals": [
+    {
+      "file": "bad-bank-duplicate-preset-id.mfbank",
+      "expectedCode": "DUPLICATE_PRESET_ID"
+    },
+    {
+      "file": "bad-bank-missing-entry.mfbank",
+      "expectedCode": "MISSING_PRESET_ENTRY"
+    },
+    {
+      "file": "bad-bank-deflate.mfbank",
+      "expectedCode": "UNSUPPORTED_COMPRESSION"
+    },
+    {
+      "file": "bad-bank-traversal.mfbank",
+      "expectedCode": "INVALID_ENTRY_PATH"
+    },
+    {
+      "file": "bad-bank-device-mismatch.mfbank",
+      "expectedCode": "DEVICE_ID_MISMATCH"
+    }
+  ],
+  "checksums": {
+    "embedded-factory.mfdevice": "a2cdc42e70f4dd540fafd1426c22a24d346a38a30498710f629aeadc96145d40",
+    "expansion-vol1.mfbank": "c03088efbaa599452d3c8945560c84b4329caf82b77b2cfbe381039f251fc8ea",
+    "white-labeled.acme-bank": "c03088efbaa599452d3c8945560c84b4329caf82b77b2cfbe381039f251fc8ea",
+    "white-labeled.acme-patch": "3ac39d1c50d4be66534f1214f37f494cbf6c1aae5638ded0a6d492cc451ff3d6",
+    "annotations-overlay.json": "4c365c0868404abd07a378fc9311b7e30239ff8cdc84e1b37e7bedb12824f5ca",
+    "factory-fork-save.mfstate.json": "44a0bfcf5c56b6489b6a34c5985ead5d79d66f10ea782c760a627c97890cc25b",
+    "bad-bank-duplicate-preset-id.mfbank": "59400a531d282a4609565a892ddc18348f8e3a602a02f4c983e9cb5d84cba6ce",
+    "bad-bank-missing-entry.mfbank": "c84b2ef7c88ac97e91da16227551a04a1a04897ae3498378443d7fcab7b73f5e",
+    "bad-bank-deflate.mfbank": "365f236e3e52294bccedaca1de2795733135741a9e15155fa22b44433e0df491",
+    "bad-bank-traversal.mfbank": "60030517ea421e2ba73d39c73beb33b2149464a9f322799a4571271ac554d6a6",
+    "bad-bank-device-mismatch.mfbank": "8d127fd20aff772d7d4fbfb482c3b65d7e45012fffc4f99c49031777bad4091e"
+  }
+}

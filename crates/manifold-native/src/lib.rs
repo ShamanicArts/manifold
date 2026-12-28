@@ -56,6 +56,7 @@ pub mod packs;
 pub mod parameter_transactions;
 pub mod parameters;
 mod poly_params;
+pub mod preset_library_v1;
 mod ramped_automation;
 pub mod resource_budget;
 pub mod retirement_ring;

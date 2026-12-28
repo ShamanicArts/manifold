@@ -1,0 +1,56 @@
+{
+  "deviceId": "arts.shamanic.fixture.polysynth",
+  "deviceVersion": "1.0.0",
+  "extensions": {
+    "manifold.preset": {
+      "category": "Brass",
+      "createdAt": "2026-12-27T23:40:00Z",
+      "creators": [
+        "Lucas Shamanic"
+      ],
+      "derivedFrom": {
+        "bankId": "arts.shamanic.fixture.expansion-vol1",
+        "presetId": "arts.shamanic.fixture.expansion-vol1/warm-brass"
+      },
+      "description": "Warm Brass Lead reference patch",
+      "flags": [
+        "user"
+      ],
+      "modifiedAt": "2026-12-27T23:40:00Z",
+      "name": "Warm Brass (Live Tweak)",
+      "origin": "user",
+      "presetId": "user/warm-brass-live-tweak",
+      "tags": [
+        "analog",
+        "warm"
+      ]
+    }
+  },
+  "format": "manifold.state",
+  "modRoutes": [],
+  "name": "Warm Brass (Live Tweak)",
+  "parameters": {
+    "/filter/cutoff": 1450,
+    "/osc/detune": 0.12
+  },
+  "resources": [
+    {
+      "asset": {
+        "byteLength": 92,
+        "digest": "7c43eb7e782ebf7c9031674b4202a777f8015c8be5bd442b33edc6d8d29caa9d",
+        "hint": "factory/wavetables/warm-sine.mfr1",
+        "kind": 7,
+        "scheme": "sha256"
+      },
+      "target": {
+        "nodeKey": "osc1",
+        "slot": 0
+      }
+    }
+  ],
+  "retainedAssets": [],
+  "schemaVersion": 1,
+  "switches": {
+    "/voices/mode": "poly"
+  }
+}
