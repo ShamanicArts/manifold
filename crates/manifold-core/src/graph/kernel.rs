@@ -713,6 +713,7 @@ impl Kernel {
             (Self::Keytrack(node), id) => return node.set_parameter(id, value),
             (Self::PitchMotion(node), id) => return node.set_parameter(id, value),
             (Self::MidiCv(node), id) => return node.set_parameter(id, value),
+            (Self::MidiArpeggiator(node), id) => return node.set_parameter_deferred(id, value),
             (Self::ControlInput(node), id) => return node.set_parameter(id, value),
             (Self::LinkClock(node), id) => return node.set_parameter(id, value),
             (Self::RingModulator(ring), id) => return ring.set_parameter(id, value),

@@ -4907,3 +4907,162 @@ fn pc058d_control_domain_cv_select_and_cv_math_multiply_demand_gating() {
         "CvMath(Multiply, constant=1.0) with b=-1.0 must output 0.0 even when `a` is awake (peak={peak})"
     );
 }
+
+#[test]
+fn midi_arpeggiator_cv_modulated_parameters_update_timing_and_flush_note_off() {
+    let arp_kind = NodeKind::MidiArpeggiator {
+        rate: 4.0,
+        mode: 0.0,
+    };
+    let port_for = |param_id: u32| -> usize {
+        arp_kind.signal_input_count()
+            + arp_kind
+                .parameter_port_ids()
+                .iter()
+                .position(|&id| id == param_id)
+                .expect("midi-arpeggiator parameter port")
+    };
+    let gate_port = port_for(3);
+    let tempo_port = port_for(7);
+    let enabled_port = port_for(9);
+
+    let graph = GraphDescription {
+        nodes: vec![
+            node(1, NodeKind::MidiInput),
+            node(2, arp_kind),
+            node(3, NodeKind::MidiOutput),
+            node(10, NodeKind::ControlValue { value: 240.0 }), // tempo CV
+            node(11, NodeKind::ControlValue { value: 0.5 }),   // gate CV
+            node(12, NodeKind::ControlValue { value: 1.0 }),   // enabled CV
+            node(4, NodeKind::Output),
+        ],
+        connections: vec![
+            edge(1, 2, 0),
+            edge(2, 3, 0),
+            edge(10, 2, tempo_port),
+            edge(11, 2, gate_port),
+            edge(12, 2, enabled_port),
+        ],
+    };
+
+    let block = 128;
+    let mut plan = graph.compile(48_000.0, block).unwrap();
+    // Tempo-synced 1/16 steps (`sync=1`, `division=4` -> 0.25 beats per step).
+    // At 240 BPM (0.25s/beat), a 1/16 step is 0.0625s = 3,000 samples (vs 6,000 at default 120 BPM).
+    assert!(plan.set_parameter(2, 5, 1.0));
+    assert!(plan.set_parameter(2, 6, 4.0));
+
+    let silence = vec![0.0; block];
+    let mut left = vec![0.0; block];
+    let mut right = vec![0.0; block];
+    let mut note_ons = Vec::new();
+    let mut note_offs = Vec::new();
+    let mut last_seq = 0u32;
+
+    // Hold C4 + E4 at sample 0, render 12,800 samples so CV-driven 240 BPM produces multiple steps.
+    for start in (0..12_800).step_by(block) {
+        let mut events = Vec::new();
+        if start == 0 {
+            events.push(TimedEvent {
+                offset: 0,
+                node: 1,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+            });
+            events.push(TimedEvent {
+                offset: 0,
+                node: 1,
+                kind: EventKind::NoteOn {
+                    channel: 0,
+                    note: 64,
+                    velocity: 100,
+                },
+            });
+        }
+        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &events)
+            .unwrap();
+        for idx in 0..plan.midi_trace_count() {
+            let entry = plan.midi_trace_entry(idx).unwrap();
+            if entry.sequence > last_seq {
+                last_seq = entry.sequence;
+                match entry.kind {
+                    EventKind::NoteOn { note, .. } => note_ons.push((start + entry.offset, note)),
+                    EventKind::NoteOff { note, .. } => note_offs.push((start + entry.offset, note)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let arp_idx = plan.find_node(2).expect("midi-arpeggiator node");
+    assert!(
+        (plan.nodes[arp_idx].kernel.target_parameter(7).unwrap() - 240.0).abs() < 1e-3,
+        "CV-wired tempo must update MidiArpeggiator tempo parameter (got {:?})",
+        plan.nodes[arp_idx].kernel.target_parameter(7)
+    );
+    assert!(
+        (plan.nodes[arp_idx].kernel.target_parameter(3).unwrap() - 0.5).abs() < 1e-3,
+        "CV-wired gate must update MidiArpeggiator gate parameter (got {:?})",
+        plan.nodes[arp_idx].kernel.target_parameter(3)
+    );
+    assert!(
+        note_ons.len() >= 3 && !note_offs.is_empty(),
+        "expected >= 3 arpeggiated NoteOn and >= 1 NoteOff at 240 BPM, got ons={note_ons:?} offs={note_offs:?}"
+    );
+    let step_delta = note_ons[1].0 - note_ons[0].0;
+    assert!(
+        (2800..=3200).contains(&step_delta),
+        "CV-driven 240 BPM 1/16 step must be ~3000 samples (got {step_delta}, note_ons={note_ons:?})"
+    );
+    let gate_delta = note_offs[0].0.saturating_sub(note_ons[0].0);
+    assert!(
+        (1350..=1650).contains(&gate_delta),
+        "CV-driven 0.5 gate at 3000-sample step must be ~1500 samples (got {gate_delta})"
+    );
+
+    // Now drop `enabled` CV to 0.0 mid-note (when a lane is active) and confirm NoteOff flushes cleanly.
+    // Advance until right after a NoteOn so an active lane is definitely open.
+    let mut open_note: Option<u8> = None;
+    for _ in (12_800..20_000).step_by(block) {
+        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &[])
+            .unwrap();
+        for idx in 0..plan.midi_trace_count() {
+            let entry = plan.midi_trace_entry(idx).unwrap();
+            if entry.sequence > last_seq {
+                last_seq = entry.sequence;
+                match entry.kind {
+                    EventKind::NoteOn { note, .. } => open_note = Some(note),
+                    EventKind::NoteOff { note, .. } if open_note == Some(note) => open_note = None,
+                    _ => {}
+                }
+            }
+        }
+        if open_note.is_some() {
+            break;
+        }
+    }
+    let expected_off = open_note.expect("expected an active arpeggiated note before CV disable");
+
+    assert!(plan.set_parameter(12, 0, 0.0));
+    let mut flushed = false;
+    for _ in 0..4 {
+        plan.process_with_events([&silence, &silence], [&mut left, &mut right], &[])
+            .unwrap();
+        for idx in 0..plan.midi_trace_count() {
+            let entry = plan.midi_trace_entry(idx).unwrap();
+            if entry.sequence > last_seq {
+                last_seq = entry.sequence;
+                if matches!(entry.kind, EventKind::NoteOff { note, .. } if note == expected_off) {
+                    flushed = true;
+                }
+            }
+        }
+    }
+    assert!(
+        flushed,
+        "dropping enabled CV to 0.0 must flush NoteOff for sounding note {expected_off}"
+    );
+}

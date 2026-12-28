@@ -154,6 +154,11 @@ pub struct MidiArpeggiator {
     last_ext_trigger_frame: Option<u64>,
     last_ext_interval_frames: f64,
     last_step_norm: f32,
+
+    // Deferred MIDI events from CV / ModMatrix / offset parameter updates (zero-alloc).
+    last_known_frame: u64,
+    pending_param_events: [EventKind; ARP_MAX_OUTPUT_EVENTS],
+    pending_param_count: usize,
 }
 
 impl MidiArpeggiator {
@@ -199,6 +204,9 @@ impl MidiArpeggiator {
             last_ext_trigger_frame: None,
             last_ext_interval_frames: 0.0,
             last_step_norm: 0.0,
+            last_known_frame: 0,
+            pending_param_events: [EventKind::AllNotesOff; ARP_MAX_OUTPUT_EVENTS],
+            pending_param_count: 0,
         }
     }
 
@@ -227,6 +235,34 @@ impl MidiArpeggiator {
         self.last_ext_trigger_frame = None;
         self.last_ext_interval_frames = 0.0;
         self.last_step_norm = 0.0;
+        self.pending_param_count = 0;
+    }
+
+    #[inline]
+    pub const fn param_may_emit_midi(id: u32) -> bool {
+        matches!(id, PARAM_HOLD | PARAM_ENABLED)
+    }
+
+    #[inline]
+    pub fn set_frame_hint(&mut self, now: u64) {
+        self.last_known_frame = now;
+    }
+
+    /// Update a parameter without an immediate MIDI output buffer (used by CV wires,
+    /// ModMatrix routes, and parameter offsets). Any resulting note-off events are queued
+    /// inline with zero allocation and flushed on the next `process_control_span` or `fire_due`.
+    pub fn set_parameter_deferred(&mut self, id: u32, value: f32) -> bool {
+        let mut out = [EventKind::AllNotesOff; ARP_MAX_OUTPUT_EVENTS];
+        let Some(count) = self.set_parameter(id, value, self.last_known_frame, &mut out) else {
+            return false;
+        };
+        for &ev in &out[..count] {
+            if self.pending_param_count < self.pending_param_events.len() {
+                self.pending_param_events[self.pending_param_count] = ev;
+                self.pending_param_count += 1;
+            }
+        }
+        true
     }
 
     #[inline]
@@ -252,6 +288,7 @@ impl MidiArpeggiator {
     /// Update tempo and (when `sync == HostGrid` and DAW is playing) lock step timing
     /// directly to `transport.ppq_position` at `now`.
     pub fn apply_host_transport_at(&mut self, transport: manifold_node::TransportState, now: u64) {
+        self.last_known_frame = now;
         self.apply_host_transport(transport);
         let playing = transport.valid && transport.playing && transport.ppq_position.is_finite();
         if !playing {
@@ -333,6 +370,7 @@ impl MidiArpeggiator {
         now: u64,
         out: &mut [EventKind],
     ) -> Option<usize> {
+        self.last_known_frame = now;
         if !value.is_finite() {
             return None;
         }
@@ -421,6 +459,7 @@ impl MidiArpeggiator {
     }
 
     pub fn handle(&mut self, event: EventKind, now: u64, out: &mut [EventKind]) -> usize {
+        self.last_known_frame = now;
         if matches!(event, EventKind::Panic) {
             self.pressed.fill(Note::default());
             self.latched.fill(Note::default());
@@ -541,6 +580,9 @@ impl MidiArpeggiator {
     }
 
     pub fn next_deadline(&self) -> Option<u64> {
+        if self.pending_param_count > 0 {
+            return Some(self.last_known_frame);
+        }
         if !self.enabled {
             return None;
         }
@@ -683,11 +725,21 @@ impl MidiArpeggiator {
         step_out: &mut [f32],
         midi_out: &mut [(usize, usize, EventKind)],
     ) -> usize {
+        self.last_known_frame = span_start;
         self.ext_trigger_connected = trigger.is_some();
         self.ext_select_connected = select.is_some();
         let ext_clock = self.external_clock_active();
         let base_period = self.base_step_frames();
         let mut midi_count = 0usize;
+        if self.pending_param_count > 0 {
+            for &ev in &self.pending_param_events[..self.pending_param_count] {
+                if midi_count < midi_out.len() {
+                    midi_out[midi_count] = (0, 0, ev);
+                    midi_count += 1;
+                }
+            }
+            self.pending_param_count = 0;
+        }
 
         for frame in 0..frames {
             if let Some(sel_buf) = select {
@@ -738,14 +790,25 @@ impl MidiArpeggiator {
                 0.0
             };
         }
+        self.last_known_frame = span_start.saturating_add(frames as u64);
         midi_count
     }
 
     pub fn fire_due(&mut self, now: u64, out: &mut [EventKind]) -> usize {
-        if !self.enabled {
-            return 0;
-        }
+        self.last_known_frame = now;
         let mut count = 0;
+        if self.pending_param_count > 0 {
+            for &ev in &self.pending_param_events[..self.pending_param_count] {
+                if count < out.len() {
+                    out[count] = ev;
+                    count += 1;
+                }
+            }
+            self.pending_param_count = 0;
+        }
+        if !self.enabled {
+            return count;
+        }
         for lane in &mut self.lanes {
             if lane.active && lane.close_at <= now {
                 if count < out.len() {

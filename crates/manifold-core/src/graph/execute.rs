@@ -375,6 +375,9 @@ unsafe fn process_node_span<'a, 'b, 'c, 'd>(
                 }
             }
         }
+        if let Kernel::MidiArpeggiator(arp) = &mut current.kernel {
+            arp.set_frame_hint(span.span_frame);
+        }
         if !matches!(current.kernel, Kernel::FeedbackZone(_)) {
             for slot in 0..current.modulated.len() {
                 let port_index = current.modulated[slot];
@@ -3522,6 +3525,13 @@ impl ExecutionPlan {
                     }
                 }
                 if !has_nonzero_offset {
+                    let record_trace =
+                        matches!(self.nodes[index].kernel, Kernel::MidiArpeggiator(_));
+                    if record_trace {
+                        for &(_port, _offset, ev) in &midi_out.events[..count] {
+                            self.push_midi_trace(index, ev, true, midi_offset);
+                        }
+                    }
                     self.midi_stack.clear();
                     for &(port, _offset, ev) in midi_out.events[..count].iter().rev() {
                         self.push_midi_children(index, port, &[ev]);
@@ -3618,6 +3628,11 @@ impl ExecutionPlan {
                         let batch_start = ev_idx;
                         while ev_idx < count && events[ev_idx].1 == ev_at {
                             ev_idx += 1;
+                        }
+                        if matches!(self.nodes[index].kernel, Kernel::MidiArpeggiator(_)) {
+                            for &(_port, _offset, ev) in &events[batch_start..ev_idx] {
+                                self.push_midi_trace(index, ev, true, midi_offset + ev_at);
+                            }
                         }
                         self.midi_stack.clear();
                         for &(port, _offset, ev) in events[batch_start..ev_idx].iter().rev() {

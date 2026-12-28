@@ -663,7 +663,12 @@ impl ParallelDag {
             (matches!(node.kernel, Kernel::Custom { .. })
                 && node.output_signals.contains(&SignalKind::Midi))
                 || (matches!(node.kernel, Kernel::MidiArpeggiator(_))
-                    && node.sources.get(1).is_some_and(Option::is_some))
+                    && (node.sources.get(1).is_some_and(Option::is_some)
+                        || node.modulated.iter().any(|&slot| {
+                            crate::midi_arpeggiator::MidiArpeggiator::param_may_emit_midi(
+                                node.parameter_ports[slot].0,
+                            )
+                        })))
         });
         let custom_count = nodes
             .iter()
