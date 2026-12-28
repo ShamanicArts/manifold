@@ -110,24 +110,42 @@ export interface KnobDrawState {
   readonly element: HTMLElement;
 }
 
-/** Canvas draw callback registered via `registerControlStyle`. */
+/** Canvas draw callback registered via `registerControlStyle` (lazy Canvas2D fallback). */
 export type ControlStyleDrawFn<State = Record<string, unknown>> = (
   ctx: CanvasRenderingContext2D,
   state: State,
 ) => void;
 
-/** Register a custom draw function for a control kind (e.g. `'knob'`) and variant name. */
+/** Mounted instance returned by an SVG/DOM control skin descriptor. */
+export interface SvgControlSkinInstance<State = Record<string, unknown>> {
+  update(state: State): void;
+  destroy?(): void;
+}
+
+/** Programmatic SVG/DOM control skin descriptor (recommended zero-canvas extension point). */
+export interface SvgControlSkin<State = Record<string, unknown>> {
+  readonly renderMode: 'svg';
+  mount(host: HTMLElement, initialState: State): SvgControlSkinInstance<State>;
+}
+
+/** Register an SVG/DOM skin descriptor (recommended) or legacy Canvas2D draw function. */
 export function registerControlStyle<State = KnobDrawState>(
   kind: string,
   name: string,
-  drawFn: ControlStyleDrawFn<State>,
+  drawOrSkin: ControlStyleDrawFn<State> | SvgControlSkin<State>,
 ): () => void;
 
-/** Retrieve a registered control style draw function, or `null` when unknown. */
+/** Retrieve a registered SVG/DOM control skin descriptor, or `null` when unknown. */
+export function getSvgControlStyle<State = KnobDrawState>(
+  kind: string,
+  name: string,
+): SvgControlSkin<State> | null;
+
+/** Retrieve a registered control style draw function or SVG skin, or `null` when unknown. */
 export function getControlStyle<State = KnobDrawState>(
   kind: string,
   name: string,
-): ControlStyleDrawFn<State> | null;
+): ControlStyleDrawFn<State> | SvgControlSkin<State> | null;
 
 /** List all registered style variant names for a control kind. */
 export function listControlStyles(kind: string): string[];

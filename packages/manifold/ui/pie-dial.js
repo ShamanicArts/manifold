@@ -5,37 +5,40 @@
 // Zero hardcoded hex colours: all chrome resolves through Manifold ThemeTokens and `--mf-*` CSS tokens.
 
 import { attachContextMenu } from './context-menu.js';
-import { resolveModColour } from './modulation-visuals.js';
+import { ensureDomControlStyles, svgArcPathRad, svgEl, svgWedgePathRad } from './dom-primitives.js';
+import { resolveCssModColour } from './modulation-visuals.js';
 import { enableTouchSurface } from './touch-drag.js';
-import { finishMount, observeResize, onThemeChange, resolveTheme } from './theme.js';
+import { finishMount, onThemeChange } from './theme.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const TWO_PI = Math.PI * 2;
 const TOP_ANGLE = -Math.PI * 0.5;
-
-function readCssToken(element, tokenName) {
-  if (!tokenName || typeof tokenName !== 'string') return '';
-  if (element && typeof globalThis.getComputedStyle === 'function') {
-    try {
-      const computed = globalThis.getComputedStyle(element)?.getPropertyValue?.(tokenName)?.trim();
-      if (computed) return computed;
-    } catch {}
-  }
-  let cur = element ?? null;
-  while (cur) {
-    const val = cur.style?.getPropertyValue?.(tokenName)?.trim();
-    if (val) return val;
-    cur = cur.parentElement ?? null;
-  }
-  return globalThis.document?.documentElement?.style?.getPropertyValue?.(tokenName)?.trim() || '';
-}
+const CENTER = 12;
+const PIE_RADIUS = 8.3;
 
 function getDocument(node) {
   return node?.ownerDocument ?? globalThis.document ?? null;
 }
 
-function getWindow(doc) {
-  return doc?.defaultView ?? globalThis.window ?? globalThis;
+function setAttr(el, name, value) {
+  if (!el) return;
+  if (value === null || value === undefined) {
+    if (el.hasAttribute?.(name)) el.removeAttribute?.(name);
+    return;
+  }
+  const next = String(value);
+  if (el.getAttribute?.(name) !== next) el.setAttribute(name, next);
+}
+
+function setHidden(el, hidden) {
+  if (!el) return;
+  setAttr(el, 'display', hidden ? 'none' : null);
+  if (hidden) {
+    if (el.style) el.style.display = 'none';
+  } else if (el.style) {
+    el.style.removeProperty?.('display');
+    el.style.display = '';
+  }
 }
 
 /**
@@ -43,7 +46,6 @@ function getWindow(doc) {
  */
 export function mountPieDial(element, spec = {}) {
   const fixedSize = Number(spec.size) > 0 ? Math.max(12, Math.round(Number(spec.size))) : null;
-  const fallbackSize = fixedSize ?? 22;
   const min = Number.isFinite(spec.min) ? Number(spec.min) : -1;
   const max = Number.isFinite(spec.max) ? Number(spec.max) : 1;
   const defaultValue = clamp(Number(spec.defaultValue ?? 0), min, max);
@@ -69,7 +71,7 @@ export function mountPieDial(element, spec = {}) {
   const onHoverEnd = typeof spec.onHoverEnd === 'function' ? spec.onHoverEnd : null;
 
   const doc = getDocument(element);
-  const win = getWindow(doc);
+  ensureDomControlStyles(doc);
 
   element.classList?.add?.('mf-pie-dial');
   if (fixedSize !== null) {
@@ -84,147 +86,162 @@ export function mountPieDial(element, spec = {}) {
   element.setAttribute('aria-valuenow', value.toFixed(3));
   if (spec.ariaLabel) element.setAttribute('aria-label', String(spec.ariaLabel));
 
-  const canvas = doc.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = fixedSize !== null ? `${fixedSize}px` : '100%';
-  canvas.style.height = fixedSize !== null ? `${fixedSize}px` : '100%';
-  enableTouchSurface(canvas);
-  element.replaceChildren(canvas);
+  const svg = svgEl(
+    'svg',
+    {
+      class: 'mf-pie-dial-svg',
+      viewBox: '0 0 24 24',
+      'data-mf-dial': 'true',
+      'aria-hidden': 'true',
+    },
+    doc,
+  );
 
-  function resolveSize() {
-    if (fixedSize !== null) return fixedSize;
-    const cw = Number(element.clientWidth) || 0;
-    const ch = Number(element.clientHeight) || 0;
-    const measured = cw > 0 && ch > 0 ? Math.min(cw, ch) : cw || ch || fallbackSize;
-    return Math.max(12, Math.round(measured));
-  }
+  const halo = svgEl(
+    'circle',
+    {
+      class: 'mf-pie-dial-halo',
+      cx: CENTER,
+      cy: CENTER,
+      r: 10.8,
+      fill: 'none',
+      stroke: 'var(--mf-accent)',
+      'stroke-width': 1.3,
+      display: 'none',
+    },
+    doc,
+  );
+  const well = svgEl(
+    'circle',
+    {
+      class: 'mf-pie-dial-well',
+      cx: CENTER,
+      cy: CENTER,
+      r: 9.5,
+      fill: 'var(--mf-surface-well)',
+      stroke: 'var(--mf-border-strong)',
+      'stroke-width': 1,
+    },
+    doc,
+  );
+  const wedge = svgEl(
+    'path',
+    {
+      class: 'mf-pie-dial-wedge',
+      d: '',
+      fill: resolveCssModColour(colour, '--mf-mod'),
+      display: 'none',
+    },
+    doc,
+  );
+  const stereoGroup = svgEl('g', { class: 'mf-pie-dial-stereo', display: 'none' }, doc);
+  const stereoArc = svgEl(
+    'path',
+    {
+      class: 'mf-pie-dial-stereo-arc',
+      d: svgArcPathRad(CENTER, CENTER, PIE_RADIUS * 0.5, TOP_ANGLE, TOP_ANGLE + Math.PI),
+      fill: 'none',
+      stroke: 'var(--mf-surface-well)',
+      'stroke-width': 1.2,
+    },
+    doc,
+  );
+  const stereoDot = svgEl(
+    'circle',
+    {
+      class: 'mf-pie-dial-stereo-dot',
+      cx: CENTER,
+      cy: CENTER,
+      r: 1.3,
+      fill: 'var(--mf-surface-well)',
+    },
+    doc,
+  );
+  stereoGroup.append(stereoArc, stereoDot);
+  const slash = svgEl(
+    'line',
+    {
+      class: 'mf-pie-dial-slash',
+      x1: CENTER - PIE_RADIUS * 0.72,
+      y1: CENTER + PIE_RADIUS * 0.72,
+      x2: CENTER + PIE_RADIUS * 0.72,
+      y2: CENTER - PIE_RADIUS * 0.72,
+      stroke: resolveCssModColour(null, '--mf-err'),
+      'stroke-width': 1.5,
+      'stroke-linecap': 'round',
+      opacity: 0.9,
+      display: 'none',
+    },
+    doc,
+  );
+  const highlight = svgEl(
+    'circle',
+    {
+      class: 'mf-pie-dial-highlight',
+      cx: CENTER,
+      cy: CENTER,
+      r: 10.3,
+      fill: 'none',
+      stroke: 'var(--mf-well-text, var(--mf-text))',
+      'stroke-width': 1.5,
+      display: 'none',
+    },
+    doc,
+  );
+  svg.append(halo, well, wedge, stereoGroup, slash, highlight);
+  element.replaceChildren(svg);
 
   function paint() {
     if (disposed) return;
-    const size = resolveSize();
-    const dpr = Math.min(Number(win?.devicePixelRatio) || 1, 3);
-    const pw = Math.max(1, Math.round(size * dpr));
-    if (canvas.width !== pw || canvas.height !== pw) {
-      canvas.width = pw;
-      canvas.height = pw;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size, size);
+    const wedgeColour = resolveCssModColour(colour, '--mf-mod');
+    const resolvedAux = auxColour ? resolveCssModColour(auxColour, '--mf-accent') : null;
 
-    const theme = resolveTheme(element);
-    const wellBg = readCssToken(element, '--mf-surface-well') || theme.surfaces.well;
-    const borderIdle = readCssToken(element, '--mf-border-strong') || theme.surfaces.borderStrong;
-    const inkText = readCssToken(element, '--mf-well-text') || theme.ink.wellText || theme.ink.text;
-    const errColour = resolveModColour(element, theme, null, '--mf-err');
-    const wedgeColour = resolveModColour(element, theme, colour, '--mf-mod');
-    const resolvedAux = auxColour
-      ? resolveModColour(element, theme, auxColour, '--mf-accent')
-      : null;
-
-    const cx = size * 0.5;
-    const cy = size * 0.5;
-    const outerR = size * 0.5 - 1.5;
-
-    // Outer drop-target or aux-modulation halo ring
-    if (dropHighlight || resolvedAux) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, outerR + 0.5, 0, TWO_PI);
-      ctx.strokeStyle = dropHighlight ? inkText : resolvedAux;
-      ctx.lineWidth = dropHighlight ? 2 : 1.3;
-      if (!dropHighlight) ctx.setLineDash([2.5, 2]);
-      ctx.stroke();
-      ctx.restore();
+    // Aux / drop-target outer halo ring.
+    const haloVisible = Boolean(dropHighlight || resolvedAux);
+    setHidden(halo, !haloVisible);
+    if (haloVisible) {
+      setAttr(halo, 'stroke', dropHighlight ? 'var(--mf-well-text, var(--mf-text))' : resolvedAux);
+      setAttr(halo, 'stroke-width', dropHighlight ? 2 : 1.3);
+      setAttr(halo, 'stroke-dasharray', dropHighlight ? null : '2.5 2');
     }
 
-    // Recessed circular well
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, outerR - 0.5, 0, TWO_PI);
-    ctx.fillStyle = wellBg;
-    ctx.fill();
-
-    // Filled circular pie wedge
+    // Filled circular pie wedge from 12 o'clock, scaled by value magnitude.
     const span = Math.max(1e-6, Math.max(Math.abs(min), Math.abs(max)));
     const mag = clamp(Math.abs(value) / span, 0, 1);
-    const pieR = Math.max(2, outerR - 2.2);
     if (mag > 0.005) {
-      ctx.save();
-      ctx.globalAlpha = bypassed ? 0.24 : dragging || hovered ? 0.96 : 0.84;
-      ctx.fillStyle = wedgeColour;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
+      let path = '';
       if (bipolar) {
         const half = mag * Math.PI;
-        ctx.arc(cx, cy, pieR, TOP_ANGLE - half, TOP_ANGLE + half, false);
+        path = svgWedgePathRad(CENTER, CENTER, PIE_RADIUS, TOP_ANGLE - half, TOP_ANGLE + half);
       } else if (value >= 0) {
-        ctx.arc(cx, cy, pieR, TOP_ANGLE, TOP_ANGLE + mag * TWO_PI, false);
+        path = svgWedgePathRad(CENTER, CENTER, PIE_RADIUS, TOP_ANGLE, TOP_ANGLE + mag * TWO_PI);
       } else {
-        ctx.arc(cx, cy, pieR, TOP_ANGLE, TOP_ANGLE - mag * TWO_PI, true);
+        path = svgWedgePathRad(CENTER, CENTER, PIE_RADIUS, TOP_ANGLE, TOP_ANGLE - mag * TWO_PI);
       }
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
+      setHidden(wedge, !path);
+      setAttr(wedge, 'd', path);
+      setAttr(wedge, 'fill', wedgeColour);
+      setAttr(wedge, 'opacity', bypassed ? 0.24 : dragging || hovered ? 0.96 : 0.84);
+    } else {
+      setHidden(wedge, true);
+      setAttr(wedge, 'd', '');
     }
 
-    // Optional stereo L/R split hairline
-    if (stereo && !bypassed) {
-      ctx.save();
-      ctx.strokeStyle = wellBg;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - pieR);
-      ctx.lineTo(cx, cy + pieR);
-      ctx.stroke();
-      ctx.restore();
+    // Stereo split inner arc/dot indicator.
+    setHidden(stereoGroup, !stereo);
+    if (stereo) {
+      setAttr(stereoArc, 'stroke', 'var(--mf-surface-well)');
+      setAttr(stereoDot, 'fill', 'var(--mf-surface-well)');
     }
 
-    // 12-o'clock reference tick
-    ctx.save();
-    ctx.strokeStyle = inkText;
-    ctx.globalAlpha = bipolar ? 0.95 : 0.55;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - pieR - 0.5);
-    ctx.lineTo(cx, cy - pieR * 0.45);
-    ctx.stroke();
-    ctx.restore();
-
-    // Center hub dot
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.max(1.4, size * 0.09), 0, TWO_PI);
-    ctx.fillStyle = bypassed ? borderIdle : inkText;
-    ctx.globalAlpha = bypassed ? 0.85 : dragging || hovered ? 1 : 0.9;
-    ctx.fill();
-    ctx.restore();
-
-    // Bypassed diagonal slash
+    // Bypassed diagonal slash.
+    setHidden(slash, !bypassed);
     if (bypassed) {
-      ctx.save();
-      const d = pieR * 0.72;
-      ctx.strokeStyle = errColour;
-      ctx.globalAlpha = 0.9;
-      ctx.lineWidth = 1.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cx - d, cy + d);
-      ctx.lineTo(cx + d, cy - d);
-      ctx.stroke();
-      ctx.restore();
+      setAttr(slash, 'stroke', resolveCssModColour(null, '--mf-err'));
     }
 
-    // Outer rim
-    ctx.beginPath();
-    ctx.arc(cx, cy, outerR - 0.5, 0, TWO_PI);
-    ctx.strokeStyle =
-      dragging || selected || dropHighlight ? inkText : bypassed ? borderIdle : wedgeColour;
-    ctx.globalAlpha = dragging || hovered || selected || dropHighlight ? 1 : bypassed ? 0.55 : 0.75;
-    ctx.lineWidth = dragging || hovered || selected ? 1.5 : 1.1;
-    ctx.stroke();
-    ctx.restore();
+    // Center selection / hover highlight ring.
+    setHidden(highlight, !(selected || hovered || dragging));
   }
 
   function setValue(next, emit = false, meta = {}) {
@@ -366,7 +383,6 @@ export function mountPieDial(element, spec = {}) {
     detachCtx = attachContextMenu(element, spec.contextMenu);
   }
 
-  const stopResize = observeResize(element, paint);
   const unsubTheme = onThemeChange(paint);
   let initRafId = null;
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -427,7 +443,6 @@ export function mountPieDial(element, spec = {}) {
           globalThis.cancelAnimationFrame(initRafId);
           initRafId = null;
         }
-        stopResize();
         unsubTheme();
         detachCtx?.();
         detachCtx = null;

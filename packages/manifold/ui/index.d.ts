@@ -54,6 +54,7 @@ export type {
 export {
   KNOB_SIZES,
   registerControlStyle,
+  getSvgControlStyle,
   getControlStyle,
   listControlStyles,
 } from './control-styles.js';

@@ -464,17 +464,26 @@ test('PC-016: attachContextMenu, mountKnob, and mountFader capture right-click o
         };
       },
     });
-    // Right-click fires on the nested <canvas> inside the knob container.
-    const knobCanvas = knobEl.children[0];
-    assert.equal(knobCanvas.tagName, 'CANVAS');
+    // Right-click fires on the nested SVG dial inside the knob container and bubbles to root.
+    const findDial = (node) => {
+      for (const c of node.children ?? []) {
+        if (c.getAttribute?.('data-mf-dial') === 'true' || c.tagName === 'SVG') return c;
+        const found = findDial(c);
+        if (found) return found;
+      }
+      return null;
+    };
+    const knobDial = findDial(knobEl) ?? knobEl.children[0];
+    assert.ok(knobDial, 'knob must render an inner dial element');
+    assert.notEqual(knobDial.tagName, 'CANVAS', 'built-in knob must not allocate a <canvas>');
     const ev1 = { type: 'contextmenu', clientX: 60, clientY: 80 };
-    knobCanvas.dispatchEvent(ev1);
+    knobDial.dispatchEvent(ev1);
     assert.equal(knobMenuOpens, 1);
     assert.equal(ev1.defaultPrevented, true);
     closeContextMenu(env.doc);
 
     knob.destroy();
-    knobCanvas.dispatchEvent({ type: 'contextmenu', clientX: 60, clientY: 80 });
+    knobDial.dispatchEvent({ type: 'contextmenu', clientX: 60, clientY: 80 });
     assert.equal(knobMenuOpens, 1, 'destroy() must detach knob contextMenu listener');
 
     // mountFader also supports onContextMenu returning a spec.

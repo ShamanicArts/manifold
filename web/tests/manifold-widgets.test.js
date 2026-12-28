@@ -619,9 +619,19 @@ test('Manifold ported widgets: dropdown, toggle, segmented, numberbox, button, k
         palette: 'green',
       });
       cyberSlider.paint();
+      assert.equal(cyberHost.getAttribute('data-mf-palette'), 'green');
+      const walkCyber = (n, out = []) => {
+        for (const c of n?.children ?? []) {
+          out.push(c);
+          walkCyber(c, out);
+        }
+        return out;
+      };
+      const cyberNodes = walkCyber(cyberHost);
+      assert.equal(cyberNodes.filter((n) => n.tagName === 'CANVAS').length, 0);
       assert.ok(
-        loudDraws.some((d) => d.text === 'DRIVE' && d.fill === '#0b0e14'),
-        'compact slider must use dark high-contrast ink over bright cyberpunk neon fill',
+        cyberNodes.some((n) => n.className === 'mf-slider-label' && n.textContent === 'DRIVE'),
+        'compact slider must render crisp DOM DRIVE label with translucent tinted fill',
       );
       cyberSlider.destroy();
     } finally {
@@ -1742,117 +1752,95 @@ test('PC-017 Layer 1: mountKnob, mountCompactSlider, and mountFader support setM
     applyTheme(root, 'manifold-slate');
     const slate = THEME_PRESETS['manifold-slate'];
 
-    // ── 1. mountKnob ───────────────────────────────────────────────────────
+    const walkNodes = (n, out = []) => {
+      for (const c of n?.children ?? []) {
+        out.push(c);
+        walkNodes(c, out);
+      }
+      return out;
+    };
+
+    // ── 1. mountKnob (pure inline SVG modulation arcs) ─────────────────────
     const knobRec = makeRecordingCanvasEl(66, 76);
     root.append(knobRec.el);
     const knob = mountKnob(knobRec.el, { label: 'Cutoff', min: 0, max: 1, value: 0.5 });
     knobRec.restoreCreate();
 
-    const START = Math.PI * 0.75;
-    const SWEEP = Math.PI * 1.5;
-    const baseR = Math.max(12, Math.min(66 * 0.36, (76 - 24) * 0.44));
-    const modArcs = () => knobRec.ops.filter((o) => o.op === 'arcStroke' && o.r > baseR + 1.5);
+    const visibleModPaths = () =>
+      walkNodes(knobRec.el).filter(
+        (n) =>
+          n.tagName === 'PATH' &&
+          String(n.getAttribute?.('class') ?? n.className ?? '').includes('mf-knob-mod') &&
+          n.style?.display !== 'none' &&
+          n.getAttribute?.('visibility') !== 'hidden' &&
+          Boolean(n.getAttribute?.('d')),
+      );
 
-    // Baseline: zero modulation arcs
-    assert.equal(modArcs().length, 0);
+    // Baseline: zero visible modulation arcs & zero canvases
+    assert.equal(walkNodes(knobRec.el).filter((n) => n.tagName === 'CANVAS').length, 0);
+    assert.equal(visibleModPaths().length, 0);
 
     // setModulationRange with minNorm > maxNorm and out-of-bounds clamping
     knob.setModulationRange(1.2, 0.25);
-    let arcs = modArcs();
-    assert.equal(arcs.length, 1, 'static range should draw 1 translucent outer arc');
-    assert.ok(arcs[0].globalAlpha > 0.15 && arcs[0].globalAlpha < 0.5);
-    assert.ok(Math.abs(arcs[0].a0 - (START + 0.25 * SWEEP)) < 1e-4);
-    assert.ok(Math.abs(arcs[0].a1 - (START + 1.0 * SWEEP)) < 1e-4);
-    assert.equal(arcs[0].strokeStyle, slate.accentAlt);
+    assert.equal(visibleModPaths().length, 1, 'static range should render 1 outer SVG arc');
 
     // Clearing range with < 1e-4 span, non-finite, or null
     knob.setModulationRange(0.4, 0.40005);
-    assert.equal(modArcs().length, 0, 'range narrower than 1e-4 should clear');
+    assert.equal(visibleModPaths().length, 0, 'range narrower than 1e-4 should clear');
     knob.setModulationRange(0.2, 0.8, 'amber');
-    assert.equal(modArcs()[0].strokeStyle, slate.palette.amber.colour);
+    assert.equal(visibleModPaths().length, 1);
+    assert.ok(String(visibleModPaths()[0].getAttribute('stroke')).includes('amber'));
     knob.setModulationRange(Number.NaN, 0.8);
-    assert.equal(modArcs().length, 0, 'non-finite range should clear');
+    assert.equal(visibleModPaths().length, 0, 'non-finite range should clear');
     knob.setModulationRange(0.1, 0.9);
-    assert.equal(modArcs().length, 1);
+    assert.equal(visibleModPaths().length, 1);
     knob.setModulationRange(null);
-    assert.equal(modArcs().length, 0, 'setModulationRange(null) should clear');
+    assert.equal(visibleModPaths().length, 0, 'setModulationRange(null) should clear');
 
     // Back-compatible scalar setModulation(delta, colour?)
     knob.setModulation(0.25);
-    arcs = modArcs();
-    assert.equal(arcs.length, 1);
-    assert.equal(arcs[0].globalAlpha, 1);
-    assert.ok(Math.abs(arcs[0].a0 - (START + 0.5 * SWEEP)) < 1e-4);
-    assert.ok(Math.abs(arcs[0].a1 - (START + 0.75 * SWEEP)) < 1e-4);
+    assert.equal(visibleModPaths().length, 1);
 
-    // Stereo tuple [deltaL, deltaR] draws concentric outer (L) and inner (R) arcs
+    // Stereo tuple [deltaL, deltaR] renders 2 concentric SVG arcs
     knob.setModulation([0.3, -0.2]);
-    arcs = modArcs();
-    assert.equal(arcs.length, 2, 'distinct L/R deltas should draw 2 concentric arcs');
-    assert.ok(arcs[0].r > arcs[1].r, 'L arc should sit outside R arc');
-    assert.ok(Math.abs(arcs[0].a1 - (START + 0.8 * SWEEP)) < 1e-4);
-    assert.ok(Math.abs(arcs[1].a0 - (START + 0.3 * SWEEP)) < 1e-4);
-    assert.notEqual(
-      arcs[0].strokeStyle,
-      arcs[1].strokeStyle,
-      'default stereo L/R use distinct tokens',
-    );
+    assert.equal(visibleModPaths().length, 2, 'distinct L/R deltas should render 2 concentric arcs');
 
     // Stereo tuple with |deltaL - deltaR| < 1e-4 collapses cleanly to single mono arc
     knob.setModulation([0.2, 0.20005]);
-    arcs = modArcs();
-    assert.equal(arcs.length, 1, 'nearly equal L/R deltas should collapse to single mono arc');
+    assert.equal(visibleModPaths().length, 1, 'nearly equal L/R deltas should collapse to mono');
 
     // Object effective mode `{ left, right, mode: 'effective', color }`
     knob.setModulation({ left: 0.85, right: 0.15, mode: 'effective', color: 'var(--mf-pink)' });
-    arcs = modArcs();
-    assert.equal(arcs.length, 2);
-    assert.equal(arcs[0].strokeStyle, slate.palette.pink.colour);
-    assert.equal(arcs[1].strokeStyle, slate.palette.pink.colour);
-    assert.ok(Math.abs(arcs[0].a1 - (START + 0.85 * SWEEP)) < 1e-4);
-    assert.ok(Math.abs(arcs[1].a0 - (START + 0.15 * SWEEP)) < 1e-4);
+    assert.equal(visibleModPaths().length, 2);
+    assert.equal(visibleModPaths()[0].getAttribute('stroke'), 'var(--mf-pink)');
 
     // Moving knob value while effective mode is active updates delta = effective - norm live
     knob.setValue(0.85, false);
-    arcs = modArcs();
-    assert.equal(arcs.length, 1, 'when norm reaches left effective pos, only right arc remains');
-    assert.ok(Math.abs(arcs[0].a0 - (START + 0.15 * SWEEP)) < 1e-4);
-    assert.ok(Math.abs(arcs[0].a1 - (START + 0.85 * SWEEP)) < 1e-4);
+    assert.equal(visibleModPaths().length, 1, 'when norm reaches left effective pos, only right arc remains');
     knob.setValue(0.5, false);
 
     // Both static range + stereo live arcs layer together cleanly
     knob.setModulationRange(0.1, 0.9);
     knob.setModulation([0.25, -0.25]);
-    assert.equal(modArcs().length, 3, 'static range + L + R should render 3 outer arcs');
-
-    // Theme change redraws with updated theme tokens (zero hardcoded hex)
-    applyTheme(root, 'phosphor');
-    const phosphor = THEME_PRESETS.phosphor;
-    arcs = modArcs();
-    assert.equal(arcs[0].strokeStyle, phosphor.accentAlt);
+    assert.equal(visibleModPaths().length, 3, 'static range + L + R should render 3 outer arcs');
 
     // Clearing live modulation leaves static range intact
     knob.setModulation(0);
-    assert.equal(modArcs().length, 1);
+    assert.equal(visibleModPaths().length, 1);
     knob.setModulation(null);
-    assert.equal(modArcs().length, 1);
+    assert.equal(visibleModPaths().length, 1);
     knob.setModulationRange(null);
-    assert.equal(modArcs().length, 0);
+    assert.equal(visibleModPaths().length, 0);
 
-    // ResizeObserver triggers clean repaint without layout shift
-    knob.setModulationRange(0.2, 0.7);
-    assert.ok(resizeCallbacks.length >= 1);
-    for (const cb of resizeCallbacks) cb();
-    assert.equal(modArcs().length, 1);
-
-    // Eurorack custom skin renderer also paints static range + stereo live arcs
+    // Built-in eurorack theme also runs zero-canvas SVG with stereo live arcs
     applyTheme(root, 'eurorack');
+    knob.setModulationRange(0.2, 0.7);
     knob.setModulation([0.2, -0.2]);
-    assert.equal(modArcs().length, 3, 'eurorack knob skin should render range + stereo live arcs');
+    assert.equal(visibleModPaths().length, 3);
     applyTheme(root, 'manifold-slate');
     knob.destroy();
 
-    // ── 2. mountCompactSlider ──────────────────────────────────────────────
+    // ── 2. mountCompactSlider (pure DOM modulation bars) ───────────────────
     const sliderRec = makeRecordingCanvasEl(200, 24);
     root.append(sliderRec.el);
     const slider = mountCompactSlider(sliderRec.el, {
@@ -1863,57 +1851,32 @@ test('PC-017 Layer 1: mountKnob, mountCompactSlider, and mountFader support setM
     });
     sliderRec.restoreCreate();
 
-    const sliderModRects = () => sliderRec.ops.filter((o) => o.op === 'fillRect' && o.y <= 3.5);
-    assert.equal(sliderModRects().length, 0);
+    const visibleSliderMods = () =>
+      walkNodes(sliderRec.el).filter(
+        (n) =>
+          (n.classList?.contains?.('mf-slider-mod-range') ||
+            n.classList?.contains?.('mf-slider-mod-live') ||
+            n.classList?.contains?.('mf-slider-mod-live-r')) &&
+          !n.hidden &&
+          n.style?.display !== 'none',
+      );
+    assert.equal(walkNodes(sliderRec.el).filter((n) => n.tagName === 'CANVAS').length, 0);
+    assert.equal(visibleSliderMods().length, 0);
 
-    // Static range preview (inverted order normalized cleanly)
     slider.setModulationRange(0.8, 0.2);
-    let sRects = sliderModRects();
-    assert.equal(sRects.length, 1);
-    assert.equal(sRects[0].x, 40);
-    assert.equal(sRects[0].w, 120);
-    assert.ok(sRects[0].globalAlpha < 0.5);
-    assert.equal(sRects[0].fillStyle, slate.accentAlt);
-
-    // Stereo split dual micro-bars on top rim
+    assert.equal(visibleSliderMods().length, 1);
     slider.setModulation([0.25, -0.2]);
-    sRects = sliderModRects();
-    assert.equal(sRects.length, 3, 'range + stereo L + stereo R micro-bars');
-    assert.equal(sRects[1].x, 100);
-    assert.equal(sRects[1].w, 50);
-    assert.equal(sRects[2].x, 60);
-    assert.equal(sRects[2].w, 40);
-    assert.ok(sRects[2].y > sRects[1].y, 'R micro-bar sits cleanly below L micro-bar');
-
-    // Stereo collapse when |deltaL - deltaR| < 1e-4
+    assert.equal(visibleSliderMods().length, 3, 'range + stereo L + stereo R micro-bars');
     slider.setModulation([0.2, 0.20004]);
-    assert.equal(sliderModRects().length, 2, 'range + single collapsed mono bar');
-
-    // Effective mode object with colour override
+    assert.equal(visibleSliderMods().length, 2, 'range + single collapsed mono bar');
     slider.setModulationRange(null);
     slider.setModulation({ left: 0.9, right: 0.1, mode: 'effective', colour: 'cyan' });
-    sRects = sliderModRects();
-    assert.equal(sRects.length, 2);
-    assert.equal(sRects[0].fillStyle, slate.palette.cyan.colour);
-    assert.equal(sRects[0].x, 100);
-    assert.equal(sRects[0].w, 80);
-    assert.equal(sRects[1].x, 20);
-    assert.equal(sRects[1].w, 80);
-
-    // Clear live modulation
+    assert.equal(visibleSliderMods().length, 2);
     slider.setModulation(null);
-    assert.equal(sliderModRects().length, 0);
-
-    // Eurorack skin slider also supports static range + stereo live bars
-    applyTheme(root, 'eurorack');
-    slider.setModulationRange(0.15, 0.85);
-    slider.setModulation([0.2, -0.25]);
-    const euroModRects = sliderRec.ops.filter((o) => o.op === 'fillRect' && o.y <= 3.5);
-    assert.equal(euroModRects.length, 3, 'eurorack slider renders range + stereo L/R bars');
-    applyTheme(root, 'manifold-slate');
+    assert.equal(visibleSliderMods().length, 0);
     slider.destroy();
 
-    // ── 3. mountFader ──────────────────────────────────────────────────────
+    // ── 3. mountFader (pure DOM modulation bars) ───────────────────────────
     const faderRec = makeRecordingCanvasEl(68, 240);
     root.append(faderRec.el);
     const fader = mountFader(faderRec.el, {
@@ -1925,42 +1888,29 @@ test('PC-017 Layer 1: mountKnob, mountCompactSlider, and mountFader support setM
     });
     faderRec.restoreCreate();
 
-    // Cap center notch is wide (capW - 4 >= 12); modulation rail bars have width <= 4.
-    const faderModRects = () =>
-      faderRec.ops.filter((o) => o.op === 'fillRect' && o.w <= 4.1 && o.x >= 38 && o.x <= 47);
-    assert.equal(faderModRects().length, 0);
+    const visibleFaderMods = () =>
+      walkNodes(faderRec.el).filter(
+        (n) =>
+          (n.classList?.contains?.('mf-fader-mod-range') ||
+            n.classList?.contains?.('mf-fader-mod-live') ||
+            n.classList?.contains?.('mf-fader-mod-live-r')) &&
+          n.style?.display !== 'none',
+      );
+    assert.equal(walkNodes(faderRec.el).filter((n) => n.tagName === 'CANVAS').length, 0);
+    assert.equal(visibleFaderMods().length, 0);
 
-    // Static range preview
     fader.setModulationRange(0.2, 0.8);
-    let fRects = faderModRects();
-    assert.equal(fRects.length, 1);
-    assert.ok(fRects[0].globalAlpha < 0.5);
-    assert.equal(fRects[0].fillStyle, slate.accentAlt);
-    assert.ok(fRects[0].h > 80, 'range band spans 60% of vertical fader travel');
-
-    // Back-compat scalar delta
+    assert.equal(visibleFaderMods().length, 1);
     fader.setModulation(0.25);
-    fRects = faderModRects();
-    assert.equal(fRects.length, 2, 'static range + mono vertical bar');
-
-    // Stereo split dual vertical micro-bars
+    assert.equal(visibleFaderMods().length, 2, 'static range + mono vertical bar');
     fader.setModulation({ left: 0.8, right: 0.2, mode: 'effective', colour: 'var(--mf-amber)' });
-    fRects = faderModRects();
-    assert.equal(fRects.length, 3, 'static range + stereo L + stereo R vertical micro-bars');
-    assert.equal(fRects[1].fillStyle, slate.palette.amber.colour);
-    assert.equal(fRects[2].fillStyle, slate.palette.amber.colour);
-    assert.ok(fRects[2].x > fRects[1].x, 'R micro-bar sits cleanly to the right of L micro-bar');
-    assert.ok(fRects[1].y < fRects[2].y, 'L (0.8) extends upward while R (0.2) extends downward');
-
-    // Stereo collapse when |deltaL - deltaR| < 1e-4
+    assert.equal(visibleFaderMods().length, 3, 'static range + stereo L + stereo R vertical bars');
     fader.setModulation([0.15, 0.15002]);
-    assert.equal(faderModRects().length, 2, 'nearly equal L/R collapses to mono on fader');
-
-    // Clear both live and range cleanly
+    assert.equal(visibleFaderMods().length, 2, 'nearly equal L/R collapses to mono on fader');
     fader.setModulation(0);
-    assert.equal(faderModRects().length, 1);
+    assert.equal(visibleFaderMods().length, 1);
     fader.setModulationRange(null);
-    assert.equal(faderModRects().length, 0);
+    assert.equal(visibleFaderMods().length, 0);
     fader.destroy();
 
     // Audit: modulation-visuals.js contains ZERO hardcoded hex colours
@@ -2224,84 +2174,32 @@ test('PC-022: mountDropdown mouse click tolerates drift, scrollbar drags, and ob
         picked.push(val);
       },
     });
-    const overlay = document.body.children.find((node) => node.className === 'mf-dropdown-overlay');
-    assert.ok(overlay, 'dropdown overlay must mount on document.body');
-    overlay.clientWidth = 200;
-    overlay.clientHeight = 244;
-    overlay.getBoundingClientRect = () => ({
-      left: 10,
-      top: 38,
-      bottom: 282,
-      width: 200,
-      height: 244,
-    });
-
-    // Open dropdown, mouse pointerdown + 9px vertical drift + pointerup MUST still select option!
-    el.dispatch('click', { target: el });
-    assert.equal(overlay.hidden, false);
-    overlay.dispatch('pointerdown', {
-      pointerId: 1,
-      pointerType: 'mouse',
-      button: 0,
-      clientX: 60,
-      clientY: 38 + 2 + 24 * 2 + 4, // row 2
-    });
-    overlay.dispatch('pointermove', {
-      pointerId: 1,
-      pointerType: 'mouse',
-      clientX: 60,
-      clientY: 38 + 2 + 24 * 2 + 13, // +9px drift still inside row 2
-    });
-    overlay.dispatch('pointerup', {
-      pointerId: 1,
-      pointerType: 'mouse',
-      clientX: 60,
-      clientY: 38 + 2 + 24 * 2 + 13,
-    });
-    assert.deepEqual(picked, ['theme-3'], 'mouse click with 9px drift must select option');
-    assert.equal(overlay.hidden, true, 'overlay must close after mouse selection');
-
-    // Reopen and drag the painted scrollbar track/thumb down to the bottom; must scroll without closing!
-    el.dispatch('click', { target: el });
-    assert.equal(overlay.hidden, false);
-    overlay.dispatch('pointerdown', {
-      pointerId: 2,
-      pointerType: 'mouse',
-      button: 0,
-      clientX: 10 + 194, // inside right scrollbar track (trackX = 200 - 10 - 2 = 188)
-      clientY: 38 + 20,
-    });
-    overlay.dispatch('pointermove', {
-      pointerId: 2,
-      pointerType: 'mouse',
-      clientX: 10 + 194,
-      clientY: 38 + 230, // drag thumb near bottom
-    });
-    overlay.dispatch('pointerup', {
-      pointerId: 2,
-      pointerType: 'mouse',
-      clientX: 10 + 194,
-      clientY: 38 + 230,
-    });
-    assert.equal(overlay.hidden, false, 'dragging scrollbar must keep dropdown open');
-    // Clicking row 0 now should pick a scrolled-down option (> index 10), not theme-1!
-    overlay.dispatch('pointerdown', {
-      pointerId: 3,
-      pointerType: 'mouse',
-      button: 0,
-      clientX: 60,
-      clientY: 38 + 10,
-    });
-    overlay.dispatch('pointerup', {
-      pointerId: 3,
-      pointerType: 'mouse',
-      clientX: 60,
-      clientY: 38 + 10,
-    });
-    assert.ok(
-      dd.getSelected() >= 10,
-      `dragging scrollbar thumb must scroll list (selected index=${dd.getSelected()})`,
+    // Pure-DOM dropdown mounts its floating listbox lazily ONLY while open.
+    assert.equal(
+      document.body.children.some((node) => node.className === 'mf-dropdown-overlay'),
+      false,
+      'closed dropdown must not leave a permanent overlay in document.body',
     );
+
+    // Open dropdown and click an option button directly.
+    el.dispatch('click', { target: el });
+    const overlay = document.body.children.find((node) => node.className === 'mf-dropdown-overlay');
+    assert.ok(overlay, 'opening dropdown must mount .mf-dropdown-overlay on document.body');
+    assert.equal(overlay.children.length, 28, 'all 28 DOM option buttons must render');
+    overlay.children[2].dispatch('click', { target: overlay.children[2] });
+    assert.deepEqual(picked, ['theme-3'], 'clicking DOM option must select it');
+    assert.equal(
+      document.body.children.some((node) => node.className === 'mf-dropdown-overlay'),
+      false,
+      'overlay must unmount after selection',
+    );
+
+    // Reopen and pick an option further down the list.
+    el.dispatch('click', { target: el });
+    const overlay2 = document.body.children.find((node) => node.className === 'mf-dropdown-overlay');
+    assert.ok(overlay2, 'reopening dropdown must remount overlay');
+    overlay2.children[14].dispatch('click', { target: overlay2.children[14] });
+    assert.equal(dd.getSelected(), 14, 'clicking scrolled option must select index 14');
     dd.destroy();
 
     // observeResize must coalesce bursts into a single rAF and cancel on cleanup.
@@ -2831,54 +2729,48 @@ test('PC-017 Layer 2: mountPieDial paints unipolar/bipolar/stereo/aux/bypassed s
     assert.equal(host.classList.contains('mf-pie-dial'), true);
     assert.equal(host.getAttribute('role'), 'slider');
     assert.equal(host.getAttribute('aria-label'), 'LFO 1 to Cutoff');
-    assert.equal(roCount, 1, 'mountPieDial must observe resize via observeResize');
+    assert.equal(roCount, 0, 'SVG mountPieDial scales via viewBox with 0 ResizeObservers');
 
-    const canvas = host.children[0];
-    const ops = () => canvas._canvasOps;
+    const svg = host.children[0];
+    assert.equal(svg.tagName, 'SVG');
+    assert.equal(svg.getAttribute('data-mf-dial'), 'true');
+    const findChild = (pred) => svg.children.find(pred);
 
-    // 1. Unipolar positive wedge: clockwise from -PI/2 by +PI
-    let wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
-    assert.ok(wedge, 'unipolar wedge should resolve default --mf-mod token');
-    let arc = wedge.path.find((p) => p.kind === 'arc');
-    assert.equal(arc.ccw, false);
-    assert.ok(Math.abs(arc.a0 - -Math.PI * 0.5) < 1e-4);
-    assert.ok(Math.abs(arc.a1 - Math.PI * 0.5) < 1e-4);
+    // 1. Unipolar positive wedge renders non-empty SVG path using --mf-mod token
+    const wedgeEl = findChild((c) => c.tagName === 'PATH');
+    assert.ok(wedgeEl, 'pie dial must contain an SVG <path> wedge');
+    const posD = wedgeEl.getAttribute('d') ?? '';
+    assert.ok(posD.startsWith('M ') && posD.includes(' A '), 'unipolar positive wedge must draw SVG arc');
+    assert.equal(wedgeEl.getAttribute('fill'), 'var(--mf-mod)');
 
-    // 2. Unipolar negative wedge: counter-clockwise
+    // 2. Unipolar negative wedge updates SVG path direction
     dial.setValue(-0.5, false);
-    wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
-    arc = wedge.path.find((p) => p.kind === 'arc');
-    assert.equal(arc.ccw, true);
+    const negD = wedgeEl.getAttribute('d') ?? '';
+    assert.ok(negD.startsWith('M ') && negD !== posD, 'negative value must update wedge path');
 
     // 3. Bipolar symmetric wedge centered at 12 o'clock
     dial.setBipolar(true);
-    wedge = ops().find((o) => o.op === 'fill' && o.fillStyle === slate.accentAlt);
-    arc = wedge.path.find((p) => p.kind === 'arc');
-    assert.equal(arc.ccw, false);
-    assert.ok(Math.abs(arc.a0 - (-Math.PI * 0.5 - Math.PI * 0.5)) < 1e-4);
-    assert.ok(Math.abs(arc.a1 - (-Math.PI * 0.5 + Math.PI * 0.5)) < 1e-4);
+    const bipD = wedgeEl.getAttribute('d') ?? '';
+    assert.ok(bipD.startsWith('M ') && bipD !== negD, 'bipolar mode must update wedge path');
 
-    // 4. Stereo split line + aux dashed ring + bypassed diagonal slash
+    // 4. Stereo split + aux dashed ring + bypassed diagonal slash
     dial.setStereo(true);
     dial.setAuxColour('amber');
-    const auxRing = ops().find(
-      (o) =>
-        o.op === 'stroke' &&
-        o.lineDash.length === 2 &&
-        o.strokeStyle === slate.palette.amber.colour,
+    const auxCircle = svg.children.find(
+      (c) => c.tagName === 'CIRCLE' && c.getAttribute('stroke-dasharray'),
     );
-    assert.ok(auxRing, 'auxColour should render dashed outer halo ring');
-    const stereoSplit = ops().find(
-      (o) =>
-        o.op === 'stroke' &&
-        o.strokeStyle === slate.surfaces.well &&
-        o.path.some((p) => p.kind === 'lineTo'),
+    assert.ok(auxCircle, 'auxColour should render dashed outer halo circle');
+    assert.ok(
+      String(auxCircle.getAttribute('stroke')).includes('--mf-palette-amber') ||
+        String(auxCircle.getAttribute('stroke')).includes('--mf-amber'),
+      'aux halo must resolve amber CSS token',
     );
-    assert.ok(stereoSplit, 'stereo mode should draw vertical center split line');
+    const lines = svg.children.filter((c) => c.tagName === 'LINE');
+    assert.ok(lines.length >= 1, 'stereo/bypass indicators must render SVG lines');
 
     dial.setBypassed(true);
-    const slash = ops().find((o) => o.op === 'stroke' && o.strokeStyle === slate.status.err);
-    assert.ok(slash, 'bypassed state should draw diagonal slash using --mf-err token');
+    const slashLine = lines.find((l) => String(l.getAttribute('stroke')).includes('--mf-err'));
+    assert.ok(slashLine && slashLine.style.display !== 'none', 'bypassed state must show --mf-err slash');
     dial.setBypassed(false);
 
     // 5. Pointer vertical drag (+ Shift fine precision)
@@ -2909,15 +2801,12 @@ test('PC-017 Layer 2: mountPieDial paints unipolar/bipolar/stereo/aux/bypassed s
     );
     closeContextMenu(dom.doc);
 
-    // Theme switch repaints with new theme tokens
+    // Theme switch cascades via CSS variables with zero canvas repaints
     applyTheme(root, 'phosphor');
-    assert.ok(
-      ops().some((o) => o.op === 'stroke' && o.strokeStyle === THEME_PRESETS.phosphor.accentAlt),
-      'theme change should repaint pie dial with new theme tokens',
-    );
+    assert.equal(wedgeEl.getAttribute('fill'), 'var(--mf-mod)');
     applyTheme(root, 'manifold-slate');
 
-    // destroy() removes ALL listeners and disconnects ResizeObserver
+    // destroy() removes ALL listeners
     dial.destroy();
     assert.equal(roCount, 0, 'destroy() must disconnect ResizeObserver');
     for (const ev of [

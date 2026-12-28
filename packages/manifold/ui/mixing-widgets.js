@@ -6,17 +6,16 @@ import { attachContextMenu } from './context-menu.js';
 import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 import {
-  drawVerticalFaderModulation,
+  modRangeEqual,
+  modStateEqual,
   parseModulationInput,
   parseModulationRange,
+  resolveCssModColour,
+  resolveCssStereoModColours,
+  resolveLiveModulation,
 } from './modulation-visuals.js';
+import { applyControlPalette, ensureDomControlStyles } from './dom-primitives.js';
 import {
-  resolveControlTypography,
-  resolveWidgetAccentColour,
-  resolveWidgetSurfaceInk,
-} from './control-styles.js';
-import {
-  contrastInk,
   mixHex,
   observeResize,
   onThemeChange,
@@ -196,10 +195,57 @@ export function mountFader(element, spec = {}) {
   if (spec.height) element.style.height = `${spec.height}px`;
   else element.style.height = isRail ? '128px' : '240px';
   element.style.touchAction = 'none';
+  enableTouchSurface(element);
+  element.classList?.add?.('mf-widget', isRail ? 'mf-fader-rail' : 'mf-fader');
+  const doc =
+    typeof element?.ownerDocument?.createElement === 'function'
+      ? element.ownerDocument
+      : globalThis.document;
+  const appendChildSafe = (parent, child) => {
+    if (!parent || !child) return child;
+    if (typeof parent.appendChild === 'function') return parent.appendChild(child);
+    parent.append?.(child);
+    return child;
+  };
+  ensureDomControlStyles(doc);
+  applyControlPalette(element, { palette: paletteKey, colour: colourOverride });
+
+  const styleCache = new WeakMap();
+  function setStyle(target, prop, nextValue) {
+    if (!target?.style) return;
+    let cached = styleCache.get(target);
+    if (!cached) {
+      cached = new Map();
+      styleCache.set(target, cached);
+    }
+    if (cached.get(prop) === nextValue) return;
+    cached.set(prop, nextValue);
+    if (prop.startsWith('--')) target.style.setProperty?.(prop, nextValue);
+    else target.style[prop] = nextValue;
+  }
+  function setText(target, nextText) {
+    if (!target) return;
+    const text = String(nextText ?? '');
+    if (target.textContent !== text) target.textContent = text;
+  }
+  function setAttr(target, name, nextValue) {
+    if (!target) return;
+    const valueText = String(nextValue);
+    if (target.getAttribute?.(name) !== valueText) target.setAttribute(name, valueText);
+  }
+  function setClass(target, name, enabled) {
+    if (!target?.classList) return;
+    const has = Boolean(target.classList.contains?.(name));
+    if (has === Boolean(enabled)) return;
+    if (enabled) target.classList.add?.(name);
+    else target.classList.remove?.(name);
+  }
+
   const syncDisabledAria = () => {
     element.tabIndex = disabled ? -1 : 0;
     if (disabled) element.setAttribute('aria-disabled', 'true');
     else element.removeAttribute?.('aria-disabled');
+    setClass(element, 'is-disabled', disabled);
   };
   element.setAttribute('role', 'slider');
   element.setAttribute('aria-orientation', 'vertical');
@@ -219,297 +265,162 @@ export function mountFader(element, spec = {}) {
     return v <= minDb + 0.05 ? '-∞' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   };
 
-  const { paint, on, cleanup } = setupCanvas(
-    element,
-    isRail ? 'mf-fader-rail' : 'mf-fader',
-    (canvas) => {
-      const { ctx, w, h } = getCtx(canvas, element, isRail ? 40 : 68, isRail ? 128 : 240);
-      const theme = resolveTheme(element);
-      const surfaceInk = resolveWidgetSurfaceInk(element, theme);
-      const r = theme.radii.well;
-      const accent = resolveWidgetAccentColour(element, theme, {
-        palette: paletteKey,
-        colour: colourOverride,
-        fallback: isRail ? surfaceInk.accent : resolvePalettePair(theme, 'blue').colour,
-        surfaceInk,
-      });
-      const norm = toNorm(value);
+  const labelEl = doc.createElement('div');
+  labelEl.className = 'mf-fader-label';
+  if (label) labelEl.textContent = label;
 
-      if (isRail) {
-        const typography = resolveControlTypography(element, theme, { labelPx: 9, valuePx: 9 });
-        const topPad = showValue ? Math.ceil(typography.valueSize + 7) : 6;
-        const bottomPad = label ? Math.ceil(typography.labelSize + 7) : 6;
-        const thumbH = 8;
-        const thumbW = clamp(Math.round(w * 0.56), 14, Math.max(14, w - 8));
-        const trackH = Math.max(24, h - topPad - bottomPad);
-        const travelH = Math.max(12, trackH - thumbH);
-        const travelTop = topPad + thumbH / 2;
-        const trackX = Math.round(w / 2);
-        const railW = clamp(Math.round(w * 0.16), 4, 8);
-        const railR = railW / 2;
-        const activeCol = disabled ? surfaceInk.dim : accent;
+  const bodyEl = doc.createElement('div');
+  bodyEl.className = 'mf-fader-body';
 
-        ctx.save();
-        if (disabled) ctx.globalAlpha = 0.44;
+  const grooveEl = doc.createElement('div');
+  grooveEl.className = 'mf-fader-groove';
+  grooveEl.setAttribute('data-mf-dial', 'true');
 
-        // Vertical rail track
-        fillRoundedRect(ctx, trackX - railW / 2, topPad, railW, trackH, railR, surfaceInk.track);
-        strokeRoundedRect(
-          ctx,
-          trackX - railW / 2 + 0.5,
-          topPad + 0.5,
-          railW - 1,
-          trackH - 1,
-          railR,
-          withAlpha(surfaceInk.border, 0.55),
-          1,
-        );
+  const fillEl = doc.createElement('div');
+  fillEl.className = 'mf-fader-fill';
+  appendChildSafe(grooveEl, fillEl);
 
-        // Module-colored active fill bar
-        const thumbY = travelTop + (1 - norm) * travelH;
-        const fillTop = thumbY;
-        const fillH = Math.max(0, topPad + trackH - fillTop);
-        if (fillH > 0) {
-          if (dragging && !disabled) {
-            fillRoundedRect(
-              ctx,
-              trackX - railW / 2 - 1,
-              fillTop,
-              railW + 2,
-              fillH,
-              railR,
-              withAlpha(activeCol, 0.25),
-            );
-          }
-          fillRoundedRect(ctx, trackX - railW / 2, fillTop, railW, fillH, railR, activeCol);
-        }
+  const modRangeEl = doc.createElement('div');
+  modRangeEl.className = 'mf-fader-mod-range';
+  modRangeEl.style.position = 'absolute';
+  modRangeEl.style.left = 'calc(100% + 4px)';
+  modRangeEl.style.width = '3px';
+  modRangeEl.style.borderRadius = '2px';
+  modRangeEl.style.pointerEvents = 'none';
+  modRangeEl.style.opacity = '0.28';
+  modRangeEl.style.display = 'none';
+  appendChildSafe(grooveEl, modRangeEl);
 
-        // Crisp thumb bar
-        const tx = Math.round(trackX - thumbW / 2);
-        const ty = Math.round(thumbY - thumbH / 2);
-        const thumbR = Math.min(thumbH / 2, theme.radii.control + 1);
-        const thumbFill = dragging ? activeCol : hovered ? surfaceInk.capHover : surfaceInk.cap;
-        fillRoundedRect(ctx, tx, ty, thumbW, thumbH, thumbR, thumbFill);
-        strokeRoundedRect(
-          ctx,
-          tx + 0.5,
-          ty + 0.5,
-          thumbW - 1,
-          thumbH - 1,
-          thumbR,
-          dragging ? activeCol : surfaceInk.border,
-          1,
-        );
-        ctx.fillStyle = dragging ? contrastInk(activeCol, theme) : activeCol;
-        ctx.fillRect(tx + 3, Math.round(thumbY) - 0.5, Math.max(2, thumbW - 6), 1.5);
+  const modLiveEl = doc.createElement('div');
+  modLiveEl.className = 'mf-fader-mod-live';
+  modLiveEl.style.position = 'absolute';
+  modLiveEl.style.left = 'calc(100% + 8px)';
+  modLiveEl.style.width = '2px';
+  modLiveEl.style.borderRadius = '1px';
+  modLiveEl.style.pointerEvents = 'none';
+  modLiveEl.style.display = 'none';
+  appendChildSafe(grooveEl, modLiveEl);
 
-        // PC-017 static modulation range + live mono/stereo micro-bars
-        const railModX = Math.min(w - 5, Math.round(tx + thumbW + 2));
-        drawVerticalFaderModulation(ctx, {
-          element,
-          theme,
-          railX: railModX,
-          travelTop,
-          travelHeight: travelH,
-          norm,
-          modRange,
-          modState,
-        });
+  const modLiveREl = doc.createElement('div');
+  modLiveREl.className = 'mf-fader-mod-live-r';
+  modLiveREl.style.position = 'absolute';
+  modLiveREl.style.left = 'calc(100% + 11px)';
+  modLiveREl.style.width = '2px';
+  modLiveREl.style.borderRadius = '1px';
+  modLiveREl.style.pointerEvents = 'none';
+  modLiveREl.style.display = 'none';
+  appendChildSafe(grooveEl, modLiveREl);
 
-        // Value readout (top) + label (bottom)
-        if (showValue) {
-          ctx.font = `600 ${typography.valueSize}px ${typography.valueFont}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillStyle = dragging && !disabled ? activeCol : surfaceInk.text;
-          ctx.fillText(fmtDb(value), w / 2, 2);
-        }
-        if (label) {
-          ctx.font = `600 ${typography.labelSize}px ${typography.labelFont}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'bottom';
-          ctx.fillStyle = surfaceInk.muted;
-          ctx.fillText(label, w / 2, h - 2);
-        }
-        ctx.textAlign = 'left';
-        ctx.restore();
-        return;
-      }
+  const thumbEl = doc.createElement('div');
+  thumbEl.className = 'mf-fader-thumb';
+  appendChildSafe(grooveEl, thumbEl);
+  appendChildSafe(bodyEl, grooveEl);
 
-      const wellText = theme.ink.wellText ?? surfaceInk.text;
-      const wellMuted = theme.ink.wellMuted ?? surfaceInk.muted;
-      const wellDim = theme.ink.wellDim ?? wellMuted ?? surfaceInk.dim;
+  let meterBarL = null;
+  let meterBarR = null;
+  if (showMeter) {
+    const meterEl = doc.createElement('div');
+    meterEl.className = 'mf-fader-meter';
+    const mkChannel = (level) => {
+      const ch = doc.createElement('div');
+      ch.className = 'mf-fader-meter-ch';
+      const bar = doc.createElement('div');
+      bar.className = 'mf-fader-meter-bar';
+      bar.style.transformOrigin = 'bottom center';
+      bar.style.transform = `scaleY(${level})`;
+      appendChildSafe(ch, bar);
+      appendChildSafe(meterEl, ch);
+      return bar;
+    };
+    meterBarL = mkChannel(levelL);
+    meterBarR = mkChannel(levelR);
+    appendChildSafe(bodyEl, meterEl);
+  }
 
-      fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+  let valueEl = null;
+  if (showValue) {
+    valueEl = doc.createElement('div');
+    valueEl.className = 'mf-fader-value';
+    valueEl.textContent = fmtDb(value);
+  }
 
-      const topPad = 18;
-      const bottomPad = 24;
-      const trackH = Math.max(40, h - topPad - bottomPad);
-      const capH = 22;
-      const travelH = Math.max(16, trackH - capH);
-      const travelTop = topPad + capH / 2;
+  const syncChildren = () => {
+    const children = [];
+    if (label) children.push(labelEl);
+    children.push(bodyEl);
+    if (valueEl) children.push(valueEl);
+    element.replaceChildren(...children);
+  };
+  syncChildren();
 
-      const trackX = showMeter ? Math.round(w * 0.5) : Math.round(w * 0.56);
-      const tickX = Math.max(22, trackX - 18);
-      const meterX = Math.min(w - 13, trackX + 14);
+  function paintModRange() {
+    if (!modRange) {
+      setStyle(modRangeEl, 'display', 'none');
+      return;
+    }
+    setStyle(modRangeEl, 'display', 'block');
+    setStyle(modRangeEl, 'bottom', `${modRange.min * 100}%`);
+    setStyle(modRangeEl, 'height', `${(modRange.max - modRange.min) * 100}%`);
+    setStyle(modRangeEl, 'background', resolveCssModColour(modRange.colour));
+  }
 
-      // Scale ticks (dB or linear)
-      ctx.font = `500 7.5px ${theme.typography.mono}`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      const ticks = !isDbTaper
-        ? [0, 0.25, 0.5, 0.75, 1].map((t) => {
-            const tv = fromNorm(t);
-            const labelTxt =
-              minDb >= 0 && maxDb <= 1.0001
-                ? `${Math.round(tv * 100)}`
-                : Math.abs(tv) >= 1000
-                  ? `${(tv / 1000).toFixed(1)}k`
-                  : Math.abs(tv) >= 10
-                    ? `${Math.round(tv)}`
-                    : `${Number(tv.toFixed(1))}`;
-            const isZero = minDb < 0 && maxDb > 0 ? Math.abs(tv) < 1e-4 : Math.abs(tv - 1) < 0.05;
-            return { db: tv, label: labelTxt, zero: isZero };
-          })
-        : FADER_TICKS.map((t) => ({ ...t, zero: t.db === 0 }));
-      for (const tick of ticks) {
-        if (tick.db < minDb - 1e-4 || tick.db > maxDb + 1e-4) continue;
-        const ty = Math.round(travelTop + (1 - toNorm(tick.db)) * travelH) + 0.5;
-        const isZero = tick.zero;
-        ctx.strokeStyle = isZero ? accent : (theme.surfaces.grid ?? theme.surfaces.border);
-        ctx.lineWidth = isZero ? 1.2 : 1;
-        ctx.beginPath();
-        ctx.moveTo(tickX + 1, ty);
-        ctx.lineTo(trackX - 5, ty);
-        ctx.stroke();
-        ctx.fillStyle = isZero ? wellText : wellDim;
-        ctx.fillText(tick.label, tickX - 1, ty);
-      }
+  function paintModLive(norm) {
+    const live = resolveLiveModulation(modState, norm);
+    if (!live.active) {
+      setStyle(modLiveEl, 'display', 'none');
+      setStyle(modLiveREl, 'display', 'none');
+      return;
+    }
+    if (!live.stereo) {
+      const bottom = Math.min(norm, live.endL);
+      const span = Math.max(Math.abs(live.endL - norm) * 100, 1);
+      setStyle(modLiveEl, 'display', 'block');
+      setStyle(modLiveEl, 'bottom', `${bottom * 100}%`);
+      setStyle(modLiveEl, 'height', `${span}%`);
+      setStyle(modLiveEl, 'background', resolveCssModColour(modState?.colour));
+      setStyle(modLiveEl, 'opacity', '1');
+      setStyle(modLiveREl, 'display', 'none');
+      return;
+    }
+    const colours = resolveCssStereoModColours(modState?.colour);
+    if (Math.abs(live.endL - norm) >= 1e-3) {
+      setStyle(modLiveEl, 'display', 'block');
+      setStyle(modLiveEl, 'bottom', `${Math.min(norm, live.endL) * 100}%`);
+      setStyle(modLiveEl, 'height', `${Math.max(Math.abs(live.endL - norm) * 100, 1)}%`);
+      setStyle(modLiveEl, 'background', colours.left);
+      setStyle(modLiveEl, 'opacity', '1');
+    } else {
+      setStyle(modLiveEl, 'display', 'none');
+    }
+    if (Math.abs(live.endR - norm) >= 1e-3) {
+      setStyle(modLiveREl, 'display', 'block');
+      setStyle(modLiveREl, 'bottom', `${Math.min(norm, live.endR) * 100}%`);
+      setStyle(modLiveREl, 'height', `${Math.max(Math.abs(live.endR - norm) * 100, 1)}%`);
+      setStyle(modLiveREl, 'background', colours.right);
+      setStyle(modLiveREl, 'opacity', String(colours.rightAlpha));
+    } else {
+      setStyle(modLiveREl, 'display', 'none');
+    }
+  }
 
-      // Recessed fader slot
-      const slotW = 5;
-      fillRoundedRect(
-        ctx,
-        trackX - slotW / 2,
-        topPad + 2,
-        slotW,
-        trackH - 4,
-        theme.radii.control,
-        theme.mode === 'light' ? (theme.surfaces.grid ?? theme.surfaces.border) : '#060709',
-      );
+  function paint() {
+    const norm = clamp(toNorm(value), 0, 1);
+    setStyle(fillEl, 'height', `${norm * 100}%`);
+    setStyle(thumbEl, 'top', `${(1 - norm) * 100}%`);
+    if (valueEl) setText(valueEl, fmtDb(value));
+    if (meterBarL) setStyle(meterBarL, 'transform', `scaleY(${levelL})`);
+    if (meterBarR) setStyle(meterBarR, 'transform', `scaleY(${levelR})`);
+    paintModRange();
+    paintModLive(norm);
+    setClass(element, 'is-dragging', dragging);
+    setClass(element, 'is-hovered', hovered);
+  }
 
-      // Active throw fill below cap
-      const capY = travelTop + (1 - norm) * travelH;
-      const fillH = Math.max(0, topPad + trackH - 2 - capY);
-      if (fillH > 0) {
-        fillRoundedRect(ctx, trackX - 1.5, capY, 3, fillH, 1, accent);
-      }
-
-      // Flanking live stereo L/R meter
-      if (showMeter && w >= 58) {
-        const mW = 3.5;
-        const mH = trackH - 4;
-        const mTop = topPad + 2;
-        for (let ch = 0; ch < 2; ch++) {
-          const mx = meterX + ch * (mW + 1.5);
-          const lv = ch === 0 ? levelL : levelR;
-          const pk = ch === 0 ? peakL : peakR;
-          fillRoundedRect(ctx, mx, mTop, mW, mH, 1, theme.surfaces.control);
-          const fh = Math.round(mH * lv);
-          if (fh > 0) {
-            const g = ctx.createLinearGradient(0, mTop + mH, 0, mTop);
-            g.addColorStop(0, theme.status.live);
-            g.addColorStop(0.75, theme.status.live);
-            g.addColorStop(0.9, theme.status.warn);
-            g.addColorStop(1, theme.status.err);
-            ctx.fillStyle = g;
-            ctx.fillRect(mx, mTop + mH - fh, mW, fh);
-          }
-          if (pk > 0.02) {
-            const py = Math.round(mTop + mH - mH * pk);
-            ctx.fillStyle = pk > 0.9 ? theme.status.err : theme.status.warn;
-            ctx.fillRect(mx, py, mW, 1.5);
-          }
-        }
-      }
-
-      // Sculpted fader cap
-      const capW = Math.min(24, Math.max(16, w * 0.34));
-      const cx = trackX - capW / 2;
-      const cy = capY - capH / 2;
-      if (theme.id === 'eurorack') {
-        const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
-        cg.addColorStop(0, dragging ? '#d8dfe8' : '#a7b0be');
-        cg.addColorStop(0.35, '#59616f');
-        cg.addColorStop(0.5, '#3b414b');
-        cg.addColorStop(0.65, '#59616f');
-        cg.addColorStop(1, '#262b33');
-        ctx.fillStyle = cg;
-      } else if (theme.mode === 'light') {
-        const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
-        cg.addColorStop(0, dragging ? '#ffffff' : '#f8f6f1');
-        cg.addColorStop(1, '#d2cdc1');
-        ctx.fillStyle = cg;
-      } else {
-        const cg = ctx.createLinearGradient(cx, cy, cx, cy + capH);
-        cg.addColorStop(
-          0,
-          dragging
-            ? theme.surfaces.controlActive
-            : hovered
-              ? theme.surfaces.controlHover
-              : theme.surfaces.control,
-        );
-        cg.addColorStop(1, theme.surfaces.panel);
-        ctx.fillStyle = cg;
-      }
-      ctx.beginPath();
-      ctx.roundRect(cx, cy, capW, capH, theme.radii.control);
-      ctx.fill();
-      ctx.strokeStyle = dragging
-        ? accent
-        : hovered
-          ? theme.surfaces.borderStrong
-          : theme.surfaces.border;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      // Recessed center indicator notch on cap
-      ctx.fillStyle = accent;
-      ctx.fillRect(cx + 2, Math.round(capY) - 0.5, capW - 4, 2);
-
-      // Static modulation range preview + live mono/stereo modulation micro-bars
-      const railX =
-        showMeter && w >= 58
-          ? Math.max(trackX + 4, Math.min(meterX - 5, Math.round(cx + capW - 1)))
-          : Math.min(w - 6, Math.round(cx + capW + 2));
-      drawVerticalFaderModulation(ctx, {
-        element,
-        theme,
-        railX,
-        travelTop,
-        travelHeight: travelH,
-        norm,
-        modRange,
-        modState,
-      });
-
-      // Top dB readout + bottom channel label
-      ctx.font = `600 9px ${theme.typography.mono}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = dragging ? accent : wellText;
-      ctx.fillText(fmtDb(value), w / 2, 4);
-
-      ctx.font = `700 9.5px ${theme.typography.ui}`;
-      ctx.textBaseline = 'bottom';
-      ctx.fillStyle = wellMuted;
-      ctx.fillText(label, w / 2, h - 5);
-      ctx.textAlign = 'left';
-
-      strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, dragging ? accent : surfaceInk.border, 1);
-    },
-  );
+  const listeners = [];
+  const on = (target, type, fn, options) => {
+    target.addEventListener(type, fn, options);
+    listeners.push([target, type, fn, options]);
+  };
 
   function setValue(nextDb, emit = false) {
     let clamped = clamp(Number(nextDb), minDb, maxDb);
@@ -519,7 +430,7 @@ export function mountFader(element, spec = {}) {
     const eps = Math.min(1e-4, Math.max(1e-7, Math.abs(maxDb - minDb) * 1e-6));
     if (!Number.isFinite(clamped) || Math.abs(clamped - value) < eps) return;
     value = clamped;
-    element.setAttribute('aria-valuenow', String(Number(value.toFixed(4))));
+    setAttr(element, 'aria-valuenow', String(Number(value.toFixed(4))));
     paint();
     if (emit) onChange(value);
   }
@@ -600,6 +511,12 @@ export function mountFader(element, spec = {}) {
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
       e.preventDefault();
       setValue(isLog ? fromNorm(toNorm(value) - stepNorm) : value - step, true);
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      setValue(fromNorm(toNorm(value) + 0.1), true);
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      setValue(fromNorm(toNorm(value) - 0.1), true);
     } else if (e.key === 'Home') {
       e.preventDefault();
       setValue(maxDb, true);
@@ -610,6 +527,13 @@ export function mountFader(element, spec = {}) {
   });
 
   paint();
+  const cleanup = () => {
+    for (const [target, type, fn, options] of listeners) {
+      target.removeEventListener(type, fn, options);
+    }
+    listeners.length = 0;
+    element.replaceChildren();
+  };
   let detachCtx = null;
   const handle = finishMount(
     {
@@ -618,12 +542,19 @@ export function mountFader(element, spec = {}) {
       getValue: () => value,
       setValue,
       setLabel(next) {
-        label = String(next ?? '');
-        element.setAttribute('aria-label', label ? `${label} fader` : 'Fader');
+        const nextLabel = String(next ?? '');
+        if (nextLabel === label) return;
+        const hadLabel = Boolean(label);
+        label = nextLabel;
+        setAttr(element, 'aria-label', label ? `${label} fader` : 'Fader');
+        if (label) setText(labelEl, label);
+        if (hadLabel !== Boolean(label)) syncChildren();
         paint();
       },
       setDisabled(next) {
-        disabled = Boolean(next);
+        const nextDisabled = Boolean(next);
+        if (nextDisabled === disabled) return;
+        disabled = nextDisabled;
         if (disabled) {
           dragging = false;
           faderPointerId = null;
@@ -632,18 +563,25 @@ export function mountFader(element, spec = {}) {
         paint();
       },
       setLevel(l, r = l) {
-        levelL = clamp(Number(l) || 0, 0, 1);
-        levelR = clamp(Number(r) || 0, 0, 1);
+        const nextL = clamp(Number(l) || 0, 0, 1);
+        const nextR = clamp(Number(r) || 0, 0, 1);
+        if (nextL === levelL && nextR === levelR) return;
+        levelL = nextL;
+        levelR = nextR;
         peakL = Math.max(levelL, peakL * 0.95);
         peakR = Math.max(levelR, peakR * 0.95);
         paint();
       },
       setModulation(depth, colour) {
-        modState = parseModulationInput(depth, colour, defaultModColour);
+        const nextState = parseModulationInput(depth, colour, defaultModColour);
+        if (modStateEqual(modState, nextState)) return;
+        modState = nextState;
         paint();
       },
       setModulationRange(minNorm, maxNorm, colour) {
-        modRange = parseModulationRange(minNorm, maxNorm, colour);
+        const nextRange = parseModulationRange(minNorm, maxNorm, colour);
+        if (modRangeEqual(modRange, nextRange)) return;
+        modRange = nextRange;
         paint();
       },
       onChange(cb) {

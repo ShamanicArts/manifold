@@ -5,7 +5,6 @@
 import {
   isLightColor,
   mixHex,
-  observeResize,
   onThemeChange,
   relativeLuminance,
   resolvePalettePair,
@@ -14,10 +13,15 @@ import {
 } from './theme.js';
 import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
+import { applyControlPalette, ensureDomControlStyles } from './dom-primitives.js';
 import {
   drawHorizontalSliderModulation,
+  modRangeEqual,
+  modStateEqual,
   parseModulationInput,
   parseModulationRange,
+  resolveCssModColour,
+  resolveCssStereoModColours,
   resolveLiveModulation,
   resolveModColour,
   resolveStereoModColours,
@@ -100,15 +104,35 @@ export function drawText(ctx, text, x, y, width, height, color, align, fontSize)
 }
 
 export function mountCompactSlider(element, spec = {}) {
+  const doc = element?.ownerDocument ?? globalThis.document ?? null;
+  ensureDomControlStyles(doc);
   element.classList?.add('mf-slider');
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   let explicitStyle = spec.style ? { ...spec.style } : null;
-  const canvas = document.createElement('canvas');
-  canvas.style.display = 'block';
-  canvas.style.width = '100%';
-  canvas.style.height = '100%';
-  enableTouchSurface(canvas);
-  element.append(canvas);
+
+  const fillEl = doc.createElement('div');
+  fillEl.className = 'mf-slider-fill';
+  const edgeEl = doc.createElement('div');
+  edgeEl.className = 'mf-slider-edge';
+  const rangeEl = doc.createElement('div');
+  rangeEl.className = 'mf-slider-mod-range';
+  rangeEl.hidden = true;
+  const liveEl = doc.createElement('div');
+  liveEl.className = 'mf-slider-mod-live';
+  liveEl.hidden = true;
+  const liveREl = doc.createElement('div');
+  liveREl.className = 'mf-slider-mod-live-r';
+  liveREl.hidden = true;
+  const contentEl = doc.createElement('div');
+  contentEl.className = 'mf-slider-content';
+  const labelEl = doc.createElement('span');
+  labelEl.className = 'mf-slider-label';
+  const valueEl = doc.createElement('span');
+  valueEl.className = 'mf-slider-value';
+  contentEl.append(labelEl, valueEl);
+  element.append(fillEl, edgeEl, rangeEl, liveEl, liveREl, contentEl);
+
+  let canvas = null;
   element.tabIndex = 0;
   element.setAttribute('role', 'slider');
   element.setAttribute('aria-orientation', 'horizontal');
@@ -133,6 +157,9 @@ export function mountCompactSlider(element, spec = {}) {
   let pointerAnchor;
   let fineDrag = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
+  const onGestureStart = typeof spec.onGestureStart === 'function' ? spec.onGestureStart : null;
+  const onGestureEnd = typeof spec.onGestureEnd === 'function' ? spec.onGestureEnd : null;
+  let disposed = false;
   const logarithmic = spec.scale === 'log' && min > 0 && max > min;
   const exponential = spec.scale === 'exp' && max > min;
   const toUnit = (next) =>
@@ -178,193 +205,215 @@ export function mountCompactSlider(element, spec = {}) {
     return { colour: base.colour, bg: base.bg, text: null };
   }
 
-  function paint() {
+  function syncPalette(theme) {
+    if (paletteKey) {
+      applyControlPalette(element, { palette: paletteKey });
+    } else if (explicitStyle) {
+      const colour = explicitStyle.colour ?? explicitStyle.color ?? null;
+      applyControlPalette(element, { palette: colour ? null : 'blue', colour });
+      if (!paletteKey) element.removeAttribute?.('data-mf-palette');
+      if (!paletteKey && colour) {
+        // Explicit colour is carried by --mc-accent; clear any stale palette key.
+        element.removeAttribute?.('data-mf-palette');
+      }
+    } else {
+      applyControlPalette(element, { palette: 'blue' });
+    }
+    if (element.style?.setProperty) {
+      const textColour = explicitStyle?.text ?? null;
+      if (textColour) element.style.setProperty('--mc-ink', textColour);
+      else element.style.removeProperty?.('--mc-ink');
+      let bg = !paletteKey && explicitStyle ? (explicitStyle.bg ?? null) : null;
+      if (
+        !paletteKey &&
+        explicitStyle &&
+        !bg &&
+        theme?.trackStyle === 'recessed' &&
+        !spec.preserveBg
+      ) {
+        bg = 'var(--mf-surface-well, var(--mf-bg))';
+      }
+      if (bg) element.style.setProperty('--mc-track', bg);
+      else element.style.removeProperty?.('--mc-track');
+    }
+  }
+
+  function setNodeHidden(node, hidden) {
+    if (Boolean(node.hidden) === hidden) return;
+    node.hidden = hidden;
+  }
+
+  function ensureCanvas() {
+    if (canvas) return canvas;
+    canvas = doc.createElement('canvas');
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    enableTouchSurface(canvas);
+    element.append(canvas);
+    return canvas;
+  }
+
+  function hideDomNodes(hidden) {
+    for (const node of [fillEl, edgeEl, rangeEl, liveEl, liveREl, contentEl]) {
+      setNodeHidden(node, hidden);
+    }
+  }
+
+  function paintCanvasFallback(theme) {
+    const target = ensureCanvas();
+    hideDomNodes(true);
     const width = element.clientWidth;
     const height = element.clientHeight;
     if (!width || !height) return;
-    const theme = resolveTheme(element);
     const style = currentStyle(theme);
-    const scale = element.getBoundingClientRect().width / width;
-    const ratio = Math.min((devicePixelRatio || 1) * scale, 3);
+    const rect =
+      typeof element.getBoundingClientRect === 'function'
+        ? element.getBoundingClientRect()
+        : { width };
+    const scale = rect.width / width;
+    const ratio = Math.min(
+      (globalThis.devicePixelRatio || 1) * (Number.isFinite(scale) && scale > 0 ? scale : 1),
+      3,
+    );
     const pixelWidth = Math.round(width * ratio);
     const pixelHeight = Math.round(height * ratio);
-    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-      canvas.width = pixelWidth;
-      canvas.height = pixelHeight;
+    if (target.width !== pixelWidth || target.height !== pixelHeight) {
+      target.width = pixelWidth;
+      target.height = pixelHeight;
     }
-    const ctx = canvas.getContext('2d');
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
     const baseT = clamp(toUnit(value), 0, 1);
     const fontSize = spec.fontSize ?? Math.min(10.5, Math.max(8, height - 13));
     const valueText = spec.showValue !== false ? formatValue() : '';
+    const modLive = resolveLiveModulation(modState, baseT);
+    const stereoCols = resolveStereoModColours(element, theme, modState.colour);
+    theme.renderers.slider(ctx, {
+      width,
+      height,
+      unit: baseT,
+      value,
+      min,
+      max,
+      colour: style.colour,
+      bg: style.bg,
+      label,
+      valueText,
+      hovered,
+      dragging,
+      fontSize,
+      bidirectional: Boolean(spec.bidirectional),
+      modDepth: modLive.active ? modLive.deltaL : 0,
+      modColour: modLive.stereo
+        ? stereoCols.left
+        : resolveModColour(element, theme, modState.colour, '--mf-mod'),
+      modColourR: stereoCols.right,
+      modRightAlpha: stereoCols.rightAlpha,
+      modRange,
+      modRangeColour: modRange
+        ? resolveModColour(element, theme, modRange.colour, '--mf-mod')
+        : null,
+      modLive,
+      theme,
+    });
+  }
 
-    if (typeof theme.renderers?.slider === 'function') {
-      const modLive = resolveLiveModulation(modState, baseT);
-      const stereoCols = resolveStereoModColours(element, theme, modState.colour);
-      theme.renderers.slider(ctx, {
-        width,
-        height,
-        unit: baseT,
-        value,
-        min,
-        max,
-        colour: style.colour,
-        bg: style.bg,
-        label,
-        valueText,
-        hovered,
-        dragging,
-        fontSize,
-        bidirectional: Boolean(spec.bidirectional),
-        modDepth: modLive.active ? modLive.deltaL : 0,
-        modColour: modLive.stereo
-          ? stereoCols.left
-          : resolveModColour(element, theme, modState.colour, '--mf-mod'),
-        modColourR: stereoCols.right,
-        modRightAlpha: stereoCols.rightAlpha,
-        modRange,
-        modRangeColour: modRange
-          ? resolveModColour(element, theme, modRange.colour, '--mf-mod')
-          : null,
-        modLive,
-        theme,
-      });
+  function updateModulationDom(baseT) {
+    if (modRange) {
+      setNodeHidden(rangeEl, false);
+      rangeEl.style.left = `${modRange.min * 100}%`;
+      rangeEl.style.width = `${(modRange.max - modRange.min) * 100}%`;
+      rangeEl.style.background = resolveCssModColour(modRange.colour, '--mf-mod');
+    } else {
+      setNodeHidden(rangeEl, true);
+      rangeEl.style.left = '';
+      rangeEl.style.width = '';
+    }
+
+    const live = resolveLiveModulation(modState, baseT);
+    if (!live.active) {
+      setNodeHidden(liveEl, true);
+      setNodeHidden(liveREl, true);
       return;
     }
 
-    const r = theme.radii.control;
-    const trackIsLight = isLightColor(style.bg);
-    fillRoundedRect(ctx, 0, 0, width, height, r, style.bg);
-    const fill = dragging
-      ? brighten(style.colour, trackIsLight ? -16 : 20)
-      : hovered
-        ? brighten(style.colour, trackIsLight ? -8 : 10)
-        : style.colour;
+    if (!live.stereo) {
+      const start = Math.min(baseT, live.endL);
+      const span = Math.abs(live.endL - baseT);
+      setNodeHidden(liveEl, false);
+      liveEl.style.left = `${start * 100}%`;
+      liveEl.style.width = `${span * 100}%`;
+      liveEl.style.background = resolveCssModColour(modState.colour, '--mf-mod');
+      liveEl.style.opacity = '1';
+      setNodeHidden(liveREl, true);
+      return;
+    }
 
-    let fillLeft = 0;
-    let fillRight = 0;
+    const cols = resolveCssStereoModColours(modState.colour);
+    if (Math.abs(live.endL - baseT) >= 1e-3) {
+      setNodeHidden(liveEl, false);
+      liveEl.style.left = `${Math.min(baseT, live.endL) * 100}%`;
+      liveEl.style.width = `${Math.abs(live.endL - baseT) * 100}%`;
+      liveEl.style.background = cols.left;
+      liveEl.style.opacity = '1';
+    } else {
+      setNodeHidden(liveEl, true);
+    }
+    if (Math.abs(live.endR - baseT) >= 1e-3) {
+      setNodeHidden(liveREl, false);
+      liveREl.style.left = `${Math.min(baseT, live.endR) * 100}%`;
+      liveREl.style.width = `${Math.abs(live.endR - baseT) * 100}%`;
+      liveREl.style.background = cols.right;
+      liveREl.style.opacity = String(cols.rightAlpha);
+    } else {
+      setNodeHidden(liveREl, true);
+    }
+  }
+
+  function paint() {
+    if (disposed) return;
+    const theme = resolveTheme(element);
+    if (typeof theme.renderers?.slider === 'function') {
+      paintCanvasFallback(theme);
+      return;
+    }
+    if (canvas) {
+      canvas.remove?.();
+      canvas = null;
+    }
+    hideDomNodes(false);
+
+    const baseT = clamp(toUnit(value), 0, 1);
+    const valueText = spec.showValue !== false ? formatValue() : '';
+
+    fillEl.hidden = false;
+    edgeEl.hidden = false;
+    contentEl.hidden = false;
+
     if (spec.bidirectional) {
-      const centerX = round(
-        width * clamp(((min + max) / 2 - min) / Math.max(0.001, max - min), 0, 1),
-      );
-      const valueX = round(width * baseT);
-      fillLeft = Math.min(centerX, valueX);
-      fillRight = Math.max(centerX, valueX);
-      fillRoundedRect(ctx, fillLeft, 0, fillRight - fillLeft, height, r, fill);
-      ctx.fillStyle = trackIsLight ? 'rgba(26,28,32,0.45)' : rgba(0x70e2e8f0);
-      ctx.fillRect(Math.max(0, centerX - 1), 2, 2, Math.max(1, height - 4));
+      const centerNorm = clamp(((min + max) / 2 - min) / Math.max(0.001, max - min), 0, 1);
+      const span = Math.abs(baseT - centerNorm);
+      const start = Math.min(baseT, centerNorm);
+      fillEl.style.transform = `translateX(${start * 100}%) scaleX(${span})`;
+      fillEl.style.transformOrigin = 'left center';
+      fillEl.style.left = '0';
+      fillEl.style.width = '100%';
+      edgeEl.style.left = `${baseT * 100}%`;
     } else {
-      fillRight = Math.max(0, round(width * baseT));
-      fillRoundedRect(ctx, 0, 0, fillRight, height, r, fill);
+      fillEl.style.transform = `scaleX(${baseT})`;
+      fillEl.style.transformOrigin = 'left center';
+      fillEl.style.left = '0';
+      fillEl.style.width = '100%';
+      edgeEl.style.left = `${baseT * 100}%`;
     }
 
-    const scrimAlpha = hovered ? 0x36 / 255 : 0x2a / 255;
-    if (trackIsLight) {
-      strokeRoundedRect(
-        ctx,
-        0.5,
-        0.5,
-        width - 1,
-        height - 1,
-        r,
-        hovered || dragging ? theme.surfaces.borderStrong : theme.surfaces.border,
-        1,
-      );
-    } else {
-      fillRoundedRect(ctx, 0, 0, width, height, r, hovered ? 0x36000000 : 0x2a000000);
-      if (theme.radii.control === 0 || theme.trackStyle === 'recessed') {
-        strokeRoundedRect(
-          ctx,
-          0.5,
-          0.5,
-          width - 1,
-          height - 1,
-          r,
-          hovered || dragging ? theme.surfaces.borderStrong : theme.surfaces.border,
-          1,
-        );
-      }
-    }
-
-    const effectiveBg = trackIsLight ? style.bg : mixHex(style.bg, '#000000', scrimAlpha);
-    const effectiveFill = trackIsLight ? fill : mixHex(fill, '#000000', scrimAlpha);
-    const preferredText = style.text ?? (trackIsLight ? '#14161a' : '#f4f7fb');
-    const preferredVal = style.text ?? (trackIsLight ? '#1a1c20' : '#e4eaf3');
-
-    const bgTextColor = pickReadableSliderInk(preferredText, effectiveBg);
-    const fillTextColor = pickReadableSliderInk(preferredText, effectiveFill);
-    const bgValColor = pickReadableSliderInk(preferredVal, effectiveBg);
-    const fillValColor = pickReadableSliderInk(preferredVal, effectiveFill);
-
-    const drawSplitText = (text, x, boxW, align, overBgCol, overFillCol) => {
-      const renderPass = (color) => {
-        if (!isLightColor(color)) {
-          drawText(ctx, text, x, 0, boxW, height, color, align, fontSize);
-        } else {
-          drawText(ctx, text, x + 1, 1, boxW, height, 0x90000000, align, fontSize);
-          drawText(ctx, text, x, 0, boxW, height, color, align, fontSize);
-        }
-      };
-      if (overBgCol === overFillCol || fillRight <= fillLeft) {
-        renderPass(overBgCol);
-        return;
-      }
-      // Unfilled track region(s)
-      if (fillLeft > 0) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, fillLeft, height);
-        ctx.clip();
-        renderPass(overBgCol);
-        ctx.restore();
-      }
-      if (fillRight < width) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(fillRight, 0, width - fillRight, height);
-        ctx.clip();
-        renderPass(overBgCol);
-        ctx.restore();
-      }
-      // Filled region with surface-contrast ink (handles neon fills on dark themes like cyberpunk)
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(fillLeft, 0, fillRight - fillLeft, height);
-      ctx.clip();
-      renderPass(overFillCol);
-      ctx.restore();
-    };
-
-    if (label) {
-      let caption = label,
-        labelWidth = Math.max(1, width - 6);
-      if (spec.fitLabel && spec.showValue !== false) {
-        ctx.font = `${fontSize}px sans-serif`;
-        labelWidth = Math.max(1, width - ctx.measureText(valueText).width - 18);
-        if (ctx.measureText(caption).width > labelWidth - 8) {
-          while (caption.length && ctx.measureText(caption + '…').width > labelWidth - 8)
-            caption = caption.slice(0, -1);
-          caption += '…';
-        }
-      }
-      drawSplitText(caption, 3, labelWidth, 'left', bgTextColor, fillTextColor);
-    }
-    if (valueText) {
-      drawSplitText(valueText, 3, Math.max(1, width - 6), 'right', bgValColor, fillValColor);
-    }
-    drawHorizontalSliderModulation(ctx, {
-      element,
-      theme,
-      x: 0,
-      y: 0,
-      width,
-      norm: baseT,
-      modRange,
-      modState,
-      trackIsLight,
-    });
+    labelEl.textContent = label;
+    valueEl.textContent = valueText;
+    updateModulationDom(baseT);
   }
 
   function setValue(next, emit = false) {
@@ -395,7 +444,18 @@ export function mountCompactSlider(element, spec = {}) {
     setValue(clamp(snapped, min, max), true);
   }
 
-  let disposed = false;
+  function stepBy(dir, event = {}) {
+    if (logarithmic) {
+      const normStep = event.altKey ? 0.002 : event.shiftKey ? 0.1 : 0.01;
+      setValue(fromUnit(clamp(toUnit(value) + dir * normStep, 0, 1)), true);
+      return;
+    }
+    const increment =
+      step >= 1 ? step : (step || (max - min) / 100) / (event.altKey || event.shiftKey ? 10 : 1);
+    const next = round((value + dir * increment) / increment) * increment;
+    setValue(clamp(next, min, max), true);
+  }
+
   const listeners = [];
   const on = (target, type, fn, options) => {
     target.addEventListener(type, fn, options);
@@ -414,6 +474,7 @@ export function mountCompactSlider(element, spec = {}) {
     try {
       element.setPointerCapture?.(event.pointerId);
     } catch {}
+    onGestureStart?.(value);
     valueFromPointer(event);
     paint();
   });
@@ -425,8 +486,10 @@ export function mountCompactSlider(element, spec = {}) {
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     on(element, name, (event) => {
       if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      const wasDragging = dragging;
       dragging = false;
       activePointerId = null;
+      if (wasDragging) onGestureEnd?.(value);
       paint();
     });
   }
@@ -447,17 +510,7 @@ export function mountCompactSlider(element, spec = {}) {
           ? -1
           : 0;
     if (dir !== 0) {
-      if (logarithmic) {
-        const normStep = event.altKey ? 0.002 : event.shiftKey ? 0.1 : 0.01;
-        setValue(fromUnit(clamp(toUnit(value) + dir * normStep, 0, 1)), true);
-      } else {
-        const increment =
-          step >= 1
-            ? step
-            : (step || (max - min) / 100) / (event.altKey || event.shiftKey ? 10 : 1);
-        const next = round((value + dir * increment) / increment) * increment;
-        setValue(clamp(next, min, max), true);
-      }
+      stepBy(dir, event);
     } else if (event.key === 'PageUp') {
       setValue(fromUnit(clamp(toUnit(value) + 0.1, 0, 1)), true);
     } else if (event.key === 'PageDown') {
@@ -467,17 +520,26 @@ export function mountCompactSlider(element, spec = {}) {
     else return;
     event.preventDefault();
   });
+  on(
+    element,
+    'wheel',
+    (event) => {
+      event.preventDefault?.();
+      const dir = event.deltaY < 0 ? 1 : -1;
+      stepBy(dir, { shiftKey: event.shiftKey, altKey: event.altKey });
+    },
+    { passive: false },
+  );
   element.setAttribute('aria-valuemin', String(min));
   element.setAttribute('aria-valuemax', String(max));
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-valuetext', formatValue());
   element.setAttribute('aria-label', label);
+  syncPalette(resolveTheme(element));
   const unsubTheme = onThemeChange(() => {
     if (!disposed) paint();
   });
-  const stopResize = observeResize(element, () => {
-    if (!disposed) paint();
-  });
+  paint();
   let initRafId = null;
   if (typeof globalThis.requestAnimationFrame === 'function') {
     initRafId = globalThis.requestAnimationFrame(() => {
@@ -491,6 +553,7 @@ export function mountCompactSlider(element, spec = {}) {
       setValue,
       setStyle(next) {
         explicitStyle = next ? { ...next } : null;
+        syncPalette(resolveTheme(element));
         paint();
       },
       setLabel(next) {
@@ -500,11 +563,15 @@ export function mountCompactSlider(element, spec = {}) {
         paint();
       },
       setModulation(depth, colour) {
-        modState = parseModulationInput(depth, colour, defaultModColour);
+        const next = parseModulationInput(depth, colour, defaultModColour);
+        if (modStateEqual(modState, next)) return;
+        modState = next;
         paint();
       },
       setModulationRange(minNorm, maxNorm, colour) {
-        modRange = parseModulationRange(minNorm, maxNorm, colour);
+        const next = parseModulationRange(minNorm, maxNorm, colour);
+        if (modRangeEqual(modRange, next)) return;
+        modRange = next;
         paint();
       },
       onChange(callback) {
@@ -512,6 +579,7 @@ export function mountCompactSlider(element, spec = {}) {
       },
       paint,
       destroy() {
+        if (disposed) return;
         disposed = true;
         if (initRafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
           globalThis.cancelAnimationFrame(initRafId);
@@ -522,8 +590,14 @@ export function mountCompactSlider(element, spec = {}) {
         }
         listeners.length = 0;
         unsubTheme();
-        stopResize();
-        canvas.remove();
+        fillEl.remove?.();
+        edgeEl.remove?.();
+        rangeEl.remove?.();
+        liveEl.remove?.();
+        liveREl.remove?.();
+        contentEl.remove?.();
+        canvas?.remove?.();
+        canvas = null;
       },
     },
     spec,

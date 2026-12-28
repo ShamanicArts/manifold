@@ -8,6 +8,8 @@
 
 import { focusWithoutRing, getSharedAnnouncer } from './a11y.js';
 import {
+  modRangeEqual,
+  modStateEqual,
   parseModulationInput,
   parseModulationRange,
   resolveLiveModulation,
@@ -1177,27 +1179,33 @@ function createModulationController({
   }
 
   function setModulationRange(minNorm, maxNorm, colour) {
-    explicitRange = parseModulationRange(minNorm, maxNorm, colour ?? defaultModColour);
+    const next = parseModulationRange(minNorm, maxNorm, colour ?? defaultModColour);
+    if (modRangeEqual(explicitRange, next)) return;
+    explicitRange = next;
     paint();
   }
 
   function setEffectiveValue(v, colour) {
+    let next;
     if (v === null || v === undefined || !Number.isFinite(Number(v))) {
-      liveState = parseModulationInput(null, colour, defaultModColour);
-      paint();
-      return;
+      next = parseModulationInput(null, colour, defaultModColour);
+    } else {
+      const norm = scale.toNorm(Number(v));
+      next = parseModulationInput(
+        { left: norm, right: norm, mode: 'effective' },
+        colour,
+        defaultModColour,
+      );
     }
-    const norm = scale.toNorm(Number(v));
-    liveState = parseModulationInput(
-      { left: norm, right: norm, mode: 'effective' },
-      colour,
-      defaultModColour,
-    );
+    if (modStateEqual(liveState, next)) return;
+    liveState = next;
     paint();
   }
 
   function setModulation(input, colour) {
-    liveState = parseModulationInput(input, colour, defaultModColour);
+    const next = parseModulationInput(input, colour, defaultModColour);
+    if (modStateEqual(liveState, next)) return;
+    liveState = next;
     paint();
   }
 

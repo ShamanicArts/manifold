@@ -702,10 +702,7 @@ function buildThemePreset(raw, renderers = {}) {
 
 export const THEME_PRESETS = Object.freeze(
   Object.fromEntries(
-    Object.entries(THEME_SPEC).map(([id, raw]) => [
-      id,
-      buildThemePreset(raw, id === 'eurorack' ? EURORACK_RENDERERS : {}),
-    ]),
+    Object.entries(THEME_SPEC).map(([id, raw]) => [id, buildThemePreset(raw, {})]),
   ),
 );
 

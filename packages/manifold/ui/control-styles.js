@@ -219,44 +219,84 @@ export function normalizeKnobRing2(input, fallbackColor) {
 // ── Control Style Registry ───────────────────────────────────────────────────
 
 const styleRegistry = new Map();
+const svgStyleRegistry = new Map();
+
+function isSvgSkinDescriptor(value) {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    value.renderMode === 'svg' &&
+    typeof value.mount === 'function'
+  );
+}
 
 /**
- * Register a custom canvas draw routine for a control kind and style variant name.
+ * Register a custom skin renderer for a control kind and style variant name.
+ * Accepts either:
+ * - An SVG/DOM skin descriptor `{ renderMode: 'svg', mount(host, ctx) => { update(state), destroy?() } }` (recommended), or
+ * - A legacy Canvas2D draw routine `(ctx, state) => void` (lazy canvas fallback).
  * Returns an unregister callback.
  */
-export function registerControlStyle(kind, name, drawFn) {
+export function registerControlStyle(kind, name, drawOrSkin) {
   const k = String(kind ?? '').trim();
   const n = String(name ?? '').trim();
   if (!k) throw new TypeError('registerControlStyle requires a non-empty kind');
   if (!n) throw new TypeError('registerControlStyle requires a non-empty style name');
-  if (typeof drawFn !== 'function') {
-    throw new TypeError('registerControlStyle requires a drawFn function');
+  if (isSvgSkinDescriptor(drawOrSkin)) {
+    let bucket = svgStyleRegistry.get(k);
+    if (!bucket) {
+      bucket = new Map();
+      svgStyleRegistry.set(k, bucket);
+    }
+    bucket.set(n, drawOrSkin);
+    return () => {
+      if (bucket.get(n) === drawOrSkin) bucket.delete(n);
+    };
+  }
+  if (typeof drawOrSkin !== 'function') {
+    throw new TypeError(
+      'registerControlStyle requires a drawFn function or { renderMode: "svg", mount } descriptor',
+    );
   }
   let bucket = styleRegistry.get(k);
   if (!bucket) {
     bucket = new Map();
     styleRegistry.set(k, bucket);
   }
-  bucket.set(n, drawFn);
+  bucket.set(n, drawOrSkin);
   return () => {
-    if (bucket.get(n) === drawFn) bucket.delete(n);
+    if (bucket.get(n) === drawOrSkin) bucket.delete(n);
   };
 }
 
-/** Look up a registered draw function for `(kind, name)`, or `null` if missing. */
+/**
+ * Look up a registered SVG/DOM skin descriptor for `(kind, name)`, or `null` if missing.
+ */
+export function getSvgControlStyle(kind, name) {
+  const k = String(kind ?? '').trim();
+  const n = String(name ?? '').trim();
+  if (!k || !n) return null;
+  return svgStyleRegistry.get(k)?.get(n) ?? null;
+}
+
+/** Look up a registered Canvas2D draw function (or SVG skin descriptor) for `(kind, name)`. */
 export function getControlStyle(kind, name) {
   const k = String(kind ?? '').trim();
   const n = String(name ?? '').trim();
   if (!k || !n) return null;
-  return styleRegistry.get(k)?.get(n) ?? null;
+  return styleRegistry.get(k)?.get(n) ?? svgStyleRegistry.get(k)?.get(n) ?? null;
 }
 
-/** List registered style variant names for a control kind. */
+/** List registered style variant names for a control kind (both SVG and Canvas2D). */
 export function listControlStyles(kind) {
   const k = String(kind ?? '').trim();
   if (!k) return [];
-  const bucket = styleRegistry.get(k);
-  return bucket ? [...bucket.keys()] : [];
+  const names = new Set();
+  const canvasBucket = styleRegistry.get(k);
+  if (canvasBucket) for (const key of canvasBucket.keys()) names.add(key);
+  const svgBucket = svgStyleRegistry.get(k);
+  if (svgBucket) for (const key of svgBucket.keys()) names.add(key);
+  return [...names];
 }
 
 // ── Shared Knob Layout & Primitives ──────────────────────────────────────────

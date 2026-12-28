@@ -992,6 +992,29 @@ export function inspectHtmlUi(htmlSource, options = {}) {
         'Use mountCompactSlider, mountToggle, mountSegmented, mountDropdown, or mountNumberBox.',
     });
   }
+  if (rawSelects.length > 0) {
+    hints.push({
+      code: 'raw-select-control',
+      severity: 'warn',
+      nodeId: 'html:select',
+      message: `Found ${rawSelects.length} raw <select> element(s) — native OS popup menus do not match Manifold's 28-theme styling.`,
+      suggestion:
+        'Use `mountDropdown` or `mountStepSelector` from `@shamanicarts/manifold/ui` for consistent 28-theme styling and zero native OS popup mismatch.',
+    });
+  }
+
+  // 4b. Static canvas proliferation (> 24 authored <canvas> tags)
+  const staticCanvases = [...body.matchAll(/<canvas\b[^>]*>/gi)];
+  if (staticCanvases.length > 24) {
+    hints.push({
+      code: 'canvas-control-proliferation',
+      severity: 'warn',
+      nodeId: 'html:canvas',
+      message: `Authored HTML declares ${staticCanvases.length} static <canvas> tags — excessive Canvas2D surfaces risk GPU/surface exhaustion and scale poorly across themes.`,
+      suggestion:
+        'Standard controls should use DOM+SVG `mount*` primitives from `@shamanicarts/manifold/ui`; reserve `<canvas>` for signal and geometry displays.',
+    });
+  }
 
   // 5. CSS spacer-void pattern (`margin-top: auto` on notes inside stretched cards)
   if (/\.card-note[^{]*\{[^}]*margin-top\s*:\s*auto/i.test(css)) {

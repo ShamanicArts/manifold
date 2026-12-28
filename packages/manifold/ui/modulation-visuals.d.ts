@@ -63,6 +63,24 @@ export declare const MOD_RANGE_EPS: number;
 export declare const MOD_STEREO_EPS: number;
 export declare const MOD_LIVE_EPS: number;
 
+export function resolveCssModColour(override?: string | null, fallbackToken?: string): string;
+
+export function resolveCssStereoModColours(override?: string | null): {
+  readonly left: string;
+  readonly right: string;
+  readonly rightAlpha: number;
+};
+
+export function modRangeEqual(
+  a: NormalizedModulationRange | null | undefined,
+  b: NormalizedModulationRange | null | undefined,
+): boolean;
+
+export function modStateEqual(
+  a: ParsedModulationState | null | undefined,
+  b: ParsedModulationState | null | undefined,
+): boolean;
+
 export function resolveModColour(
   element: HTMLElement | null | undefined,
   theme: Record<string, unknown>,

@@ -85,3 +85,15 @@ Because `device.present(ui)` and `device.webView(...)` can coexist on the same `
 - **Lite face (`device.present(ui)`):** A compact, instant-open, ~10 MB native `egui` face with full AccessKit screen-reader support for high-track-count sessions, older hardware, or accessibility-first workflows (`--editor native`).
 
 Both faces bind to the exact same `Device` controls, presets, and DSP graph, so switching between Power and Lite never changes sound, automation lanes, or saved DAW project state.
+
+---
+
+## Standard Controls: Pure DOM + Inline SVG, SVG Skins & Native GPU Seam
+
+Across Browser and WebView hosts (Paths 1–4), all 11 standard parameter/choice controls (`mountKnob`, `mountDropdown`, `mountCompactSlider`, `mountFader`, `mountPieDial`, `mountToggle`, `mountButton`, `mountSegmented`, `mountRadio`, `mountNumberBox`, `mountMeter`) plus `PC-054` (`mountValueCell`, `mountStepSelector`, `mountReadoutField`) render as **pure DOM + inline SVG + `--mf-*` CSS custom properties**:
+
+- **Zero per-control `<canvas>` allocations:** `<canvas>` is reserved strictly for continuous signal, waveform, and 2D/3D geometry surfaces (scopes, spectra, EQ/ADSR/MSEG, wavetables, granular clouds, XY/Voronoi pads). This eliminates Chromium/Electron Canvas2D surface exhaustion (`[x_x]` white crash boxes), cuts idle VRAM, delivers native subpixel text at any DPR/zoom, and lets the browser GPU compositor accelerate `transform` / `stroke-dashoffset` / `opacity` updates directly.
+- **Zero `ResizeObserver` & zero hot-path `getComputedStyle()`:** SVG `viewBox` + CSS flexbox/grid scale natively, and theme switches cascade in O(1) via `--mf-*` CSS custom properties.
+- **Dirty-gated modulation:** `setModulation()` / `setModulationRange()` short-circuit on unchanged/no-op updates (`modStateEqual` / `modRangeEqual`), and `attachPieModOverlay` skips hidden-tab targets and caches last-pushed ranges.
+- **Third-party visual uniqueness without leaving the happy path:** `registerControlStyle(kind, name, skin)` accepts **SVG/DOM skin descriptors** (`{ renderMode: 'svg', mount(host, state) => { update(state), destroy?() } }`) as the primary skinning extension point, while preserving legacy Canvas2D `theme.renderers.*` and `(ctx, state) => void` functions as a lazy backward-compatible fallback.
+- **Native GPU seam (planned, MIT-clean):** Keeping built-in and custom control skins as data-driven SVG trees backed by shared `packages/manifold/ui-spec.json` metrics prepares cleanly for native SVG rendering in `manifold-ui` / `manifold-native-gui` via MIT/Apache-2.0 Rust crates (`usvg` + `vello_cpu` for zero-driver-risk DAW default, with an opt-in `wgpu` / `vello` GPU backend) without rewriting widget contracts or third-party skins.

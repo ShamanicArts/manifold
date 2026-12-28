@@ -11,9 +11,11 @@ import { mountDropdown } from './dropdown.js';
 import { attachContextMenu } from './context-menu.js';
 import { focusWithoutRing } from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
-import { drawIcon } from './icons.js';
+import { createIcon, drawIcon } from './icons.js';
 import {
   drawKnobModulation,
+  modRangeEqual,
+  modStateEqual,
   parseModulationInput,
   parseModulationRange,
   resolveLiveModulation,
@@ -21,6 +23,7 @@ import {
 } from './modulation-visuals.js';
 import {
   getControlStyle,
+  getSvgControlStyle,
   normalizeKnobRing2,
   resolveControlTypography,
   resolveKnobDiameter,
@@ -28,6 +31,8 @@ import {
   resolveWidgetScopeAccent,
   resolveWidgetSurfaceInk,
 } from './control-styles.js';
+import { applyControlPalette, ensureDomControlStyles } from './dom-primitives.js';
+import { BUILT_IN_KNOB_VARIANTS, mountBuiltInKnobSvg } from './knob-svg.js';
 import {
   THEME_PRESETS,
   contrastInk,
@@ -158,155 +163,319 @@ function getCtx(canvas, element, fallbackW, fallbackH) {
   return { ctx, w, h };
 }
 
+// ── Pure-DOM shared helpers (zero <canvas>, zero ResizeObserver, zero GCS) ───
+
+const PALETTE_ALIAS_KEYS = new Set([
+  'blue',
+  'cyan',
+  'teal',
+  'aqua',
+  'sky',
+  'violet',
+  'purple',
+  'indigo',
+  'lavender',
+  'pink',
+  'magenta',
+  'rose',
+  'fuchsia',
+  'amber',
+  'orange',
+  'gold',
+  'yellow',
+  'green',
+  'emerald',
+  'mint',
+  'lime',
+  'red',
+  'crimson',
+  'coral',
+]);
+
+function closestAttrValue(element, attrName) {
+  let cur = element ?? null;
+  while (cur) {
+    const val =
+      typeof cur.getAttribute === 'function'
+        ? cur.getAttribute(attrName)
+        : (cur.dataset?.[
+            attrName.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+          ] ?? null);
+    if (val != null && val !== '') return String(val).trim();
+    cur = cur.parentElement ?? null;
+  }
+  return null;
+}
+
+function resolvePureAccent(
+  element,
+  theme,
+  { palette = null, colour = null, fallback = null } = {},
+) {
+  if (typeof palette === 'string' && palette.trim()) {
+    return resolvePalettePair(theme, palette.trim()).colour;
+  }
+  const explicit = colour ?? null;
+  if (typeof explicit === 'string' && explicit.trim()) {
+    const raw = explicit.trim();
+    if (raw.toLowerCase().startsWith('var(')) return raw;
+    const lower = raw.toLowerCase();
+    if (theme?.palette?.[lower]?.colour) return theme.palette[lower].colour;
+    if (PALETTE_ALIAS_KEYS.has(lower)) return resolvePalettePair(theme, raw).colour;
+    return raw;
+  }
+  const scopedPalette = closestAttrValue(element, 'data-mf-palette');
+  if (scopedPalette) {
+    const lower = scopedPalette.toLowerCase();
+    if (lower !== 'accent' && lower !== 'default' && lower !== 'none') {
+      return resolvePalettePair(theme, scopedPalette).colour;
+    }
+  }
+  if (fallback) return fallback;
+  return theme?.accent ?? resolvePalettePair(theme, 'blue').colour;
+}
+
+function createListenerBag() {
+  const entries = [];
+  return {
+    on(target, type, fn, options) {
+      if (!target || typeof target.addEventListener !== 'function') return;
+      target.addEventListener(type, fn, options);
+      entries.push([target, type, fn, options]);
+    },
+    clear() {
+      for (const [target, type, fn, options] of entries) {
+        target.removeEventListener?.(type, fn, options);
+      }
+      entries.length = 0;
+    },
+  };
+}
+
+function setTextIfChanged(node, text) {
+  if (!node) return;
+  const next = String(text ?? '');
+  if (node.textContent !== next) node.textContent = next;
+}
+
+function setAttrIfChanged(node, name, value) {
+  if (!node || typeof node.getAttribute !== 'function') return;
+  const next = String(value);
+  if (node.getAttribute(name) !== next) node.setAttribute?.(name, next);
+}
+
+function toggleClass(node, name, on) {
+  node?.classList?.toggle?.(name, Boolean(on));
+}
+
+function getDoc(element) {
+  return element?.ownerDocument ?? globalThis.document;
+}
+
 // ── Toggle (ported from toggle.lua — distinct LED / switch / fill modes) ─────
 
 export function mountToggle(element, spec = {}) {
   let value = Boolean(spec.value ?? false);
   let label = spec.label ?? '';
-  const onLabel = spec.onLabel ?? label;
-  const offLabel = spec.offLabel ?? label;
+  const hasOnLabel = spec.onLabel !== undefined && spec.onLabel !== null;
+  const hasOffLabel = spec.offLabel !== undefined && spec.offLabel !== null;
   const paletteKey = typeof spec.palette === 'string' ? spec.palette : null;
   let onColourOverride = spec.onColour ?? spec.accent ?? null;
-  const explicitStyle = spec.toggleStyle ?? null;
+  const explicitStyle = spec.toggleStyle ?? (typeof spec.style === 'string' ? spec.style : null);
   let hovered = false;
   let pressed = false;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-toggle');
   element.tabIndex = 0;
   element.setAttribute('role', 'switch');
   element.setAttribute('aria-checked', String(value));
   element.setAttribute('aria-label', label || 'Toggle');
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-toggle', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 140, 24);
-    const theme = resolveTheme(element);
-    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
-    const accent = resolveWidgetAccentColour(element, theme, {
-      palette: paletteKey,
-      colour: onColourOverride,
-      surfaceInk,
-    });
-    const text = value ? onLabel || label : offLabel || label;
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+  const textForValue = () =>
+    value
+      ? hasOnLabel
+        ? String(spec.onLabel)
+        : label
+      : hasOffLabel
+        ? String(spec.offLabel)
+        : label;
 
-    if (typeof theme.renderers?.toggle === 'function' && explicitStyle !== 'fill') {
-      theme.renderers.toggle(ctx, {
-        width: w,
-        height: h,
-        value,
-        label: text,
-        accent,
-        hovered,
-        pressed,
+  const initialTheme = resolveTheme(element);
+  const useCanvasFallback =
+    typeof initialTheme.renderers?.toggle === 'function' && explicitStyle !== 'fill';
+
+  let paint = () => {};
+  let cleanup = () => {};
+
+  if (useCanvasFallback) {
+    const canvasCtl = setupCanvas(element, 'mf-toggle', (canvas) => {
+      const { ctx, w, h } = getCtx(canvas, element, 140, 24);
+      const theme = resolveTheme(element);
+      const surfaceInk = resolveWidgetSurfaceInk(element, theme);
+      const accent = resolveWidgetAccentColour(element, theme, {
+        palette: paletteKey,
+        colour: onColourOverride,
         surfaceInk,
-        theme,
       });
-      return;
-    }
+      const text = textForValue();
 
-    const r = theme.radii.control;
-    const mode = explicitStyle ?? theme.toggleStyle ?? 'led';
-    const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
+      if (typeof theme.renderers?.toggle === 'function' && explicitStyle !== 'fill') {
+        theme.renderers.toggle(ctx, {
+          width: w,
+          height: h,
+          value,
+          label: text,
+          accent,
+          hovered,
+          pressed,
+          surfaceInk,
+          theme,
+        });
+        return;
+      }
 
-    if (mode === 'fill') {
-      const bg = value ? accent : hovered ? surfaceInk.capHover : surfaceInk.cap;
-      const border = value ? accent : hovered ? theme.surfaces.borderStrong : surfaceInk.border;
+      const r = theme.radii.control;
+      const mode = explicitStyle ?? theme.toggleStyle ?? 'led';
+      const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
+
+      if (mode === 'fill') {
+        const bg = value ? accent : hovered ? surfaceInk.capHover : surfaceInk.cap;
+        const border = value ? accent : hovered ? theme.surfaces.borderStrong : surfaceInk.border;
+        fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
+        strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+        drawText(
+          ctx,
+          text,
+          6,
+          0,
+          Math.max(0, w - 12),
+          h,
+          value ? contrastInk(accent, theme) : surfaceInk.text,
+          'center',
+          fontSize,
+        );
+        return;
+      }
+
+      const isWellSurface = surfaceInk.surface === 'well';
+      const bg = hovered ? surfaceInk.capHover : value ? surfaceInk.cap : theme.surfaces.well;
+      const border = value
+        ? mixHex(accent, isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong, 0.35)
+        : hovered
+          ? isWellSurface
+            ? surfaceInk.muted
+            : theme.surfaces.borderStrong
+          : surfaceInk.border;
+      const inactiveText = isWellSurface
+        ? surfaceInk.muted
+        : (theme.ink.wellMuted ?? surfaceInk.muted);
+      const activeText = surfaceInk.text;
       fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
       strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
-      drawText(
-        ctx,
-        text,
-        6,
-        0,
-        Math.max(0, w - 12),
-        h,
-        value ? contrastInk(accent, theme) : surfaceInk.text,
-        'center',
-        fontSize,
-      );
-      return;
-    }
 
-    // Recessed matte control body for 'led' and 'switch' (clearly distinct from action buttons)
-    const isWellSurface = surfaceInk.surface === 'well';
-    const bg = hovered ? surfaceInk.capHover : value ? surfaceInk.cap : theme.surfaces.well;
-    const border = value
-      ? mixHex(accent, isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong, 0.35)
-      : hovered
-        ? isWellSurface
-          ? surfaceInk.muted
-          : theme.surfaces.borderStrong
-        : surfaceInk.border;
-    const inactiveText = isWellSurface
-      ? surfaceInk.muted
-      : (theme.ink.wellMuted ?? surfaceInk.muted);
-    const activeText = surfaceInk.text;
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+      if (mode === 'switch') {
+        const swW = 20;
+        const swH = 11;
+        const sx = 6;
+        const sy = Math.round((h - swH) / 2);
+        fillRoundedRect(
+          ctx,
+          sx,
+          sy,
+          swW,
+          swH,
+          swH / 2,
+          value ? accent : isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong,
+        );
+        const knobR = 3.5;
+        const kx = value ? sx + swW - knobR - 2 : sx + knobR + 2;
+        ctx.fillStyle = value ? contrastInk(accent, theme) : surfaceInk.text;
+        ctx.beginPath();
+        ctx.arc(kx, sy + swH / 2, knobR, 0, Math.PI * 2);
+        ctx.fill();
+        drawText(
+          ctx,
+          text,
+          sx + swW + 6,
+          0,
+          Math.max(0, w - (sx + swW + 10)),
+          h,
+          value || hovered ? activeText : inactiveText,
+          'left',
+          fontSize,
+        );
+        return;
+      }
 
-    if (mode === 'switch') {
-      const swW = 20;
-      const swH = 11;
-      const sx = 6;
-      const sy = Math.round((h - swH) / 2);
-      fillRoundedRect(
-        ctx,
-        sx,
-        sy,
-        swW,
-        swH,
-        swH / 2,
-        value ? accent : isWellSurface ? surfaceInk.border : theme.surfaces.borderStrong,
-      );
-      const knobR = 3.5;
-      const kx = value ? sx + swW - knobR - 2 : sx + knobR + 2;
-      ctx.fillStyle = value ? contrastInk(accent, theme) : surfaceInk.text;
+      const ledX = 11;
+      const ledY = h / 2;
+      if (value) {
+        ctx.fillStyle = withAlpha(accent, 0.28);
+        ctx.beginPath();
+        ctx.arc(ledX, ledY, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = value
+        ? accent
+        : isWellSurface
+          ? surfaceInk.border
+          : theme.surfaces.borderStrong;
       ctx.beginPath();
-      ctx.arc(kx, sy + swH / 2, knobR, 0, Math.PI * 2);
+      ctx.arc(ledX, ledY, 3.2, 0, Math.PI * 2);
       ctx.fill();
+
       drawText(
         ctx,
         text,
-        sx + swW + 6,
+        21,
         0,
-        Math.max(0, w - (sx + swW + 10)),
+        Math.max(0, w - 27),
         h,
         value || hovered ? activeText : inactiveText,
         'left',
         fontSize,
       );
-      return;
+    });
+    paint = canvasCtl.paint;
+    cleanup = () => canvasCtl.cleanup();
+  } else {
+    applyControlPalette(element, { palette: paletteKey, colour: onColourOverride });
+    const rawMode = explicitStyle ?? initialTheme.toggleStyle ?? 'led';
+    const mode = rawMode === 'switch' || rawMode === 'fill' ? rawMode : 'led';
+    element.classList?.add?.(`is-style-${mode}`);
+    const doc = getDoc(element);
+    if (mode === 'switch') {
+      const track = doc.createElement('span');
+      track.className = 'mf-toggle-track';
+      const knob = doc.createElement('span');
+      knob.className = 'mf-toggle-knob';
+      track.append(knob);
+      element.append(track);
+    } else if (mode === 'led') {
+      const led = doc.createElement('span');
+      led.className = 'mf-toggle-led';
+      element.append(led);
     }
+    const labelEl = doc.createElement('span');
+    labelEl.className = 'mf-toggle-label';
+    element.append(labelEl);
 
-    // 'led' mode: crisp indicator LED on left + left-aligned label
-    const ledX = 11;
-    const ledY = h / 2;
-    if (value) {
-      ctx.fillStyle = withAlpha(accent, 0.28);
-      ctx.beginPath();
-      ctx.arc(ledX, ledY, 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = value
-      ? accent
-      : isWellSurface
-        ? surfaceInk.border
-        : theme.surfaces.borderStrong;
-    ctx.beginPath();
-    ctx.arc(ledX, ledY, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    drawText(
-      ctx,
-      text,
-      21,
-      0,
-      Math.max(0, w - 27),
-      h,
-      value || hovered ? activeText : inactiveText,
-      'left',
-      fontSize,
-    );
-  });
+    paint = () => {
+      toggleClass(element, 'is-on', value);
+      toggleClass(element, 'is-hovered', hovered);
+      toggleClass(element, 'is-pressed', pressed);
+      setAttrIfChanged(element, 'aria-checked', String(value));
+      setTextIfChanged(labelEl, textForValue());
+    };
+    cleanup = () => {
+      clear();
+      element.replaceChildren();
+    };
+  }
 
   function setValue(next, emit = false) {
     const b = Boolean(next);
@@ -354,12 +523,14 @@ export function mountToggle(element, spec = {}) {
       setValue,
       setLabel(next) {
         label = String(next ?? '');
+        element.setAttribute('aria-label', label || 'Toggle');
         paint();
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        clear();
         cleanup();
       },
     },
@@ -390,69 +561,54 @@ export function mountSegmented(element, spec = {}) {
   } else if (spec.selected !== undefined) {
     selected = clamp(Math.floor(Number(spec.selected)), 0, Math.max(0, options.length - 1));
   }
-  let hoverIdx = -1;
   const selectedBgOverride = spec.selectedBg ?? null;
   const selectedTextOverride = spec.selectedTextColour ?? null;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-segmented');
   element.tabIndex = 0;
   element.setAttribute('role', 'radiogroup');
   if (spec.label) element.setAttribute('aria-label', spec.label);
+  applyControlPalette(element, { colour: selectedBgOverride });
+  if (selectedTextOverride) {
+    element.style?.setProperty?.('--mc-effective-ink', selectedTextOverride);
+  }
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-segmented', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 200, 24);
-    const theme = resolveTheme(element);
-    const n = Math.max(1, options.length);
-    const r = theme.radii.control;
-    const segW = w / n;
-    const fontSize = Math.min(11, Math.max(9.5, Math.floor(h * 0.45)));
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+  const doc = getDoc(element);
+  let itemButtons = [];
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+  function buildItems() {
+    itemButtons = options.map((opt, idx) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mf-segmented-item';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('data-index', String(idx));
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        selectIndex(idx, true);
+      });
+      return btn;
+    });
+    element.replaceChildren(...itemButtons);
+  }
 
-    for (let i = 0; i < options.length; i++) {
+  function paint() {
+    for (let i = 0; i < itemButtons.length; i++) {
+      const btn = itemButtons[i];
       const opt = options[i];
-      const x = Math.round(i * segW);
-      const nextX = Math.round((i + 1) * segW);
-      const sw = Math.max(1, nextX - x);
       const isSel = i === selected;
-      const isHov = i === hoverIdx && !opt.disabled;
-
-      if (isSel) {
-        fillRoundedRect(
-          ctx,
-          x + 1,
-          1,
-          Math.max(1, sw - 2),
-          Math.max(1, h - 2),
-          Math.max(0, r - 0.5),
-          selectedBgOverride ?? theme.accent,
-        );
-      } else if (isHov) {
-        fillRoundedRect(
-          ctx,
-          x + 1,
-          1,
-          Math.max(1, sw - 2),
-          Math.max(1, h - 2),
-          Math.max(0, r - 0.5),
-          theme.surfaces.controlHover,
-        );
-      }
-      if (i > 0) {
-        ctx.fillStyle = theme.surfaces.border;
-        ctx.fillRect(x, 3, 1, Math.max(1, h - 6));
-      }
-      const ink = opt.disabled
-        ? theme.ink.dim
-        : isSel
-          ? (selectedTextOverride ?? theme.ink.accentInk)
-          : isHov
-            ? theme.ink.text
-            : (theme.ink.wellMuted ?? theme.ink.muted);
-      drawText(ctx, opt.label, x + 2, 0, Math.max(0, sw - 4), h, ink, 'center', fontSize);
+      toggleClass(btn, 'is-selected', isSel);
+      toggleClass(btn, 'is-disabled', Boolean(opt.disabled));
+      setAttrIfChanged(btn, 'aria-checked', String(isSel));
+      setAttrIfChanged(btn, 'aria-disabled', String(Boolean(opt.disabled)));
+      if (btn.disabled !== Boolean(opt.disabled)) btn.disabled = Boolean(opt.disabled);
     }
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.border, 1);
-  });
+  }
 
   function selectIndex(idx, emit = false) {
     if (idx < 0 || idx >= options.length || options[idx].disabled) return;
@@ -489,12 +645,6 @@ export function mountSegmented(element, spec = {}) {
     if (choicePointerId !== null && e.pointerId === choicePointerId) {
       e.preventDefault();
       selectIndex(indexAt(e), true);
-      return;
-    }
-    const idx = indexAt(e);
-    if (idx !== hoverIdx) {
-      hoverIdx = idx;
-      paint();
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -503,10 +653,6 @@ export function mountSegmented(element, spec = {}) {
       choicePointerId = null;
     });
   }
-  on(element, 'pointerleave', () => {
-    hoverIdx = -1;
-    paint();
-  });
   on(element, 'keydown', (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -529,6 +675,7 @@ export function mountSegmented(element, spec = {}) {
     }
   });
 
+  buildItems();
   paint();
   return finishMount(
     {
@@ -541,13 +688,15 @@ export function mountSegmented(element, spec = {}) {
       setOptions(next) {
         options = normalizeOptions(next);
         selected = clamp(selected, 0, Math.max(0, options.length - 1));
+        buildItems();
         paint();
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
-        cleanup();
+        clear();
+        element.replaceChildren();
       },
     },
     spec,
@@ -565,79 +714,50 @@ export function mountRadio(element, spec = {}) {
   } else if (spec.selected !== undefined) {
     selected = clamp(Math.floor(Number(spec.selected)), 0, Math.max(0, options.length - 1));
   }
-  let hoverIdx = -1;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-radio');
   element.tabIndex = 0;
   element.setAttribute('role', 'radiogroup');
   if (spec.label) element.setAttribute('aria-label', spec.label);
+  applyControlPalette(element, {});
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-radio', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 200, 24);
-    const theme = resolveTheme(element);
-    const n = Math.max(1, options.length);
-    const r = theme.radii.control;
-    const segW = w / n;
-    const fontSize = Math.min(11, Math.max(9.5, Math.floor(h * 0.45)));
-
-    for (let i = 0; i < options.length; i++) {
-      const opt = options[i];
-      const x = Math.round(i * segW);
-      const sw = Math.max(1, Math.round((i + 1) * segW) - x - (i < n - 1 ? 4 : 0));
-      const isSel = i === selected;
-      const isHov = i === hoverIdx && !opt.disabled;
-
-      fillRoundedRect(
-        ctx,
-        x + 0.5,
-        0.5,
-        sw - 1,
-        h - 1,
-        r,
-        isHov ? theme.surfaces.controlHover : isSel ? theme.surfaces.control : theme.surfaces.well,
-      );
-      strokeRoundedRect(
-        ctx,
-        x + 0.5,
-        0.5,
-        sw - 1,
-        h - 1,
-        r,
-        isSel ? theme.accent : theme.surfaces.border,
-        1,
-      );
-
-      // Radio outer ring + inner filled dot
-      const cx = x + 11;
-      const cy = h / 2;
-      ctx.strokeStyle = isSel ? theme.accent : theme.surfaces.borderStrong;
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-      ctx.stroke();
-      if (isSel) {
-        ctx.fillStyle = theme.accent;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      drawText(
-        ctx,
-        opt.label,
-        x + 20,
-        0,
-        Math.max(0, sw - 24),
-        h,
-        opt.disabled
-          ? theme.ink.dim
-          : isSel || isHov
-            ? theme.ink.text
-            : (theme.ink.wellMuted ?? theme.ink.muted),
-        'left',
-        fontSize,
-      );
-    }
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+  const doc = getDoc(element);
+  const itemButtons = options.map((opt, idx) => {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mf-radio-item';
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('data-index', String(idx));
+    const dot = doc.createElement('span');
+    dot.className = 'mf-radio-dot';
+    const labelEl = doc.createElement('span');
+    labelEl.className = 'mf-radio-label';
+    labelEl.textContent = opt.label;
+    btn.append(dot, labelEl);
+    btn.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      selectIndex(idx, true);
+    });
+    return btn;
   });
+  element.replaceChildren(...itemButtons);
+
+  function paint() {
+    for (let i = 0; i < itemButtons.length; i++) {
+      const btn = itemButtons[i];
+      const opt = options[i];
+      const isSel = i === selected;
+      toggleClass(btn, 'is-selected', isSel);
+      toggleClass(btn, 'is-disabled', Boolean(opt.disabled));
+      setAttrIfChanged(btn, 'aria-checked', String(isSel));
+      setAttrIfChanged(btn, 'aria-disabled', String(Boolean(opt.disabled)));
+      if (btn.disabled !== Boolean(opt.disabled)) btn.disabled = Boolean(opt.disabled);
+    }
+  }
 
   function selectIndex(idx, emit = false) {
     if (idx < 0 || idx >= options.length || options[idx].disabled || idx === selected) return;
@@ -668,12 +788,6 @@ export function mountRadio(element, spec = {}) {
     if (choicePointerId !== null && e.pointerId === choicePointerId) {
       e.preventDefault();
       selectIndex(indexAt(e), true);
-      return;
-    }
-    const idx = indexAt(e);
-    if (idx !== hoverIdx) {
-      hoverIdx = idx;
-      paint();
     }
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -682,10 +796,6 @@ export function mountRadio(element, spec = {}) {
       choicePointerId = null;
     });
   }
-  on(element, 'pointerleave', () => {
-    hoverIdx = -1;
-    paint();
-  });
   on(element, 'keydown', (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -712,7 +822,8 @@ export function mountRadio(element, spec = {}) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
-        cleanup();
+        clear();
+        element.replaceChildren();
       },
     },
     spec,
@@ -730,12 +841,14 @@ export function mountNumberBox(element, spec = {}) {
   const format = typeof spec.format === 'function' ? spec.format : null;
   let value = clamp(Number(defaultValue), min, max);
   let label = spec.label ?? '';
-  let hoveredPart = '';
   let dragging = false;
   let dragStartY = 0;
   let dragStartVal = value;
+  let inputEl = null;
   let onChange = typeof spec.onChange === 'function' ? spec.onChange : () => {};
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-numberbox');
   element.tabIndex = 0;
   element.setAttribute('role', 'spinbutton');
   element.setAttribute('aria-valuemin', String(min));
@@ -743,6 +856,11 @@ export function mountNumberBox(element, spec = {}) {
   element.setAttribute('aria-valuenow', String(value));
   element.setAttribute('aria-label', label || 'Number');
   element.style.touchAction = 'none';
+  applyControlPalette(element, {});
+
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+  const doc = getDoc(element);
 
   const fmtVal = () => {
     if (format) return format(value);
@@ -750,95 +868,34 @@ export function mountNumberBox(element, spec = {}) {
     return unit ? `${num} ${unit}` : num;
   };
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-numberbox', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 128, 24);
-    const theme = resolveTheme(element);
-    const r = theme.radii.control;
-    const btnW = Math.min(22, Math.max(16, Math.round(h * 0.85)));
+  const minusBtn = doc.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.className = 'mf-numberbox-step mf-numberbox-minus';
+  minusBtn.textContent = '−';
+  minusBtn.setAttribute('aria-label', 'Decrease');
+  const plusBtn = doc.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.className = 'mf-numberbox-step mf-numberbox-plus';
+  plusBtn.textContent = '+';
+  plusBtn.setAttribute('aria-label', 'Increase');
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, theme.surfaces.well);
+  const display = doc.createElement('div');
+  display.className = 'mf-numberbox-display';
+  const labelEl = doc.createElement('span');
+  labelEl.className = 'mf-numberbox-label';
+  const valueEl = doc.createElement('span');
+  valueEl.className = 'mf-numberbox-value';
+  display.append(labelEl, valueEl);
+  element.replaceChildren(minusBtn, display, plusBtn);
 
-    // Flanking − and + cells
-    fillRoundedRect(
-      ctx,
-      1,
-      1,
-      btnW - 1,
-      h - 2,
-      r,
-      hoveredPart === 'minus' ? theme.surfaces.controlHover : theme.surfaces.control,
-    );
-    fillRoundedRect(
-      ctx,
-      w - btnW,
-      1,
-      btnW - 1,
-      h - 2,
-      r,
-      hoveredPart === 'plus' ? theme.surfaces.controlHover : theme.surfaces.control,
-    );
-    ctx.fillStyle = theme.surfaces.border;
-    ctx.fillRect(btnW, 1, 1, h - 2);
-    ctx.fillRect(w - btnW - 1, 1, 1, h - 2);
-
-    drawText(ctx, '−', 1, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
-    drawText(ctx, '+', w - btnW, 0, btnW - 1, h, theme.ink.muted, 'center', 12);
-
-    const wellText = theme.ink.wellText ?? theme.ink.text;
-    const wellMuted = theme.ink.wellMuted ?? theme.ink.muted;
-    const centerX = btnW + 2;
-    const centerW = Math.max(10, w - btnW * 2 - 4);
-    if (label && centerW >= 62) {
-      drawText(ctx, label, centerX + 2, 0, Math.floor(centerW * 0.48), h, wellMuted, 'left', 10);
-      drawText(
-        ctx,
-        fmtVal(),
-        centerX + Math.floor(centerW * 0.46),
-        0,
-        Math.ceil(centerW * 0.54) - 2,
-        h,
-        dragging ? theme.accent : wellText,
-        'right',
-        11,
-      );
-    } else if (label) {
-      drawText(ctx, label, centerX, 1, centerW, Math.floor(h * 0.42), wellMuted, 'center', 8.5);
-      drawText(
-        ctx,
-        fmtVal(),
-        centerX,
-        Math.floor(h * 0.36),
-        centerW,
-        Math.ceil(h * 0.62),
-        dragging ? theme.accent : wellText,
-        'center',
-        10.5,
-      );
-    } else {
-      drawText(
-        ctx,
-        fmtVal(),
-        centerX,
-        0,
-        centerW,
-        h,
-        dragging ? theme.accent : wellText,
-        'center',
-        11,
-      );
-    }
-
-    strokeRoundedRect(
-      ctx,
-      0.5,
-      0.5,
-      w - 1,
-      h - 1,
-      r,
-      dragging ? theme.accent : hoveredPart ? theme.surfaces.borderStrong : theme.surfaces.border,
-      1,
-    );
-  });
+  function paint() {
+    const text = fmtVal();
+    labelEl.hidden = !label;
+    setTextIfChanged(labelEl, label);
+    setTextIfChanged(valueEl, text);
+    setAttrIfChanged(element, 'aria-valuetext', text);
+    toggleClass(element, 'is-dragging', dragging);
+  }
 
   function setValue(next, emit = false) {
     const n = Number(next);
@@ -853,6 +910,62 @@ export function mountNumberBox(element, spec = {}) {
     if (emit) onChange(value);
   }
 
+  function parseEditorValue(raw) {
+    const text = String(raw ?? '')
+      .trim()
+      .replace(',', '.');
+    if (!text) return NaN;
+    const direct = Number(text);
+    if (Number.isFinite(direct)) return direct;
+    const match = /[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/i.exec(text);
+    return match ? Number(match[0]) : NaN;
+  }
+
+  function closeEditor(commit) {
+    if (!inputEl) return;
+    const input = inputEl;
+    inputEl = null;
+    const next = commit ? parseEditorValue(input.value) : NaN;
+    input.remove?.();
+    if (commit && Number.isFinite(next)) setValue(next, true);
+  }
+
+  function openEditor() {
+    if (inputEl) return;
+    const input = doc.createElement('input');
+    input.className = 'mf-numberbox-input';
+    input.type = 'text';
+    input.setAttribute('inputmode', 'decimal');
+    input.setAttribute('aria-label', label || 'Number');
+    input.value = String(value);
+    input.addEventListener('keydown', (e) => {
+      e?.stopPropagation?.();
+      if (e.key === 'Enter') {
+        e.preventDefault?.();
+        closeEditor(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault?.();
+        closeEditor(false);
+      }
+    });
+    input.addEventListener('blur', () => {
+      if (inputEl === input) closeEditor(true);
+    });
+    element.append(input);
+    inputEl = input;
+    input.focus?.();
+    input.select?.();
+  }
+
+  const isStepControlTarget = (e) => {
+    const target = e?.target;
+    if (!target) return false;
+    if (target === minusBtn || target === plusBtn) return true;
+    if (typeof minusBtn.contains === 'function' && minusBtn.contains(target)) return true;
+    if (typeof plusBtn.contains === 'function' && plusBtn.contains(target)) return true;
+    return false;
+  };
+
   const partAt = (e) => {
     const rect = element.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -864,9 +977,13 @@ export function mountNumberBox(element, spec = {}) {
   };
 
   let nbPointerId = null;
-  on(element, 'pointerdown', (e) => {
+  let lastDownEvent = null;
+  const handlePointerDown = (e) => {
+    if (lastDownEvent === e) return;
+    lastDownEvent = e;
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
+    if (isStepControlTarget(e)) return;
     e.preventDefault();
     focusWithoutRing(element);
     const part = partAt(e);
@@ -887,22 +1004,25 @@ export function mountNumberBox(element, spec = {}) {
       element.setPointerCapture?.(e.pointerId);
     } catch {}
     paint();
+  };
+  on(element, 'pointerdown', handlePointerDown);
+  on(display, 'pointerdown', handlePointerDown);
+  on(minusBtn, 'click', (e) => {
+    e?.stopPropagation?.();
+    setValue(value - step * (e?.shiftKey ? 10 : 1), true);
+  });
+  on(plusBtn, 'click', (e) => {
+    e?.stopPropagation?.();
+    setValue(value + step * (e?.shiftKey ? 10 : 1), true);
   });
   on(element, 'pointermove', (e) => {
-    if (dragging) {
-      if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
-      e.preventDefault();
-      const dy = dragStartY - e.clientY;
-      const scale = e.shiftKey ? 0.25 : 1;
-      const deltaSteps = Math.round((dy / 4) * scale);
-      setValue(dragStartVal + deltaSteps * step, true);
-      return;
-    }
-    const next = partAt(e);
-    if (next !== hoveredPart) {
-      hoveredPart = next;
-      paint();
-    }
+    if (!dragging) return;
+    if (nbPointerId !== null && e.pointerId !== nbPointerId) return;
+    e.preventDefault();
+    const dy = dragStartY - e.clientY;
+    const scale = e.shiftKey ? 0.25 : 1;
+    const deltaSteps = Math.round((dy / 4) * scale);
+    setValue(dragStartVal + deltaSteps * step, true);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     on(element, ev, (e) => {
@@ -914,18 +1034,28 @@ export function mountNumberBox(element, spec = {}) {
       }
     });
   }
-  on(element, 'pointerleave', () => {
-    if (!dragging) {
-      hoveredPart = '';
-      paint();
-    }
-  });
-  on(element, 'dblclick', () => setValue(defaultValue, true));
+  let lastDblClickEvent = null;
+  const handleDblClick = (e) => {
+    if (lastDblClickEvent === e) return;
+    lastDblClickEvent = e;
+    if (inputEl) return;
+    e?.preventDefault?.();
+    openEditor();
+  };
+  on(element, 'dblclick', handleDblClick);
+  on(display, 'dblclick', handleDblClick);
   on(element, 'wheel', (e) => {
+    if (inputEl) return;
     e.preventDefault();
     setValue(value + (e.deltaY < 0 ? step : -step) * (e.shiftKey ? 10 : 1), true);
   });
   on(element, 'keydown', (e) => {
+    if (inputEl && e.target === inputEl) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openEditor();
+      return;
+    }
     const mult = e.shiftKey ? 10 : 1;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -951,13 +1081,19 @@ export function mountNumberBox(element, spec = {}) {
       setValue,
       setLabel(next) {
         label = String(next ?? '');
+        element.setAttribute('aria-label', label || 'Number');
         paint();
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
-        cleanup();
+        clear();
+        if (inputEl) {
+          inputEl.remove?.();
+          inputEl = null;
+        }
+        element.replaceChildren();
       },
     },
     spec,
@@ -973,11 +1109,14 @@ export function mountButton(element, spec = {}) {
   let bgOverride = spec.bg ?? null;
   let hovered = false;
   let pressed = false;
+  let ariaLabel = spec.ariaLabel ?? (label || icon || 'Button');
   let onClick = typeof spec.onClick === 'function' ? spec.onClick : () => {};
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-button', `is-variant-${variant}`);
   element.tabIndex = 0;
   element.setAttribute('role', 'button');
-  element.setAttribute('aria-label', spec.ariaLabel ?? (label || icon || 'Button'));
+  element.setAttribute('aria-label', ariaLabel);
 
   const syncButtonWidth = () => {
     if (typeof spec.width === 'number' && Number.isFinite(spec.width) && spec.width > 0) {
@@ -995,88 +1134,137 @@ export function mountButton(element, spec = {}) {
   };
   syncButtonWidth();
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-button', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 96, 24);
-    const theme = resolveTheme(element);
-    const accent = bgOverride ?? (variant === 'danger' ? theme.status.err : theme.accent);
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+  const initialTheme = resolveTheme(element);
+  const useCanvasFallback = typeof initialTheme.renderers?.button === 'function';
 
-    if (typeof theme.renderers?.button === 'function') {
-      theme.renderers.button(ctx, {
-        width: w,
-        height: h,
-        label,
-        accent,
-        variant,
-        hovered,
-        pressed,
-        theme,
-      });
-      return;
-    }
+  let paint = () => {};
+  let cleanup = () => {};
+  let syncPalette = () => {};
 
-    const r = theme.radii.control;
-    const isAccent = variant === 'accent' || variant === 'primary' || variant === 'danger';
-    let bg;
-    if (bgOverride) {
-      bg = pressed
-        ? mixHex(bgOverride, '#000000', 0.2)
-        : hovered
-          ? mixHex(bgOverride, '#ffffff', 0.1)
-          : bgOverride;
-    } else if (isAccent) {
-      bg = pressed
-        ? mixHex(accent, '#000000', 0.18)
-        : hovered
-          ? mixHex(accent, '#ffffff', 0.12)
-          : accent;
-    } else {
-      bg = pressed
-        ? theme.surfaces.controlActive
-        : hovered
-          ? theme.surfaces.controlHover
-          : theme.surfaces.control;
-    }
-    const border =
-      isAccent || bgOverride ? bg : hovered ? theme.surfaces.borderStrong : theme.surfaces.border;
-    const ink = isAccent || bgOverride ? theme.ink.accentInk : theme.ink.text;
+  if (useCanvasFallback) {
+    const canvasCtl = setupCanvas(element, 'mf-button', (canvas) => {
+      const { ctx, w, h } = getCtx(canvas, element, 96, 24);
+      const theme = resolveTheme(element);
+      const accent = bgOverride ?? (variant === 'danger' ? theme.status.err : theme.accent);
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
-    const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
-    const yOff = pressed ? 0.5 : 0;
-    if (icon) {
-      const iconSize = Math.min(15, Math.max(11, Math.floor(h * 0.56)));
-      if (label) {
-        const gap = 5;
-        ctx.font = `600 ${fontSize}px ${theme.typography.ui}`;
-        const textW = Math.min(Math.max(0, w - iconSize - gap - 12), ctx.measureText(label).width);
-        const startX = Math.max(6, Math.round((w - (iconSize + gap + textW)) / 2));
-        drawIcon(ctx, icon, startX, Math.round((h - iconSize) / 2) + yOff, iconSize, ink);
-        drawText(
-          ctx,
+      if (typeof theme.renderers?.button === 'function') {
+        theme.renderers.button(ctx, {
+          width: w,
+          height: h,
           label,
-          startX + iconSize + gap,
-          yOff,
-          Math.max(0, w - startX - iconSize - gap - 4),
-          h,
-          ink,
-          'left',
-          fontSize,
-        );
-      } else {
-        drawIcon(
-          ctx,
-          icon,
-          Math.round((w - iconSize) / 2),
-          Math.round((h - iconSize) / 2) + yOff,
-          iconSize,
-          ink,
-        );
+          accent,
+          variant,
+          hovered,
+          pressed,
+          theme,
+        });
+        return;
       }
-    } else {
-      drawText(ctx, label, 6, yOff, Math.max(0, w - 12), h, ink, 'center', fontSize);
-    }
-  });
+
+      const r = theme.radii.control;
+      const isAccent = variant === 'accent' || variant === 'primary' || variant === 'danger';
+      let bg;
+      if (bgOverride) {
+        bg = pressed
+          ? mixHex(bgOverride, '#000000', 0.2)
+          : hovered
+            ? mixHex(bgOverride, '#ffffff', 0.1)
+            : bgOverride;
+      } else if (isAccent) {
+        bg = pressed
+          ? mixHex(accent, '#000000', 0.18)
+          : hovered
+            ? mixHex(accent, '#ffffff', 0.12)
+            : accent;
+      } else {
+        bg = pressed
+          ? theme.surfaces.controlActive
+          : hovered
+            ? theme.surfaces.controlHover
+            : theme.surfaces.control;
+      }
+      const border =
+        isAccent || bgOverride ? bg : hovered ? theme.surfaces.borderStrong : theme.surfaces.border;
+      const ink = isAccent || bgOverride ? theme.ink.accentInk : theme.ink.text;
+
+      fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, bg);
+      strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, border, 1);
+      const fontSize = Math.min(11.5, Math.max(9.5, Math.floor(h * 0.46)));
+      const yOff = pressed ? 0.5 : 0;
+      if (icon) {
+        const iconSize = Math.min(15, Math.max(11, Math.floor(h * 0.56)));
+        if (label) {
+          const gap = 5;
+          ctx.font = `600 ${fontSize}px ${theme.typography.ui}`;
+          const textW = Math.min(
+            Math.max(0, w - iconSize - gap - 12),
+            ctx.measureText(label).width,
+          );
+          const startX = Math.max(6, Math.round((w - (iconSize + gap + textW)) / 2));
+          drawIcon(ctx, icon, startX, Math.round((h - iconSize) / 2) + yOff, iconSize, ink);
+          drawText(
+            ctx,
+            label,
+            startX + iconSize + gap,
+            yOff,
+            Math.max(0, w - startX - iconSize - gap - 4),
+            h,
+            ink,
+            'left',
+            fontSize,
+          );
+        } else {
+          drawIcon(
+            ctx,
+            icon,
+            Math.round((w - iconSize) / 2),
+            Math.round((h - iconSize) / 2) + yOff,
+            iconSize,
+            ink,
+          );
+        }
+      } else {
+        drawText(ctx, label, 6, yOff, Math.max(0, w - 12), h, ink, 'center', fontSize);
+      }
+    });
+    paint = canvasCtl.paint;
+    cleanup = () => canvasCtl.cleanup();
+  } else {
+    syncPalette = () => {
+      const theme = resolveTheme(element);
+      const tone = bgOverride ?? (variant === 'danger' ? theme.status.err : null);
+      applyControlPalette(element, { colour: tone });
+    };
+    syncPalette();
+    const doc = getDoc(element);
+    let renderedKey = null;
+    paint = () => {
+      toggleClass(element, 'is-pressed', pressed);
+      toggleClass(element, 'is-hovered', hovered);
+      setAttrIfChanged(element, 'aria-label', ariaLabel);
+      const key = `${icon ?? ''}\u0000${label}\u0000`;
+      if (key !== renderedKey) {
+        renderedKey = key;
+        const nodes = [];
+        if (icon) {
+          nodes.push(createIcon(icon, { size: 14, className: 'mf-button-icon' }));
+        }
+        if (label) {
+          const labelEl = doc.createElement('span');
+          labelEl.className = 'mf-button-label';
+          labelEl.textContent = label;
+          nodes.push(labelEl);
+        }
+        element.replaceChildren(...nodes);
+      }
+    };
+    cleanup = () => {
+      clear();
+      element.replaceChildren();
+    };
+  }
 
   on(element, 'click', () => onClick());
   on(element, 'pointerdown', () => {
@@ -1108,22 +1296,24 @@ export function mountButton(element, spec = {}) {
       paint,
       setLabel(next) {
         label = String(next ?? '');
-        element.setAttribute('aria-label', label || icon || 'Button');
+        ariaLabel = label || icon || 'Button';
         paint();
       },
       setIcon(next) {
         icon = next ?? null;
-        if (!label && icon) element.setAttribute('aria-label', icon);
+        if (!label && icon) ariaLabel = icon;
         paint();
       },
       setBg(next) {
         bgOverride = next ?? null;
+        syncPalette();
         paint();
       },
       onClick(cb) {
         onClick = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        clear();
         cleanup();
       },
     },
@@ -1197,6 +1387,10 @@ export function mountKnob(element, spec = {}) {
   const onGestureStart = typeof spec.onGestureStart === 'function' ? spec.onGestureStart : null;
   const onGestureEnd = typeof spec.onGestureEnd === 'function' ? spec.onGestureEnd : null;
 
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.('mf-widget', 'mf-knob');
+  applyControlPalette(element, { palette: paletteKey, colour: colourOverride });
+
   const syncDisabledAria = () => {
     element.tabIndex = disabled ? -1 : 0;
     if (disabled) element.setAttribute('aria-disabled', 'true');
@@ -1254,15 +1448,72 @@ export function mountKnob(element, spec = {}) {
     return 'below';
   };
 
-  const { paint, on, cleanup } = setupCanvas(element, 'mf-knob', (canvas) => {
+  const listeners = createListenerBag();
+  const { on, clear } = listeners;
+
+  const computeState = () => {
+    const theme = resolveTheme(element);
     const activeVariant = variant ?? 'default';
     const valuePosition = resolveValuePos(activeVariant);
+    const norm = toNorm(value);
+    const displayLabel = labelCase === 'upper' ? label.toUpperCase() : label;
+    const modLive = resolveLiveModulation(modState, norm);
+    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
+    const colour = resolvePureAccent(element, theme, {
+      palette: paletteKey,
+      colour: colourOverride,
+      fallback: surfaceInk?.accent,
+    });
+    const normalizedRing2 = normalizeKnobRing2(
+      ring2Raw,
+      theme.status?.warn ?? theme.accentAlt ?? colour,
+    );
+    const { startAngle, sweepAngle } = getAngles();
+    const pointerAngle =
+      mode === 'encoder' ? startAngle + norm * turns * Math.PI * 2 : startAngle + norm * sweepAngle;
+    return {
+      unit: norm,
+      value,
+      min,
+      max,
+      label: displayLabel,
+      rawLabel: label,
+      valueText: fmtVal(),
+      hovered,
+      dragging,
+      disabled,
+      disabledStyle,
+      variant: activeVariant,
+      mode,
+      wrap,
+      detents,
+      turns,
+      pointerAngle,
+      diameter,
+      labelPosition,
+      valuePosition,
+      labelCase,
+      startAngle,
+      sweepAngle,
+      ring2: normalizedRing2,
+      modRange,
+      modState,
+      modLive,
+      colour,
+      palette: paletteKey ?? closestAttrValue(element, 'data-mf-palette'),
+    };
+  };
+
+  const drawCanvasKnob = (canvas) => {
+    const theme = resolveTheme(element);
+    const state = computeState();
+    const activeVariant = state.variant;
+    const valuePosition = state.valuePosition;
     const fallbackW = diameter ? Math.max(diameter + 16, 40) : 66;
     const fallbackH = diameter
       ? diameter + (valuePosition === 'none' ? 12 : 26) + (labelPosition === 'none' ? 0 : 14)
       : 76;
     const { ctx, w, h } = getCtx(canvas, element, fallbackW, fallbackH);
-    const theme = resolveTheme(element);
     const surfaceInk = resolveWidgetSurfaceInk(element, theme);
     const scopeAccent = resolveWidgetScopeAccent(element, theme);
     const colour = resolveWidgetAccentColour(element, theme, {
@@ -1270,33 +1521,22 @@ export function mountKnob(element, spec = {}) {
       colour: colourOverride,
       surfaceInk,
     });
-    const norm = toNorm(value);
-    const displayLabel = labelCase === 'upper' ? label.toUpperCase() : label;
-    const modLive = resolveLiveModulation(modState, norm);
-    const normalizedRing2 = normalizeKnobRing2(
-      ring2Raw,
-      theme.status?.warn ?? theme.accentAlt ?? colour,
-    );
     const typography = resolveControlTypography(element, theme, {
       labelPx: diameter && diameter <= 32 ? 8.5 : 9.5,
       valuePx: diameter && diameter <= 32 ? 8.5 : 9.5,
     });
 
-    const { startAngle, sweepAngle } = getAngles();
-    const pointerAngle =
-      mode === 'encoder' ? startAngle + norm * turns * Math.PI * 2 : startAngle + norm * sweepAngle;
-
     if (!variant && mode !== 'encoder' && typeof theme.renderers?.knob === 'function') {
       theme.renderers.knob(ctx, {
         width: w,
         height: h,
-        unit: norm,
+        unit: state.unit,
         value,
         min,
         max,
         colour,
-        label: displayLabel,
-        valueText: fmtVal(),
+        label: state.label,
+        valueText: state.valueText,
         hovered,
         dragging,
         disabled,
@@ -1304,20 +1544,20 @@ export function mountKnob(element, spec = {}) {
         wrap,
         detents,
         turns,
-        pointerAngle,
-        startAngle,
-        sweepAngle,
-        modDepth: modLive.active ? modLive.deltaL : 0,
+        pointerAngle: state.pointerAngle,
+        startAngle: state.startAngle,
+        sweepAngle: state.sweepAngle,
+        modDepth: state.modLive.active ? state.modLive.deltaL : 0,
         modColour: resolveModColour(element, theme, modState.colour, '--mf-mod'),
         modRange,
-        modLive,
-        ring2: normalizedRing2,
+        modLive: state.modLive,
+        ring2: state.ring2,
         surfaceInk,
         scopeAccent,
         typography,
         theme,
       });
-      if (modRange || modLive.active) {
+      if (modRange || state.modLive.active) {
         const cx = w / 2;
         const cy = Math.min(w, h - 20) * 0.48 + 3;
         const r = Math.max(12, Math.min(w * 0.34, (h - 24) * 0.42)) + 7.5;
@@ -1327,9 +1567,9 @@ export function mountKnob(element, spec = {}) {
           cx,
           cy,
           radius: r,
-          startAngle,
-          sweepAngle,
-          norm,
+          startAngle: state.startAngle,
+          sweepAngle: state.sweepAngle,
+          norm: state.unit,
           modRange,
           modState,
         });
@@ -1338,20 +1578,20 @@ export function mountKnob(element, spec = {}) {
     }
 
     const drawStyle = getControlStyle('knob', activeVariant) ?? getControlStyle('knob', 'default');
-    if (drawStyle) {
+    if (typeof drawStyle === 'function') {
       drawStyle(ctx, {
         width: w,
         height: h,
-        unit: norm,
+        unit: state.unit,
         value,
         min,
         max,
         colour,
         color: colour,
         accent: colour,
-        label: displayLabel,
+        label: state.label,
         rawLabel: label,
-        valueText: fmtVal(),
+        valueText: state.valueText,
         hovered,
         dragging,
         disabled,
@@ -1361,18 +1601,18 @@ export function mountKnob(element, spec = {}) {
         wrap,
         detents,
         turns,
-        pointerAngle,
+        pointerAngle: state.pointerAngle,
         size: sizeSpec,
         diameter,
         labelPosition,
         valuePosition,
         labelCase,
-        startAngle,
-        sweepAngle,
-        ring2: normalizedRing2,
+        startAngle: state.startAngle,
+        sweepAngle: state.sweepAngle,
+        ring2: state.ring2,
         modRange,
         modState,
-        modLive,
+        modLive: state.modLive,
         surfaceInk,
         scopeAccent,
         typography,
@@ -1380,7 +1620,75 @@ export function mountKnob(element, spec = {}) {
         element,
       });
     }
-  });
+  };
+
+  const resolveRenderTarget = () => {
+    const explicitVariant = variant;
+    const variantName = explicitVariant ?? 'default';
+    const svgSkin = getSvgControlStyle('knob', variantName);
+    if (svgSkin) return { kind: 'svg', key: `svg:${variantName}`, desc: svgSkin };
+    const theme = resolveTheme(element);
+    const needsCanvas =
+      (!explicitVariant && mode !== 'encoder' && typeof theme.renderers?.knob === 'function') ||
+      (explicitVariant &&
+        !BUILT_IN_KNOB_VARIANTS.has(explicitVariant) &&
+        typeof getControlStyle('knob', explicitVariant) === 'function');
+    if (needsCanvas) return { kind: 'canvas', key: `canvas:${explicitVariant ?? ''}:${mode}` };
+    return { kind: 'builtin', key: `builtin:${variantName}` };
+  };
+
+  let disposed = false;
+  let activeKey = null;
+  let activeKind = null;
+  let builtinCtl = null;
+  let svgSkinCtl = null;
+  let canvasCtl = null;
+
+  function teardownActive() {
+    if (canvasCtl) {
+      canvasCtl.cleanup();
+      canvasCtl = null;
+    }
+    if (svgSkinCtl) {
+      svgSkinCtl.destroy?.();
+      svgSkinCtl = null;
+    }
+    if (builtinCtl) {
+      builtinCtl.destroy?.();
+      builtinCtl = null;
+    }
+    activeKey = null;
+    activeKind = null;
+    element.replaceChildren?.();
+  }
+
+  function paint() {
+    if (disposed) return;
+    const state = computeState();
+    const target = resolveRenderTarget();
+    if (target.key !== activeKey) {
+      teardownActive();
+      activeKey = target.key;
+      activeKind = target.kind;
+      if (target.kind === 'svg') {
+        svgSkinCtl = target.desc.mount(element, state) ?? null;
+        if (typeof svgSkinCtl?.update === 'function') svgSkinCtl.update(state);
+      } else if (target.kind === 'canvas') {
+        canvasCtl = setupCanvas(element, 'mf-knob', (canvas) => drawCanvasKnob(canvas));
+        canvasCtl.paint();
+      } else {
+        builtinCtl = mountBuiltInKnobSvg(element, state);
+      }
+      return;
+    }
+    if (activeKind === 'svg') {
+      svgSkinCtl?.update?.(state);
+    } else if (activeKind === 'builtin') {
+      builtinCtl?.update?.(state);
+    } else if (activeKind === 'canvas') {
+      canvasCtl?.paint();
+    }
+  }
 
   function setValue(next, emit = false, deltaOverride = null) {
     const n = Number(next);
@@ -1498,6 +1806,7 @@ export function mountKnob(element, spec = {}) {
   });
 
   paint();
+  const unsubTheme = onThemeChange(() => paint());
   let detachCtx = null;
   const handle = finishMount(
     {
@@ -1533,20 +1842,27 @@ export function mountKnob(element, spec = {}) {
         paint();
       },
       setModulation(depth, colour) {
-        modState = parseModulationInput(depth, colour, defaultModColour);
+        const next = parseModulationInput(depth, colour, defaultModColour);
+        if (modStateEqual(modState, next)) return;
+        modState = next;
         paint();
       },
       setModulationRange(minNorm, maxNorm, colour) {
-        modRange = parseModulationRange(minNorm, maxNorm, colour);
+        const next = parseModulationRange(minNorm, maxNorm, colour);
+        if (modRangeEqual(modRange, next)) return;
+        modRange = next;
         paint();
       },
       onChange(cb) {
         onChange = typeof cb === 'function' ? cb : () => {};
       },
       destroy() {
+        disposed = true;
         detachCtx?.();
         detachCtx = null;
-        cleanup();
+        unsubTheme();
+        clear();
+        teardownActive();
       },
     },
     spec,
@@ -1732,49 +2048,44 @@ export function mountMeter(element, spec = {}) {
   const colourOverride = spec.colour ?? spec.color ?? null;
   const showPeak = spec.showPeak !== false;
 
-  const { paint, cleanup } = setupCanvas(element, 'mf-meter', (canvas) => {
-    const { ctx, w, h } = getCtx(canvas, element, 100, 12);
-    const theme = resolveTheme(element);
-    const surfaceInk = resolveWidgetSurfaceInk(element, theme);
-    const r = theme.radii.control;
-    const fillCol = resolveWidgetAccentColour(element, theme, {
-      palette: paletteKey,
-      colour: colourOverride,
-      fallback: theme.meter?.low ?? theme.status.live,
-      surfaceInk,
-    });
-    const trackBg = surfaceInk.surface === 'well' ? surfaceInk.cap : theme.surfaces.well;
+  ensureDomControlStyles(getDoc(element));
+  element.classList?.add?.(
+    'mf-widget',
+    'mf-meter',
+    orientation === 'vertical' ? 'is-vertical' : 'is-horizontal',
+  );
+  applyControlPalette(element, { palette: paletteKey, colour: colourOverride });
 
-    fillRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, trackBg);
-    if (orientation === 'vertical') {
-      const fh = Math.round((h - 2) * value);
-      if (fh > 0) fillRoundedRect(ctx, 1, h - 1 - fh, w - 2, fh, r, fillCol);
-      if (showPeak && peak > 0.02) {
-        const py = Math.round(h - 2 - (h - 3) * peak);
-        ctx.fillStyle = peak > 0.88 ? theme.status.err : theme.status.warn;
-        ctx.fillRect(1, py, w - 2, 2);
-      }
-    } else {
-      const fw = Math.round((w - 2) * value);
-      if (fw > 0) {
-        const g = ctx.createLinearGradient(1, 0, w - 1, 0);
-        g.addColorStop(0, fillCol);
-        g.addColorStop(0.75, fillCol);
-        g.addColorStop(0.9, theme.status.warn);
-        g.addColorStop(1, theme.status.err);
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.roundRect(1, 1, fw, h - 2, Math.min(r, fw / 2, (h - 2) / 2));
-        ctx.fill();
-      }
-      if (showPeak && peak > 0.02) {
-        const px = clamp(Math.round(1 + (w - 3) * peak), 1, w - 3);
-        ctx.fillStyle = peak > 0.88 ? theme.status.err : theme.status.warn;
-        ctx.fillRect(px, 1, 2, h - 2);
-      }
+  const doc = getDoc(element);
+  const fillEl = doc.createElement('div');
+  fillEl.className = 'mf-meter-fill';
+  const peakEl = doc.createElement('div');
+  peakEl.className = 'mf-meter-peak';
+  const isVertical = orientation === 'vertical';
+  fillEl.style.transformOrigin = isVertical ? 'bottom center' : 'left center';
+  if (isVertical) {
+    peakEl.style.left = '0';
+    peakEl.style.right = '0';
+    peakEl.style.height = '2px';
+  } else {
+    peakEl.style.top = '0';
+    peakEl.style.bottom = '0';
+    peakEl.style.width = '2px';
+  }
+  element.replaceChildren(fillEl, peakEl);
+
+  function paint() {
+    const clamped = clamp(value, 0, 1);
+    fillEl.style.transform = isVertical ? `scaleY(${clamped})` : `scaleX(${clamped})`;
+    const showMarker = showPeak && peak > 0.02;
+    peakEl.style.display = showMarker ? '' : 'none';
+    if (showMarker) {
+      const pct = `${(clamp(peak, 0, 1) * 100).toFixed(2)}%`;
+      if (isVertical) peakEl.style.bottom = pct;
+      else peakEl.style.left = pct;
+      peakEl.style.background = peak > 0.88 ? 'var(--mf-err)' : 'var(--mf-warn)';
     }
-    strokeRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r, surfaceInk.border, 1);
-  });
+  }
 
   paint();
   return finishMount(
@@ -1788,7 +2099,7 @@ export function mountMeter(element, spec = {}) {
         paint();
       },
       destroy() {
-        cleanup();
+        element.replaceChildren();
       },
     },
     spec,

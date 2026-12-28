@@ -59,15 +59,17 @@ function applyDotOffset(dotsEl, cellEl, dotOffset) {
   if (dotOffset === 'ring-hug') {
     let top = 4;
     let right = 4;
-    const canvasEl =
-      typeof cellEl?.querySelector === 'function' ? cellEl.querySelector('canvas') : null;
+    const dialEl =
+      typeof cellEl?.querySelector === 'function'
+        ? cellEl.querySelector('[data-mf-dial], svg, canvas')
+        : null;
     if (
-      canvasEl &&
+      dialEl &&
       typeof cellEl.getBoundingClientRect === 'function' &&
-      typeof canvasEl.getBoundingClientRect === 'function'
+      typeof dialEl.getBoundingClientRect === 'function'
     ) {
       const cellRect = cellEl.getBoundingClientRect();
-      const canvasRect = canvasEl.getBoundingClientRect();
+      const canvasRect = dialEl.getBoundingClientRect();
       if (
         cellRect &&
         canvasRect &&
@@ -576,6 +578,7 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
       dotsEl,
       dotOffset: targetDotOffset,
       detachCtx,
+      lastRange: null,
       detachSession,
     });
     render(session.getSnapshot());
@@ -854,6 +857,21 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
       const t = targetMeta(entry.targetId);
       const el = entry.el;
 
+      // Visibility-aware guard: skip off-screen/hidden-tab controls (while staying active
+      // in synthetic Node/mini-DOM harnesses where `getBoundingClientRect` is absent).
+      let isHidden = false;
+      if (el) {
+        if (el.isConnected === false || el.hidden === true || el.style?.display === 'none') {
+          isHidden = true;
+        } else if (typeof el.getBoundingClientRect === 'function' && 'offsetParent' in el) {
+          const r = el.getBoundingClientRect();
+          if (r && r.width === 0 && r.height === 0 && el.offsetParent === null) {
+            isHidden = true;
+          }
+        }
+      }
+      if (isHidden) continue;
+
       const eligible = Boolean(
         drag && (!adapter.canConnect || adapter.canConnect(drag.sourceId, entry.targetId)),
       );
@@ -919,8 +937,18 @@ export function attachPieModOverlay(sessionOrOptions, maybeOpts = {}) {
           fallbackNorm,
         );
         const col = getSourceColour(sourceMeta(arcRoute.sourceId));
-        vis.controlHandle?.setModulationRange?.(minNorm, maxNorm, col);
-      } else {
+        const prev = vis.lastRange;
+        if (
+          !prev ||
+          Math.abs(prev.minNorm - minNorm) >= 1e-4 ||
+          Math.abs(prev.maxNorm - maxNorm) >= 1e-4 ||
+          prev.col !== col
+        ) {
+          vis.lastRange = { minNorm, maxNorm, col };
+          vis.controlHandle?.setModulationRange?.(minNorm, maxNorm, col);
+        }
+      } else if (vis.lastRange !== null) {
+        vis.lastRange = null;
         vis.controlHandle?.setModulationRange?.(null);
       }
     }

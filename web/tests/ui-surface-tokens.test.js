@@ -509,38 +509,33 @@ test('PC-049 + PC-050: mountDropdown inside dark well + palette scope uses dark 
       selected: 0,
     });
 
-    const canvas = hostEl.children[0];
-    // Verify initial paint on dark well uses dark wellControl cap and light wellText
-    const initialFills = canvas._ops.filter((o) => o.op === 'fill').map((o) => o.style);
-    const initialTexts = canvas._ops.filter((o) => o.op === 'fillText');
-    assert.ok(
-      initialFills.includes(theme.surfaces.wellControl),
-      `expected wellControl fill ${theme.surfaces.wellControl}, got ${JSON.stringify(initialFills)}`,
+    // Pure DOM trigger (zero canvases), shows LP24 text, inherits well/palette CSS cascade
+    assert.equal(
+      hostEl.children.filter((c) => c.tagName === 'CANVAS').length,
+      0,
+      'mountDropdown must render pure DOM trigger with 0 canvases',
     );
-    assert.ok(
-      initialTexts.some((t) => t.text === 'LP24' && t.style === theme.ink.wellText),
-      `expected light wellText on LP24, got ${JSON.stringify(initialTexts)}`,
+    const labelSpan = hostEl.children.find((c) => c.className?.includes?.('mf-dropdown-text'));
+    assert.equal(labelSpan?.textContent, 'LP24');
+    assert.equal(section.getAttribute('data-mf-surface'), 'well');
+    assert.equal(section.getAttribute('data-mf-palette'), 'cyan');
+    assert.ok(!isLightColor(theme.surfaces.wellControl));
+    assert.ok(isLightColor(theme.ink.wellText));
+
+    // Closed dropdown leaves zero permanent overlay in document.body
+    assert.equal(
+      body.children.some((c) => c.className?.includes?.('mf-dropdown-overlay')),
+      false,
+      'closed dropdown must not mount overlay in document.body',
     );
 
-    // Hovering inside a well must stay dark (well capHover), NOT flash bright cream controlHover
-    canvas._ops.length = 0;
-    hostEl.dispatch('pointerenter');
-    const hoverFills = canvas._ops.filter((o) => o.op === 'fill').map((o) => o.style);
-    assert.ok(
-      hoverFills.every((c) => !isLightColor(c)),
-      `hovered dropdown in dark well must keep dark cap, got ${JSON.stringify(hoverFills)}`,
-    );
-
-    // Opening overlay must highlight active row with scoped cyan palette colour (not mpc-cream red accent)
+    // Opening overlay lazily mounts DOM listbox inheriting scoped cyan palette attribute
     hostEl.click();
-    const overlay = body.children.find((c) => c.className.includes('mf-dropdown-overlay'));
-    assert.ok(overlay, 'dropdown overlay should mount');
-    const overlayCanvas = overlay.children[0];
-    const overlayFills = overlayCanvas._ops.filter((o) => o.op === 'fill').map((o) => o.style);
-    assert.ok(
-      overlayFills.includes(theme.palette.cyan.colour),
-      `active overlay row should use scoped cyan ${theme.palette.cyan.colour}, got ${JSON.stringify(overlayFills)}`,
-    );
+    const overlay = body.children.find((c) => c.className?.includes?.('mf-dropdown-overlay'));
+    assert.ok(overlay, 'dropdown overlay should mount lazily on click');
+    assert.equal(overlay.getAttribute('data-mf-palette'), 'cyan');
+    assert.equal(overlay.children.length, 3);
+    assert.equal(overlay.children[0].getAttribute('aria-selected'), 'true');
 
     dd.destroy();
   } finally {

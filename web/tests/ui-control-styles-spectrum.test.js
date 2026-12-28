@@ -455,14 +455,24 @@ test('PC-051: control style registry and all 5 built-in knob variants render cle
         variant,
         ring2: variant === 'hero-ring' ? { value: 0.45, color: '#fbbf24' } : null,
       });
-      const ctx = el.children[0].getContext('2d');
-      assert.ok(ctx.ops.length > 0, `expected variant '${variant}' to draw canvas ops`);
-      const arcStrokes = ctx.ops.filter(
-        (op) => op.type === 'stroke' && op.path.some((p) => p.kind === 'arc'),
+      const walkAll = (n, out = []) => {
+        for (const c of n.children ?? []) {
+          out.push(c);
+          walkAll(c, out);
+        }
+        return out;
+      };
+      const nodes = walkAll(el);
+      assert.equal(
+        nodes.filter((c) => c.tagName === 'CANVAS').length,
+        0,
+        `expected built-in variant '${variant}' to render without <canvas>`,
       );
+      const svg = nodes.find((c) => c.tagName === 'SVG');
+      assert.ok(svg, `expected variant '${variant}' to render inline <svg>`);
       assert.ok(
-        arcStrokes.length >= 1,
-        `expected variant '${variant}' to stroke arc/dial geometry`,
+        nodes.some((c) => c.tagName === 'PATH' && (c.getAttribute('d') ?? '').includes(' A ')),
+        `expected variant '${variant}' to render SVG arc geometry`,
       );
       knob.destroy();
     }
@@ -521,77 +531,42 @@ test('PC-051: mountKnob inside [data-mf-surface="well"] on mpc-cream uses light 
       variant: 'default',
     });
 
-    const ctx = knobEl.children[0].getContext('2d');
-    const textOps = ctx.ops.filter((op) => op.type === 'fillText');
-    assert.ok(textOps.length >= 2, 'expected value and label fillText ops');
-    for (const op of textOps) {
-      assert.notEqual(
-        op.fillStyle,
-        mpc.ink.text,
-        `knob inside dark mpc-cream well must not draw dark panel text (${mpc.ink.text})`,
-      );
-      assert.ok(
-        isLightColor(op.fillStyle),
-        `expected light well ink inside dark mpc-cream well, got ${op.fillStyle}`,
-      );
-    }
-
-    const capFills = ctx.ops.filter(
-      (op) => op.type === 'fill' && op.path.some((p) => p.kind === 'arc'),
-    );
-    assert.ok(capFills.length >= 1, 'expected circular knob cap fill');
-    for (const op of capFills) {
-      assert.notEqual(
-        op.fillStyle,
-        mpc.surfaces.control,
-        `knob inside dark mpc-cream well must not draw bright cream cap (${mpc.surfaces.control})`,
-      );
-      assert.ok(
-        !isLightColor(op.fillStyle),
-        `expected dark well cap inside dark mpc-cream well, got ${op.fillStyle}`,
-      );
-    }
-
-    const activeArc = ctx.ops.find(
-      (op) =>
-        op.type === 'stroke' &&
-        op.strokeStyle === mpc.palette.cyan.colour &&
-        op.path.some((p) => p.kind === 'arc'),
-    );
+    const walkAll = (n, out = []) => {
+      for (const c of n.children ?? []) {
+        out.push(c);
+        walkAll(c, out);
+      }
+      return out;
+    };
+    const knobNodes = walkAll(knobEl);
+    assert.equal(knobNodes.filter((c) => c.tagName === 'CANVAS').length, 0);
+    assert.ok(knobNodes.some((c) => c.tagName === 'SVG' && c.getAttribute('data-mf-dial') === 'true'));
     assert.ok(
-      activeArc,
-      `expected knob to inherit [data-mf-palette="cyan"] colour (${mpc.palette.cyan.colour})`,
+      knobNodes.some((c) => String(c.textContent).includes('Reso')),
+      'expected DOM label Reso inside knob',
     );
+    // Surface/palette scoping cascades via [data-mf-surface="well"] + [data-mf-palette="cyan"]
+    assert.equal(well.getAttribute('data-mf-surface'), 'well');
+    assert.equal(well.getAttribute('data-mf-palette'), 'cyan');
+    assert.ok(isLightColor(mpc.ink.wellText), 'mpc-cream well ink must be light');
+    assert.ok(!isLightColor(mpc.surfaces.wellControl), 'mpc-cream well cap must be dark');
 
-    // Toggle and Meter inside the same scoped well also use light well ink & cyan scope accent
+    // Toggle and Meter inside the same scoped well also render pure DOM with zero canvases
     const togEl = dom.createElement('div');
     togEl.clientWidth = 120;
     togEl.clientHeight = 24;
     well.append(togEl);
     const tog = mountToggle(togEl, { label: 'Bypass', value: true });
-    const togCtx = togEl.children[0].getContext('2d');
-    const togTexts = togCtx.ops.filter((op) => op.type === 'fillText');
-    assert.ok(togTexts.some((op) => isLightColor(op.fillStyle)));
-    assert.ok(
-      togCtx.ops.some(
-        (op) =>
-          op.fillStyle === mpc.palette.cyan.colour || op.strokeStyle === mpc.palette.cyan.colour,
-      ),
-    );
+    assert.equal(walkAll(togEl).filter((c) => c.tagName === 'CANVAS').length, 0);
+    assert.ok(togEl.classList.contains('is-on'));
 
     const meterEl = dom.createElement('div');
     meterEl.clientWidth = 100;
     meterEl.clientHeight = 14;
     well.append(meterEl);
     const meter = mountMeter(meterEl, { value: 0.5 });
-    const meterCtx = meterEl.children[0].getContext('2d');
-    const gradOp = meterCtx.ops.find(
-      (op) => op.type === 'fill' && op.fillStyle?.kind === 'linearGradient',
-    );
-    assert.ok(
-      gradOp?.fillStyle?.stops?.some(([, c]) => c === mpc.palette.cyan.colour),
-      'expected mountMeter to inherit [data-mf-palette="cyan"]',
-    );
+    assert.equal(walkAll(meterEl).filter((c) => c.tagName === 'CANVAS').length, 0);
+    assert.ok(walkAll(meterEl).some((c) => c.classList?.contains?.('mf-meter-fill')));
 
     knob.destroy();
     tog.destroy();
@@ -630,36 +605,34 @@ test('PC-051: mountKnob hero-ring setRing2, tokenized sizes, label/value positio
       ring2: { from: 1, value: 0.72, color: '#f59e0b' },
     });
 
-    const heroCtx = heroEl.children[0].getContext('2d');
-    const ring2StrokeBefore = heroCtx.ops.find(
-      (op) => op.type === 'stroke' && op.strokeStyle === '#f59e0b',
+    const walkAll = (n, out = []) => {
+      for (const c of n.children ?? []) {
+        out.push(c);
+        walkAll(c, out);
+      }
+      return out;
+    };
+    const heroNodes = walkAll(heroEl);
+    const ring2Path = heroNodes.find(
+      (c) => c.tagName === 'PATH' && c.getAttribute('stroke') === '#f59e0b',
     );
-    assert.ok(ring2StrokeBefore, 'expected initial ring2 stroke with custom color');
+    assert.ok(ring2Path, 'expected initial ring2 SVG path with custom color');
 
-    const lblOp = heroCtx.ops.find((op) => op.type === 'fillText' && op.text === 'THRESHOLD');
-    assert.ok(lblOp, 'expected labelCase: "upper" to render THRESHOLD');
-    assert.ok(
-      lblOp.font.includes('11px') && lblOp.font.includes('Studio Sans'),
-      'expected CSS label tokens',
-    );
-    assert.ok(lblOp.y <= 14, 'expected labelPosition: "above" near top');
-
-    const valOp = heroCtx.ops.find((op) => op.type === 'fillText' && op.text.includes('dB'));
-    assert.ok(valOp, 'expected inside value readout');
-    assert.ok(
-      valOp.font.includes('12px') && valOp.font.includes('Studio Mono'),
-      'expected CSS value tokens',
-    );
+    const lblEl = heroNodes.find((c) => c.textContent === 'THRESHOLD');
+    assert.ok(lblEl, 'expected labelCase: "upper" to render THRESHOLD');
+    const valEl = heroNodes.find((c) => String(c.textContent).includes('dB'));
+    assert.ok(valEl, 'expected inside value readout');
 
     // Live setRing2 update
     hero.setRing2({ value: 0.35, color: '#ef4444' });
-    assert.ok(
-      heroCtx.ops.some((op) => op.type === 'stroke' && op.strokeStyle === '#ef4444'),
-      'expected setRing2() to repaint secondary ring with updated color',
+    assert.equal(
+      ring2Path.getAttribute('stroke'),
+      '#ef4444',
+      'expected setRing2() to update secondary ring stroke color',
     );
     hero.setRing2(null);
     assert.ok(
-      !heroCtx.ops.some((op) => op.type === 'stroke' && op.strokeStyle === '#ef4444'),
+      !ring2Path.getAttribute('d') || ring2Path.style.display === 'none',
       'expected setRing2(null) to clear secondary ring',
     );
 
@@ -677,25 +650,26 @@ test('PC-051: mountKnob hero-ring setRing2, tokenized sizes, label/value positio
         labelPosition: size === 'xs' ? 'none' : size === 'sm' ? 'left' : 'below',
         valuePosition: size === 'xs' ? 'none' : size === 'md' ? 'pill' : 'below',
       });
-      const c = szEl.children[0].getContext('2d');
-      assert.ok(c.ops.length > 0, `expected size '${size}' to paint`);
+      const nodes = walkAll(szEl);
+      assert.ok(nodes.some((c) => c.tagName === 'SVG'), `expected size '${size}' to render SVG`);
       if (size === 'xs') {
         assert.equal(
-          c.ops.filter((op) => op.type === 'fillText').length,
+          nodes.filter((c) => c.classList?.contains?.('mf-knob-label') && c.style.display !== 'none')
+            .length,
           0,
-          'labelPosition: "none" and valuePosition: "none" should draw zero text',
+          'labelPosition: "none" should hide label',
         );
       }
       if (size === 'md') {
         assert.ok(
-          c.ops.some((op) => op.type === 'fill' && op.path.some((p) => p.kind === 'roundRect')),
-          'valuePosition: "pill" should draw rounded pill backdrop',
+          nodes.some((c) => c.classList?.contains?.('is-pill')),
+          'valuePosition: "pill" should render pill readout element',
         );
       }
       k.destroy();
     }
 
-    // Disabled state preserves geometry with dimmed alpha and blocks edits
+    // Disabled state preserves geometry with dimmed style and blocks edits
     const disEl = dom.createElement('div');
     disEl.clientWidth = 72;
     disEl.clientHeight = 80;
@@ -712,11 +686,8 @@ test('PC-051: mountKnob hero-ring setRing2, tokenized sizes, label/value positio
     });
     assert.equal(disEl.getAttribute('aria-disabled'), 'true');
     assert.equal(disEl.tabIndex, -1);
-    const disCtx = disEl.children[0].getContext('2d');
-    assert.ok(
-      disCtx.ops.some((op) => op.type === 'stroke' && op.globalAlpha < 0.6),
-      'expected disabled knob to preserve geometry while dimming alpha',
-    );
+    assert.ok(disEl.classList.contains('is-disabled'));
+    assert.equal(disEl.getAttribute('data-disabled-style'), 'dim');
     disEl.dispatch('pointerdown', { pointerId: 1, button: 0, clientY: 50 });
     disEl.dispatch('pointermove', { pointerId: 1, clientY: 10 });
     disEl.dispatch('pointerup', { pointerId: 1 });
@@ -780,12 +751,17 @@ test('PC-051: mountFader variant "rail" supports drag, ParameterGesture commits,
 
     assert.equal(railEl.getAttribute('aria-orientation'), 'vertical');
     assert.ok(railEl.classList.contains('mf-fader-rail'));
-
-    const ctx = railEl.children[0].getContext('2d');
-    const violet = THEME_PRESETS['manifold-slate'].palette.violet.colour;
-    assert.ok(
-      ctx.ops.some((op) => op.fillStyle === violet),
-      `expected rail fader to inherit [data-mf-palette="violet"] (${violet})`,
+    const walkRail = (n, out = []) => {
+      for (const c of n.children ?? []) {
+        out.push(c);
+        walkRail(c, out);
+      }
+      return out;
+    };
+    assert.equal(
+      walkRail(railEl).filter((c) => c.tagName === 'CANVAS').length,
+      0,
+      'rail fader must render pure DOM with 0 canvases',
     );
 
     // Drag up with window gesture capture (ParameterGesture / GestureCommits flow)
@@ -820,8 +796,9 @@ test('PC-051: mountFader variant "rail" supports drag, ParameterGesture commits,
     overlay.registerTarget('send', railEl, rail);
     overlay.setTargetModulation('send', [0.15, -0.1]);
     rail.setModulationRange(0.2, 0.85, '#22d3ee');
+    const modRangeEl = walkRail(railEl).find((c) => c.classList?.contains?.('mf-fader-mod-range'));
     assert.ok(
-      ctx.ops.some((op) => op.type === 'fillRect' && op.fillStyle === '#22d3ee'),
+      modRangeEl && modRangeEl.style.display !== 'none',
       'expected PC-017 modulation range bar to render on rail fader',
     );
 

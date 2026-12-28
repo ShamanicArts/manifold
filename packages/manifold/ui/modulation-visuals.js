@@ -12,6 +12,84 @@ export const MOD_RANGE_EPS = 1e-4;
 export const MOD_STEREO_EPS = 1e-4;
 export const MOD_LIVE_EPS = 1e-3;
 
+const PALETTE_CSS_MAP = Object.freeze({
+  blue: 'var(--mf-palette-blue, var(--mf-blue))',
+  cyan: 'var(--mf-palette-cyan, var(--mf-cyan))',
+  teal: 'var(--mf-palette-cyan, var(--mf-cyan))',
+  aqua: 'var(--mf-palette-cyan, var(--mf-cyan))',
+  violet: 'var(--mf-palette-violet, var(--mf-violet))',
+  purple: 'var(--mf-palette-violet, var(--mf-violet))',
+  indigo: 'var(--mf-palette-violet, var(--mf-violet))',
+  pink: 'var(--mf-palette-pink, var(--mf-pink))',
+  magenta: 'var(--mf-palette-pink, var(--mf-pink))',
+  rose: 'var(--mf-palette-pink, var(--mf-pink))',
+  amber: 'var(--mf-palette-amber, var(--mf-amber))',
+  orange: 'var(--mf-palette-amber, var(--mf-amber))',
+  gold: 'var(--mf-palette-amber, var(--mf-amber))',
+  yellow: 'var(--mf-palette-amber, var(--mf-amber))',
+  green: 'var(--mf-palette-green, var(--mf-green))',
+  emerald: 'var(--mf-palette-green, var(--mf-green))',
+  mint: 'var(--mf-palette-green, var(--mf-green))',
+  red: 'var(--mf-palette-red, var(--mf-red))',
+  crimson: 'var(--mf-palette-red, var(--mf-red))',
+  coral: 'var(--mf-palette-red, var(--mf-red))',
+});
+
+/**
+ * Resolve a pure CSS color expression for DOM/SVG modulation elements without
+ * calling `getComputedStyle()`, so theme changes cascade in O(1).
+ */
+export function resolveCssModColour(override, fallbackToken = '--mf-mod') {
+  if (typeof override === 'string') {
+    const trimmed = override.trim();
+    if (trimmed) {
+      const pal = PALETTE_CSS_MAP[trimmed.toLowerCase()];
+      return pal ?? trimmed;
+    }
+  }
+  return `var(${fallbackToken})`;
+}
+
+/**
+ * Resolve pure CSS stereo L/R modulation colours without calling `getComputedStyle()`.
+ */
+export function resolveCssStereoModColours(override) {
+  const hasExplicit = typeof override === 'string' && override.trim().length > 0;
+  const left = resolveCssModColour(hasExplicit ? override : null, '--mf-mod');
+  if (hasExplicit) {
+    return { left, right: left, rightAlpha: 0.72 };
+  }
+  return {
+    left,
+    right: 'var(--mf-mod-stereo, var(--mf-palette-cyan, var(--mf-accent)))',
+    rightAlpha: 0.92,
+  };
+}
+
+/** Value-equality check for parsed static modulation ranges (`parseModulationRange` outputs). */
+export function modRangeEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.min - b.min) < MOD_RANGE_EPS &&
+    Math.abs(a.max - b.max) < MOD_RANGE_EPS &&
+    (a.colour ?? null) === (b.colour ?? null)
+  );
+}
+
+/** Value-equality check for parsed live modulation states (`parseModulationInput` outputs). */
+export function modStateEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (Boolean(a.active) !== Boolean(b.active)) return false;
+  if (!a.active && !b.active) return (a.colour ?? null) === (b.colour ?? null);
+  if (a.mode !== b.mode || (a.colour ?? null) !== (b.colour ?? null)) return false;
+  const numEq = (x, y) =>
+    (x === null || x === undefined) === (y === null || y === undefined) &&
+    (x === null || x === undefined || Math.abs(x - y) < MOD_RANGE_EPS);
+  return numEq(a.left, b.left) && numEq(a.right, b.right);
+}
+
 const CSS_VAR_RE = /^var\(\s*(--[a-z0-9-]+)\s*(?:,\s*([^)]+))?\)$/i;
 const RAW_COLOR_RE = /^(#|rgba?\(|hsla?\(|oklch\(|oklab\(|lch\(|lab\(|color\()/i;
 
