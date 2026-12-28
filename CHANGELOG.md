@@ -3,6 +3,56 @@
 All notable changes to **Manifold** (`@shamanicarts/manifold` and the Rust workspace crates) are documented in this file.
 Release notes are generated automatically on every `vX.Y.Z` release via `scripts/generate-changelog.mjs`.
 
+## [v0.2.68] - 2026-12-28
+
+> JS/JSR: `0.2.68` · Rust crates: `0.2.68` (lockstep Rust crates + JSR)
+
+### Added
+
+- **native, presets:** add Layer 1 RT zero-alloc live swap/relink proof and Layer 2 preset-library-v1 cross-runtime implementation & fixtures ([`0673febc`](https://github.com/ShamanicArts/manifold/commit/0673febc788dff3c63d84821adb0ab66454d48f2))
+- **primitives:** open composable CV/audio/trigger/scaleMask seams across Batches A-F ([`33dac073`](https://github.com/ShamanicArts/manifold/commit/33dac073c2b4988b91c3ac71095e12bf832c037f))
+- **core:** upgrade midiArpeggiator with orthogonal controls and open CV seams ([`8a2ebf4e`](https://github.com/ShamanicArts/manifold/commit/8a2ebf4ea69913b52cddc881153ba2d0a6985e04))
+- **device-state-v1:** implement Layer 1 container/state/MFR1 contract, §7 conformance fixtures & §1.1 exports ([`d8418017`](https://github.com/ShamanicArts/manifold/commit/d841801706e52f69da73f49dfaf2eba4c5652a42))
+- **wave5:** Blood Wasm ABI v1, DSP glides/cubic, parallel threshold, iOS recovery & supply-chain checksums ([`7f3cefe7`](https://github.com/ShamanicArts/manifold/commit/7f3cefe7ec6749e116c833e3436961f15cd03e9c))
+- **ui, native-gui, node:** 28-theme WCAG contrast parity, reduced motion, X11 idle backoff & shared ABI caps ([`e9e3e296`](https://github.com/ShamanicArts/manifold/commit/e9e3e2968aa633949944b17996cf464342357f30))
+- **js:** expose voices.controls.voiceMode when poly() sets voiceMode ([`6df0f4d3`](https://github.com/ShamanicArts/manifold/commit/6df0f4d3ed6f2be79fe871006afe302ba259e76a))
+- **core, host, js:** audio-thread RT MorphBank with silent pre-warm/locks and native VoiceAllocator Mono/Legato ([`3481e64b`](https://github.com/ShamanicArts/manifold/commit/3481e64b1b251e8d94e77174a9ffbb0417ea8eb0))
+
+### Performance
+
+- **core:** hoist Mixer pan sin_cos with chunked glide interpolation and add PC-058d control-domain demand gating for CvSelect/CvMath(Multiply) ([`cc41357a`](https://github.com/ShamanicArts/manifold/commit/cc41357aa89aa4f8a620e8b686ffda04cfec8feb))
+- **core, dsl:** zero-memset sleeping nodes, hoisted SpanContext, gated demand_dirty, Mixer bus skip, Voronoi Studio 1% floor, and poly partials inputs ([`f4230cbd`](https://github.com/ShamanicArts/manifold/commit/f4230cbda4fe3ce9ab156e797dffddf7966b746a))
+- **core, native, clap, ci:** coalesce dense MPE events, index live state transfer, chunk offline ramps, and harden RT/CI edges ([`e5fec466`](https://github.com/ShamanicArts/manifold/commit/e5fec466dfa8f4eb86f50b328479cf79341cda55))
+- **workspace:** cache per-node param specs and O(1) endpoint target index in GraphWorkspace.setParameter ([`d4712c5c`](https://github.com/ShamanicArts/manifold/commit/d4712c5c6a83a842d3b1a65bfcdc5d92e8205f47))
+- **core, spectral, browser:** O(1) parameter-batch + SAB ring batching, unwired MIDI voice_owner, sine-bank QualityTier ([`c8131ac8`](https://github.com/ShamanicArts/manifold/commit/c8131ac8980ec013b6f34da79cbeebfccc83c868))
+
+### Fixed
+
+- **fx:** use 8-grain pool in ReverseDelay so LFO timeMs modulation never overwrites active grains ([`93fa3456`](https://github.com/ShamanicArts/manifold/commit/93fa34562579a8a5717525d9e11124a29b2d24fa))
+- **core, fx:** smooth LinearBlend, Panner, TimeShaper, MultibandDynamics, StereoDelay + accept preset-library-v1 spec ([`76839779`](https://github.com/ShamanicArts/manifold/commit/768397796fee53e5385894ae6b04d66c84e6d863))
+- **spectral, core, blood, dsl:** harmonic shiftMode, pitch-sync formant/alternator, PC-058d CV-zero demand sleep, poly audio inputs, and manifold-blood lowering ([`44371d3b`](https://github.com/ShamanicArts/manifold/commit/44371d3bf37e69cc6b16f5c833d4e2aaa2345642))
+- **clap:** satisfy clap-validator default values, unbound slot state reproducibility, and out-of-range value clamping ([`8ab21ae0`](https://github.com/ShamanicArts/manifold/commit/8ab21ae055c314a67cb26b202084e89c384b9a0d))
+- **ci:** gate wave5 lowerer test behind feature and unpack clap-validator tar.gz ([`d518f915`](https://github.com/ShamanicArts/manifold/commit/d518f91534834b0a559dc0ff1c8b174ac6be34db))
+- **dsp:** Wasm32 denormal protection, cubic Hermite resampling, click-free glides & pan law ([`0f11917b`](https://github.com/ShamanicArts/manifold/commit/0f11917bdf8393e555179c583d5566eac4509c97))
+- **pack-daw:** keep AutomationLane::apply_command Blood-lowerable without as_chunks ([`f71fc2b8`](https://github.com/ShamanicArts/manifold/commit/f71fc2b89ee4338a9948ad071137f34c0806a3cd))
+- **security, rt, cli:** harden FFI/plugin boundaries, browser safety, native GUI classes, and CLI ergonomics ([`01ea20f3`](https://github.com/ShamanicArts/manifold/commit/01ea20f34d397562f6b444c401c31ca5104cb896))
+- **spectral:** use Blood-lowerable set_quality_tier on SineBank ([`19bba0ad`](https://github.com/ShamanicArts/manifold/commit/19bba0ad0ebbb2a217f128c873673093d3b2e6f3))
+
+### Changed
+
+- **confined:** regenerate confined-bundle.generated.js for GraphWorkspace O(1) cache ([`8d0d959c`](https://github.com/ShamanicArts/manifold/commit/8d0d959cb0657a39c4f47740a8bbc6baffca8758))
+- **spectral:** iterate slice directly in SineBank Eco floor loop for clippy 1.101 ([`fe9935a9`](https://github.com/ShamanicArts/manifold/commit/fe9935a90b7a242ddaf7fa6b07788dc89019b7d1))
+
+### Documentation
+
+- **skill:** document @shamanicarts/manifold/presets Layer 2 entrypoint in SKILL.md ([`5893e1e6`](https://github.com/ShamanicArts/manifold/commit/5893e1e6c92f4e10091a87865cbe1584eb33bec8))
+- **readme:** add Building from Source section explaining Rust/WASM, CLI, and plug-in builds ([`d2fd8d0d`](https://github.com/ShamanicArts/manifold/commit/d2fd8d0d34b7c85ed5f137ae9769a10b49976563))
+- **spec:** mark device-and-state-v1 RFC as Accepted (signed off) ([`796a9dab`](https://github.com/ShamanicArts/manifold/commit/796a9dabd17978e187c424b1c6765d223ab5ecba))
+- **spec:** refine device-and-state-v1 RFC (retainedAssets, graph target, MFR1 caps & package boundaries) ([`53a0cb5c`](https://github.com/ShamanicArts/manifold/commit/53a0cb5c78e9aa2bfe79552b2436b48efeba69d9))
+- **spec:** draft Layer 1 DeviceContainer & StateSnapshot v1 RFC ([`3e19e63d`](https://github.com/ShamanicArts/manifold/commit/3e19e63d097507625ef1a5e9e70b6a79701e94cf))
+
+**Full Changelog:** [`v0.2.67...v0.2.68`](https://github.com/ShamanicArts/manifold/compare/v0.2.67...v0.2.68)
+
 ## [v0.2.67] - 2026-12-26
 
 > JS/JSR: `0.2.67` · Rust crates: `0.2.66` (JS/CLI release)
