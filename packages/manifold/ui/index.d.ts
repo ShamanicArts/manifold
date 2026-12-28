@@ -319,6 +319,8 @@ export {
   installFocusModalityTracker,
   getFocusModality,
   focusWithoutRing,
+  blurAfterPointerActivation,
+  blurUnrelatedActiveElement,
   prefersReducedMotion,
   onReducedMotionChange,
 } from './a11y.js';

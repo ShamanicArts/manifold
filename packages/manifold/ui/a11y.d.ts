@@ -53,3 +53,19 @@ export declare function getFocusModality(doc?: Document | null): FocusModality;
  * keyboard focus ring (`focusVisible: false` + `data-mf-focus-modality="pointer"`).
  */
 export declare function focusWithoutRing(element?: HTMLElement | null): void;
+
+/**
+ * Release focus from a pointer-activated instrument button/control so later
+ * `Space`/`Enter` or QWERTY playing never re-triggers it, while keeping
+ * keyboard-activated focus (`detail === 0`) intact.
+ */
+export declare function blurAfterPointerActivation(
+  element?: HTMLElement | null,
+  event?: { detail?: number; pointerType?: string } | null,
+): void;
+
+/**
+ * Blur any unrelated focused control when a pointer handler calls
+ * `preventDefault()` on an interactive instrument surface.
+ */
+export declare function blurUnrelatedActiveElement(element?: HTMLElement | null): void;

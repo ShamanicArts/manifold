@@ -15,7 +15,7 @@ import {
   withAlpha,
   finishMount,
 } from './theme.js';
-import { bindDialogFocus, getSharedAnnouncer } from './a11y.js';
+import { bindDialogFocus, blurAfterPointerActivation, getSharedAnnouncer } from './a11y.js';
 import { widgetEditor } from './widget-editor.js';
 import { enableTouchSurface } from './touch-drag.js';
 
@@ -1324,7 +1324,10 @@ export function mountPresetBar(element, spec = {}) {
     b.style.display = 'inline-flex';
     b.style.alignItems = 'center';
     b.style.justifyContent = 'center';
-    b.addEventListener('click', onClick);
+    b.addEventListener('click', (e) => {
+      onClick(e);
+      blurAfterPointerActivation(b, e);
+    });
     return b;
   }
 

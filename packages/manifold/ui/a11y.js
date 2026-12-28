@@ -150,6 +150,32 @@ export function focusWithoutRing(element) {
   }
 }
 
+/**
+ * Release focus from a pointer-activated instrument button/control so a later
+ * `Space`/`Enter` or QWERTY note key does not accidentally re-fire it, while
+ * preserving focus for keyboard activations (`detail === 0`).
+ */
+export function blurAfterPointerActivation(element, event) {
+  if (!element || typeof element.blur !== 'function') return;
+  if (event && event.detail === 0 && !event.pointerType) return;
+  const doc = element.ownerDocument ?? globalThis.document;
+  if (doc?.activeElement === element) {
+    element.blur();
+  }
+}
+
+/**
+ * Blur any unrelated focused element before a pointer gesture calls
+ * `preventDefault()` (which otherwise suppresses default browser focus blur).
+ */
+export function blurUnrelatedActiveElement(element) {
+  const doc = element?.ownerDocument ?? globalThis.document;
+  const active = doc?.activeElement;
+  if (active && active !== doc.body && active !== element && !element?.contains?.(active)) {
+    active.blur?.();
+  }
+}
+
 const SR_ONLY_STYLE = {
   position: 'absolute',
   width: '1px',

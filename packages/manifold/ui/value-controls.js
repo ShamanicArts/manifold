@@ -6,7 +6,7 @@
 //
 // Zero external dependencies. Styles are injected lazily once per Document using pure --mf-* tokens.
 
-import { focusWithoutRing, getSharedAnnouncer } from './a11y.js';
+import { blurAfterPointerActivation, focusWithoutRing, getSharedAnnouncer } from './a11y.js';
 import {
   modRangeEqual,
   modStateEqual,
@@ -2067,20 +2067,27 @@ export function mountStepSelector(el, opts = {}) {
     e.preventDefault?.();
     e.stopPropagation?.();
     stepBy(-1);
+    blurAfterPointerActivation(prevBtn, e);
   });
 
   on(nextBtn, 'click', (e) => {
     e.preventDefault?.();
     e.stopPropagation?.();
     stepBy(1);
+    blurAfterPointerActivation(nextBtn, e);
   });
 
   on(trigger, 'click', (e) => {
     if (disabled) return;
     e.preventDefault?.();
     e.stopPropagation?.();
-    if (isOpen) close(true);
-    else open();
+    if (isOpen) {
+      const keyboardClick = Boolean(e && e.detail === 0 && !e.pointerType);
+      close(keyboardClick);
+      if (!keyboardClick) blurAfterPointerActivation(trigger, e);
+    } else {
+      open();
+    }
   });
 
   const handleKeyDown = (e) => {

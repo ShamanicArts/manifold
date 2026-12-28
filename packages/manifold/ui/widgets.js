@@ -9,7 +9,11 @@ import {
 } from './compact-slider.js';
 import { mountDropdown } from './dropdown.js';
 import { attachContextMenu } from './context-menu.js';
-import { focusWithoutRing } from './a11y.js';
+import {
+  blurAfterPointerActivation,
+  blurUnrelatedActiveElement,
+  focusWithoutRing,
+} from './a11y.js';
 import { enableTouchSurface } from './touch-drag.js';
 import { createIcon, drawIcon } from './icons.js';
 import {
@@ -487,7 +491,10 @@ export function mountToggle(element, spec = {}) {
   }
 
   const toggleNow = () => setValue(!value, true);
-  on(element, 'click', toggleNow);
+  on(element, 'click', (e) => {
+    toggleNow();
+    blurAfterPointerActivation(element, e);
+  });
   on(element, 'pointerdown', () => {
     pressed = true;
     paint();
@@ -634,7 +641,7 @@ export function mountSegmented(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    focusWithoutRing(element);
+    blurUnrelatedActiveElement(element);
     choicePointerId = e.pointerId;
     try {
       element.setPointerCapture?.(e.pointerId);
@@ -777,7 +784,7 @@ export function mountRadio(element, spec = {}) {
     if (e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
-    focusWithoutRing(element);
+    blurUnrelatedActiveElement(element);
     choicePointerId = e.pointerId;
     try {
       element.setPointerCapture?.(e.pointerId);
@@ -1266,7 +1273,10 @@ export function mountButton(element, spec = {}) {
     };
   }
 
-  on(element, 'click', () => onClick());
+  on(element, 'click', (e) => {
+    onClick();
+    blurAfterPointerActivation(element, e);
+  });
   on(element, 'pointerdown', () => {
     pressed = true;
     paint();

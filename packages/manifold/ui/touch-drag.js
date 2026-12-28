@@ -2,6 +2,7 @@
 // Shared continuous-touch & pointer drag utilities for Manifold UI widgets and
 // custom canvases (filter curves, Dictator faders, XY pads, dials, piano rolls).
 // Prevents mobile scroll-hijack (`pointercancel`) and multi-finger teleportation.
+import { blurUnrelatedActiveElement } from './a11y.js';
 
 /** Mark an interactive surface so mobile browsers hand continuous finger gestures
  *  directly to Pointer Events instead of hijacking them for scroll/zoom/callout. */
@@ -29,11 +30,7 @@ export function bindContinuousDrag(element, { onStart, onMove, onEnd, onCancel, 
     // `preventDefault()` stops browsers from transferring focus away from an
     // unrelated previously-clicked button/trigger/input; blur stale focus so
     // subsequent QWERTY instrument playing or Space/Enter won't re-fire it.
-    const doc = element.ownerDocument ?? globalThis.document;
-    const active = doc?.activeElement;
-    if (active && active !== doc.body && active !== element && !element.contains?.(active)) {
-      active.blur?.();
-    }
+    blurUnrelatedActiveElement(element);
     e.preventDefault();
     activePointerId = e.pointerId;
     try {

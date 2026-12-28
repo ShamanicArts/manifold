@@ -5,6 +5,7 @@ import { mountPresetBar, mountThemeSwitcher } from '../../packages/manifold/ui/w
 import { mountStepSelector } from '../../packages/manifold/ui/value-controls.js';
 import { mountKeyboard } from '../../packages/manifold/ui/keyboard.js';
 import { mountDropdown } from '../../packages/manifold/ui/dropdown.js';
+import { mountButton, mountSegmented, mountToggle } from '../../packages/manifold/ui/widgets.js';
 
 function createA11yFakeDom() {
   const winListeners = new Map();
@@ -248,6 +249,9 @@ function createA11yFakeDom() {
       focus(opts) {
         activeElement = el;
         focusCalls.push(opts ?? {});
+      },
+      blur() {
+        if (activeElement === el) activeElement = doc?.body ?? null;
       },
       scrollIntoView(opts) {
         scrollCalls.push(opts ?? {});
@@ -795,5 +799,79 @@ test('PC-057: mountDropdown supports closed ArrowLeft/ArrowRight, Alt+ArrowDown 
     assert.equal(doc.activeElement, host);
 
     dd.destroy();
+  });
+});
+
+test('Pointer-activated Manifold buttons/toggles/steppers blur focus while keyboard activation keeps it', () => {
+  withDom(({ doc }) => {
+    const btnHost = doc.createElement('button');
+    const togHost = doc.createElement('button');
+    const segHost = doc.createElement('div');
+    const ssHost = doc.createElement('div');
+    doc.body.append(btnHost, togHost, segHost, ssHost);
+
+    let clicks = 0;
+    const btn = mountButton(btnHost, { label: 'HOLD', onClick: () => clicks++ });
+    const tog = mountToggle(togHost, { label: 'MUTE', value: false });
+    const seg = mountSegmented(segHost, { options: ['F1', 'F2'], value: 'F1' });
+    const ss = mountStepSelector(ssHost, {
+      choices: ['Ladder24', 'Diode303', 'Formant'],
+      value: 0,
+    });
+
+    // Pointer click (detail: 1) blurs button & toggle so later Space cannot re-fire them
+    btnHost.focus();
+    btnHost.dispatch('click', { detail: 1 });
+    assert.equal(clicks, 1);
+    assert.notEqual(doc.activeElement, btnHost, 'pointer click on mountButton must blur focus');
+
+    // Keyboard click (detail: 0) keeps focus on button for keyboard users
+    btnHost.focus();
+    btnHost.dispatch('click', { detail: 0 });
+    assert.equal(clicks, 2);
+    assert.equal(doc.activeElement, btnHost, 'keyboard click on mountButton must keep focus');
+
+    // Pointer click on mountToggle blurs focus; keyboard click keeps it
+    togHost.focus();
+    togHost.dispatch('click', { detail: 1 });
+    assert.equal(tog.getValue(), true);
+    assert.notEqual(doc.activeElement, togHost, 'pointer click on mountToggle must blur focus');
+    togHost.focus();
+    togHost.dispatch('click', { detail: 0 });
+    assert.equal(tog.getValue(), false);
+    assert.equal(doc.activeElement, togHost, 'keyboard click on mountToggle must keep focus');
+
+    // Pointer click on mountSegmented blurs unrelated focused button without trapping focus
+    btnHost.focus();
+    segHost.dispatch('pointerdown', {
+      isPrimary: true,
+      pointerType: 'mouse',
+      button: 0,
+      pointerId: 1,
+      clientX: 180,
+    });
+    assert.notEqual(doc.activeElement, btnHost, 'mountSegmented pointerdown must blur stale focus');
+    assert.notEqual(
+      doc.activeElement,
+      segHost,
+      'mountSegmented pointerdown must not trap focus on segmented strip',
+    );
+
+    // Pointer click on mountStepSelector next button blurs focus; keyboard click keeps it
+    const nextBtn = ssHost.querySelector('.mf-ss-next');
+    assert.ok(nextBtn);
+    nextBtn.focus();
+    nextBtn.dispatch('click', { detail: 1 });
+    assert.equal(ss.getValue(), 'Diode303');
+    assert.notEqual(doc.activeElement, nextBtn, 'pointer click on stepper arrow must blur focus');
+    nextBtn.focus();
+    nextBtn.dispatch('click', { detail: 0 });
+    assert.equal(ss.getValue(), 'Formant');
+    assert.equal(doc.activeElement, nextBtn, 'keyboard click on stepper arrow must keep focus');
+
+    btn.destroy();
+    tog.destroy();
+    seg.destroy();
+    ss.destroy();
   });
 });
