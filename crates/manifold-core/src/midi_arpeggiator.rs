@@ -420,6 +420,7 @@ impl MidiArpeggiator {
                     self.capture_pending = false;
                     self.pending_grid_step = None;
                     self.last_grid_step = None;
+                    self.prev_trigger_high = false;
                     self.last_step_norm = 0.0;
                     return Some(count);
                 }
@@ -749,36 +750,35 @@ impl MidiArpeggiator {
                 }
             }
             if let Some(trig_buf) = trigger {
-                let high = trig_buf[frame] >= 0.5;
-                if high
-                    && !self.prev_trigger_high
-                    && self.enabled
-                    && ext_clock
-                    && self.sequence_len > 0
-                {
-                    let now = span_start.saturating_add(frame as u64);
-                    if let Some(prev) = self.last_ext_trigger_frame {
-                        let diff = now.saturating_sub(prev) as f64;
-                        if diff >= 1.0 && diff <= self.sample_rate * 4.0 {
-                            self.last_ext_interval_frames = diff;
+                if self.enabled {
+                    let high = trig_buf[frame] >= 0.5;
+                    if high && !self.prev_trigger_high && ext_clock && self.sequence_len > 0 {
+                        let now = span_start.saturating_add(frame as u64);
+                        if let Some(prev) = self.last_ext_trigger_frame {
+                            let diff = now.saturating_sub(prev) as f64;
+                            if diff >= 1.0 && diff <= self.sample_rate * 4.0 {
+                                self.last_ext_interval_frames = diff;
+                            }
+                        }
+                        self.last_ext_trigger_frame = Some(now);
+                        let gate_period = if self.last_ext_interval_frames > 0.0 {
+                            self.last_ext_interval_frames
+                        } else {
+                            base_period
+                        };
+                        let mut tmp = [EventKind::AllNotesOff; ARP_MAX_OUTPUT_EVENTS];
+                        let emitted = self.fire_step_events(now, gate_period, &mut tmp);
+                        for &ev in &tmp[..emitted] {
+                            if midi_count < midi_out.len() {
+                                midi_out[midi_count] = (0, frame, ev);
+                                midi_count += 1;
+                            }
                         }
                     }
-                    self.last_ext_trigger_frame = Some(now);
-                    let gate_period = if self.last_ext_interval_frames > 0.0 {
-                        self.last_ext_interval_frames
-                    } else {
-                        base_period
-                    };
-                    let mut tmp = [EventKind::AllNotesOff; ARP_MAX_OUTPUT_EVENTS];
-                    let emitted = self.fire_step_events(now, gate_period, &mut tmp);
-                    for &ev in &tmp[..emitted] {
-                        if midi_count < midi_out.len() {
-                            midi_out[midi_count] = (0, frame, ev);
-                            midi_count += 1;
-                        }
-                    }
+                    self.prev_trigger_high = high;
+                } else {
+                    self.prev_trigger_high = false;
                 }
-                self.prev_trigger_high = high;
             } else {
                 self.prev_trigger_high = false;
             }
