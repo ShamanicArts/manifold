@@ -285,18 +285,21 @@ export function mountKeyboard(element, component = {}, request, onError = consol
 
   const mapping = 'awsedftgyhujkolp;';
   const globalKeys = component.globalKeys !== false;
-  const INTERACTIVE_OVERLAY_SELECTOR =
-    '[role="listbox"], [role="menu"], [role="menuitem"], [role="option"], [role="combobox"], [role="dialog"], .mf-ss-menu, .mf-ss-trigger, .mf-theme-switcher-drawer, .mf-theme-switcher-trigger, .mf-preset-drawer, .mf-preset-trigger, .mf-dropdown-overlay, .mf-cat-picker';
-  const INTERACTIVE_ROLES = new Set([
+  const OPEN_OVERLAY_SELECTOR =
+    '[role="listbox"], [role="menu"], [role="menuitem"], [role="option"], [role="dialog"], .mf-ss-menu, .mf-theme-switcher-drawer, .mf-preset-drawer, .mf-dropdown-overlay, .mf-cat-picker';
+  const BLOCKED_ROLES = new Set([
     'listbox',
     'menu',
     'menuitem',
     'option',
-    'combobox',
     'dialog',
     'searchbox',
     'textbox',
   ]);
+  const isVisibleOverlay = (node) =>
+    Boolean(
+      node && !node.hidden && !node.hasAttribute?.('hidden') && node.style?.display !== 'none',
+    );
   const isTextTarget = (target) => {
     if (!target || typeof target !== 'object') return false;
     const tag = String(target.tagName ?? '').toUpperCase();
@@ -309,9 +312,13 @@ export function mountKeyboard(element, component = {}, request, onError = consol
       return true;
     }
     const role = String(target.getAttribute?.('role') ?? '').toLowerCase();
-    if (INTERACTIVE_ROLES.has(role)) return true;
-    if (typeof target.closest === 'function' && target.closest(INTERACTIVE_OVERLAY_SELECTOR)) {
+    if (BLOCKED_ROLES.has(role) && isVisibleOverlay(target)) return true;
+    if (role === 'combobox' && target.getAttribute?.('aria-expanded') === 'true') {
       return true;
+    }
+    if (typeof target.closest === 'function') {
+      const overlay = target.closest(OPEN_OVERLAY_SELECTOR);
+      if (isVisibleOverlay(overlay)) return true;
     }
     return false;
   };

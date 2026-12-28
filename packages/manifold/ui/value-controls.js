@@ -443,17 +443,18 @@ const VALUE_CONTROLS_CSS = `
   text-overflow: ellipsis;
 }
 
-.mf-ss-option.is-highlighted:not(.is-disabled) {
+.mf-ss-option.is-highlighted:not(.is-disabled):not(.is-selected) {
   background: var(--mf-control-hover);
 }
 
-.mf-ss-option.is-selected {
+.mf-ss-option.is-selected,
+.mf-ss-option.is-selected.is-highlighted:not(.is-disabled) {
   background: var(--vc-accent);
-  color: var(--mf-accent-ink);
+  color: var(--mf-scope-accent-ink, var(--mf-accent-ink));
   font-weight: 600;
 }
 
-.mf-ss-option.is-selected.is-highlighted {
+.mf-ss-option.is-selected.is-highlighted:not(.is-disabled) {
   filter: brightness(1.06);
 }
 
@@ -732,6 +733,12 @@ function copyThemeScopeAttributes(fromEl, toEl) {
     }
     if (found) toEl.setAttribute?.(attr, found);
     else toEl.removeAttribute?.(attr);
+  }
+  const inlineAccent = fromEl.style?.getPropertyValue?.('--vc-accent');
+  if (inlineAccent && inlineAccent.trim()) {
+    toEl.style?.setProperty?.('--vc-accent', inlineAccent.trim());
+  } else {
+    toEl.style?.removeProperty?.('--vc-accent');
   }
 }
 
@@ -1921,7 +1928,8 @@ export function mountStepSelector(el, opts = {}) {
         e.stopPropagation?.();
         if (choice.disabled) return;
         selectIndex(i, true);
-        close(true);
+        close(false);
+        if (doc?.activeElement === trigger) trigger.blur?.();
       });
 
       appendNode(menu, optEl);
@@ -2155,13 +2163,12 @@ export function mountStepSelector(el, opts = {}) {
       }
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+    // Single-letter type-ahead runs ONLY while the popup menu is open so
+    // printable QWERTY piano keys (A..K, Z/X) never hijack a closed selector.
+    if (isOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (handleTypeahead(e.key)) {
         e.preventDefault?.();
         e.stopPropagation?.();
-        if (!isOpen && highlightedIndex >= 0) {
-          selectIndex(highlightedIndex, true);
-        }
       }
     }
   };

@@ -1328,8 +1328,6 @@ export function mountPresetBar(element, spec = {}) {
     return b;
   }
 
-  let typeaheadBuffer = '';
-  let typeaheadTimer = null;
   const uidPrefix = `mf-pb-${Math.random().toString(36).slice(2, 8)}`;
 
   function selectPresetObj(next, { closeDrawer = false, restoreFocus = false } = {}) {
@@ -1354,28 +1352,6 @@ export function mountPresetBar(element, spec = {}) {
     );
     const next = presets[(idx + delta + presets.length) % presets.length];
     selectPresetObj(next);
-  }
-
-  function handleClosedTypeahead(key) {
-    if (key.length !== 1 || !/\S/.test(key) || !presets.length) return false;
-    clearTimeout(typeaheadTimer);
-    typeaheadBuffer += key.toLowerCase();
-    typeaheadTimer = setTimeout(() => {
-      typeaheadBuffer = '';
-      typeaheadTimer = null;
-    }, 500);
-    const curIdx = Math.max(
-      0,
-      presets.findIndex((p) => p.id === activeId),
-    );
-    for (let offset = 1; offset <= presets.length; offset++) {
-      const cand = presets[(curIdx + offset) % presets.length];
-      if (cand.name.toLowerCase().startsWith(typeaheadBuffer)) {
-        selectPresetObj(cand);
-        return true;
-      }
-    }
-    return false;
   }
 
   let cleanupDialogFocus = null;
@@ -1498,12 +1474,6 @@ export function mountPresetBar(element, spec = {}) {
       removeDrawer();
       syncBar();
       return;
-    }
-    if (!drawerOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (handleClosedTypeahead(e.key)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
     }
   });
   triggerWrap.append(trigger);
@@ -1742,7 +1712,8 @@ export function mountPresetBar(element, spec = {}) {
         tag.style.fontFamily = 'var(--mf-mono)';
         item.append(n, tag);
         item.addEventListener('click', () => {
-          selectPresetObj(p, { closeDrawer: true, restoreFocus: true });
+          selectPresetObj(p, { closeDrawer: true, restoreFocus: false });
+          if (document.activeElement === trigger) trigger.blur?.();
         });
         rowEls.push(item);
         listEl.append(item);
@@ -1888,7 +1859,6 @@ export function mountPresetBar(element, spec = {}) {
         syncBar();
       },
       destroy() {
-        clearTimeout(typeaheadTimer);
         removeDrawer();
         document.removeEventListener?.('pointerdown', onDocPointer);
         unsub();
@@ -2163,15 +2133,6 @@ export function mountThemeSwitcher(element, spec = {}) {
       closeDrawer(true);
       return;
     }
-    if (!drawerOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const curIdx = themes.findIndex((t) => t.id === activeId);
-      const hit = findTypeaheadThemeIndex(e.key, curIdx);
-      if (hit >= 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        selectTheme(themes[hit].id, { closeDrawer: true, restoreFocus: true });
-      }
-    }
   });
 
   function renderDrawer() {
@@ -2255,7 +2216,10 @@ export function mountThemeSwitcher(element, spec = {}) {
         highlightedIdx = i;
         syncDrawerHighlight(false);
       });
-      opt.addEventListener('click', () => selectTheme(item.id));
+      opt.addEventListener('click', () => {
+        selectTheme(item.id, { closeDrawer: true, restoreFocus: false });
+        if (document.activeElement === trigger) trigger.blur?.();
+      });
       drawerOptions.push(opt);
       drawer.append(opt);
     }

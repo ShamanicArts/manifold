@@ -26,6 +26,14 @@ export function bindContinuousDrag(element, { onStart, onMove, onEnd, onCancel, 
     if (e.pointerType === 'mouse' && e.button !== button) return;
     if (activePointerId !== null) return;
     if (onStart && onStart(e) === false) return;
+    // `preventDefault()` stops browsers from transferring focus away from an
+    // unrelated previously-clicked button/trigger/input; blur stale focus so
+    // subsequent QWERTY instrument playing or Space/Enter won't re-fire it.
+    const doc = element.ownerDocument ?? globalThis.document;
+    const active = doc?.activeElement;
+    if (active && active !== doc.body && active !== element && !element.contains?.(active)) {
+      active.blur?.();
+    }
     e.preventDefault();
     activePointerId = e.pointerId;
     try {

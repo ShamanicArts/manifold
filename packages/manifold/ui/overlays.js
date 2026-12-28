@@ -348,8 +348,8 @@ const OVERLAY_CSS = `
   padding: 5px 7px;
   cursor: pointer;
 }
-.mf-cat-picker-cat:hover,
-.mf-cat-picker-item:hover:not([disabled]) {
+.mf-cat-picker-cat:hover:not(.is-active),
+.mf-cat-picker-item:hover:not([disabled]):not(.is-selected) {
   background: var(--mf-control-hover);
 }
 .mf-cat-picker-cat[aria-selected='true'],

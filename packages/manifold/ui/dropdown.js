@@ -393,6 +393,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
         handled = true;
       }
     } else if (
+      opened &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.altKey &&
@@ -401,7 +402,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
       options.length
     ) {
       const ch = event.key.toLowerCase();
-      const base = opened ? Math.max(0, currentHoveredIndex()) : Math.max(0, selected);
+      const base = Math.max(0, currentHoveredIndex());
       let hit = -1;
       for (let off = 1; off <= options.length; off++) {
         const idx = (base + off) % options.length;
@@ -411,8 +412,7 @@ export function mountDropdown(element, spec = {}, overlayHost = null) {
         }
       }
       if (hit >= 0) {
-        if (opened) moveHoverTo(hit);
-        else setSelected(hit, true);
+        moveHoverTo(hit);
         handled = true;
       }
     }

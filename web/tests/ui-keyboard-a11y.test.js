@@ -449,19 +449,17 @@ test('PC-057: mountThemeSwitcher supports closed arrows/Home/End/typeahead, open
     assert.equal(host.querySelector('.mf-theme-switcher-trigger'), trigger);
     assert.equal(doc.activeElement, trigger);
 
-    // Printable typeahead when closed
+    // Closed printable keys must NOT hijack QWERTY instrument playing
+    const beforeClosedKey = switcher.getThemeId();
     const targetTheme =
       themes.find(
         (t, idx) => idx !== 3 && t.name[0].toLowerCase() !== themes[3].name[0].toLowerCase(),
       ) ?? themes[0];
     trigger.dispatch('keydown', { key: targetTheme.name[0].toLowerCase() });
     assert.equal(
-      themes
-        .find((t) => t.id === switcher.getThemeId())
-        .name.toLowerCase()
-        .startsWith(targetTheme.name[0].toLowerCase()),
-      true,
-      'closed typeahead must jump to matching theme',
+      switcher.getThemeId(),
+      beforeClosedKey,
+      'closed printable key must not switch theme (reserved for QWERTY instrument play)',
     );
     assert.equal(doc.activeElement, trigger);
 
@@ -557,10 +555,15 @@ test('PC-057: mountPresetBar supports closed arrow stepping, open listbox/search
     assert.equal(selectedLog.at(-1), 'init');
     assert.equal(doc.activeElement, trigger);
 
-    // Printable typeahead when closed ('g' -> Glass Pad)
+    // Closed printable key ('g') must NOT hijack QWERTY instrument playing
     trigger.dispatch('keydown', { key: 'g' });
-    assert.equal(selectedLog.at(-1), 'pad');
+    assert.equal(selectedLog.at(-1), 'init');
     assert.equal(doc.activeElement, trigger);
+
+    // Step to 'pad' via ArrowDown so open-drawer ArrowDown below still steps to 'bass'
+    trigger.dispatch('keydown', { key: 'ArrowDown' });
+    trigger.dispatch('keydown', { key: 'ArrowDown' });
+    assert.equal(selectedLog.at(-1), 'pad');
 
     // Open drawer via Space
     trigger.dispatch('keydown', { key: ' ' });
@@ -623,18 +626,27 @@ test('PC-057: mountStepSelector steps directly on closed ArrowDown/ArrowUp/typea
     assert.equal(menu.hidden, true);
     assert.equal(doc.activeElement, trigger);
 
-    // Closed Home / End / printable typeahead
+    // Closed Home / End step cleanly; closed printable letters do NOT hijack QWERTY play
     trigger.dispatch('keydown', { key: 'End' });
     assert.equal(sel.getValue(), 'Notch');
     trigger.dispatch('keydown', { key: 'Home' });
     assert.equal(sel.getValue(), 'Lowpass');
     trigger.dispatch('keydown', { key: 'h' });
-    assert.equal(sel.getValue(), 'Highpass');
+    assert.equal(
+      sel.getValue(),
+      'Lowpass',
+      'closed printable key must not mutate step-selector (reserved for QWERTY instrument play)',
+    );
     assert.equal(menu.hidden, true);
 
-    // Alt+ArrowDown opens menu, Escape closes and restores focus
+    // Alt+ArrowDown opens menu, open typeahead 'h' highlights Highpass, Escape closes and restores focus
     trigger.dispatch('keydown', { key: 'ArrowDown', altKey: true });
     assert.equal(menu.hidden, false, 'Alt+ArrowDown must open step-selector menu');
+    menu.dispatch('keydown', { key: 'h' });
+    assert.ok(
+      menu.getAttribute('aria-activedescendant')?.endsWith('-opt-2'),
+      'open-menu typeahead must highlight Highpass',
+    );
     menu.dispatch('keydown', { key: 'Escape' });
     assert.equal(menu.hidden, true);
     assert.equal(doc.activeElement, trigger);
@@ -674,20 +686,16 @@ test('PC-057: mountKeyboard ignores defaultPrevented events and custom listbox/m
     win.dispatch('keydown', { key: 's', code: 'KeyS', target: normalDiv, defaultPrevented: true });
     assert.equal(midiEvents.length, 0, 'defaultPrevented keydown must never trigger notes');
 
-    // Interactive ARIA roles and Manifold selector containers must block QWERTY interception
+    // Open interactive ARIA roles and Manifold popup containers must block QWERTY interception
     const blockedTargets = [
       ['role', 'listbox'],
       ['role', 'menu'],
       ['role', 'menuitem'],
       ['role', 'option'],
-      ['role', 'combobox'],
       ['role', 'dialog'],
       ['class', 'mf-ss-menu'],
-      ['class', 'mf-ss-trigger'],
       ['class', 'mf-theme-switcher-drawer'],
-      ['class', 'mf-theme-switcher-trigger'],
       ['class', 'mf-preset-drawer'],
-      ['class', 'mf-preset-trigger'],
       ['class', 'mf-dropdown-overlay'],
       ['class', 'mf-cat-picker'],
     ];
@@ -714,6 +722,31 @@ test('PC-057: mountKeyboard ignores defaultPrevented events and custom listbox/m
       );
       container.remove();
     }
+
+    // Closed combobox trigger (aria-expanded="false") MUST allow QWERTY instrument play;
+    // expanded combobox (aria-expanded="true") blocks QWERTY play.
+    const combo = doc.createElement('button');
+    combo.setAttribute('role', 'combobox');
+    combo.classList.add('mf-ss-trigger');
+    combo.setAttribute('aria-expanded', 'false');
+    doc.body.append(combo);
+    win.dispatch('keydown', { key: 'd', code: 'KeyD', target: combo });
+    assert.equal(
+      midiEvents.length,
+      1,
+      'closed combobox trigger must NOT block QWERTY instrument playing',
+    );
+    win.dispatch('keyup', { key: 'd', code: 'KeyD', target: combo });
+    midiEvents.length = 0;
+
+    combo.setAttribute('aria-expanded', 'true');
+    win.dispatch('keydown', { key: 'd', code: 'KeyD', target: combo });
+    assert.equal(
+      midiEvents.length,
+      0,
+      'expanded combobox trigger must block QWERTY instrument playing',
+    );
+    combo.remove();
 
     kb.destroy();
   });
@@ -742,15 +775,21 @@ test('PC-057: mountDropdown supports closed ArrowLeft/ArrowRight, Alt+ArrowDown 
     host.dispatch('keydown', { key: 'ArrowLeft' });
     assert.equal(selected.at(-1), 'Sine');
 
-    // Typeahead 's' -> Saw (next match starting with 's' after Sine)
+    // Closed printable letter 's' must NOT hijack QWERTY instrument playing
     host.dispatch('keydown', { key: 's' });
-    assert.equal(selected.at(-1), 'Saw');
+    assert.equal(selected.at(-1), 'Sine');
 
-    // Alt+ArrowDown opens overlay, Escape closes and restores focus
+    // Alt+ArrowDown opens overlay, open typeahead 's' highlights Saw, Escape closes and restores focus
     host.dispatch('keydown', { key: 'ArrowDown', altKey: true });
     assert.equal(host.getAttribute('aria-expanded'), 'true');
     const overlay = doc.body.querySelector('.mf-dropdown-overlay');
     assert.ok(overlay);
+    overlay.dispatch('keydown', { key: 's' });
+    assert.equal(
+      overlay.querySelector('.is-hovered')?.textContent,
+      'Saw',
+      'open dropdown typeahead must highlight Saw',
+    );
     overlay.dispatch('keydown', { key: 'Escape' });
     assert.equal(host.getAttribute('aria-expanded'), 'false');
     assert.equal(doc.activeElement, host);

@@ -1012,6 +1012,7 @@ export function createDomListbox({
         if (opt.disabled) return;
         onSelect(i);
         close();
+        if (doc?.activeElement === anchor) anchor?.blur?.();
       });
       if (typeof overlayEl.appendChild === 'function') overlayEl.appendChild(btn);
       else overlayEl.append?.(btn);
