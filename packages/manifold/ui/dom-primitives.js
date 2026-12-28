@@ -228,7 +228,7 @@ const DOM_CONTROLS_CSS = `
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 1px;
   cursor: ns-resize;
   touch-action: none;
   color: var(--mc-ink);
@@ -248,10 +248,15 @@ const DOM_CONTROLS_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-height: 16px;
+  min-width: 16px;
+  aspect-ratio: 1 / 1;
 }
 .mf-knob-svg {
   display: block;
+  width: 100%;
+  height: 100%;
   overflow: visible;
 }
 .mf-knob-pointer {
@@ -272,9 +277,10 @@ const DOM_CONTROLS_CSS = `
   color: var(--mc-ink);
 }
 .mf-knob-label {
+  flex: 0 0 auto;
   font-family: var(--mf-font-label, var(--mf-font));
   font-size: var(--mf-type-label, 9.5px);
-  line-height: 1.15;
+  line-height: 1.08;
   color: var(--mc-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -284,11 +290,12 @@ const DOM_CONTROLS_CSS = `
   pointer-events: none;
 }
 .mf-knob-value {
+  flex: 0 0 auto;
   font-family: var(--mf-font-value, var(--mf-mono));
   font-size: var(--mf-type-value, 9.5px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
+  line-height: 1.08;
   color: var(--mc-ink);
   white-space: nowrap;
   overflow: hidden;

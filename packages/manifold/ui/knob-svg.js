@@ -178,13 +178,8 @@ function createModRig(doc) {
 function createTickSet(doc, setAttr) {
   const group = svgEl('g', { class: 'mf-knob-ticks', display: 'none' }, doc);
   const lines = [];
-  for (let i = 0; i < 48; i++) {
-    const line = svgEl('line', { display: 'none', 'stroke-linecap': 'round' }, doc);
-    appendNode(group, line);
-    lines.push(line);
-  }
   setAttr(group, 'display', 'none');
-  return { group, lines };
+  return { group, lines, doc };
 }
 
 function createPointerRig(doc, { lineFrom, lineTo, strokeWidth, encDotR, encDotDist }) {
@@ -217,6 +212,39 @@ function createPointerRig(doc, { lineFrom, lineTo, strokeWidth, encDotR, encDotD
   appendNode(group, pot);
   appendNode(group, enc);
   return { group, pot, enc, encDot };
+}
+
+const SHARED_DEFS_ID = 'mf-knob-shared-defs';
+const SHARED_UID = 'mf-knob-shared';
+
+function ensureSharedDefs(doc) {
+  if (!doc || typeof doc.createElementNS !== 'function') return false;
+  const host = doc.body ?? doc.documentElement;
+  if (!host) return false;
+  if (typeof doc.getElementById === 'function' && doc.getElementById(SHARED_DEFS_ID)) {
+    return true;
+  }
+  const holder = svgEl(
+    'svg',
+    {
+      id: SHARED_DEFS_ID,
+      width: '0',
+      height: '0',
+      'aria-hidden': 'true',
+      focusable: 'false',
+    },
+    doc,
+  );
+  if (holder.style) {
+    holder.style.position = 'absolute';
+    holder.style.width = '0';
+    holder.style.height = '0';
+    holder.style.overflow = 'hidden';
+    holder.style.pointerEvents = 'none';
+  }
+  appendNode(holder, createDefs(doc, SHARED_UID));
+  appendNode(host, holder);
+  return true;
 }
 
 function createDefs(doc, uid) {
@@ -462,7 +490,12 @@ function updateTickSet(setAttr, ticks, o) {
     return;
   }
   setAttr(ticks.group, 'display', '');
-  const count = Math.max(1, Math.min(ticks.lines.length, Math.round(o.count)));
+  const count = Math.max(1, Math.min(48, Math.round(o.count)));
+  while (ticks.lines.length < count) {
+    const line = svgEl('line', { display: 'none', 'stroke-linecap': 'round' }, ticks.doc);
+    appendNode(ticks.group, line);
+    ticks.lines.push(line);
+  }
   for (let i = 0; i < ticks.lines.length; i++) {
     const line = ticks.lines[i];
     if (i >= count) {
@@ -1461,7 +1494,8 @@ export function mountBuiltInKnobSvg(host, initialState) {
   }
 
   ensureDomControlStyles(doc);
-  const uid = `mf-knob-${++instanceCounter}`;
+  const useSharedDefs = ensureSharedDefs(doc);
+  const uid = useSharedDefs ? SHARED_UID : `mf-knob-${++instanceCounter}`;
   const setAttr = createAttributeMutationCache();
   const setStyle = createStyleMutationCache();
   const setText = createTextMutationCache();
@@ -1488,17 +1522,25 @@ export function mountBuiltInKnobSvg(host, initialState) {
     },
     doc,
   );
-  appendNode(svg, createDefs(doc, uid));
+  if (!useSharedDefs) {
+    appendNode(svg, createDefs(doc, uid));
+  }
 
-  const variants = {
-    default: buildDefaultVariant(doc, uid, setAttr),
-    'bevel-cap': buildBevelCapVariant(doc, uid, setAttr),
-    'arc-pill': buildArcPillVariant(doc, uid, setAttr),
-    'mini-arc': buildMiniArcVariant(doc, uid, setAttr),
-    'hero-ring': buildHeroRingVariant(doc, uid, setAttr),
+  const variantBuilders = {
+    default: buildDefaultVariant,
+    'bevel-cap': buildBevelCapVariant,
+    'arc-pill': buildArcPillVariant,
+    'mini-arc': buildMiniArcVariant,
+    'hero-ring': buildHeroRingVariant,
   };
-  for (const key of Object.keys(variants)) {
-    appendNode(svg, variants[key].g);
+  const variants = Object.create(null);
+  function getOrBuildVariant(name) {
+    const key = BUILT_IN_KNOB_VARIANTS.has(name) ? name : 'default';
+    if (!variants[key]) {
+      variants[key] = variantBuilders[key](doc, uid, setAttr);
+      appendNode(svg, variants[key].g);
+    }
+    return variants[key];
   }
 
   const valueInside = doc.createElement('span');
@@ -1604,14 +1646,17 @@ export function mountBuiltInKnobSvg(host, initialState) {
       : '';
     setStyle(host, 'opacity', disabledOpacity);
 
-    // Dial diameter applied to both the wrapper and the SVG.
-    const sizePx = `${diameter ?? 44}px`;
-    setStyle(wrap, 'width', sizePx);
+    // Dial diameter: exact authored size when unconstrained, shrinking cleanly
+    // along the cross/main axis inside fixed-height compact cells so label/value never clip.
+    const dialPx = diameter ?? 44;
+    const sizePx = `${dialPx}px`;
+    const isRow = labelPosition === 'left' && Boolean(labelText);
     setStyle(wrap, 'height', sizePx);
-    setStyle(svg, 'width', sizePx);
-    setStyle(svg, 'height', sizePx);
-    setAttr(svg, 'width', diameter ?? 44);
-    setAttr(svg, 'height', diameter ?? 44);
+    setStyle(wrap, 'width', isRow ? sizePx : 'auto');
+    setStyle(wrap, 'maxWidth', sizePx);
+    setStyle(wrap, 'maxHeight', sizePx);
+    setAttr(svg, 'width', dialPx);
+    setAttr(svg, 'height', dialPx);
 
     // Label / value DOM elements.
     setText(labelEl, hasLabel ? labelText : '');
@@ -1638,8 +1683,8 @@ export function mountBuiltInKnobSvg(host, initialState) {
     setText(valueInside, showValueInside ? String(valueText) : '');
     setStyle(valueInside, 'display', showValueInside ? '' : 'none');
 
-    // Toggle variant group visibility and update only the active variant.
-    const active = variants[variant] ?? variants.default;
+    // Lazily mount the requested variant and toggle visibility only across built variants.
+    const active = getOrBuildVariant(variant);
     if (prevVariant !== variant) {
       for (const key of Object.keys(variants)) {
         setAttr(variants[key].g, 'display', key === variant ? '' : 'none');
