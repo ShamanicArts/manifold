@@ -46,7 +46,7 @@ Manifold is **not published to npmjs.org — by design.**
   cargo add manifold-core
   ```
 
-Offline `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases).
+Offline `.tgz` tarballs and native Linux plug-in binaries are also published on [GitHub Releases](https://github.com/ShamanicArts/manifold/releases). Compiling from a git clone? See [Building from Source](#building-from-source).
 
 ---
 
@@ -176,13 +176,42 @@ Don't grep the whole repo — start at the right door:
 
 ---
 
-## Local Experiment Workbench
+## Building from Source
 
-Requires Rust (`rustup target add wasm32-unknown-unknown`) and Node 24+:
+Manifold is a cross-platform library and plug-in workspace rather than a single Rust executable: `cargo build --release` builds the Rust engine and plug-in libraries, not a `manifold` CLI binary. The `manifold` CLI itself is a cross-platform Node.js 24+ ES module (`packages/manifold/cli.js`) that runs Device scripts against the compiled Rust/WASM engine and packs.
+
+**Prerequisites:** Rust (`rustup target add wasm32-unknown-unknown`) and Node.js 24+.
+
+### 1. Build the Rust/WASM engine, packs, and `manifold` CLI
 
 ```sh
+rustup target add wasm32-unknown-unknown
+
+# Compile manifold.wasm, all 11 dynamic DSP packs, and the off-thread prepared runtime
 ./scripts/build-wasm.sh
+./scripts/build-prepared-wasm.sh
+
+# Install JS package dependencies and link the `manifold` CLI onto PATH
 npm --prefix packages/manifold ci
+npm link ./packages/manifold
+# (Or run directly without linking: `node packages/manifold/cli.js --help`)
+```
+
+### 2. Build native DAW plug-ins from source
+
+```sh
+./scripts/build-clap.sh   # Manifold.clap
+./scripts/build-vst3.sh   # Manifold.vst3
+# macOS only:
+./scripts/build-auv2.sh   # Manifold.component
+./scripts/build-auv3.sh   # Manifold AUv3 (.app + .appex)
+```
+
+*(Note: workspace-wide `cargo build` also includes the optional desktop GUI clients `manifold-editor` and `manifold-ui`, which need GTK/WebKit dev headers on Linux. To build or run native Rust DSP examples directly without GUI dependencies, target specific crates such as `cargo run --example render_voice -p manifold-core`.)*
+
+### 3. Local Experiment Workbench
+
+```sh
 npm --prefix web install
 npm --prefix web run dev
 ```
