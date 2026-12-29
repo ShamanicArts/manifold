@@ -981,11 +981,10 @@ impl GraphShared {
                 manifold_core::morph::extract_morph_bank_route_slots(&upload.meta, &upload.data)
                     .unwrap_or_default();
             pres["morphBankSlots"] = serde_json::json!(slots);
-            if let Some(meta) = &upload.editor_meta {
-                pres["morphEditorMeta"] = meta.clone();
-            } else if let Some(obj) = pres.as_object_mut() {
-                obj.remove("morphEditorMeta");
-            }
+            pres["morphEditorMeta"] = upload
+                .editor_meta
+                .clone()
+                .unwrap_or(serde_json::Value::Null);
         }
         self.version.fetch_add(1, Ordering::Release);
         Ok(())
@@ -1028,9 +1027,7 @@ impl GraphShared {
             && let Ok(mut pres) = self.presentation.lock()
         {
             pres["morphBankSlots"] = serde_json::json!([]);
-            if let Some(obj) = pres.as_object_mut() {
-                obj.remove("morphEditorMeta");
-            }
+            pres["morphEditorMeta"] = serde_json::Value::Null;
             self.version.fetch_add(1, Ordering::Release);
         }
         Ok(())
@@ -1109,10 +1106,8 @@ fn presentation(bytes: &[u8], project: &NativeProject) -> Option<serde_json::Val
         "connections":document["signal"]["connections"],
         "captureSources":document["signal"]["captureSources"],
         "selectedCaptureNodeId":document["signal"]["selectedCaptureNodeId"],
-        "morphBankSlots": morph_bank_slots});
-    if let Some(meta) = morph_editor_meta {
-        pres["morphEditorMeta"] = meta;
-    }
+        "morphBankSlots": morph_bank_slots,
+        "morphEditorMeta": morph_editor_meta.unwrap_or(serde_json::Value::Null)});
     if let Some(modulation) = document.get("modulation") {
         pres["modulation"] = modulation.clone();
     }

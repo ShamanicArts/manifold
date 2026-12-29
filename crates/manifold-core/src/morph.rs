@@ -2741,4 +2741,147 @@ mod tests {
         assert!((plan.mod_target_effective(10, 0).unwrap().0 - 0.75).abs() < 1e-3);
         assert!(plan.mod_target_effective(11, 0).is_none());
     }
+
+    #[test]
+    fn morph_axis_modulation_drives_voronoi_weights_under_idle_sleep() {
+        use crate::graph::{
+            Connection, GraphDescription, ModReduction, ModRouteSpec, ModScale, ModSourceSpec,
+            NodeKind, NodeSpec,
+        };
+        use manifold_node::resource;
+
+        // Node 1: morphX ControlValue(0.0) (unconnected to audio output)
+        // Node 2: morphY ControlValue(0.5) (unconnected to audio output)
+        // Node 3: constant(1.0) modulation source -> modulates morphX (+0.8)
+        // Node 4: target Gain(0.1) morphed from 0.1 (site 0) to 0.7 (site 1)
+        // Node 5: audio Output
+        let desc = GraphDescription {
+            nodes: vec![
+                NodeSpec {
+                    id: 1,
+                    kind: NodeKind::ControlValue { value: 0.0 },
+                },
+                NodeSpec {
+                    id: 2,
+                    kind: NodeKind::ControlValue { value: 0.5 },
+                },
+                NodeSpec {
+                    id: 3,
+                    kind: NodeKind::ControlValue { value: 1.0 },
+                },
+                NodeSpec {
+                    id: 4,
+                    kind: NodeKind::Gain { gain: 0.1 },
+                },
+                NodeSpec {
+                    id: 5,
+                    kind: NodeKind::Output,
+                },
+            ],
+            connections: vec![Connection {
+                from: 4,
+                output_port: 0,
+                to: 5,
+                input_port: 0,
+            }],
+        };
+
+        let mut plan = desc.compile(48_000.0, 128).expect("compile graph");
+        plan.set_idle_sleep(true);
+
+        // Register constant node 3 as mod source 0 and route +0.8 onto morphX (node 1, param 0).
+        assert!(plan.register_mod_source(&ModSourceSpec {
+            slot: 0,
+            bipolar: false,
+            reduction: ModReduction::First,
+            lanes: vec![(3, 0)],
+        }));
+        assert!(plan.set_mod_route(&ModRouteSpec {
+            slot: 0,
+            active: true,
+            bypass: false,
+            bipolar: false,
+            stereo: false,
+            src_slot: 0,
+            dst_node: 1,
+            dst_param: 0,
+            amount: 0.8,
+            power: 0.0,
+            scale: ModScale::Linear,
+            min: 0.0,
+            max: 1.0,
+            aux_src_slot: None,
+            aux_amount: 1.0,
+        }));
+
+        // Install a 2-site Voronoi bank (X=0 and X=1, Y=0.5, smoothing=0, prewarm=off)
+        // morphing node 4 param 0 from 0.1 to 0.7.
+        let meta = [
+            2.0, // Voronoi
+            2.0, // 2 sites
+            1.0, // 1 param
+            0.0, // 0 mod routes
+            0.0, // smoothing_ms = 0
+            0.0, // prewarm = off
+            1.0, // x_node = 1
+            0.0, // x_param = 0
+            0.0, // x_min = 0
+            1.0, // x_max = 1
+            2.0, // y_node = 2
+            0.0, // y_param = 0
+            0.0, // y_min = 0
+            1.0, // y_max = 1
+        ];
+        let data = [
+            0.0, 0.5, // site 0
+            1.0, 0.5, // site 1
+            // param 0: node=4, local_id=0, flags=0, min=0, max=1, default=0.1, values=[0.1, 0.7]
+            4.0, 0.0, 0.0, 0.0, 1.0, 0.1, 0.1, 0.7,
+        ];
+        assert!(plan.load_node_resource(0, 0, resource::MORPH_BANK, &meta, &data));
+
+        let in_l = [0.0f32; 128];
+        let in_r = [0.0f32; 128];
+        let mut out_l = [0.0f32; 128];
+        let mut out_r = [0.0f32; 128];
+
+        // Even with idle_sleep = true and telemetry_active = false, node 3 must wake via
+        // morph_binding demand, modulate morphX to 0.8, and move bank weights to [0.2, 0.8].
+        for _ in 0..4 {
+            plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        }
+        let tel = plan.morph_telemetry();
+        assert!(
+            (tel.smoothed_x - 0.8).abs() < 1e-4,
+            "modulated morphX must drive bank x to 0.8, got {}",
+            tel.smoothed_x
+        );
+        assert!(
+            (tel.weights[0] - 0.2).abs() < 1e-3 && (tel.weights[1] - 0.8).abs() < 1e-3,
+            "expected weights [0.2, 0.8], got [{}, {}]",
+            tel.weights[0],
+            tel.weights[1]
+        );
+        let morphed_gain = plan.parameter_target(4, 0).expect("target gain");
+        assert!(
+            (morphed_gain - 0.58).abs() < 1e-3,
+            "expected morphed gain 0.58, got {morphed_gain}"
+        );
+
+        // Moving base morphX to 0.1 must immediately sum with the +0.8 route -> 0.9 on next block.
+        assert!(plan.set_parameter(1, 0, 0.1));
+        plan.process([&in_l, &in_r], [&mut out_l, &mut out_r]);
+        let tel2 = plan.morph_telemetry();
+        assert!(
+            (tel2.smoothed_x - 0.9).abs() < 1e-4,
+            "base + mod morphX must drive bank x to 0.9 immediately, got {}",
+            tel2.smoothed_x
+        );
+        assert!(
+            (tel2.weights[0] - 0.1).abs() < 1e-3 && (tel2.weights[1] - 0.9).abs() < 1e-3,
+            "expected weights [0.1, 0.9], got [{}, {}]",
+            tel2.weights[0],
+            tel2.weights[1]
+        );
+    }
 }

@@ -1449,7 +1449,7 @@ impl ExecutionPlan {
 
     /// Register or update a modulation source slot (`0..MAX_MOD_SOURCES`) without allocation.
     pub fn register_mod_source(&mut self, spec: &ModSourceSpec) -> bool {
-        let ok = self.modulation.register_source(spec, &self.nodes);
+        let ok = self.modulation.register_source(spec, &mut self.nodes);
         if ok {
             self.demand_dirty.store(true, Ordering::Relaxed);
         }
@@ -2253,6 +2253,26 @@ impl ExecutionPlan {
             })
     }
 
+    /// Read the effective post-modulation value for a bound morph axis parameter
+    /// (`ModulationTable` target effective -> direct CV-wired kernel value ->
+    /// authored base + `param_offsets`). Zero heap allocations.
+    #[inline]
+    fn effective_morph_axis(&self, node: NodeId, parameter: u32) -> Option<f32> {
+        if let Some((eff_l, eff_r)) = self.modulation.target_effective(node, parameter) {
+            return Some(0.5 * (eff_l + eff_r));
+        }
+        let index = self.find_node(node)?;
+        let entry = &self.nodes[index];
+        if let Some(slot) = entry.parameter_port_slot(parameter)
+            && entry.sources[entry.signal_inputs + slot].is_some()
+            && let Some(actual) = entry.kernel.target_parameter(parameter)
+        {
+            return Some(actual);
+        }
+        let base = self.parameter_target(node, parameter)?;
+        Some(base + self.param_offsets.offset_for(index, parameter))
+    }
+
     /// Evaluate the active `MorphBank` against the bound `(morphX, morphY)` graph parameters
     /// once per block. Zero heap allocations, zero locks.
     #[inline]
@@ -2263,11 +2283,20 @@ impl ExecutionPlan {
         if !binding.active || self.morph_bank.is_none() {
             return false;
         }
-        let Some(raw_x) = self.parameter_target(binding.x_node, binding.x_param) else {
+        if self.idle_sleep && self.demand_dirty.swap(false, Ordering::Relaxed) {
+            self.compute_demand_active();
+        }
+        self.modulation.apply_if_needed(
+            &mut self.nodes,
+            self.idle_sleep,
+            &self.demand_active,
+            &self.param_offsets,
+        );
+        let Some(raw_x) = self.effective_morph_axis(binding.x_node, binding.x_param) else {
             return false;
         };
         let raw_y = if binding.y_node != 0 {
-            self.parameter_target(binding.y_node, binding.y_param)
+            self.effective_morph_axis(binding.y_node, binding.y_param)
                 .unwrap_or(binding.y_min)
         } else {
             0.0
@@ -2311,6 +2340,7 @@ impl ExecutionPlan {
                 let x_node = args[0].round().max(0.0) as u64;
                 if x_node == 0 {
                     self.morph_binding = None;
+                    self.demand_dirty.store(true, Ordering::Relaxed);
                     return true;
                 }
                 if args.len() < 8 {
@@ -2329,6 +2359,7 @@ impl ExecutionPlan {
                     return false;
                 };
                 self.morph_binding = Some(binding);
+                self.demand_dirty.store(true, Ordering::Relaxed);
                 if let Some(bank) = &mut self.morph_bank {
                     if let Some(&ms) = args.get(8) {
                         bank.set_smoothing_ms(ms);

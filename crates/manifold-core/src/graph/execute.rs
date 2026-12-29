@@ -3403,7 +3403,7 @@ impl ExecutionPlan {
     /// `Crossfader`, `Gain`, `FixedGain`, `Sum2`, `Mixer`, `ModulatedGain`, and
     /// `AdsrEnvelope`, while always keeping control/CV/MIDI modulation sources alive
     /// so live controls and note-on events wake slots on sample 0.
-    fn compute_demand_active(&mut self) {
+    pub(super) fn compute_demand_active(&mut self) {
         #[cfg(test)]
         {
             self.demand_recompute_count += 1;
@@ -3425,6 +3425,19 @@ impl ExecutionPlan {
         for (idx, node) in self.nodes.iter().enumerate() {
             if node.active && (node.always_active || node.processing_root) {
                 self.demand_active[idx] = true;
+            }
+        }
+        if self.morph_bank.is_some()
+            && let Some(binding) = self.morph_binding
+            && binding.active
+        {
+            if let Some(x_idx) = self.find_node(binding.x_node) {
+                self.demand_active[x_idx] = true;
+            }
+            if binding.y_node != 0
+                && let Some(y_idx) = self.find_node(binding.y_node)
+            {
+                self.demand_active[y_idx] = true;
             }
         }
         self.propagate_demand_reverse();

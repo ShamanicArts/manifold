@@ -313,10 +313,11 @@ test('P0.2: pluginRuntime chunks editorMeta, honors resource-result ack/reject, 
   assert.deepEqual(runtime.morphBankSlots(), [10, 11]);
   assert.equal(resolveMorphSiteIndex('beta', runtime.morphEditorMeta()), 1);
 
-  // Accepted upload streams chunked editorMeta and resolves true.
+  // Accepted upload streams chunked editorMeta and resolves true, immediately updating
+  // morphEditorMeta(), morphBankSlots(), and snapshot() BEFORE resolving!
   const largeMeta = {
     fieldName: 'Reopened Canopy',
-    siteIds: ['s0', 's1'],
+    siteIds: ['beta', 'alpha'],
     notes: 'x'.repeat(5000),
   };
   const ok = await runtime.request({
@@ -331,6 +332,30 @@ test('P0.2: pluginRuntime chunks editorMeta, honors resource-result ack/reject, 
   assert.equal(ok, true);
   const metaChunks = sent.filter((m) => m.kind === 'resource-meta-chunk');
   assert.ok(metaChunks.length >= 3, 'large editorMeta must be chunked under MAX_LINE');
+  assert.deepEqual(runtime.morphEditorMeta(), largeMeta);
+  assert.deepEqual(runtime.morphBankSlots(), []);
+  assert.deepEqual(runtime.snapshot().morphEditorMeta, largeMeta);
+  assert.deepEqual(runtime.snapshot().morphBankSlots, []);
+  assert.deepEqual(runtime.snapshot().morph.editorMeta, largeMeta);
+
+  // Clearing the morph bank immediately clears cached & snapshot metadata, and a follow-up
+  // snapshot with explicit null (or omitted field) must NEVER resurrect the cleared bank!
+  await runtime.clearMorphBank();
+  assert.equal(runtime.morphEditorMeta(), null);
+  assert.deepEqual(runtime.morphBankSlots(), []);
+  assert.equal(runtime.snapshot().morphEditorMeta, null);
+  assert.deepEqual(runtime.snapshot().morphBankSlots, []);
+  assert.equal('editorMeta' in runtime.snapshot().morph, false);
+  runtime.receive({
+    controls: [],
+    nodes: [],
+    connections: [],
+    morphBankSlots: [],
+    morphEditorMeta: null,
+    morph: { active: false, mode: 0, siteCount: 0, weights: [], x: 0, y: 0 },
+  });
+  assert.equal(runtime.morphEditorMeta(), null);
+  assert.deepEqual(runtime.morphBankSlots(), []);
 
   // Rejected host upload must reject instead of falsely returning true!
   await assert.rejects(
@@ -351,4 +376,165 @@ test('P0.2: pluginRuntime chunks editorMeta, honors resource-result ack/reject, 
   const shrunk = preflightMorphBankRouteSlots(owners, 1, 6);
   assert.deepEqual(shrunk.slots, [2]);
   assert.deepEqual(shrunk.retiredSlots, [3]);
+});
+
+test('Pass 2 P0.1: Modulating morphX drives Rust MorphBank weights and morphed targets', async () => {
+  await withIframeAudioWorklet(async ({ ctx, renderBlocks }) => {
+    const dev = buildPolyMorphSynth();
+    const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+    await host.prepare(dev);
+    try {
+      await host.setControl('morphX', 0);
+      await host.setControl('morphY', 0.5);
+      await host.setModRoute({
+        id: 'mod:lfo->morphX',
+        src: 'lfo1',
+        dst: 'morphX',
+        amount: 0.8,
+      });
+
+      const ok = await host.setMorphBank({
+        mode: 'voronoi',
+        axes: { x: 'morphX', y: 'morphY' },
+        smoothingMs: 0,
+        prewarm: false,
+        sites: [
+          { id: 'left', x: 0, y: 0.5, values: { globalTarget: 0.1 } },
+          { id: 'right', x: 1, y: 0.5, values: { globalTarget: 0.7 } },
+        ],
+      });
+      assert.equal(ok, true);
+
+      await host.setModTelemetryActive(true);
+      renderBlocks(12);
+
+      const weights = await host.readMorphWeights();
+      assert.ok(Math.abs(weights.x - 0.8) < 0.01, `expected bank x=0.8, got ${weights.x}`);
+      assert.ok(
+        Math.abs(weights.weights[0] - 0.2) < 0.02 && Math.abs(weights.weights[1] - 0.8) < 0.02,
+        `expected weights [0.2, 0.8], got ${JSON.stringify(weights.weights)}`,
+      );
+      const tel = await host.exportModTelemetry();
+      const xEff = tel.targetEffective('morphX');
+      assert.ok(xEff && Math.abs(xEff[0] - 0.8) < 0.01, `expected effective morphX=0.8, got ${xEff}`);
+    } finally {
+      await host.close();
+    }
+  });
+});
+
+test('Pass 2 P0.2: Overlapping setMorphLocks calls serialize cleanly so the last lock request always wins', async () => {
+  await withIframeAudioWorklet(async ({ ctx, renderBlocks }) => {
+    const dev = buildPolyMorphSynth();
+    const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+    await host.prepare(dev);
+    try {
+      await host.setControl('morphX', 0);
+      await host.setControl('morphY', 0.5);
+      await host.setModRoute({
+        id: 'mod:const->global',
+        src: 'lfo1',
+        dst: 'globalTarget',
+        amount: 0.1,
+      });
+
+      const ok = await host.setMorphBank({
+        mode: 'voronoi',
+        axes: { x: 'morphX', y: 'morphY' },
+        smoothingMs: 0,
+        prewarm: false,
+        sites: [
+          { id: 'left', x: 0, y: 0.5, values: { globalTarget: 0.1 } },
+          { id: 'right', x: 1, y: 0.5, values: { globalTarget: 0.7 } },
+        ],
+      });
+      assert.equal(ok, true);
+      await host.setModTelemetryActive(true);
+      renderBlocks(6);
+
+      // Force multi-chunk MORPH_SET_LOCK (>20 entries) overlapping with a clear-only call.
+      const chunkedEntries = [];
+      for (let i = 0; i < 25; i++) {
+        chunkedEntries.push({ control: 'globalTarget', locked: true });
+      }
+      const p1 = host.setMorphLocks({ clear: true, entries: chunkedEntries });
+      const p2 = host.setMorphLocks({ clear: true });
+      await Promise.all([p1, p2]);
+
+      await host.setControl('morphX', 1.0);
+      renderBlocks(8);
+
+      const tel = await host.exportModTelemetry();
+      const eff = tel.targetEffective('globalTarget');
+      assert.ok(
+        eff && Math.abs(eff[0] - 0.8) < 0.02,
+        `expected unlocked globalTarget 0.7 + 0.1 = 0.8, got ${eff}`,
+      );
+    } finally {
+      await host.close();
+    }
+  });
+});
+
+test('Pass 2 P2: Replacing a MorphBank with fewer routes retires removed slots purely in Rust Wasm', async () => {
+  await withIframeAudioWorklet(async ({ ctx, renderBlocks }) => {
+    const dev = buildPolyMorphSynth();
+    const host = new BrowserDeviceHost(ctx, { execution: 'worklet' });
+    await host.prepare(dev);
+    try {
+      await host.setControl('morphX', 1.0);
+      await host.setControl('morphY', 0.5);
+      await host.setMorphBank({
+        mode: 'voronoi',
+        axes: { x: 'morphX', y: 'morphY' },
+        smoothingMs: 0,
+        prewarm: false,
+        sites: [
+          {
+            id: 'a',
+            x: 0,
+            y: 0.5,
+            values: { globalTarget: 0.2 },
+            modRoutes: [{ src: 'lfo1', dst: 'globalTarget', amount: 0.1 }],
+          },
+          {
+            id: 'b',
+            x: 1,
+            y: 0.5,
+            values: { globalTarget: 0.2 },
+            modRoutes: [{ src: 'lfo1', dst: 'globalTarget', amount: 0.5 }],
+          },
+        ],
+      });
+      assert.deepEqual([...host.morphBankSlots], [4]);
+      await host.setModTelemetryActive(true);
+      renderBlocks(6);
+      let tel = await host.exportModTelemetry();
+      assert.ok(Math.abs(tel.targetEffective('globalTarget')[0] - 0.7) < 0.02);
+
+      // Swap to a zero-route bank; Rust replace_morph_bank must retire slot 4 without JS sending MOD_REMOVE_ROUTE.
+      await host.setMorphBank({
+        mode: 'voronoi',
+        axes: { x: 'morphX', y: 'morphY' },
+        smoothingMs: 0,
+        prewarm: false,
+        sites: [
+          { id: 'a', x: 0, y: 0.5, values: { globalTarget: 0.2 } },
+          { id: 'b', x: 1, y: 0.5, values: { globalTarget: 0.2 } },
+        ],
+      });
+      assert.deepEqual([...host.morphBankSlots], []);
+      renderBlocks(6);
+      tel = await host.exportModTelemetry();
+      assert.equal(
+        tel.targetEffective('globalTarget'),
+        null,
+        'retired bank slot 4 must be removed from active modulation targets by Rust swap',
+      );
+      // Permanent route on permTarget must remain intact.
+      assert.ok(Math.abs(tel.targetEffective('permTarget')[0] - 0.5) < 0.02);
+    } finally {
+      await host.close();
+    }
+  });
 });

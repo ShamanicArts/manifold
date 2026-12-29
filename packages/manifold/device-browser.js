@@ -2160,16 +2160,10 @@ export class BrowserDeviceHost {
       });
       if (!ok) return false;
 
-      if (compiled.retiredSlots.length > 0) {
-        await Promise.all(
-          compiled.retiredSlots.map((oldSlot) =>
-            this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [oldSlot]),
-          ),
-        );
-        for (const oldSlot of compiled.retiredSlots) {
-          if (this.#modSlotOwners[oldSlot] === MORPH_BANK_SLOT_OWNER) {
-            this.#modSlotOwners[oldSlot] = null;
-          }
+      // Rust `replace_morph_bank` atomically retires every old bank route slot not carried over.
+      for (const oldSlot of compiled.retiredSlots) {
+        if (this.#modSlotOwners[oldSlot] === MORPH_BANK_SLOT_OWNER) {
+          this.#modSlotOwners[oldSlot] = null;
         }
       }
       for (const slot of compiled.allocatedSlots) {
@@ -2183,32 +2177,33 @@ export class BrowserDeviceHost {
   }
 
   /** Move an existing Voronoi morph site `(x, y)` in place on the audio thread (zero alloc). */
-  async moveMorphSite(idOrIndex, x, y) {
+  moveMorphSite(idOrIndex, x, y) {
     this.#requireReady();
-    const index = resolveMorphSiteIndex(
-      idOrIndex,
-      this.#morphSiteIds.length > 0 ? this.#morphSiteIds : this.#morphEditorMeta,
-    );
-    if (index < 0) return false;
-    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, [index, Number(x), Number(y)]);
+    return this.#enqueueMod(async () => {
+      const index = resolveMorphSiteIndex(
+        idOrIndex,
+        this.#morphSiteIds.length > 0 ? this.#morphSiteIds : this.#morphEditorMeta,
+      );
+      if (index < 0) return false;
+      return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_MOVE_SITE, [
+        index,
+        Number(x),
+        Number(y),
+      ]);
+    });
   }
 
   /**
    * Update per-parameter morph lock/protect flags live on the audio thread.
    * Pass `{ clear: true }` to clear all locks, or `{ entries: [{ control, locked, protected }] }`.
+   * Serialized on the modulation/morph command queue so overlapping lock replacements,
+   * incremental lock edits, and bank swaps always land in strict FIFO call order.
    */
-  async setMorphLocks(options = {}) {
+  setMorphLocks(options = {}) {
     this.#requireReady();
-    let ok = true;
-    if (options.clear) {
-      const clearLocked = options.clearLocked === false ? 0 : 1;
-      const clearProtected = options.clearProtected === false ? 0 : 1;
-      ok =
-        (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR_LOCKS, [
-          clearLocked,
-          clearProtected,
-        ])) && ok;
-    }
+    const shouldClear = Boolean(options.clear);
+    const clearLocked = options.clearLocked === false ? 0 : 1;
+    const clearProtected = options.clearProtected === false ? 0 : 1;
     const entries = Array.isArray(options.entries) ? options.entries : [];
     const flat = [];
     for (const item of entries) {
@@ -2227,29 +2222,43 @@ export class BrowserDeviceHost {
       const flags = (item.locked ? 1 : 0) | (item.protected ? 2 : 0);
       flat.push(nodeId, paramId, flags);
     }
-    // Batch up to 20 entries (60 floats <= MAX_NODE_CMD_ARGS = 64) per command.
-    for (let i = 0; i < flat.length; i += 60) {
-      const chunk = flat.slice(i, i + 60);
-      ok = (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_LOCK, chunk)) && ok;
-    }
-    return ok;
+    return this.#enqueueMod(async () => {
+      let ok = true;
+      if (shouldClear) {
+        ok =
+          (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR_LOCKS, [
+            clearLocked,
+            clearProtected,
+          ])) && ok;
+      }
+      // Batch up to 20 entries (60 floats <= MAX_NODE_CMD_ARGS = 64) per command.
+      for (let i = 0; i < flat.length; i += 60) {
+        const chunk = flat.slice(i, i + 60);
+        ok = (await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_LOCK, chunk)) && ok;
+      }
+      return ok;
+    });
   }
 
   /** Override Voronoi quality pruning tier (`'auto' | null` = follow engine, `'studio' | 'live' | 'eco'`). */
-  async setMorphQualityTier(tier) {
+  setMorphQualityTier(tier) {
     this.#requireReady();
     let code = -1;
     if (tier === 'studio' || tier === 0) code = 0;
     else if (tier === 'live' || tier === 1) code = 1;
     else if (tier === 'eco' || tier === 2) code = 2;
-    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_QUALITY_TIER, [code]);
+    return this.#enqueueMod(() =>
+      this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_QUALITY_TIER, [code]),
+    );
   }
 
   /** Update RT morph smoothing time constant (ms) and optional silent pre-warm toggle. */
-  async setMorphSmoothing(ms, prewarm) {
+  setMorphSmoothing(ms, prewarm) {
     this.#requireReady();
     const args = prewarm === undefined ? [Number(ms)] : [Number(ms), prewarm ? 1 : 0];
-    return this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args);
+    return this.#enqueueMod(() =>
+      this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_SET_SMOOTHING, args),
+    );
   }
 
   /** Clear the active RT morph bank, axis binding, and bank-owned modulation route slots. */
@@ -2258,15 +2267,10 @@ export class BrowserDeviceHost {
     return this.#enqueueMod(async () => {
       const ok = await this.#host.sendNodeCommand(0, GRAPH_CMD.MORPH_CLEAR, []);
       if (ok) {
-        const owned = [...this.#morphBankSlots];
-        if (owned.length > 0) {
-          await Promise.all(
-            owned.map((slot) => this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot])),
-          );
-          for (const slot of owned) {
-            if (this.#modSlotOwners[slot] === MORPH_BANK_SLOT_OWNER) {
-              this.#modSlotOwners[slot] = null;
-            }
+        // Rust `MORPH_CLEAR` atomically retires every bank-owned modulation route slot.
+        for (const slot of this.#morphBankSlots) {
+          if (this.#modSlotOwners[slot] === MORPH_BANK_SLOT_OWNER) {
+            this.#modSlotOwners[slot] = null;
           }
         }
         this.#morphBankSlots.clear();

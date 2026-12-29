@@ -2464,7 +2464,7 @@ pub fn build_presentation(
         .collect();
     let (morph_editor_meta, morph_bank_slots) =
         GraphHost::<()>::morph_editor_state_from_bytes(bytes);
-    let mut pres = serde_json::json!({
+    let pres = serde_json::json!({
         "schemaVersion": 1,
         "id": "manifold.graph",
         "hostSlotCount": if exported { None } else { Some(manifold_native::parameters::STUDIO_HOST_SLOT_COUNT) },
@@ -2477,10 +2477,8 @@ pub fn build_presentation(
         "captureSources": document["signal"]["captureSources"],
         "selectedCaptureNodeId": document["signal"]["selectedCaptureNodeId"],
         "morphBankSlots": morph_bank_slots,
+        "morphEditorMeta": morph_editor_meta.unwrap_or(serde_json::Value::Null),
     });
-    if let Some(meta) = morph_editor_meta {
-        pres["morphEditorMeta"] = meta;
-    }
     Some(pres)
 }
 

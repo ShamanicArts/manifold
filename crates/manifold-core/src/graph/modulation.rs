@@ -686,7 +686,11 @@ impl ModulationTable {
     }
 
     /// Register or replace a modulation source slot (`0..MAX_MOD_SOURCES`). Zero RT allocations.
-    pub(super) fn register_source(&mut self, spec: &ModSourceSpec, nodes: &[CompiledNode]) -> bool {
+    pub(super) fn register_source(
+        &mut self,
+        spec: &ModSourceSpec,
+        nodes: &mut [CompiledNode],
+    ) -> bool {
         if spec.slot >= MAX_MOD_SOURCES || spec.lanes.is_empty() {
             return false;
         }
@@ -705,6 +709,9 @@ impl ModulationTable {
             && !single_allocator(nodes, &compiled_lanes[..count])
         {
             return false;
+        }
+        for &(idx, _) in &compiled_lanes[..count] {
+            nodes[idx].active = true;
         }
         self.sources[spec.slot] = CompiledModSource {
             newest_lane: None,
@@ -911,6 +918,9 @@ impl ModulationTable {
                     && !single_allocator(nodes, &compiled_lanes[..pair_count])
                 {
                     return ModCommandOutcome::Rejected;
+                }
+                for &(idx, _) in &compiled_lanes[..pair_count] {
+                    nodes[idx].active = true;
                 }
                 self.sources[slot] = CompiledModSource {
                     newest_lane: None,

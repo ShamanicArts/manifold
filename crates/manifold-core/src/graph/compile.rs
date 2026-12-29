@@ -735,7 +735,7 @@ impl GraphDescription {
         let mut mod_table = ModulationTable::new(&nodes, mod_sub_block);
         mod_table.telemetry_active = modulation.telemetry_active;
         for src in &modulation.sources {
-            let _ = mod_table.register_source(src, &nodes);
+            let _ = mod_table.register_source(src, &mut nodes);
         }
         for route in &modulation.routes {
             let _ = mod_table.set_route(route, &mut nodes);

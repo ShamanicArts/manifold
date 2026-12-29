@@ -165,6 +165,65 @@ export function pluginRuntime(device, send) {
   const unloadTarget = typeof globalThis.addEventListener === 'function' ? globalThis : null;
   unloadTarget?.addEventListener('beforeunload', onUnload);
 
+  function extractMorphBankSlotsFromPayload(meta, data) {
+    if (!Array.isArray(meta) || meta.length < 14) return null;
+    const rawMode = Math.round(meta[0]);
+    const siteCount = Math.round(meta[1]);
+    const expectedSites = rawMode === 0 ? 2 : rawMode === 1 ? 4 : rawMode === 2 ? siteCount : 0;
+    if (expectedSites <= 0 || expectedSites > 16 || siteCount !== expectedSites) return null;
+    const paramCount = Math.round(meta[2]);
+    const modRouteCount = Math.round(meta[3]);
+    if (paramCount < 0 || paramCount > 4096 || modRouteCount < 0 || modRouteCount > 256) {
+      return null;
+    }
+    const coordsFloats = siteCount * 2;
+    const paramStride = 6 + siteCount;
+    const routeStride = 13 + siteCount;
+    const routeBase = coordsFloats + paramCount * paramStride;
+    const requiredData = routeBase + modRouteCount * routeStride;
+    if (!data || data.length < requiredData) return null;
+    const slots = [];
+    const seen = new Set();
+    for (let r = 0; r < modRouteCount; r++) {
+      const slot = Math.round(data[routeBase + r * routeStride]);
+      if (Number.isInteger(slot) && slot >= 0 && slot < 256 && !seen.has(slot)) {
+        seen.add(slot);
+        slots.push(slot);
+      }
+    }
+    slots.sort((a, b) => a - b);
+    return slots;
+  }
+
+  function decorateMorph(morph, editorMeta) {
+    if (morph && typeof morph === 'object') {
+      if (editorMeta !== null && editorMeta !== undefined) {
+        return { ...morph, editorMeta };
+      }
+      if (Object.hasOwn(morph, 'editorMeta')) {
+        const { editorMeta: _dropped, ...rest } = morph;
+        return rest;
+      }
+    }
+    return morph;
+  }
+
+  function publishMorphMetaState(nextMeta, nextSlots) {
+    latestMorphEditorMeta = nextMeta ?? null;
+    if (Array.isArray(nextSlots)) {
+      latestMorphBankSlots = [...nextSlots];
+    }
+    if (state) {
+      state = {
+        ...state,
+        morph: decorateMorph(latestMorph, latestMorphEditorMeta),
+        morphEditorMeta: latestMorphEditorMeta,
+        morphBankSlots: latestMorphBankSlots,
+      };
+      for (const listener of listeners) listener(state);
+    }
+  }
+
   function receive(document) {
     const controls = new Map(
       (document.controls ?? []).map((c) => [key(c.nodeId, c.parameterId), c]),
@@ -199,10 +258,7 @@ export function pluginRuntime(device, send) {
     if (document.presets !== undefined) latestPresets = document.presets;
     if (document.network !== undefined) latestNetwork = normalizeNetworkStatus(document.network);
     if (document.quality !== undefined) latestQuality = document.quality;
-    const decoratedMorph =
-      latestMorph && latestMorphEditorMeta !== null && typeof latestMorph === 'object'
-        ? { ...latestMorph, editorMeta: latestMorphEditorMeta }
-        : latestMorph;
+    const decoratedMorph = decorateMorph(latestMorph, latestMorphEditorMeta);
     state = {
       view,
       presets: latestPresets,
@@ -430,24 +486,30 @@ export function pluginRuntime(device, send) {
         }
       }
       send({ kind: 'resource-end' });
+      const isMorphBankUpload = allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0;
+      const acceptedMorphSlots = isMorphBankUpload
+        ? Array.isArray(command.morphBankSlots)
+          ? [...command.morphBankSlots]
+          : (extractMorphBankSlotsFromPayload(meta, f32) ?? [])
+        : null;
       if (settled) {
         pendingResourceUploads.delete(requestId);
         if (!syncOutcome.ok) throw syncOutcome.error;
-        if (allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
-          latestMorphEditorMeta = command.editorMeta ?? null;
+        if (isMorphBankUpload && syncOutcome.value !== false) {
+          publishMorphMetaState(command.editorMeta ?? null, acceptedMorphSlots);
         }
         return syncOutcome.value;
       }
       if (supportsResourceAck || command.awaitAck === true) {
         const ok = await ackPromise;
-        if (ok && allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
-          latestMorphEditorMeta = command.editorMeta ?? null;
+        if (ok && isMorphBankUpload) {
+          publishMorphMetaState(command.editorMeta ?? null, acceptedMorphSlots);
         }
         return ok;
       }
       pendingResourceUploads.delete(requestId);
-      if (allowGraphNode && nodeIds.length === 1 && nodeIds[0] === 0) {
-        latestMorphEditorMeta = command.editorMeta ?? null;
+      if (isMorphBankUpload) {
+        publishMorphMetaState(command.editorMeta ?? null, acceptedMorphSlots);
       }
       return true;
     }
@@ -465,8 +527,7 @@ export function pluginRuntime(device, send) {
       }
       send({ kind: 'node-command', nodeIds, op, args });
       if (op === 16 && nodeIds.includes(0)) {
-        latestMorphEditorMeta = null;
-        latestMorphBankSlots = [];
+        publishMorphMetaState(null, []);
       }
       return;
     }
@@ -589,9 +650,9 @@ export function pluginRuntime(device, send) {
     configureNetwork: (config) => request({ operation: 'network.configure', config }),
     quality: () => state?.quality ?? latestQuality,
     setQualityMode: (mode) => request({ operation: 'quality.setMode', mode }),
-    morph: () => state?.morph ?? latestMorph,
-    morphEditorMeta: () => state?.morphEditorMeta ?? latestMorphEditorMeta,
-    morphBankSlots: () => state?.morphBankSlots ?? latestMorphBankSlots,
+    morph: () => (state ? state.morph : latestMorph),
+    morphEditorMeta: () => (state ? state.morphEditorMeta : latestMorphEditorMeta),
+    morphBankSlots: () => (state ? state.morphBankSlots : latestMorphBankSlots),
     moveMorphSite: (index, x, y) =>
       request({ operation: 'node.command', nodeIds: [0], op: 11, args: [index, x, y] }),
     setMorphQualityTier: (tier) => {

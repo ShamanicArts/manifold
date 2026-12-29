@@ -130,16 +130,10 @@ export async function mountCustomView(
       meta: compiled.meta,
       data: compiled.data,
       editorMeta: compiled.editorMeta,
+      morphBankSlots: compiled.allocatedSlots,
       origin: 'custom-view',
     });
     if (result === false) return false;
-    if (compiled.retiredSlots.length > 0) {
-      await request({
-        operation: 'modulation.removeRoute',
-        slots: compiled.retiredSlots,
-        origin: 'custom-view',
-      });
-    }
     return true;
   };
   const moveMorphSite = (idOrIndex, x, y) => {

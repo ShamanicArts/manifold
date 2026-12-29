@@ -374,11 +374,7 @@ impl Instance {
             document["instances"] = instances.clone();
         }
         document["morphBankSlots"] = serde_json::json!(morph_bank_slots);
-        if let Some(meta) = morph_editor_meta {
-            document["morphEditorMeta"] = meta;
-        } else if let Some(obj) = document.as_object_mut() {
-            obj.remove("morphEditorMeta");
-        }
+        document["morphEditorMeta"] = morph_editor_meta.unwrap_or(serde_json::Value::Null);
         let values = self.values.lock().ok()?.read_all();
         for control in document["controls"].as_array_mut()? {
             let id = u32::try_from(control["id"].as_u64()?).ok()?;
