@@ -413,3 +413,98 @@ test('Full Plugin UI Remote Mode: BrowserDeviceHost & startInstrument boot with 
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('Remote Touch Full UI sub-path proxy: GET / 302-redirects to upstream appPath so relative ./styles.css and ./app.js resolve without 404', async () => {
+  const srv = await new Promise((resolve, reject) => {
+    const s = createServer((req, res) => {
+      if (req.url === '/apps/morphulator/' || req.url === '/apps/morphulator/index.html') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          '<!doctype html><html><head><link rel="stylesheet" href="./styles.css"></head><body><script type="module" src="./app.js"></script></body></html>',
+        );
+        return;
+      }
+      if (req.url === '/apps/morphulator/styles.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+        res.end('body { color: #fff; }');
+        return;
+      }
+      if (req.url === '/apps/morphulator/app.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end('export const mounted = true;');
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const hubPort = srv.address().port;
+  const bridge = createPreviewNetworkBridge({ server: srv });
+  let hostWs = null;
+  try {
+    const st = await bridge.configure({
+      remoteUiEnabled: true,
+      remoteBindAddr: '127.0.0.1',
+      remoteUiPort: 0,
+    });
+    const hostWsUrl = st.remoteWsUrl.replace('role=remote', 'role=host');
+    hostWs = new WebSocket(hostWsUrl);
+    await new Promise((resolve, reject) => {
+      hostWs.onopen = () => {
+        hostWs.send(
+          JSON.stringify({
+            kind: 'hello',
+            role: 'host',
+            name: 'Morphulator',
+            appOrigin: `http://127.0.0.1:${hubPort}`,
+            appPath: '/apps/morphulator/',
+            controls: [],
+            values: {},
+          }),
+        );
+        resolve();
+      };
+      hostWs.onerror = reject;
+    });
+    await waitForCondition(() => bridge.getStatus().hasFullUi === true);
+    // Give the bridge one tick to process the host hello message
+    await new Promise((r) => setTimeout(r, 25));
+
+    // GET / must 302-redirect to /apps/morphulator/ (preserving query string)
+    const rootResp = await fetch(`http://127.0.0.1:${st.remoteUiPort}/?foo=bar`, {
+      redirect: 'manual',
+    });
+    assert.equal(rootResp.status, 302);
+    assert.equal(rootResp.headers.get('location'), '/apps/morphulator/?foo=bar');
+
+    // GET /__manifold/remote?mode=full redirects directly to /apps/morphulator/
+    const switchResp = await fetch(
+      `http://127.0.0.1:${st.remoteUiPort}/__manifold/remote?mode=full`,
+      { redirect: 'manual' },
+    );
+    assert.equal(switchResp.status, 302);
+    assert.equal(switchResp.headers.get('location'), '/apps/morphulator/');
+
+    // Following GET / lands on /apps/morphulator/ with injected bridge script
+    const docResp = await fetch(`http://127.0.0.1:${st.remoteUiPort}/`);
+    assert.equal(docResp.status, 200);
+    assert.ok(docResp.url.endsWith('/apps/morphulator/'));
+    const html = await docResp.text();
+    assert.ok(html.includes('window.__MANIFOLD_REMOTE_CLIENT__'));
+
+    // Relative assets resolved against document URL /apps/morphulator/ return 200 OK
+    const cssResp = await fetch(new URL('./styles.css', docResp.url));
+    assert.equal(cssResp.status, 200);
+    assert.ok((await cssResp.text()).includes('color: #fff'));
+
+    const jsResp = await fetch(new URL('./app.js', docResp.url));
+    assert.equal(jsResp.status, 200);
+    assert.ok((await jsResp.text()).includes('mounted = true'));
+  } finally {
+    if (hostWs && hostWs.readyState <= 1) hostWs.close();
+    bridge.close();
+    await new Promise((r) => srv.close(r));
+  }
+});

@@ -2270,10 +2270,26 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     const qIdx = rawUrl.indexOf('?');
     const pathOnly = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
     const queryPart = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
-    const targetPath =
-      pathOnly === '/' && upstream.appPath && upstream.appPath !== '/'
-        ? upstream.appPath + queryPart
-        : rawUrl;
+    const normalizedAppPath =
+      typeof upstream.appPath === 'string' &&
+      upstream.appPath.startsWith('/') &&
+      !upstream.appPath.startsWith('//')
+        ? upstream.appPath
+        : '/';
+    if (
+      (req.method === 'GET' || req.method === 'HEAD' || !req.method) &&
+      pathOnly === '/' &&
+      normalizedAppPath !== '/'
+    ) {
+      res.writeHead(302, {
+        Location: normalizedAppPath + queryPart,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return true;
+    }
+    const targetPath = rawUrl;
+    const upstreamOrigin = `http://${upstream.hostname}:${upstream.port}`;
     const proxyReq = httpRequest(
       {
         hostname: upstream.hostname,
@@ -2287,7 +2303,11 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
         },
       },
       (proxyRes) => {
-        const ct = String(proxyRes.headers['content-type'] ?? '');
+        const headers = { ...proxyRes.headers };
+        if (typeof headers.location === 'string' && headers.location.startsWith(upstreamOrigin)) {
+          headers.location = headers.location.slice(upstreamOrigin.length) || '/';
+        }
+        const ct = String(headers['content-type'] ?? '');
         if (ct.includes('text/html')) {
           const chunks = [];
           proxyRes.on('data', (c) => chunks.push(c));
@@ -2297,7 +2317,6 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
               rawHtml,
               renderFullUiRemoteBridgeScript('/__manifold/remote?mode=compact'),
             );
-            const headers = { ...proxyRes.headers };
             delete headers['content-encoding'];
             delete headers['transfer-encoding'];
             headers['content-type'] = 'text/html; charset=utf-8';
@@ -2307,7 +2326,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
             res.end(injected);
           });
         } else {
-          res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+          res.writeHead(proxyRes.statusCode || 200, headers);
           proxyRes.pipe(res);
         }
       },
@@ -2346,8 +2365,15 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
           return;
         }
         if (pathPart === '/__manifold/remote' || pathPart === '/__manifold/remote/') {
-          if (params.get('mode') === 'full' && resolveUpstreamAppTarget()) {
-            res.writeHead(302, { Location: '/' });
+          const upstream = resolveUpstreamAppTarget();
+          if (params.get('mode') === 'full' && upstream) {
+            const dest =
+              typeof upstream.appPath === 'string' &&
+              upstream.appPath.startsWith('/') &&
+              !upstream.appPath.startsWith('//')
+                ? upstream.appPath
+                : '/';
+            res.writeHead(302, { Location: dest, 'Cache-Control': 'no-store' });
             res.end();
             return;
           }
