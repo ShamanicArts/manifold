@@ -160,7 +160,7 @@ impl NativeProject {
             &self.registry,
         )
         .map_err(ProjectError::Prepare)?;
-        if self.document["signal"]
+        if document["signal"]
             .get("idleSleep")
             .and_then(|v| v.as_bool())
             == Some(true)

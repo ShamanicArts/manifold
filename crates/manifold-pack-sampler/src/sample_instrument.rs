@@ -476,6 +476,11 @@ impl SampleInstrument {
         }
     }
 
+    #[inline]
+    pub fn has_active_voices(&self) -> bool {
+        self.slots.iter().any(|slot| slot.active)
+    }
+
     pub fn process_sample(&mut self) -> [f32; 2] {
         let mut output = [0.0; 2];
         let pan_gains = &self.pan_gains;

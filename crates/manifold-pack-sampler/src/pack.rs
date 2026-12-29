@@ -373,6 +373,11 @@ impl CustomNode for SampleInstrumentNode {
         let Some([left, right]) = ctx.output_audio(0) else {
             return;
         };
+        if !self.instrument.has_active_voices() {
+            left[..frames].fill(0.0);
+            right[..frames].fill(0.0);
+            return;
+        }
         for frame in 0..frames {
             let value = self.instrument.process_sample();
             left[frame] = value[0];

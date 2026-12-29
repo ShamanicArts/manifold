@@ -2691,29 +2691,38 @@ impl ExecutionPlan {
     }
 
     pub(super) fn next_arpeggiator_deadline(&self) -> Option<u64> {
-        self.nodes
-            .iter()
-            .filter(|node| node.active)
-            .filter_map(|node| match &node.kernel {
-                Kernel::MidiArpeggiator(arp) => arp.next_deadline(),
-                _ => None,
-            })
-            .min()
+        let mut earliest: Option<u64> = None;
+        for &index in &self.autonomous_midi_producers {
+            if !self.nodes[index].active {
+                continue;
+            }
+            if let Kernel::MidiArpeggiator(arp) = &self.nodes[index].kernel
+                && let Some(deadline) = arp.next_deadline()
+            {
+                earliest = Some(earliest.map_or(deadline, |cur| cur.min(deadline)));
+            }
+        }
+        earliest
     }
 
     pub(super) fn fire_due_arpeggiators(&mut self, offset: usize) {
         let now = self.frame_clock.saturating_add(offset as u64);
-        for index in 0..self.nodes.len() {
+        for slot in 0..self.autonomous_midi_producers.len() {
+            let index = self.autonomous_midi_producers[slot];
             if !self.nodes[index].active {
+                continue;
+            }
+            let due = matches!(
+                &self.nodes[index].kernel,
+                Kernel::MidiArpeggiator(arp)
+                    if arp.next_deadline().is_some_and(|deadline| deadline <= now)
+            );
+            if !due {
                 continue;
             }
             let mut out = [EventKind::AllNotesOff; crate::midi_arpeggiator::ARP_MAX_OUTPUT_EVENTS];
             let count = match &mut self.nodes[index].kernel {
-                Kernel::MidiArpeggiator(arp)
-                    if arp.next_deadline().is_some_and(|deadline| deadline <= now) =>
-                {
-                    arp.fire_due(now, &mut out)
-                }
+                Kernel::MidiArpeggiator(arp) => arp.fire_due(now, &mut out),
                 _ => 0,
             };
             if count > 0 {

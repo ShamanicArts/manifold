@@ -295,6 +295,11 @@ impl NativeProcessor {
         self.plan.set_idle_sleep(enabled);
     }
 
+    /// Whether opt-in zero-CPU idle sleep is enabled on the underlying plan.
+    pub fn idle_sleep(&self) -> bool {
+        self.plan.idle_sleep()
+    }
+
     /// MIDI events emitted by `midi-output` nodes during the latest processed block.
     pub fn midi_output_events(&self) -> &[manifold_core::events::TimedEvent] {
         self.plan.midi_output_events()

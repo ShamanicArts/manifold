@@ -95,6 +95,10 @@ fn native_project_parses_modulation_renders_stereo_split_and_exports_telemetry()
     let mut proc = project
         .prepare_with_registry(48_000.0, 128, &registry)
         .expect("prepare project");
+    assert!(
+        proc.idle_sleep(),
+        "NativeProject::prepare must apply signal.idleSleep=true from the project document"
+    );
     assert_eq!(proc.mod_route_count(), 1);
 
     let mut in_l = [0.0f32; 128];
