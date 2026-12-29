@@ -1668,6 +1668,7 @@ export function createPreviewNetworkBridge({ server, getDeviceMetadata } = {}) {
     }
 
     if (
+      msg.kind === 'midi-event' ||
       msg.kind === 'note-on' ||
       msg.kind === 'note-off' ||
       msg.kind === 'panic' ||

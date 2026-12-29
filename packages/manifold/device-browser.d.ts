@@ -48,6 +48,10 @@ export type BrowserDeviceOptions = Pick<
   maxModRoutes?: number;
   /** Optional base URL for the `manifold preview` opt-in local OSC/OSCQuery/Remote Touch bridge (default relative `""`). */
   bridgeUrl?: string;
+  /** Run as a thin zero-audio remote UI client piped over the Remote Touch WebSocket (auto-enabled when `globalThis.__MANIFOLD_REMOTE_CLIENT__` is present). */
+  remoteClient?: boolean;
+  /** Optional explicit WebSocket URL override for `remoteClient` mode (defaults to `location` + `/__manifold/ws?role=remote`). */
+  remoteWsUrl?: string;
 };
 
 /** Configuration payload for the opt-in `manifold preview` local network control bridge. */
@@ -87,7 +91,7 @@ export interface PreviewNetworkStatus {
 /** Runs a Device in Web Audio. Uses prepared off-thread execution when cross-origin isolated,
  *  and automatically falls back to AudioWorklet execution in non-isolated pages/iframes. */
 export class BrowserDeviceHost {
-  constructor(context: AudioContext, options?: BrowserDeviceOptions);
+  constructor(context: AudioContext | null, options?: BrowserDeviceOptions);
   readonly ready: boolean;
   readonly diagnostics: BrowserGraphHost['diagnostics'];
   /** Prepare once; the caller controls its own sources and output routing. */

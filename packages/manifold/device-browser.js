@@ -67,6 +67,161 @@ function unavailableNetworkStatus(paramCount = 0) {
   };
 }
 
+function createRemoteGraphHostAdapter(sendRemoteWs) {
+  let ready = false;
+  let qualityMode = 0;
+  let transport = {
+    playing: false,
+    tempo: 120,
+    samplePosition: 0,
+    ppqPosition: 0,
+    timeSigNum: 4,
+    timeSigDen: 4,
+  };
+  return {
+    get ready() {
+      return ready;
+    },
+    get diagnostics() {
+      return {
+        execution: 'remote',
+        prepared: ready,
+        remoteClient: true,
+      };
+    },
+    prepare(project) {
+      ready = true;
+      return Promise.resolve(project);
+    },
+    replaceGraph(project) {
+      return Promise.resolve(project);
+    },
+    connectOutput() {},
+    sendEvent() {
+      return true;
+    },
+    setRoute() {
+      return Promise.resolve(true);
+    },
+    setParameter(edit) {
+      return Promise.resolve(edit?.value ?? 0);
+    },
+    setParameterBatch(edits) {
+      return Promise.resolve((edits ?? []).map((e) => e?.value ?? 0));
+    },
+    readPublishedParameters() {
+      return Promise.resolve([]);
+    },
+    sendNodeCommand() {
+      return Promise.resolve(true);
+    },
+    uploadNodeResource() {
+      return Promise.resolve(true);
+    },
+    exportNodeResource() {
+      return Promise.resolve({
+        ok: false,
+        meta: new Float32Array(0),
+        data: new Float32Array(0),
+      });
+    },
+    readNodeMeters(_nodeId, count = 1) {
+      return Promise.resolve(new Float32Array(Math.max(0, Number(count) || 0)));
+    },
+    readNodeMetersBatch(entries) {
+      return Promise.resolve(
+        (entries ?? []).map((e) => new Float32Array(Math.max(0, Number(e?.count) || 0))),
+      );
+    },
+    readModTelemetry(reuse = null) {
+      return {
+        sourceCount: 0,
+        targetCount: 0,
+        activeRouteCount: 0,
+        sourceValues: reuse?.sourceValues ?? new Float32Array(0),
+        targetData: reuse?.targetData ?? new Float32Array(0),
+      };
+    },
+    exportModTelemetry() {
+      return Promise.resolve({
+        sourceCount: 0,
+        targetCount: 0,
+        activeRouteCount: 0,
+        sourceValues: new Float32Array(0),
+        targetData: new Float32Array(0),
+      });
+    },
+    readAudioTap(_nodeId, frames = 512) {
+      const count = Math.max(0, Number(frames) || 0);
+      return {
+        sampleRate: 48000,
+        left: new Float32Array(count),
+        right: new Float32Array(count),
+        rmsL: 0,
+        rmsR: 0,
+        peakL: 0,
+        peakR: 0,
+        correlation: 0,
+      };
+    },
+    snapshotLoop() {
+      return Promise.resolve(null);
+    },
+    captureWindow() {
+      return Promise.resolve(null);
+    },
+    readCpuTelemetry() {
+      return {
+        lastBlockUs: 0,
+        peakBlockUs: 0,
+        overrunCount: 0,
+        quantumUs: 2667,
+        cpuLoad: 0,
+        avgBlockUs: 0,
+        avgCpuLoad: 0,
+        overloadLevel: 0,
+        overloadEvents: 0,
+      };
+    },
+    resetCpuTelemetry() {},
+    setQualityMode(modeNum) {
+      qualityMode = modeNum;
+      sendRemoteWs({
+        kind: 'quality.setMode',
+        mode: QUALITY_MODES[modeNum] ?? 'auto',
+      });
+      return Promise.resolve(true);
+    },
+    getQualityReport() {
+      return {
+        mode: QUALITY_MODES[qualityMode] ?? 'auto',
+        effectiveTier: qualityMode === 0 ? 0 : qualityMode - 1,
+        offline: false,
+        overloadLevel: 0,
+        overloadEvents: 0,
+        avgCpuLoad: 0,
+        remote: true,
+      };
+    },
+    setIdleSleep() {
+      return Promise.resolve(true);
+    },
+    setTransport(patch = {}) {
+      if (patch && typeof patch === 'object') {
+        transport = { ...transport, ...patch };
+      }
+      return Promise.resolve({ ...transport });
+    },
+    getTransport() {
+      return { ...transport };
+    },
+    close() {
+      ready = false;
+      return Promise.resolve();
+    },
+  };
+}
+
 function resolveBridgeWsUrl(base) {
   const clean = normalizeBridgeBase(base);
   if (clean) {
@@ -216,6 +371,8 @@ export class BrowserDeviceHost {
   #networkReconnectTimer = null;
   #networkReconnectMs = 500;
   #remoteClientMode = false;
+  #remoteWsUrlOverride = null;
+  #pendingRemoteWsQueue = [];
   #networkWs = null;
   #networkWsUrl = null;
   #morphSiteIds = [];
@@ -227,6 +384,9 @@ export class BrowserDeviceHost {
   constructor(context, options = {}) {
     this.#context = context;
     this.#remoteClientMode = Boolean(options.remoteClient ?? globalThis.__MANIFOLD_REMOTE_CLIENT__);
+    if (typeof options.remoteWsUrl === 'string' && options.remoteWsUrl.trim()) {
+      this.#remoteWsUrlOverride = options.remoteWsUrl.trim();
+    }
     if (typeof options.bridgeUrl === 'string') {
       this.#networkBridgeUrl = normalizeBridgeBase(options.bridgeUrl);
     }
@@ -237,6 +397,12 @@ export class BrowserDeviceHost {
       }
       this.#maxModRoutes = limit;
       this.#modSlotOwners = new Array(limit).fill(null);
+    }
+    if (this.#remoteClientMode) {
+      // Thin remote-client adapter: never touches AudioContext, AudioWorklet, or Wasm.
+      this.#host = createRemoteGraphHostAdapter((payload) => this.#sendRemoteWs(payload));
+      this.#preparedRuntime = null;
+      return;
     }
     // Both modes load manifold-node-v1 packs and `modules` dynamically, so the
     // choice depends only on whether shared memory is available.
@@ -253,7 +419,7 @@ export class BrowserDeviceHost {
   }
 
   get ready() {
-    return !this.#closed && !!this.#session && this.#host.ready;
+    return !this.#closed && !!this.#session && (this.#remoteClientMode || this.#host.ready);
   }
   get diagnostics() {
     return this.#host.diagnostics;
@@ -425,6 +591,8 @@ export class BrowserDeviceHost {
     const { project } = lowered;
     this.#started = true;
     if (this.#remoteClientMode) {
+      await this.#host.prepare(project);
+      if (this.#closed) throw new Error('Device host was closed during preparation');
       this.#adoptDevice(device, lowered);
       this.#connectRemoteClientWs();
       return this;
@@ -551,7 +719,9 @@ export class BrowserDeviceHost {
 
   connectInput(name, source, sourceOutput = 0) {
     this.#requireReady();
-    this.#routing.connectInput(name, source, sourceOutput);
+    if (!this.#remoteClientMode) {
+      this.#routing.connectInput(name, source, sourceOutput);
+    }
     return this;
   }
 
@@ -1298,6 +1468,25 @@ export class BrowserDeviceHost {
         this.#modPreview = null;
       }
       this.#syncSessionModulation();
+      if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+        this.#sendRemoteWs({
+          kind: 'mod-route-set',
+          route: {
+            id,
+            src: srcMeta.key,
+            dst: dstMeta.name,
+            amount,
+            bipolar,
+            stereo,
+            bypass,
+            power,
+            scale,
+            min,
+            max,
+            ...(auxMeta ? { aux: auxMeta.key, auxAmount } : {}),
+          },
+        });
+      }
     }
     this.#publishModRoutes();
     return this.#modRoutesSnapshot.find((r) => r.id === id);
@@ -1398,6 +1587,9 @@ export class BrowserDeviceHost {
         this.#host.sendNodeCommand(0, GRAPH_CMD.MOD_REMOVE_ROUTE, [slot]),
       ),
     );
+    if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+      this.#sendRemoteWs({ kind: 'mod-route-remove', id });
+    }
     return true;
   }
 
@@ -1416,6 +1608,9 @@ export class BrowserDeviceHost {
       await this.#clearNonBankModRoutes();
       this.#syncSessionModulation();
       this.#publishModRoutes();
+      if (this.#remoteClientMode && !this.#suppressNetworkOut) {
+        this.#sendRemoteWs({ kind: 'mod-routes-clear' });
+      }
       return true;
     });
   }
@@ -1847,7 +2042,7 @@ export class BrowserDeviceHost {
       right[i] = raw[i * 2 + 1];
     }
     return {
-      sampleRate: meta[0] || this.#context.sampleRate || 48000,
+      sampleRate: meta[0] || this.#context?.sampleRate || 48000,
       left,
       right,
       rmsL: meters[0] ?? 0,
@@ -1900,6 +2095,7 @@ export class BrowserDeviceHost {
   #disconnectNetworkWs({ clearIntent = false } = {}) {
     if (clearIntent) {
       this.#networkBridgeActive = false;
+      this.#pendingRemoteWsQueue.length = 0;
     }
     if (this.#networkReconnectTimer !== null) {
       clearTimeout(this.#networkReconnectTimer);
@@ -1929,7 +2125,14 @@ export class BrowserDeviceHost {
 
   #sendRemoteWs(payload) {
     const ws = this.#networkWs;
-    if (!ws || ws.readyState !== 1) return false;
+    if (!ws) return false;
+    if (ws.readyState === 0) {
+      if (this.#pendingRemoteWsQueue.length < 128) {
+        this.#pendingRemoteWsQueue.push(payload);
+      }
+      return true;
+    }
+    if (ws.readyState !== 1) return false;
     try {
       ws.send(JSON.stringify(payload));
       return true;
@@ -1964,11 +2167,16 @@ export class BrowserDeviceHost {
   #connectRemoteClientWs() {
     if (typeof globalThis.WebSocket !== 'function' || this.#closed) return;
     const cfg = globalThis.__MANIFOLD_REMOTE_CLIENT__ ?? {};
-    const loc = globalThis.location;
-    if (!loc || !loc.host) return;
-    const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsPath = typeof cfg.wsPath === 'string' ? cfg.wsPath : '/__manifold/ws?role=remote';
-    const wsUrl = `${proto}//${loc.host}${wsPath}`;
+    let wsUrl =
+      this.#remoteWsUrlOverride ||
+      (typeof cfg.wsUrl === 'string' && cfg.wsUrl.trim() ? cfg.wsUrl.trim() : null);
+    if (!wsUrl) {
+      const loc = globalThis.location;
+      if (!loc || !loc.host) return;
+      const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsPath = typeof cfg.wsPath === 'string' ? cfg.wsPath : '/__manifold/ws?role=remote';
+      wsUrl = `${proto}//${loc.host}${wsPath}`;
+    }
     this.#networkBridgeActive = true;
     this.#disconnectNetworkWs();
     let ws;
@@ -1987,7 +2195,7 @@ export class BrowserDeviceHost {
     };
 
     this.#networkControlUnsub = this.onControl((change) => {
-      if (this.#suppressNetworkOut || this.#networkWs !== ws || ws.readyState !== 1) return;
+      if (this.#suppressNetworkOut || this.#networkWs !== ws) return;
       this.#sendRemoteWs({
         kind: 'parameter',
         path: change.path,
@@ -2001,6 +2209,12 @@ export class BrowserDeviceHost {
       this.#networkReconnectMs = 500;
       setPill('wait', 'Connecting…');
       this.#sendRemoteWs({ kind: 'hello', role: 'remote' });
+      if (this.#pendingRemoteWsQueue.length > 0) {
+        const queued = this.#pendingRemoteWsQueue.splice(0);
+        for (const msg of queued) {
+          this.#sendRemoteWs(msg);
+        }
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -2335,6 +2549,9 @@ export class BrowserDeviceHost {
     return this.#enqueueMod(async () => {
       if (this.#remoteClientMode) {
         this.#sendRemoteWs({ kind: 'morph-bank-install', spec });
+        this.#morphSiteIds = Array.isArray(spec?.sites)
+          ? spec.sites.map((s, i) => String(s?.id ?? i))
+          : [];
         if (spec?.editorMeta !== undefined) this.#morphEditorMeta = spec.editorMeta ?? null;
         return true;
       }
@@ -2533,9 +2750,7 @@ export class BrowserDeviceHost {
     this.#listeners.clear();
     this.#modListeners.clear();
     try {
-      if (!this.#remoteClientMode) {
-        await this.#host.close();
-      }
+      await this.#host.close();
     } finally {
       this.#routing?.close();
     }

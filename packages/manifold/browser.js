@@ -189,6 +189,35 @@ async function start(
   )
     throw new TypeError('Use the same AudioContext for the input, output and device');
 
+  const isRemoteClient = Boolean(options.remoteClient ?? globalThis.__MANIFOLD_REMOTE_CLIENT__);
+  if (isRemoteClient) {
+    const audio = shared ?? null;
+    let host, closing;
+    const dispose = async () => {
+      await host?.close();
+    };
+    const close = () => (closing ??= dispose());
+    try {
+      host = new BrowserDeviceHost(audio, {
+        ...options,
+        remoteClient: true,
+        onDiagnostic,
+        configureAudioSession: false,
+      });
+      await host.prepare(device);
+      for (const { name, source } of inputs) host.connectInput(name, source);
+      host.connectOutput('audio', output ?? audio?.destination ?? null);
+      return { context: audio, host, close };
+    } catch (error) {
+      try {
+        await close();
+      } catch (cleanupError) {
+        emitDiagnostic(onDiagnostic, 'startup-cleanup', cleanupError);
+      }
+      throw error;
+    }
+  }
+
   const contextOptions = {};
   if (latencyHint !== undefined) contextOptions.latencyHint = latencyHint;
   if (sampleRate !== undefined) contextOptions.sampleRate = sampleRate;
