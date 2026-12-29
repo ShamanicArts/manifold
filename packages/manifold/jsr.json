@@ -1,6 +1,6 @@
 {
   "name": "@shamanicarts/manifold",
-  "version": "0.2.69-nightly.20261229.9",
+  "version": "0.2.69-nightly.20261229.10",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
