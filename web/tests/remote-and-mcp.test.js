@@ -27,6 +27,16 @@ import { bindContinuousDrag } from '../../packages/manifold/ui/touch-drag.js';
 import { mountCompactSlider } from '../../packages/manifold/ui/compact-slider.js';
 import { withIframeAudioWorklet } from './support/iframe-worklet.js';
 
+function fetchFresh(url, init = {}) {
+  return fetch(url, {
+    ...init,
+    headers: {
+      connection: 'close',
+      ...(init.headers ?? {}),
+    },
+  });
+}
+
 function startPreviewServer(html = '<!doctype html><html><head><title>Morphulator</title></head><body><div id="stage"></div></body></html>') {
   return new Promise((resolve, reject) => {
     const srv = createServer((req, res) => {
@@ -69,14 +79,14 @@ test('Remote Touch: sticky port survives Disable -> Enable, Full UI proxies HTML
     assert.ok(Array.isArray(st1.reachableUrls) && st1.reachableUrls.length >= 1);
 
     // GET / on the remote port proxies Full Plugin UI and injects window.__MANIFOLD_REMOTE_CLIENT__
-    const fullResp = await fetch(`http://127.0.0.1:${st1.remoteUiPort}/`);
+    const fullResp = await fetchFresh(`http://127.0.0.1:${st1.remoteUiPort}/`);
     assert.equal(fullResp.status, 200);
     const fullHtml = await fullResp.text();
     assert.ok(fullHtml.includes('window.__MANIFOLD_REMOTE_CLIENT__'));
     assert.ok(fullHtml.includes('<div id="stage"></div>'));
 
     // GET /__manifold/remote?mode=compact serves Compact Touch with Stage Y toggle & Full UI switcher
-    const compactResp = await fetch(
+    const compactResp = await fetchFresh(
       `http://127.0.0.1:${st1.remoteUiPort}/__manifold/remote?mode=compact`,
     );
     assert.equal(compactResp.status, 200);
@@ -134,7 +144,7 @@ test('Browser Per-Plugin MCP: opt-in POST /mcp handles initialize, tools/list, s
     assert.equal(listed[0].url, st.mcpUrl);
 
     const rpc = async (id, method, params = {}) => {
-      const resp = await fetch(st.mcpUrl, {
+      const resp = await fetchFresh(st.mcpUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
@@ -463,33 +473,35 @@ test('Remote Touch Full UI sub-path proxy: GET / 302-redirects to upstream appPa
     await new Promise((r) => setTimeout(r, 25));
 
     // GET / must 302-redirect to /apps/morphulator/ (preserving query string)
-    const rootResp = await fetch(`http://127.0.0.1:${st.remoteUiPort}/?foo=bar`, {
+    const rootResp = await fetchFresh(`http://127.0.0.1:${st.remoteUiPort}/?foo=bar`, {
       redirect: 'manual',
     });
     assert.equal(rootResp.status, 302);
     assert.equal(rootResp.headers.get('location'), '/apps/morphulator/?foo=bar');
+    await rootResp.text();
 
     // GET /__manifold/remote?mode=full redirects directly to /apps/morphulator/
-    const switchResp = await fetch(
+    const switchResp = await fetchFresh(
       `http://127.0.0.1:${st.remoteUiPort}/__manifold/remote?mode=full`,
       { redirect: 'manual' },
     );
     assert.equal(switchResp.status, 302);
     assert.equal(switchResp.headers.get('location'), '/apps/morphulator/');
+    await switchResp.text();
 
     // Following GET / lands on /apps/morphulator/ with injected bridge script
-    const docResp = await fetch(`http://127.0.0.1:${st.remoteUiPort}/`);
+    const docResp = await fetchFresh(`http://127.0.0.1:${st.remoteUiPort}/`);
     assert.equal(docResp.status, 200);
     assert.ok(docResp.url.endsWith('/apps/morphulator/'));
     const html = await docResp.text();
     assert.ok(html.includes('window.__MANIFOLD_REMOTE_CLIENT__'));
 
     // Relative assets resolved against document URL /apps/morphulator/ return 200 OK
-    const cssResp = await fetch(new URL('./styles.css', docResp.url));
+    const cssResp = await fetchFresh(new URL('./styles.css', docResp.url));
     assert.equal(cssResp.status, 200);
     assert.ok((await cssResp.text()).includes('color: #fff'));
 
-    const jsResp = await fetch(new URL('./app.js', docResp.url));
+    const jsResp = await fetchFresh(new URL('./app.js', docResp.url));
     assert.equal(jsResp.status, 200);
     assert.ok((await jsResp.text()).includes('mounted = true'));
   } finally {
@@ -541,9 +553,10 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
     assert.ok(st2.remoteUiPort > 0);
 
     // Remote HTTP port (:4780) ALSO serves /__manifold/oscquery and /?HOST_INFO
-    const oqOnRemote = await fetch(`http://127.0.0.1:${st2.remoteUiPort}/__manifold/oscquery`);
+    const oqOnRemote = await fetchFresh(`http://127.0.0.1:${st2.remoteUiPort}/__manifold/oscquery`);
     assert.equal(oqOnRemote.status, 200);
-    const oqHostInfo = await fetch(`http://127.0.0.1:${st2.remoteUiPort}/?HOST_INFO`);
+    await oqOnRemote.json();
+    const oqHostInfo = await fetchFresh(`http://127.0.0.1:${st2.remoteUiPort}/?HOST_INFO`);
     assert.equal(oqHostInfo.status, 200);
     const hostInfoJson = await oqHostInfo.json();
     assert.equal(hostInfoJson.OSC_PORT, st2.oscPort);
@@ -555,7 +568,10 @@ test('Combined Remote + OSC UDP + OSCQuery: sticky ports survive toggles, single
       globalThis.fetch = (url, init) => {
         const s = typeof url === 'string' ? url : url instanceof URL ? url.href : '';
         if (s.startsWith('http://') || s.startsWith('https://')) {
-          return realFetch(url, init);
+          return realFetch(url, {
+            ...(init ?? {}),
+            headers: { connection: 'close', ...(init?.headers ?? {}) },
+          });
         }
         return wasmFetch(url, init);
       };
@@ -799,7 +815,7 @@ test('Browser MCP end-to-end against real Wasm BrowserDeviceHost: audition_notes
       const rpc = async (id, name, args = {}) => {
         const resp = await realFetch(st.mcpUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', connection: 'close' },
           body: JSON.stringify({
             jsonrpc: '2.0',
             id,
