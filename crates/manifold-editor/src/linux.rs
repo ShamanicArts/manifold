@@ -339,6 +339,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = webview
                         .evaluate_script(&format!("window.manifoldResourceResult?.({command});"));
                 }
+                Some("network-status") => {
+                    let status = &command["network"];
+                    let _ = webview
+                        .evaluate_script(&format!("window.manifoldNetworkStatus?.({status});"));
+                }
+                Some("quality-status") => {
+                    let quality = &command["quality"];
+                    let _ = webview
+                        .evaluate_script(&format!("window.manifoldQualityStatus?.({quality});"));
+                }
                 Some("show") => {
                     let _ = webview.set_visible(true);
                 }

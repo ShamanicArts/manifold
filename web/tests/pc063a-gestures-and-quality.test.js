@@ -622,7 +622,39 @@ describe('PC-063a: split automation gestures & network/quality IPC in pluginRunt
 
   it('exposes network.configure / network.status and quality.setMode / quality() IPC helpers', async () => {
     const sent = [];
-    const rt = makeRuntime(sent);
+    let rt;
+    rt = pluginRuntime(
+      {
+        name: 'Test Synth',
+        endpoints: [{ path: '/cutoff', nodeId: 2, id: 0 }],
+        network: { oscEnabled: true, oscPort: 9000, linkPeers: 2 },
+        quality: { mode: 'auto', effectiveTier: 0, offline: false },
+      },
+      (msg) => {
+        sent.push(msg);
+        if (msg.kind === 'network-configure') {
+          queueMicrotask(() =>
+            rt.receiveNetworkStatus({
+              active: true,
+              oscEnabled: Boolean(msg.config.oscEnabled),
+              oscPort: msg.config.oscPort ?? 0,
+              linkPeers: msg.config.linkEnabled ? 1 : 0,
+            }),
+          );
+        } else if (msg.kind === 'quality-set-mode') {
+          queueMicrotask(() =>
+            rt.receiveQualityStatus({
+              mode: msg.mode,
+              effectiveTier: msg.mode,
+              offline: false,
+              avgCpuLoad: 0.12,
+              overloadLevel: 0,
+              overloadEvents: 0,
+            }),
+          );
+        }
+      },
+    );
 
     assert.deepEqual(rt.network(), { oscEnabled: true, oscPort: 9000, linkPeers: 2 });
     assert.deepEqual(await rt.request({ operation: 'network.status' }), {
@@ -632,9 +664,18 @@ describe('PC-063a: split automation gestures & network/quality IPC in pluginRunt
     });
     assert.deepEqual(rt.quality(), { mode: 'auto', effectiveTier: 0, offline: false });
 
-    await rt.configureNetwork({ oscEnabled: true, oscPort: 9001, linkEnabled: true });
-    await rt.setQualityMode('live');
-    await rt.request({ operation: 'quality.setMode', mode: 3 });
+    const netAfter = await rt.configureNetwork({
+      oscEnabled: true,
+      oscPort: 9001,
+      linkEnabled: true,
+    });
+    assert.equal(netAfter.oscPort, 9001);
+    assert.equal(netAfter.active, true);
+    const qLive = await rt.setQualityMode('live');
+    assert.equal(qLive.mode, 'live');
+    assert.equal(qLive.avgCpuLoad, 0.12);
+    const qEco = await rt.request({ operation: 'quality.setMode', mode: 3 });
+    assert.equal(qEco.mode, 'eco');
 
     assert.deepEqual(sent, [
       { kind: 'network-configure', config: { oscEnabled: true, oscPort: 9001, linkEnabled: true } },

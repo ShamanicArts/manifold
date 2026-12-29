@@ -510,13 +510,28 @@ describe('PC-067b: BrowserDeviceHost & pluginRuntime network adapter helpers', (
       remoteClients: 2,
     });
 
-    await rt.configureNetwork({
+    const configuredPromise = rt.configureNetwork({
       oscEnabled: true,
       oscPort: 9000,
       remoteUiEnabled: true,
       remoteUiPort: 9002,
       remoteBindAddr: '0.0.0.0',
+      mcpEnabled: true,
     });
+    rt.receiveNetworkStatus({
+      active: true,
+      oscEnabled: true,
+      oscPort: 9000,
+      remoteUiEnabled: true,
+      remoteUiPort: 9002,
+      remoteBindAddr: '0.0.0.0',
+      mcpEnabled: true,
+      mcpUrl: 'http://127.0.0.1:4791/mcp',
+    });
+    const configured = await configuredPromise;
+    assert.equal(configured.mcpEnabled, true);
+    assert.equal(configured.mcpUrl, 'http://127.0.0.1:4791/mcp');
+    assert.equal(rt.network().mcpEnabled, true);
 
     assert.deepEqual(sent, [
       {
@@ -527,6 +542,7 @@ describe('PC-067b: BrowserDeviceHost & pluginRuntime network adapter helpers', (
           remoteUiEnabled: true,
           remoteUiPort: 9002,
           remoteBindAddr: '0.0.0.0',
+          mcpEnabled: true,
         },
       },
     ]);

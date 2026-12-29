@@ -1850,6 +1850,7 @@ impl GraphProcessor {
             return kResultFalse;
         }
         let runtime = unsafe { &mut *pointer };
+        let block_start = std::time::Instant::now();
         let quality_mode = self.core.quality_mode();
         if runtime.prepared.processor.quality_mode() != quality_mode {
             runtime.prepared.processor.set_quality_mode(quality_mode);
@@ -2161,6 +2162,9 @@ impl GraphProcessor {
             unsafe { emit_vst3_midi_output_events(data.outputEvents, runtime) };
         }
         self.core.service_audio_telemetry(runtime, frames);
+        let _ = self
+            .core
+            .record_audio_block_timing(runtime, block_start.elapsed(), frames);
         if let Some(worker) = runtime.loop_worker.as_mut() {
             worker.service(&runtime.prepared.processor);
         }

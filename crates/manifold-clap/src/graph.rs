@@ -2625,6 +2625,7 @@ unsafe fn process_inner(
         return CLAP_PROCESS_ERROR;
     }
     let runtime = unsafe { &mut *pointer };
+    let block_start = std::time::Instant::now();
     let quality_mode = instance.core.quality_mode();
     if runtime.prepared.processor.quality_mode() != quality_mode {
         runtime.prepared.processor.set_quality_mode(quality_mode);
@@ -2817,6 +2818,19 @@ unsafe fn process_inner(
     instance
         .core
         .service_audio_telemetry(runtime, block.frames_count as usize);
+    if instance.core.record_audio_block_timing(
+        runtime,
+        block_start.elapsed(),
+        block.frames_count as usize,
+    ) {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        instance.gui.refresh.store(true, Ordering::Release);
+        if !instance.host.is_null()
+            && let Some(callback) = unsafe { (*instance.host).request_callback }
+        {
+            unsafe { callback(instance.host) };
+        }
+    }
     if let Some(worker) = runtime.loop_worker.as_mut() {
         worker.service(&runtime.prepared.processor);
     }

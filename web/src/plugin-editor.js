@@ -50,6 +50,14 @@ window.manifoldResourceResult = (message) => {
   if (disposed) return;
   runtime?.receiveResourceResult?.(message);
 };
+window.manifoldNetworkStatus = (status) => {
+  if (disposed) return;
+  runtime?.receiveNetworkStatus?.(status);
+};
+window.manifoldQualityStatus = (quality) => {
+  if (disposed) return;
+  runtime?.receiveQualityStatus?.(quality);
+};
 window.addEventListener(
   'pagehide',
   () => {

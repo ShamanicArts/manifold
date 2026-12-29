@@ -386,12 +386,13 @@ impl State {
             }
         });
         let current = self.shared.version();
-        if (self.last_sent.load(Ordering::Acquire) != current
-            || (self.link.is_creator()
-                && self
-                    .creator_tick
-                    .fetch_add(1, Ordering::Relaxed)
-                    .is_multiple_of(6)))
+        let tick_n = self.creator_tick.fetch_add(1, Ordering::Relaxed);
+        let periodic_refresh = if self.link.is_creator() {
+            tick_n.is_multiple_of(6)
+        } else {
+            tick_n.is_multiple_of(12)
+        };
+        if (self.last_sent.load(Ordering::Acquire) != current || periodic_refresh)
             && self.send_snapshot()
         {
             self.last_sent.store(current, Ordering::Release);

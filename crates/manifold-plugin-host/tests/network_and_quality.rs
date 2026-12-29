@@ -439,50 +439,37 @@ fn quality_mode_and_offline_rendering_resolve_atomically() {
     assert_eq!(host.quality_mode(), QualityMode::Auto);
     assert!(!host.is_offline_rendering());
     assert_eq!(host.effective_quality_tier(), QualityTier::Studio);
-    assert_eq!(
-        host.quality_status_json(),
-        json!({
-            "mode": "auto",
-            "effectiveTier": "studio",
-            "offline": false
-        })
-    );
+    let q0 = host.quality_status_json();
+    assert_eq!(q0["mode"], json!("auto"));
+    assert_eq!(q0["effectiveTier"], json!("studio"));
+    assert_eq!(q0["offline"], json!(false));
+    assert_eq!(q0["avgCpuLoad"], json!(0.0));
+    assert_eq!(q0["overloadLevel"], json!(0));
+    assert_eq!(q0["overloadEvents"], json!(0));
 
     // Auto follows runtime hysteresis online and restores Studio offline.
     host.set_effective_quality_tier(QualityTier::Live);
     assert_eq!(host.effective_quality_tier(), QualityTier::Live);
-    assert_eq!(
-        host.quality_status_json(),
-        json!({
-            "mode": "auto",
-            "effectiveTier": "live",
-            "offline": false
-        })
-    );
+    let q1 = host.quality_status_json();
+    assert_eq!(q1["mode"], json!("auto"));
+    assert_eq!(q1["effectiveTier"], json!("live"));
+    assert_eq!(q1["offline"], json!(false));
     host.set_offline_rendering(true);
     assert!(host.is_offline_rendering());
     assert_eq!(host.effective_quality_tier(), QualityTier::Studio);
-    assert_eq!(
-        host.quality_status_json(),
-        json!({
-            "mode": "auto",
-            "effectiveTier": "studio",
-            "offline": true
-        })
-    );
+    let q2 = host.quality_status_json();
+    assert_eq!(q2["mode"], json!("auto"));
+    assert_eq!(q2["effectiveTier"], json!("studio"));
+    assert_eq!(q2["offline"], json!(true));
 
     // Explicit modes pin effective tier directly.
     host.set_quality_mode(QualityMode::Eco);
     assert_eq!(host.quality_mode(), QualityMode::Eco);
     assert_eq!(host.effective_quality_tier(), QualityTier::Eco);
-    assert_eq!(
-        host.quality_status_json(),
-        json!({
-            "mode": "eco",
-            "effectiveTier": "eco",
-            "offline": true
-        })
-    );
+    let q3 = host.quality_status_json();
+    assert_eq!(q3["mode"], json!("eco"));
+    assert_eq!(q3["effectiveTier"], json!("eco"));
+    assert_eq!(q3["offline"], json!(true));
 
     host.set_quality_mode(QualityMode::Live);
     assert_eq!(host.effective_quality_tier(), QualityTier::Live);
@@ -902,4 +889,74 @@ fn remote_full_ui_serves_authored_bundle_and_bridges_editor_ipc() {
     let _ = ws.close(None);
     let _ = host.set_network_config(NetworkConfig::default());
     let _ = std::fs::remove_dir_all(&ui_dir);
+}
+
+#[test]
+fn cpu_telemetry_tracks_block_load_and_overload_hysteresis() {
+    let bytes = filter_project_bytes();
+    let (host, _project, _descriptors, bank) = GraphHost::<()>::new(&bytes, test_product(), 16);
+    let mut runtime = host
+        .prepare_runtime(&bytes, 48_000.0, 256, bank, (), |_| true)
+        .expect("prepare runtime");
+
+    // 256 frames at 48 kHz => budget ≈ 5333.33 us.
+    // Feed 10 blocks at ~1067 us (~20% load) with editor open and verify live CPU fields + 5 Hz tick.
+    host.editor_open.store(true, Ordering::Release);
+    let mut ui_ticks = 0u32;
+    for _ in 0..40 {
+        if host.record_audio_block_timing(&mut runtime, Duration::from_micros(1_067), 256) {
+            ui_ticks += 1;
+        }
+    }
+    assert!(
+        ui_ticks >= 1,
+        "expected ~5 Hz editor telemetry refresh ticks"
+    );
+    let q = host.quality_status_json();
+    let avg_load = q["avgCpuLoad"].as_f64().expect("avgCpuLoad");
+    assert!(
+        (avg_load - 0.20).abs() < 0.01,
+        "expected ~0.20 avgCpuLoad, got {avg_load} ({q})"
+    );
+    assert_eq!(q["overloadLevel"], json!(0));
+    assert_eq!(q["overloadEvents"], json!(0));
+    assert_eq!(q["effectiveTier"], json!("studio"));
+    assert_eq!(host.analysis_json()["cpu"]["avgCpuLoad"], q["avgCpuLoad"]);
+
+    // Sustained ~92% load (> 0.85) triggers overload tier 1 (Live).
+    for _ in 0..48 {
+        let _ = host.record_audio_block_timing(&mut runtime, Duration::from_micros(4_900), 256);
+    }
+    let q_live = host.quality_status_json();
+    assert_eq!(q_live["overloadLevel"], json!(1), "{q_live}");
+    assert_eq!(q_live["effectiveTier"], json!("live"), "{q_live}");
+    assert!(
+        q_live["overloadEvents"].as_u64().unwrap_or(0) >= 1,
+        "{q_live}"
+    );
+
+    // Sustained ~105% load (> 0.98) triggers overload tier 2 (Eco) and counts overruns.
+    for _ in 0..48 {
+        let _ = host.record_audio_block_timing(&mut runtime, Duration::from_micros(5_600), 256);
+    }
+    let q_eco = host.quality_status_json();
+    assert_eq!(q_eco["overloadLevel"], json!(2), "{q_eco}");
+    assert_eq!(q_eco["effectiveTier"], json!("eco"), "{q_eco}");
+    assert!(q_eco["overrunCount"].as_u64().unwrap_or(0) >= 1, "{q_eco}");
+    assert!(
+        q_eco["overloadEvents"].as_u64().unwrap_or(0) >= 2,
+        "{q_eco}"
+    );
+
+    // Dropping load back to ~10% recovers cleanly back down to tier 0 (Studio).
+    for _ in 0..400 {
+        let _ = host.record_audio_block_timing(&mut runtime, Duration::from_micros(500), 256);
+    }
+    let q_recovered = host.quality_status_json();
+    assert_eq!(q_recovered["overloadLevel"], json!(0), "{q_recovered}");
+    assert_eq!(
+        q_recovered["effectiveTier"],
+        json!("studio"),
+        "{q_recovered}"
+    );
 }

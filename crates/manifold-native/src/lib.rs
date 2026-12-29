@@ -555,6 +555,16 @@ impl NativeProcessor {
     }
 
     #[inline]
+    pub fn set_overload_tier(&mut self, tier: u8) {
+        self.plan.set_overload_tier(tier);
+    }
+
+    #[inline]
+    pub fn overload_tier(&self) -> u8 {
+        self.plan.overload_tier()
+    }
+
+    #[inline]
     pub fn voice_for_note_id(&self, note_id: i32) -> Option<usize> {
         self.plan.voice_for_note_id(note_id)
     }

@@ -44,7 +44,7 @@ const MAX_ACTIONS: usize = 64;
 
 pub(super) struct GuiState {
     pub created: AtomicBool,
-    refresh: AtomicBool,
+    pub refresh: AtomicBool,
     pub flush_retry: AtomicBool,
     pub events: ArrayQueue<GuiMessage>,
     route_pending: AtomicU64,

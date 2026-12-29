@@ -40,7 +40,7 @@ use manifold_services::{McpHttpServer, McpServerOptions, ServiceSession};
 use serde_json::{Value, json};
 
 use crate::mcp_backend::HostMcpBackend;
-use crate::{GuiMidiEvent, LiveNodeCommand, NodeMetersMailbox};
+use crate::{CpuTelemetry, GuiMidiEvent, LiveNodeCommand, NodeMetersMailbox};
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const FEEDBACK_THROTTLE: Duration = Duration::from_millis(20);
@@ -790,6 +790,7 @@ pub(crate) struct NetworkShared {
     quality_mode: Arc<AtomicU8>,
     offline_rendering: Arc<AtomicBool>,
     effective_quality_tier: Arc<AtomicU8>,
+    cpu_telemetry: Arc<CpuTelemetry>,
     staged_catalog: Mutex<Option<Arc<ParamCatalog>>>,
     pub(crate) active_catalog: Mutex<Arc<ParamCatalog>>,
     pub(crate) last_presentation: Mutex<Option<Value>>,
@@ -841,10 +842,20 @@ impl NetworkShared {
                 }
             }
         };
+        let cpu = self.cpu_telemetry.snapshot();
+        let rounded_load = ((f64::from(cpu.avg_cpu_load)) * 10_000.0).round() / 10_000.0;
         json!({
             "mode": mode.as_str(),
             "effectiveTier": effective.as_str(),
             "offline": offline,
+            "avgCpuLoad": rounded_load,
+            "avgBlockUs": cpu.avg_block_us,
+            "lastBlockUs": cpu.last_block_us,
+            "peakBlockUs": cpu.peak_block_us,
+            "quantumUs": cpu.budget_us,
+            "overloadLevel": cpu.overload_level,
+            "overloadEvents": cpu.overload_events,
+            "overrunCount": cpu.overrun_count,
         })
     }
 
@@ -915,6 +926,7 @@ impl NetworkBridge {
         quality_mode: Arc<AtomicU8>,
         offline_rendering: Arc<AtomicBool>,
         effective_quality_tier: Arc<AtomicU8>,
+        cpu_telemetry: Arc<CpuTelemetry>,
         gui_midi: Arc<ArrayQueue<GuiMidiEvent>>,
         live_node_commands: Arc<ArrayQueue<LiveNodeCommand>>,
     ) -> Self {
@@ -935,6 +947,7 @@ impl NetworkBridge {
                 quality_mode,
                 offline_rendering,
                 effective_quality_tier,
+                cpu_telemetry,
                 staged_catalog: Mutex::new(None),
                 active_catalog: Mutex::new(Arc::new(initial_catalog)),
                 last_presentation: Mutex::new(None),
@@ -1668,6 +1681,7 @@ fn run_worker(
     let mut has_full_ui = false;
     let mut remote_ui: Option<RemoteUiServer> = None;
     let mut last_quality_json = shared.quality_status_json();
+    let mut last_quality_push_at = Instant::now();
 
     if config.remote_ui_enabled {
         let full_ui_dir = shared.full_ui_dir.lock().ok().and_then(|g| g.clone());
@@ -2191,8 +2205,16 @@ fn run_worker(
                         last_remote_values[index] = phys;
                     }
                     let q = shared.quality_status_json();
-                    if q != last_quality_json {
+                    let mode_changed = q["mode"] != last_quality_json["mode"]
+                        || q["effectiveTier"] != last_quality_json["effectiveTier"]
+                        || q["offline"] != last_quality_json["offline"]
+                        || q["overloadLevel"] != last_quality_json["overloadLevel"];
+                    if mode_changed
+                        || (q != last_quality_json
+                            && last_quality_push_at.elapsed() >= Duration::from_millis(200))
+                    {
                         last_quality_json = q.clone();
+                        last_quality_push_at = Instant::now();
                         server.update_quality(q);
                     }
                 }
@@ -2339,6 +2361,7 @@ mod tests {
             Arc::new(AtomicU8::new(0)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU8::new(0)),
+            Arc::new(CpuTelemetry::new()),
             Arc::new(ArrayQueue::new(128)),
             Arc::new(ArrayQueue::new(256)),
         );

@@ -170,6 +170,54 @@ export function pluginRuntime(device, send) {
   let latestPresets = device.presets ?? [];
   let latestNetwork = normalizeNetworkStatus(device.network ?? null);
   let latestQuality = device.quality ?? null;
+  const pendingNetworkResolvers = [];
+  const pendingQualityResolvers = [];
+
+  function resolvePendingNetwork(status) {
+    while (pendingNetworkResolvers.length > 0) {
+      const entry = pendingNetworkResolvers.shift();
+      clearTimeout(entry.timer);
+      entry.resolve(status);
+    }
+  }
+
+  function resolvePendingQuality(quality) {
+    while (pendingQualityResolvers.length > 0) {
+      const entry = pendingQualityResolvers.shift();
+      clearTimeout(entry.timer);
+      entry.resolve(quality);
+    }
+  }
+
+  function waitForNetworkStatus() {
+    return new Promise((resolve) => {
+      const entry = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = pendingNetworkResolvers.indexOf(entry);
+          if (idx >= 0) pendingNetworkResolvers.splice(idx, 1);
+          resolve(state?.network ?? latestNetwork);
+        }, 1500),
+      };
+      entry.timer?.unref?.();
+      pendingNetworkResolvers.push(entry);
+    });
+  }
+
+  function waitForQualityStatus() {
+    return new Promise((resolve) => {
+      const entry = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = pendingQualityResolvers.indexOf(entry);
+          if (idx >= 0) pendingQualityResolvers.splice(idx, 1);
+          resolve(state?.quality ?? latestQuality);
+        }, 1500),
+      };
+      entry.timer?.unref?.();
+      pendingQualityResolvers.push(entry);
+    });
+  }
 
   function beginGesture(path) {
     if (typeof path !== 'string' || !path) return false;
@@ -292,8 +340,14 @@ export function pluginRuntime(device, send) {
     if (document.nodeMeters !== undefined) latestNodeMeters = document.nodeMeters ?? {};
     if (Array.isArray(document.instances)) latestInstances = document.instances;
     if (document.presets !== undefined) latestPresets = document.presets;
-    if (document.network !== undefined) latestNetwork = normalizeNetworkStatus(document.network);
-    if (document.quality !== undefined) latestQuality = document.quality;
+    if (document.network !== undefined) {
+      latestNetwork = normalizeNetworkStatus(document.network);
+      resolvePendingNetwork(latestNetwork);
+    }
+    if (document.quality !== undefined) {
+      latestQuality = document.quality;
+      resolvePendingQuality(latestQuality);
+    }
     const decoratedMorph = decorateMorph(latestMorph, latestMorphEditorMeta);
     state = {
       view,
@@ -574,8 +628,9 @@ export function pluginRuntime(device, send) {
         const { operation: _op, origin: _origin, ...rest } = command;
         config = rest;
       }
+      const pending = waitForNetworkStatus();
       send({ kind: 'network-configure', config: normalizeNetworkConfig(config) });
-      return;
+      return pending;
     }
 
     if (command.operation === 'network.status') {
@@ -584,8 +639,9 @@ export function pluginRuntime(device, send) {
 
     if (command.operation === 'quality.setMode') {
       const mode = normalizeQualityMode(command.mode);
+      const pending = waitForQualityStatus();
       send({ kind: 'quality-set-mode', mode });
-      return;
+      return pending;
     }
 
     if (command.operation === 'parameter.beginGesture') {
@@ -672,9 +728,29 @@ export function pluginRuntime(device, send) {
     }
   }
 
+  function receiveNetworkStatus(raw) {
+    latestNetwork = normalizeNetworkStatus(raw);
+    if (state) {
+      state = { ...state, network: latestNetwork };
+      for (const listener of listeners) listener(state);
+    }
+    resolvePendingNetwork(latestNetwork);
+  }
+
+  function receiveQualityStatus(raw) {
+    latestQuality = raw ?? null;
+    if (state) {
+      state = { ...state, quality: latestQuality };
+      for (const listener of listeners) listener(state);
+    }
+    resolvePendingQuality(latestQuality);
+  }
+
   return {
     receive,
     receiveResourceResult,
+    receiveNetworkStatus,
+    receiveQualityStatus,
     request,
     beginGesture,
     endGesture,
@@ -712,6 +788,8 @@ export function pluginRuntime(device, send) {
     },
     dispose() {
       flushOpenGestures();
+      resolvePendingNetwork(state?.network ?? latestNetwork);
+      resolvePendingQuality(state?.quality ?? latestQuality);
       if (unloadTarget && typeof unloadTarget.removeEventListener === 'function') {
         unloadTarget.removeEventListener('beforeunload', onUnload);
       }

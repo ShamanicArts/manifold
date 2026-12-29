@@ -1220,7 +1220,11 @@ impl EditorInbox {
                 Some(EditorRequest::NodeCommand { node_ids, op, args })
             }
             "network.configure" | "network-configure" => {
-                NetworkConfig::from_json(&message).map(EditorRequest::NetworkConfigure)
+                let payload = message
+                    .get("config")
+                    .filter(|v| v.is_object())
+                    .unwrap_or(&message);
+                NetworkConfig::from_json(payload).map(EditorRequest::NetworkConfigure)
             }
             "network.status" | "network-status" => Some(EditorRequest::NetworkStatus),
             "quality.setMode" | "quality-set-mode" => {
@@ -2620,6 +2624,38 @@ mod tests {
                 remote_bind_addr: Some("0.0.0.0".into()),
                 mcp_enabled: false,
                 mcp_port: 0,
+                mcp_bind_addr: None,
+            }))
+        );
+
+        // 1b. Wrapped config object (what web/src/plugin-runtime.js sends).
+        assert_eq!(
+            inbox.decode(&line(json!({
+                "version": 1,
+                "kind": "network-configure",
+                "config": {
+                    "mcpEnabled": true,
+                    "mcpPort": 4791,
+                    "remoteUiEnabled": true,
+                    "remoteUiPort": 4780,
+                    "remoteBindAddr": "0.0.0.0",
+                    "oscEnabled": true,
+                    "oscPort": 9000
+                }
+            }))),
+            Some(EditorRequest::NetworkConfigure(NetworkConfig {
+                osc_enabled: true,
+                osc_port: 9000,
+                osc_query_enabled: false,
+                osc_query_port: 0,
+                osc_feedback_target: None,
+                link_enabled: false,
+                link_tempo_sync: false,
+                remote_ui_enabled: true,
+                remote_ui_port: 4780,
+                remote_bind_addr: Some("0.0.0.0".into()),
+                mcp_enabled: true,
+                mcp_port: 4791,
                 mcp_bind_addr: None,
             }))
         );

@@ -74,6 +74,171 @@ pub struct ProductMeta {
     pub exported: bool,
 }
 
+const CPU_WINDOW_SIZE: usize = 32;
+const OVERLOAD_TIER1_LOAD: f32 = 0.85;
+const OVERLOAD_TIER2_LOAD: f32 = 0.98;
+const OVERLOAD_RECOVERY_LOAD: f32 = 0.60;
+const OVERLOAD_TIER1_BLOCKS: u32 = 8;
+const OVERLOAD_TIER2_BLOCKS: u32 = 6;
+const OVERLOAD_RECOVERY_MS: f64 = 750.0;
+
+/// Snapshot of lock-free real-time CPU load and overload hysteresis telemetry.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CpuTelemetrySnapshot {
+    pub last_block_us: u32,
+    pub peak_block_us: u32,
+    pub avg_block_us: u32,
+    pub budget_us: u32,
+    pub avg_cpu_load: f32,
+    pub overload_level: u8,
+    pub overload_events: u32,
+    pub overrun_count: u32,
+}
+
+impl CpuTelemetrySnapshot {
+    pub fn to_json(&self) -> serde_json::Value {
+        let rounded_load = ((f64::from(self.avg_cpu_load)) * 10_000.0).round() / 10_000.0;
+        let last_load = if self.budget_us > 0 {
+            ((f64::from(self.last_block_us) / f64::from(self.budget_us)) * 10_000.0).round()
+                / 10_000.0
+        } else {
+            0.0
+        };
+        serde_json::json!({
+            "lastBlockUs": self.last_block_us,
+            "peakBlockUs": self.peak_block_us,
+            "avgBlockUs": self.avg_block_us,
+            "quantumUs": self.budget_us,
+            "cpuLoad": last_load,
+            "avgCpuLoad": rounded_load,
+            "overloadLevel": self.overload_level,
+            "overloadEvents": self.overload_events,
+            "overrunCount": self.overrun_count,
+        })
+    }
+}
+
+/// Wait-free atomic mailbox for real-time audio-block CPU telemetry.
+/// Written exclusively on the audio thread with zero locks or heap allocations.
+pub struct CpuTelemetry {
+    last_block_us: AtomicU32,
+    peak_block_us: AtomicU32,
+    avg_block_us: AtomicU32,
+    budget_us: AtomicU32,
+    avg_cpu_load_bits: AtomicU32,
+    overload_level: AtomicU8,
+    overload_events: AtomicU32,
+    overrun_count: AtomicU32,
+}
+
+impl CpuTelemetry {
+    pub const fn new() -> Self {
+        Self {
+            last_block_us: AtomicU32::new(0),
+            peak_block_us: AtomicU32::new(0),
+            avg_block_us: AtomicU32::new(0),
+            budget_us: AtomicU32::new(0),
+            avg_cpu_load_bits: AtomicU32::new(0),
+            overload_level: AtomicU8::new(0),
+            overload_events: AtomicU32::new(0),
+            overrun_count: AtomicU32::new(0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn store(
+        &self,
+        last_block_us: u32,
+        avg_block_us: u32,
+        budget_us: u32,
+        avg_cpu_load: f32,
+        overload_level: u8,
+        overload_events: u32,
+        overrun: bool,
+    ) {
+        self.last_block_us.store(last_block_us, Ordering::Relaxed);
+        let prev_peak = self.peak_block_us.load(Ordering::Relaxed);
+        if last_block_us > prev_peak {
+            self.peak_block_us.store(last_block_us, Ordering::Relaxed);
+        }
+        self.avg_block_us.store(avg_block_us, Ordering::Relaxed);
+        self.budget_us.store(budget_us, Ordering::Relaxed);
+        self.avg_cpu_load_bits
+            .store(avg_cpu_load.to_bits(), Ordering::Relaxed);
+        self.overload_level.store(overload_level, Ordering::Relaxed);
+        self.overload_events
+            .store(overload_events, Ordering::Relaxed);
+        if overrun {
+            self.overrun_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> CpuTelemetrySnapshot {
+        let raw_load = f32::from_bits(self.avg_cpu_load_bits.load(Ordering::Relaxed));
+        CpuTelemetrySnapshot {
+            last_block_us: self.last_block_us.load(Ordering::Relaxed),
+            peak_block_us: self.peak_block_us.load(Ordering::Relaxed),
+            avg_block_us: self.avg_block_us.load(Ordering::Relaxed),
+            budget_us: self.budget_us.load(Ordering::Relaxed),
+            avg_cpu_load: if raw_load.is_finite() && raw_load >= 0.0 {
+                raw_load
+            } else {
+                0.0
+            },
+            overload_level: self.overload_level.load(Ordering::Relaxed).min(2),
+            overload_events: self.overload_events.load(Ordering::Relaxed),
+            overrun_count: self.overrun_count.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        self.snapshot().to_json()
+    }
+}
+
+impl Default for CpuTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Audio-thread rolling 32-block CPU load window and overload hysteresis tracker
+/// (matches `packages/manifold/prepared-processor.js` constants 1:1).
+pub struct CpuLoadTracker {
+    window_us: [f32; CPU_WINDOW_SIZE],
+    window_index: usize,
+    window_count: usize,
+    tier1_streak: u32,
+    tier2_streak: u32,
+    recovery_streak: u32,
+    overload_level: u8,
+    overload_events: u32,
+    ui_telemetry_frames: u32,
+}
+
+impl CpuLoadTracker {
+    pub const fn new() -> Self {
+        Self {
+            window_us: [0.0; CPU_WINDOW_SIZE],
+            window_index: 0,
+            window_count: 0,
+            tier1_streak: 0,
+            tier2_streak: 0,
+            recovery_streak: 0,
+            overload_level: 0,
+            overload_events: 0,
+            ui_telemetry_frames: 0,
+        }
+    }
+}
+
+impl Default for CpuLoadTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct GraphRuntime<E> {
     pub generation: u64,
     pub sample_rate: f64,
@@ -108,6 +273,7 @@ pub struct GraphRuntime<E> {
     pub midi_node: Option<u64>,
     pub midi_nodes: Vec<u64>,
     pub midi_out_nodes: Vec<u64>,
+    pub cpu_tracker: CpuLoadTracker,
 }
 
 pub struct StateSnapshot {
@@ -1056,6 +1222,8 @@ pub struct GraphHost<E> {
     pub offline_rendering: Arc<AtomicBool>,
     /// Active per-block quality tier (`QualityTier::as_u8()`) published by runtime hysteresis.
     pub effective_quality_tier: Arc<AtomicU8>,
+    /// Lock-free real-time CPU load and overload hysteresis telemetry published on the audio thread.
+    pub cpu_telemetry: Arc<CpuTelemetry>,
     /// Opt-in off-audio-thread OSC, OSCQuery, Link, and Remote Touch Surface bridge (strictly OFF by default).
     pub network: NetworkBridge,
     pub control: Mutex<()>,
@@ -1111,6 +1279,7 @@ impl<E> GraphHost<E> {
         let quality_mode = Arc::new(AtomicU8::new(QualityMode::Auto.as_u8()));
         let offline_rendering = Arc::new(AtomicBool::new(false));
         let effective_quality_tier = Arc::new(AtomicU8::new(QualityTier::Studio.as_u8()));
+        let cpu_telemetry = Arc::new(CpuTelemetry::new());
         let gui_midi = Arc::new(ArrayQueue::new(128));
         let live_node_commands = Arc::new(ArrayQueue::new(256));
         let network = NetworkBridge::new(
@@ -1120,6 +1289,7 @@ impl<E> GraphHost<E> {
             Arc::clone(&quality_mode),
             Arc::clone(&offline_rendering),
             Arc::clone(&effective_quality_tier),
+            Arc::clone(&cpu_telemetry),
             Arc::clone(&gui_midi),
             Arc::clone(&live_node_commands),
         );
@@ -1166,6 +1336,7 @@ impl<E> GraphHost<E> {
             quality_mode,
             offline_rendering,
             effective_quality_tier,
+            cpu_telemetry,
             network,
             control: Mutex::new(()),
             script: Mutex::new(None),
@@ -1439,13 +1610,156 @@ impl<E> GraphHost<E> {
         }
     }
 
-    /// Snapshot quality state as editor-ready JSON (`{ mode, effectiveTier, offline }`).
+    /// Snapshot quality state as editor-ready JSON
+    /// (`{ mode, effectiveTier, offline, avgCpuLoad, overloadLevel, overloadEvents, ... }`).
     pub fn quality_status_json(&self) -> serde_json::Value {
+        let cpu = self.cpu_telemetry.snapshot();
+        let rounded_load = ((f64::from(cpu.avg_cpu_load)) * 10_000.0).round() / 10_000.0;
         serde_json::json!({
             "mode": self.quality_mode().as_str(),
             "effectiveTier": self.effective_quality_tier().as_str(),
             "offline": self.is_offline_rendering(),
+            "avgCpuLoad": rounded_load,
+            "avgBlockUs": cpu.avg_block_us,
+            "lastBlockUs": cpu.last_block_us,
+            "peakBlockUs": cpu.peak_block_us,
+            "quantumUs": cpu.budget_us,
+            "overloadLevel": cpu.overload_level,
+            "overloadEvents": cpu.overload_events,
+            "overrunCount": cpu.overrun_count,
         })
+    }
+
+    /// Record real-time audio block wall-clock duration, update rolling 32-block CPU load
+    /// and overload hysteresis, and publish atomically to [`Self::cpu_telemetry`] with zero
+    /// locks and zero allocations.
+    ///
+    /// Returns `true` approximately 5 times per second while an editor window is open so
+    /// hosts (such as Linux CLAP) can schedule a lightweight main-thread telemetry refresh.
+    pub fn record_audio_block_timing(
+        &self,
+        runtime: &mut GraphRuntime<E>,
+        elapsed: std::time::Duration,
+        frames: usize,
+    ) -> bool {
+        if frames == 0 || !runtime.sample_rate.is_finite() || runtime.sample_rate <= 0.0 {
+            return false;
+        }
+        let budget_us_f64 = (frames as f64 / runtime.sample_rate) * 1_000_000.0;
+        let budget_us = budget_us_f64.round().clamp(1.0, u32::MAX as f64) as u32;
+        let elapsed_us_f64 = elapsed.as_secs_f64() * 1_000_000.0;
+        let elapsed_us = elapsed_us_f64.round().clamp(0.0, u32::MAX as f64) as u32;
+
+        let tracker = &mut runtime.cpu_tracker;
+        tracker.window_us[tracker.window_index] = elapsed_us_f64 as f32;
+        tracker.window_index = (tracker.window_index + 1) % CPU_WINDOW_SIZE;
+        if tracker.window_count < CPU_WINDOW_SIZE {
+            tracker.window_count += 1;
+        }
+        let mut sum_us = 0.0f32;
+        for &sample_us in &tracker.window_us[..tracker.window_count] {
+            sum_us += sample_us;
+        }
+        let avg_block_us_f32 = sum_us / (tracker.window_count as f32);
+        let avg_block_us = avg_block_us_f32.round().clamp(0.0, u32::MAX as f32) as u32;
+        let avg_cpu_load = if budget_us_f64 > 0.0 {
+            (avg_block_us_f32 as f64 / budget_us_f64) as f32
+        } else {
+            0.0
+        };
+
+        let mode = self.quality_mode();
+        let offline = self.is_offline_rendering();
+        if mode == QualityMode::Auto && !offline {
+            let prev_level = tracker.overload_level;
+            let mut next_level = prev_level;
+            let recovery_blocks = ((OVERLOAD_RECOVERY_MS / 1000.0)
+                * (runtime.sample_rate / frames as f64))
+                .round()
+                .max(1.0) as u32;
+            if avg_cpu_load > OVERLOAD_TIER2_LOAD {
+                tracker.tier2_streak = tracker.tier2_streak.saturating_add(1);
+                tracker.tier1_streak = tracker.tier1_streak.saturating_add(1);
+                tracker.recovery_streak = 0;
+            } else if avg_cpu_load > OVERLOAD_TIER1_LOAD {
+                tracker.tier2_streak = 0;
+                tracker.tier1_streak = tracker.tier1_streak.saturating_add(1);
+                tracker.recovery_streak = 0;
+            } else if avg_cpu_load < OVERLOAD_RECOVERY_LOAD {
+                tracker.tier2_streak = 0;
+                tracker.tier1_streak = 0;
+                if prev_level > 0 {
+                    tracker.recovery_streak = tracker.recovery_streak.saturating_add(1);
+                } else {
+                    tracker.recovery_streak = 0;
+                }
+            } else {
+                tracker.tier2_streak = 0;
+                tracker.tier1_streak = 0;
+                tracker.recovery_streak = 0;
+            }
+
+            if prev_level == 0 {
+                if tracker.tier1_streak >= OVERLOAD_TIER1_BLOCKS {
+                    next_level = 1;
+                    tracker.tier1_streak = 0;
+                    tracker.tier2_streak = 0;
+                    tracker.recovery_streak = 0;
+                }
+            } else if prev_level == 1 {
+                if tracker.tier2_streak >= OVERLOAD_TIER2_BLOCKS {
+                    next_level = 2;
+                    tracker.tier1_streak = 0;
+                    tracker.tier2_streak = 0;
+                    tracker.recovery_streak = 0;
+                } else if tracker.recovery_streak >= recovery_blocks {
+                    next_level = 0;
+                    tracker.recovery_streak = 0;
+                }
+            } else if tracker.recovery_streak >= recovery_blocks {
+                next_level = 1;
+                tracker.recovery_streak = 0;
+            }
+
+            if next_level != prev_level {
+                if next_level > prev_level {
+                    tracker.overload_events = tracker.overload_events.saturating_add(1);
+                }
+                tracker.overload_level = next_level;
+                runtime.prepared.processor.set_overload_tier(next_level);
+                self.set_effective_quality_tier(
+                    runtime.prepared.processor.effective_quality_tier(),
+                );
+            }
+        } else {
+            tracker.tier1_streak = 0;
+            tracker.tier2_streak = 0;
+            tracker.recovery_streak = 0;
+        }
+
+        self.cpu_telemetry.store(
+            elapsed_us,
+            avg_block_us,
+            budget_us,
+            avg_cpu_load,
+            tracker.overload_level,
+            tracker.overload_events,
+            elapsed_us > budget_us,
+        );
+
+        if self.editor_open.load(Ordering::Relaxed) {
+            let interval_frames = (runtime.sample_rate * 0.2).round().max(1.0) as u32;
+            tracker.ui_telemetry_frames = tracker
+                .ui_telemetry_frames
+                .saturating_add(frames.min(u32::MAX as usize) as u32);
+            if tracker.ui_telemetry_frames >= interval_frames {
+                tracker.ui_telemetry_frames %= interval_frames;
+                return true;
+            }
+        } else {
+            tracker.ui_telemetry_frames = 0;
+        }
+        false
     }
 
     /// Push one editor MIDI event into the lock-free audio queue.
@@ -1922,10 +2236,11 @@ impl<E> GraphHost<E> {
         }))
     }
 
-    /// Snapshot live audio analysis (`rms`, `peak`, `bands`, `waveform`, `peakHz`)
+    /// Snapshot live audio analysis (`rms`, `peak`, `bands`, `waveform`, `peakHz`, `cpu`)
     /// from the lock-free mailboxes for editor scopes, FFTs, and meters.
     pub fn analysis_json(&self) -> serde_json::Value {
         let rms = f32::from_bits(self.output_rms.load(Ordering::Relaxed));
+        let cpu = self.cpu_telemetry.to_json();
         if let Some(spectrum) = self.output_spectrum.snapshot() {
             serde_json::json!({
                 "rms": rms,
@@ -1934,10 +2249,11 @@ impl<E> GraphHost<E> {
                 "waveform": spectrum.waveform.as_slice(),
                 "waveformR": spectrum.waveform_r.as_slice(),
                 "peakHz": spectrum.peak_hz,
-                "sampleRate": spectrum.sample_rate
+                "sampleRate": spectrum.sample_rate,
+                "cpu": cpu
             })
         } else {
-            serde_json::json!({ "rms": rms })
+            serde_json::json!({ "rms": rms, "cpu": cpu })
         }
     }
 
@@ -2482,6 +2798,7 @@ pub fn prepare_runtime_with_registry<E>(
         midi_node,
         midi_nodes,
         midi_out_nodes,
+        cpu_tracker: CpuLoadTracker::new(),
     }))
 }
 
